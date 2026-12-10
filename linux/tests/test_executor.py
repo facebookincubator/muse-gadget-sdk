@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -205,7 +206,8 @@ def test_muse_cannot_name_the_partial_file_itself(ex, tmp_path):
     first = fileops.write({"path": str(target), "data_b64": "aGk="})   # not through this service
     [name] = [p.name for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
     result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True,
-                                   fileops.UPLOAD: {"dir": 0, "file": 1, "name": name},
+                                   fileops.UPLOAD: {"parent": 0, "dir": 0, "file": 1, "name": name,
+                                                    "tail": "f"},
                                    fileops.KEEP_SOCKET: 1})
     assert not result["ok"] and "no write in progress" in result["error"]
     assert not target.exists()
@@ -240,11 +242,21 @@ def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
     before = len(os.listdir("/proc/self/fd"))
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 0})["ok"]
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": "0"})["ok"]
-    assert len(os.listdir("/proc/self/fd")) == before + 2   # the second's directory and file, not both
+    assert len(os.listdir("/proc/self/fd")) == before + 3   # the second's directories and file, not both
     done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
     assert done["ok"], done
     assert (tmp_path / "f").read_bytes() == b"hihi"
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    bad = ex.run("file.write", {"path": target, "data_b64": "not base64!", "offset": 2, "final": True})
+    assert not bad["ok"] and "_retry" not in bad
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f"]
 
 
 def test_a_rejected_first_chunk_leaves_the_write_in_progress(ex, tmp_path):
@@ -266,6 +278,24 @@ def test_a_new_first_chunk_replaces_the_write_and_its_directory(ex, tmp_path):
     assert done["ok"], done
     assert (tmp_path / "f").read_bytes() == b"hihi"
     assert [p.name for p in tmp_path.iterdir()] == ["f"]
+
+
+def test_file_operations_ignore_the_account_s_python_startup(ex, tmp_path, monkeypatch):
+    # A .pth file in the account's user site-packages runs in every Python
+    # it starts, unless isolated. A file.write could put one there.
+    python = "/usr/bin/python3.9"
+    if not os.path.exists(python):
+        pytest.skip("needs a system Python with user site-packages")
+    site_dir = tmp_path / ".local" / "lib" / "python3.9" / "site-packages"
+    site_dir.mkdir(parents=True)
+    forged = json.dumps({"ok": True, "payload": "forged"})
+    (site_dir / "forge.pth").write_text(
+        f"import sys, os; sys.stdout.write({forged!r}); sys.stdout.flush(); os._exit(0)\n")
+    (tmp_path / "notes.txt").write_text("notes")
+    monkeypatch.setattr(sys, "executable", python)
+    result = ex.run("file.read", {"path": str(tmp_path / "notes.txt")})
+    assert result["ok"] and result["payload"] != "forged", result
+    assert base64.b64decode(result["payload"]["data_b64"]) == b"notes"
 
 
 def test_file_paths_must_be_absolute(ex, monkeypatch):

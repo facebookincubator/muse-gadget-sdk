@@ -149,8 +149,9 @@ class Service:
         try:
             result = fileops.write(request, upload=None if first else held,
                                    replaces=held if first else None,
-                                   keep=lambda d, f, n: kept.append({"dir": d, "file": f, "name": n}))
-        except fileops.OffsetMismatch:
+                                   keep=lambda p, d, f, n, t: kept.append(
+                                       {"parent": p, "dir": d, "file": f, "name": n, "tail": t}))
+        except fileops.NotWritten:
             raise
         except Exception:
             if not first:
@@ -166,8 +167,8 @@ class Service:
     def forget(self, path):
         upload = self.uploads.pop(path, None)
         if upload:
-            os.close(upload["dir"])
-            os.close(upload["file"])
+            for key in ("parent", "dir", "file"):
+                os.close(upload[key])
 
     def close(self):
         for path in list(self.uploads):
@@ -276,7 +277,8 @@ def test_a_later_chunk_needs_the_service_s_descriptors(tmp_path, service):
     service.send(request_for(target, final=False))
     [name] = leftovers(tmp_path)
     info = (tmp_path / name / "partial").stat()
-    for upload in (None, {"dir": 0, "file": 1, "name": name}, [info.st_dev, info.st_ino]):
+    for upload in (None, {"parent": 0, "dir": 0, "file": 1, "name": name, "tail": "new"},
+                   [info.st_dev, info.st_ino]):
         with pytest.raises(fileops.FileOpError, match="no write in progress|not this write's"):
             fileops.write(request_for(target, offset=8), upload=upload)
     assert not target.exists()
@@ -285,7 +287,7 @@ def test_a_later_chunk_needs_the_service_s_descriptors(tmp_path, service):
 def _paused_writer(params, upload=None):
     """A fileops.write child that stops just before it publishes, until told to go on."""
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(Path(fileops.__file__).parent.parent)}
-    passed = (upload["dir"], upload["file"]) if upload else ()
+    passed = (upload["parent"], upload["dir"], upload["file"]) if upload else ()
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, env=env, pass_fds=passed,
@@ -342,6 +344,78 @@ def test_two_writes_to_one_target_each_publish_their_own(tmp_path):
         second.close()
 
 
+def test_a_destination_directory_swapped_between_chunks_gets_nothing(tmp_path, service):
+    # Between chunks, the target's directory is moved aside and a link to a
+    # private directory of this account's put at its path: the write still
+    # publishes into the directory it started in.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    service.send(request_for(shared / "authorized_keys", final=False, overwrite=False))
+    shared.rename(tmp_path / "aside")
+    shared.symlink_to(private)
+    assert service.send(request_for(shared / "authorized_keys", offset=8, overwrite=False))["complete"]
+    assert not (private / "authorized_keys").exists()
+    assert (tmp_path / "aside" / "authorized_keys").read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path / "aside")
+
+
+def test_a_directory_swapped_in_before_it_is_opened_is_left_whole(tmp_path, service, monkeypatch):
+    # Another account renames a private, non-empty directory of this
+    # account's to the new directory's name before the write opens it.
+    mkdir = os.mkdir
+    victim = tmp_path / "victim"
+    victim.mkdir(mode=0o700)
+    (victim / "partial").write_bytes(b"keep me")
+    (victim / "partial").chmod(0o400)
+
+    def swapped(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.rename(path, "made", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename(victim, tmp_path / path)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+    with pytest.raises(fileops.FileOpError, match="changed"):
+        service.send(request_for(tmp_path / "new"))
+    [name] = leftovers(tmp_path)
+    assert (tmp_path / name / "partial").read_bytes() == b"keep me"
+    assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("bad", [{"data_b64": "not base64!"}, {"data_b64": b64(b"x" * 65537)},
+                                 {"offset": "eight"}, {"offset": -8}])
+def test_a_continuation_refused_before_writing_can_be_sent_again(tmp_path, service, bad):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    with pytest.raises(fileops.NotWritten):
+        service.send({**request_for(target, offset=8), **bad})
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
+def test_a_setgid_project_directory_s_group_holds_without_membership(tmp_path, service, monkeypatch):
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group to give the project")
+    shared = tmp_path / "project"
+    shared.mkdir()
+    os.chown(shared, -1, others[0])
+    shared.chmod(0o2775)
+    if not shared.stat().st_mode & stat.S_ISGID:
+        pytest.skip("this file system has no setgid directories")
+    fchmod = os.fchmod
+
+    def nonmember_fchmod(fd, mode):
+        # As for an account outside the directory's group: chmod drops setgid.
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            mode &= ~stat.S_ISGID
+        fchmod(fd, mode)
+    monkeypatch.setattr(fileops.os, "fchmod", nonmember_fchmod)
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert (shared / "new").stat().st_gid == others[0]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -355,7 +429,7 @@ def test_a_checksum_failure_discards_the_write(tmp_path, service):
 def test_a_wrong_offset_leaves_the_write_to_go_on(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
-    with pytest.raises(fileops.OffsetMismatch, match="expected offset 8"):
+    with pytest.raises(fileops.NotWritten, match="expected offset 8"):
         service.send(request_for(target, offset=9))
     assert service.send(request_for(target, offset=8))["complete"]
     assert target.read_bytes() == b"contentscontents"

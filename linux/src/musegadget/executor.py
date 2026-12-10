@@ -71,19 +71,22 @@ _MAX_UPLOADS = 64
 
 @dataclass
 class _Upload:
+    parent: int
     directory: int
     file: int
     name: str
+    tail: str
 
     def fds(self) -> tuple:
-        return self.directory, self.file
+        return self.parent, self.directory, self.file
 
     def message(self) -> dict:
-        return {"dir": self.directory, "file": self.file, "name": self.name}
+        return {"parent": self.parent, "dir": self.directory, "file": self.file,
+                "name": self.name, "tail": self.tail}
 
     def close(self) -> None:
-        os.close(self.file)
-        os.close(self.directory)
+        for fd in (self.file, self.directory, self.parent):
+            os.close(fd)
 
 
 def _forget(key) -> None:
@@ -93,15 +96,16 @@ def _forget(key) -> None:
 
 
 def _received(channel: socket.socket):
-    """The directory and file a first chunk handed back, if it sent them."""
+    """The directories and file a first chunk handed back, if it sent them."""
     channel.setblocking(False)
     try:
-        message, fds, _, _ = socket.recv_fds(channel, 256, 2)
+        message, fds, _, _ = socket.recv_fds(channel, 1024, 3)
     except OSError:   # BlockingIOError: it sent none
         return None
-    if len(fds) == 2:
+    name, slash, tail = message.partition(b"/")
+    if len(fds) == 3 and slash:
         try:
-            return _Upload(fds[0], fds[1], message.decode("ascii"))
+            return _Upload(fds[0], fds[1], fds[2], name.decode("ascii"), os.fsdecode(tail))
         except UnicodeDecodeError:
             pass
     for fd in fds:
@@ -352,9 +356,9 @@ class Executor:
         path = params.get("path")
         key = path if isinstance(path, str) else None
         # Each chunk runs in a new child. The first hands back descriptors
-        # for the directory and file it made, which this process keeps open
-        # and passes to the path's later chunks. Muse's own values for these
-        # never stand in.
+        # for the target's directory and the directory and file it made,
+        # which this process keeps open and passes to the path's later
+        # chunks. Muse's own values for these never stand in.
         try:   # as the child reads it: "0" starts a write too
             first = int(params.get("offset") or 0) == 0
         except (TypeError, ValueError):
@@ -390,28 +394,25 @@ class Executor:
             # Refused: the write in progress, if any, goes on.
         elif held is not None and not retry and (params.get("final") or not result.get("ok")):
             # Published, discarded or failed: the child removed its directory.
-            # Refused before writing (a wrong offset): it can be sent again.
+            # Refused before writing (a wrong offset, bad data): it can be
+            # sent again.
             _forget(key)
         return result
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
         request = json.dumps({**params, "op": op})
         options = self._child_options()
-        # The child runs with a scrubbed env and cwd="/", so it can only
-        # import musegadget.fileops when the package happens to be
-        # installed into sys.executable's environment. When the service
-        # runs from a source tree (a checkout, an embedded port) it is
-        # not, and every file operation dies with ModuleNotFoundError
-        # before reading the request. Put the package's parent directory
-        # on the child's PYTHONPATH so the child can always import the
-        # same package this process is running.
+        # The child runs in isolated mode (-I): the account's own Python
+        # startup files (user site-packages, a .pth file there) and PYTHON*
+        # variables don't run in it, so nothing the account wrote decides
+        # what the child does. It imports musegadget.fileops from the
+        # package this process is running, wherever that is (an installed
+        # package, a checkout, an embedded port).
         package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = dict(options.get("env") or {})
-        existing = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = package_root + (os.pathsep + existing if existing else "")
-        options["env"] = env
+        launch = ("import sys; sys.path.insert(0, %r); "
+                  "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
-            [sys.executable, "-m", "musegadget.fileops"], input=request.encode(),
+            [sys.executable, "-I", "-c", launch], input=request.encode(),
             capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, **options,
         )
         try:

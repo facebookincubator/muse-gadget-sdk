@@ -29,10 +29,11 @@ publication refuses any existing destination directory entry; on a file
 system without hard links, see ``_publish_without_link`` for the limit.
 
 Each chunk runs in its own process, so the first hands the service
-descriptors for the directory and the file it made, which the service keeps
+descriptors for the target's directory, its own directory and its file, which the service keeps
 open and passes to the path's later chunks (``Executor.file_op``): a later
-chunk looks up no name outside its own directory, and nothing is kept on
-disk to say which write a directory is for. On a file system that sets modes
+chunk looks up no name outside its own directory (it writes and publishes
+through the descriptors, whatever the path names by then), and nothing is
+kept on disk to say which write a directory is for. On a file system that sets modes
 itself (vfat or exFAT mounted ``umask=000``, CIFS with ``dir_mode=0777``)
 the directory can't be made private: writes still work there, but no more
 safely than before, against an account that can write the same mount.
@@ -62,7 +63,7 @@ _NO_HARD_LINKS = frozenset(
 )
 
 # Between the service and this child only (``Executor.file_op``):
-UPLOAD = "_upload"          # a write in progress: {"dir": fd, "file": fd, "name": str}
+UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file": fds, "name", "tail"}
 REPLACES = "_replaces"      # the same, for the write a new first chunk replaces
 KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
@@ -81,7 +82,7 @@ class FileOpError(Exception):
     pass
 
 
-class OffsetMismatch(FileOpError):
+class NotWritten(FileOpError):
     """A chunk refused before anything was written: the write can go on."""
 
 
@@ -112,8 +113,6 @@ def _make_directory(parent: int) -> tuple:
     try:
         directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     except OSError:
-        with contextlib.suppress(OSError):
-            os.rmdir(name, dir_fd=parent)
         raise FileOpError("the upload directory changed; try again") from None
     try:
         info = os.fstat(directory)
@@ -123,76 +122,79 @@ def _make_directory(parent: int) -> tuple:
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
-        # Keep a setgid directory's group for the file, as before.
-        os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
         if os.listdir(directory):
             raise FileOpError("the upload directory changed; try again")
+        if info.st_mode & 0o077:
+            # Not the directory just made 0700 (or a file system that sets
+            # modes itself, where this changes nothing). Left alone otherwise,
+            # so a setgid directory's group stays for the file.
+            os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
     except BaseException:
-        _remove_directory(parent, name, directory)
+        _remove_directory(parent, name, directory)   # only while empty
         os.close(directory)
         raise
     return directory, name
 
 
-def _remove_directory(parent: int, name: str, directory: int) -> None:
-    """Remove a write's directory: its file, then the directory, if the name
-    in ``parent`` still holds it."""
-    with contextlib.suppress(OSError):
-        os.unlink(_PARTIAL, dir_fd=directory)
+def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None) -> None:
+    """Remove a write's directory: its file, if it is the write's own (``fd``),
+    then the directory, if the name in ``parent`` still holds it and it is
+    empty."""
+    if fd is not None:
+        with contextlib.suppress(OSError):
+            if _identity(os.stat(_PARTIAL, dir_fd=directory, follow_symlinks=False)) == _identity(os.fstat(fd)):
+                os.unlink(_PARTIAL, dir_fd=directory)
     with contextlib.suppress(OSError):
         if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(os.fstat(directory)):
             os.rmdir(name, dir_fd=parent)
 
 
 def _held(upload: object) -> tuple:
-    """A later chunk's directory and file, held open by the service between
-    chunks: (directory, file, name)."""
+    """A later chunk's write, held open by the service between chunks:
+    (target directory, write directory, file, name, target name)."""
     if not isinstance(upload, dict):
         raise FileOpError(_NO_WRITE)
-    held_dir, held_file, name = upload.get("dir"), upload.get("file"), upload.get("name")
-    if (not all(isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0 for fd in (held_dir, held_file))
-            or not isinstance(name, str) or not _DIRECTORY_NAME.fullmatch(name)):
+    fds = [upload.get(key) for key in ("parent", "dir", "file")]
+    name, tail = upload.get("name"), upload.get("tail")
+    if (not all(isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0 for fd in fds)
+            or not isinstance(name, str) or not _DIRECTORY_NAME.fullmatch(name)
+            or not isinstance(tail, str) or tail in ("", ".", "..") or "/" in tail):
         raise FileOpError(_NO_WRITE)
+    held: list = []
     try:
-        directory = os.dup(held_dir)
+        for fd in fds:
+            held.append(os.dup(fd))
     except OSError:
+        for fd in held:
+            os.close(fd)
         raise FileOpError(_NO_WRITE) from None
-    try:
-        fd = os.dup(held_file)
-    except OSError:
-        os.close(directory)
-        raise FileOpError(_NO_WRITE) from None
-    try:
-        info = os.fstat(directory)
-        partial = os.fstat(fd)
-        try:
-            named = os.stat(_PARTIAL, dir_fd=directory, follow_symlinks=False)
-        except OSError:
-            named = None
-        # A file moved out of its directory (or anything put there in its
-        # place) is no longer this write's.
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or not _ours(partial)
-                or named is None or _identity(named) != _identity(partial)):
-            raise FileOpError(_NOT_OURS)
-    except BaseException:
-        os.close(fd)
-        os.close(directory)
-        raise
-    return directory, fd, name
+    return held[0], held[1], held[2], name, tail
 
 
-def _drop(parent: int, upload: object) -> None:
-    """Remove the directory of a write a new one replaced, if it is still
-    this account's write directory in ``parent``."""
+def _still_ours(directory: int, fd: int) -> bool:
+    """Whether the write's directory is this account's and its file is still
+    in it (a file moved out, or anything put in its place, is not)."""
+    info = os.fstat(directory)
+    partial = os.fstat(fd)
     try:
-        directory, fd, name = _held(upload)
-    except (FileOpError, OSError):
+        named = os.stat(_PARTIAL, dir_fd=directory, follow_symlinks=False)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and _ours(partial)
+            and _identity(named) == _identity(partial))
+
+
+def _drop(upload: object) -> None:
+    """Remove the directory of a write a new one replaced."""
+    try:
+        parent, directory, fd, name, _tail = _held(upload)
+    except FileOpError:
         return
     try:
-        _remove_directory(parent, name, directory)
+        _remove_directory(parent, name, directory, fd)
     finally:
-        os.close(fd)
-        os.close(directory)
+        for held in (fd, directory, parent):
+            os.close(held)
 
 
 def _publish_without_link(parent: int, directory: int, tail: str) -> None:
@@ -271,37 +273,36 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
     """Write one chunk.
 
     A first chunk (offset 0) makes the write's directory and file; one that
-    isn't the last hands ``keep(directory, file, name)`` new descriptors for
-    them, which the caller then owns and passes back as ``upload`` with the
-    write's later chunks. ``replaces`` is the write a first chunk takes over
-    from: its directory is removed once the new one is made.
+    isn't the last hands ``keep(target directory, directory, file, name,
+    target name)`` new descriptors for them, which the caller then owns and
+    passes back as ``upload`` with the write's later chunks: those write and
+    publish there, whatever the path names by then. ``replaces`` is the
+    write a first chunk takes over from: its directory is removed once the
+    new one is made.
     """
-    path = _require_absolute(request.get("path"))
-    offset = int(request.get("offset") or 0)
-    if offset < 0:
-        raise FileOpError("offset must be >= 0")
-    data = base64.b64decode(request.get("data_b64") or "", validate=True)
-    if len(data) > MAX_CHUNK_BYTES:
-        raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
-    head, tail = os.path.split(path)
-    if not tail:
-        raise FileOpError("path must name a file")
-    if offset == 0 and request.get("create_parents"):
-        os.makedirs(head, exist_ok=True)
-    # Every name below is looked up in this directory, whatever happens to
-    # the path above it.
-    parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
-        return _write(request, parent, path, tail, offset, data, upload, keep, replaces)
-    finally:
-        os.close(parent)
-
-
-def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: bytes,
-           upload: object, keep, replaces: object) -> dict:
+        path = _require_absolute(request.get("path"))
+        offset = int(request.get("offset") or 0)
+        if offset < 0:
+            raise FileOpError("offset must be >= 0")
+        data = base64.b64decode(request.get("data_b64") or "", validate=True)
+        if len(data) > MAX_CHUNK_BYTES:
+            raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
+        head, tail = os.path.split(path)
+        if not tail:
+            raise FileOpError("path must name a file")
+    except (FileOpError, ValueError, TypeError) as exc:
+        raise NotWritten(str(exc) or type(exc).__name__) from None
     umask = os.umask(0)
     os.umask(umask)
-    if offset == 0:
+    if offset:
+        return _continue(request, path, offset, data, upload, umask)
+    if request.get("create_parents"):
+        os.makedirs(head, exist_ok=True)
+    # Every name below is looked up in this directory, whatever happens to
+    # the path above it, now or between chunks.
+    parent = os.open(head, _O_PATH | os.O_DIRECTORY)
+    try:
         directory, name = _make_directory(parent)
         try:
             fd = os.open(_PARTIAL, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
@@ -310,52 +311,70 @@ def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: 
             _remove_directory(parent, name, directory)
             os.close(directory)
             raise
-    else:
-        directory, fd, name = _held(upload)
-    try:
-        size = os.lseek(fd, 0, os.SEEK_END)
-        if offset != size:
-            raise OffsetMismatch(f"expected offset {size}, got {offset}")
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        written = size + len(data)
-        final = bool(request.get("final"))
-        if final:
-            digest = hashlib.sha256()
-            os.lseek(fd, 0, os.SEEK_SET)
-            for block in iter(lambda: os.read(fd, 1 << 20), b""):
-                digest.update(block)
-            expected = request.get("sha256")
-            if expected and expected.lower() != digest.hexdigest():
-                raise FileOpError("sha256 mismatch; write discarded")
-            # Keep the permission bits of the file being replaced, such as
-            # 0600 or 0755, but not its setuid, setgid or sticky bits. A new
-            # file gets 0644, less the umask.
-            try:
-                mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
-            except OSError:
-                mode = 0o644 & ~umask
-            os.fchmod(fd, mode)
-            _publish(request, parent, directory, tail)
-            _remove_directory(parent, name, directory)
-            result = {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
-        else:
-            if offset == 0 and keep is not None:
-                keep(os.dup(directory), os.dup(fd), name)
-            result = {"path": path, "received": written, "complete": False}
-        if offset == 0:
-            _drop(parent, replaces)
-        return result
-    except OffsetMismatch:
-        raise
-    except BaseException:
-        # The write is over: nothing of it stays.
-        _remove_directory(parent, name, directory)
-        raise
+        try:
+            result = _write_data(request, parent, directory, fd, name, tail, path, 0, data, umask)
+            if not result["complete"] and keep is not None:
+                keep(os.dup(parent), os.dup(directory), os.dup(fd), name, tail)
+            _drop(replaces)
+            return result
+        except BaseException:
+            _remove_directory(parent, name, directory, fd)
+            raise
+        finally:
+            os.close(fd)
+            os.close(directory)
     finally:
-        os.close(fd)
-        os.close(directory)
+        os.close(parent)
+
+
+def _continue(request: dict, path: str, offset: int, data: bytes, upload: object, umask: int) -> dict:
+    parent, directory, fd, name, tail = _held(upload)
+    try:
+        if not _still_ours(directory, fd):
+            _remove_directory(parent, name, directory)   # only if empty
+            raise FileOpError(_NOT_OURS)
+        try:
+            return _write_data(request, parent, directory, fd, name, tail, path, offset, data, umask)
+        except NotWritten:
+            raise
+        except BaseException:
+            # The write is over: nothing of it stays.
+            _remove_directory(parent, name, directory, fd)
+            raise
+    finally:
+        for held in (fd, directory, parent):
+            os.close(held)
+
+
+def _write_data(request: dict, parent: int, directory: int, fd: int, name: str, tail: str,
+                path: str, offset: int, data: bytes, umask: int) -> dict:
+    size = os.lseek(fd, 0, os.SEEK_END)
+    if offset != size:
+        raise NotWritten(f"expected offset {size}, got {offset}")
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+    written = size + len(data)
+    if not request.get("final"):
+        return {"path": path, "received": written, "complete": False}
+    digest = hashlib.sha256()
+    os.lseek(fd, 0, os.SEEK_SET)
+    for block in iter(lambda: os.read(fd, 1 << 20), b""):
+        digest.update(block)
+    expected = request.get("sha256")
+    if expected and expected.lower() != digest.hexdigest():
+        raise FileOpError("sha256 mismatch; write discarded")
+    # Keep the permission bits of the file being replaced, such as 0600 or
+    # 0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
+    # less the umask.
+    try:
+        mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
+    except OSError:
+        mode = 0o644 & ~umask
+    os.fchmod(fd, mode)
+    _publish(request, parent, directory, tail)
+    _remove_directory(parent, name, directory, fd)
+    return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
 
 
 OPERATIONS = {"read": read, "write": write}
@@ -366,13 +385,14 @@ def _keeper(sock: object):
     if not isinstance(sock, int) or isinstance(sock, bool):
         return None
 
-    def keep(directory: int, fd: int, name: str) -> None:
+    def keep(parent: int, directory: int, fd: int, name: str, tail: str) -> None:
         try:
             with socket.socket(fileno=os.dup(sock)) as channel:
-                socket.send_fds(channel, [name.encode("ascii")], [directory, fd])
+                socket.send_fds(channel, [name.encode("ascii") + b"/" + os.fsencode(tail)],
+                                [parent, directory, fd])
         finally:
-            os.close(fd)
-            os.close(directory)
+            for held in (fd, directory, parent):
+                os.close(held)
     return keep
 
 
@@ -385,7 +405,7 @@ def main() -> int:
             result = {"ok": True, "payload": write(request, upload=upload, keep=keep, replaces=replaces)}
         else:
             result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
-    except OffsetMismatch as exc:
+    except NotWritten as exc:
         result = {"ok": False, "error": str(exc), RETRY: True}
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
