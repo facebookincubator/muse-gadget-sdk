@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import stat
+import threading
 import time
 from types import SimpleNamespace
 
@@ -184,14 +185,27 @@ def test_file_write_drops_setuid_setgid_and_sticky_bits(ex, tmp_path, monkeypatc
 
 def test_file_write_keeps_the_partial_file_private_until_it_is_done(ex, tmp_path, monkeypatch):
     target = tmp_path / "new"
-    assert ex.run("file.write", {"path": str(target), "data_b64": "aGk="})["ok"]
+    first = ex.run("file.write", {"path": str(target), "data_b64": "aGk="})
+    assert first["ok"] and "_partial" not in first["payload"]   # the service keeps it
     partial = tmp_path / ".new.musegadget-partial"
+    assert stat.S_ISREG(partial.lstat().st_mode)
     assert stat.S_IMODE(partial.stat().st_mode) == 0o600
     result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True})
     assert result["ok"], result
     umask = os.umask(0)
     os.umask(umask)
     assert stat.S_IMODE(target.stat().st_mode) == 0o644 & ~umask
+
+
+def test_muse_cannot_name_the_partial_file_itself(ex, tmp_path):
+    # Only the service's record of a write's first chunk opens its later
+    # ones; the same field in Muse's request counts for nothing.
+    target = tmp_path / "f"
+    first = fileops.write({"path": str(target), "data_b64": "aGk="})   # not through this service
+    result = ex.run("file.write", {"path": str(target), "data_b64": "aGk=", "offset": 2, "final": True,
+                                   "_partial": first.get("_partial")})
+    assert not result["ok"] and "no write in progress" in result["error"]
+    assert not target.exists()
 
 
 def test_file_paths_must_be_absolute(ex, monkeypatch):
@@ -241,3 +255,24 @@ def test_file_write_without_overwrite_uses_the_child_protocol(ex, tmp_path, monk
     assert result == {"ok": False, "error": "file exists and overwrite is false"}
     assert target.read_bytes() == b"hi"
     assert not (tmp_path / ".new.musegadget-partial").exists()
+
+
+def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
+    running, most = [0], [0]
+    gate = threading.Lock()
+
+    def file_op(self, op, params):
+        with gate:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        with gate:
+            running[0] -= 1
+        return {"ok": True, "payload": {}}
+    monkeypatch.setattr(executor.Executor, "_file_op", file_op)
+    workers = [threading.Thread(target=ex.file_op, args=("write", {})) for _ in range(4)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert most[0] == 1

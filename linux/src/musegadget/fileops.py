@@ -23,6 +23,17 @@ Writes land in a hidden partial file next to the target and publish it
 atomically once the final chunk arrives and its SHA-256 matches. Without
 overwrite, publication refuses any existing destination directory entry; on a
 filesystem without hard links, see ``_publish_without_link`` for the limit.
+
+The partial is opened without following a link, and every check on it is
+made on the open descriptor: a regular file of this account's with one link,
+chmodded, written and hashed through it. Each chunk runs in its own process
+and opens the partial again by name, so a first chunk reports the file's
+device and inode (``_partial``) and the service passes them back with the
+path's later chunks (``Executor.file_op``): a later chunk writes only to the
+file the path's latest first chunk made, never to another file of this
+account's that something put at that name. Publication is a rename by name,
+made only while the name still holds that file; one that still published a
+different file (swapped in between the check and the rename) says so.
 """
 
 from __future__ import annotations
@@ -46,13 +57,86 @@ _NO_HARD_LINKS = frozenset(
 )
 
 
+# Between the service and this child only: the device and inode of the
+# partial a write's first chunk made (``Executor.file_op``).
+PARTIAL_ID = "_partial"
+_NOT_OURS = "the partial file is not this write's; start at offset 0"
+# A directory (O_PATH: search permission is enough), or an entry to fstat.
+_O_PATH = getattr(os, "O_PATH", os.O_RDONLY)
+
+
 class FileOpError(Exception):
     pass
 
 
-def _partial_path(path: str) -> str:
-    head, tail = os.path.split(path)
-    return os.path.join(head, f".{tail}.musegadget-partial")
+def _partial_name(tail: str) -> str:
+    return f".{tail}.musegadget-partial"
+
+
+def _ours(info: os.stat_result) -> bool:
+    """A partial this account can write to and publish: a regular file of
+    its own with no other name."""
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+
+
+def _identity(info: os.stat_result) -> list:
+    return [info.st_dev, info.st_ino]
+
+
+def _create_partial(parent: int, name: str) -> int:
+    """Create the partial for a write's first chunk.
+
+    An earlier write's partial is removed first, but only a regular file of
+    this account's with one link that it can write, as a partial is;
+    anything else at the name (a link, a directory, another account's file,
+    a read-only file) stays and the write fails. The removal is by name: an
+    account that could swap the entry before it can remove entries in this
+    directory anyway.
+    """
+    for _ in range(3):   # another first chunk may be making it at the same time
+        try:
+            return os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        except FileExistsError:
+            pass
+        try:
+            old = os.open(name, _O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        except FileNotFoundError:
+            continue
+        try:
+            info = os.fstat(old)
+            if not _ours(info) or not info.st_mode & stat.S_IWUSR:
+                raise FileOpError(f"{name} is in the way; remove it to write here")
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=parent)
+        finally:
+            os.close(old)
+    raise FileOpError("another write to this file is starting; try again")
+
+
+def _open_partial(parent: int, name: str, expected: object) -> int:
+    """Open a later chunk's partial: the file its write's first chunk made."""
+    if not isinstance(expected, list) or len(expected) != 2:
+        raise FileOpError("no write in progress; start at offset 0")
+    try:   # O_NONBLOCK: a FIFO put here can't hang the open
+        fd = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    except FileNotFoundError:
+        raise FileOpError("no write in progress; start at offset 0") from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise FileOpError(_NOT_OURS) from None
+        raise
+    info = os.fstat(fd)
+    if not _ours(info) or _identity(info) != expected:
+        os.close(fd)
+        raise FileOpError(_NOT_OURS)
+    return fd
+
+
+def _discard(parent: int, name: str, fd: int) -> None:
+    """Remove the partial, if its name still holds the file ``fd`` is."""
+    with contextlib.suppress(OSError):
+        if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(os.fstat(fd)):
+            os.unlink(name, dir_fd=parent)
 
 
 def _require_absolute(path: object) -> str:
@@ -61,7 +145,7 @@ def _require_absolute(path: object) -> str:
     return path
 
 
-def _publish_without_link(partial: str, path: str) -> None:
+def _publish_without_link(parent: int, partial: str, tail: str) -> None:
     """Rename partial to path, refusing an existing entry, without link().
 
     O_EXCL reserves the name atomically and never follows a symlink, so an
@@ -71,19 +155,19 @@ def _publish_without_link(partial: str, path: str) -> None:
     renaming over it.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    fd = os.open(path, flags, 0o600)
+    fd = os.open(tail, flags, 0o600, dir_fd=parent)
     try:
         reserved = os.fstat(fd)
     finally:
         os.close(fd)
     try:
-        os.replace(partial, path)
+        os.replace(partial, tail, src_dir_fd=parent, dst_dir_fd=parent)
     except OSError:
         # Remove the placeholder, unless something else has taken the name.
         with contextlib.suppress(OSError):
-            current = os.lstat(path)
+            current = os.stat(tail, dir_fd=parent, follow_symlinks=False)
             if (current.st_dev, current.st_ino) == (reserved.st_dev, reserved.st_ino):
-                os.unlink(path)
+                os.unlink(tail, dir_fd=parent)
         raise
 
 
@@ -118,67 +202,104 @@ def write(request: dict) -> dict:
     data = base64.b64decode(request.get("data_b64") or "", validate=True)
     if len(data) > MAX_CHUNK_BYTES:
         raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
-    partial = _partial_path(path)
+    head, tail = os.path.split(path)
+    if offset == 0 and request.get("create_parents"):
+        os.makedirs(head, exist_ok=True)
+    # Every name below is looked up in this directory, whatever happens to
+    # the path above it.
+    parent = os.open(head, _O_PATH | os.O_DIRECTORY)
+    try:
+        return _write(request, parent, path, tail, offset, data)
+    finally:
+        os.close(parent)
+
+
+def _write(request: dict, parent: int, path: str, tail: str, offset: int, data: bytes) -> dict:
+    partial = _partial_name(tail)
     if offset == 0:
-        if request.get("create_parents"):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-        # Keep the content private while it arrives: the final mode, which
-        # may be wider, is applied just before the rename.
-        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)  # a partial left by an earlier write keeps its mode
+        fd = _create_partial(parent, partial)
+        if not _ours(os.fstat(fd)):
+            # Made here, it belongs to another account: a FAT or CIFS mount
+            # with a fixed uid= for another account.
+            _discard(parent, partial, fd)
+            os.close(fd)
+            raise FileOpError("can't write here: files made in this directory belong to another "
+                              "account (a mount with a fixed uid); mount it with this account's uid")
+        # Keep the content private while it arrives, whatever the umask:
+        # the final mode, which may be wider, is applied just before the rename.
+        os.fchmod(fd, 0o600)
     else:
-        try:
-            fd = os.open(partial, os.O_WRONLY)
-        except FileNotFoundError:
-            raise FileOpError("no write in progress; start at offset 0") from None
-    with os.fdopen(fd, "wb") as f:
-        size = f.seek(0, os.SEEK_END)
+        fd = _open_partial(parent, partial, request.get(PARTIAL_ID))
+    try:
+        size = os.lseek(fd, 0, os.SEEK_END)
         if offset != size:
             raise FileOpError(f"expected offset {size}, got {offset}")
-        f.write(data)
-        written = f.tell()
-    if not request.get("final"):
-        return {"path": path, "received": written, "complete": False}
-
-    digest = hashlib.sha256()
-    with open(partial, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        written = size + len(data)
+        if not request.get("final"):
+            return {"path": path, "received": written, "complete": False,
+                    PARTIAL_ID: _identity(os.fstat(fd))}
+        digest = hashlib.sha256()
+        os.lseek(fd, 0, os.SEEK_SET)
+        for block in iter(lambda: os.read(fd, 1 << 20), b""):
             digest.update(block)
-    expected = request.get("sha256")
-    if expected and expected.lower() != digest.hexdigest():
-        os.unlink(partial)
-        raise FileOpError("sha256 mismatch; write discarded")
-    # Keep the permission bits of the file being replaced, such as 0600 or
-    # 0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
-    # less the umask.
-    try:
-        mode = stat.S_IMODE(os.stat(path).st_mode) & 0o777
-    except OSError:
-        umask = os.umask(0)
-        os.umask(umask)
-        mode = 0o644 & ~umask
-    os.chmod(partial, mode)
-    if request.get("overwrite", True):
-        os.replace(partial, path)
-    else:
-        # Both names are in the same directory. link() atomically refuses an
-        # existing entry (including a dangling symlink); an exists()/rename()
-        # pair would let another writer's file be replaced between the calls.
-        # Like rename(), publish the partial entry itself, never a symlink's
-        # target (Python 3.14 changed link()'s default to follow it).
+        expected = request.get("sha256")
+        if expected and expected.lower() != digest.hexdigest():
+            _discard(parent, partial, fd)
+            raise FileOpError("sha256 mismatch; write discarded")
+        # Keep the permission bits of the file being replaced, such as 0600 or
+        # 0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
+        # less the umask.
         try:
-            try:
-                os.link(partial, path, follow_symlinks=False)
-            except OSError as exc:
-                if exc.errno not in _NO_HARD_LINKS:
-                    raise
-                _publish_without_link(partial, path)
-        except FileExistsError:
-            raise FileOpError("file exists and overwrite is false") from None
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(partial)
-    return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
+            mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
+        except OSError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o644 & ~umask
+        os.fchmod(fd, mode)
+        # The rename goes by name: publish only while the name holds this
+        # write's file, and say so if the rename still published another.
+        try:
+            named = os.stat(partial, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            named = None
+        if named is None or _identity(named) != _identity(os.fstat(fd)):
+            raise FileOpError("the partial file changed before it was published; write it again")
+        _publish(request, parent, partial, tail)
+        try:
+            published = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            published = None
+        if published is None or _identity(published) != _identity(os.fstat(fd)):
+            raise FileOpError("the file changed while it was published; write it again")
+        return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
+    finally:
+        os.close(fd)
+
+
+def _publish(request: dict, parent: int, partial: str, tail: str) -> None:
+    if request.get("overwrite", True):
+        os.replace(partial, tail, src_dir_fd=parent, dst_dir_fd=parent)
+        return
+    # Both names are in the same directory. link() atomically refuses an
+    # existing entry (including a dangling symlink); an exists()/rename()
+    # pair would let another writer's file be replaced between the calls.
+    # Like rename(), publish the partial entry itself, never a symlink's
+    # target (Python 3.14 changed link()'s default to follow it).
+    try:
+        try:
+            os.link(partial, tail, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno not in _NO_HARD_LINKS:
+                raise
+            _publish_without_link(parent, partial, tail)
+    except FileExistsError:
+        raise FileOpError("file exists and overwrite is false") from None
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(partial, dir_fd=parent)
 
 
 OPERATIONS = {"read": read, "write": write}

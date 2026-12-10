@@ -32,11 +32,14 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Iterable
 
 from musegadget import __version__, device_guide, reaper
+from musegadget.fileops import PARTIAL_ID
 from musegadget.commands import DropInCommand, InvalidCommand
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, DeviceDescription, MAX_CONTROL_MESSAGE_BYTES,
@@ -57,6 +60,13 @@ READ_SLICE_S = 0.01
 # room for the JSON envelope and escaping.
 MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Held while a file.write chunk runs (Executor.file_op).
+_FILE_WRITES = threading.Lock()
+# Each write in progress, by path: the device and inode of the partial file
+# its first chunk made, which its later chunks must find (fileops). The
+# oldest are forgotten past this many.
+_PARTIALS: OrderedDict = OrderedDict()
+_MAX_PARTIALS = 64
 
 COMMAND_SPECS = {
     "system.run": {
@@ -290,6 +300,35 @@ class Executor:
                     pipe.close()
 
     def file_op(self, op: str, params: dict) -> dict:
+        if op != "write":
+            return self._file_op(op, params)
+        # One chunk at a time: two at once could append to a file the other
+        # has just hashed or published.
+        with _FILE_WRITES:
+            return self._write_chunk(params)
+
+    def _write_chunk(self, params: dict) -> dict:
+        path = params.get("path")
+        key = path if isinstance(path, str) else None
+        # Each chunk runs in a new child, which opens the partial again by
+        # name; this process remembers which file the first chunk made, and
+        # a later chunk writes only to that one. Muse's own value never
+        # stands in for it.
+        request = {**params, PARTIAL_ID: _PARTIALS.get(key) if params.get("offset") else None}
+        result = self._file_op("write", request)
+        payload = result.get("payload") if isinstance(result, dict) else None
+        if isinstance(payload, dict):
+            made = payload.pop(PARTIAL_ID, None)
+            if payload.get("complete"):
+                _PARTIALS.pop(key, None)
+            elif made is not None and key is not None:
+                _PARTIALS[key] = made
+                _PARTIALS.move_to_end(key)
+                while len(_PARTIALS) > _MAX_PARTIALS:
+                    _PARTIALS.popitem(last=False)
+        return result
+
+    def _file_op(self, op: str, params: dict) -> dict:
         request = json.dumps({**params, "op": op})
         options = self._child_options()
         # The child runs with a scrubbed env and cwd="/", so it can only
