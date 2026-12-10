@@ -618,11 +618,15 @@ node id, the name Muse knows it by, ends in the same six hex digits in
 lowercase: setup offers `gadget-XXXXXX` and stores it with the device tokens.
 A device keeps its stored id (`homelink-XXXXXX` from an earlier setup
 included) until it is set up again. One set up by earlier firmware that
-stored no id holds tokens for `homelink-XXXXXX`: it is unpaired at boot as an
-unpair does it (`boot_forget_owner()`, Wi-Fi kept; an update still to be
-verified is kept first, or the unpair waits for the next boot) and must be set
-up again (`main/identity.h`, `tests/test_link_token_refusal.py`,
-`tests/test_link_gadget_setup.py`). Firmware for Muse's own Home Link product
+stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
+its tokens goes out), is unpaired at boot as an unpair does it
+(`boot_forget_owner()`, Wi-Fi kept; an update still to be verified is kept
+first, or the unpair waits for the next boot and that boot runs unset, its
+tokens withheld) and must be set up again (`main/identity.h`,
+`tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
+gadget set up without its proof key goes the same way, in the same decision.
+A stored id that can't be read is never taken for none: no mint, refresh or
+`link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5

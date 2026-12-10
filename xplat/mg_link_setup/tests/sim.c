@@ -548,6 +548,14 @@ int main(int argc, char **argv)
 			       (unsigned)g.store.seq,
 			       (g.store.flags & MGLS_CRED_WIFI_SKIPPED) != 0, blank,
 			       mgtp_matched(&g.proof));
+		} else if (strcmp(line, "node") == 0) {
+			char id[MGLS_ID_MAX + 1];
+
+			if (!mglss_set_up(&g.store) || mgls_stored_node_id(&cfg, mglss_flags(&g.store), id) < 0) {
+				printf("I none\n");
+			} else {
+				printf("I %s\n", id);
+			}
 		} else if (strcmp(line, "dump") == 0) {
 			static char tok[4096];
 			uint8_t k[32];

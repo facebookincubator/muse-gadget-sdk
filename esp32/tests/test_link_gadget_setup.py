@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -327,7 +328,17 @@ static bool identity_unstored_id_usable(void) { return false; }
 /* app.c's commit of an update still to be verified, asked for by a boot unpairing credentials without their node id
  * (test_setup_ota_round.py runs it). */
 static int updates_kept;
-static bool commit_pending_image_on_this_stack(const char *why) { (void)why; updates_kept++; return true; }
+/* A setup boot leaves for the next one, its tokens withheld meanwhile (config_store.h). */
+static bool withheld;
+static void config_withhold_credentials(void) { withheld = true; }
+static bool config_unpair(void) { assert(!"a BLE-only gadget's boot clears the whole setup"); return false; }
+static bool commit_fails;   /* an update to verify that can't be kept */
+static bool commit_pending_image_on_this_stack(const char *why) {
+    (void)why;
+    if (commit_fails) return false;
+    updates_kept++;
+    return true;
+}
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
@@ -378,7 +389,13 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
 }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
-static bool owner_data_forget(const char *why, bool forget_wifi) { (void)why; (void)forget_wifi; owner_wipes++; return true; }
+static bool owner_wipe_fails;   /* the wipe's record can't be stored */
+static bool owner_data_forget(const char *why, bool forget_wifi) {
+    (void)why;
+    (void)forget_wifi;
+    owner_wipes++;
+    return !owner_wipe_fails;
+}
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
  * then the pairing's erase. */
 static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
@@ -412,6 +429,7 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
+@UNUSABLE@
 static bool standalone_boot(void) {
 @STANDALONE@
     return setup_complete;
@@ -551,11 +569,26 @@ int main(void) {
     config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
     config_set_str("node_id", "gadget-000001");
     config_set_str("access_token", "a");
-    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 0);
+    /* The same decision as a missing id: an update to verify is kept first, then the unpair. */
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
     reset();
     config_set_str("setup_complete", "1");       /* nor an id: set up before ids were stored */
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
+    /* An update to verify that can't be kept: nothing erased under it; unset for this boot, its tokens withheld. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    commit_fails = true;
+    assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
+    commit_fails = withheld = false;
+    /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    owner_wipe_fails = true;
+    assert(standalone_boot() && count() == 2 && owner_wipes == 1 && !withheld);
+    owner_wipe_fails = false;
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");
@@ -1497,6 +1530,10 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
+        unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
+                                                         re.MULTILINE).group(0)
+                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}")
         for muse in (1, 0):   # a Muse UI image, and a Link-only one
             with self.subTest(muse=muse):
                 out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])

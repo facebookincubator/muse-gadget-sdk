@@ -929,10 +929,18 @@ supersedes.
   without a handler is taken and logged with its kind and size (`mg.link:
   in: ...`: a frame on a stream that isn't open, an unknown frame kind, a
   control message other than link.register's reply, link.invoke or an
-  event), and its bytes go back as credit like any other; nothing unknown
+  event; the VM's unpair, below, is the one event acted on), and its bytes go back as credit like any other; nothing unknown
   is an error. Out: link.register at every session open (logged), and the
   bench key `l` sends one control message, `{"method":"link.heartbeat"}`
   (`mg_vm_link_send_test()`), for testing a relay.
+- **The VM's unpair** (`link.unpaired` or `node.unpaired`, an event on
+  /link-control): the setup goes as at any unpair (`mg_setup_factory_reset()`
+  on the app's queue: tokens, K, the device key, the earlier owner's clips;
+  the session ends with it, Link setup advertises again), as the ESP32 and
+  Linux gadgets do. Only the setup the session opened on: a setup committed
+  or erased since (`mg_setup_store_generation()`) is left alone, so an old
+  session never clears a newer pairing. An erase that fails is logged; the
+  VM says it again at the next session (host `test_vm_unpaired`).
 - **Device commands** (`src/mg_vm_commands.c`): `device.health` (overall,
   metrics with uptime and battery, version, as a Wi-Fi gadget) and, with an
   LED, `device.led` (r, g, b 0-255, optional duration_ms; any colour lights

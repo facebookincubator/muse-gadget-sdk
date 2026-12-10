@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/util.h>
@@ -392,10 +393,20 @@ bool mg_setup_store_gadget_node(void)
 	return complete && (found.done.flags & FLAG_GADGET_NODE);
 }
 
+/* Bumped by every commit of a set and every erase (in RAM, from 0 at boot): who acted for one setup tells a newer
+ * one from it (mg_vm_link.c: the VM's unpair). */
+static atomic_t generation;
+
+uint32_t mg_setup_store_generation(void)
+{
+	return (uint32_t)atomic_get(&generation);
+}
+
 int mg_setup_store_erase(void)
 {
 	int first = settings_delete(KEY_DONE);
 
+	atomic_inc(&generation);
 	if (first == -ENOENT) {
 		first = 0;
 	}
@@ -556,6 +567,7 @@ static int commit_set(const char *access, size_t access_len, const char *refresh
 	set_complete(true);
 	active = (uint8_t)slot;
 	wifi_skipped = (d.flags & FLAG_WIFI_SKIPPED) != 0;
+	atomic_inc(&generation);
 	mg_identity_node_refresh();
 	return 0;
 }

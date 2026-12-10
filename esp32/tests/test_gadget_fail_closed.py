@@ -61,12 +61,13 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", APP)
         boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
-        clear = boot.index('if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {')   # a read error never clears
+        clear = boot.index('bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
-        tail = boot[clear:]
-        # Not an owner reset: the device key stays for the next pairing.
-        self.assertLess(tail.index('boot_forget_owner("set up with no proof key", config_clear_unfinished_setup, true)'),
-                        tail.index("setup_complete = false;"))
+        # The whole unfinished setup, never an owner reset: the device key stays for the next pairing. How it goes
+        # (an update to verify kept first, else left for the next boot): test_link_token_refusal.py's gadget profile.
+        self.assertIn("no_proof_key || config_wifi_skipped()", boot[clear:])
+        decide = fn(APP, "static unusable_setup_t unusable_setup_at_boot(")
+        self.assertIn("whole ? config_clear_unfinished_setup : config_unpair, whole", decide)
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('config_set_str("mg_proof_k", hex)'), commit.index("config_mark_setup_complete()"))

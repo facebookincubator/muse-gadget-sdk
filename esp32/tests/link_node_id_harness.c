@@ -82,8 +82,14 @@ esp_err_t nvs_flash_init(void) { return ESP_OK; }
 esp_err_t nvs_flash_init_partition(const char *part) { (void)part; return ESP_OK; }
 const char *esp_err_to_name(esp_err_t err) { return err == ESP_OK ? "ESP_OK" : "ESP_FAIL"; }
 
+static const char *s_read_fails;   // reading this key fails (it's there): s_read_fail_times reads, 0 for every read
+static int s_read_fail_times;
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     (void)h;
+    if (s_read_fails && !strcmp(key, s_read_fails) && find(key) >= 0) {
+        if (s_read_fail_times > 0 && --s_read_fail_times == 0) s_read_fails = NULL;
+        return ESP_FAIL;
+    }
     int i = find(key);
     if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
     size_t need = strlen(s_nvs[i].value) + 1;
@@ -242,19 +248,63 @@ static void test_unstored_credentials(void) {
     unstored_setup();
     boot();
 #ifdef HOME_LINK
-    // Issued for homelink-XXXXXX, the id this build offers: kept.
+    // Issued for homelink-XXXXXX, the id this build offers: kept under it.
     CHECK(identity_unstored_id_usable(), "a Home Link build refused unstored credentials");
-#else
-    // Issued for homelink-XXXXXX, not this build's id: never used under it
-    // (app.c clears them at boot); not set up, the device offers its own.
-    CHECK(!identity_unstored_id_usable(), "a community build kept unstored credentials");
-#endif
     expect(SETUP_ID, "unstored credentials");
+    CHECK(strcmp(identity_paired_node_id(), SETUP_ID) == 0, "unstored credentials: none to use");
+#else
+    // Issued for homelink-XXXXXX, not this build's id: never used under another, the setup id included (app.c
+    // clears them at boot); no id in use until they're gone.
+    CHECK(!identity_unstored_id_usable(), "a community build kept unstored credentials");
+    expect("", "unstored credentials");
+    CHECK(!identity_paired_node_id()[0], "unstored credentials used under %s", identity_paired_node_id());
+    // Gone (the unpair): not set up, the device offers its own.
+    CHECK(config_erase_key("access_token") && config_erase_key("refresh_token"), "unpair");
+    (void)identity_refresh_node_id();
+    expect(SETUP_ID, "unstored credentials gone");
+#endif
     CHECK(!nvs("node_id"), "an id was stored for them");
     wipe();
     config_set_str("auth_token", "legacy");   // the oldest credentials
     boot();
+#ifdef HOME_LINK
     expect(SETUP_ID, "legacy auth token");
+#else
+    expect("", "legacy auth token");
+#endif
+}
+
+// A stored id that can't be read is never taken for none: not the setup id in its place, no id until it reads (a
+// few tries at once, then each time one is asked for), and the stored one once it does.
+static void test_unreadable_stored_id(void) {
+    other_setup();
+    s_read_fails = "node_id";
+    s_read_fail_times = 2;   // the first two reads: refresh's own retries read it
+    boot();
+    expect(OTHER_ID, "a stored id read on a retry");
+    other_setup();
+    s_read_fails = "node_id";
+    s_read_fail_times = 0;   // every read
+    boot();
+    expect("", "an unreadable stored id");
+    CHECK(!identity_paired_node_id()[0], "an unreadable stored id taken for %s", identity_paired_node_id());
+    s_read_fails = NULL;   // readable again
+    CHECK(strcmp(identity_paired_node_id(), OTHER_ID) == 0, "the stored id not read again: %s",
+          identity_paired_node_id());
+    expect(OTHER_ID, "the stored id, read again");
+    // One stored empty (a torn write) is no id either, never the setup id in its place.
+    other_setup();
+    config_set_str("node_id", "");
+    boot();
+    expect("", "an empty stored id");
+    // Not set up: an unreadable id key there still isn't the setup id's to take.
+    wipe();
+    config_set_str("node_id", OTHER_ID);
+    s_read_fails = "node_id";
+    s_read_fail_times = 0;
+    boot();
+    expect("", "an unreadable id on a device not set up");
+    s_read_fails = NULL;
 }
 
 static void test_reset_or_unpair_then_setup(void) {
@@ -382,6 +432,7 @@ int main(void) {
     test_new_setup_offers_and_stores_its_id();
     test_stored_other_id_kept_until_set_up_again();
     test_unstored_credentials();
+    test_unreadable_stored_id();
     test_reset_or_unpair_then_setup();
 #ifdef GADGET_BUILD
     test_gadget_commit_stores_its_id();

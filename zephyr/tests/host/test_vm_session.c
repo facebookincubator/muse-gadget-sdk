@@ -1384,6 +1384,36 @@ static void test_invoke(void)
 	CHECK(mg_vm_link_add_command(&extra[0]) == -EEXIST);
 }
 
+/* The VM unpairs this gadget (link.unpaired, node.unpaired): the setup the session opened on goes as at any unpair,
+ * on the app's queue (the session ends with it), and stays gone after a reboot. One for a setup a newer one replaced
+ * before the queue ran it leaves the newer one: an old session never clears a newer pairing. */
+static void test_vm_unpaired(void)
+{
+	static const char *const events[] = {"link.unpaired", "node.unpaired"};
+	char json[64];
+
+	printf("  the VM's unpair: the setup goes; one for a setup since replaced leaves it\n");
+	for (size_t i = 0; i < ARRAY_SIZE(events); i++) {
+		use_vector_commands();
+		open_session(247, 65536);
+		CHECK(mg_setup_store_complete());
+		snprintf(json, sizeof(json), "{\"type\":\"event\",\"event\":\"%s\"}", events[i]);
+		host_notes_clear();
+		vm_send_json(json);
+		CHECK(host_nnotes == 1 && host_notes[0].data[1] == mg_session_credit);
+		host_advance(1);
+		CHECK(!mg_setup_store_complete() && !mg_vm_session_is_open());
+		CHECK(mg_setup_store_load() == 0 && !mg_setup_store_complete());
+	}
+	use_vector_commands();
+	open_session(247, 65536);
+	vm_send_json("{\"type\":\"event\",\"event\":\"node.unpaired\"}");
+	store_credentials(false); /* a new setup committed before the app's queue ran the unpair */
+	host_advance(1);
+	CHECK(mg_setup_store_complete());
+	CHECK(mg_setup_store_load() == 0 && mg_setup_store_complete());
+}
+
 static void test_control_framing(void)
 {
 	static uint8_t c[3000], m[3200];
@@ -1431,9 +1461,9 @@ static void test_control_framing(void)
 	CHECK(strstr(next_control(&seen), "\"id\":\"B\"") != NULL);
 
 	/* Not JSON, an event, another stream, a reset, an undecodable message:
-	 * credit back, nothing else. */
+	 * credit back, nothing else (the VM's unpair: test_vm_unpaired). */
 	static const char *const quiet[] = {
-		"not json", "{\"type\":\"event\",\"event\":\"link.unpaired\"}",
+		"not json", "{\"type\":\"event\",\"event\":\"link.something\"}",
 		"{\"method\":\"link.something\"}", "{\"type\":\"res\",\"id\":\"reg-1\"}",
 	};
 	for (size_t i = 0; i < ARRAY_SIZE(quiet); i++) {
@@ -3088,6 +3118,6 @@ HOST_MAIN(setup_all, test_sealed_clear)
 HOST_MAIN(setup_all, test_sealed_first_fragment, test_vectors, test_token_update, test_token_update_bound, test_credentials,
 	  test_sealed, test_memory, test_relay_placeholders, test_sealed_data, test_sealed_interleaved, test_sealed_saved, test_sealed_saved_opt_in, test_sealed_data_large, test_sealed_counters_unique, test_sealed_saved_backpressure, test_sealed_reopen_no_gap, test_hole_limit, test_ctr_end,
 	  test_send_queue, test_window, test_retry, test_proof_ends_session, test_write_lost,
-	  test_invoke, test_invoke_busy, test_control_framing, test_control_response_body, test_control_failure, test_control_clean_end,
+	  test_invoke, test_invoke_busy, test_control_framing, test_vm_unpaired, test_control_response_body, test_control_failure, test_control_clean_end,
 	  test_board_commands, test_handover_node_id)
 #endif

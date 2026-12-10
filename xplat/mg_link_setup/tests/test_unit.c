@@ -822,6 +822,35 @@ static bool holds(const mglss_t *st, const mgls_credentials_t *c)
 	       (st->flags & MGLS_CRED_WIFI_SKIPPED);
 }
 
+static uint32_t crc32_ieee(const uint8_t *p, size_t n)
+{
+	uint32_t crc = 0xFFFFFFFFu;
+
+	while (n--) {
+		crc ^= *p++;
+		for (int k = 0; k < 8; k++) {
+			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+		}
+	}
+	return ~crc;
+}
+
+/* The loaded set's record rewritten as an earlier version's (version 1, CRC fixed up), the flags byte as given. */
+static void as_version_1(const mglss_t *st, uint8_t flags)
+{
+	uint8_t *rec = &fl.mem[st->cur * SLOT];
+	size_t len = MGLSS_HDR_LEN + st->access_len + st->refresh_len;
+	uint32_t crc;
+
+	rec[4] = flags;
+	rec[5] = 1;
+	crc = crc32_ieee(rec, len);
+	rec[len] = (uint8_t)crc;
+	rec[len + 1] = (uint8_t)(crc >> 8);
+	rec[len + 2] = (uint8_t)(crc >> 16);
+	rec[len + 3] = (uint8_t)(crc >> 24);
+}
+
 static bool other_slot_blank(const mglss_t *st)
 {
 	int other = st->cur == 0 ? 1 : 0;
@@ -1007,6 +1036,51 @@ static void test_store(void)
 	CHECK(mglss_commit(&st, &big) != 0 && holds(&st, &s1));
 }
 
+/* The id a stored set is for: its flags name it, kept with it, and a set from before (a version 1 record) is the
+ * homelink- id's; a set never goes by another (K's HKDF info and its tokens are that id's). */
+static void test_stored_node_id(void)
+{
+	static char a1[403], r1[1396];
+	static const uint8_t addr[6] = {0x02, 0x00, 0x00, 0xab, 0xcd, 0xef};
+	uint8_t k1[32];
+	mgls_credentials_t s1 = make_set(a1, sizeof(a1), r1, sizeof(r1), k1, 3);
+	mgls_config_t c;
+	mglss_t st;
+	char id[MGLS_ID_MAX + 1];
+
+	memset(&c, 0, sizeof(c));
+	c.bd_addr = addr;
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE, id) == 13 &&
+	      strcmp(id, "gadget-abcdef") == 0);
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) == 15 && strcmp(id, "homelink-abcdef") == 0);
+	c.node_id = "acme-123";   /* a board's own id: always that */
+	CHECK(mgls_stored_node_id(&c, 0, id) == 8 && strcmp(id, "acme-123") == 0);
+	c.node_id = NULL;
+	c.bd_addr = NULL;
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, id) < 0);   /* nothing to name it by */
+
+	memset(fl.mem, 0xFF, sizeof(fl.mem));
+	fl.ops_left = -1;
+	fl.reads_left = -1;
+	/* The flag goes into the record with the set and comes back at the next boot. */
+	s1.flags = MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED | MGLS_CRED_GADGET_NODE;
+	CHECK(mglss_load(&st, &FL) == 0 && mglss_flags(&st) == 0);
+	CHECK(mglss_commit(&st, &s1) == 0 && (mglss_flags(&st) & MGLS_CRED_GADGET_NODE));
+	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1) && (mglss_flags(&st) & MGLS_CRED_GADGET_NODE));
+	CHECK(fl.mem[st.cur * SLOT + 5] == 2);   /* version 2: its flags name its id */
+	/* An earlier version's record (version 1): still the gadget's set, the homelink- id's, never the gadget- id's
+	 * (its flags byte had no such meaning). */
+	as_version_1(&st, MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED | MGLS_CRED_GADGET_NODE);
+	CHECK(mglss_load(&st, &FL) == 0 && holds(&st, &s1));
+	CHECK((mglss_flags(&st) & (MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_GADGET_NODE)) == MGLS_CRED_SETUP_COMPLETE);
+	c.bd_addr = addr;
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "homelink-abcdef") == 0);
+	/* The next setup replaces it with a gadget- set. */
+	CHECK(mglss_commit(&st, &s1) == 0 && mglss_load(&st, &FL) == 0);
+	CHECK(mgls_stored_node_id(&c, mglss_flags(&st), id) > 0 && strcmp(id, "gadget-abcdef") == 0);
+	CHECK(mglss_erase(&st) == 0 && mglss_flags(&st) == 0);
+}
+
 #if defined(__GLIBC__) && (__GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 36)) /* no arc4random_buf before glibc 2.36 */
 #include <sys/random.h>
 static void arc4random_buf(void *buf, size_t n)
@@ -1079,6 +1153,7 @@ int main(void)
 	test_b64();
 	test_adv();
 	test_store();
+	test_stored_node_id();
 	test_init_hooks();
 	printf("  %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

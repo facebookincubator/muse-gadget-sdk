@@ -74,6 +74,11 @@ bool config_set_str(const char *key, const char *value) {
 bool config_get_node_id(char *out, size_t size) {
     return config_get_str("node_id", out, size) && out[0];
 }
+config_key_lookup_t config_read_node_id(char *out, size_t size) {
+    out[0] = '\0';
+    if (find("node_id") < 0) return CONFIG_KEY_NOT_FOUND;
+    return config_get_node_id(out, size) ? CONFIG_KEY_FOUND : CONFIG_KEY_LOOKUP_ERROR;
+}
 
 // Pairing credentials (identity.c: a set-up gadget that stored no node id).
 bool config_is_provisioned(void) {
