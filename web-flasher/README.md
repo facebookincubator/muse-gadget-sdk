@@ -36,11 +36,10 @@ NVS, answers `@sdk_token ok` and restarts with it; NVS survives updates from
 the page, so it's needed once per gadget. The firmware side is
 `esp32/main/sdk_token_console.h`: Muse boards take the command on their own
 console, other boards on the console UART and the chip's USB Serial/JTAG
-port. It's serial-only, so it can't be set over BLE. When the gadget stays silent
-on the port picked for **Send token to gadget**, the page tries the other ports
-of the same USB kind that the browser can already use (a multi-channel bridge
-such as the SenseCAP Watcher's CH342 shows two), and otherwise asks to pick
-the other port.
+port. It's serial-only, so it can't be set over BLE. The token goes only to
+the port picked for **Send token to gadget**. When the gadget stays silent
+there, the page asks to pick its other port: a multi-channel bridge such as
+the SenseCAP Watcher's CH342 shows two.
 
 The page keeps the token only until the tab closes, unless the maker ticks
 **Remember this token on this computer**

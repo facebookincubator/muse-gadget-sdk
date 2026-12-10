@@ -21,6 +21,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import { STRINGS } from "../i18n.js";
+
 const dir = new URL("../", import.meta.url);
 const html = await readFile(new URL("index.html", dir), "utf8");
 
@@ -89,7 +91,9 @@ globalThis.Option = class { constructor(text, value) { this.text = text; this.va
 // console answers ">status".
 const STATUS = { board: "Test board", device: { name: "MuseGadget-test", fw: "test", sleep: 0, brightness: 80, volume: 70, mic_gain: 30, speaker: true } };
 class SerialPort {
-  constructor() {
+  constructor(info = {}) {
+    this.info = info;
+    this.opens = 0;
     this.isOpen = false;
     this.opening = null;   // { resolve, reject } while open() waits
     this.closing = null;   // resolves a waiting close()
@@ -110,6 +114,7 @@ class SerialPort {
   get readable() { return this.isOpen ? this._readable : null; }
   get writable() { return this.isOpen ? this._writable : null; }
   open() {
+    this.opens++;
     return new Promise((resolve, reject) => {
       this.opening = {
         resolve: () => { this.opening = null; this.isOpen = true; resolve(); },
@@ -121,11 +126,12 @@ class SerialPort {
   close() {
     return new Promise((resolve) => { this.closing = () => { this.closing = null; this.isOpen = false; resolve(); }; });
   }
-  getInfo() { return {}; }
+  getInfo() { return this.info; }
 }
 
-// The port the user picks next, if any.
+// The port the user picks next, if any, and the ports the page may already use.
 const picks = [];
+let granted = [];
 let portRequests = 0;
 globalThis.SerialPort = SerialPort;
 globalThis.window = { localStorage: null, SerialPort, addEventListener() {} };
@@ -139,6 +145,7 @@ Object.defineProperty(globalThis, "navigator", {
         if (!picks.length) throw Object.assign(new Error("No port selected"), { name: "NotFoundError" });
         return picks.shift();
       },
+      getPorts: async () => granted,
     },
   },
 });
@@ -216,4 +223,31 @@ test("the card can't take a port while the token goes out", async (t) => {
   port.opening.reject(new Error("unplugged"));
   await sending;
   assert.equal(el("settings-connect").disabled, false);
+});
+
+test("a silent gadget's token goes to no other port", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  // Two gadgets on the chip's own USB (one VID:PID each), both used by this page before.
+  const usb = { usbVendorId: 0x303a, usbProductId: 0x1001 };
+  const picked = new SerialPort(usb);
+  const other = new SerialPort(usb);
+  granted = [picked, other];
+  t.after(() => { granted = []; });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  picks.push(picked);
+  let done = false;
+  const sending = el("send-token").click().then(() => { done = true; });
+  await until(() => picked.opening, "the token step opens the picked port");
+  picked.opening.resolve();
+  // The picked gadget never answers: past the 25 s the page waits for it.
+  for (let i = 0; i < 400 && !done; i++) {
+    t.mock.timers.tick(100);
+    for (let j = 0; j < 5; j++) await new Promise((resolve) => setImmediate(resolve));
+    picked.closing?.();
+    other.opening?.reject(new Error("not this one"));
+  }
+  await sending;
+  assert.equal(other.opens, 0, "the token went to a port the user didn't pick");
+  assert.equal(el("token-status").textContent, STRINGS.en["token.noAnswerTryOther"]);
 });
