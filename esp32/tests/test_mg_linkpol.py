@@ -35,8 +35,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also w
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
 ROOT = Path(__file__).resolve().parents[1]
-MG = ROOT / "components" / "muse_gadget_ble"
-
 CORE = ROOT.parent / "xplat/mg_ble_core"
 DRIVER = r"""
 #include <stdio.h>

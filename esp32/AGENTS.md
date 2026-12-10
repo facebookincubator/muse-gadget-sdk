@@ -1350,7 +1350,7 @@ its constants.
   `components/libopus` fetches at build time and builds; off by default, on in the Waveshare 1.75C's
   gadget overlay; 79 KB of flash, and the voice task's and the player's
   stacks 20 KB and 12 KB larger, in PSRAM: `MG_VOICE_ENCODER_STACK` in
-  `include/mg_voice.h`, which a board's own voice task adds too. Check a
+  `xplat/mg_ble_core/include/mg_voice.h`, which a board's own voice task adds too. Check a
   board with `>opus.bench` on the USB console before turning it on there:
   4.7 ms to encode and 1.7 ms to decode a 20 ms packet on the 1.75C, the
   stacks it measures, and `opus.bench=dump` for a desktop decoder;

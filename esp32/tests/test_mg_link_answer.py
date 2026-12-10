@@ -32,10 +32,9 @@ from host_child import run_child  # noqa: E402 (macOS's pipe deadlock: host_chil
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-MG = ROOT / "components" / "muse_gadget_ble"
-
-
 CORE = ROOT.parent / "xplat/mg_ble_core"
+
+
 class LinkAnswerCore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

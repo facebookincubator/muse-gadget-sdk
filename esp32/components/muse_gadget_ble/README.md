@@ -1118,7 +1118,7 @@ the frame format, decoding and drawing are the Wi-Fi path's;
 `main/mg_glue.c` registers this one as a `muse_video_transport_t`.
 
 - **Receive:** `mg_access` puts each Data write straight into a 64 KB ring in
-  PSRAM (`components/muse_vstream`, `CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER`), on the host
+  PSRAM (`xplat/muse_vstream`, `CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER`), on the host
   task. The decoder copies out one frame (`MG_VIDEO_FRAME_HEADER_LEN`-byte
   header, then the access unit) at a time; a bad header makes it search for
   the next one and flag that frame (`after_gap`). buffer_update (with frames

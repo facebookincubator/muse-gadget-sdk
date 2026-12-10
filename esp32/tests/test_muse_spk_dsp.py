@@ -40,7 +40,6 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
-MG = ROOT / 'components/muse_gadget_ble'
 CORE = ROOT.parent / 'xplat/mg_ble_core'
 RATE = 16000
 CEIL = round(32768 * 10 ** (-1 / 20))   # the limiter's -1 dBFS as a sample (29205)

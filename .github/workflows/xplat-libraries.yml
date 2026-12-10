@@ -51,10 +51,12 @@ jobs:
       - name: Install
         run: python -m pip install cryptography
 
-      # Each suite builds with plain cc: a strict -Werror build, the
-      # exported-symbol prefix check, and its tests at -O2 and under
-      # ASan + UBSan. mg_ble_core's checks that the core builds with only
-      # its host port; esp32.yml runs its behavior tests.
+      # Each suite builds with plain cc. The library suites run a strict
+      # -Werror build, the exported-symbol prefix check, and their tests at
+      # -O2 and under ASan + UBSan. mg_ble_core's only builds every core
+      # source but mg_opus.c with its host port (-Werror, two configurations)
+      # and checks that no platform header is included; esp32.yml runs its
+      # behavior tests.
       - name: Run tests
         env:
           LIBRARY: ${{ matrix.library }}
