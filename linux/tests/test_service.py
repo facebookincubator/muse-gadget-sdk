@@ -966,10 +966,12 @@ def _plain_service(executor):
 
 
 def _queued(service, executor, monkeypatch, command, params):
-    """Run a command the way a session's worker does, held after admission
-    until told to go on (queued behind another write): (go, thread, result)."""
+    """Run a command the way a session's worker does (the session's bound
+    callback, made as the session began), held after admission until told to
+    go on (queued behind another write): (go, thread, result)."""
     import threading
 
+    callback = service._bound_run_command(executor.generation)   # the session begins
     go, admitted, result = threading.Event(), threading.Event(), []
     real_run = executor.run
 
@@ -979,7 +981,7 @@ def _queued(service, executor, monkeypatch, command, params):
             go.wait(10)
         return real_run(*args, **kwargs)
     monkeypatch.setattr(executor, "run", held_run)
-    worker = threading.Thread(target=lambda: result.append(service.run_command(command, params)))
+    worker = threading.Thread(target=lambda: result.append(callback(command, params)))
     worker.start()
     assert admitted.wait(10)
     return go, worker, result
@@ -1023,6 +1025,38 @@ def test_a_continuation_queued_across_an_owner_change_leaves_the_next_owner_s_wr
     done = service.run_command("file.write", {"path": target, "data_b64": "bmV3", "offset": 3, "final": True})
     assert done["ok"], done
     assert (files / "f").read_bytes() == b"newnew"
+
+
+def test_a_command_an_override_holds_across_an_owner_change_writes_nothing(tmp_path):
+    # A Service whose run_command checks the command before handing it on
+    # (a command guard): the owner changes meanwhile.
+    import threading
+
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    checking, go = threading.Event(), threading.Event()
+
+    class Guarded(Service):
+        def run_command(self, name, params, timeout_ms=None):
+            checking.set()
+            go.wait(10)
+            return super().run_command(name, params, timeout_ms)
+
+    async def make():
+        return Guarded(identity=Identity("02:00:00:00:00:01"), executor=executor)
+    service = asyncio.run(make())
+    callback = service._bound_run_command(executor.generation)   # the old owner's session
+    result = []
+    worker = threading.Thread(target=lambda: result.append(
+        callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "final": True})))
+    worker.start()
+    assert checking.wait(10)
+    executor.release()   # the owner changes while the guard holds it
+    go.set()
+    worker.join(10)
+    assert not result[0]["ok"] and not (files / "f").exists()
 
 
 def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):

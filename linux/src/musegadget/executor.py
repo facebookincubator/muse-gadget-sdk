@@ -23,6 +23,7 @@ the device credentials. A command gets exactly the access that account has.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -63,6 +64,10 @@ MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Held while a file.write chunk runs (Executor.file_op).
 _FILE_WRITES = threading.Lock()
+# The executor's generation when the running command's session began, set by
+# the session's callback (Service): whatever the command waits for after that,
+# a write it carries touches nothing of a later owner's. None outside one.
+ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None)
 # Writes one Executor keeps in progress at once; past this, the oldest is
 # discarded (fileops removes its directory). Each holds 3 descriptors, so
 # fewer under a low descriptor limit (_upload_cap).
@@ -322,7 +327,9 @@ class Executor:
     def run(self, command: str, params: dict, timeout_ms: int | None = None, *,
             generation: int | None = None) -> dict:
         """Run one command; ``generation`` is the executor's when the command
-        was admitted (Service.run_command)."""
+        was admitted (by default ADMITTED, set for each session's commands)."""
+        if generation is None:
+            generation = ADMITTED.get()
         try:
             if command == "system.run":
                 return self.system_run(params, timeout_ms)

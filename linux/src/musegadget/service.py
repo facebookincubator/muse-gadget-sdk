@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from musegadget import (
     __version__, config, device_guide, error_report, muse_api, reaper, server_hosts, tls,
 )
-from musegadget.executor import Executor
+from musegadget.executor import ADMITTED, Executor
 from musegadget.identity import Identity
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, MAX_CONCURRENT_INVOKES, DeviceDescription, HttpStreamError,
@@ -257,13 +257,24 @@ class Service:
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
         """Handle one command from Muse. LinkSession calls this in a worker thread."""
-        # The executor's generation as the command is admitted, before it
-        # waits for anything: if the owner changes meanwhile, a write it
-        # carries touches nothing of the next owner's.
-        generation = getattr(self.executor, "generation", None)
-        if isinstance(generation, int) and not isinstance(generation, bool):
-            return self.executor.run(name, params, timeout_ms, generation=generation)
         return self.executor.run(name, params, timeout_ms)
+
+    def _bound_run_command(self, generation):
+        """run_command for one session's commands, carrying the executor's
+        generation as the session began (executor.ADMITTED): a command still
+        running after the owner changed, however long an override keeps it
+        before it reaches the executor, writes nothing of the next owner's."""
+        def run(name: str, params: dict, timeout_ms: int | None = None) -> dict:
+            token = ADMITTED.set(generation)
+            try:
+                return self.run_command(name, params, timeout_ms)
+            finally:
+                ADMITTED.reset(token)
+        return run
+
+    def _executor_generation(self):
+        generation = getattr(self.executor, "generation", None)
+        return generation if isinstance(generation, int) and not isinstance(generation, bool) else None
 
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:
         """Run one session until it ends or ``stop`` is set, and return how it ended.
@@ -280,7 +291,7 @@ class Service:
             vm_id=vm["vm_id"] or vm["vm_name"],
             vm_auth_token=vm["vm_auth_token"],
             device=self.describe(),
-            run_command=self.run_command,
+            run_command=self._bound_run_command(self._executor_generation()),
             invoke_slots=self._invoke_slots,
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])

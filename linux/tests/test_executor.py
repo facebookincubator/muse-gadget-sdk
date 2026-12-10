@@ -469,23 +469,22 @@ def _settled(ex, tmp_path, real):
 
 
 def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
-    import time as clock
-
     for i in range(10):
         assert ex.run("file.write", {"path": str(tmp_path / f"old{i}"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
+    unhung = threading.Event()
 
     def hung(op, params, pass_fds=()):
-        if op == "drop":   # a hung mount
-            clock.sleep(0.3)
+        if op == "drop":   # a hung mount, until the test lets it go
+            unhung.wait(30)
             raise OSError(errno.ETIMEDOUT, "timed out")
         return real(op, params, pass_fds)
     monkeypatch.setattr(ex, "_file_op", hung)
-    started = clock.monotonic()
     ex.release()   # an owner change
     assert not ex._uploads   # nothing of the last owner's stays
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
-    assert clock.monotonic() - started < 1.0   # ten hung removals take 3 s
+    assert not unhung.is_set()   # written while the removals still hang
+    unhung.set()
     _settled(ex, tmp_path, real)
 
 
@@ -632,17 +631,21 @@ def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     assert ex.run("file.write", {"path": str(tmp_path / "old"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
+    unhung, failed_once = threading.Event(), []
+
     def hung(op, params, pass_fds=()):
-        if op == "drop":   # a hung mount: the removal times out
-            clock.sleep(1.5)
+        if op == "drop":   # a hung mount: the first removal fails, the retry hangs
+            if failed_once:
+                unhung.wait(30)
+            failed_once.append(True)
             raise OSError(errno.ETIMEDOUT, "timed out")
         return real(op, params, pass_fds)
     monkeypatch.setattr(ex, "_file_op", hung)
     ex.close()   # the removal fails and is kept for later
     monkeypatch.setattr(executor, "_RETRY_S", 0.0, raising=False)   # due again at once
-    started = clock.monotonic()
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
-    assert clock.monotonic() - started < 1.0
+    assert not unhung.is_set()   # written while the retried removal still hangs
+    unhung.set()
     _settled(ex, tmp_path, real)
 
 

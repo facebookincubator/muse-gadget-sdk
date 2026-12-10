@@ -1336,6 +1336,63 @@ def test_a_mount_that_makes_files_writable_by_others_is_refused(tmp_path, servic
     assert not (usb / "new").exists() and not leftovers(usb)
 
 
+def test_a_lost_link_reply_then_a_consumer_that_removes_it_touches_nothing(tmp_path, service, monkeypatch):
+    # The link is made, the reply lost, and a consumer opens the file and
+    # removes its name before the write looks: whether it was published
+    # can't be told, so the consumer's open file keeps every byte.
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    target = drop / "new"
+    real_link = os.link
+    held = []
+
+    def link_then_consume(*args, **kwargs):
+        real_link(*args, **kwargs)
+        held.append(os.open(target, os.O_RDONLY))
+        os.unlink(target)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "link", link_then_consume)
+    service.send(request_for(target, final=False))
+    try:
+        with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+            service.send(request_for(target, offset=8))
+        os.lseek(held[0], 0, os.SEEK_SET)
+        assert os.read(held[0], 64) == b"contentscontents"
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def test_no_overwrite_onto_a_symlink_into_a_closed_directory_reports_the_collision(tmp_path, service):
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "real").write_bytes(b"x")
+    target = tmp_path / "link"
+    target.symlink_to(closed / "real")
+    closed.chmod(0)
+    try:
+        with pytest.raises(fileops.FileOpError, match="exists"):
+            service.send(request_for(target))
+    finally:
+        closed.chmod(0o700)
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_overwriting_a_symlink_into_a_closed_directory_takes_the_new_file_s_mode(tmp_path, service):
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "real").write_bytes(b"x")
+    target = tmp_path / "link"
+    target.symlink_to(closed / "real")
+    closed.chmod(0)
+    try:
+        assert service.send(request_for(target, overwrite=True))["complete"]
+    finally:
+        closed.chmod(0o700)
+    assert not target.is_symlink() and target.read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -1529,12 +1586,23 @@ def test_no_overwrite_other_link_errors_propagate(tmp_path, monkeypatch):
     assert not leftovers(tmp_path)
 
 
-@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO], ids=errno.errorcode.get)
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EROFS], ids=errno.errorcode.get)
 def test_no_overwrite_link_errors_that_may_pass_can_be_sent_again(tmp_path, monkeypatch, code):
     # Nothing was published, so the same chunk can be sent again.
     fail_link(monkeypatch, code)
     target = tmp_path / "new"
     with pytest.raises(fileops.NotWritten):
+        fileops.write(request_for(target))
+    assert not os.path.lexists(target)
+    assert not leftovers(tmp_path)
+
+
+def test_no_overwrite_link_io_error_with_no_target_is_final(tmp_path, monkeypatch):
+    # An I/O error may hide a link already made and taken away: whether it
+    # was published can't be told, so nothing is rolled back or retried.
+    fail_link(monkeypatch, errno.EIO)
+    target = tmp_path / "new"
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
         fileops.write(request_for(target))
     assert not os.path.lexists(target)
     assert not leftovers(tmp_path)

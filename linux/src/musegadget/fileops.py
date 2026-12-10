@@ -500,6 +500,10 @@ def _publish_without_link(parent: int, directory: int, tail: str, partial: str) 
         raise
 
 
+# Errors reading the replaced file's mode that may pass: retried rather than
+# giving the new file the default mode, which can be wider.
+_MAY_PASS = frozenset({errno.EIO, errno.ENOMEM, errno.ETIMEDOUT, errno.ESTALE})
+
 # Errors from the one rename or link that publishes a write which leave
 # nothing changed and may pass (a full disk or quota, an I/O error, a
 # read-only remount): the write is rolled back for the chunk to be sent again.
@@ -747,7 +751,7 @@ def _ready(writer: int, fd: int, offset: int) -> int:
     return size
 
 
-def _published(parent: int, directory: int, tail: str, partial: str, fd: int, by_link: bool):
+def _published(parent: int, directory: int, tail: str, partial: str, fd: int, by_link: bool, error: int):
     """Whether a rename or link that reported an error published the write's
     file (``fd``) anyway; None when that can't be told. Told by the file
     itself, not only the target's name, which a consumer can move at once: a
@@ -761,7 +765,10 @@ def _published(parent: int, directory: int, tail: str, partial: str, fd: int, by
             try:
                 return _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info)
             except FileNotFoundError:
-                return False
+                # After an I/O error the link may have been made and already
+                # taken away (a consumer that opened and removed it): can't
+                # tell. A full disk or quota made nothing.
+                return None if error == errno.EIO else False
         try:
             still = os.stat(partial, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
@@ -817,15 +824,18 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         # it can be run at once (no ETXTBSY), as when it was written in place.
         _close(writer)
         # Keep the permission bits of the file being replaced, such as 0600 or
-        # 0755, but not its setuid, setgid or sticky bits. A new file (none
-        # there, or not one that can be read) gets 0644, less the umask; any
-        # other error reading it is retried rather than widening its mode.
-        try:
-            mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
-        except OSError as exc:
-            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                raise
-            mode = 0o644 & ~umask
+        # 0755, but not its setuid, setgid or sticky bits. A new file gets
+        # 0644, less the umask; an error reading the replaced one's that may
+        # pass (_MAY_PASS) is retried rather than widening its mode.
+        mode = 0o644 & ~umask
+        if request.get("overwrite", True):   # without overwrite, nothing is there to keep
+            try:
+                mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
+            except OSError as exc:
+                if exc.errno in _MAY_PASS:
+                    raise
+                # Not there or not readable (a symlink into a directory this
+                # account can't search): the new file's mode, as before.
         # Made in the target itself, it takes no group or other write bit
         # before it is the target, so nobody else can change the bytes between
         # their hash and the rename; it is runnable the instant it lands. In
@@ -838,7 +848,7 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
     except _Unpublished as exc:
         # The server can carry out a rename or link whose reply was lost (NFS):
         # only a write that is certainly not published is rolled back.
-        published = _published(parent, directory, tail, _partial(name), fd, exc.by_link)
+        published = _published(parent, directory, tail, _partial(name), fd, exc.by_link, exc.cause.errno)
         if published is None:
             raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") \
                 from None
