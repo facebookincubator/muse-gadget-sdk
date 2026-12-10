@@ -18,6 +18,21 @@ Each license below is the one in that package's npm tarball.
 | [improv-wifi-serial-sdk](https://www.npmjs.com/package/improv-wifi-serial-sdk/v/2.8.0) | 2.8.0 | Apache-2.0 |
 | [tslib](https://www.npmjs.com/package/tslib/v/2.8.1) | 2.8.1 | 0BSD |
 
+## The flasher stubs (`stub_flasher_*.js`)
+
+The 12 `stub_flasher_*.js` modules are not Apache-2.0: they carry the flasher
+stub binaries esptool-js 0.6.0 includes (`src/targets/stub_flasher/*.json` at
+its [`v0.6.0` tag](https://github.com/espressif/esptool-js/tree/v0.6.0/src/targets/stub_flasher)),
+small programs the installer loads into the chip's RAM. Its README there says:
+they come from the [esptool](https://github.com/espressif/esptool) project,
+copied from its [v4.6.1 release](https://github.com/espressif/esptool/tree/v4.6.1/esptool/targets/stub_flasher),
+built from the source in [`flasher_stub`](https://github.com/espressif/esptool/tree/v4.6.1/flasher_stub);
+the stub is Copyright 2016 Cesanta Software Limited, 2016-2022 Espressif Systems
+(Shanghai) Co. Ltd., and licensed under GPL-2.0-or-later
+([`LICENSE-GPL-2.0`](LICENSE-GPL-2.0), as esptool ships it). The stub's source
+is also maintained at
+[espressif/esptool-legacy-flasher-stub](https://github.com/espressif/esptool-legacy-flasher-stub).
+
 ## lit 3.3.3
 
 ```

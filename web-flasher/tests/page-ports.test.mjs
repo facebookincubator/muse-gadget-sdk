@@ -91,9 +91,14 @@ globalThis.Option = class { constructor(text, value) { this.text = text; this.va
 const STATUS = { board: "Test board", device: { name: "MuseGadget-test", fw: "test", sleep: 0, brightness: 80, volume: 70, mic_gain: 30, speaker: true } };
 class SerialPort {
   constructor() {
+    this.version = "1.0.0";   // what the gadget answers ">version"
     this.isOpen = false;
     this.opening = null;   // { resolve, reject } while open() waits
     this.closing = null;   // resolves a waiting close()
+    this.streams();
+  }
+  // Each open gets new streams, as Web Serial gives.
+  streams() {
     this._readable = new ReadableStream({ start: (c) => { this.controller = c; } });
     let pending = "";
     this._writable = new WritableStream({
@@ -104,6 +109,7 @@ class SerialPort {
           const command = pending.slice(0, nl).trim();
           pending = pending.slice(nl + 1);
           if (command === ">status") this.controller.enqueue(new TextEncoder().encode(`@status ${JSON.stringify(STATUS)}\r\n`));
+          if (command === ">version") this.controller.enqueue(new TextEncoder().encode(`@version ${this.version}\r\n`));
         }
       },
     });
@@ -113,7 +119,7 @@ class SerialPort {
   open() {
     return new Promise((resolve, reject) => {
       this.opening = {
-        resolve: () => { this.opening = null; this.isOpen = true; resolve(); },
+        resolve: () => { this.opening = null; if (this.opened) this.streams(); this.opened = this.isOpen = true; resolve(); },
         reject: (error) => { this.opening = null; reject(error); },
       };
     });
@@ -151,6 +157,23 @@ globalThis.fetch = async (path) => {
   if (path.endsWith("/manifest.json")) return { json: async () => ({ version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 }) };
   throw new TypeError("not found");
 };
+
+// ESP Web Tools' install dialog, as far as flasher-hooks.js patches it (its
+// method and Lit state names), so the page's install hooks are installed.
+class InstallDialog {
+  async _initialize() {}
+  async _confirmInstall() {}
+  _startInstall() {}
+  _renderProgress() {}
+  _renderInstall() {}
+}
+for (const name of ["_state", "_installState"]) {
+  const slot = Symbol(name);
+  Object.defineProperty(InstallDialog.prototype, name, {
+    configurable: true, get() { return this[slot]; }, set(value) { this[slot] = value; },
+  });
+}
+globalThis.customElements = { whenDefined: async () => {}, get: (n) => (n === "ewt-install-dialog" ? InstallDialog : undefined) };
 
 // The page's module script.
 await import(new URL("page.js", dir));
@@ -248,4 +271,48 @@ test("the installer stays off until the selected board's manifest is in, and off
     assert.equal(el("install-activate").disabled, false, "the first board's manifest is in");
     assert.equal(el("install-status").textContent, "", "its error is gone");
   }
+});
+
+test("the version read back is the one the installer wrote, not an older manifest the page loaded", async (t) => {
+  // The page loaded the board's manifest for 1.0.0; a newer build (2.0.0) was
+  // published before the installer fetched its own manifest and wrote it.
+  const port = new SerialPort();
+  port.version = "0.9.0";
+  t.after(() => { port.opening?.resolve(); });
+  const opened = port.open({ baudRate: 115200 });
+  port.opening.resolve();
+  await opened;   // the dialog holds the port
+  const dialog = new InstallDialog();
+  dialog.port = port;
+  await dialog._initialize();
+  await dialog._confirmInstall();
+  dialog._manifest = { version: "2.0.0", min_flash_bytes: 4 * 1024 * 1024 };
+  dialog._startInstall(false);
+  dialog._installState = { state: "writing", details: { percentage: 100 }, manifest: dialog._manifest };
+  window.esploader = {
+    DETECTED_FLASH_SIZES: { 0x18: "16MB" },
+    readFlashId: async () => 0x180000,
+    flashSizeBytes: () => 16 * 1024 * 1024,
+    eraseFlash: async () => {},
+    writeFlash: async () => {},
+  };
+  await window.esploader.writeFlash({});
+  port.version = "2.0.0";
+  // The dialog lets the port go and closes.
+  port.isOpen = false;
+  const closing = Promise.all((documentListeners.closed ?? []).map((fn) => fn({ target: { localName: "ewt-install-dialog" } })));
+  await until(() => port.opening, "the page opens the port to read the version back");
+  port.opening.resolve();
+  for (let i = 0; i < 100 && !port.closing; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(port.closing, "the page reads the version and gives the port back");
+  port.closing();
+  const said = () => el("install-status").textContent;
+  for (let i = 0; i < 100 && !/runs|didn't take/.test(said()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  const status = said();
+  // The token step that follows a matching version: the gadget is unplugged.
+  for (let i = 0; i < 50 && !port.opening; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  port.opening?.reject(new Error("unplugged"));
+  await closing;
+  assert.match(status, /runs 2\.0\.0/);
+  assert.doesNotMatch(status, /didn't take/);
 });

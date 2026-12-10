@@ -24,7 +24,6 @@ import hashlib
 import importlib.util
 import io
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -172,15 +171,12 @@ class OtadataTest(unittest.TestCase):
             self.assertEqual(data[at + 32:at + 0x1000], b"\xff" * (0x1000 - 32))
 
     def test_every_slot_is_byte_for_byte_wg1200_dualboots(self) -> None:
-        # tools/wg1200_dualboot.sh's make_otadata_slot, run as the script runs it.
-        script = (ROOT / "tools/wg1200_dualboot.sh").read_text()
-        body = script[script.index("make_otadata_slot() {"):]
-        body = body[body.index("<< 'PY'\n") + len("<< 'PY'\n"):body.index("\nPY\n")]
-        with tempfile.TemporaryDirectory() as tmp:
-            for slot in (1, 0, -1):
-                out = Path(tmp) / f"otadata_{slot}.bin"
-                subprocess.run([sys.executable, "-", str(slot), str(out)], input=body, text=True, check=True)
-                self.assertEqual(boot.make_otadata(slot), out.read_bytes(), f"slot {slot}")
+        # The selectors tools/wg1200_dualboot.sh writes (tools/wg1200_unit.py's otadata_for).
+        unit_spec = importlib.util.spec_from_file_location("wg1200_unit", ROOT / "tools/wg1200_unit.py")
+        unit = importlib.util.module_from_spec(unit_spec)
+        unit_spec.loader.exec_module(unit)
+        for slot, name in ((1, "ota_1"), (0, "ota_0"), (-1, "factory")):
+            self.assertEqual(boot.make_otadata(slot), unit.otadata_for(name), f"slot {slot}")
 
     def test_the_bootloader_would_pick_the_slot_asked_for(self) -> None:
         self.assertEqual(boot.otadata_slot(boot.make_otadata(1)), 1)    # ota_1: Muse

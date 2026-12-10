@@ -21,8 +21,8 @@
 //   partitions: it publishes its esptool-js loader as window.esploader, so
 //   this checks in front of loader.eraseFlash() and loader.writeFlash(). It
 //   shows what writeFlash() throws as the error, but doesn't catch errors from
-//   eraseFlash(), so a board that fails the check skips the erase and the
-//   write throws. The minimum is min_flash_bytes of the manifest the dialog
+//   eraseFlash(), so a board that fails the check, or whose check can't be
+//   made, skips the erase and the write checks again and throws. The minimum is min_flash_bytes of the manifest the dialog
 //   installs (its _manifest), or before the dialog has one the page's
 //   (getSelection().minFlashBytes); without one, nothing is erased or
 //   written. A check is kept only for the minimum it was made against.
@@ -114,7 +114,14 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
           log("installer: this board is never erased; erase skipped");
           return;
         }
-        if (await checkFlash()) return;
+        // The dialog doesn't catch what eraseFlash() throws (it would stay on
+        // "Erasing"): a check that fails or can't be made skips the erase, and
+        // writeFlash() checks again and throws inside the dialog's handling.
+        const problem = await checkFlash().catch((error) => {
+          log(`installer: flash size check failed before the erase (${error?.message ?? error}); erase skipped`);
+          return error;
+        });
+        if (problem) return;
         onErase?.();
         return eraseFlash(...args);
       };

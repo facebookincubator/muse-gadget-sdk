@@ -143,7 +143,8 @@ def find_partition(parts: list[Partition], label: str) -> Partition:
 
 def make_otadata(slot: int) -> bytes:
     """The two otadata sectors that select an OTA slot, as tools/wg1200_dualboot.sh
-    writes them: slot 1 is ota_1 (Muse), 0 is ota_0, -1 is blank (factory)."""
+    (tools/wg1200_unit.py) writes them: slot 1 is ota_1 (Muse), 0 is ota_0, -1 is
+    blank (factory)."""
 
     def entry(seq: int) -> bytes:
         crc = binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF

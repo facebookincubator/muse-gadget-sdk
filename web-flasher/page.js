@@ -332,6 +332,10 @@ if (pacing) {
         log.add("install", "install confirmed");
       },
       onState: (state) => {
+        // Every install state carries the manifest the dialog installs: the
+        // version read back afterwards must be that one, even if the page
+        // loaded an older manifest before a new build was published.
+        if (installRun && state.manifest) installRun.manifest = state.manifest;
         const pct = state.state === "writing" ? Math.floor((state.details?.percentage ?? 0) / 10) * 10 : null;
         const line = pct === null ? `${state.state}: ${state.message}` : `writing: ${pct}%`;
         if (line !== lastLogged) {

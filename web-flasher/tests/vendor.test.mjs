@@ -42,11 +42,16 @@ test("the vendored ESP Web Tools files are the ones SOURCE.json pins", async () 
   const all = (await readdir(vendor)).sort();
   const files = all.filter((f) => f.endsWith(".js"));
   assert.deepEqual(all.filter((f) => !f.endsWith(".js")),
-    [".gitattributes", "LICENSE", "SOURCE.json", "THIRD_PARTY_LICENSES.md"]);
+    [".gitattributes", "LICENSE", "LICENSE-GPL-2.0", "SOURCE.json", "THIRD_PARTY_LICENSES.md"]);
   assert.deepEqual(files, Object.keys(source.files).sort());
   for (const file of files) assert.equal(sha256(await readFile(path.join(vendor, file))), source.files[file], file);
   assert.match(await readFile(path.join(vendor, "LICENSE"), "utf8"), /Apache License\s+Version 2\.0/);
-  assert.match(await readFile(path.join(vendor, "THIRD_PARTY_LICENSES.md"), "utf8"), /esptool-js/);
+  const notices = await readFile(path.join(vendor, "THIRD_PARTY_LICENSES.md"), "utf8");
+  assert.match(notices, /esptool-js/);
+  // The stub flashers it ships are GPL-2.0-or-later, with their source named and the license beside them.
+  const stubs = notices.slice(notices.indexOf("## The flasher stubs"));
+  for (const says of ["stub_flasher_*.js", "GPL-2.0-or-later", "/flasher_stub", "LICENSE-GPL-2.0"]) assert.ok(stubs.includes(says), says);
+  assert.match(await readFile(path.join(vendor, "LICENSE-GPL-2.0"), "utf8"), /GNU GENERAL PUBLIC LICENSE\s+Version 2/);
   // flasher-hooks.js patches this version's dialog.
   assert.match(html, new RegExp(`ESP Web Tools ${source.version.replace(/\./g, "\\.")}, vendored`));
   assert.match(await readFile(path.join(dir, "flasher-hooks.js"), "utf8"), new RegExp(`version ${source.version.replace(/\./g, "\\.")} works`));

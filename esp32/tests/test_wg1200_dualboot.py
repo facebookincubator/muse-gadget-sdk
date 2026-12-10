@@ -348,16 +348,19 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(len(self.read_regions()), 1)
         self.assertFalse(self.backup_dir.exists())
 
-    def test_signed_install_writes_only_the_signed_image_path(self) -> None:
+    def written_at(self, offset: int) -> bytes:
+        return (self.written / f"{offset:#08x}.bin").read_bytes()
+
+    def test_signed_install_writes_only_the_signed_image(self) -> None:
         result = self.run_script("install", PORT, WXM_SIGNING_KEY=str(self.key))
         self.assertEqual(result.returncode, 0, result.stderr)
-        signed = str(self.build_dir / "muse-gadget-signed.bin")
         self.assertEqual([c[0] for c in self.calls("espsecure")], ["sign_data", "verify_signature"])
         [write] = self.writes()
-        self.assertEqual(write[:2], [0x00C000, str(self.build_dir / "partition_table/partition-table.bin")])
-        self.assertEqual(write[2], 0x013000)
-        self.assertEqual((self.written / "0x013000.bin").read_bytes(), otadata((1, 2), (2, 2)))   # ota_1
-        self.assertEqual(write[4:], [0x820000, signed])
+        # The table, the image, then the selector: the unit boots ota_1 only once it is written.
+        self.assertEqual(write[::2], [0x00C000, 0x820000, 0x013000])
+        self.assertEqual(self.written_at(0xC000), partition_table(DUAL_BOOT))
+        self.assertEqual(self.written_at(0x820000), b"signed")
+        self.assertEqual(self.written_at(0x13000), otadata((1, 2), (2, 2)))   # ota_1
         self.assertNotIn("STUB-ESPSECURE-STDOUT", result.stdout)
         self.assertIn("STUB-ESPSECURE-STDOUT sign_data", result.stderr)
         self.assertIn("STUB-ESPSECURE-STDOUT verify_signature", result.stderr)
@@ -366,8 +369,8 @@ class Wg1200DualbootTest(unittest.TestCase):
         result = self.run_script("install", PORT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("espsecure"), [])
-        [write] = self.writes()
-        self.assertEqual(write[-2:], [0x820000, str(self.build_dir / "muse-gadget.bin")])
+        self.assertEqual(len(self.writes()), 1)
+        self.assertEqual(self.written_at(0x820000), b"unsigned")
 
     def test_install_writes_nothing_when_signing_or_verification_fails(self) -> None:
         for step in ("sign_data", "verify_signature"):
@@ -386,7 +389,7 @@ class Wg1200DualbootTest(unittest.TestCase):
                 result = self.run_script("install", PORT)
                 if fits:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(self.writes()[0][-2:], [0x820000, str(image)])
+                    self.assertEqual(self.written_at(0x820000), image.read_bytes())
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("ota_1", result.stderr)
@@ -582,7 +585,7 @@ class Wg1200DualbootTest(unittest.TestCase):
                 result = self.run_script("boot-weatherxm", PORT)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 [write] = self.writes()
-                self.assertEqual(write[0], 0x013000)
+                self.assertEqual(write[0::2], [0x013000])
                 want = b"\xff" * 0x2000 if slot == "factory" else otadata((3, 2), (2, 2))
                 self.assertEqual((self.written / "0x013000.bin").read_bytes(), want)
                 self.assertIn(f"switched to WeatherXM ({slot})", result.stdout)
@@ -636,6 +639,59 @@ class Wg1200DualbootTest(unittest.TestCase):
                 self.assertEqual(self.read_regions(), [])
                 self.assertEqual(self.writes(), [])
                 self.assertIn("not the WG1200's ESP32-S3", result.stderr)
+
+    def run_unit(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        """tools/wg1200_unit.py on its own, as another script might call it."""
+        full_env = {**os.environ, "PYTHONPATH": str(self.pythonpath), "STUB_LOG": str(self.log),
+                    "STUB_TABLE": str(self.table), "STUB_REGIONS": json.dumps(self.regions),
+                    "STUB_WRITTEN": str(self.written), "STUB_MAC": self.mac, **env}
+        return subprocess.run([sys.executable, str(ROOT / "tools/wg1200_unit.py"), *args],
+                              env=full_env, capture_output=True, text=True)
+
+    def test_the_unit_tool_checks_the_bytes_it_writes(self) -> None:
+        # Whatever ran before it (a rebuild replacing a file after the script's checks),
+        # it writes only a dual-boot table that fits its sector and an image that fits ota_1.
+        table, image = self.build_dir / "partition_table/partition-table.bin", self.build_dir / "muse-gadget.bin"
+        cases = {
+            "an image past ota_1": (partition_table(DUAL_BOOT), b"\xa5" * 0x400001),
+            "an empty image": (partition_table(DUAL_BOOT), b""),
+            "the stock table": (partition_table(STOCK), b"image"),
+            "a table past its sector": (partition_table(DUAL_BOOT) + b"\xa5", b"image"),
+        }
+        for name, (table_bytes, image_bytes) in cases.items():
+            with self.subTest(name):
+                self.log.write_text("")
+                table.write_bytes(table_bytes)
+                image.write_bytes(image_bytes)
+                result = self.run_unit("install", PORT, "460800", str(table), str(image), str(self.backup_dir))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("nothing written", result.stderr)
+                self.assertEqual(self.calls("esptool"), [])   # refused before connecting
+
+    def test_the_unit_tool_keeps_backups_out_of_the_checkout(self) -> None:
+        where = ROOT / f"refused-{os.getpid()}-{self.tmp.name}"
+        result = self.run_unit("backup", PORT, "460800", str(where))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside the checkout", result.stderr)
+        self.assertEqual(self.calls("esptool"), [])
+        self.assertFalse(where.exists())
+
+    def test_an_install_that_stopped_partway_can_be_run_again_with_the_same_backup(self) -> None:
+        self.stock_unit_running_ota_1()
+        self.assertEqual(self.run_script("backup", PORT).returncode, 0)
+        [saved] = self.backup_dir.iterdir()
+        # The connection dropped after the table (and, separately, after the selector too):
+        # ota_1 still holds the stock image the backup has.
+        for state, selector in (("only the table written", otadata((2, 2), (1, 2))),     # the unit's own
+                                ("table and selector written", otadata((1, 2), (2, 2)))):  # install's
+            with self.subTest(state):
+                self.log.write_text("")
+                self.table.write_bytes(partition_table(DUAL_BOOT))
+                self.flash(0x013000, selector)
+                result = self.run_script("install", PORT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"checked against the unit: {saved}", result.stdout)
+                self.assertEqual(len(self.writes()), 1)
 
     def test_backups_default_to_a_private_directory_outside_the_checkout(self) -> None:
         home = self.tmp / "home"
@@ -727,20 +783,18 @@ class BoardShHandoffTest(unittest.TestCase):
                         STUB_REGIONS=json.dumps({"0x820000": str(ota_1)}), PYTHONPATH=str(pythonpath),
                         STUB_WRITTEN=str(written))
 
-    def flashed_image(self, *command: str) -> str:
+    def flashed_image(self, *command: str) -> bytes:
         result = subprocess.run(["/bin/bash", *command], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        lines = [json.loads(line) for line in self.log.read_text().splitlines()]
-        [write] = [line[2:] for line in lines if line[:2] == ["esptool", "write_flash"]]
-        return write[write.index(0x820000) + 1]
+        return (Path(self.env["STUB_WRITTEN"]) / "0x820000.bin").read_bytes()
 
     def test_a_bench_flash_writes_the_bench_build(self) -> None:
         image = self.flashed_image(str(self.root / "tools/muse/board.sh"), "flash", "wg1200", PORT)
-        self.assertEqual(image, str(self.root / "build-muse-wxm-wg1200-bench/muse-gadget.bin"))
+        self.assertEqual(image, b"build-muse-wxm-wg1200-bench")
 
     def test_the_helper_on_its_own_installs_the_bench_build(self) -> None:
         image = self.flashed_image(str(self.root / "tools/wg1200_dualboot.sh"), "install", PORT)
-        self.assertEqual(image, str(self.root / "build-muse-wxm-wg1200-bench/muse-gadget.bin"))
+        self.assertEqual(image, b"build-muse-wxm-wg1200-bench")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ write: the unit that was checked is the unit that is written, even if the
 port's device name later moves to another board.
 
     wg1200_unit.py backup PORT BAUD BACKUP_DIR
-    wg1200_unit.py install PORT BAUD TABLE IMAGE BACKUP_DIR
+    wg1200_unit.py install PORT BAUD TABLE IMAGE BACKUP_DIR   (writes the selector last)
     wg1200_unit.py boot-weatherxm PORT BAUD
     wg1200_unit.py boot-muse PORT BAUD
     wg1200_unit.py check-table FILE [installed]     (a file; no unit)
@@ -63,7 +63,15 @@ BACKUP_NEEDS = {"mac.txt": 18, "partition-table.bin": TABLE_SIZE, "otadata.bin":
 
 
 class Stop(Exception):
-    """The command stops here; its message says why."""
+    """The command stops here; its message says why. written: the unit (or a backup
+    directory) may already hold part of what the command writes."""
+
+    def __init__(self, message: str, written: bool = False):
+        super().__init__(message)
+        self.written = written
+
+
+CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 # ---- The partition table ------------------------------------------------------------------
@@ -163,9 +171,11 @@ def write_sums(directory: Path) -> None:
         f"{hashlib.sha256((directory / n).read_bytes()).hexdigest()}  {n}\n" for n in names))
 
 
-def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes) -> str | None:
-    """None if directory is a complete backup of this chip holding this table and otadata
-    (ota_1 is checked on the unit), else why not."""
+def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes,
+                   new_table: bytes = b"", new_otadata: bytes = b"") -> str | None:
+    """None if directory is a complete backup of this chip whose table and otadata are the
+    unit's now (ota_1 is checked on the unit), else why not. A unit an install stopped
+    partway may already hold new_table or new_otadata there: its backup still counts."""
     try:
         listed = {}
         for line in (directory / "SHA256SUMS").read_text().splitlines():
@@ -181,8 +191,8 @@ def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes) -> s
         return f"no complete SHA256SUMS ({e.__class__.__name__})"
     if (directory / "mac.txt").read_text() != mac + "\n":
         return "it is another chip's (its mac.txt differs)"
-    for name, now in (("partition-table.bin", table), ("otadata.bin", otadata)):
-        if (directory / name).read_bytes() != now:
+    for name, now, new in (("partition-table.bin", table, new_table), ("otadata.bin", otadata, new_otadata)):
+        if (directory / name).read_bytes() != now and now != new:
             return f"its {name} isn't the unit's now"
     return None
 
@@ -249,7 +259,7 @@ class Unit:
             reset_chip(self.esp, "hard-reset")
             self.restarted = True
         except Exception as e:
-            raise Stop(f"writing to {self.port} failed partway ({e}); run the command again") from e
+            raise Stop(f"writing to {self.port} failed partway ({e}); run the command again", written=True) from e
 
     def close(self) -> None:
         """Restarts the unit out of its ROM loader (unless a write did) and lets the port go."""
@@ -279,6 +289,14 @@ class Unit:
 
 # ---- Commands --------------------------------------------------------------------------------
 
+def check_backup_dir(backup_dir: Path) -> None:
+    """Backups hold the unit's private certificate, NVS and NVS key: never in the
+    checkout, which gets committed, copied and shared."""
+    if backup_dir.resolve().is_relative_to(CHECKOUT):
+        raise Stop(f"BACKUP_DIR {backup_dir} is inside the checkout; keep the unit's backup outside it "
+                   "(default: ~/.local/share/muse-gadgets/wg1200-backups)")
+
+
 def backup(unit: Unit, backup_dir: Path) -> None:
     unit.check_layout()
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -296,22 +314,23 @@ def backup(unit: Unit, backup_dir: Path) -> None:
         try:
             data = unit.read(offset, size, name)
         except Stop as e:
-            raise Stop(f"{e}; incomplete backup left in {partial}") from e
+            raise Stop(f"{e}; incomplete backup left in {partial}", written=True) from e
         (partial / name).write_bytes(data)
     write_sums(partial)
     partial.rename(saved)
     print(f"Backup saved in {saved}")
 
 
-def verified_backup(unit: Unit, backup_dir: Path, table: bytes, otadata: bytes) -> Path | None:
+def verified_backup(unit: Unit, backup_dir: Path, table: bytes, otadata: bytes, new_table: bytes) -> Path | None:
     """The newest backup of this chip holding everything install writes as the unit holds
-    it now (its ota_1 checked on the unit), or None."""
+    it now (its ota_1 checked on the unit), or as an install that stopped partway left it,
+    or None."""
     mac = unit.mac()
     candidates = sorted((d for d in backup_dir.glob("*") if d.is_dir() and not d.name.endswith(".partial")),
                         key=lambda d: d.name, reverse=True) if backup_dir.is_dir() else []
     ota_1 = None   # the unit's ota_1 MD5, read once
     for directory in candidates:
-        problem = backup_problem(directory, mac, table, otadata)
+        problem = backup_problem(directory, mac, table, otadata, new_table, otadata_for("ota_1"))
         if problem is None:
             ota_1 = ota_1 or unit.md5(OTA_1_AT, APP_SIZE)
             if ota_1 == hashlib.md5((directory / "ota_1.bin").read_bytes()).hexdigest():
@@ -321,7 +340,17 @@ def verified_backup(unit: Unit, backup_dir: Path, table: bytes, otadata: bytes) 
     return None
 
 
-def install(unit: Unit, table_file: Path, image: Path, backup_dir: Path, script: str) -> None:
+def read_install_files(table_file: Path, image_file: Path) -> tuple[bytes, bytes]:
+    """The dual-boot table and the app image, read once: these bytes are checked and written."""
+    new_table, image = table_file.read_bytes(), image_file.read_bytes()
+    if len(new_table) > TABLE_SIZE or table_problem(new_table, installed=True):
+        raise Stop(f"{table_file} isn't the WG1200 dual-boot table, or is longer than its 4 KB sector")
+    if not 0 < len(image) <= APP_SIZE:
+        raise Stop(f"{image_file} is {len(image)} bytes; ota_1 holds 1 to {APP_SIZE} bytes")
+    return new_table, image
+
+
+def install(unit: Unit, new_table: bytes, image: bytes, backup_dir: Path, script: str) -> None:
     table = unit.check_layout()
     # What the unit boots now, and what install would overwrite in ota_1.
     otadata = unit.read(OTADATA_AT, OTADATA_SIZE, "otadata")
@@ -332,15 +361,15 @@ def install(unit: Unit, table_file: Path, image: Path, backup_dir: Path, script:
         if active == "ota_1":
             print(f"The unit runs {project or 'its firmware'} from ota_1: install replaces it with Muse, "
                   "and boot-weatherxm then boots ota_0 or factory.")
-        found = verified_backup(unit, backup_dir, table, otadata)
+        found = verified_backup(unit, backup_dir, table, otadata, new_table)
         if found is None:
             raise Stop(f"install overwrites ota_1 ({project or 'no app image'}), and no backup in {backup_dir} "
                        "holds this unit's ota_1, otadata and partition table as they are now. "
                        f"Run '{script} backup' first")
         print(f"Backup of everything install writes, checked against the unit: {found}")
-    print("Installing dual-boot partition table (0xC000), otadata -> ota_1 (0x13000), and Muse -> ota_1 "
-          f"(0x820000) on {unit.port}...")
-    unit.write([(TABLE_AT, str(table_file)), (OTADATA_AT, otadata_for("ota_1")), (OTA_1_AT, str(image))])
+    print("Installing dual-boot partition table (0xC000), Muse -> ota_1 (0x820000), and otadata -> ota_1 "
+          f"(0x13000, last) on {unit.port}...")
+    unit.write([(TABLE_AT, new_table), (OTA_1_AT, image), (OTADATA_AT, otadata_for("ota_1"))])
     print("Muse Gadget installed in ota_1 (0x820000); WeatherXM partitions (factory, ota_0, certs, NVS) untouched.")
 
 
@@ -372,21 +401,23 @@ def main(argv: list[str]) -> int:
         return 1 if problem else 0
     unit = None
     try:
+        if command == "backup":
+            check_backup_dir(Path(args[2]))
+        elif command == "install":
+            files = read_install_files(Path(args[2]), Path(args[3]))
+        elif command not in ("boot-weatherxm", "boot-muse"):
+            raise Stop(f"no command {command}")
         unit = Unit(args[0], int(args[1]))
         if command == "backup":
             backup(unit, Path(args[2]))
         elif command == "install":
-            install(unit, Path(args[2]), Path(args[3]), Path(args[4]), os.environ.get("WG1200_SCRIPT", "wg1200_dualboot.sh"))
+            install(unit, *files, Path(args[4]), os.environ.get("WG1200_SCRIPT", "wg1200_dualboot.sh"))
         elif command == "boot-weatherxm":
             boot_weatherxm(unit)
-        elif command == "boot-muse":
-            boot_muse(unit)
         else:
-            raise Stop(f"no command {command}")
+            boot_muse(unit)
     except Stop as e:
-        message = str(e)
-        written = "partway" in message or "incomplete backup" in message
-        print(f"Error: {message}{'' if written else '; nothing written'}.", file=sys.stderr)
+        print(f"Error: {e}{'' if e.written else '; nothing written'}.", file=sys.stderr)
         return 1
     finally:
         if unit is not None:

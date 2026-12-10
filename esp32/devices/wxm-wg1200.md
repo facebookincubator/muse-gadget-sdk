@@ -175,11 +175,13 @@ longest), with the chip's MAC address in `mac.txt` and every file's SHA-256 in
 The backup holds everything `install` writes. When `ota_1` doesn't hold Muse,
 `install` uses the newest backup made from this chip (its MAC address, saved
 in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
-`otadata` are the unit's now, and whose `ota_1.bin` the unit's `ota_1` passes
-`esptool verify_flash` against; with none, it writes nothing. A unit that updated since its backup needs a new one. If the unit
-runs WeatherXM from `ota_1` (its last update went there), `install` says so:
-Muse replaces that image, and `boot-weatherxm` then boots `ota_0` or
-`factory`.
+`otadata` are the unit's now, and whose `ota_1.bin` has the same MD5 as the
+unit's `ota_1`; with none, it writes nothing. A unit that updated since its
+backup needs a new one. `install` writes the table, then `ota_1`, then the
+boot selector; if it stops partway, run it again: the same backup still
+counts. If the unit runs WeatherXM from `ota_1` (its last update went there),
+`install` says so: Muse replaces that image, and `boot-weatherxm` then boots
+`ota_0` or `factory`.
 
 The script has no restore command. To undo an install, write that backup's
 `partition-table.bin`, `otadata.bin` and `ota_1.bin` back to `0x00C000`,

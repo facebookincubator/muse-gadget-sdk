@@ -49,25 +49,18 @@ function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true
   return { calls, loader, port, selection };
 }
 
-for (const retry of ["eraseFlash", "writeFlash"]) {
-  test(`failed erase capacity read is retried before ${retry}`, async () => {
-    const { calls, loader } = fixture({ failures: 1 });
-    await assert.rejects(loader.eraseFlash(), /chip ID read failed/);
-    if (retry === "writeFlash") {
-      await assert.rejects(loader.writeFlash({}), /needs 4 MB.*has 1 MB/);
-    } else {
-      await loader.eraseFlash();
-    }
-    assert.equal(calls.reads, 2);
-    assert.deepEqual(calls.erases, []);
-    assert.deepEqual(calls.writes, []);
-    assert.deepEqual(calls.installed, []);
-  });
-}
+test("a failed capacity read before the erase skips it without throwing, and the write checks again", async () => {
+  // The dialog doesn't catch eraseFlash(): a throw there would leave it on "Erasing".
+  const { calls, loader } = fixture({ failures: 1 });
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /needs 4 MB.*has 1 MB/);
+  assert.equal(calls.reads, 2);
+  assert.deepEqual([calls.erases, calls.writes, calls.installed, calls.erasing], [[], [], [], 0]);
+});
 
 test("repeated read failures never allow an erase or write", async () => {
   const { calls, loader } = fixture({ failures: Infinity });
-  await assert.rejects(loader.eraseFlash(), /chip ID read failed/);
+  await loader.eraseFlash();
   await assert.rejects(loader.writeFlash({}), /chip ID read failed/);
   assert.equal(calls.reads, 2);
   assert.deepEqual(calls.erases, []);
