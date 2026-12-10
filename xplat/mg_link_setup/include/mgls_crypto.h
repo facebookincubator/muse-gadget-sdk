@@ -66,7 +66,7 @@ typedef struct {
 int mglsc_init(int (*rng)(void *ctx, uint8_t *out, size_t len), void *ctx);
 
 int mglsc_sha256(const uint8_t *data, size_t len, uint8_t out[MGLSC_HASH_LEN]);
-/* The same incrementally (a streaming HMAC: portable/mg_device_session's
+/* The same incrementally (a streaming HMAC: xplat/mg_device_session's
  * sealed tag with MGSEAL_EXT_SHA): init, any number of updates, then final,
  * which writes the digest and wipes (or releases) the context, on failure
  * too. After a failed update, final still releases it and fails. */

@@ -488,7 +488,7 @@ python3 tools/muse/avatar.py --status           # host selection, checked builds
 
 It checks the board, asks their Muse for the renderer through the board,
 checks it on the host and builds the firmware with it in a copy of the tree
-(with the `portable/`, `protocols/` and `xplat/` beside it that the build reads),
+(with the `protocols/` and `xplat/` beside it that the build reads),
 and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
@@ -1690,7 +1690,7 @@ its constants.
   streams), sending ServiceRequestEnvelopes through `mg_ble_session_*` instead
   of TLS. Its shared senders (`send_json_body_chunk`, `control_tx_step`,
   `req_pump_tx`) are templates over the session type: keep Wi-Fi's
-  `ClientSession` path unchanged. The seal is `../portable/mg_device_session`'s,
+  `ClientSession` path unchanged. The seal is `../xplat/mg_device_session`'s,
   built from there unchanged (`mg_seal_crypto.c` is its crypto glue): change
   it there first. Link setup stores node_id with K and the pair in one
   commit (every gadget setup, with a proof key or without), and that stored
@@ -1724,7 +1724,7 @@ its constants.
   under a counter it has already sent;
   reset and the token proof's clear erase node_id with the rest. Wi-Fi
   gadget builds (BLE audio without the standalone option) run a
-  credentials-only device session instead: `../portable/mg_device_session`'s
+  credentials-only device session instead: `../xplat/mg_device_session`'s
   layer 2 under `mg_proto.c` (`cfg.creds_session`), hello, sealed
   credentials and credentials_update only, caps `[10 FE 89 caps]` with
   sealed, and client_refreshes only while the gadget holds no Wi-Fi
@@ -3747,7 +3747,7 @@ without their runtimes, set `HOST_SANITIZERS=` (empty) to build them without;
 another value picks other sanitizers (race and UBSan-only tests keep their own,
 on or off with it). Every harness takes its flags from
 `tests/host_sanitizers.py` (`test_host_sanitizers` fails on one written
-anywhere else), and the Zephyr and portable host suites read it too.
+anywhere else), and the Zephyr and xplat library host suites read it too.
 
 A test that feeds its driver input passes it through a temporary file
 (`tests/host_child.py`): on macOS, feeding it through a pipe can deadlock
@@ -3774,8 +3774,8 @@ mirror viewer's PySide6 and numpy, pyserial); check the summary for
    the simulator, cJSON and ESP-IDF set up so nothing skips; `IDF_EXPORT` or
    `IDF_PATH` names ESP-IDF, `VERIFY_PY` a Python with the tests' packages; it
    prints every skip and fails on any, as on a setup failure; a simulator that
-   doesn't build fails it). It covers the Zephyr and portable checks the
-   ESP32 suite holds too, so run it for pushes that touch `portable/`,
+   doesn't build fails it). It covers the Zephyr and xplat library checks the
+   ESP32 suite holds too, so run it for pushes that touch `xplat/`,
    `protocols/` or `zephyr/` as well.
 3. If you flashed, the boot log reaches `starting`, and the log shows no
    panic or reboot loop.

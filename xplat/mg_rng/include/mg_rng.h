@@ -60,7 +60,7 @@
  * once seeded, goes on (its seed came from samples that passed).
  *
  * No static RAM: everything is in mgrng_t (rv32: 272 bytes). Uses
- * mglsc_hmac_sha256 (portable/mg_link_setup's crypto backend). Main loop
+ * mglsc_hmac_sha256 (xplat/mg_link_setup's crypto backend). Main loop
  * only; not reentrant.
  */
 #ifndef MG_RNG_H

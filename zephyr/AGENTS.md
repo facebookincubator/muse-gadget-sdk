@@ -45,7 +45,7 @@ is plaintext musegadgets.
 | `src/mg_setup_store.c` | What setup stores: tokens, proof key K and the commit record in settings (ZMS), boot recovery |
 | `src/mg_token_proof.c` | mg_command_token_proof (34): challenge, response, confirm, result, clear |
 | `src/mg_vm_session.c` | mg_command_session (0x89), the device side: hello gating, credentials (sealed only), state, data fragments, credit, credentials_update |
-| `src/mg_seal_crypto.c` | The shared seal's two crypto calls (`../portable/mg_device_session`) on PSA |
+| `src/mg_seal_crypto.c` | The shared seal's two crypto calls (`../xplat/mg_device_session`) on PSA |
 | `src/mg_vm_link.c` | The gadget's end of its VM session: POST /link-control, link.register, link.invoke -> link.result, link.heartbeat |
 | `src/mg_vm_commands.c` | The board's device commands (device.health, device.led) and the identity it registers with |
 | `src/mg_envelope.c` | ServiceRequest/ResponseEnvelopes and service frames, byte for byte as `esp32/components/noise_core` (ServiceCodec.cpp) |
@@ -690,7 +690,7 @@ supersedes.
   encrypted link: the gadget echoes the flag in its hello and sends the
   credentials sealed (`mg_session_flag_sealed`, total_len the sealed
   length) under keys from K, the proof's nonces and the node id, with the
-  shared seal `../portable/mg_device_session` (vendored unchanged; its
+  shared seal `../xplat/mg_device_session` (vendored unchanged; its
   `mglsc_hmac_sha256` / `mglsc_ct_equal` come from `src/mg_seal_crypto.c` on
   PSA). **One sealed session per proof**: the nonces are taken once
   (`mg_token_proof_take_nonces()`), so a second sealed hello before a new
@@ -2298,7 +2298,8 @@ toolchain as an image for an x86-64 Linux host that has no Zephyr setup:
 
 ```sh
 docker build -t mgzephyr86 tests/docker
-tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat | \
+tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat esp32/main \
+  esp32/tests/vectors/link_pairing_v5.json | \
   docker run -i --rm -v "$HOME/zephyrproject:/zp" \
   -e ZEPHYR_BASE=/zp/zephyr -e BSIM_OUT_PATH=/zp/tools/bsim \
   -e BSIM_COMPONENTS_PATH=/zp/tools/bsim/components -w /zp mgzephyr86 \

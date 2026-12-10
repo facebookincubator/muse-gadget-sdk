@@ -1560,7 +1560,7 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   app refreshes the pair and writes it back).
 - **Wi-Fi gadgets** (BLE audio without `CONFIG_MUSE_GADGET_BLE_STANDALONE`)
   have no VM session over BLE; they run a credentials-only device session,
-  `../../../portable/mg_device_session` layer 2 built from there unchanged,
+  `../../../xplat/mg_device_session` layer 2 built from there unchanged,
   under `mg_proto.c` (`cfg.creds_session`, about 100 bytes allocated at
   init): caps sealed, plus client_refreshes while the gadget holds no Wi-Fi
   credentials (asked at each request_status: with Wi-Fi it refreshes its
@@ -1581,7 +1581,7 @@ is decoded and dispatched as a Wi-Fi gadget dispatches what Noise opened.
   the credentials go sealed (`mg_session_flag_sealed`, total_len the sealed
   length: counter, ciphertext, 16-byte tag) under keys from K, the matching
   proof's nonces and the node id, with the shared seal
-  (`../../../portable/mg_device_session`, `mg_session_seal.c`, built from
+  (`../../../xplat/mg_device_session`, `mg_session_seal.c`, built from
   there unchanged; `mg_seal_crypto.c` gives it HMAC-SHA256 and a
   constant-time compare on this component's PSA code). The nonces are taken
   after every other check, so a refused hello never spends a proof, and only

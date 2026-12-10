@@ -113,7 +113,7 @@ void mgtp_rx(mgtp_t *t, const uint8_t *payload, size_t len);
 /* A matching proof ran on this connection. */
 bool mgtp_matched(const mgtp_t *t);
 /* The matching proof's nonces, ONCE: the device session's seal derives its
- * keys from them (portable/mg_device_session), and one proof may key one
+ * keys from them (xplat/mg_device_session), and one proof may key one
  * sealed session only (a second session under the same proof would reuse
  * its keystream). The first call after a match copies them out and wipes
  * them; every later call returns false until a new challenge matches. Also

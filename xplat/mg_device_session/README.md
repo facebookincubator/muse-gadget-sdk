@@ -14,19 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# portable/mg_device_session: sealed device-session credentials
+# xplat/mg_device_session: sealed device-session credentials
 
 The gadget's side of `mg_command_session`'s credentials (`protocols/mgcommands.h`,
 Sealed credentials): after a matching token proof, the device
 hands its own device credentials to a Muse app sealed under the proof key K,
 and stores a refreshed pair the app writes back. One implementation for every
-gadget, vendored unchanged like `portable/mg_link_setup` (whose crypto backend
+gadget, vendored unchanged like `xplat/mg_link_setup` (whose crypto backend
 and token proof it uses).
 
 | Layer | Files | Who uses it |
 |---|---|---|
-| 1. The seal | `include/mg_session_seal.h`, `src/mg_session_seal.c` | every gadget: the boards with their own session code (ESP32, Zephyr) use only this |
-| 2. The device session | `include/mg_device_session.h`, `src/mg_device_session.c` | credentials-only gadgets (a board with no session code of its own): hello, credentials, credentials_update, sealed data's rules, the refusals and deferral, through a port; with `MGDS_DATA=1` (default 0, experimental) also the VM session's data path (e.g. a watch face showing the user's avatar) |
+| 1. The seal | `include/mg_session_seal.h`, `src/mg_session_seal.c` | every gadget; Zephyr, which has its own session code, uses only this |
+| 2. The device session | `include/mg_device_session.h`, `src/mg_device_session.c` | credentials-only gadgets (a board with no session code of its own, and the ESP32's Wi-Fi gadgets): hello, credentials, credentials_update, sealed data's rules, the refusals and deferral, through a port; with `MGDS_DATA=1` (default 0, experimental) also the VM session's data path (e.g. a watch face showing the user's avatar) |
 
 ## Layer 1
 
@@ -53,7 +53,7 @@ counter was taken; layer 2 and the boards with their own session code
 (ESP32) run the same one.
 
 The nonces come from the token proof: `mgtp_take_nonces()`
-(`portable/mg_link_setup`, `mg_token_proof.h`) hands out the matching
+(`xplat/mg_link_setup`, `mg_token_proof.h`) hands out the matching
 proof's client and device nonces **once** and wipes them; it returns false
 before a match, after a take, and after a new challenge or a reset. **One
 token proof keys one sealed session**: the keys depend only on K, the nonces
@@ -68,11 +68,11 @@ Cost (rv32, -Os, builtin backend): no RAM of its own; the stack of one
 `mglsc_hmac_sha256` call, plus ~0.2 KB for `mgseal_tag_stream()`. The
 streaming tag carries a small SHA-256 of its own; `-DMGSEAL_EXT_SHA=1` hashes
 with the backend's incremental SHA-256 instead (`mglsc_sha256_init` /
-`_update` / `_final`, in `portable/mg_link_setup` from the same commit):
+`_update` / `_final`, in `xplat/mg_link_setup` from the same commit):
 the seal object 2,582 -> 1,616 B on rv32imc_zba_zbb_zbc_zbs (2,800 -> 1,752
 on rv32imac) for 84 B of backend wrappers, about 0.9 KB less per board, the
 same bytes out (the runner checks the vectors and layer 2 both ways, and on
-PSA). A board that links `portable/mg_link_setup`'s backend sets it, so SHA-256 is compiled once; the default (0)
+PSA). A board that links `xplat/mg_link_setup`'s backend sets it, so SHA-256 is compiled once; the default (0)
 is for ports whose seal backend has only the two primitives (the ESP32's) or whose backend SHA-256 costs more (the
 Zephyr port, on PSA). `-DMGSEAL_STREAM=0` leaves the
 streaming tag out.
@@ -430,7 +430,7 @@ per 64 bytes (with `MGDS_KEEP_KEYS=0`, two key derivations more).
 
 ## Tests
 
-    portable/mg_device_session/tests/run.sh
+    xplat/mg_device_session/tests/run.sh
 
 A strict `-Werror` build (the warning set of `mg_link_setup`), the
 exported-symbol prefix check, the seal vectors byte for byte at `-O2` and

@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-/* Host tests for portable/mg_rng (tests/run.sh): the HMAC-DRBG against NIST CAVP's HMAC_DRBG SHA-256 vector, the
+/* Host tests for xplat/mg_rng (tests/run.sh): the HMAC-DRBG against NIST CAVP's HMAC_DRBG SHA-256 vector, the
  * health tests' cutoffs and trips, the startup test, the cold (factory) seed, the warm (seeded-record) boot, the
  * forward writes (before the first output; coalesced after outputs), a failed store at every step, a failed
  * conditioning, a corrupt record, pull ports, and the reseed. The core is included so its static DRBG can be driven

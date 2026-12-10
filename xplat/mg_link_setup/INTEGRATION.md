@@ -87,7 +87,7 @@ no CSR or other privileged instructions, no floating point.
 | `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll), < 0 failed (the message is dropped; a failed prompt or confirmation disconnects) |
 | `disconnect(ctx)` | end the connection (the reference's delayed disconnects after errors and timeouts) |
 | `random(ctx, out, len)` | a CSPRNG (hardware TRNG, or a DRBG seeded from one). Device nonces, the token proof's nonces and, on the builtin backend, P-256 key generation and Z randomization. 0 on success |
-| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `portable/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
+| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
 | `erase(ctx)` | erase the set (encrypted `unpair` on a confirmed session); NULL answers `error_storage` |
 | `sdk_token(ctx, &len)` | the SDK token (`mgst_...`, at most `MGLS_SDK_TOKEN_MAX` = 96 chars) or NULL. Keep it out of the repository: a build-config fragment kept outside it, or written once by a provisioning tool |
 | `event(ctx, ev)` | `MGLS_EV_*`, section 5 |
@@ -100,7 +100,7 @@ advertising; called after the result 1 went out). `get_k()` runs twice per
 proof: at the challenge and at the confirm (the confirm's MAC is computed
 from the pending nonces when it arrives). `mgtp_take_nonces()` hands the
 matching proof's nonces to the device session's seal
-(`portable/mg_device_session`) once, and wipes them: one proof keys one
+(`xplat/mg_device_session`) once, and wipes them: one proof keys one
 sealed session, never two (a second would reuse the keystream).
 
 ## 4. GATT and advertising

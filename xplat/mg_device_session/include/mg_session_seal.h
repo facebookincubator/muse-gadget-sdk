@@ -29,9 +29,9 @@ extern "C" {
  * The sealed device session (protocols/mgcommands.h, Device session, "Sealed
  * credentials" and "Sealed data"): its credentials, credentials_update,
  * credentials_saved and data messages.
- * Layer 1 of portable/mg_device_session: the keys, the keystream, the tag and
+ * Layer 1 of xplat/mg_device_session: the keys, the keystream, the tag and
  * the counter check. Built on the token proof's crypto backend
- * (portable/mg_link_setup, mglsc_hmac_sha256); the streaming tag adds a small
+ * (xplat/mg_link_setup, mglsc_hmac_sha256); the streaming tag adds a small
  * incremental SHA-256 of its own (MGSEAL_STREAM), or with MGSEAL_EXT_SHA uses
  * the backend's (mglsc_sha256_init / _update / _final).
  *
@@ -48,7 +48,7 @@ extern "C" {
  * credentials_update and the client's data. Each direction has one counter,
  * shared by every sealed message in it: it starts at 0 after every sealed
  * hello and goes up by one per sealed message; a receiver takes only the next
- * one. K and the nonces are the token proof's (portable/mg_link_setup).
+ * one. K and the nonces are the token proof's (xplat/mg_link_setup).
  * Vectors: protocols/test-vectors/mg-session-seal-v1.json (sealed_data: data
  * both ways interleaved with credentials and a credentials_update).
  *
@@ -87,7 +87,7 @@ extern "C" {
 /* 1: mgseal_tag_stream() hashes with the crypto backend's incremental SHA-256
  * (mglsc_sha256_init / _update / _final) instead of its own copy: about
  * 0.7-1.0 KB less code, the same bytes out. A board that links
- * portable/mg_link_setup's backend (builtin or PSA) sets it, so SHA-256 is
+ * xplat/mg_link_setup's backend (builtin or PSA) sets it, so SHA-256 is
  * compiled once. 0 (the default): its own copy, for a port whose seal backend
  * offers only the two primitives (the ESP32's), or where the
  * backend's SHA-256 costs more than the copy (the Zephyr port, on PSA). */

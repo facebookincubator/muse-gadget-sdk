@@ -828,6 +828,12 @@ their upstream licenses:
   regression corpus, holds frames of an x264 encode of Big Buck Bunny
   (c) 2008 Blender Foundation, CC BY 3.0; see its
   [`README.md`](tests/vectors/h264/regress/README.md).
+- [`../xplat/mg_link_setup/third_party/micro-ecc`](../xplat/mg_link_setup/third_party/micro-ecc),
+  the P-256 code that `tests/test_muse_passcode.py` builds with
+  `xplat/mg_link_setup`'s builtin crypto backend (the firmware doesn't build
+  it), is kmackay/micro-ecc at `541b3a78`, BSD-2-Clause under Kenneth
+  MacKay's copyright. See
+  [`LICENSE.txt`](../xplat/mg_link_setup/third_party/micro-ecc/LICENSE.txt).
 
 - The OLIGHKER [`card_font.h`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h)
   and [`epd420_cjk.bin`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin)

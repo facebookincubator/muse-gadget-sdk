@@ -29,7 +29,7 @@
  * Sealed credentials (mgcommands.h, Sealed credentials): a hello with mg_session_hello_flag_sealed needs no
  * encrypted link; the credentials go sealed under keys from K, the matching
  * token proof's nonces (taken once: one sealed session per proof) and the
- * node id, with the shared seal (portable/mg_device_session,
+ * node id, with the shared seal (xplat/mg_device_session,
  * mg_session_seal.c, vendored unchanged), and that session takes only sealed
  * credentials_updates, each with the next counter.
  *

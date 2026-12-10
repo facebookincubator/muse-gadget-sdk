@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Host tests for portable/mg_rng, with plain cc: a strict build (-Werror, mg_link_setup's -W set), the exported-symbol
+# Host tests for xplat/mg_rng, with plain cc: a strict build (-Werror, mg_link_setup's -W set), the exported-symbol
 # prefix check, and tests/test_rng.c (the CAVP HMAC-DRBG vector, the health
 # tests, the cold and warm seeds, the forward writes and their failures) at -O2 and under ASan + UBSan, on the builtin
 # crypto backend and, when mbedcrypto is installed (pkg-config), on PSA.
@@ -22,7 +22,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
-LS="$REPO/portable/mg_link_setup"
+LS="$REPO/xplat/mg_link_setup"
 B="$HERE/build"
 CC="${CC:-cc}"
 mkdir -p "$B"

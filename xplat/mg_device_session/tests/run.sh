@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Host tests for portable/mg_device_session, with plain cc:
+# Host tests for xplat/mg_device_session, with plain cc:
 #   tests/run.sh          strict build (-Werror, the -W set of mg_link_setup),
 #                         the exported-symbol prefix check, the seal vectors
 #                         (-O2, ASan + UBSan, with the backend's SHA-256
@@ -31,7 +31,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
-LS="$REPO/portable/mg_link_setup"
+LS="$REPO/xplat/mg_link_setup"
 B="$HERE/build"
 CC="${CC:-cc}"
 mkdir -p "$B"
