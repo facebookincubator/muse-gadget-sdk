@@ -859,6 +859,24 @@ menu "ESP32 Device SDK"
 
     endchoice
 
+    config HOMEHUB_WAKE_WORD
+        bool "Hands-free wake word (Jarvis) via ESP-SR WakeNet"
+        depends on HOMEHUB_VOICE && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            Listen for "Jarvis" on the microphone and start a voice turn
+            without the button, using ESP-SR WakeNet and the prebuilt
+            wn9_jarvis_tts model (no training, runs on-chip). The turn ends
+            after about 2 s of silence, or at the 15 s cap. The button still
+            works for push-to-talk. Listening pauses while muted and before
+            the device is paired. Needs the espressif/esp-sr component and
+            the "model" partition holding the wake-word model (select
+            CONFIG_SR_WN_WN9_JARVIS_TTS). Meant for boards whose audio front
+            end already does AEC, noise suppression and AGC (the reSpeaker
+            XVF3800's XMOS), so no ESP-SR AFE is used: WakeNet runs directly
+            on the 16 kHz mic stream. Not with the musegadgets BLE audio
+            server: wake-word turns always go to Muse over Wi-Fi.
+
     config HOMEHUB_SENSECAP_SENSORS
         bool "SenseCAP Indicator air sensors (sensors.read)"
         depends on HOMEHUB_LED_BACKEND_SENSECAP_ST7701
