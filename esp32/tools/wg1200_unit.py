@@ -45,6 +45,10 @@ OTADATA_AT, OTADATA_SIZE = 0x013000, 0x2000
 OTA_0_AT, OTA_1_AT, APP_SIZE = 0x420000, 0x820000, 0x400000
 HEADER_SIZE = 0x120   # image header, first segment header and esp_app_desc_t
 MUSE_PROJECT = "muse-gadget"
+ESP32_S3_CHIP_ID = 9   # esp_image_header_t chip_id
+# In a backup install is using: removed once the install finished. An install that
+# stopped partway may have left ota_1 neither its old image nor Muse.
+INSTALL_STARTED = "install-started"
 ERASED_SLOT_MD5 = hashlib.md5(b"\xff" * APP_SIZE).hexdigest()
 
 # What backup saves, each region read whole: (offset, size, file).
@@ -156,6 +160,18 @@ def active_slot(data: bytes) -> str:
     return "factory" if best is None else f"ota_{(best - 1) % 2}"
 
 
+def image_problem(image: bytes) -> str | None:
+    """None if image is a Muse Gadget app image for the ESP32-S3 that fits ota_1."""
+    if not HEADER_SIZE <= len(image) <= APP_SIZE:
+        return f"it is {len(image)} bytes; a Muse Gadget image for ota_1 is {HEADER_SIZE:#x} to {APP_SIZE:#x}"
+    project = app_project(image)
+    if project != MUSE_PROJECT:
+        return f"its header names {project or 'no app'}, not {MUSE_PROJECT}"
+    if struct.unpack_from("<H", image, 12)[0] != ESP32_S3_CHIP_ID:
+        return "it isn't built for the ESP32-S3"
+    return None
+
+
 def app_project(header: bytes) -> str:
     """The project name in an app image's esp_app_desc_t, printable; "" if it isn't one."""
     if len(header) < 0x70 or header[0] != 0xE9 or struct.unpack_from("<I", header, 0x20)[0] != 0xABCD5432:
@@ -176,7 +192,8 @@ def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes,
                    new_table: bytes = b"", new_otadata: bytes = b"") -> str | None:
     """None if directory is a complete backup of this chip whose table and otadata are the
     unit's now (ota_1 is checked on the unit), else why not. A unit an install stopped
-    partway may already hold new_table or new_otadata there: its backup still counts."""
+    partway may already hold new_table there, and after it new_otadata (install writes
+    the table first): its backup still counts."""
     try:
         listed = {}
         for line in (directory / "SHA256SUMS").read_text().splitlines():
@@ -193,9 +210,10 @@ def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes,
     if (directory / "mac.txt").read_text() != mac + "\n":
         return "it is another chip's (its mac.txt differs)"
     # What install writes reads back padded with erased bytes to its region.
-    for name, now, new in (("partition-table.bin", table, new_table.ljust(TABLE_SIZE, b"\xff")),
-                           ("otadata.bin", otadata, new_otadata)):
-        if (directory / name).read_bytes() != now and now != new:
+    started = bool(new_table) and table == new_table.ljust(TABLE_SIZE, b"\xff")
+    for name, now, new in (("partition-table.bin", table, started),
+                           ("otadata.bin", otadata, started and bool(new_otadata) and otadata == new_otadata)):
+        if (directory / name).read_bytes() != now and not new:
             return f"its {name} isn't the unit's now"
     return None
 
@@ -211,7 +229,8 @@ class Unit:
         self.port = port
         self.restarted = False
         try:
-            self.esp = detect_chip(port, ESPLoader.ESP_ROM_BAUD, "default-reset")
+            # As esptool connects: at the ROM loader's baud, or BAUD if that is lower.
+            self.esp = detect_chip(port, min(baud, ESPLoader.ESP_ROM_BAUD), "default-reset")
         except Exception as e:   # esptool's FatalError, serial errors
             raise Stop(f"could not connect to {port} ({e})") from e
         try:
@@ -327,16 +346,25 @@ def backup(unit: Unit, backup_dir: Path) -> None:
     print(f"Backup saved in {saved}")
 
 
-def verified_backup(unit: Unit, backup_dir: Path, table: bytes, otadata: bytes, new_table: bytes) -> Path | None:
+def chip_backups(backup_dir: Path) -> list[Path]:
+    """The complete backups in backup_dir, newest first."""
+    return sorted((d for d in backup_dir.glob("*") if d.is_dir() and not d.name.endswith(".partial")),
+                  key=lambda d: d.name, reverse=True) if backup_dir.is_dir() else []
+
+
+def verified_backup(unit: Unit, backup_dir: Path, table: bytes, otadata: bytes, new_table: bytes,
+                    ota_1_started: bool) -> Path | None:
     """The newest backup of this chip holding everything install writes as the unit holds
     it now (its ota_1 checked on the unit), or as an install that stopped partway left it,
-    or None."""
+    or None. ota_1_started: the unit holds the new table and no app image in ota_1, as an
+    install that stopped while writing ota_1 leaves it; the backup that install was using
+    still counts."""
     mac = unit.mac()
-    candidates = sorted((d for d in backup_dir.glob("*") if d.is_dir() and not d.name.endswith(".partial")),
-                        key=lambda d: d.name, reverse=True) if backup_dir.is_dir() else []
     ota_1 = None   # the unit's ota_1 MD5, read once
-    for directory in candidates:
+    for directory in chip_backups(backup_dir):
         problem = backup_problem(directory, mac, table, otadata, new_table, otadata_for("ota_1"))
+        if problem is None and ota_1_started and (directory / INSTALL_STARTED).is_file():
+            return directory
         if problem is None:
             ota_1 = ota_1 or unit.md5(OTA_1_AT, APP_SIZE)
             if ota_1 == hashlib.md5((directory / "ota_1.bin").read_bytes()).hexdigest():
@@ -351,8 +379,9 @@ def read_install_files(table_file: Path, image_file: Path) -> tuple[bytes, bytes
     new_table, image = table_file.read_bytes(), image_file.read_bytes()
     if len(new_table) > TABLE_SIZE or table_problem(new_table, installed=True):
         raise Stop(f"{table_file} isn't the WG1200 dual-boot table, or is longer than its 4 KB sector")
-    if not 0 < len(image) <= APP_SIZE:
-        raise Stop(f"{image_file} is {len(image)} bytes; ota_1 holds 1 to {APP_SIZE} bytes")
+    problem = image_problem(image)
+    if problem:
+        raise Stop(f"{image_file} isn't a Muse Gadget image for the WG1200: {problem}")
     return new_table, image
 
 
@@ -367,19 +396,34 @@ def install(unit: Unit, new_table: bytes, image: bytes, backup_dir: Path, script
     empty = not project and unit.md5(OTA_1_AT, APP_SIZE) == ERASED_SLOT_MD5
     if empty:
         print("ota_1 is erased: nothing in it to back up.")
+    found = None
     if project != MUSE_PROJECT and not empty:
         if active == "ota_1":
             print(f"The unit runs {project or 'its firmware'} from ota_1: install replaces it with Muse, "
                   "and boot-weatherxm then boots ota_0 or factory.")
-        found = verified_backup(unit, backup_dir, table, otadata, new_table)
+        ota_1_started = not project and table == new_table.ljust(TABLE_SIZE, b"\xff")
+        found = verified_backup(unit, backup_dir, table, otadata, new_table, ota_1_started)
         if found is None:
             raise Stop(f"install overwrites ota_1 ({project or 'no app image'}), and no backup in {backup_dir} "
                        "holds this unit's ota_1, otadata and partition table as they are now. "
                        f"Run '{script} backup' first")
         print(f"Backup of everything install writes, checked against the unit: {found}")
+        # Until the install finishes, this backup stays the one for this unit: a run
+        # that stops while ota_1 is being written can be run again with it.
+        try:
+            (found / INSTALL_STARTED).write_text(f"{hashlib.sha256(image).hexdigest()}\n")
+        except OSError as e:
+            raise Stop(f"could not mark {found} as the backup this install uses ({e})") from e
+    # This chip's backups marked by an install, cleared once this one finished.
+    marked = [d for d in chip_backups(backup_dir) if (d / INSTALL_STARTED).is_file()]
+    if marked:
+        mac = unit.mac()
+        marked = [d for d in marked if (d / "mac.txt").is_file() and (d / "mac.txt").read_text() == mac + "\n"]
     print("Installing dual-boot partition table (0xC000), Muse -> ota_1 (0x820000), and otadata -> ota_1 "
           f"(0x13000, last) on {unit.port}...")
     unit.write([(TABLE_AT, new_table), (OTA_1_AT, image), (OTADATA_AT, otadata_for("ota_1"))])
+    for directory in marked:
+        (directory / INSTALL_STARTED).unlink(missing_ok=True)
     print("Muse Gadget installed in ota_1 (0x820000); WeatherXM partitions (factory, ota_0, certs, NVS) untouched.")
 
 
@@ -395,6 +439,9 @@ def boot_weatherxm(unit: Unit) -> None:
 
 def boot_muse(unit: Unit) -> None:
     unit.check_layout(installed=True)
+    project = app_project(unit.read(OTA_1_AT, HEADER_SIZE, "ota_1's image header"))
+    if project != MUSE_PROJECT:
+        raise Stop(f"ota_1 holds {project or 'no app image'}, not Muse Gadget; install it first")
     unit.write([(OTADATA_AT, otadata_for("ota_1"))])
     print("WG1200 boot selector switched to Muse Gadget (ota_1).")
 

@@ -151,9 +151,33 @@ Object.defineProperty(globalThis, "navigator", {
 });
 // A manifest the test holds back answers when the test says.
 const heldManifests = new Map();
-globalThis.fetch = async (path) => {
+// The page's first manifest request stalls until its timeout signal (or the
+// test) ends it; each AbortSignal.timeout() the page makes is the test's to fire.
+const timeouts = [];
+AbortSignal.timeout = (ms) => {
+  const controller = new AbortController();
+  timeouts.push({ ms, controller });
+  return controller.signal;
+};
+let stallFirst = true;
+let releaseStall = () => {};
+globalThis.fetch = async (path, options = {}) => {
   if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
-  if (heldManifests.has(path)) return { json: () => heldManifests.get(path).promise };
+  if (stallFirst && path.endsWith("/manifest.json")) {
+    stallFirst = false;
+    return new Promise((resolve, reject) => {
+      options.signal?.addEventListener("abort", () => reject(options.signal.reason));
+      releaseStall = () => resolve({ json: async () => ({ version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 }) });
+    });
+  }
+  if (heldManifests.has(path)) {
+    return {
+      json: () => new Promise((resolve, reject) => {
+        heldManifests.get(path).promise.then(resolve, reject);
+        options.signal?.addEventListener("abort", () => reject(options.signal.reason));
+      }),
+    };
+  }
   if (path.endsWith("/manifest.json")) return { json: async () => ({ version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 }) };
   throw new TypeError("not found");
 };
@@ -175,14 +199,49 @@ for (const name of ["_state", "_installState"]) {
 }
 globalThis.customElements = { whenDefined: async () => {}, get: (n) => (n === "ewt-install-dialog" ? InstallDialog : undefined) };
 
-// The page's module script.
-await import(new URL("page.js", dir));
-
 // Lets the page's promises and streams run until `cond` holds.
 const until = async (cond, what) => {
   for (let i = 0; i < 1000 && !cond(); i++) await new Promise((resolve) => setImmediate(resolve));
   assert.ok(cond(), `never: ${what}`);
 };
+
+// The page's module script, loading while its first manifest stalls.
+const pageLoaded = import(new URL("page.js", dir));
+
+test("a stalled first manifest times out instead of keeping the installer off", async () => {
+  try {
+    await until(() => !stallFirst && el("board").options.length > 1, "the first manifest is requested");
+    const select = el("board");
+    const first = select.value;
+    const other = select.options.find((o) => o.value !== first).value;
+    // Another board's manifest comes in while the first is still pending.
+    select.value = other;
+    await select.dispatch("change");
+    const [stalled] = timeouts;
+    assert.ok(stalled.ms > 0 && stalled.ms <= 30000, `waits ${stalled.ms} ms`);
+    stalled.controller.abort(new DOMException("timed out", "TimeoutError"));
+    await until(() => !el("install-activate").disabled, "the installer comes on for the board now chosen");
+    assert.equal(el("install-status").textContent, "", "no error for a board no longer chosen");
+    // The chosen board's own manifest timing out says so.
+    heldManifests.set(`firmware/${first}/manifest.json`, { promise: new Promise(() => {}) });
+    select.value = first;
+    const requested = timeouts.length;
+    const changing = select.dispatch("change");
+    await until(() => timeouts.length > requested, "the first board's manifest is requested again");
+    timeouts.at(-1).controller.abort(new DOMException("timed out", "TimeoutError"));
+    await changing;
+    heldManifests.delete(`firmware/${first}/manifest.json`);
+    assert.equal(el("install-activate").disabled, true);
+    assert.match(el("install-status").textContent, /couldn't load the build/);
+  } finally {
+    releaseStall();
+    await pageLoaded;
+  }
+  const select = el("board");
+  select.value = select.options[0].value;
+  await select.dispatch("change");
+  assert.equal(el("install-activate").disabled, false);
+});
 const portSteps = () => ({ install: el("install-activate").disabled, token: el("send-token").disabled });
 
 test("the installer and the token step stay off while the card holds or is closing a port", async (t) => {

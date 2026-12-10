@@ -103,6 +103,8 @@ let manifest = null;
 let minFlashBytes = null;
 let manifestRequest = 0;
 let manifestFailed = false;
+// A manifest that hasn't come in by then fails like a missing one.
+const MANIFEST_WAIT_MS = 20000;
 // Redraws the page's buttons once they are set up (renderSettings, below).
 let renderControls = () => {};
 // Resolves to whether this was still the newest selection when its
@@ -121,7 +123,8 @@ const update = async () => {
   // Wrist-worn products (boards.json "worn"): a wake can stall the update.
   $("worn-note").hidden = !board.worn;
   $("all-ports-row").hidden = !board.usb;
-  const loaded = await fetch(manifestPath).then((r) => r.json()).catch(() => null);
+  const loaded = await fetch(manifestPath, { signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
+    .then((r) => r.json()).catch(() => null);
   // The selection may have changed while this request was pending.
   if (request !== manifestRequest) return false;
   manifest = loaded;

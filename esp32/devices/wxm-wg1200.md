@@ -177,10 +177,11 @@ The backup holds everything `install` writes. When `ota_1` doesn't hold Muse,
 in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
 `otadata` are the unit's now, and whose `ota_1.bin` has the same MD5 as the
 unit's `ota_1`; with none, it writes nothing. A unit that updated since its
-backup needs a new one; an erased `ota_1` needs none. `install` writes the
+backup needs a new one; an erased `ota_1` needs none. `install` takes only a
+Muse Gadget image built for the ESP32-S3 (its header says so), writes the
 table, then `ota_1`, then the boot selector, and fails rather than reconnect if
-the unit drops off mid-write; if it stops partway, run it again: the same
-backup still counts. If the unit runs WeatherXM from `ota_1` (its last update went there),
+the unit drops off mid-write. It marks the backup it uses (`install-started`) until
+it finishes; if it stops partway, run it again: that backup still counts. If the unit runs WeatherXM from `ota_1` (its last update went there),
 `install` says so: Muse replaces that image, and `boot-weatherxm` then boots
 `ota_0` or `factory`.
 
@@ -240,6 +241,7 @@ Settings > Devices > Developer mode).
   tools/wg1200_dualboot.sh boot-weatherxm
   tools/wg1200_dualboot.sh boot-muse
   ```
+  `boot-muse` switches only when `ota_1` holds Muse Gadget.
 
 ### Boot check in QEMU
 
