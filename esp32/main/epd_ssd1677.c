@@ -40,10 +40,12 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
-#include "reterminal_sht4x.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
+
+#include "reterminal_sht4x.h"
 
 static const char *TAG = "link.led";
 
@@ -66,13 +68,14 @@ static const char *TAG = "link.led";
 // The SSD2677 streams 2bpp-packed chunks: twice the 1bpp chunk size.
 #define EPD_CHUNK_BYTES_2BPP (2 * EPD_CHUNK_BYTES)
 #define EPD_BUSY_TIMEOUT_MS 30000
+// A started refresh can take a moment to pull BUSY: the wait for it to
+// begin, before the wait for it to end.
+#define EPD_BUSY_START_MS 100
 
 static spi_device_handle_t s_spi;
 static uint8_t *s_chunk;
 static bool s_full_needed = true;
 static bool s_partial_prepared;
-
-static esp_err_t ssd1677_reset(void);
 
 // The panel IC: false = SSD1677 (older Stickys), true = SSD2677 (newer ones).
 // Resolved once at init; every refresh path branches on it.
@@ -178,6 +181,16 @@ static esp_err_t epd_wait_idle(void) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     return ESP_OK;
+}
+
+// After a refresh starts (DRF, 0x12): BUSY going active first, then idle, so
+// the panel isn't powered down before its waveform has begun.
+static esp_err_t ssd2677_wait_refresh(void) {
+    int64_t give_up = esp_timer_get_time() + EPD_BUSY_START_MS * 1000LL;
+    while (gpio_get_level(EPD_PIN_BUSY) != 0 && esp_timer_get_time() < give_up) {
+        vTaskDelay(1);
+    }
+    return epd_wait_idle();
 }
 
 static void ssd1677_transpose_rows(uint8_t *dst, const uint8_t *src,
@@ -324,7 +337,7 @@ static void ssd2677_pack_mono_byte(uint8_t mono, uint8_t *out, uint8_t black_pai
 // is the SDK's 1bpp row-major canvas (logical 480x800, hardware 800x480).
 // A hardware row is logical column src_x across all 800 logical rows
 // (100 mono bytes -> 200 2bpp bytes), matching ssd1677_transpose_rows.
-static void ssd2677_stream_packed_frame(const uint8_t *frame, uint8_t black_pair) {
+static esp_err_t ssd2677_stream_packed_frame(const uint8_t *frame, uint8_t black_pair) {
     const int src_stride = EPD_LOGICAL_W / 8;
     for (int y = 0; y < EPD_H; y += EPD_CHUNK_ROWS) {
         for (int row = 0; row < EPD_CHUNK_ROWS; row++) {
@@ -345,18 +358,21 @@ static void ssd2677_stream_packed_frame(const uint8_t *frame, uint8_t black_pair
         esp_err_t err = spi_device_polling_transmit(s_spi, &t);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "ssd2677 frame stream failed: %s", esp_err_to_name(err));
-            return;
+            return err;
         }
     }
+    return ESP_OK;
 }
 
 static uint8_t ssd2677_temp_c(bool log_reading) {
+#if CONFIG_HOMEHUB_RETERMINAL_SHT4X
     float ambient_c;
     if (reterminal_sht4x_temperature_c(&ambient_c)) {
         uint8_t temp = (uint8_t)(ambient_c < 0 ? 0 : ambient_c > 127 ? 127 : ambient_c);
         if (log_reading) ESP_LOGI(TAG, "ssd2677 waveform temperature: %.1f C (SHT4x)", ambient_c);
         return temp;
     }
+#endif
     if (log_reading) ESP_LOGW(TAG, "ssd2677 no ambient reading; assuming 20 C");
     return 20;
 }
@@ -392,7 +408,7 @@ static esp_err_t ssd2677_init_and_latch(uint8_t waveform) {
     return err;
 }
 
-static void ssd2677_stream_gray4_frame(const uint8_t *frame) {
+static esp_err_t ssd2677_stream_gray4_frame(const uint8_t *frame) {
     // The gray4 frame comes from dither_gray4 over the logical 480x800
     // canvas (EPD_W x EPD_H as the SDK sees them): 2 bits per pixel, MSB
     // pair first, 0 = black and 3 = white — the panel's wire packing, but
@@ -422,9 +438,10 @@ static void ssd2677_stream_gray4_frame(const uint8_t *frame) {
         esp_err_t err = spi_device_polling_transmit(s_spi, &t);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "ssd2677 gray4 stream failed: %s", esp_err_to_name(err));
-            return;
+            return err;
         }
     }
+    return ESP_OK;
 }
 
 static esp_err_t ssd2677_update(const uint8_t *frame, const uint8_t *prev, bool full) {
@@ -470,13 +487,13 @@ static esp_err_t ssd2677_update(const uint8_t *frame, const uint8_t *prev, bool 
             if (err != ESP_OK) break;
         }
     } else if (err == ESP_OK) {
-        ssd2677_stream_packed_frame(frame, 0x00);
+        err = ssd2677_stream_packed_frame(frame, 0x00);
     }
 
     if (err == ESP_OK) err = epd_cmd(0x04, NULL, 0);
     if (err == ESP_OK) err = epd_wait_idle();
     if (err == ESP_OK) err = epd_cmd(0x12, (const uint8_t[]){0x00}, 1);
-    if (err == ESP_OK) err = epd_wait_idle();
+    if (err == ESP_OK) err = ssd2677_wait_refresh();
 
     if (err == ESP_OK && full) {
         // Follow a full OTP pass with a partial white-to-black reinforcement pass
@@ -485,12 +502,12 @@ static esp_err_t ssd2677_update(const uint8_t *frame, const uint8_t *prev, bool 
         if (err == ESP_OK) err = epd_cmd(0x10, NULL, 0);
         if (err == ESP_OK) {
             gpio_set_level(EPD_PIN_DC, 1);
-            ssd2677_stream_packed_frame(frame, 0x02);
+            err = ssd2677_stream_packed_frame(frame, 0x02);
         }
         if (err == ESP_OK) err = epd_cmd(0x04, NULL, 0);
         if (err == ESP_OK) err = epd_wait_idle();
         if (err == ESP_OK) err = epd_cmd(0x12, (const uint8_t[]){0x00}, 1);
-        if (err == ESP_OK) err = epd_wait_idle();
+        if (err == ESP_OK) err = ssd2677_wait_refresh();
         if (err == ESP_OK) err = epd_cmd(0x02, (const uint8_t[]){0x00}, 1);
         if (err == ESP_OK) err = epd_wait_idle();
     }
@@ -519,11 +536,11 @@ static esp_err_t ssd2677_update_gray4(const uint8_t *frame) {
     }
     err = epd_cmd(0x10, NULL, 0);
     gpio_set_level(EPD_PIN_DC, 1);
-    if (err == ESP_OK) ssd2677_stream_gray4_frame(frame);
+    if (err == ESP_OK) err = ssd2677_stream_gray4_frame(frame);
     if (err == ESP_OK) err = epd_cmd(0x04, NULL, 0);
     if (err == ESP_OK) err = epd_wait_idle();
     if (err == ESP_OK) err = epd_cmd(0x12, (const uint8_t[]){0x00}, 1);
-    if (err == ESP_OK) err = epd_wait_idle();
+    if (err == ESP_OK) err = ssd2677_wait_refresh();
     if (err == ESP_OK) err = epd_cmd(0x02, (const uint8_t[]){0x00}, 1);
     if (err == ESP_OK) err = epd_wait_idle();
     s_full_needed = true;
@@ -534,7 +551,6 @@ static esp_err_t ssd2677_update_gray4(const uint8_t *frame) {
     }
     return ESP_OK;
 }
-
 
 static esp_err_t ssd1677_update(const uint8_t *frame, const uint8_t *prev, bool full) {
     if (s_ssd2677) return ssd2677_update(frame, prev, full);
