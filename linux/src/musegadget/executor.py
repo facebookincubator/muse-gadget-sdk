@@ -407,10 +407,10 @@ class Executor:
         except (TypeError, ValueError):
             first = False   # the child refuses it
         current = self._uploads.get(key)
-        held, replaces = (None, current) if first else (current, None)
+        held = None if first else current
         self._make_room(keep=current)
         clean = {k: v for k, v in params.items()
-                 if k not in (fileops.UPLOAD, fileops.REPLACES, fileops.KEEP_SOCKET, fileops.RETRY)}
+                 if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         box: list = []
         receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True)
@@ -419,9 +419,8 @@ class Executor:
         result = None
         try:
             request = {**clean, fileops.KEEP_SOCKET: theirs.fileno(),
-                       fileops.UPLOAD: held.message() if held else None,
-                       fileops.REPLACES: replaces.message() if replaces else None}
-            passed = (theirs.fileno(),) + (held.fds() if held else ()) + (replaces.fds() if replaces else ())
+                       fileops.UPLOAD: held.message() if held else None}
+            passed = (theirs.fileno(),) + (held.fds() if held else ())
             result = self._file_op("write", request, pass_fds=passed)
         except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
             failure = exc   # such as a timeout that stopped the child
@@ -443,15 +442,19 @@ class Executor:
         if kept is not None and key is None:
             self._discard(kept)
         elif kept is not None:
-            # A new write took over the path (the child removed the old one's
-            # directory).
-            self._forget(key)
+            # A new write took over the path: the old one goes only now that
+            # this one succeeded (a failed one leaves it to go on).
+            replaced = self._uploads.pop(key, None)
             self._uploads[key] = kept
+            if replaced is not None:
+                self._discard(replaced)
             while len(self._uploads) > _upload_cap():
                 self._discard(self._uploads.popitem(last=False)[1])
         elif first:
             if isinstance(result, dict) and result.get("ok"):
-                self._forget(key)   # written in one chunk, over the old write
+                replaced = self._uploads.pop(key, None)   # written in one chunk, over the old write
+                if replaced is not None:
+                    self._discard(replaced)
                 payload = result.get("payload")
                 if isinstance(payload, dict) and payload.get("complete") is False:
                     # Started, but its descriptors never came back: its next

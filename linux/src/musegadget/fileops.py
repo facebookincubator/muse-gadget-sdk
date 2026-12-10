@@ -64,7 +64,6 @@ _NO_HARD_LINKS = frozenset(
 
 # Between the service and this child only (``Executor.file_op``):
 UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file" (read-only): fds, "name", "tail"}
-REPLACES = "_replaces"      # the same, for the write a new first chunk replaces
 KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
 
@@ -142,7 +141,7 @@ def _probe_group(parent: int) -> int:
 # A staging directory refused where files can still be made (some FUSE, NFS
 # or quota setups): the file is then made in the target, as main made it.
 _NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
-                             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT})
+                             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT, errno.EMLINK})
 
 
 def _make_directory(parent: int, group: int) -> tuple:
@@ -303,20 +302,34 @@ def _reopen(handle: int) -> int:
     return directory
 
 
-def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None) -> None:
+def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None) -> bool:
     """Remove a write's directory: its file, if it is the write's own (``fd``),
     then the directory, if the name in ``parent`` still holds it and it is
-    empty (a file made in the target directory itself has no directory)."""
+    empty (a file made in the target directory itself has no directory).
+    False when a removal failed (not when the entry was already gone or is
+    no longer the write's)."""
+    removed = True
     partial = _partial(name)
     if fd is not None:
-        with contextlib.suppress(OSError):
+        try:
             if _identity(os.stat(partial, dir_fd=directory, follow_symlinks=False)) == _identity(os.fstat(fd)):
                 os.unlink(partial, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            removed = False
     if _flat(name):
-        return
-    with contextlib.suppress(OSError):
+        return removed
+    try:
         if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(os.fstat(directory)):
             os.rmdir(name, dir_fd=parent)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        # Not empty when it isn't the write's own (left alone on purpose).
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST) or fd is not None:
+            removed = False
+    return removed
 
 
 def _held(upload: object) -> tuple:
@@ -354,14 +367,15 @@ def _still_ours(directory: int, fd: int, name: str) -> bool:
             and _ours(partial) and _identity(named) == _identity(partial))
 
 
-def _drop(upload: object) -> None:
-    """Remove the directory of a write a new one replaced."""
+def _drop(upload: object) -> bool:
+    """Remove the directory of a write the service lets go of; False when a
+    removal failed."""
     try:
         parent, directory, fd, name, _tail = _held(upload)
     except FileOpError:
-        return
+        return True
     try:
-        _remove_directory(parent, name, directory, fd)
+        return _remove_directory(parent, name, directory, fd)
     finally:
         for held in (fd, directory, parent):
             os.close(held)
@@ -439,16 +453,15 @@ def read(request: dict) -> dict:
     }
 
 
-def write(request: dict, upload: object = None, keep=None, replaces: object = None) -> dict:
+def write(request: dict, upload: object = None, keep=None) -> dict:
     """Write one chunk.
 
     A first chunk (offset 0) makes the write's directory and file; one that
     isn't the last hands ``keep(target directory, directory, file, name,
     target name)`` new descriptors for them, which the caller then owns and
     passes back as ``upload`` with the write's later chunks: those write and
-    publish there, whatever the path names by then. ``replaces`` is the
-    write a first chunk takes over from: its directory is removed once the
-    new one is made.
+    publish there, whatever the path names by then. A write a first chunk
+    takes over from is the caller's to drop, once this one has succeeded.
     """
     try:
         path = _require_absolute(request.get("path"))
@@ -508,7 +521,6 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
             result = _write_data(request, parent, directory, fd, writer, name, tail, path, 0, data, umask)
             if not result["complete"] and keep is not None:
                 keep(os.dup(parent), os.dup(directory), os.dup(fd), name, tail)
-            _drop(replaces)
             return result
         except BaseException:
             _remove_directory(parent, name, directory, fd if fd >= 0 else writer[0])
@@ -665,13 +677,13 @@ def _keeper(sock: object):
 def main() -> int:
     try:
         request = json.load(sys.stdin)
-        upload, replaces = request.pop(UPLOAD, None), request.pop(REPLACES, None)
+        upload = request.pop(UPLOAD, None)
         keep = _keeper(request.pop(KEEP_SOCKET, None))
         if request["op"] == "write":
-            result = {"ok": True, "payload": write(request, upload=upload, keep=keep, replaces=replaces)}
+            result = {"ok": True, "payload": write(request, upload=upload, keep=keep)}
         elif request["op"] == "drop":   # the service lets go of a write
-            _drop(upload)
-            result = {"ok": True, "payload": {}}
+            result = ({"ok": True, "payload": {}} if _drop(upload)
+                      else {"ok": False, "error": "couldn't remove the write's directory"})
         else:
             result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except NotWritten as exc:

@@ -359,6 +359,27 @@ def test_a_chunk_that_fails_after_its_handoff_leaves_nothing_behind(ex, tmp_path
         assert len(os.listdir("/proc/self/fd")) == before
 
 
+def test_a_replacement_stopped_after_its_handoff_leaves_the_old_write_to_go_on(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def stopped(op, params, pass_fds=()):
+        result = real(op, params, pass_fds)
+        if op == "write" and not params.get("offset"):
+            raise subprocess.TimeoutExpired("fileops", 60)
+        return result
+    monkeypatch.setattr(ex, "_file_op", stopped)
+    assert not ex.run("file.write", {"path": target, "data_b64": "eW8="})["ok"]
+    monkeypatch.setattr(ex, "_file_op", real)
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_failed_handoff_leaves_the_write_in_progress(ex, tmp_path, monkeypatch):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]

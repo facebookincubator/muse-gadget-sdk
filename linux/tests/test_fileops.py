@@ -148,7 +148,6 @@ class Service:
         kept = []
         try:
             result = fileops.write(request, upload=None if first else held,
-                                   replaces=held if first else None,
                                    keep=lambda p, d, f, n, t: kept.append(
                                        {"parent": p, "dir": d, "file": f, "name": n, "tail": t}))
         except fileops.NotWritten:
@@ -157,6 +156,8 @@ class Service:
             if not first:
                 self.forget(path)
             raise
+        if first and held:
+            fileops._drop(held)   # taken over, as the executor drops it
         if kept:
             self.forget(path)
             self.uploads[path] = kept[0]
@@ -803,7 +804,7 @@ def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_pa
     assert target.stat().st_gid == others[0]   # never this account's own group
 
 
-@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT])
+@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT, errno.EMLINK])
 def test_a_target_that_refuses_directories_still_takes_writes(tmp_path, service, monkeypatch, refusal):
     # Some FUSE, NFS or quota setups let files be made but not directories.
     def no_directories(path, mode=0o777, *, dir_fd=None):
@@ -833,6 +834,19 @@ def test_a_staging_directory_that_takes_the_last_inode_still_lets_the_write_thro
     assert service.send(request_for(target, offset=8))["complete"]
     assert target.read_bytes() == b"contentscontents"
     assert not leftovers(tmp_path)
+
+
+def test_dropping_a_write_tells_a_failed_removal_from_one_already_gone(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    upload = service.uploads[str(target)]
+    rmdir = os.rmdir
+    monkeypatch.setattr(fileops.os, "rmdir", lambda *a, **k: (_ for _ in ()).throw(
+        PermissionError(errno.EACCES, "read-only")))
+    assert fileops._drop(upload) is False
+    monkeypatch.setattr(fileops.os, "rmdir", rmdir)
+    assert fileops._drop(upload) is True and not leftovers(tmp_path)
+    assert fileops._drop(upload) is True   # already gone
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
