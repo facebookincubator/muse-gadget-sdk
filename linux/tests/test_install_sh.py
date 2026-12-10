@@ -478,6 +478,20 @@ def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
     assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), *urls]
 
 
+def test_a_local_source_whose_directory_ends_in_a_newline_stays_that_file(tmp_path):
+    # Command substitution drops trailing newlines; the sibling without one is another account's.
+    (tmp_path / "trusted\n").mkdir()
+    (tmp_path / "trusted\n" / "m.whl").write_text("genuine")
+    (tmp_path / "trusted").mkdir()
+    (tmp_path / "trusted" / "m.whl").write_text("planted")
+    for cwd, source in [(tmp_path, "$'trusted\\n/m.whl'"), (tmp_path / "trusted\n", "m.whl"),
+                        (tmp_path, shlex.quote(str(tmp_path / "trusted\n" / "m.whl")))]:
+        script = (f'source "{INSTALL_SH}"; cd -- {shlex.quote(str(cwd))}; SOURCE={source}; resolve_source; '
+                  'cat -- "$SOURCE"')
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        assert result.stdout == "genuine", (cwd, source, result.stderr)
+
+
 @needs_namespace
 def test_root_commands_never_get_the_callers_temporary_directory(env):
     # Run as root, as_root hands on what sudo would: no TMPDIR, TMP or TEMP.
@@ -488,6 +502,15 @@ PROXY=http://proxy.example:3128 as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' |
 """)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split()[:2] == ["0", "0"]
+
+
+def test_a_prompt_without_a_terminal_asks_for_yes(tmp_path):
+    # /dev/tty exists but can't be opened without a controlling terminal.
+    script = f'source "{INSTALL_SH}"; ASSUME_YES=0; if ask "Continue?"; then echo YES; else echo NO; fi'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    assert "no terminal to confirm on; rerun with --yes" in result.stderr
+    assert "YES" not in result.stdout and "NO" not in result.stdout
 
 
 def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
@@ -1106,18 +1129,23 @@ def test_bullseye_stops_trusting_its_compromised_roots_and_installs(tmp_path, g3
 
 
 @needs_namespace
-def test_the_repaired_conf_keeps_its_owner_group_and_mode(env):
-    conf, store = bullseye_store(env["work"])
-    result = run(env, f"""
+def test_the_repaired_conf_keeps_its_owner_group_and_mode(tmp_path):
+    # As root, for a root:other-group 0660 conf. Not through run(): its tmpfs over /opt
+    # would hide this test's own Python (CI's lives under /opt/hostedtoolcache).
+    conf, store = bullseye_store(tmp_path)
+    script = f"""
+source "{INSTALL_SH}"
 chown 0:{OTHER_UID} {conf}; chmod 0660 {conf}
 DISTRO_FAMILY=debian ASSUME_YES=1 SYSTEM_PYTHON={shlex.quote(sys.executable)}
-CA_CERTIFICATES_CONF={conf} CA_CERTIFICATES_DIR={env["work"] / "share"} CA_BUNDLES=({store})
-UPDATE_CA_CERTIFICATES={env["work"] / "bin" / "update-ca-certificates"}
-systemd_running() {{ false; }}
+CA_CERTIFICATES_CONF={conf} CA_CERTIFICATES_DIR={tmp_path / "share"} CA_BUNDLES=({store})
+UPDATE_CA_CERTIFICATES={tmp_path / "bin" / "update-ca-certificates"}
+systemd_running() {{ false; }}; openrc_running() {{ false; }}; dinit_running() {{ false; }}
 distrust_compromised_roots
 stat -c 'meta=%u:%g %a' {conf}
-""")
+"""
+    result = subprocess.run(NAMESPACE + ["bash", "-c", script], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout, result.stderr
     assert f"meta=0:{OTHER_UID} 660" in result.stdout
     assert "!mozilla/Comodo_AAA_Services_root.crt" in conf.read_text()
 
@@ -1189,6 +1217,29 @@ def test_the_conf_keeps_its_end_and_the_last_line_debian_skips(tmp_path):
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 0, result.stderr
     assert conf.read_text() == text.replace("mozilla/Comodo", "!mozilla/Comodo")
+
+
+def test_a_conf_debian_reads_differently_is_left_alone(tmp_path):
+    # update-ca-certificates keeps a CR in each name, so it would rebuild without these roots.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_bytes(BULLSEYE_CONF.replace("\n", "\r\n").encode())
+    before = store.read_bytes()
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert conf.read_bytes() == BULLSEYE_CONF.replace("\n", "\r\n").encode() and store.read_bytes() == before
+    assert not (tmp_path / "update-calls").exists() and "Deselected" not in result.stdout
+
+
+def test_a_conf_with_an_acl_or_other_attributes_is_left_alone(tmp_path):
+    # A new file would lose them.
+    conf, store = bullseye_store(tmp_path)
+    try:
+        os.setxattr(conf, "user.musegadget-test", b"1")
+    except OSError:
+        pytest.skip("no extended attributes on this file system")
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
 
 
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):

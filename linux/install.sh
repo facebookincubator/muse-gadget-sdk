@@ -137,7 +137,8 @@ EOF
 ask() {
     local prompt="$1" answer
     if [ "$ASSUME_YES" = 1 ]; then return 0; fi
-    if [ ! -r /dev/tty ]; then die "no terminal to confirm on; rerun with --yes"; fi
+    # A /dev/tty that exists can still fail to open, with no controlling terminal.
+    if ! { : </dev/tty; } 2>/dev/null; then die "no terminal to confirm on; rerun with --yes"; fi
     printf '%s [Y/n] ' "$prompt" >/dev/tty
     read -r answer </dev/tty || return 1    # end of input (Ctrl-D) is not a yes
     case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
@@ -717,17 +718,30 @@ def in_bundle():
 
 
 with open(conf, "rb") as source:
-    lines = source.read().splitlines(keepends=True)
+    data = source.read()
+try:
+    attributes = os.listxattr(conf)
+except OSError:
+    attributes = []
+if attributes or re.search(rb"[\r\\\x0b\x0c]", data):
+    # An ACL or other attributes the new file would lose, or bytes that
+    # update-ca-certificates reads differently (its read loop keeps a CR and
+    # takes a backslash as an escape): leave the file to the administrator.
+    if mode == "rewrite":
+        sys.exit(1)
+    print("\t")
+    sys.exit(0)
+lines = data.splitlines(keepends=True)
 selected, deselected, out = set(), set(), []
 for line in lines:
     # As update-ca-certificates reads it: each whole line (its read loop
     # drops a last one without a newline) that is not empty and does not
     # start with # names a file under the directory, deselected after a !.
-    entry = line.strip()
+    entry = line.strip(b" \t\n")
     found = set()
     if line.endswith(b"\n") and entry and line[:1] != b"#":
         if line[:1] == b"!":
-            deselected |= compromised(directory.encode() + b"/" + entry[1:].strip())
+            deselected |= compromised(directory.encode() + b"/" + entry[1:].strip(b" \t"))
         else:
             found = compromised(directory.encode() + b"/" + entry)
     selected |= found
@@ -1039,12 +1053,13 @@ data_dir() {
 
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
 resolve_source() {
-    case "$SOURCE" in *://*) return ;; esac    # a URL, even where a path of that name exists
-    # With CDPATH set, cd would print the directory too.
-    if [ -d "$SOURCE" ]; then
-        SOURCE="$(CDPATH='' cd -- "$SOURCE" && pwd)"
-    elif [ -f "$SOURCE" ]; then
-        SOURCE="$(CDPATH='' cd -- "$(dirname -- "$SOURCE")" && pwd)/${SOURCE##*/}"
+    local cwd
+    case "$SOURCE" in *://*|/*) return ;; esac    # a URL (even where a path of that name exists), or absolute
+    if [ -d "$SOURCE" ] || [ -f "$SOURCE" ]; then
+        # The x keeps a directory name that ends in a newline whole:
+        # command substitution drops trailing newlines.
+        cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
+        SOURCE="${cwd%$'\n'x}/$SOURCE"
     fi
 }
 
