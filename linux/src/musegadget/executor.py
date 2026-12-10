@@ -70,6 +70,8 @@ _MAX_UPLOADS = 64
 # Descriptors a chunk needs while it runs (its socket pair, the child's
 # pipes, the drop child for an eviction), kept free for any write to finish.
 _CHUNK_FDS = 16
+# How often removals that failed are tried again, besides close and owner change.
+_RETRY_S = 60.0
 
 
 def _upload_cap() -> int:
@@ -241,6 +243,8 @@ class Executor:
         # Writes let go of whose directories couldn't be removed yet (the
         # drop child couldn't start): tried again at the next cleanup.
         self._discards: list = []
+        self._retried = 0.0
+        self._retrying = threading.Lock()
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -471,7 +475,7 @@ class Executor:
     def _make_room(self, keep) -> None:
         """Discard the oldest uploads (not ``keep``) while too few descriptors
         are free for a chunk to run."""
-        self._retry_discards()
+        self._retry_later()
         while True:
             free = _free_fds()
             if free is None or free >= _CHUNK_FDS:
@@ -489,7 +493,7 @@ class Executor:
                 self._uploads.popitem()[1].close()
             return
         try:
-            self._retry_discards()
+            self._retry_discards(force=True)
             while self._uploads:
                 self._discard(self._uploads.popitem(last=False)[1])
         finally:
@@ -523,10 +527,27 @@ class Executor:
         upload.close()
         return True
 
-    def _retry_discards(self) -> None:
-        pending, self._discards = self._discards, []
-        for upload in pending:
-            self._discard(upload)
+    def _retry_discards(self, force: bool = False) -> None:
+        """Try again to remove the directories of writes let go of earlier:
+        at close and owner change (``force``), otherwise at most once a
+        minute."""
+        if not self._discards or not self._retrying.acquire(blocking=force):
+            return
+        try:
+            if not force and time.monotonic() - self._retried < _RETRY_S:
+                return
+            self._retried = time.monotonic()
+            pending, self._discards = self._discards, []
+            for upload in pending:
+                self._discard(upload)
+        finally:
+            self._retrying.release()
+
+    def _retry_later(self) -> None:
+        """Retry earlier removals off the write path (a hung one can take the
+        whole timeout), at most once a minute."""
+        if self._discards and time.monotonic() - self._retried >= _RETRY_S:
+            threading.Thread(target=self._retry_discards, daemon=True).start()
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
         request = json.dumps({**params, "op": op})

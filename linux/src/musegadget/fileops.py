@@ -98,18 +98,39 @@ class _NoPrivateDirectory(Exception):
     message says why."""
 
 
+def _shared(parent: int) -> bool:
+    """Whether another account can rename entries in ``parent``: it isn't
+    this account's or root's, or it is writable by group or others and not
+    sticky."""
+    info = os.fstat(parent)
+    open_to_others = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & stat.S_ISVTX
+    return info.st_uid not in (os.geteuid(), 0) or bool(open_to_others)
+
+
+def _refuse_shared(why: str) -> FileOpError:
+    return FileOpError(f"can't write here safely: {why}, and another account can rename files in "
+                       "this directory")
+
+
 def _flat_directory(parent: int, why: str) -> tuple:
     """The target directory as the write's own, for a file made there as main
-    made it: only where no other account can rename in it (this account's or
-    root's, and not writable by group or others unless sticky). Elsewhere
-    another account could swap the file between its hash and its publish,
-    which no check by name can prevent, so the write is refused."""
-    info = os.fstat(parent)
-    shared = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & stat.S_ISVTX
-    if info.st_uid not in (os.geteuid(), 0) or shared:
-        raise FileOpError(f"can't write here safely: {why}, and another account can rename "
-                          "files in this directory")
+    made it: only where no other account can rename in it. Elsewhere another
+    account could swap the file between its hash and its publish, which no
+    check by name can prevent, so the write is refused."""
+    if _shared(parent):
+        raise _refuse_shared(why)
     return os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
+
+
+def _keeps_setgid(info: os.stat_result) -> bool:
+    """Whether a chmod by this account keeps the directory's setgid bit
+    (Linux clears it for an owner outside the directory's group)."""
+    return (not info.st_mode & stat.S_ISGID or os.geteuid() == 0 or info.st_gid == os.getegid()
+            or info.st_gid in os.getgroups())
+
+
+_NONMEMBER = ("can't write here: files in this directory take its group, which this account can't "
+              "give them (it isn't in that group); nothing was replaced")
 
 
 def _flat(name: str) -> bool:
@@ -137,20 +158,26 @@ def _ours(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
 
 
-def _probe_group(parent: int) -> int:
-    """The group a file made in ``parent`` gets here (its setgid, a mount
-    that gives files their directory's group, a fixed gid=): read from a
-    throwaway file made there, then removed."""
+def _probe(parent: int) -> tuple:
+    """What a file made in ``parent`` gets here, read from a throwaway file
+    made there, then removed: (its group, given by a setgid directory, a
+    mount that gives files their directory's group or a fixed gid=; whether
+    this file system ignores chmod, as vfat or CIFS with fixed modes do)."""
     name = f".musegadget-{secrets.token_hex(8)}.probe"
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         info = os.fstat(fd)
+        ignored = stat.S_IMODE(info.st_mode) & 0o777 != 0o600
+        if ignored:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+            ignored = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777 != 0o600
         with contextlib.suppress(OSError):
             if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(info):
                 os.unlink(name, dir_fd=parent)
     finally:
         os.close(fd)
-    return info.st_gid
+    return info.st_gid, ignored
 
 
 # A staging directory refused where files can still be made (some FUSE, NFS
@@ -160,8 +187,14 @@ _NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
                              errno.ENOSPC})
 
 
-def _make_directory(parent: int, group: int) -> tuple:
-    """Make a write's own directory in ``parent``: (descriptor, name)."""
+def _make_directory(parent: int, group: int, modes_ignored: bool = False) -> tuple:
+    """Make a write's own directory in ``parent``: (descriptor, name).
+
+    A directory that needs its permissions changed (a default ACL) is
+    changed only where no other account can rename in ``parent``: elsewhere
+    the directory at the name might not be ours to change, so it is left
+    untouched and the write refused. A chmod that would drop a setgid bit
+    isn't made at all."""
     name = f".musegadget-{secrets.token_hex(8)}"
     umask = os.umask(0o077)   # 0700 from the start, whatever the caller's umask
     try:
@@ -179,6 +212,7 @@ def _make_directory(parent: int, group: int) -> tuple:
         handle = os.open(name, _O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     except OSError:
         raise FileOpError("the upload directory changed; try again") from None
+    info = None
     try:
         info = os.fstat(handle)
         if info.st_uid != os.geteuid():
@@ -189,37 +223,58 @@ def _make_directory(parent: int, group: int) -> tuple:
                               "account (a mount with a fixed uid); mount it with this account's uid")
         if not _as_made_here(parent, info, group):
             raise FileOpError("the upload directory changed; try again")
+        if not info.st_mode & stat.S_IRUSR:
+            _may_repair(parent, info, modes_ignored)
         directory = _open_to_read(parent, name, handle, info)
     except BaseException:
+        if info is not None and not info.st_mode & stat.S_IRUSR:
+            with contextlib.suppress(OSError):
+                if stat.S_IMODE(os.fstat(handle).st_mode) != stat.S_IMODE(info.st_mode):
+                    _chmod_handle(handle, stat.S_IMODE(info.st_mode))   # as it was
         _remove_directory(parent, name, handle)   # only while empty
         os.close(handle)
         raise
     os.close(handle)
     made = stat.S_IMODE(info.st_mode)
+    repaired = not made & stat.S_IRUSR
     try:
         if not _same_default_acl(parent, directory) or os.listdir(directory):
             # Not the directory just made: left as it was.
-            if not made & stat.S_IRUSR:
-                os.fchmod(directory, made)
             raise FileOpError("the upload directory changed; try again")
         info = os.fstat(directory)
-        if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
+        if stat.S_IMODE(info.st_mode) & 0o777 != 0o700 and not modes_ignored:
             # Not 0700 as asked (a default ACL can take the owner's search
-            # permission away, and a directory renamed to the name can be
-            # open to others; on a file system that sets modes itself this
-            # changes nothing). Left alone otherwise, so a setgid
-            # directory's group stays for the file.
+            # permission away, or open it to others). Left alone otherwise,
+            # so a setgid directory's group stays for the file. (On a file
+            # system that ignores chmod, a chmod would change nothing.)
+            _may_repair(parent, info, modes_ignored)
+            repaired = True
             os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
     except BaseException:
+        if repaired:
+            with contextlib.suppress(OSError):
+                os.fchmod(directory, made)   # as it was
         _remove_directory(parent, name, directory)   # only while empty
         os.close(directory)
         raise
     return directory, name
 
 
+def _may_repair(parent: int, info: os.stat_result, modes_ignored: bool) -> None:
+    """Refuse, before any chmod, where changing a staging directory's
+    permissions isn't safe: in a directory other accounts can rename in (the
+    directory at the name might not be ours to change), or where the chmod
+    would drop a setgid bit."""
+    if _shared(parent) and not modes_ignored:
+        raise _refuse_shared("the staging directory would need its permissions changed "
+                             "(a default ACL)")
+    if not _keeps_setgid(info):
+        raise FileOpError(_NONMEMBER)
+
+
 def _as_made_here(parent: int, info: os.stat_result, group: int) -> bool:
     """Whether a directory's group and setgid bit are what one made in
-    ``parent`` gets: exactly the group a file made there gets (_probe_group),
+    ``parent`` gets: exactly the group a file made there gets (_probe),
     and ``parent``'s setgid bit. Another, renamed to the name, could give
     the file another group."""
     setgid = bool(os.fstat(parent).st_mode & stat.S_ISGID)
@@ -504,9 +559,9 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
     # the path above it, now or between chunks.
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
-        group = _probe_group(parent)
+        group, modes_ignored = _probe(parent)
         try:
-            directory, name = _make_directory(parent, group)
+            directory, name = _make_directory(parent, group, modes_ignored)
         except _NoPrivateDirectory as exc:
             directory, name = _flat_directory(parent, str(exc))
         try:
@@ -555,7 +610,7 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
 
 def _keep_group(writer: int, group: int) -> None:
     """Give the file exactly the group one made in the target directory gets
-    (_probe_group). Its own directory can lose setgid on the way (made 0700
+    (_probe). Its own directory can lose setgid on the way (made 0700
     for an account outside that group); then the file takes the group
     itself, or the write is refused."""
     if os.fstat(writer).st_gid == group:
@@ -563,8 +618,7 @@ def _keep_group(writer: int, group: int) -> None:
     try:
         os.fchown(writer, -1, group)
     except OSError:
-        raise FileOpError("can't write here: files in this directory take its group, which this "
-                          "account can't give them (it isn't in that group); nothing was replaced") from None
+        raise FileOpError(_NONMEMBER) from None
 
 
 def _create(directory: int, name: str) -> int:

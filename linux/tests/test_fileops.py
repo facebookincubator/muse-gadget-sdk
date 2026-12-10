@@ -474,7 +474,7 @@ def test_a_setgid_directory_repaired_for_a_nonmember_keeps_its_group_or_refuses(
     project = tmp_path / "project"
     project.mkdir()
     os.chown(project, -1, others[0])
-    project.chmod(0o2775)
+    project.chmod(0o2755)   # nobody else can rename here (a shared one is refused outright)
     if not project.stat().st_mode & stat.S_ISGID:
         pytest.skip("this file system has no setgid directories")
     target = project / "job.sh"
@@ -727,7 +727,8 @@ def test_the_group_probe_reads_what_a_file_made_there_gets_and_leaves_nothing(tm
     plain = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         # Not setgid: this account's group (or the directory's, on a group mount).
-        assert fileops._probe_group(plain) in (os.getegid(), os.stat(tmp_path).st_gid)
+        assert fileops._probe(plain)[0] in (os.getegid(), os.stat(tmp_path).st_gid)
+        assert fileops._probe(plain)[1] is False   # chmod works here
     finally:
         os.close(plain)
     assert not list(tmp_path.iterdir())
@@ -739,7 +740,7 @@ def test_the_group_probe_reads_what_a_file_made_there_gets_and_leaves_nothing(tm
         project.chmod(0o2775)
         fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            assert fileops._probe_group(fd) == others[0]
+            assert fileops._probe(fd)[0] == others[0]
         finally:
             os.close(fd)
         assert not list(project.iterdir())
@@ -750,6 +751,7 @@ def _fake_group_mount(monkeypatch, directory, group):
     ``group`` (grpid/BSD groups, or vfat with a fixed gid=), on a file
     system that doesn't do that itself."""
     mkdir = os.mkdir
+    monkeypatch.setattr(fileops, "_probe", lambda parent: (group, False), raising=False)
     monkeypatch.setattr(fileops, "_probe_group", lambda parent: group, raising=False)
 
     def group_mkdir(path, mode=0o777, *, dir_fd=None):
@@ -786,6 +788,7 @@ def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_pa
     target.write_bytes(b"old")
     os.chown(target, -1, others[0])
     target.chmod(0o640)
+    monkeypatch.setattr(fileops, "_probe", lambda parent: (others[0], False), raising=False)
     monkeypatch.setattr(fileops, "_probe_group", lambda parent: others[0], raising=False)
     mkdir = os.mkdir
 
@@ -884,6 +887,85 @@ def test_the_file_is_made_in_the_target_only_where_nobody_else_can_rename(tmp_pa
         assert "refuses a staging directory" in str(refused.value)
         assert not target.exists()
     assert not leftovers(target_dir)
+
+
+def test_a_swapped_in_setgid_directory_in_a_shared_target_is_never_chmodded(tmp_path, service, monkeypatch):
+    # A non-empty directory of this account's, setgid with mode 2301 (its
+    # owner can't read it), swapped in at the staging name in a shared
+    # setgid target: changing its mode to look inside could drop its setgid
+    # bit for good, so it is left untouched and the write refused.
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chown(shared, -1, others[0])
+    shared.chmod(0o2777)
+    if not shared.stat().st_mode & stat.S_ISGID:
+        pytest.skip("this file system has no setgid directories")
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "job").write_bytes(b"keep")
+    os.chown(victim, -1, others[0])
+    victim.chmod(0o2301)
+    before = []
+    mkdir = os.mkdir
+
+    def swapped(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.rename(path, "made", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename(victim, shared / path)
+        before.append((shared / path).stat())   # as swapped in (a rename changes ctime)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+    with pytest.raises(fileops.FileOpError, match="another account can rename"):
+        service.send(request_for(shared / "new"))
+    [name] = leftovers(shared)
+    after = (shared / name).stat()
+    assert (after.st_mode, after.st_ctime_ns) == (before[0].st_mode, before[0].st_ctime_ns)   # never chmodded
+    (shared / name).chmod(0o700)
+
+
+def test_a_staging_directory_needing_repair_in_a_shared_target_is_refused(tmp_path, service, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)   # not sticky: others can rename here
+    mkdir = os.mkdir
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o770, dir_fd=dir_fd)   # a default ACL opening it to the group
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    with pytest.raises(fileops.FileOpError, match="another account can rename"):
+        service.send(request_for(shared / "new"))
+    assert not (shared / "new").exists() and not leftovers(shared)
+
+
+def test_a_private_target_with_a_default_acl_still_writes(tmp_path, service, monkeypatch):
+    mkdir = os.mkdir
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o770, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    assert service.send(request_for(tmp_path / "new"))["complete"]
+    assert not leftovers(tmp_path)
+
+
+def test_a_shared_target_on_a_file_system_that_ignores_chmod_still_writes(tmp_path, service, monkeypatch):
+    # vfat or exFAT with umask=000: everything is 0777 and chmod changes
+    # nothing, so nothing is changed and the write goes on, as on main.
+    shared = tmp_path / "usb"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setattr(fileops, "_probe", lambda parent: (os.getegid(), True), raising=False)
+    mkdir = os.mkdir
+
+    def fat_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o777, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", fat_mkdir)
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert (shared / "new").read_bytes() == b"contents"
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

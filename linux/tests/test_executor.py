@@ -408,6 +408,25 @@ def test_a_failed_cleanup_is_logged_and_tried_again(ex, tmp_path, monkeypatch, c
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
+    import time as clock
+
+    assert ex.run("file.write", {"path": str(tmp_path / "old"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def hung(op, params, pass_fds=()):
+        if op == "drop":   # a hung mount: the removal times out
+            clock.sleep(1.5)
+            raise OSError(errno.ETIMEDOUT, "timed out")
+        return real(op, params, pass_fds)
+    monkeypatch.setattr(ex, "_file_op", hung)
+    ex.close()   # the removal fails and is kept for later
+    monkeypatch.setattr(executor, "_RETRY_S", 0.0, raising=False)   # due again at once
+    started = clock.monotonic()
+    assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
+    assert clock.monotonic() - started < 1.0
+
+
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
