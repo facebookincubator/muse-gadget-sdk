@@ -41,7 +41,7 @@ int64_t mg_unix_ms_now(void);
 /* start_mic state from the client, under mg_lock. */
 typedef struct {
     bool requested;          /* start_mic, not yet stopped */
-    int64_t armed_us;        /* when it came (esp_timer, 64-bit): a capture not begun within MG_PRESS_WINDOW_MS of it
+    int64_t armed_us;        /* when it came (mg_port_time_us): a capture not begun within MG_PRESS_WINDOW_MS of it
                               * never begins (mg_voice_capture_requested); the press it rode on is that old */
     mg_audio_format_t fmt;   /* what it asked for, as the device can do it */
 } mg_capture_req_t;

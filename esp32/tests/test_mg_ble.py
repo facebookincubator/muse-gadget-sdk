@@ -760,7 +760,7 @@ class MgBleTest(unittest.TestCase):
         voice = (CORE / "src/mg_voice.c").read_text()
         req = voice[voice.index("bool mg_voice_capture_requested(void)"):]
         req = req[:req.index("\n}\n")]
-        self.assertIn("esp_timer_get_time() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL", req)
+        self.assertIn("mg_port_time_us() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL", req)   # esp_timer on ESP-IDF
         self.assertLess(req.index("req->requested = false;"), req.index("bool r = req->requested"))
         proto = (CORE / "src/mg_proto.h").read_text()
         self.assertIn("int64_t press_ms;", proto)

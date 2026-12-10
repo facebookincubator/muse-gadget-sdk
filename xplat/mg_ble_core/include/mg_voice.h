@@ -23,8 +23,8 @@
 #include "mg_route.h"
 
 #if defined(__has_include)
-#if __has_include("sdkconfig.h")
-#include "sdkconfig.h"   /* MG_VOICE_ENCODER_STACK's option */
+#if __has_include("mg_port.h")
+#include "mg_port.h"   /* MG_VOICE_ENCODER_STACK's option */
 #endif
 #endif
 

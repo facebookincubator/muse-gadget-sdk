@@ -60,11 +60,12 @@ endif()
 # Requirements resolve before Kconfig, so they're unconditional.
 idf_component_register(
     SRCS ${srcs}
-    INCLUDE_DIRS "include" "${core}/include" ${protocols}
+    INCLUDE_DIRS "include" "${core}/include" "port" ${protocols}   # port: the core's mg_port.h on ESP-IDF
     PRIV_INCLUDE_DIRS "." "${core}/src" "${core}/smp" "haptics" "seal" "${xplat}/mg_device_session/include"
     LDFRAGMENTS "linker.lf"   # CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM
     REQUIRES muse_vstream   # video: the receive ring every transport shares (mg_video.h)
-    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
+             esp_timer      # port/mg_port.h, which mg_voice.h includes
+    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
                  secure_random   # every security draw (op_random, unlock_rng)
 )
 if(CONFIG_MUSE_GADGET_BLE_OPUS)

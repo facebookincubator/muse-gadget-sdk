@@ -17,13 +17,15 @@
 #pragma once
 
 /*
- * Build options of the musegadgets BLE component, from Kconfig on the device.
- * The host tests define the MG_* macros themselves.
+ * Build options of the musegadgets BLE core, from the platform's port
+ * (mg_port.h: the CONFIG_MUSE_GADGET_BLE_* options). The host tests have no
+ * port and define the MG_* macros themselves.
  */
 
 #if defined(__has_include)
-#if __has_include("sdkconfig.h")
-#include "sdkconfig.h"
+#if __has_include("mg_port.h")
+#include "mg_port.h"
+#define MG_PORT 1
 #endif
 #endif
 

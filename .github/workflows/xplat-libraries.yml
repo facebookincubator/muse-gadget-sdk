@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        library: [mg_device_session, mg_link_setup, mg_rng]
+        library: [mg_ble_core, mg_device_session, mg_link_setup, mg_rng]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -53,7 +53,8 @@ jobs:
 
       # Each suite builds with plain cc: a strict -Werror build, the
       # exported-symbol prefix check, and its tests at -O2 and under
-      # ASan + UBSan.
+      # ASan + UBSan. mg_ble_core's checks that the core builds with only
+      # its host port; esp32.yml runs its behavior tests.
       - name: Run tests
         env:
           LIBRARY: ${{ matrix.library }}
