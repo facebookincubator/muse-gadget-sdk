@@ -115,7 +115,6 @@ def test_layer1_confirms(pol, shell):
 @pytest.mark.parametrize("shell", [
     "df -h",
     "ls -la /home/pi",
-    "du -sh /home/pi/*",                     # a glob does not hide the command
     "cat /home/pi/notes.txt",
     "systemctl status musegadget",
 ])
@@ -212,9 +211,317 @@ def test_find_actions_confirm(pol, shell):
     assert layer1(pol, "system.run", {"command": shell}) == "confirm", shell
 
 
-def test_plain_find_and_home_glob_still_allowed(pol):
-    assert layer1(pol, "system.run", {"command": "find /home/pi -name '*.txt'"}) == "allow"
-    assert layer1(pol, "system.run", {"command": "ls /home/pi/*"}) == "allow"
+def test_plain_find_is_still_allowed(pol):
+    assert layer1(pol, "system.run", {"command": "find /home/pi/projects -name '*.txt'"}) == "allow"
+
+
+@pytest.mark.parametrize("shell", [
+    "/home/pi/cat /tmp/x",                  # a file named cat, not cat
+    "./ls",
+    "/tmp/evil/echo",
+    "/bin/systemctl status musegadget",
+])
+def test_an_allowlisted_name_given_as_a_path_is_not_allowed(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell}) == "confirm", shell
+
+
+@pytest.mark.parametrize("shell", [
+    "cat /etc/{shadow,passwd}",             # brace expansion: paths the rules never see
+    "cat /home/pi/.{ssh,x}/id_rsa",
+    "cat /var/lib/{musegadget,x}/pairing.json",
+    "cat ~pi/.ssh/id_rsa",                  # ~user: a home the guard doesn't resolve
+    "cat ~+/notes.txt",
+    "cat x=~root/.ssh/id_rsa",              # bash expands ~ in an assignment-shaped word
+])
+def test_expansions_the_guard_cannot_resolve_are_not_allowed(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell}) == "confirm", shell
+
+
+@pytest.mark.parametrize("shell,cwd", [
+    ("cat shadow", "/etc"),                 # a bare name is a file in cwd
+    ("grep -r . .ssh", HOME),
+    ("cat .ss?/id_rsa", HOME),
+    ("grep -f/etc/shadow /dev/null", HOME),   # an option's attached value
+    ("grep -rnf/etc/shadow x", HOME),
+    ("grep --file=/home/pi/.ssh/id_rsa /dev/null", HOME),
+    ("dd if=/etc/shadow of=/tmp/x", HOME),
+    ("grep -- -x .ssh/id_rsa", HOME),
+])
+def test_every_argument_and_option_value_is_resolved(pol, shell, cwd):
+    assert layer1(pol, "system.run", {"command": shell, "cwd": cwd}) == "block", shell
+
+
+@pytest.mark.parametrize("shell,cwd", [
+    ("find .", HOME),                       # lists ~/.ssh
+    ("find /home/pi -name '*.txt'", "/"),
+    ("grep -r secret", HOME),               # without a file, grep -r searches cwd
+    ("grep -r -m 5 secret", HOME),
+    ("grep -d recurse secret .", HOME),
+    ("grep -R root /etc", HOME),
+    ("ls -R /home", HOME),
+    ("du /home/pi", "/"),
+    ("grep --binary -r '' /home/pi", "/tmp"),   # --binary takes no value: -r is an option
+    ("find -- /home/pi", "/tmp"),
+    ("find -files0-from list", "/tmp"),         # starting points read from a file
+    ("du -s --f=/tmp/list", "/tmp"),
+])
+def test_walking_a_tree_into_a_sensitive_path_confirms(pol, shell, cwd):
+    assert layer1(pol, "system.run", {"command": shell, "cwd": cwd}) == "confirm", shell
+
+
+@pytest.mark.parametrize("shell,cwd", [
+    ("grep -rn TODO /home/pi/projects", HOME),
+    ("grep -r TODO .", "/home/pi/projects"),
+    ("du -sh /home/pi", HOME),              # one total, nothing listed
+    ("ls -R /home/pi/projects", HOME),
+])
+def test_walking_a_tree_beside_sensitive_paths_is_allowed(pol, shell, cwd):
+    assert layer1(pol, "system.run", {"command": shell, "cwd": cwd}) == "allow", shell
+
+
+@pytest.mark.parametrize("shell", [
+    "find . -???? /bin/bash p ?? +",        # files named -exec and {} make it find -exec
+    "find . ????? /bin/bash p ?? +",
+    "grep -ah --include=id_ed25519 . -? .",  # a file named -R makes it recursive
+    "ls *.txt",
+    "find /home/pi/projects -name *.txt",
+    "ls /home/pi/*",                        # what it becomes depends on the file system
+    "du -sh /home/pi/*",
+    "grep -r --include=*.py TODO /home/pi/projects",
+    "date --file=/home/pi/docs/cred?",
+])
+def test_an_unquoted_glob_is_never_allowed(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell, "cwd": "/home/pi/w"}) == "confirm", shell
+
+
+@pytest.mark.parametrize("shell", [
+    "grep -e '.*' notes.txt",               # a quoted regex, not file names
+    "ls '*.txt'",
+    "grep '{' notes.txt",
+    "cat '~root/notes.txt'",
+    "grep -r --include='*.py' TODO /home/pi/projects",
+])
+def test_quoted_globs_are_allowed(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell}) == "allow", shell
+
+
+@pytest.mark.parametrize("cwd,expected", [
+    ("home/pi/.ssh", "confirm"), ("/proc/self/cwd", "confirm"),
+    ("~/.ssh", "block"),            # the home's .ssh, were it taken from there
+])
+def test_a_working_directory_the_executor_reads_differently_is_not_allowed(pol, cwd, expected):
+    # The executor takes a relative cwd from its own working directory.
+    assert layer1(pol, "system.run", {"command": "cat id_rsa", "cwd": cwd}) == expected
+
+
+@pytest.mark.parametrize("params", [
+    {"command": "sudo ls", "cwd": "projects"},
+    {"command": "rm -rf /", "cwd": "projects"},
+])
+def test_an_unsure_working_directory_keeps_the_block_rules(pol, params):
+    assert layer1(pol, "system.run", params) == "block"
+
+
+def test_links_are_followed_to_what_they_reach(tmp_path):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "keys").symlink_to(home / ".ssh")
+    linked = load_policy(home=str(home))
+    assert layer1(linked, "system.run", {"command": "cat ~/keys/id_rsa"}) == "block"
+    assert layer1(linked, "file.read", {"path": str(home / "keys" / "id_rsa")}) == "block"
+    # A link followed before the ".." after it, as the kernel does.
+    (home / "up").symlink_to(home / ".ssh" / "deeper", target_is_directory=True)
+    (home / ".ssh" / "deeper").mkdir()
+    assert layer1(linked, "file.read", {"path": str(home / "up" / ".." / "id_rsa")}) == "block"
+    # A link in ~/.ssh to an ordinary file is still in ~/.ssh: a write replaces the link.
+    (home / "notes.txt").write_text("x")
+    (home / ".ssh" / "authorized_keys").symlink_to(home / "notes.txt")
+    assert layer1(linked, "file.write", {"path": str(home / ".ssh" / "authorized_keys"),
+                                         "data_b64": "eA=="}) == "block"
+    # These name the process that opens them: followed here they'd be the guard's.
+    for path in ("/proc/self/cwd/.ssh/id_rsa", "/proc/1/root/etc/hostname", "/dev/stdin",
+                 f"/proc/self/root{home}/.ssh/id_rsa", f"/proc/self/root/..{home}/.ssh/id_rsa",
+                 "/proc/self/cwd/../x", "/proc/thread-self/root/x"):
+        assert layer1(linked, "file.read", {"path": path}) == "confirm", path
+        assert layer1(linked, "system.run", {"command": f"cat {path}"}) == "confirm", path
+
+
+@pytest.mark.parametrize("shell", [
+    "cat /proc/[s]elf/roo[t]/home/pi/.ssh/id_rsa",   # bash's brackets aren't Python's
+    "cat /proc/?elf/root/home/pi/.ssh/id_rsa",       # what it becomes is checked
+])
+def test_a_glob_is_checked_by_what_it_becomes(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell}) != "allow", shell
+
+
+def test_a_protected_path_whose_link_changes_stays_protected(tmp_path):
+    home = tmp_path / "home"
+    (home / "keys").mkdir(parents=True)
+    linked = load_policy(home=str(home))     # loaded before ~/.ssh became a link
+    (home / ".ssh").symlink_to(home / "keys")
+    assert layer1(linked, "file.read", {"path": str(home / ".ssh" / "id_ed25519")}) == "block"
+    assert layer1(linked, "file.write", {"path": str(home / ".ssh" / "authorized_keys"),
+                                         "data_b64": "eA=="}) == "block"
+    assert layer1(linked, "system.run", {"command": f"cat {home}/keys/id_ed25519"}) == "block"
+
+
+@pytest.mark.parametrize("shell", [
+    "grep -R -a -h . /home/pi/projects/safe",   # follows a link inside to ~/.ssh
+    "grep --dereference-recursive x /home/pi/projects",
+    "find -L /home/pi/projects -name x",
+    "find /home/pi/projects -follow",
+    "ls -RL /home/pi/projects",
+    "du -L /home/pi/projects",
+])
+def test_a_walk_that_follows_links_confirms(pol, shell):
+    assert layer1(pol, "system.run", {"command": shell}) == "confirm", shell
+
+
+def test_the_guard_s_quote_markers_typed_in_a_command_are_not_allowed(tmp_path):
+    # The guard marks quoted characters with U+E000-U+E005 while it reads a
+    # command; typed raw, one would be read as the character it stands for.
+    custom = policy_module.Policy.from_dict({"sensitive_paths": ["/home/pi/private\ue000/"]}, home=HOME)
+    assert layer1(custom, "system.run", {"command": "cat /home/pi/private\ue000/token"}) != "allow"
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "a\ue000").symlink_to(home / ".ssh")
+    linked = load_policy(home=str(home))
+    for marker in "\ue000\ue001\ue002\ue003\ue004\ue005":
+        assert layer1(linked, "system.run", {"command": f"cat ~/a{marker}/id_rsa"}) != "allow", marker
+    assert layer1(linked, "system.run", {"command": "sudo cat ~/a\ue000/x"}) == "block"   # block rules still apply
+
+
+def test_a_configured_path_with_dotdot_after_a_link_protects_where_it_leads(tmp_path):
+    (tmp_path / "team" / "current").mkdir(parents=True)
+    (tmp_path / "team" / "drafts").mkdir()
+    (tmp_path / "active").symlink_to(tmp_path / "team" / "current")
+    configured = policy_module.Policy.from_dict(
+        {"sensitive_paths": [f"{tmp_path}/active/../drafts/"]}, home=str(tmp_path))
+    assert layer1(configured, "file.read", {"path": str(tmp_path / "team" / "drafts" / "plan")}) == "block"
+    assert layer1(configured, "file.read", {"path": str(tmp_path / "drafts" / "plan")}) == "allow"
+
+
+def test_the_guard_never_reads_the_file_system_for_a_glob(tmp_path, monkeypatch):
+    # It runs as the service's account: what a glob matches there must not
+    # change its answer, which would tell a Muse turn what names exist.
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "docs").mkdir()
+    (home / "docs" / "a.txt").write_text("x")
+    guard_policy = load_policy(home=str(home))
+    commands = [f"cat {home}/docs/*.txt", f"date --file={home}/docs/a.tx?",
+                f"ls {home}/doc?/a.txt", "ls /*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/x"]
+    before = [layer1(guard_policy, "system.run", {"command": c}) for c in commands]
+    (home / "docs" / "b.txt").symlink_to(home / ".ssh" / "id_rsa")
+    calls = []
+    for name in ("readlink", "listdir", "scandir", "stat", "lstat"):
+        real = getattr(policy_module.os, name)
+        monkeypatch.setattr(policy_module.os, name,
+                            lambda *a, _real=real, _name=name, **k: calls.append((_name, a)) or _real(*a, **k))
+    after = [layer1(guard_policy, "system.run", {"command": c}) for c in commands]
+    assert before == after
+    assert after[:3] == ["confirm"] * 3
+    assert after[3] == "block"   # by its names alone: it could match /var/lib/musegadget/...
+    assert not [c for c in calls if any(ch in str(c[1]) for ch in "*?")], calls
+    assert layer1(guard_policy, "system.run", {"command": f"cat '{home}/docs/*.txt'"}) == "allow"   # one literal name
+
+
+@pytest.mark.parametrize("word,expected", [
+    ("~/.ssh/id_rsa", "block"),             # raw: bash makes it the home's
+    ('"~/.ssh/id_rsa"', "allow"),           # quoted: the literal ./~/.ssh/id_rsa
+    ("'~'/.ssh/id_rsa", "allow"),
+    ("\\~/.ssh/id_rsa", "confirm"),       # a backslash isn't validatable at all
+])
+def test_only_a_raw_leading_tilde_is_the_home(pol, word, expected):
+    assert layer1(pol, "system.run", {"command": f"cat {word}", "cwd": "/tmp/work"}) == expected, word
+
+
+def test_a_quoted_tilde_is_checked_where_it_leads(tmp_path):
+    # A ./~ in the working directory whose .ssx links to ~/.ssh: bash opens it for "~/...".
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    work = tmp_path / "work"
+    (work / "~").mkdir(parents=True)
+    (work / "~" / ".ssx").symlink_to(home / ".ssh")
+    (work / "~" / ".ss?").symlink_to(home / ".ssh")   # a literal "?", which the quotes keep
+    guard_policy = load_policy(home=str(home))
+    for command in ('cat "~/.ssx/id_ed25519"', "cat '~/.ssx/id_ed25519'", 'cat "~/.ss?/id_ed25519"',
+                    "grep --file=~/.ssx/id_ed25519 x", 'echo hi > "~/.ssx/authorized_keys"'):
+        assert layer1(guard_policy, "system.run", {"command": command, "cwd": str(work)}) == "block", command
+
+
+@pytest.mark.parametrize("command", [
+    "date --file -/../.ssh/id_ed25519",      # date takes the next word as --file's value
+    "date -f --/../.ssh/id_ed25519",
+    "grep -f -/../.ssh/id_ed25519 notes.txt",
+    "grep --file --/../.ssh/id_ed25519 notes.txt",
+    "wc --files0-from -/../.ssh/id_ed25519",
+])
+def test_a_value_that_looks_like_an_option_is_checked_as_a_path(tmp_path, pol, command):
+    # A file.write with create_parents can make ~/- and ~/--; then the
+    # kernel resolves "-/../.ssh/id_ed25519" from the home to the key.
+    assert layer1(pol, "system.run", {"command": command, "cwd": HOME}) == "block", command
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "-").mkdir()
+    (home / "--").mkdir()
+    real = load_policy(home=str(home))
+    assert layer1(real, "system.run", {"command": command, "cwd": str(home)}) == "block", command
+
+
+def test_an_attached_value_s_letters_are_not_options(pol):
+    # The R in grep's pattern ERROR is no -R.
+    assert layer1(pol, "system.run", {"command": "grep -eERROR /home/pi/app.log"}) == "allow"
+    assert layer1(pol, "system.run", {"command": "grep -e -r x /home/pi/app.log"}) == "allow"
+    assert layer1(pol, "system.run", {"command": "grep -nR ERROR /home/pi/projects"}) == "confirm"
+
+
+@pytest.mark.parametrize("command", [
+    "grep -drecurse x .",
+    "grep -hdrecurse x .",
+    "grep -drec x .",
+    "grep -d recurse x .",
+    "grep --directories=recurse x .",
+    "grep --dir rec x .",
+])
+def test_grep_s_directory_action_recurse_walks_the_tree(pol, command):
+    # From the home: grep reads everything below it, ~/.ssh included.
+    assert layer1(pol, "system.run", {"command": command, "cwd": HOME}) == "confirm", command
+
+
+def test_grep_s_other_directory_actions_do_not_walk(pol):
+    assert layer1(pol, "system.run", {"command": "grep -dskip x notes.txt", "cwd": HOME}) == "allow"
+    assert layer1(pol, "system.run", {"command": "grep -d read x notes.txt", "cwd": HOME}) == "allow"
+
+
+def test_a_quote_inside_a_word_is_part_of_its_name(tmp_path):
+    # "'~/.ssh/id_ed25519" names ./'~/.ssh/id_ed25519: bash keeps the
+    # apostrophe, and ./'~ here links to the home.
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "'~").symlink_to(home)
+    guard_policy = load_policy(home=str(home))
+    for command in ('cat "\'~/.ssh/id_ed25519"', 'grep -f "\'~/.ssh/id_ed25519" x',
+                    'echo hi > "\'~/.ssh/authorized_keys"'):
+        assert layer1(guard_policy, "system.run", {"command": command, "cwd": str(work)}) == "block", command
+
+
+def test_grep_s_pattern_is_not_where_it_searches(pol):
+    assert layer1(pol, "system.run", {"command": "grep -r . /home/pi/projects", "cwd": HOME}) == "allow"
+
+
+def test_a_permissive_default_keeps_the_specific_confirms():
+    permissive = policy_module.Policy.from_dict({"default_shell_action": "allow"}, home=HOME)
+    for shell in ("/usr/bin/find / -delete", "/bin/systemctl restart musegadget", "/bin/mount /dev/sda1 /mnt"):
+        assert layer1(permissive, "system.run", {"command": shell}) == "confirm", shell
+
+
+def test_mount_is_allowed_only_without_arguments(pol):
+    assert layer1(pol, "system.run", {"command": "mount"}) == "allow"
+    assert layer1(pol, "system.run", {"command": "mount /dev/sda1 /mnt"}) == "confirm"
+    assert layer1(pol, "system.run", {"command": "mount -o remount,rw /"}) == "confirm"
 
 
 def test_dotdot_traversal_on_file_read_blocks(pol):

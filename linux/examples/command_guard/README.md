@@ -76,15 +76,34 @@ library).
 The command line is **fully tokenised** with an operator-aware `shlex`
 lexer (operators such as `|`, `&&`, `;` and redirections are real tokens),
 not matched as a raw string, and every argument of every sub-command is
-examined. Every path-looking argument is **resolved against the call's
-working directory** (and `~` against the account home) and normalised
-before it is matched, so a relative path or a `..` traversal cannot slip a
-sensitive target past the rules. The command length is **capped before any
-matching runs**. The default is `confirm`, and a shell command is `allow`ed
-**only** when the validator can account for the whole command line — one
-simple sub-command with no operators, redirections or substitutions, whose
-first word is on the read-only allowlist. Anything else is at most
-`confirm`; the guard never fails open to `allow`.
+examined. Every argument that isn't an option, and every option's value
+(`-fFILE`, `--file=FILE`, `if=FILE`), is **resolved against the call's
+working directory** (and an unquoted leading `~` against the account home;
+a quoted `"~/x"` is the literal `./~/x`, as in bash), with symlinks and
+`..` resolved as the kernel does, before it is matched, so a bare name, a
+relative path, a traversal or a link (`~/keys -> ~/.ssh`,
+`/proc/self/root/...`) cannot slip a sensitive target past the rules. A path
+through a link that names the opening process (`/proc/self/cwd`,
+`/dev/stdin`), or a working directory that isn't absolute, is `confirm`. A
+command that walks a tree (`grep -r`, `find`, `ls -R`, `du`) from a sensitive
+path or a directory above one is `confirm`, and so is one that follows the
+links it meets (`grep -R`, `find -L`, `ls -RL`, `du -L`). The policy's paths
+are kept as written and their links followed at each check, so a protected
+directory that becomes a link later stays protected. The command length is **capped
+before any matching runs**. The default is `confirm`, and a shell command is
+`allow`ed **only** when the validator can account for the whole command line
+— one simple sub-command with no operators, redirections, substitutions,
+unquoted brace expansion (`{a,b}`), unquoted globs (`*`, `?`, `[`) or `~user`
+paths, whose first word is the bare name of a command on the read-only
+allowlist (`/tmp/x/cat` runs whatever is there). What a glob becomes depends
+on the file system (`find . -???? ...` is `find . -exec ...` once files named
+so exist), which the guard doesn't read for it: it runs as the service's
+account, not the command's. So `ls /home/pi/*` is `confirm`; quote a pattern
+meant for the command (`find . -name '*.txt'`). A glob that could match a
+sensitive path by its names (`cat ~/.ss?/id_rsa`) is `block`. Anything else
+is at most `confirm`; the guard never fails open to `allow`. The check sees the
+file system as it is when the command arrives: a file another local account
+moves into place before the command runs is not seen.
 
 **Layer 2 — scope (`scope.py`).** Content shields ask "is this command
 dangerous?". A scope check asks "the user asked for X; is this call more
@@ -138,7 +157,7 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | Case | Decision |
 |---|---|
 | `device.health` | allow |
-| Read-only shell (`ls`, `df`, `du`, `cat` on non-sensitive paths, `head`, `systemctl status`, …), a single simple command only | allow |
+| Read-only shell (`ls`, `df`, `du`, `cat` on non-sensitive paths, `head`, `systemctl status`, `mount` with no arguments, …), a single simple command named by its bare name only | allow |
 | `file.read` on a non-sensitive path; a single `file.write` inside the account home | allow |
 | `sudo …` in `system.run` | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` | block |
@@ -148,7 +167,9 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |
 | `find` with `-exec`, `-ok`, `-delete` or `-fprint`/`-fls` | confirm |
-| A read-only command combined with operators, redirections or substitutions the guard cannot fully validate | confirm |
+| `grep -r`, `find`, `ls -R` or `du` (not `du -s`) from a sensitive path or a directory above one, such as the home directory | confirm |
+| `mount` with arguments | confirm |
+| A read-only command combined with operators, redirections, substitutions, brace expansion, `~user` paths or an unquoted glob (`ls /home/pi/*`), or run from a relative working directory | confirm |
 | A destructive target that is not, or strictly contains, the path named in the request (Layer 2) | confirm / block |
 | Any other shell command not on the read-only allowlist | confirm (configurable: `default_shell_action`) |
 | Owner drop-in commands from `commands.d` | allow (the owner configured them) |
