@@ -335,6 +335,54 @@ def test_writes_are_reassembled_before_dispatch():
     assert h.transport.messages[0]["type"] == "pairing_ready"
 
 
+def _provisioning_ends(h: Harness) -> None:
+    deadline = time.monotonic() + 5
+    while h.controller._provisioning:
+        assert time.monotonic() < deadline, "provisioning never ended"
+        time.sleep(0.01)
+
+
+def test_nothing_is_saved_once_setup_is_stopped():
+    # The window closes while the device token is being checked: pair() reports
+    # WINDOW_CLOSED, so the pairing must not be saved afterwards, nor setup complete.
+    checking, release, saved = threading.Event(), threading.Event(), threading.Event()
+
+    def verify(credentials, commit):
+        checking.set()
+        assert release.wait(5)
+        if not commit(lambda: saved.set() or True):
+            raise ProvisionFailed("error_storage")
+
+    h = Harness(provision=verify)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert checking.wait(5)
+    paired = h.controller.stop()
+    release.set()
+    _provisioning_ends(h)
+    assert not saved.is_set()
+    assert not h.completed.is_set()
+    assert paired is False
+
+
+def test_a_pairing_saved_before_stop_is_reported():
+    saved, release = threading.Event(), threading.Event()
+
+    def verify(credentials, commit):
+        assert commit(lambda: saved.set() or True)
+        assert release.wait(5)
+
+    h = Harness(provision=verify)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert saved.wait(5)
+    paired = h.controller.stop()
+    release.set()
+    _provisioning_ends(h)
+    assert not h.completed.is_set()   # stop() returned first: no callback after it
+    assert paired is True
+
+
 def test_provision_refusal_without_session_keys_does_not_deadlock():
     # The session can expire between the dispatcher's confirmed check and
     # mark_provisioning(). The refusal then goes out without keys, and that

@@ -165,6 +165,40 @@ class RedactTest(unittest.TestCase):
         for name in not_secrets:
             self.assertFalse(redact.is_secret_key(name), name)
 
+    def test_every_secret_a_gadget_holds_is_masked(self) -> None:
+        # What a gadget stores and hands on: its session credentials (the
+        # protocol's own vectors), the Link setup the app gives it and a VM
+        # from fetch_vms. Every value but these names and ids is a secret, so
+        # a secret field added to any of them fails here until it is masked.
+        public = {"node_id", "key_id", "vm_id", "vm_kind", "action", "token_type", "ssid", "username",
+                  "api_url", "api_url_v2", "noise_host", "preferred_vm_id", "vm_url", "default"}
+        vectors = json.loads((ROOT.parent / "protocols/test-vectors/mg-session-v1.json").read_text())
+        provision = {"action": "provision_v2", "access_token": ACCESS, "refresh_token": REFRESH,
+                     "token_type": "device", "ssid": "home", "password": "hunter2wifi",
+                     "username": "someone", "api_url_v2": "https://api.muse.ai", "noise_host": "noise.muse.ai",
+                     "preferred_vm_id": "vm-1", "device_key": vectors["test_credentials"]["device_key"],
+                     "key_id": vectors["test_credentials"]["key_id"], "vm_id": "vm-1", "vm_kind": "cvm"}
+        vm = {"vm_id": "vm-1", "vm_url": "wss://vm.example", "vm_auth_token": "VmAuthSecret0123456789abcdef",
+              "default": True}
+        for rec in (vectors["test_credentials"], vectors["test_credentials_bound"], provision, vm):
+            secrets = [v for k, v in rec.items() if k not in public]
+            self.assertTrue(secrets)
+            out = redact.redact_record(rec)
+            for key, value in rec.items():
+                self.assertEqual(out[key] == value, key in public, key)
+            for shown in (redact.record_text(rec), redact.redact_text(json.dumps(rec)),
+                          redact.redact_text(repr(rec))):
+                for secret in secrets:
+                    self.assertNotIn(secret, shown)
+
+    def test_a_secret_is_known_by_its_name(self) -> None:
+        for name in ("sdk_token", "Access_Token", "vm_auth_token", "device_key", "proof_key", "token",
+                     "wifi_password", "psk", "noise_secret", "api_key"):
+            self.assertTrue(redact.is_secret_key(name), name)
+        for name in ("token_type", "sdk_token_hint", "access_token_saved_at", "key_id", "key",
+                     "keyframe", "hid_keys", "node_id", "ssid"):
+            self.assertFalse(redact.is_secret_key(name), name)
+
     def test_log_lines(self) -> None:
         for line in (f"I (123) link.pairing: pairing_confirmed carries SDK token {FAKE[:12]}",
                      f"I (9) sdk_token: stored SDK token {FAKE}, restarting",

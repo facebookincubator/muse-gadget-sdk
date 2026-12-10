@@ -25,6 +25,7 @@ import datetime
 import http.server
 import ipaddress
 import json
+import logging
 import select
 import socket
 import socketserver
@@ -538,3 +539,50 @@ def test_the_noise_upgrade_follows_a_redirect_within_the_origin(tls_pair, monkey
     assert [(r["path"], r["authorization"]) for r in api.requests] == [
         ("/v1/noise?vm_id=vm-1", "Bearer vm-token"), ("/v2/noise?vm_id=vm-1", "Bearer vm-token")]
     assert other.requests == []
+
+
+class _Lines(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if not record.name.startswith("websockets.server"):   # the test's own server
+            self.lines.append(f"{record.name}: {record.getMessage()}")
+
+
+def test_the_noise_upgrade_never_logs_the_bearer(tls_pair, monkeypatch):
+    # `musegadget -v`, or a gadget's own logging.basicConfig(level=DEBUG), turns DEBUG on
+    # everywhere, where websockets would log each upgrade header, Authorization included.
+    lines = _Lines()
+    loggers = [logging.getLogger(name) for name in ("", "websockets", "websockets.client")]
+    levels = [logger.level for logger in loggers]
+    for logger in loggers:
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(lines)
+
+    def answer_api(path, api_port, other_port):
+        return (307, {"Location": "/v2/noise?vm_id=vm-1"}) if path.startswith("/v1/") else (401, {})
+
+    try:
+        result, api, other = upgrade(tls_pair, monkeypatch, answer_api)
+    finally:
+        for logger, level in zip(loggers, levels):
+            logger.removeHandler(lines)
+            logger.setLevel(level)
+    assert result is Outcome.AUTH_REJECTED
+    assert [r["authorization"] for r in api.requests] == ["Bearer vm-token"] * 2
+    assert [line for line in lines.lines if "vm-token" in line] == []
+
+
+def test_websocket_info_lines_keep_their_connection(caplog):
+    # websockets wraps the logger it is given and attaches its connection to
+    # each record; the quiet logger passes that on with INFO and above.
+    from musegadget.link_client import _WEBSOCKET_LOGGER
+
+    connection = object()
+    caplog.set_level(logging.DEBUG)
+    wrapped = logging.LoggerAdapter(_WEBSOCKET_LOGGER, {"websocket": connection})
+    wrapped.debug("> Authorization: Bearer vm-token")
+    wrapped.info("connection closed")
+    assert [(r.getMessage(), r.websocket) for r in caplog.records] == [("connection closed", connection)]

@@ -50,6 +50,8 @@ TOKEN1 = "mgst_" + ("FAKEfake0123456789" * 3)[:42] + "A"
 TOKEN2 = "mgst_" + ("OTHERother9876543210" * 3)[:42] + "Q"
 ACCESS = "AcXq7Zk2Pq9Lm4Rt8Wv1Yb3NuQ5sD6fG"
 REFRESH = "RfZt5Hj8Kd2Qw6Er9Ty0Ui4OpA7sS1dF3"
+DEVICE_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+VM_TOKEN = "VmAuthSecret0123456789abcdef"
 
 DRIVER = r"""
 import * as core from "./flasher-core.js";
@@ -202,7 +204,7 @@ process.stdout.write(JSON.stringify(out));
 
 def assert_no_secret(case: unittest.TestCase, text: str) -> None:
     """None of a secret's characters: no 6-character piece of any of them."""
-    for secret in (FAKE[5:], ACCESS, REFRESH, "hunter2wifi"):
+    for secret in (FAKE[5:], ACCESS, REFRESH, "hunter2wifi", DEVICE_KEY, VM_TOKEN):
         for i in range(len(secret) - 5):
             case.assertNotIn(secret[i:i + 6], text, f"a piece of a secret in: {text[:300]}")
 
@@ -227,6 +229,8 @@ REDACT_INPUTS = [
     json.dumps({"device_key": ACCESS, "vm_auth_token": REFRESH, "key": "volume", "key_id": "k1",
                 "token_type": "Bearer"}),
     '{"session_secret_hex": "' + ACCESS + '", "wifi_password": "hunter2wifi"}',
+    json.dumps({"device_key": DEVICE_KEY, "key_id": "oKGio6SlpqeoqaqrrK2urw==", "vm_auth_token": VM_TOKEN}),
+    json.dumps({"noise_secret": VM_TOKEN, "token_type": "device", "sdk_token_hint": "mgst_FAKEfak"}),
 ]
 # Secrets whose tail ("LEAK") an end-of-value guess once let through.
 LEAK_INPUTS = [

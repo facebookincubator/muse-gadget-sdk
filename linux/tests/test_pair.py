@@ -42,12 +42,14 @@ class CompletingController:
     def __init__(self, *, transport, on_complete, **kwargs):
         self.on_complete = on_complete
         self.transport = transport
+        self.saved = False
 
     def start(self):
+        self.saved = True
         self.on_complete()
 
     def stop(self):
-        pass
+        return self.saved
 
 
 class SilentController(CompletingController):

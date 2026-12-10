@@ -113,6 +113,8 @@ class SetupController:
     ``provision`` runs on its own thread with the saved credentials. It must
     verify them and persist them through ``commit`` (which runs under the
     pairing lock), raising :class:`ProvisionFailed` on failure.
+    :meth:`stop` closes setup under that same lock, so a pairing is saved
+    before ``stop()`` returns or not at all.
     """
 
     def __init__(
@@ -139,6 +141,8 @@ class SetupController:
         self._state_lock = threading.Lock()
         self._plaintext_blocked = False
         self._provisioning = False
+        self._committed = False   # a pairing was saved; written under the pairing lock
+        self._complete_lock = threading.Lock()
         self._worker: threading.Thread | None = None
 
     # -- Transport callbacks (any thread) ---------------------------------------
@@ -161,8 +165,15 @@ class SetupController:
         self._worker = threading.Thread(target=self._run, name="ble-setup", daemon=True)
         self._worker.start()
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Close setup and say whether a pairing was saved.
+
+        Once this returns no pairing is saved, and ``on_complete`` doesn't run.
+        """
+        with self._complete_lock:
+            self._pairing.close()
         self._inbox.put(None)
+        return self._committed
 
     def _run(self) -> None:
         while (message := self._inbox.get()) is not None:
@@ -319,18 +330,28 @@ class SetupController:
             self.send_status("wifi_connected", generation)
 
             def commit(save: Callable[[], bool]) -> bool:
-                return self._pairing.commit_provisioning(generation, save)
+                def save_and_note() -> bool:
+                    saved = bool(save())
+                    self._committed = self._committed or saved
+                    return saved
+                return self._pairing.commit_provisioning(generation, save_and_note)
 
             try:
                 self._provision(credentials, commit)
             except ProvisionFailed as err:
+                if self._pairing.closed:
+                    log.info("setup closed before the pairing was saved")
+                    return
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
                 self._transport.disconnect(0.5)
                 return
             self.send_status("auth_ok", generation)
-            log.info("setup complete")
-            self._on_complete()
+            with self._complete_lock:
+                if self._pairing.closed:
+                    return   # stop() has already said whether the pairing was saved
+                log.info("setup complete")
+                self._on_complete()
         finally:
             with self._state_lock:
                 self._provisioning = False

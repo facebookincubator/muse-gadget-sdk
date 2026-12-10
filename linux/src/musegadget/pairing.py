@@ -228,6 +228,7 @@ class PairingSession:
         self._random_bytes = random_bytes
         self._lock = threading.Lock()
         self._generation = 0
+        self._closed = False
         self._reset_locked()
 
     def device_info(self) -> dict:
@@ -259,6 +260,20 @@ class PairingSession:
     def reset(self) -> None:
         with self._lock:
             self._reset_locked()
+
+    def close(self) -> None:
+        """End setup for good: once this returns, nothing provisions or commits.
+
+        It takes the lock commit_provisioning() holds while it saves, so a
+        save either finished before or never runs."""
+        with self._lock:
+            self._closed = True
+            self._reset_locked()
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
 
     def handle_hello(self, message: dict) -> dict:
         """Start a session from ``pairing_client_hello``; returns ``pairing_ready``."""
@@ -398,7 +413,7 @@ class PairingSession:
     def mark_provisioning(self) -> int:
         """Enter provisioning from a confirmed session; returns its generation."""
         with self._lock:
-            if not self._expire_locked() and self._state is PairingState.READY:
+            if not self._closed and not self._expire_locked() and self._state is PairingState.READY:
                 self._advance_generation_locked()
                 self._state = PairingState.PROVISIONING
                 self._deadline = self._clock() + PROVISIONING_TIMEOUT_S
@@ -459,7 +474,8 @@ class PairingSession:
 
     def _provisioning_locked(self, generation: int) -> bool:
         return (
-            generation != 0
+            not self._closed
+            and generation != 0
             and generation == self._generation
             and not self._expire_locked()
             and self._state is PairingState.PROVISIONING
