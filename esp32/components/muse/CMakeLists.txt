@@ -438,6 +438,9 @@ if(CONFIG_MUSE_UI_FREEINK)
     # FreeInk's board profile, for the panel and its pins. PUBLIC: FreeInk's
     # headers read it too, in every file that includes them.
     idf_component_get_property(freeink_lib freeink-sdk COMPONENT_LIB)
+    if(COMMAND idf_build_get_property)
+        target_include_directories(${freeink_lib} BEFORE PUBLIC "${COMPONENT_DIR}/eink/freeink_idf_shim")
+    endif()
     # One framebuffer, the e-ink UI's DisplayTarget's: the panel's RAM keeps
     # the previous frame for fast refreshes (as FreeInk's samples build it).
     target_compile_definitions(${freeink_lib} PUBLIC "FREEINK_DEVICE_${CONFIG_MUSE_FREEINK_DEVICE}=1"

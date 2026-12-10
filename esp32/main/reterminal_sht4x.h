@@ -26,6 +26,10 @@
 // the sensor is missing.
 void reterminal_sht4x_init(void);
 
+// Latest ambient temperature in degrees Celsius; false when the sensor is
+// missing or its last reading is stale.
+bool reterminal_sht4x_temperature_c(float *temp_c);
+
 // sensors.read: the latest temperature and humidity readings, with their
 // age. A sensor with no recent reading is null; with none at all, an error.
 cJSON *reterminal_sht4x_command(void);
