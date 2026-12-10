@@ -109,12 +109,15 @@ activate_idf() {
     command -v idf.py >/dev/null 2>&1 || { echo "Error: idf.py not found in PATH; activate ESP-IDF v6.0.3 first." >&2; exit 1; }
 }
 
+# Signs the build's image with WXM_SIGNING_KEY into $1 (default: the build
+# directory's muse-gadget-signed.bin) and prints its path; without a key, prints
+# the build's image.
 sign_if_key_set() {
     local src_bin="$BUILD_DIR/muse-gadget-unsigned.bin"
     [ -f "$src_bin" ] || src_bin="$BUILD_DIR/muse-gadget.bin"
     if [ -n "$SIGNING_KEY" ]; then
         [ -f "$SIGNING_KEY" ] || { echo "Error: WXM_SIGNING_KEY not found at $SIGNING_KEY" >&2; exit 1; }
-        local signed_bin="$BUILD_DIR/muse-gadget-signed.bin"
+        local signed_bin="${1:-$BUILD_DIR/muse-gadget-signed.bin}"
         # Callers capture stdout as the image path, so espsecure.py's own output
         # goes to stderr. Command substitutions do not inherit `set -e` in
         # bash, so each step fails explicitly.
@@ -161,7 +164,11 @@ case "$CMD" in
             exit 1
         fi
         check_fits "$BUILD_DIR/partition_table/partition-table.bin" 0x1000 "partition table's sector at 0xC000"
-        IMAGE_TO_FLASH=$(sign_if_key_set)
+        # This install's own signed copy: another install sharing the build
+        # directory can't replace it between the check and the write.
+        SIGN_DIR=$(mktemp -d)
+        trap 'rm -rf "$SIGN_DIR"' EXIT
+        IMAGE_TO_FLASH=$(sign_if_key_set "$SIGN_DIR/muse-gadget-signed.bin")
         check_fits "$IMAGE_TO_FLASH" 0x400000 "ota_1 partition at 0x820000"
         WG1200_SCRIPT="$0" "${UNIT[@]}" install "$TARGET_PORT" "$BAUD" \
             "$BUILD_DIR/partition_table/partition-table.bin" "$IMAGE_TO_FLASH" "$BACKUP_DIR"

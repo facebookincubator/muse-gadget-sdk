@@ -22,7 +22,8 @@
 //   this checks in front of loader.eraseFlash() and loader.writeFlash(). It
 //   shows what writeFlash() throws as the error, but doesn't catch errors from
 //   eraseFlash(), so a board that fails the check, or whose check can't be
-//   made, skips the erase and the write checks again and throws. The minimum is min_flash_bytes of the manifest the dialog
+//   made, skips the erase and the write throws (a board whose erase was asked
+//   for is never written without it). The minimum is min_flash_bytes of the manifest the dialog
 //   installs (its _manifest), or before the dialog has one the page's
 //   (getSelection().minFlashBytes); without one, nothing is erased or
 //   written. A check is kept only for the minimum it was made against.
@@ -89,6 +90,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
     set(value) {
       loader = value;
       let checked = null;   // { minimum, problem }: null, or the sizes in MB
+      let eraseSkipped = false;   // an erase the dialog asked for didn't happen
       // null if the flash holds the build, else what is wrong.
       const checkFlash = async () => {
         // Once the dialog has its manifest, only that manifest's minimum counts.
@@ -116,12 +118,16 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         }
         // The dialog doesn't catch what eraseFlash() throws (it would stay on
         // "Erasing"): a check that fails or can't be made skips the erase, and
-        // writeFlash() checks again and throws inside the dialog's handling.
+        // writeFlash() then throws inside the dialog's handling, so a board
+        // whose erase was asked for is never written unerased.
         const problem = await checkFlash().catch((error) => {
           log(`installer: flash size check failed before the erase (${error?.message ?? error}); erase skipped`);
           return error;
         });
-        if (problem) return;
+        if (problem) {
+          eraseSkipped = true;
+          return;
+        }
         onErase?.();
         return eraseFlash(...args);
       };
@@ -130,6 +136,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         const problem = await checkFlash();
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
+        if (eraseSkipped) throw new LocalizedError("flash.notErased");
         onWrite?.();
         await writeFlash(options);
         onInstalled?.(lastPort);

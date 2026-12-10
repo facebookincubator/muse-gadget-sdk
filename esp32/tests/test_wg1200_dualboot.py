@@ -184,6 +184,7 @@ def write_flash(esp, addr_data, **kwargs):
         entry += [addr, data if isinstance(data, str) else f"<{len(content)} bytes>"]
         with open(os.path.join(os.environ["STUB_WRITTEN"], f"{addr:#08x}.bin"), "wb") as f:
             f.write(content)   # what went to the unit, kept after the run
+    log("write_attempts", getattr(esp, "WRITE_FLASH_ATTEMPTS", 2))   # esptool's default: 2
     log("write_flash", *entry)
     if os.environ.get("STUB_FAIL_WRITE"):
         raise RuntimeError("the port went away")
@@ -361,6 +362,11 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(self.written_at(0xC000), partition_table(DUAL_BOOT))
         self.assertEqual(self.written_at(0x820000), b"signed")
         self.assertEqual(self.written_at(0x13000), otadata((1, 2), (2, 2)))   # ota_1
+        # Signed into this install's own directory, not the build directory others share.
+        [sign] = [c for c in self.calls("espsecure") if c[0] == "sign_data"]
+        signed = Path(sign[sign.index("--output") + 1])
+        self.assertFalse(signed.is_relative_to(self.build_dir), signed)
+        self.assertFalse(signed.exists(), "removed after the install")
         self.assertNotIn("STUB-ESPSECURE-STDOUT", result.stdout)
         self.assertIn("STUB-ESPSECURE-STDOUT sign_data", result.stderr)
         self.assertIn("STUB-ESPSECURE-STDOUT verify_signature", result.stderr)
@@ -692,6 +698,40 @@ class Wg1200DualbootTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"checked against the unit: {saved}", result.stdout)
                 self.assertEqual(len(self.writes()), 1)
+
+    def test_a_lost_connection_fails_the_write_instead_of_reconnecting(self) -> None:
+        # esptool would reopen the port and write to whatever answers there, unchecked.
+        self.table.write_bytes(partition_table(DUAL_BOOT))
+        for command in ("install", "boot-weatherxm", "boot-muse"):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                self.assertEqual(self.run_script(command, PORT).returncode, 0)
+                self.assertEqual([c[1:] for c in self.calls("esptool") if c[0] == "write_attempts"], [[1]])
+
+    def test_an_install_that_stopped_after_the_build_table_can_run_again(self) -> None:
+        # ESP-IDF writes a 0xC00-byte partition-table.bin; the unit reads back its 4 KB sector.
+        self.stock_unit_running_ota_1()
+        self.assertEqual(self.run_script("backup", PORT).returncode, 0)
+        built = partition_table(DUAL_BOOT)[:0xC00]
+        (self.build_dir / "partition_table/partition-table.bin").write_bytes(built)
+        self.table.write_bytes(built.ljust(0x1000, b"\xff"))
+        self.log.write_text("")
+        result = self.run_script("install", PORT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_an_erased_ota_1_needs_no_backup_but_a_damaged_one_does(self) -> None:
+        # An install that stopped after erasing ota_1 left nothing there to lose.
+        self.table.write_bytes(partition_table(DUAL_BOOT))
+        self.flash(0x013000, otadata((2, 2), (1, 2)))
+        for name, slot, ok in (("erased", b"", True),
+                               ("erased header, data after it", b"\xff" * 0x1000 + b"stock bytes", False)):
+            with self.subTest(name):
+                self.log.write_text("")
+                self.flash(0x820000, slot)
+                result = self.run_script("install", PORT)   # no backup
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                self.assertEqual(len(self.writes()), 1 if ok else 0)
 
     def test_backups_default_to_a_private_directory_outside_the_checkout(self) -> None:
         home = self.tmp / "home"

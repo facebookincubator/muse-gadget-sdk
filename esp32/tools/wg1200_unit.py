@@ -45,6 +45,7 @@ OTADATA_AT, OTADATA_SIZE = 0x013000, 0x2000
 OTA_0_AT, OTA_1_AT, APP_SIZE = 0x420000, 0x820000, 0x400000
 HEADER_SIZE = 0x120   # image header, first segment header and esp_app_desc_t
 MUSE_PROJECT = "muse-gadget"
+ERASED_SLOT_MD5 = hashlib.md5(b"\xff" * APP_SIZE).hexdigest()
 
 # What backup saves, each region read whole: (offset, size, file).
 BACKUP_REGIONS = [
@@ -191,7 +192,9 @@ def backup_problem(directory: Path, mac: str, table: bytes, otadata: bytes,
         return f"no complete SHA256SUMS ({e.__class__.__name__})"
     if (directory / "mac.txt").read_text() != mac + "\n":
         return "it is another chip's (its mac.txt differs)"
-    for name, now, new in (("partition-table.bin", table, new_table), ("otadata.bin", otadata, new_otadata)):
+    # What install writes reads back padded with erased bytes to its region.
+    for name, now, new in (("partition-table.bin", table, new_table.ljust(TABLE_SIZE, b"\xff")),
+                           ("otadata.bin", otadata, new_otadata)):
         if (directory / name).read_bytes() != now and now != new:
             return f"its {name} isn't the unit's now"
     return None
@@ -217,6 +220,9 @@ class Unit:
             if baud > ESPLoader.ESP_ROM_BAUD:
                 self.esp.change_baud(baud)
             attach_flash(self.esp)
+            # esptool reopens the port and writes again after a lost connection;
+            # whatever answers on the reopened port wasn't checked: fail instead.
+            self.esp.WRITE_FLASH_ATTEMPTS = 1
         except Stop:
             self.close()
             raise
@@ -357,7 +363,11 @@ def install(unit: Unit, new_table: bytes, image: bytes, backup_dir: Path, script
     active = active_slot(otadata)
     project = app_project(unit.read(OTA_1_AT, HEADER_SIZE, "ota_1's image header"))
     print(f"The unit boots {active}; ota_1 holds {project or 'no app image'}.")
-    if project != MUSE_PROJECT:
+    # An erased ota_1 (an install that stopped after erasing it) holds nothing to lose.
+    empty = not project and unit.md5(OTA_1_AT, APP_SIZE) == ERASED_SLOT_MD5
+    if empty:
+        print("ota_1 is erased: nothing in it to back up.")
+    if project != MUSE_PROJECT and not empty:
         if active == "ota_1":
             print(f"The unit runs {project or 'its firmware'} from ota_1: install replaces it with Muse, "
                   "and boot-weatherxm then boots ota_0 or factory.")

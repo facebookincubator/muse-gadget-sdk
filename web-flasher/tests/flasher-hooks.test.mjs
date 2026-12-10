@@ -58,6 +58,14 @@ test("a failed capacity read before the erase skips it without throwing, and the
   assert.deepEqual([calls.erases, calls.writes, calls.installed, calls.erasing], [[], [], [], 0]);
 });
 
+test("a board whose asked-for erase was skipped is never written, even when the flash fits", async () => {
+  // The dialog shows "Device erased" and writes without erasing: pairing and Wi-Fi would stay.
+  const { calls, loader } = fixture({ failures: 1, size: 16 * MB });
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /couldn't check this board's flash before erasing/);
+  assert.deepEqual([calls.erases, calls.writes, calls.installed], [[], [], []]);
+});
+
 test("repeated read failures never allow an erase or write", async () => {
   const { calls, loader } = fixture({ failures: Infinity });
   await loader.eraseFlash();

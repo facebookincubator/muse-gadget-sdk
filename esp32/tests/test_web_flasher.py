@@ -474,6 +474,11 @@ class MakeManifestTest(unittest.TestCase):
         # False would make ESP Web Tools erase every first install unasked.
         self.assertIs(manifest["new_install_prompt_erase"], True)
         self.assertEqual([p["offset"] for p in manifest["builds"][0]["parts"]], [0, 0x10000, 0x20000])
+        # Each part is named by its content: a manifest never names another build's bytes.
+        self.assertEqual([p["path"] for p in manifest["builds"][0]["parts"]], [
+            f"{hashlib.sha256(data).hexdigest()[:16]}-{name}" for name, data in (
+                ("bootloader.bin", b"\xe9" + bytes(31)), ("partition-table.bin", table),
+                ("muse-gadget.bin", app_image(b"1.0.0+g75d81c33")))])
 
     def test_bad_images(self) -> None:
         with self.assertRaises(ValueError):
