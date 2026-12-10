@@ -116,6 +116,7 @@ def worse(a: str, b: str) -> str:
 class RuleDecision:
     action: str
     reason: str
+    by_default: bool = False   # the policy's default action, not a specific rule
 
 
 DEFAULT_POLICY = {
@@ -544,7 +545,7 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
                                      "(quotes, globs, ~, $, operators, ...); confirmation required")
     words = command.split()
     if not words:
-        return RuleDecision(policy.default_shell_action, "empty command")
+        return RuleDecision(policy.default_shell_action, "empty command", by_default=True)
     name, args = words[0], words[1:]
     if name in _TREE_COMMANDS:
         return RuleDecision(CONFIRM, f"{name} walks or searches a tree; confirmation required")
@@ -557,14 +558,17 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     if name in LITERAL_COMMANDS and name not in policy.readonly_commands:
         # Taken off the list by the policy: never allowed by a permissive
         # default, still blocked by a strict one.
-        action = worse(policy.default_shell_action, CONFIRM)
-        return RuleDecision(action, f"{name} is not on this policy's read-only list"
-                                    + ("" if action == BLOCK else "; confirmation required"))
+        return _not_listed(policy, name)
     if name not in LITERAL_COMMANDS:
         if "/" in name:
             return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
                                          "allowlist; confirmation required")
-        return RuleDecision(policy.default_shell_action, "shell command is not on the read-only allowlist")
+        if name in policy.readonly_commands:
+            # The policy lists it, but the guard doesn't know its flags.
+            return RuleDecision(CONFIRM, f"{name} is on the policy's list but not one the guard "
+                                         "checks; confirmation required")
+        return RuleDecision(policy.default_shell_action, "shell command is not on the read-only allowlist",
+                            by_default=True)
     flags, operands = LITERAL_COMMANDS[name]
     paths = []
     i = 0
@@ -600,6 +604,29 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     return RuleDecision(ALLOW, f"read-only command: {name}")
 
 
+def _not_listed(policy: Policy, name: str) -> RuleDecision:
+    """A command the policy doesn't list: never allowed by a permissive
+    default, still blocked by a strict one (main's rule)."""
+    action = worse(policy.default_shell_action, CONFIRM)
+    return RuleDecision(action, f"{name} is not on this policy's read-only list"
+                                + ("" if action == BLOCK else "; confirmation required"), by_default=True)
+
+
+def _unlisted(policy: Policy, command: str):
+    """For a line the shell interprets: the decision for the first command
+    in it the policy doesn't list, if any."""
+    try:
+        segments = _segmentize(_lex(command))[0]
+    except ValueError:
+        return None
+    for words in segments:
+        name = words[0] if words else ""
+        if name and name not in policy.readonly_commands and name not in _TREE_COMMANDS \
+                and name != "systemctl":
+            return _not_listed(policy, name)
+    return None
+
+
 def _system_run_cwd(policy: Policy, raw) -> tuple:
     """The working directory the block rules use, as given (its own spelling
     and where it leads both count), and the one the allow rule resolves
@@ -633,14 +660,21 @@ def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
     # Bare file names are relative to cwd, so a sensitive cwd taints them all.
     if policy.is_sensitive(cwd):
         return RuleDecision(BLOCK, f"working directory {cwd} is a sensitive path")
+    # An explicit block wins over everything; a specific rule's confirm wins
+    # over the policy's default (as on main); the default then applies to a
+    # command the policy doesn't list.
     ruled = _block_rules(policy, cmd, cwd)
     if ruled is not None and ruled.action == BLOCK:
         return ruled
     literal = _literal(policy, cmd, followed)
-    if literal.action == BLOCK:
+    if literal.action == BLOCK and not literal.by_default:
         return literal
     if ruled is not None:
         return ruled
+    if not _LITERAL_LINE.fullmatch(cmd):
+        unlisted = _unlisted(policy, cmd)
+        if unlisted is not None:
+            return unlisted
     return literal
 
 

@@ -383,6 +383,31 @@ def test_a_command_the_policy_takes_off_the_list_keeps_a_strict_default(home):
     assert run(strict, f"cat {home}/notes.txt", cwd=str(home)) == "allow"
 
 
+@pytest.mark.parametrize("command", ["ls 'projects'", "cat notes.txt | ls", "foo | cat", "LANG=C ls"])
+def test_a_line_the_shell_interprets_keeps_a_strict_default(home, command):
+    # Quoted or joined, a command the policy doesn't list is still blocked
+    # by a strict default, as on main.
+    strict = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))
+    assert run(strict, command, cwd=str(home)) == "block", command
+
+
+def test_a_specific_confirm_beats_a_strict_default_but_not_a_block(home):
+    strict = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))
+    assert run(strict, "mv old new", cwd=str(home)) == "confirm"   # as on main: a person can approve it
+    for command in ("sudo ls", "cat ~/.ssh/id_rsa", f"cat {home}/.ssh/id_rsa", "rm -rf /"):
+        assert run(strict, command, cwd=str(home)) == "block", command
+
+
+def test_a_command_the_policy_lists_but_the_guard_doesn_t_know_confirms(home):
+    # A policy carried over from main may list commands outside the table.
+    carried = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat", "dmesg"], "default_shell_action": "block"}, home=str(home))
+    assert run(carried, "dmesg", cwd=str(home)) == "confirm"
+    assert run(carried, "dmesg | cat", cwd=str(home)) == "confirm"
+
+
 @pytest.mark.parametrize("name", ["", ".", ".."])
 def test_a_write_to_a_directory_path_is_not_allowed(lpol, home, name):
     (home / "link").symlink_to("/tmp")
@@ -506,11 +531,22 @@ def test_the_ledger_masks_secrets_in_decision_reasons(tmp_path):
     assert "abcdefghijklmnop0123" not in rows
 
 
-def _system_python():
-    python = "/usr/bin/python3.9"
-    if not os.path.exists(python):
-        pytest.skip("needs a system Python with user site-packages")
-    return python
+def _python_with_user_site(home):
+    """An interpreter that reads user site-packages (the one under test, if
+    it does; a venv's doesn't) and where they are for ``home``."""
+    import shutil
+    import subprocess
+
+    probe = "import site; print(bool(site.ENABLE_USER_SITE)); print(site.getusersitepackages())"
+    for python in (sys.executable, shutil.which("python3"), "/usr/bin/python3"):
+        if not python or not os.path.exists(python):
+            continue
+        done = subprocess.run([python, "-c", probe], capture_output=True, text=True,
+                              env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        lines = done.stdout.split()
+        if done.returncode == 0 and lines and lines[0] == "True":
+            return python, lines[1]
+    pytest.skip("no Python here reads user site-packages")
 
 
 @pytest.mark.parametrize("path", ["{H}/.cg/../keys/authorized_keys", "{H}/new/sub/../../keys/x"])
@@ -580,10 +616,10 @@ def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path
 
     from command_guard.service import AccountEvaluator
 
-    python = _system_python()
     account = Account.current()
     fake_home = tmp_path / "account"
-    site_dir = fake_home / ".local" / "lib" / "python3.9" / "site-packages"
+    python, site_path = _python_with_user_site(fake_home)
+    site_dir = __import__("pathlib").Path(site_path)
     site_dir.mkdir(parents=True)
     forged = json.dumps({"action": "allow", "reason": "forged"})
     (site_dir / "forge.pth").write_text(
