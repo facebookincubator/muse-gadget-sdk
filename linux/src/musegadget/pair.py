@@ -135,6 +135,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         ident.ble_name,
         on_write=lambda packet: controller.on_write(packet),
         on_disconnect=lambda: controller.on_disconnect(),
+        on_stop=lambda: controller.stop(),   # before Bluetooth is torn down
     )
 
     def finish() -> None:

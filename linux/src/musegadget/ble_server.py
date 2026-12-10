@@ -205,10 +205,12 @@ class BleServer:
         local_name: str,
         on_write: Callable[[bytes], None],
         on_disconnect: Callable[[], None],
+        on_stop: Callable[[], None] | None = None,
     ) -> None:
         self._local_name = local_name
         self._on_write = on_write
         self._on_disconnect = on_disconnect
+        self._on_stop = on_stop
         self._mtu = _ASSUMED_MTU
         self._device_path: str | None = None
         self._lock = threading.Lock()
@@ -283,7 +285,13 @@ class BleServer:
         try:
             self._loop.run()
         finally:
-            self._teardown()
+            # Setup ends when the loop does, before the D-Bus teardown, which
+            # takes a while: nothing may be saved once the phone can't hear it.
+            try:
+                if self._on_stop is not None:
+                    self._on_stop()
+            finally:
+                self._teardown()
 
     def stop(self) -> None:
         if self._loop:
