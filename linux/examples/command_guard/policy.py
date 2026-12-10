@@ -555,18 +555,14 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
             return RuleDecision(ALLOW, f"read-only command: systemctl {args[0]}")
         return RuleDecision(CONFIRM, "systemctl with arguments the guard doesn't know; "
                                      "confirmation required")
-    if name in LITERAL_COMMANDS and name not in policy.readonly_commands:
-        # Taken off the list by the policy: never allowed by a permissive
-        # default, still blocked by a strict one.
+    kind = _name_kind(policy, name)
+    if kind == "unlisted" and (name in LITERAL_COMMANDS or "/" in name):
+        # Taken off the list, or a path the policy doesn't list: never
+        # allowed by a permissive default, still blocked by a strict one.
         return _not_listed(policy, name)
+    if kind == "path":
+        return _path_named(name)
     if name not in LITERAL_COMMANDS:
-        if "/" in name:
-            # Never allowed by its basename; one the policy doesn't list
-            # keeps a strict default (as on main).
-            if os.path.basename(name) not in policy.readonly_commands:
-                return _not_listed(policy, name)
-            return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
-                                         "allowlist; confirmation required")
         if name in policy.readonly_commands:
             # The policy lists it, but the guard doesn't know its flags.
             return RuleDecision(CONFIRM, f"{name} is on the policy's list but not one the guard "
@@ -608,6 +604,22 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     return RuleDecision(ALLOW, f"read-only command: {name}")
 
 
+def _name_kind(policy: Policy, name: str) -> str:
+    """How the policy lists a command word: "listed" (a bare name it
+    lists), "path" (a path whose basename it lists: never allowed by that
+    basename) or "unlisted". The same rule for a literal line and for each
+    command of a line the shell interprets."""
+    base = os.path.basename(name)
+    if not (base in policy.readonly_commands or base in _TREE_COMMANDS or base == "systemctl"):
+        return "unlisted"
+    return "path" if "/" in name else "listed"
+
+
+def _path_named(name: str) -> RuleDecision:
+    return RuleDecision(CONFIRM, f"{name} is named by its path, not a bare name the guard checks; "
+                                 "confirmation required")
+
+
 def _not_listed(policy: Policy, name: str) -> RuleDecision:
     """A command the policy doesn't list: never allowed by a permissive
     default, still blocked by a strict one (main's rule)."""
@@ -629,10 +641,11 @@ def _segments(policy: Policy, command: str, cwd: str):
         if not words:
             continue
         decision = _segment_rules(policy, words, cwd)
-        name = words[0]
-        if decision is None and name not in policy.readonly_commands and name not in _TREE_COMMANDS \
-                and name != "systemctl":
-            decision = _not_listed(policy, name)
+        kind = _name_kind(policy, words[0])
+        if decision is None and kind == "unlisted":
+            decision = _not_listed(policy, words[0])
+        elif decision is None and kind == "path":
+            decision = _path_named(words[0])
         if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
             found = decision
     return found

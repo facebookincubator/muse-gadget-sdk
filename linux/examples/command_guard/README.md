@@ -41,20 +41,16 @@ Every decision ──► hash-chained ledger (JSONL)
 The `musegadget` package exposes the seam a gadget needs (see "Building a
 gadget" in `linux/AGENTS.md`): subclass `service.Service` and override
 `run_command(name, params, timeout_ms)`, which handles each command from
-Muse and by default calls the `Executor`. `GuardedService` overrides only
-that method:
+Muse and by default calls the `Executor`. `GuardedService`
+(`service.py`) overrides only that method, and runs Layer 1 as the
+executor's account. To use the guard from your own code, use it rather than
+calling `Guard.check` yourself:
 
 ```python
-class GuardedService(Service):
-    guard: Guard | None = None
+from command_guard.guard import build_guard
+from command_guard.service import GuardedService
 
-    def run_command(self, name, params, timeout_ms=None):
-        if self.guard is None:
-            return super().run_command(name, params, timeout_ms)
-        decision = self.guard.check(name, params or {})
-        if decision.action != "allow":
-            return error(f"guard: {decision.action}: {decision.reason}")
-        return super().run_command(name, params, timeout_ms)
+service = GuardedService(identity, executor, guard=build_guard(home=executor.account.home))
 ```
 
 Because the guard lives entirely in this example and plugs in by

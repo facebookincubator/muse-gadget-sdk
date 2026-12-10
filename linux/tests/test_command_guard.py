@@ -412,6 +412,10 @@ def test_a_command_named_by_its_path_is_never_allowed_and_keeps_a_strict_default
     permissive = policy_module.Policy.from_dict(
         {"readonly_commands": ["cat"], "default_shell_action": "allow"}, home=str(home))
     assert run(permissive, "/bin/ls", cwd=str(home)) == "confirm"
+    # The same rule in a pipeline: confirmed, as on main, never allowed.
+    for command in (f"/bin/cat {home}/notes.txt | cat", f"cat {home}/notes.txt | /bin/cat"):
+        assert run(strict, command, cwd=str(home)) == "confirm", command
+    assert run(strict, "/bin/ls | cat", cwd=str(home)) == "block"
 
 
 def test_a_command_the_policy_lists_but_the_guard_doesn_t_know_confirms(home):
