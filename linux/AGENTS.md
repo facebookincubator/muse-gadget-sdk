@@ -128,9 +128,9 @@ deselect a compromised root still selected in `/etc/ca-certificates.conf`
 (Debian 11 gets no more `ca-certificates` updates) and runs
 `update-ca-certificates`; the check still decides. On Debian it also installs
 `python3-distutils` when uv needs it for the system Python (before 3.10).
-Root's uv runs in `/`, with a new cache and temporary directory under
+Root's uv runs in `/`, with a new cache, temporary and home directory under
 `/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
-in the current directory, and its cache keeps that.
+in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;

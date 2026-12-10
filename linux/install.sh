@@ -88,10 +88,8 @@ warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 # Stops with musegadget's own exit status for an unsafe trust store.
 die_trust_store() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 78; }
-# Stops because the system trust store isn't safe. An earlier install's
-# service is stopped too: with that store, newer musegadget refuses to run
-# and older musegadget shouldn't connect.
-refuse_trust_store() {
+# Stops an earlier install's service, if there is one.
+stop_service() {
     if systemd_running && [ -e "$UNIT" ]; then
         as_root systemctl stop musegadget.service >/dev/null 2>&1 || true
     fi
@@ -101,6 +99,12 @@ refuse_trust_store() {
     if dinit_running && [ -e "$DINIT_UNIT" ]; then
         as_root dinitctl stop musegadget >/dev/null 2>&1 || true
     fi
+}
+# Stops because the system trust store isn't safe. An earlier install's
+# service is stopped too: with that store, newer musegadget refuses to run
+# and older musegadget shouldn't connect.
+refuse_trust_store() {
+    stop_service
     die_trust_store "$*"
 }
 
@@ -188,13 +192,13 @@ as_root() {
 # alone and stops the installer. A subshell, so its cleanup trap never replaces
 # the caller's.
 write_root_file() (
-    mode="$1" dest="$2" tmp=""
+    mode="$1" dest="$2" owner="${3:-0:0}" tmp=""   # owner: uid:gid, root by default
     trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
     if as_root test -d "$dest" </dev/null || as_root test -L "$dest" </dev/null; then
         die "couldn't write $dest: it is a directory or a symbolic link. Move it away and rerun."
     fi
     tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
-    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
+    { as_root tee -- "$tmp" >/dev/null && as_root chown "$owner" "$tmp" </dev/null &&
         as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
         die "couldn't write $dest."
     tmp=""
@@ -594,7 +598,7 @@ update_ca_certificates() {
 # the installer offers that for a compromised root still selected there. The
 # trust store check after it still decides.
 distrust_compromised_roots() {
-    local out found stale text
+    local out found stale text meta
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
         return 0
     fi
@@ -608,10 +612,18 @@ distrust_compromised_roots() {
     if [ -n "$found" ]; then
         say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
         ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
+        # As a refused store would: a service from before musegadget checked
+        # its trust store may still be connected through these roots, and an
+        # install that fails after the repair must not leave it running.
+        stop_service
         # Read in full first, so that a failed read never replaces the file;
-        # the x keeps its end (a last newline or none) exactly as it was.
+        # the x keeps its end (a last newline or none) exactly as it was. The
+        # new file keeps the old one's owner, group and mode.
         if ! text="$(compromised_conf_lines rewrite && echo x)" ||
-            ! printf '%s' "${text%x}" | write_root_file 0644 "$CA_CERTIFICATES_CONF"; then
+            ! meta="$(as_root "$SYSTEM_PYTHON" -I -c 'import os, sys
+st = os.stat(sys.argv[1])
+print("%o %d:%d" % (st.st_mode & 0o7777, st.st_uid, st.st_gid))' "$CA_CERTIFICATES_CONF" </dev/null)" ||
+            ! printf '%s' "${text%x}" | write_root_file "${meta% *}" "$CA_CERTIFICATES_CONF" "${meta#* }"; then
             warn "couldn't change $CA_CERTIFICATES_CONF."
             return 0
         fi
@@ -620,6 +632,7 @@ distrust_compromised_roots() {
         # an earlier run stopped between the two.
         say "The system trust store still trusts $stale, which $CA_CERTIFICATES_CONF already deselects."
         ask "Rebuild the trust store (update-ca-certificates)?" || return 0
+        stop_service
     else
         return 0
     fi
@@ -1005,17 +1018,18 @@ enable_bluez() {
 # CA_FILE for CA certificates, rather than uv's own root CAs or git's CA
 # settings. Root's own settings that turn off verification are overridden
 # where they can be (git 2.31 and later reads GIT_CONFIG_COUNT).
-# Runs in /, which only root can change, with a new cache and temporary
+# Runs in /, which only root can change, with a new cache, temporary and home
 # directory in UV_TMP: before Python 3.10, uv reads the interpreter's install
 # paths through distutils, which also reads a setup.cfg in the current
-# directory, and a cache would keep what it read. uv imports the code it runs
-# that interpreter with from there, so not under $TMPDIR either.
+# directory and ~/.pydistutils.cfg (git reads ~/.gitconfig), and a cache would
+# keep what it read. uv imports the code it runs that interpreter with from
+# there, so not under $TMPDIR either.
 run_uv() (
     cd /
     as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy \
         SSL_CERT_FILE="${CA_FILE:?the trust store is not checked}" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
-        TMPDIR="${UV_TMP:?uv has no work directory}" UV_CACHE_DIR="$UV_TMP/cache" \
+        TMPDIR="${UV_TMP:?uv has no work directory}" UV_CACHE_DIR="$UV_TMP/cache" HOME="$UV_TMP" \
         "$PREFIX/bin/uv" "$@"
 )
 

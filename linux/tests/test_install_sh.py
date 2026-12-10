@@ -376,7 +376,7 @@ def fake_uv(marks, fail_pip=False):
 #!/bin/sh
 echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
 pwd >> {marks}/uv-cwd
-echo "$TMPDIR $UV_CACHE_DIR" >> {marks}/uv-tmp
+echo "$TMPDIR $UV_CACHE_DIR $HOME" >> {marks}/uv-tmp
 for arg; do last="$arg"; done
 case "$1" in
     venv)
@@ -438,9 +438,9 @@ def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
 mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
-install -d -o {OTHER_UID} -m 0755 /mnt/cwd /mnt/other-tmp
-printf '[install]\\ninstall_lib = /etc\\n' > /mnt/cwd/setup.cfg
-export TMPDIR=/mnt/other-tmp
+install -d -o {OTHER_UID} -m 0755 /mnt/cwd /mnt/other-tmp /mnt/other-home
+printf '[install]\\ninstall_lib = /etc\\n' | tee /mnt/cwd/setup.cfg > /mnt/other-home/.pydistutils.cfg
+export TMPDIR=/mnt/other-tmp HOME=/mnt/other-home
 cd /mnt/cwd
 SOURCE=/src.whl
 install_musegadget
@@ -454,12 +454,13 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     calls = ran(result, "uv")
     assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
     assert calls[0].split()[2] == "venv" and "--relocatable" in calls[0]
-    # Not even distutils, which uv uses for Python 3.9, reads a setup.cfg there,
-    # and no cache keeps what an earlier run read; uv's own files stay out of $TMPDIR.
+    # Not even distutils, which uv uses for Python 3.9, reads a setup.cfg there or
+    # the caller's ~/.pydistutils.cfg, and no cache keeps what an earlier run read;
+    # uv's own files stay out of $TMPDIR.
     assert set(ran(result, "uv-cwd")) == {"/"}
     work = {line.split()[0] for line in ran(result, "uv-tmp")}
     assert len(work) == 1 and work.pop().startswith("/opt/musegadget/.uv.")
-    assert all(line.split()[1] == line.split()[0] + "/cache" for line in ran(result, "uv-tmp"))
+    assert all(line.split()[1:] == [line.split()[0] + "/cache", line.split()[0]] for line in ran(result, "uv-tmp"))
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
 
@@ -1099,7 +1100,26 @@ def test_bullseye_stops_trusting_its_compromised_roots_and_installs(tmp_path, g3
         "mozilla/Comodo_AAA_Services_root.crt", "!mozilla/Comodo_AAA_Services_root.crt").replace(
         "\nmozilla/emSign_ECC_Root_CA_-_G3.crt", "\n!mozilla/emSign_ECC_Root_CA_-_G3.crt")
     assert (tmp_path / "update-calls").read_text() == "ran\n"
-    assert systemctl_calls(tmp_path) == []
+    # An earlier install's service is stopped first, as for a refused store, so an install
+    # that fails after the repair never leaves it connected through those roots.
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+
+
+@needs_namespace
+def test_the_repaired_conf_keeps_its_owner_group_and_mode(env):
+    conf, store = bullseye_store(env["work"])
+    result = run(env, f"""
+chown 0:{OTHER_UID} {conf}; chmod 0660 {conf}
+DISTRO_FAMILY=debian ASSUME_YES=1 SYSTEM_PYTHON={shlex.quote(sys.executable)}
+CA_CERTIFICATES_CONF={conf} CA_CERTIFICATES_DIR={env["work"] / "share"} CA_BUNDLES=({store})
+UPDATE_CA_CERTIFICATES={env["work"] / "bin" / "update-ca-certificates"}
+systemd_running() {{ false; }}
+distrust_compromised_roots
+stat -c 'meta=%u:%g %a' {conf}
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"meta=0:{OTHER_UID} 660" in result.stdout
+    assert "!mozilla/Comodo_AAA_Services_root.crt" in conf.read_text()
 
 
 def test_bullseye_keeps_its_store_when_you_decline(tmp_path):
@@ -1135,7 +1155,7 @@ def test_a_conf_it_cannot_replace_still_stops_the_installer_and_the_service(tmp_
     assert result.returncode == 78, result.stderr
     assert "couldn't change" in result.stderr and "still trusts Comodo AAA Services root" in result.stderr
     assert conf.read_text() == BULLSEYE_CONF
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    assert set(systemctl_calls(tmp_path)) == {"systemctl stop musegadget.service"}
 
 
 def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
@@ -1158,6 +1178,7 @@ def test_a_store_not_rebuilt_after_deselecting_is_rebuilt(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "already deselects" in result.stdout and (tmp_path / "update-calls").read_text() == "ran\n"
     assert conf.read_text() == deselected
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
 
 
 def test_the_conf_keeps_its_end_and_the_last_line_debian_skips(tmp_path):
