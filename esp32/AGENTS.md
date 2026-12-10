@@ -3346,10 +3346,11 @@ For app authoring and the guide to send Muse, see
   image (an indexed palette, an RGB565A8 alpha plane). So give an RGB565A8
   canvas a buffer from `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()`
   (`lv_canvas_set_buffer()` records only the colour rows, and such a canvas
-  isn't drawn), and use `lv_snapshot_take_to_draw_buf()`, not the deprecated
+  isn't drawn), use `lv_snapshot_take_to_draw_buf()`, not the deprecated
   `lv_snapshot_take_to_buf()` (its buffer's size goes in as a stride, refused
-  past 64 KB). `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha
-  plane it would leave behind.
+  past 64 KB), and keep a partial display buffer under 65536 rows of the
+  display's width. `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose
+  alpha plane it would leave behind.
   Configure stops unless LVGL is 9.6.0, each edit matches once and the result
   has the pinned sha256. **On an LVGL version bump**, check whether the
   release has the fix (then drop the file) or re-derive the edits and the hash

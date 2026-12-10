@@ -448,7 +448,7 @@ elseif(CONFIG_MUSE_ENABLED)
     # (cmake/lvgl_component.cmake).
     include("${COMPONENT_DIR}/../../cmake/lvgl_component.cmake")
     if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
-        muse_lvgl_component(_muse_lvgl_component)
+        muse_lvgl_check_component()
     endif()
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace

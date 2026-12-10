@@ -205,6 +205,14 @@ sources at the top of each component and one directory below). Don't build
 LVGL deeper in a component of your own or link a prebuilt one: neither fix
 would reach it, and the check can't see it.
 
+The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe,
+including ones some LVGL calls make for you: give an RGB565A8 canvas a buffer
+from `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()` (one set with
+`lv_canvas_set_buffer()` isn't drawn), take snapshots with
+`lv_snapshot_take_to_draw_buf()` rather than the deprecated
+`lv_snapshot_take_to_buf()`, and keep a partial display buffer under 65536 rows
+of the display's width.
+
 ## Transport compatibility
 
 Device control, tunnel (including in-place batches/resets), and agent identity use

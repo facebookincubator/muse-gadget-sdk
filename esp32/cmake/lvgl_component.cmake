@@ -22,11 +22,10 @@
 # isn't seen. components/muse checks before it uses LVGL, and the check stays
 # when either fix is dropped. The host test is tests/test_lvgl_component.py.
 
-# Sets out_var to "lvgl__lvgl" when the build's LVGL is that component, or ""
-# when the build has no LVGL; stops the build otherwise. ESP-IDF knows every
-# component's directory before any is processed, so the check doesn't depend
-# on the order components are added in.
-function(muse_lvgl_component out_var)
+# Stops the build unless its LVGL, if it has one, is lvgl__lvgl with LVGL's
+# sources at its top. ESP-IDF knows every component's directory before any is
+# processed, so the check doesn't depend on the order components are added in.
+function(muse_lvgl_check_component)
     idf_build_get_property(components BUILD_COMPONENTS)
     set(found "")
     foreach(component IN LISTS components)
@@ -54,5 +53,4 @@ function(muse_lvgl_component out_var)
                 "sources at the component's top. Use lvgl/lvgl as components/muse/idf_component.yml pins it.")
         endif()
     endif()
-    set(${out_var} "${found}" PARENT_SCOPE)
 endfunction()

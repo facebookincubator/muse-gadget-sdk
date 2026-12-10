@@ -39,9 +39,13 @@
 # plane). So an RGB565A8 canvas set with lv_canvas_set_buffer(), which records
 # only the colour rows, isn't drawn: give it a buffer from lv_draw_buf_create()
 # with lv_canvas_set_draw_buf(). The deprecated lv_snapshot_take_to_buf()
-# passes its buffer's size as a stride, which the header can't hold past 64 KB:
-# use lv_snapshot_take_to_draw_buf(). lv_draw_buf_adjust_stride() refuses
-# RGB565A8, whose alpha plane it would leave behind.
+# passes its buffer's size as a stride, which the header can't hold past 64 KB,
+# so it fails for such a buffer (lv_draw_buf_reshape() refuses the buffer of no
+# format a refused lv_draw_buf_init() leaves): use
+# lv_snapshot_take_to_draw_buf(). A partial display buffer with room for more
+# than 65535 rows is refused the same way: give the display what it draws.
+# lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
+# leave behind.
 #
 # Only lvgl__lvgl, the lvgl/lvgl component, gets the fixed copy:
 # cmake/lvgl_component.cmake stops a build whose LVGL is in another component.
@@ -55,7 +59,7 @@
 
 set(MUSE_LVGL_DRAW_BUF_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_draw_buf.c with the edits below.
-set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "0a81500c09ec63b53474fa37bc73ae2dd963efa144236d57477ddd4b0c8b9e93")
+set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "be4666ec6b9f67e6515f5a1e034c9ebd363878bac4f8793869d0757cef2882e2")
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
 
 # Rewrites lv_draw_buf.c's text (code) into out_var. Pure CMake, so the host
@@ -126,7 +130,8 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     set(new4 [=[
     uint64_t size = _calculate_draw_buf_size(w, h, cf, stride);
 
-    if(!draw_buf_shape_fits(w, h, cf, stride, size) || size > draw_buf->data_size) {
+    /*A buffer of no known format (as a refused lv_draw_buf_init() leaves it) has nothing to reshape*/
+    if(cf == LV_COLOR_FORMAT_UNKNOWN || !draw_buf_shape_fits(w, h, cf, stride, size) || size > draw_buf->data_size) {
 ]=])
     set(old5 [=[
     uint32_t new_size = _calculate_draw_buf_size(w, h, header->cf, stride);
@@ -228,7 +233,7 @@ static bool draw_buf_shape_fits(uint32_t w, uint32_t h, lv_color_format_t cf, ui
     uint32_t stride = img->header.stride;
     if(stride == LV_STRIDE_AUTO) stride = lv_draw_buf_width_to_stride(img->header.w, img->header.cf);
     uint64_t size = draw_buf_layout_size(img->header.w, img->header.h, img->header.cf, stride);
-    if(size > img->data_size || size > 0x7FFFFFFF) {
+    if(!draw_buf_shape_fits(img->header.w, img->header.h, img->header.cf, stride, size) || size > img->data_size) {
         LV_LOG_WARN("Data size too small for the image: %"LV_PRIu32" bytes", img->data_size);
         return LV_RESULT_INVALID;
     }

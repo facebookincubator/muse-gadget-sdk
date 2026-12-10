@@ -35,8 +35,8 @@ function(idf_component_get_property var component property)
     set(${var} "${ROOT}/${component}" PARENT_SCOPE)
 endfunction()
 include("${CHECK}")
-muse_lvgl_component(found)
-message(STATUS "LVGL component: [${found}]")
+muse_lvgl_check_component()
+message(STATUS "LVGL component checked")
 """
 
 
@@ -71,12 +71,12 @@ class LvglComponent(unittest.TestCase):
     def test_lvgl_as_the_lvgl_component(self) -> None:
         rc, log = self.check("managed", ["main", "lvgl__lvgl", "muse"], {"lvgl__lvgl": ""})
         self.assertEqual(rc, 0, log)
-        self.assertIn("LVGL component: [lvgl__lvgl]", log)
+        self.assertIn("LVGL component checked", log)
 
     def test_a_build_without_lvgl(self) -> None:
         rc, log = self.check("none", ["main", "muse"], {})
         self.assertEqual(rc, 0, log)
-        self.assertIn("LVGL component: []", log)
+        self.assertIn("LVGL component checked", log)
 
     def test_lvgl_in_another_component_stops_the_build(self) -> None:
         """A copy in a product's components/, or one directory down inside a wrapper component."""
@@ -88,7 +88,7 @@ class LvglComponent(unittest.TestCase):
                 rc, log = self.check(name, components, lvgl)
                 self.assertNotEqual(rc, 0)
                 self.assertIn(f"LVGL is in the component(s) {names}:", log)
-                self.assertNotIn("LVGL component: [", log)
+                self.assertNotIn("LVGL component checked", log)
 
     def test_lvgl_below_the_lvgl_components_top_stops_the_build(self) -> None:
         """The fixes look for LVGL's sources at lvgl__lvgl's top."""

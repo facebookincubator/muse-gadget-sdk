@@ -139,7 +139,7 @@ static void buffers(void)
           "a 100x2 RGB565A8 buffer with room to spare");
     if (buf) {
         check(lv_draw_buf_adjust_stride(buf, 201) == LV_RESULT_INVALID && buf->header.stride == 200,
-              "an odd RGB565A8 stride is refused");
+              "adjusting an RGB565A8 stride to an odd one is refused");
         lv_draw_buf_destroy(buf);
     }
 }
@@ -305,6 +305,19 @@ static void rgb565a8_canvas(lv_display_t *disp)
     lv_draw_buf_destroy(buf);
 }
 
+/* The deprecated lv_snapshot_take_to_buf() passes its buffer's size as a stride: past 64 KB
+ * the header can't hold it. It either fills the buffer or fails, never reports a snapshot with no
+ * pixels. */
+static void snapshot_to_buf(void)
+{
+    static uint8_t snap[DISP_W * DISP_H * 2];
+    lv_image_dsc_t dsc;
+    memset(&dsc, 0, sizeof dsc);
+    lv_result_t res = lv_snapshot_take_to_buf(lv_screen_active(), LV_COLOR_FORMAT_RGB565, &dsc, snap, sizeof snap);
+    check(res != LV_RESULT_OK || (dsc.data == snap && dsc.header.w == DISP_W && dsc.header.h == DISP_H),
+          "a snapshot into a 150 KB buffer fills it or fails, never succeeds without its pixels");
+}
+
 static void layer(lv_display_t *disp)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -358,6 +371,7 @@ int main(void)
     caller_memory();
     short_image(disp);
     rgb565a8_canvas(disp);
+    snapshot_to_buf();
     layer(disp);
 
     if (s_failed) {
