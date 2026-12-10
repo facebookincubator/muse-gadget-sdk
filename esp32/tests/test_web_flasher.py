@@ -99,6 +99,7 @@ const out = {};
 out.sha256 = input.sha256.map((h) => core.sha256Hex(fromHex(h)));
 out.fingerprint = input.fingerprint.map((s) => core.fingerprint(s));
 out.redact = input.redact.map((s) => core.redactText(s));
+out.secretKeyPattern = core.SECRET_KEY_PATTERN;
 out.parse = input.parse.map((l) => core.parseVersionLine(l));
 out.match = input.match.map(([a, b]) => core.versionsMatch(a, b));
 // What the page says is an i18n.js message: drawn in English, then Japanese.
@@ -222,6 +223,10 @@ REDACT_INPUTS = [
     f"\x1b[0;33mW (77) x: {FAKE[:20]}\x1b[0m",
     "",
     "nothing secret here: link.app:   Version:  1.0.0+g75d81c33",
+    # A gadget's session credentials: its private key and its VM token.
+    json.dumps({"device_key": ACCESS, "vm_auth_token": REFRESH, "key": "volume", "key_id": "k1",
+                "token_type": "Bearer"}),
+    '{"session_secret_hex": "' + ACCESS + '", "wifi_password": "hunter2wifi"}',
 ]
 # Secrets whose tail ("LEAK") an end-of-value guess once let through.
 LEAK_INPUTS = [
@@ -314,6 +319,9 @@ class WebFlasherCoreTest(unittest.TestCase):
             assert_no_secret(self, got)
         for text in LEAK_INPUTS:
             self.assertNotIn("LEAK", redact.redact_text(text), text)
+
+    def test_the_secret_keys_are_redact_py(self) -> None:
+        self.assertEqual(self.out["secretKeyPattern"], redact.SECRET_KEY_PATTERN)
 
     def test_version_lines(self) -> None:
         got = self.out["parse"]
