@@ -37,7 +37,7 @@ extern "C" {
 /*
  * musegadgets BLE server (CONFIG_MUSE_GADGET_BLE_AUDIO).
  *
- * It doesn't own the BLE stack: Home Link's server (main/ble_server.c) does,
+ * It doesn't own the BLE stack: Home Link's server (esp32/main/ble_server.c) does,
  * and this registers with it as a companion, the way Muse's phone setup
  * service does. Its services join the shared GATT database, it sees every GAP
  * event, and Link's server advertises its UUID for it (taking turns with
@@ -339,7 +339,7 @@ void mg_ble_setup_changed(void);
 void mg_ble_set_up_refresh(void);
 
 /* An owner change: the last owner's HID keymap, the HID service's visibility and the device settings (7, 13, 14,
- * the buzz, the queue) go at once, without writing them back (their records went with the rest, main/owner_data.c). */
+ * the buzz, the queue) go at once, without writing them back (their records went with the rest, esp32/main/owner_data.c). */
 void mg_ble_owner_forget(void);
 
 
@@ -583,7 +583,7 @@ bool mg_ble_link_sleep_word(const char *line, char *out, size_t n);
 bool mg_ble_bench_out_word(const char *line, char *out, size_t n);
 /* A central is connected and output may go to it (it passed this
  * connection's token proof, or the bench switch is on). Camera output over
- * the device session checks it (main/app.c camera.capture). Any task. */
+ * the device session checks it (esp32/main/app.c camera.capture). Any task. */
 bool mg_ble_output_ok(void);
 /* The platform's proof_clear erase has ended (erased or not), before the restart it may schedule: a sealed
  * clear waiting for it is answered [1] or [0]. Any task. */

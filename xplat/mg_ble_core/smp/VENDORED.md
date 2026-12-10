@@ -23,10 +23,10 @@ gadget asking for its confirm press while the client retries; any other answer i
 `may_upload(ctx, len, sha32)`, asked instead of `may_change(MG_SMP_OP_UPLOAD)` with the image the upload
 names (at offset 0 its len and whole-image SHA-256, on a chunk at an offset the upload it continues; the
 SHA-256 only where the core checks it at the end, `MG_SMP_FILE_SHA`, so a confirmation bound to it covers
-that image alone). `../mg_ble.c` sets both (`smp_may_upload`, `smp_refusal_rc`); `conformance/smplink.py`
+that image alone). `esp32/components/muse_gadget_ble/mg_ble.c` sets both (`smp_may_upload`, `smp_refusal_rc`); `conformance/smplink.py`
 gains `Link.press()` for a test server's confirm prompt.
 smp-v10: `mg_smp_healthy()` returns the backend confirm's answer (0, `MG_SMP_PENDING`, or its failure:
-the image stays a test image and reverts at the next reset unless confirmed later; `../mg_ble.c` tries
+the image stays a test image and reverts at the next reset unless confirmed later; `esp32/components/muse_gadget_ble/mg_ble.c` tries
 the keep again, paced and bounded); after a dropped link only the interrupted upload's own resume (a chunk
 at the core's offset, or offset 0 with the same len and SHA-256) stops its hold's clock, so image state
 reads on a new link no longer keep it, or the update claim; `pack.py` writes its output 0600. smp-v9: a
@@ -40,8 +40,8 @@ OS reset and erase, answers a refusal with rc 11 (`MG_SMP_EACCESSDENIED`)
 with nothing changed, never asks for a read, and lets a transfer a
 connection started while allowed finish on that connection (its chunks, the
 retry from offset 0, the state write once staged, the reset after the
-commit) until the link drops. `../mg_ble.c` wires it (`smp_may_change`,
-`../mg_smp_gate.h`: at once for a connection whose token proof matched,
+commit) until the link drops. `esp32/components/muse_gadget_ble/mg_ble.c` wires it (`smp_may_change`,
+`esp32/components/muse_gadget_ble/mg_smp_gate.h`: at once for a connection whose token proof matched,
 after the wired console's `update.arm`, in a SAFE the user entered with the
 key and on bench, automation and test builds; any other link, set up or
 not, after one confirm press on the gadget). smp-v7 changed docs and tests only. smp-v6 caps every response
@@ -66,7 +66,7 @@ this copy words some comments and docstrings differently (in `mg_smp_backend.h`,
 backends were written for, which this SDK doesn't support); their code is the
 release's but for the local changes listed below. Never patch them here
 otherwise: take a new release whole, word those comments again, and update
-this note and the hashes below. `tests/test_mg_smp.py` runs the ESP32 configuration against it.
+this note and the hashes below. `esp32/tests/test_mg_smp.py` runs the ESP32 configuration against it.
 
 ## Local changes
 
@@ -77,20 +77,20 @@ Two local changes, until a release of the core carries them:
   has taken it (`h_upload_take` returned no error); smp-v11 marked it before checking the request, so a request the
   core then refused (a missing field, a short len, a committed upload) still left the mark. Found with a
   request-smuggling report (the front now never forwards the bytes of a request it can't hold, see
-  `../mg_smp_front.c`).
+  `esp32/components/muse_gadget_ble/mg_smp_front.c`).
 - `mg_smp.c` `parse_req`: an upload request repeating `off`, `len`, `sha` or `data`, carrying one of them in another
   type (`off`/`len` not an unsigned integer, `sha`/`data` not a definite byte string), or holding a chunked string
   in any value, is answered rc 3 (EINVAL) with nothing changed (a chunked key stays undecodable: dropped). smp-v11
-  took the last of a repeated key and skipped the rest, while the front (`../mg_smp_front.c` `read_upload`) read
+  took the last of a repeated key and skipped the rest, while the front (`esp32/components/muse_gadget_ble/mg_smp_front.c` `read_upload`) read
   such a request differently; the front now refuses the same requests (rc 11 on a link that needs the press), as
   Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`). Carry this into the smp-v12.1 re-vendor unless
   that release refuses the same requests.
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest
-of a refused request), and `tests/test_mg_smp.py` `Smuggling` ports its Smuggling rows to this port (one, "the
+of a refused request), and `esp32/tests/test_mg_smp.py` `Smuggling` ports its Smuggling rows to this port (one, "the
 unasked state write names the carried upload", waits for the re-vendor). Until then the front also stands in for
-v12.1's "carry only the upload an allowed request starts" on links the press opened (`../mg_smp_front.c`
+v12.1's "carry only the upload an allowed request starts" on links the press opened (`esp32/components/muse_gadget_ble/mg_smp_front.c`
 `mg_smp_front_gate`).
 
 The `mg_smp.c` line below is smp-v11's: this copy's code differs from it by those changes.
@@ -110,11 +110,11 @@ dd5e5b412492233433a355822e27415e202105aaeb5644a2081e10cb970f2971  mg_smp.h
 38fcdf7bf2dd9d41c04041290f94355954ed246ca2f69f0b476e9a0ba2cdea9a  conformance/smplink.py
 ```
 
-The ESP32 side is outside this directory: `../mg_smp_esp.c` (the ESP-IDF
+The ESP32 side is outside this directory: `esp32/components/muse_gadget_ble/mg_smp_esp.c` (the ESP-IDF
 backend, the record in NVS, the running image's id, the per-unit rollback
-probe), `../mg_smp_esp_util.c` (its pure helpers) and the GATT glue in
-`../mg_ble.c` (inline, one 1 KB slot, buf_count 3 held by a FIFO between the
-NimBLE host task and the worker), with the request front `../mg_smp_front.c`
+probe), `esp32/components/muse_gadget_ble/mg_smp_esp_util.c` (its pure helpers) and the GATT glue in
+`esp32/components/muse_gadget_ble/mg_ble.c` (inline, one 1 KB slot, buf_count 3 held by a FIFO between the
+NimBLE host task and the worker), with the request front `esp32/components/muse_gadget_ble/mg_smp_front.c`
 ahead of the core: it hands the core whole requests, refuses one nested
 deeper than 8 CBOR levels, and on a link that needs the confirm press asks
 about each update change itself (mg-update-v2.json), since this core asks

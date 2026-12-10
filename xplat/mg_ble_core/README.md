@@ -1,0 +1,93 @@
+<!--
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+# xplat/mg_ble_core: the musegadgets BLE protocol core
+
+**Experimental:** BLE gadget support is experimental while the Muse apps
+gate it.
+
+The device side of the musegadgets BLE protocol
+([`protocols/mgcommands.h`](../../protocols/mgcommands.h)) with no Bluetooth
+stack, RTOS or chip in it. A gadget SDK builds it and supplies a port (its
+options, log, clock and memory) and a BLE layer that carries the protocol's
+characteristics and drives the core. The ESP32 SDK is the port in this
+repository ([`esp32/components/muse_gadget_ble`](../../esp32/components/muse_gadget_ble/README.md),
+on NimBLE), and its README describes the gadget's behavior in detail. The
+Zephyr SDK has its own implementation of the protocol (`zephyr/src`) and
+doesn't build this one.
+
+## Files
+
+| File | What it does | Host tests (`esp32/tests`) |
+|---|---|---|
+| `src/mg_proto.c` | The protocol for one connection: commands, settings, capture and its outbox (`mg_capq_t`), gestures, the clip queue commands, playback and the token proof. The platform's side is `mg_proto_ops_t` (`src/mg_proto.h`) | `test_mg_ble`, `test_mg_token_proof` |
+| `src/mg_session.c` | The device session (`mg_command_session`) for one connection: hello and the credentials after it, the client's session state, messages both ways with credit and abort, `credentials_update`, and the JSON both ways (`include/mg_session.h`) | `test_mg_session` (the JSON vectors) |
+| `src/mg_codec.c`, `src/mg_opus.c` | SBC, LC3 and Opus encoders, mono, whole frames, `change_data_type` parameters; Opus is CELT-only packets on libopus's CELT layer | `test_mg_codecs` |
+| `src/mg_queue.c` | The offline clip queue on a flash store the platform gives (`mg_store_t`), safe against resets | `test_mg_ble` |
+| `src/mg_route.c` | Where a press goes: BLE, Wi-Fi, the queue, or nowhere | `test_mg_ble` |
+| `src/mg_play.c` | Playback: the ring the client's frames go into (flow control, prebuffer, underruns, drain and drop), the decoder (SBC, LC3, Opus, PCM to 16 kHz), and the drift trim | `test_mg_play`, `test_mg_ble`, `test_mg_ble_client` |
+| `src/mg_resample.c` | Rational polyphase resampler (8, 32, 44.1 and 48 kHz to 16 kHz), integer arithmetic | `test_mg_play` |
+| `src/mg_chain.c` | A board's speech chain on the player's output: when it runs, drains and empties around a reply's end, a flush, a drop and the barge-in pause | `test_muse_spk_dsp` |
+| `src/mg_ui.c` | UI input: touch samples to down / move / up events, the square-to-disc warp and its inverse, `hid_map`, the HID report map and reports, the relative pointer's moves | `test_mg_ui`, `test_mg_ble` |
+| `src/mg_linkpol.c` | Link modes (sleep, ready, active) and their connection parameter requests, as a policy the BLE layer runs | `test_mg_linkpol` |
+| `src/mg_link_answer.c` | Whether each link answered the gadget's own GATT request, and the run of unanswered links that means a dead BLE host | `test_mg_link_answer` |
+| `src/mg_voice.c` | The voice transport layer a push-to-talk loop calls (`include/mg_voice.h`), over the BLE layer's state (`src/mg_ble_priv.h`) | built only |
+| `smp/` | The MCUmgr SMP core, vendored (`smp/VENDORED.md`), under a backend the platform gives (`smp/mg_smp_backend.h`) | `test_mg_smp` |
+| `include/` | What the gadget's own code calls: `mg_ble.h` (the BLE layer's API, which the platform implements), `mg_session.h`, `mg_voice.h`, `mg_route.h`, `mg_token_proof.h` and the types they share | |
+
+## Porting
+
+A platform supplies:
+
+- **`mg_port.h`**, on the core's include path:
+  - the `CONFIG_MUSE_GADGET_BLE_*` options in effect, with the names and
+    meanings of `esp32/components/muse_gadget_ble/Kconfig` (none set: the
+    defaults in `src/mg_config.h`);
+  - `MG_LOGE`, `MG_LOGW` and `MG_LOGI(tag, fmt, ...)`: one log line each,
+    printf formats, no newline;
+  - `int64_t mg_port_time_us(void)`: microseconds since boot, never going
+    back. The BLE layer stamps `mg_capture_req_t.armed_us` with the same clock;
+  - memory that `free()` releases: `mg_port_malloc_prefer_ext(n)` (external
+    RAM where the board has it, else internal), `mg_port_malloc_ext(n)`
+    (external only, NULL without), `mg_port_malloc_int(n)` (internal only)
+    and `mg_port_int_largest_free()`.
+
+  [`tests/host/mg_port.h`](tests/host/mg_port.h) is the smallest port, and
+  `esp32/components/muse_gadget_ble/port/mg_port.h` the ESP-IDF one.
+- **A BLE layer**: the services in `mgcommands.h`, one `mg_proto_t` per
+  connection driven through `mg_proto_ops_t`, the functions in
+  `src/mg_ble_priv.h` that `mg_voice.c` calls (the lock, the protocol and
+  queue instances, the clocks, the worker and playback wake-ups, haptics), and
+  `include/mg_ble.h` for the gadget's own code.
+- **The rest**: the token proof's crypto (`include/mg_token_proof.h`), the
+  seal's ([`xplat/mg_device_session`](../mg_device_session)), an SMP backend
+  for updates, the codecs ([`xplat/libsbc`](../libsbc), and
+  [`xplat/liblc3`](../liblc3) or [`xplat/lc3fx`](../lc3fx) for LC3,
+  libopus's CELT layer for Opus) and [`xplat/muse_vstream`](../muse_vstream)
+  for video.
+
+To build it, compile `src/*.c` (`mg_opus.c` only with Opus) and `smp/*.c`
+with `include`, `src` and `smp` here, `protocols/`, the codecs' headers,
+`xplat/mg_device_session/include` and `xplat/muse_vstream/include` on the
+include path.
+
+## Tests
+
+`tests/run.sh` builds every source with the host port and no platform
+headers. The behavior tests compile these sources against fakes in
+`esp32/tests` (from `esp32/`: `python3 -m unittest discover -s tests -p
+'test_mg_*.py'`). CI runs the first in `.github/workflows/xplat-libraries.yml`
+and the second in `.github/workflows/esp32.yml`.

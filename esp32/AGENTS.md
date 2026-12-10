@@ -1308,7 +1308,9 @@ the design, the Wi-Fi protocol and the numbers.
 gate it.
 
 `components/muse_gadget_ble` implements the musegadgets BLE protocol
-(`../protocols/mgcommands.h`): a phone, browser or gateway connects over BLE,
+(`../protocols/mgcommands.h`) on NimBLE, around the protocol's core in
+`../xplat/mg_ble_core` (no BLE stack in it; `port/mg_port.h` is its ESP-IDF
+port): a phone, browser or gateway connects over BLE,
 turns on push-to-talk, and gets each utterance as SBC (the default) or LC3
 (10 ms frames, 16-96 kb/s; the client's start_mic rate and bitrate, settings
 13 and 14 (kept on the device with setting 7, reset by an unpair or reset), and the capture list are as in

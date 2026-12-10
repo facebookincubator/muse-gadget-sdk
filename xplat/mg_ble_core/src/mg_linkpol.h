@@ -153,7 +153,7 @@
  *
  * Pure logic, no IDF: mg_ble.c feeds it, sends what it asks for, logs each
  * mode change, request and grant on mg.ble and notifies link_mode;
- * tests/test_mg_linkpol.py runs it on the host.
+ * esp32/tests/test_mg_linkpol.py runs it on the host.
  */
 
 #include <stdbool.h>
