@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -511,6 +512,27 @@ def test_file_urls_and_requirements_are_read_from_the_callers_directory_as_uv_re
     out = subprocess.run(["bash", "-c", script], input="".join(f"{c}\n" for c in cases), capture_output=True,
                          text=True, timeout=60).stdout.splitlines()
     assert out == list(cases.values())
+
+
+@pytest.mark.parametrize("cwd", ["mg%2Devil", "a b", "n\u00e9e"])
+def test_a_relative_file_url_keeps_the_callers_directory_as_uv_decodes_it(tmp_path, cwd):
+    # uv decodes a file: URL, so a %2D in the directory must not turn into another one's -.
+    here = tmp_path / cwd
+    here.mkdir()
+    (tmp_path / "mg-evil").mkdir()
+    script = (f'source "{INSTALL_SH}"; cd -- {shlex.quote(str(here))}; '
+              'for SOURCE in file:m.whl "musegadget @ file:m.whl"; do resolve_source; printf "%s\\n" "$SOURCE"; done')
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    url = "file:" + urllib.parse.quote(os.path.realpath(here), safe="/") + "/m.whl"
+    assert out == [url, "musegadget @ " + url]
+    assert urllib.parse.unquote(url.removeprefix("file:")) == os.path.realpath(here) + "/m.whl"
+
+
+def test_a_directory_that_exists_is_a_path_even_where_it_reads_as_a_requirement(tmp_path):
+    (tmp_path / "sdk@2" / "linux").mkdir(parents=True)
+    script = f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; SOURCE=sdk@2/linux; resolve_source; echo "$SOURCE"'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.strip()
+    assert out == f"{os.path.realpath(tmp_path)}/sdk@2/linux"
 
 
 def test_a_local_source_whose_directory_ends_in_a_newline_stays_that_file(tmp_path):
@@ -1310,6 +1332,17 @@ def test_a_conf_the_store_only_partly_matches_gets_the_general_hint(tmp_path, pe
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78 and printed_commands(result) == []
     assert "still trusts Comodo AAA Services root." in result.stderr
+
+
+def test_the_service_is_stopped_before_the_fix_is_worked_out(tmp_path):
+    # An interrupted run must not leave it running: main stopped it before printing anything.
+    conf, store = bullseye_store(tmp_path)
+    calls = tmp_path / "systemctl-calls"
+    result = check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=(
+        f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+        f"compromised_conf_lines() {{ echo working-out-the-fix >> {shlex.quote(str(calls))}; }}; "))
+    assert result.returncode == 78
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service", "working-out-the-fix"]
 
 
 def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):

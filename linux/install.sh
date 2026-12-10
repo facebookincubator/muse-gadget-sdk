@@ -89,8 +89,11 @@ warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 # Stops with musegadget's own exit status for an unsafe trust store.
 die_trust_store() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 78; }
-# Stops an earlier install's service, if there is one.
-stop_service() {
+# Stops because the system trust store isn't safe, with how to fix it. An
+# earlier install's service is stopped first, before the fix is worked out:
+# with that store, newer musegadget refuses to run and older musegadget
+# shouldn't connect.
+refuse_trust_store() {
     if systemd_running && [ -e "$UNIT" ]; then
         as_root systemctl stop musegadget.service >/dev/null 2>&1 || true
     fi
@@ -100,13 +103,7 @@ stop_service() {
     if dinit_running && [ -e "$DINIT_UNIT" ]; then
         as_root dinitctl stop musegadget >/dev/null 2>&1 || true
     fi
-}
-# Stops because the system trust store isn't safe. An earlier install's
-# service is stopped too: with that store, newer musegadget refuses to run
-# and older musegadget shouldn't connect.
-refuse_trust_store() {
-    stop_service
-    die_trust_store "$*"
+    die_trust_store "$* $(trust_store_fix)"
 }
 
 usage() {
@@ -869,8 +866,8 @@ EOF
 )" || status=$?
     case "$status" in
         0) CA_FILE="$PREFIX/ca-bundle.crt" ;;
-        3) refuse_trust_store "not installing: can't read the system trust store: $out. $(trust_store_fix)" ;;
-        5) refuse_trust_store "not installing: the system trust store still trusts $out. $(trust_store_fix)" ;;
+        3) refuse_trust_store "not installing: can't read the system trust store: $out." ;;
+        5) refuse_trust_store "not installing: the system trust store still trusts $out." ;;
         4) die_trust_store "not installing: can't read the system CA bundle: $out. $(trust_store_fix)" ;;
         6) die_trust_store "not installing: the system CA bundle still trusts $out. $(trust_store_fix)" ;;
         *) die "couldn't check the system trust store${out:+: $out}." ;;
@@ -1049,36 +1046,61 @@ data_dir() {
 }
 
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
-# uv reads a requirement (name @ location) as it reads a location: a URL, an
-# absolute file: URL or path as is, a relative file: URL or path from the
-# current directory. So each relative one is made absolute, from here,
-# whether or not this account can see it (root may, and a missing one must
-# stay missing).
+# uv runs in / (run_uv), so a local source is given to it absolute. A URL
+# or an absolute file: URL, alone or in a requirement (name @ location),
+# stays as it is, even where a path of that name exists. Otherwise a
+# directory that exists here is that directory, as before, and anything else
+# is what uv makes of it, a requirement or a location, with a relative
+# file: URL or path taken from the current directory, whether or not this
+# account can see it (root may, and a missing one must stay missing).
 resolve_source() {
+    local name="" location="$SOURCE"
     if [[ "$SOURCE" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*(\[[^]@]*\])?[[:space:]]*@[[:space:]]*)(.+)$ ]]; then
-        local name="${BASH_REMATCH[1]}"
-        absolute_location "${BASH_REMATCH[3]}"
-        SOURCE="$name$LOCATION"
-    else
-        absolute_location "$SOURCE"
+        name="${BASH_REMATCH[1]}" location="${BASH_REMATCH[3]}"
+    fi
+    if [[ "$location" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${location#file:/}" != "$location" ]; then
+        return
+    fi
+    if [ -d "$SOURCE" ]; then
+        absolute_location "$SOURCE" path
         SOURCE="$LOCATION"
+    else
+        absolute_location "$location"
+        SOURCE="$name$LOCATION"
     fi
 }
 
+# Sets LOCATION to $1, a relative path or file: URL, made absolute from the
+# current directory; with "path" as $2, $1 is a path even where it starts
+# with file:.
 absolute_location() {
     local cwd
     LOCATION="$1"
-    # A URL (even where a path of that name exists), or already absolute.
-    if [[ "$LOCATION" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${LOCATION:0:1}" = / ]; then return; fi
-    case "$LOCATION" in file:/*) return ;; esac
+    if [ "${LOCATION:0:1}" = / ]; then return; fi
     # The x keeps a directory name that ends in a newline whole: command
     # substitution drops trailing newlines.
     cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
     cwd="${cwd%$'\n'x}"
-    case "$LOCATION" in
-        file:*) LOCATION="file:$cwd/${LOCATION#file:}" ;;
-        *) LOCATION="$cwd/$LOCATION" ;;
-    esac
+    if [ "${2:-}" != path ] && [ "${LOCATION#file:}" != "$LOCATION" ]; then
+        # uv decodes a file: URL, so the directory goes in encoded.
+        LOCATION="file:$(url_path "$cwd")/${LOCATION#file:}"
+    else
+        LOCATION="$cwd/$LOCATION"
+    fi
+}
+
+# $1 percent-encoded, byte by byte, for the path of a file: URL.
+url_path() {
+    local hex byte out=""
+    hex="$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F)"
+    while [ -n "$hex" ]; do
+        byte="${hex:0:2}" hex="${hex:2}"
+        case "$byte" in
+            2[DEF]|3[0-9]|4[1-9A-F]|5[0-9AF]|6[1-9A-F]|7[0-9AE]) printf -v byte '%b' "\\x$byte"; out+="$byte" ;;
+            *) out+="%$byte" ;;
+        esac
+    done
+    printf '%s' "$out"
 }
 
 install_musegadget() {
@@ -1121,7 +1143,7 @@ check_trust_store() {
         warn_retired_roots "${out#$'\n'}"
         return
     fi
-    refuse_trust_store "musegadget won't connect: $problem. $(trust_store_fix)"
+    refuse_trust_store "musegadget won't connect: $problem."
 }
 
 warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
