@@ -435,8 +435,9 @@ static void *request_alloc(size_t n) {
     void *p = NULL;
     if (free > AVATAR_RESERVE && n <= free - AVATAR_RESERVE)
         p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_RESERVE) {
-        heap_caps_free(p); p = NULL;
+    if (p) {
+        free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);   /* a give-back logs the reading that refused it */
+        if (free < AVATAR_RESERVE) { heap_caps_free(p); p = NULL; }
     }
     if (p) atomic_store(&refusing, false);
     else if (!atomic_exchange(&refusing, true))
