@@ -2715,7 +2715,7 @@ static void op_capture(void *ctx, bool start, const mg_audio_format_t *fmt)
 {
     (void)ctx;
     s_capture.requested = start;
-    s_capture.armed_us = start ? esp_timer_get_time() : 0;
+    s_capture.armed_us = start ? mg_port_time_us() : 0;   /* the clock mg_voice.c's window reads */
     if (fmt) {
         s_capture.fmt = *fmt;
     }

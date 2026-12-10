@@ -747,13 +747,13 @@ class MgBleTest(unittest.TestCase):
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
 
     def test_start_mic_armed_state_expires_on_a_64_bit_clock(self) -> None:
-        # A client's start_mic arms the capture (op_capture) with the time on the 64-bit esp_timer; a capture not
+        # A client's start_mic arms the capture (op_capture) with the port's 64-bit clock; a capture not
         # begun within the press window never begins, so an armed request can't open the mic long after the press
         # it rode on. The press window itself is on ops.mono_ms (mg_proto_harness: a press 2^32 ms back is gone).
         ble = (MG / "mg_ble.c").read_text()
         cap = ble[ble.index("static void op_capture(void *ctx, bool start, const mg_audio_format_t *fmt)"):]
         cap = cap[:cap.index("\n}\n")]
-        self.assertIn("s_capture.armed_us = start ? esp_timer_get_time() : 0;", cap)
+        self.assertIn("s_capture.armed_us = start ? mg_port_time_us() : 0;", cap)
         self.assertIn(".mono_ms = op_mono,", ble)
         self.assertIn("return esp_timer_get_time() / 1000;", ble[ble.index("static int64_t op_mono(void *ctx)"):])
         self.assertIn("int64_t armed_us;", (CORE / "src/mg_ble_priv.h").read_text())
