@@ -544,7 +544,8 @@ sys.exit(1)
 EOF
 }
 
-# Run once install_packages has put python3 in.
+# Runs after the trust store check: only uv needs distutils, and a failed
+# install here must not skip that check.
 install_distutils() {
     if [ "$DISTRO_FAMILY" = debian ] && python_lacks_distutils; then
         say "Installing system packages: python3-distutils"
@@ -624,7 +625,7 @@ distrust_compromised_roots() {
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
-import base64, hashlib, re, sys, warnings
+import base64, hashlib, os, re, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -635,11 +636,17 @@ roots = [entry.split(" ", 2) for entry in sys.argv[4:]]
 
 def compromised(path):
     # The compromised roots in the file at path, if it holds nothing else.
+    if not os.path.isfile(path):    # update-ca-certificates skips it too
+        return set()
     try:
         with open(path, "rb") as pem:
-            blocks = re.findall(rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$",
-                                pem.read(), re.M | re.S)
-    except OSError:     # not a file: update-ca-certificates skips it too
+            text = pem.read()
+    except OSError:
+        return set()
+    if any(label != b"CERTIFICATE" for label in re.findall(rb"^-----BEGIN ([^\r\n]*?)-----", text, re.M)):
+        return set()    # such as a TRUSTED CERTIFICATE, which OpenSSL also loads
+    blocks = re.findall(rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$", text, re.M | re.S)
+    if len(blocks) != text.count(b"-----BEGIN "):
         return set()
     found = set()
     for block in blocks:
@@ -958,14 +965,17 @@ enable_bluez() {
 # CA_FILE for CA certificates, rather than uv's own root CAs or git's CA
 # settings. Root's own settings that turn off verification are overridden
 # where they can be (git 2.31 and later reads GIT_CONFIG_COUNT).
-# Runs in /, which only root can change, and without a cache: before Python
-# 3.10, uv reads the interpreter's install paths through distutils, which also
-# reads a setup.cfg in the current directory, and its cache keeps what it read.
+# Runs in /, which only root can change, with a new cache and temporary
+# directory in UV_TMP: before Python 3.10, uv reads the interpreter's install
+# paths through distutils, which also reads a setup.cfg in the current
+# directory, and a cache would keep what it read. uv imports the code it runs
+# that interpreter with from there, so not under $TMPDIR either.
 run_uv() (
     cd /
-    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy UV_NO_CACHE=1 \
+    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy \
         SSL_CERT_FILE="${CA_FILE:?the trust store is not checked}" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
+        TMPDIR="${UV_TMP:?uv has no work directory}" UV_CACHE_DIR="$UV_TMP/cache" \
         "$PREFIX/bin/uv" "$@"
 )
 
@@ -975,6 +985,7 @@ data_dir() {
 
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
 resolve_source() {
+    case "$SOURCE" in *://*) return ;; esac    # a URL, even where a path of that name exists
     if [ -d "$SOURCE" ]; then
         SOURCE="$(cd "$SOURCE" && pwd)"
     elif [ -f "$SOURCE" ]; then
@@ -991,12 +1002,15 @@ install_musegadget() {
     say "Creating $VENV"
     new="$(as_root mktemp -d "$PREFIX/.venv.XXXXXX")"
     as_root chmod 0755 "$new"
+    UV_TMP="$(as_root mktemp -d "$PREFIX/.uv.XXXXXX")"
+    trap remove_uv_tmp EXIT
     run_uv venv --quiet --relocatable --allow-existing --python "$SYSTEM_PYTHON" \
         --system-site-packages "$new"
     say "Installing musegadget from $SOURCE"
     run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
+    remove_uv_tmp
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
@@ -1506,12 +1520,12 @@ main() {
     fi
     choose_account
     install_packages
-    install_distutils
     update_ca_certificates
     distrust_compromised_roots
     enable_bluez
     prepare_prefix
     check_trust_store_before_downloads
+    install_distutils
     install_uv
     install_musegadget
     check_prefix

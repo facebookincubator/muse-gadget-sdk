@@ -373,8 +373,9 @@ def fake_uv(marks, fail_pip=False):
     """A uv that records its calls and makes just enough of a venv."""
     return f"""cat > /opt/musegadget/bin/uv <<'UV'
 #!/bin/sh
-echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE UV_NO_CACHE=$UV_NO_CACHE $*" >> {marks}/uv
+echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
 pwd >> {marks}/uv-cwd
+echo "$TMPDIR $UV_CACHE_DIR" >> {marks}/uv-tmp
 for arg; do last="$arg"; done
 case "$1" in
     venv)
@@ -436,8 +437,9 @@ def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
 mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
-install -d -o {OTHER_UID} -m 0755 /mnt/cwd
+install -d -o {OTHER_UID} -m 0755 /mnt/cwd /mnt/other-tmp
 printf '[install]\\ninstall_lib = /etc\\n' > /mnt/cwd/setup.cfg
+export TMPDIR=/mnt/other-tmp
 cd /mnt/cwd
 SOURCE=/src.whl
 install_musegadget
@@ -449,21 +451,29 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     assert "planted gone" in result.stdout and "new venv in place" in result.stdout
     assert "leftovers: 0" in result.stdout
     calls = ran(result, "uv")
-    assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy UV_NO_CACHE=1 ") for call in calls)
-    assert calls[0].split()[3] == "venv" and "--relocatable" in calls[0]
+    assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
+    assert calls[0].split()[2] == "venv" and "--relocatable" in calls[0]
     # Not even distutils, which uv uses for Python 3.9, reads a setup.cfg there,
-    # and no cache keeps what an earlier run read.
+    # and no cache keeps what an earlier run read; uv's own files stay out of $TMPDIR.
     assert set(ran(result, "uv-cwd")) == {"/"}
+    work = {line.split()[0] for line in ran(result, "uv-tmp")}
+    assert len(work) == 1 and work.pop().startswith("/opt/musegadget/.uv.")
+    assert all(line.split()[1] == line.split()[0] + "/cache" for line in ran(result, "uv-tmp"))
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
 
 def test_a_local_source_is_given_to_uv_by_its_absolute_path(tmp_path):
     (tmp_path / "linux").mkdir()
     (tmp_path / "musegadget.whl").write_bytes(b"")
+    # A URL stays a URL, even where another account made a path of that name.
+    (tmp_path / "https:" / "example.invalid").mkdir(parents=True)
+    (tmp_path / "https:" / "example.invalid" / "m.whl").write_bytes(b"")
+    (tmp_path / "git+https:" / "example.invalid" / "x").mkdir(parents=True)
+    urls = ["https://example.invalid/m.whl", "git+https://example.invalid/x"]
     script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; '
-              'for SOURCE in linux musegadget.whl git+https://example.invalid/x; do resolve_source; echo "$SOURCE"; done')
+              f'for SOURCE in linux musegadget.whl {" ".join(urls)}; do resolve_source; echo "$SOURCE"; done')
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split()
-    assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), "git+https://example.invalid/x"]
+    assert out == [str(tmp_path / "linux"), str(tmp_path / "musegadget.whl"), *urls]
 
 
 @needs_namespace
@@ -964,7 +974,7 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
     uv.chmod(0o755)
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; PREFIX="{tmp_path}"; NO_CA_DIR=/empty; '
               'export SSL_CERT_DIR=/elsewhere GIT_SSL_NO_VERIFY=1 UV_INSECURE_HOST=github.com; '
-              'CA_FILE=/checked/ca.crt; run_uv pip install x')
+              'CA_FILE=/checked/ca.crt UV_TMP=/work; run_uv pip install x')
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.stdout.strip() == ("file=/checked/ca.crt git=/checked/ca.crt gitdir=/empty dir=unset "
                                      "noverify=unset insecure=unset 1 http.sslVerify=true"), result.stderr
@@ -977,8 +987,8 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
 def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("install_packages", "install_distutils", "update_ca_certificates", "distrust_compromised_roots",
-             "prepare_prefix", "check_trust_store_before_downloads", "install_uv", "install_musegadget",
+    steps = ("install_packages", "update_ca_certificates", "distrust_compromised_roots", "prepare_prefix",
+             "check_trust_store_before_downloads", "install_distutils", "install_uv", "install_musegadget",
              "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
     assert order == sorted(order)
@@ -1026,7 +1036,7 @@ def bullseye_store(tmp_path, g3=None):
         "#!/bin/sh\n"
         f'echo ran >> {shlex.quote(str(tmp_path / "update-calls"))}\n'
         f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
-        f'    cat {shlex.quote(str(share))}/"$crt"\n'
+        f'    if [ -f {shlex.quote(str(share))}/"$crt" ]; then cat {shlex.quote(str(share))}/"$crt"; fi\n'
         f"done > {shlex.quote(str(store))}\n")
     update.chmod(0o755)
     subprocess.run([update], check=True)
@@ -1071,9 +1081,11 @@ def test_bullseye_keeps_its_store_when_you_decline(tmp_path):
     assert not (tmp_path / "update-calls").exists()
 
 
-def test_a_file_with_another_root_beside_a_compromised_one_stays_selected(tmp_path):
+@pytest.mark.parametrize("label", ["CERTIFICATE", "TRUSTED CERTIFICATE"])
+def test_a_file_with_another_root_beside_a_compromised_one_stays_selected(tmp_path, label):
     # Deselecting it would drop that root too; the check still stops the installer.
-    conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Private"))
+    other = self_signed_ca("Private").replace("CERTIFICATE-----", f"{label}-----")
+    conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + other)
     result = distrust_then_check(tmp_path, conf, store)
     assert result.returncode == 78
     assert "Stopped trusting Comodo AAA Services root." in result.stdout
@@ -1091,6 +1103,16 @@ def test_a_conf_it_cannot_replace_still_stops_the_installer_and_the_service(tmp_
     assert "couldn't change" in result.stderr and "still trusts Comodo AAA Services root" in result.stderr
     assert conf.read_text() == BULLSEYE_CONF
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+
+
+def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
+    # As update-ca-certificates skips it; reading a FIFO would hang.
+    conf, store = bullseye_store(tmp_path)
+    os.mkfifo(tmp_path / "share" / "mozilla" / "fifo.crt")
+    conf.write_text(BULLSEYE_CONF + "mozilla/fifo.crt\n")
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert "\nmozilla/fifo.crt\n" in conf.read_text() and "!mozilla/Comodo" in conf.read_text()
 
 
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
