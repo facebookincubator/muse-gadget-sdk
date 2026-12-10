@@ -15,7 +15,7 @@
 """The passcode lock's rules and defaults.
 
 muse_passcode_core.c is pure C, run here through tests/muse_passcode_harness.c
-with portable/mg_link_setup's builtin SHA-256: the stored record (salted
+with xplat/mg_link_setup's builtin SHA-256: the stored record (salted
 SHA-256, never the code), when it locks, the wrong-code waits and their
 survival across reboots, the pairing's erase and the console line. The
 security wiring (what a lock holds back, the erase in
@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 MUSE = ROOT / "components" / "muse"
-PORTABLE = REPO / "portable" / "mg_link_setup"
+LINK_SETUP = REPO / "xplat" / "mg_link_setup"
 
 MIN = 60 * 1000
 
@@ -46,10 +46,10 @@ def build(tmp):
     exe = Path(tmp) / "pass"
     cc = shlex.split(os.environ.get("CC", "cc"))
     subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(MUSE),
-                         "-I", str(PORTABLE / "include"), "-I", str(PORTABLE / "src" / "crypto"),
+                         "-I", str(LINK_SETUP / "include"), "-I", str(LINK_SETUP / "src" / "crypto"),
                          str(ROOT / "tests" / "muse_passcode_harness.c"), str(MUSE / "muse_passcode_core.c"),
-                         str(PORTABLE / "src" / "crypto" / "mgls_crypto_builtin.c"),
-                         str(PORTABLE / "src" / "crypto" / "mgls_uecc.c"), "-lm", "-o", str(exe)],
+                         str(LINK_SETUP / "src" / "crypto" / "mgls_crypto_builtin.c"),
+                         str(LINK_SETUP / "src" / "crypto" / "mgls_uecc.c"), "-lm", "-o", str(exe)],
                    check=True, capture_output=True, text=True)
     return exe
 

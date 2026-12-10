@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 /*
- * Layer 2 of portable/mg_device_session: mg_command_session (0x89) for a
+ * Layer 2 of xplat/mg_device_session: mg_command_session (0x89) for a
  * credentials-only gadget (protocols/mgcommands.h, Device session).
  * After a matching token proof the
  * device hands the app its own device credentials, sealed, and stores the

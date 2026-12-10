@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: Portable libraries
+name: xplat libraries
 
 on:
   workflow_dispatch:
@@ -57,4 +57,4 @@ jobs:
       - name: Run tests
         env:
           LIBRARY: ${{ matrix.library }}
-        run: bash "portable/$LIBRARY/tests/run.sh"
+        run: bash "xplat/$LIBRARY/tests/run.sh"

@@ -38,12 +38,12 @@ MG = ROOT / "components/muse_gadget_ble"
 PROTOCOLS = ROOT.parent / "protocols"
 PROOF_VECTORS = PROTOCOLS / "test-vectors/mg-token-proof-v1.json"
 # The sealed device session's shared seal and the credentials-only session
-# (portable/mg_device_session layers 1 and 2, vendored unchanged) on the
+# (xplat/mg_device_session layers 1 and 2, vendored unchanged) on the
 # component's token proof crypto: built with every harness that builds
 # mg_session.c, as components/muse_gadget_ble does.
-SEAL_SRCS = [ROOT.parent / "portable/mg_device_session/src/mg_session_seal.c", MG / "mg_seal_crypto.c",
-             ROOT.parent / "portable/mg_device_session/src/mg_device_session.c"]
-SEAL_INCS = [MG / "seal", ROOT.parent / "portable/mg_device_session/include"]
+SEAL_SRCS = [ROOT.parent / "xplat/mg_device_session/src/mg_session_seal.c", MG / "mg_seal_crypto.c",
+             ROOT.parent / "xplat/mg_device_session/src/mg_device_session.c"]
+SEAL_INCS = [MG / "seal", ROOT.parent / "xplat/mg_device_session/include"]
 
 
 def proof_vectors_header(directory: Path) -> Path:

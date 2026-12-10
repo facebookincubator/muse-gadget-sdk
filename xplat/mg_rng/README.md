@@ -25,7 +25,7 @@ samples. This is that CSPRNG, written once for every board (vendored unchanged, 
 **Experimental:** no board in this repository uses it (each has a hardware RNG); it is tested on the host only
 (`tests/run.sh`).
 
-- **Generator:** HMAC-DRBG, SHA-256 (SP 800-90A 10.1.2), on `mglsc_hmac_sha256` (`portable/mg_link_setup`'s crypto
+- **Generator:** HMAC-DRBG, SHA-256 (SP 800-90A 10.1.2), on `mglsc_hmac_sha256` (`xplat/mg_link_setup`'s crypto
   backend, builtin or PSA). Checked against NIST CAVP's HMAC_DRBG SHA-256 vector. At most `MGRNG_RESEED_MAX` DRBG
   requests between reseeds (2^19 calls: each `mgrng_generate()` makes two, its output and the pool's forward); past
   that it refuses until the next full reseed.

@@ -186,7 +186,7 @@ static void on_confirm(mgtp_t *t, const uint8_t *p, size_t len)
 }
 
 /* MGTP_SEALED_CLEAR 1 (mg_token_proof.h, mgcommands.h): a device that declares mg_session_cap_sealed_clear takes
- * the clear only sealed (portable/mg_device_session's mg_session_clear): this unsealed one erases nothing and
+ * the clear only sealed (xplat/mg_device_session's mg_session_clear): this unsealed one erases nothing and
  * answers in the hello's order: no token not_found, before a match proof_required, after a match insecure (a
  * relayed proof can't let a proxy erase the gadget). 0 (default until both apps send the sealed clear): the
  * unsealed clear is also accepted. */

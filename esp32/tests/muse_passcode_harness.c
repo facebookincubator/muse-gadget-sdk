@@ -16,7 +16,7 @@
 
 /*
  * Drives muse_passcode_core.c for tests/test_muse_passcode.py: one command a
- * line on stdin, one answer a line on stdout. SHA-256 is portable/
+ * line on stdin, one answer a line on stdout. SHA-256 is xplat/
  * mg_link_setup's builtin backend (the gadget uses PSA's). The "store" is the
  * record the last command left: `reboot` starts again from it, as NVS would.
  */

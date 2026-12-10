@@ -14,14 +14,14 @@
  * limitations under the License.
  */
 
-/* The primitives the vendored seal (portable/mg_device_session,
+/* The primitives the vendored seal (xplat/mg_device_session,
  * mg_session_seal.c) takes from the portable setup core's crypto backend,
  * mglsc_hmac_sha256(), mglsc_ct_equal() and, for MGSEAL_EXT_SHA, the
  * incremental mglsc_sha256_init / _update / _final (off here: PSA's
  * multipart hash would cost more than the seal's own SHA-256, which
  * --gc-sections then drops these for), on this SDK's PSA Crypto
  * (mg_psa.c; mgls_crypto.h's MGLS_CRYPTO_PSA context). The rest of
- * portable/mg_link_setup isn't built here: this app has its own Link setup
+ * xplat/mg_link_setup isn't built here: this app has its own Link setup
  * and token proof. */
 
 #include "mg_psa.h"

@@ -18,15 +18,16 @@
 
 set(MG_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 set(MG_PROTOCOLS ${MG_ROOT}/../protocols)
-# The codecs: one copy, shared with the ESP32 SDK.
+# The codecs and the Link setup and device session libraries: one copy,
+# shared with the ESP32 SDK.
 set(MG_XPLAT ${MG_ROOT}/../xplat)
 # The Muse Link setup transcript (pairing v5), compiled from the ESP32 SDK.
 set(MG_TRANSCRIPT ${MG_ROOT}/../esp32/main/pairing_transcript)
 
 if(NOT EXISTS ${MG_PROTOCOLS}/mgcommands.h OR NOT EXISTS ${MG_XPLAT}/libsbc/src/sbc.c
    OR NOT EXISTS ${MG_TRANSCRIPT}.c
-   OR NOT EXISTS ${MG_ROOT}/../portable/mg_device_session/src/mg_session_seal.c)
-  message(FATAL_ERROR "protocols/, xplat/, esp32/main/ or portable/ not found next to "
+   OR NOT EXISTS ${MG_XPLAT}/mg_device_session/src/mg_session_seal.c)
+  message(FATAL_ERROR "protocols/, xplat/ or esp32/main/ not found next to "
     "zephyr/; build from a full checkout")
 endif()
 

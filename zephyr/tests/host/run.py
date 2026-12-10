@@ -26,7 +26,7 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
   test_setup_crypto  vectors: esp32/tests/vectors/link_pairing_v5.json
   test_json          the JSON reader and writer
-  test_seal          the shared seal (portable/mg_device_session) on this app's
+  test_seal          the shared seal (xplat/mg_device_session) on this app's
                      PSA glue, against protocols/test-vectors/mg-session-seal-v1.json
   test_setup         Link setup as the app drives it, storage, rollback,
                      boot recovery, timeouts, the device key and its VM
@@ -120,7 +120,7 @@ def main():
         subprocess.check_call([sys.executable, str(HERE / "gen_sealed_data.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "sealed_data_vectors.h")])
-        seal_dir = ROOT / "portable/mg_device_session"
+        seal_dir = ROOT / "xplat/mg_device_session"
         subprocess.check_call([sys.executable, str(seal_dir / "tests/gen_seal_vectors.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "seal_vectors.h")])
@@ -128,7 +128,7 @@ def main():
                "-I" + str(ROOT / "protocols"), "-I" + str(ROOT / "esp32/main"),
                # After src: this app's own mg_token_proof.h comes first.
                "-I" + str(seal_dir / "include"),
-               "-I" + str(ROOT / "portable/mg_link_setup/include"),
+               "-I" + str(ROOT / "xplat/mg_link_setup/include"),
                # mgls_crypto.h's PSA types, as the board builds it.
                "-DMGLS_CRYPTO_PSA",
                # The test hooks (fixed keys and nonces), never in firmware.
