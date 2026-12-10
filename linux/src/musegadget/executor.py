@@ -429,8 +429,9 @@ class Executor:
             ours.close()
         kept = box[0] if box else None
         if kept is not None and not (isinstance(result, dict) and result.get("ok")):
-            # The chunk failed after the handoff: the child removed the write.
-            kept.close()
+            # The chunk failed after the handoff (the child removed the write,
+            # or was stopped before it could): make sure it is gone.
+            self._discard(kept)
             kept = None
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None and key is None:

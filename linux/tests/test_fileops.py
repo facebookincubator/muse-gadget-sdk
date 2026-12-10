@@ -722,6 +722,100 @@ def test_a_staging_directory_that_can_t_be_repaired_without_proc_still_takes_wri
     assert not leftovers(tmp_path)
 
 
+def test_the_group_probe_reads_what_a_file_made_there_gets_and_leaves_nothing(tmp_path):
+    plain = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Not setgid: this account's group (or the directory's, on a group mount).
+        assert fileops._probe_group(plain) in (os.getegid(), os.stat(tmp_path).st_gid)
+    finally:
+        os.close(plain)
+    assert not list(tmp_path.iterdir())
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if others:
+        project = tmp_path / "project"
+        project.mkdir()
+        os.chown(project, -1, others[0])
+        project.chmod(0o2775)
+        fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            assert fileops._probe_group(fd) == others[0]
+        finally:
+            os.close(fd)
+        assert not list(project.iterdir())
+
+
+def _fake_group_mount(monkeypatch, directory, group):
+    """A mount where every new file and directory under ``directory`` gets
+    ``group`` (grpid/BSD groups, or vfat with a fixed gid=), on a file
+    system that doesn't do that itself."""
+    mkdir = os.mkdir
+    monkeypatch.setattr(fileops, "_probe_group", lambda parent: group, raising=False)
+
+    def group_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chown(path, -1, group, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", group_mkdir)
+
+
+@pytest.mark.parametrize("mount", ["grpid", "vfat gid="])
+def test_a_mount_that_gives_files_their_group_still_does(tmp_path, service, monkeypatch, mount):
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chown(shared, -1, others[0])   # not setgid: the mount gives the group
+    _fake_group_mount(monkeypatch, shared, others[0])
+    assert service.send(request_for(shared / "new"))["complete"]
+    assert (shared / "new").stat().st_gid == others[0]
+    assert not leftovers(shared)
+
+
+def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_path, service, monkeypatch):
+    # On a grpid mount a file made in the shared directory gets its group G;
+    # a directory of this account's with its own group P, swapped in at the
+    # staging name, would give the file P.
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    if not others:
+        pytest.skip("this account has no other group")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chown(shared, -1, others[0])
+    target = shared / "private.txt"
+    target.write_bytes(b"old")
+    os.chown(target, -1, others[0])
+    target.chmod(0o640)
+    monkeypatch.setattr(fileops, "_probe_group", lambda parent: others[0], raising=False)
+    mkdir = os.mkdir
+
+    def swapped(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chown(path, -1, others[0], dir_fd=dir_fd)
+        os.rename(path, "made", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        victim = shared / "victim"
+        mkdir(str(victim), 0o700)   # this account's own group, as on any mount
+        os.rename(victim, shared / path)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+    try:
+        service.send(request_for(target, overwrite=True))
+    except fileops.FileOpError as exc:
+        assert "changed" in str(exc)
+    assert target.stat().st_gid == others[0]   # never this account's own group
+
+
+@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT])
+def test_a_target_that_refuses_directories_still_takes_writes(tmp_path, service, monkeypatch, refusal):
+    # Some FUSE, NFS or quota setups let files be made but not directories.
+    def no_directories(path, mode=0o777, *, dir_fd=None):
+        raise OSError(refusal, os.strerror(refusal), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -123,12 +123,38 @@ def _ours(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
 
 
-def _make_directory(parent: int) -> tuple:
+def _probe_group(parent: int) -> int:
+    """The group a file made in ``parent`` gets here (its setgid, a mount
+    that gives files their directory's group, a fixed gid=): read from a
+    throwaway file made there, then removed."""
+    name = f".musegadget-{secrets.token_hex(8)}.probe"
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        with contextlib.suppress(OSError):
+            if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(info):
+                os.unlink(name, dir_fd=parent)
+    finally:
+        os.close(fd)
+    return info.st_gid
+
+
+# A staging directory refused where files can still be made (some FUSE, NFS
+# or quota setups): the file is then made in the target, as main made it.
+_NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
+                             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT})
+
+
+def _make_directory(parent: int, group: int) -> tuple:
     """Make a write's own directory in ``parent``: (descriptor, name)."""
     name = f".musegadget-{secrets.token_hex(8)}"
     umask = os.umask(0o077)   # 0700 from the start, whatever the caller's umask
     try:
         os.mkdir(name, 0o700, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno in _NO_DIRECTORIES:
+            raise _NoPrivateDirectory() from None
+        raise
     finally:
         os.umask(umask)
     # A handle that needs no permission on the directory itself (O_PATH): a
@@ -145,7 +171,7 @@ def _make_directory(parent: int) -> tuple:
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
-        if not _as_made_here(parent, info):
+        if not _as_made_here(parent, info, group):
             raise FileOpError("the upload directory changed; try again")
         directory = _open_to_read(parent, name, handle, info)
     except BaseException:
@@ -175,16 +201,13 @@ def _make_directory(parent: int) -> tuple:
     return directory, name
 
 
-def _as_made_here(parent: int, info: os.stat_result) -> bool:
+def _as_made_here(parent: int, info: os.stat_result, group: int) -> bool:
     """Whether a directory's group and setgid bit are what one made in
-    ``parent`` gets: the directory's group and setgid when it is setgid,
-    else this account's group (or the directory's, on a mount that gives
-    every file its directory's group) and no setgid. Another, renamed to
-    the name, could give the file another group."""
-    above = os.fstat(parent)
-    if above.st_mode & stat.S_ISGID:
-        return info.st_gid == above.st_gid and bool(info.st_mode & stat.S_ISGID)
-    return info.st_gid in (os.getegid(), above.st_gid) and not info.st_mode & stat.S_ISGID
+    ``parent`` gets: exactly the group a file made there gets (_probe_group),
+    and ``parent``'s setgid bit. Another, renamed to the name, could give
+    the file another group."""
+    setgid = bool(os.fstat(parent).st_mode & stat.S_ISGID)
+    return info.st_gid == group and bool(info.st_mode & stat.S_ISGID) == setgid
 
 
 _ACL_DEFAULT = "system.posix_acl_default"
@@ -450,8 +473,9 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
     # the path above it, now or between chunks.
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
+        group = _probe_group(parent)
         try:
-            directory, name = _make_directory(parent)
+            directory, name = _make_directory(parent, group)
         except _NoPrivateDirectory:
             directory, name = os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
         # 0600 whatever the caller's umask: later chunks open it to write.
@@ -469,7 +493,7 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
         try:
             # 0600 whatever a default ACL gave it: later chunks open it to write.
             os.fchmod(writer[0], 0o600)
-            _keep_group(parent, writer[0])
+            _keep_group(writer[0], group)
             # Held between chunks and at publication: read-only, so nothing
             # holds the file open for writing once it is published.
             fd = _reader(directory, writer[0], _partial(name))
@@ -490,23 +514,15 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
         os.close(parent)
 
 
-def _keep_group(parent: int, writer: int) -> None:
-    """Give the file the group one made in the target directory gets: the
-    directory's when it is setgid, else this account's (or the directory's,
-    on a mount that gives every file its directory's group). Its own
-    directory can lose setgid on the way (made 0700 for an account outside
-    that group); then the file takes the group itself, or the write is
-    refused."""
-    info = os.fstat(parent)
-    group = os.fstat(writer).st_gid
-    if info.st_mode & stat.S_ISGID:
-        wanted, accepted = info.st_gid, (info.st_gid,)
-    else:
-        wanted, accepted = os.getegid(), (os.getegid(), info.st_gid)
-    if group in accepted:
+def _keep_group(writer: int, group: int) -> None:
+    """Give the file exactly the group one made in the target directory gets
+    (_probe_group). Its own directory can lose setgid on the way (made 0700
+    for an account outside that group); then the file takes the group
+    itself, or the write is refused."""
+    if os.fstat(writer).st_gid == group:
         return
     try:
-        os.fchown(writer, -1, wanted)
+        os.fchown(writer, -1, group)
     except OSError:
         raise FileOpError("can't write here: files in this directory take its group, which this "
                           "account can't give them (it isn't in that group); nothing was replaced") from None

@@ -333,6 +333,19 @@ def test_a_write_whose_descriptors_never_came_back_is_not_acknowledged(ex, tmp_p
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_a_chunk_that_fails_after_its_handoff_leaves_nothing_behind(ex, tmp_path, monkeypatch):
+    # Stopped after the service took the write's descriptors (a timeout
+    # while it removed the write it replaced): the new write is discarded.
+    real = ex._file_op
+
+    def stopped(op, params, pass_fds=()):
+        result = real(op, params, pass_fds)
+        return executor.error("file operation timed out") if op == "write" else result
+    monkeypatch.setattr(ex, "_file_op", stopped)
+    assert not ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
 def test_a_failed_handoff_leaves_the_write_in_progress(ex, tmp_path, monkeypatch):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
