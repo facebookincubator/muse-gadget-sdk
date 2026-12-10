@@ -62,6 +62,7 @@ CLEANUP_S = 2.0
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
+_UNSEEN = object()   # no pairing read yet: the first one read is nobody's change
 # Device access tokens live about 4 hours; rotate at 3.
 TOKEN_REFRESH_AGE_S = 3 * 3600
 TOKEN_RETRY_S = 300
@@ -139,8 +140,8 @@ class Service:
     # message they answer, so two waits on one chat would take each other's.
     _reply_waits: dict[str, tuple[asyncio.Lock, int]] = field(default_factory=dict, init=False, repr=False)
     # The pairing the loop last ran with, or rotated to: any other one is
-    # another owner (unpaired, paired again).
-    _pairing_seen: dict | None = field(default=None, init=False, repr=False)
+    # another owner (unpaired, paired again, paired after being unpaired).
+    _pairing_seen: object = field(default=_UNSEEN, init=False, repr=False)
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -165,7 +166,9 @@ class Service:
             if pairing != self._pairing_seen and (
                     (pairing is None and _pairing_gone())
                     or (pairing is not None and config.pairing_problem(pairing) is None)):
-                if self._pairing_seen is not None:
+                if self._pairing_seen is not _UNSEEN:
+                    # Paired after being unpaired too: a write an old command
+                    # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
             if not pairing:

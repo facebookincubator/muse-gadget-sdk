@@ -1282,6 +1282,25 @@ def test_an_io_error_reading_the_target_s_mode_never_widens_it(tmp_path, service
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_publish_whose_reply_was_lost_isn_t_rolled_back(tmp_path, service, monkeypatch, overwrite):
+    # NFS: the server links or renames the file, the client gets EIO.
+    target = tmp_path / "new"
+    if overwrite:
+        target.write_bytes(b"old")
+    step = "replace" if overwrite else "link"
+    real = getattr(os, step)
+
+    def lost_reply(*args, **kwargs):
+        real(*args, **kwargs)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, step, lost_reply)
+    service.send(request_for(target, final=False, overwrite=overwrite))
+    assert service.send(request_for(target, offset=8, overwrite=overwrite))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

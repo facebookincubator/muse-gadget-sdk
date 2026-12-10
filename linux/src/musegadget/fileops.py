@@ -741,6 +741,18 @@ def _ready(writer: int, fd: int, offset: int) -> int:
     return size
 
 
+def _published(parent: int, tail: str, fd: int):
+    """Whether ``tail`` in ``parent`` is the write's own file (``fd``); None
+    when that can't be told."""
+    try:
+        named = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+        return _identity(named) == _identity(os.fstat(fd))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
 def _roll_back(directory: int, fd: int, writer: list, name: str, size: int, exc: OSError) -> None:
     """Cut the write's file back to ``size`` and raise NotWritten; if that
     fails too, ``exc`` stands."""
@@ -806,7 +818,14 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
     try:
         _publish(request, parent, directory, tail, _partial(name))
     except _Unpublished as exc:
-        _roll_back(directory, fd, writer, name, size, exc.cause)
+        # The server can carry out a rename or link whose reply was lost (NFS):
+        # only a write that is certainly not at the target is rolled back.
+        published = _published(parent, tail, fd)
+        if published is None:
+            raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") \
+                from None
+        if not published:
+            _roll_back(directory, fd, writer, name, size, exc.cause)
     if _flat(name) and mode & 0o022:
         try:
             os.fchmod(fd, mode)

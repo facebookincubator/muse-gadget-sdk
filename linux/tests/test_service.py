@@ -922,6 +922,73 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
         assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
+def test_a_write_started_while_unpaired_isn_t_handed_to_the_next_owner(tmp_path, monkeypatch):
+    # A command from the old session, still running after the unpair,
+    # starts a write; then the device is paired again.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    sleeps = []
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            service.stop()
+            return Outcome.STOPPED, 0.0
+
+        async def sleep(delay):
+            sleeps.append(delay)
+            assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+            config.save_json(config.PAIRING_FILE, fresh_pairing())   # paired again
+
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert sleeps and not executor._uploads   # nothing of it goes to the new owner
+    deadline = time.monotonic() + 10
+    while [p for p in files.iterdir() if p.name.startswith(".musegadget-")] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
+    # The pairing read at startup is nobody's change: an executor of the
+    # gadget's own isn't closed.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    calls = []
+
+    class Gadget:
+        def close(self):
+            calls.append("close")
+
+        def specs(self, *args, **kwargs):
+            return {}
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Gadget())
+
+        async def session(vm, current):
+            service.stop()
+            return Outcome.STOPPED, 0.0
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert calls == []
+
+
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
 def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypatch):
     import resource
