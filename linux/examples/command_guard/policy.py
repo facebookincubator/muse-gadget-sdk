@@ -561,6 +561,10 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
         return _not_listed(policy, name)
     if name not in LITERAL_COMMANDS:
         if "/" in name:
+            # Never allowed by its basename; one the policy doesn't list
+            # keeps a strict default (as on main).
+            if os.path.basename(name) not in policy.readonly_commands:
+                return _not_listed(policy, name)
             return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
                                          "allowlist; confirmation required")
         if name in policy.readonly_commands:

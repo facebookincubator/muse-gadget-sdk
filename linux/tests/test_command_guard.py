@@ -404,6 +404,16 @@ def test_a_specific_confirm_beats_a_strict_default_but_not_a_block(home):
         assert run(strict, command, cwd=str(home)) == "block", command
 
 
+def test_a_command_named_by_its_path_is_never_allowed_and_keeps_a_strict_default(home):
+    strict = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "block"}, home=str(home))
+    assert run(strict, "/bin/ls", cwd=str(home)) == "block"   # as on main
+    assert run(strict, f"/bin/cat {home}/notes.txt", cwd=str(home)) == "confirm"   # never by basename
+    permissive = policy_module.Policy.from_dict(
+        {"readonly_commands": ["cat"], "default_shell_action": "allow"}, home=str(home))
+    assert run(permissive, "/bin/ls", cwd=str(home)) == "confirm"
+
+
 def test_a_command_the_policy_lists_but_the_guard_doesn_t_know_confirms(home):
     # A policy carried over from main may list commands outside the table.
     carried = policy_module.Policy.from_dict(
