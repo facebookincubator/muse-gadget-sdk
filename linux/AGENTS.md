@@ -277,14 +277,16 @@ never has a command's parameters, output or error message.
 - Pace upload and playback against the clock, not by sleeping one frame
   after each send or write: on a single-core board such as the Pi Zero W, the
   time each pass takes adds up and playback runs slow. Paced upload
-  (`voice_call.next_slot`) restarts its schedule after a frame that goes out
-  more than a quarter frame late (a gate, a hold, the send lock), so it never
-  bunches up. Playback catches up by at most one frame after a late pass,
-  waits while the output reports more than two frames queued, and holds the
-  mic gate until what it wrote has played. Live capture isn't paced: it goes
-  out as it arrives, so what `LiveAudio` buffered during a stall (at most eight
-  frames) goes back to back. Queued wake-word capture (`backlog_bytes`) keeps
-  its own catch-up pacing.
+  (`voice_call.next_slot`) keeps its schedule while a frame starts within a
+  quarter frame of its slot and its send ends before the next one, so slow
+  sends don't drift; after a longer wait (a gate, a hold, the send lock) it
+  restarts, so it never bunches up. Playback catches up by at most one frame
+  after a late pass, waits while the output reports more than five frames
+  queued (a device that pulls four frames per callback stays fed, under
+  `LiveAudio`'s eight), and holds the mic gate until what it wrote has played.
+  Live capture isn't paced: it goes out as it arrives, so what `LiveAudio`
+  buffered during a stall (at most eight frames) goes back to back. Queued
+  wake-word capture (`backlog_bytes`) keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -605,7 +607,7 @@ run_command=...)` is one encrypted session with a Muse VM.
   count. One that plays at once returns None. Any other `write()` return
   value counts as None, any other `flush()` return value as nothing
   discarded by the output. A `write()` count always paces playback (it
-  waits while the output holds more than two frames) and holds the
+  waits while the output holds more than five frames) and holds the
   half-duplex mic gate until the queued audio has played; without
   `on_event`, it feeds no events and `flush()`'s return value is
   ignored. If `flush()` raises, the event still reports

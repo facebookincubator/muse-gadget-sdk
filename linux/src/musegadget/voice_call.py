@@ -67,6 +67,10 @@ MAX_PLAYBACK_BYTES = SAMPLE_RATE * 2 * 5
 MAX_HELD_TEXT_BYTES = 64 * 1024
 MAX_HELD_ITEMS = 4096
 SETTLE_SECONDS = 0.2
+# How much a buffered output may hold before playback waits for it: enough for
+# a device that pulls four frames per callback, below LiveAudio's eight-frame
+# limit.
+MAX_OUTPUT_LEAD_BYTES = 5 * FRAME_BYTES
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -115,17 +119,19 @@ def pcm_rms(pcm: bytes) -> float:
     return math.sqrt(sum(value * value for value in samples) / len(samples)) if samples else 0
 
 
-def next_slot(slot: float, sent: float, duration: float) -> float:
-    """When the next frame is due, after the frame due at `slot` went out at `sent`.
+def next_slot(slot: float, started: float, sent: float, duration: float) -> float:
+    """When the next frame is due, after the frame due at `slot`.
 
-    The schedule holds while frames go out within a quarter frame (10 ms) of
-    their slot, short frames included, so the time each pass takes never
-    adds up (on a slow CPU, sleeping a frame after each one runs slower than
-    real time). After a longer wait, such as a gate, a hold, the send lock
-    or a slow source, it restarts from `sent`, so frames never bunch up to
-    catch up.
+    `started` is when it was ready to send, `sent` when the send finished. The
+    schedule holds while a frame starts within a quarter frame (10 ms) of its
+    slot and its send ends before the next slot, so the time each pass and
+    each send takes never adds up (on a slow CPU, sleeping a frame after each
+    one runs slower than real time). After a longer wait, such as a gate, a
+    hold, the send lock or a slow source, it restarts from `sent`, so frames
+    never bunch up to catch up.
     """
-    return (slot if sent - slot <= FRAME_SECONDS / 4 else sent) + duration
+    on_time = started - slot <= FRAME_SECONDS / 4 and sent - slot <= duration
+    return (slot if on_time else sent) + duration
 
 
 class _InputGated(Exception):
@@ -886,6 +892,7 @@ class VoiceCall:
                 await asyncio.sleep(max(0, next_send - time.monotonic()))
             else:
                 await asyncio.sleep(0)  # still yield once per frame
+            started = time.monotonic()
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
@@ -908,7 +915,7 @@ class VoiceCall:
             if queued is None:
                 sent = time.monotonic()
                 # After live capture, quiet frames start one frame after its last send.
-                next_send = sent + duration if live and not eof else next_slot(next_send, sent, duration)
+                next_send = sent + duration if live and not eof else next_slot(next_send, started, sent, duration)
             else:
                 # Queued capture (pre-roll and audio from before the call was
                 # ready) catches up instead of arriving later and later: pace
@@ -919,7 +926,7 @@ class VoiceCall:
                 next_send = max(next_send + step, time.monotonic() - duration)
 
     async def _play(self) -> None:
-        deadline = 0.0
+        deadline = time.monotonic()
         while True:
             if not self._playback:
                 await asyncio.sleep(0.01)
@@ -949,11 +956,11 @@ class VoiceCall:
             # Pace against the clock: a pass that runs late catches up by at
             # most one frame rather than playing slower than real time.
             deadline = max(deadline + duration, time.monotonic())
-            if counted and pending > 2 * FRAME_BYTES:
+            if counted and pending > MAX_OUTPUT_LEAD_BYTES:
                 # Nor ahead of a device that plays slower than the clock: wait
                 # at most one frame extra per pass, so a flush never leaves a
                 # long wait for audio that is gone.
-                excess = (pending - 2 * FRAME_BYTES) / (SAMPLE_RATE * 2)
+                excess = (pending - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
                 deadline = max(deadline, time.monotonic() + duration + min(duration, excess))
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
 
