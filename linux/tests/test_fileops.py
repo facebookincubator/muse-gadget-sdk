@@ -416,6 +416,28 @@ def test_a_setgid_project_directory_s_group_holds_without_membership(tmp_path, s
     assert (shared / "new").stat().st_gid == others[0]
 
 
+def test_a_directory_whose_default_acl_drops_search_still_takes_writes(tmp_path, service, monkeypatch):
+    # A default ACL of u::rw- on the target's directory makes new
+    # directories 0600: the owner can't create the file inside until it is
+    # given search permission.
+    mkdir = os.mkdir
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o600, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    assert service.send(request_for(tmp_path / "new"))["complete"]
+    assert (tmp_path / "new").read_bytes() == b"contents"
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.parametrize("name", [".", ".."])
+def test_a_path_naming_a_directory_is_refused_before_anything_is_made(tmp_path, service, name):
+    with pytest.raises(fileops.FileOpError, match="must name a file"):
+        service.send(request_for(f"{tmp_path}/{name}"))
+    assert not leftovers(tmp_path) and not leftovers(tmp_path.parent)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

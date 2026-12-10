@@ -237,6 +237,7 @@ def test_a_final_chunk_at_the_wrong_offset_can_be_sent_again(ex, tmp_path):
     assert (tmp_path / "f").read_bytes() == b"hihi"
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
 def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
     target = str(tmp_path / "f")
     before = len(os.listdir("/proc/self/fd"))
@@ -247,6 +248,29 @@ def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
     assert done["ok"], done
     assert (tmp_path / "f").read_bytes() == b"hihi"
     assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_two_executors_keep_their_own_writes(tmp_path):
+    account = Account.current()
+    first = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    second = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    target = str(tmp_path / "f")
+    assert first.run("file.write", {"path": target, "data_b64": base64.b64encode(b"aa").decode()})["ok"]
+    assert second.run("file.write", {"path": target, "data_b64": base64.b64encode(b"bb").decode()})["ok"]
+    done = first.run("file.write", {"path": target, "data_b64": base64.b64encode(b"AA").decode(),
+                                    "offset": 2, "final": True})
+    assert done["ok"], done
+    assert (tmp_path / "f").read_bytes() == b"aaAA"
+    second.run("file.write", {"path": target, "data_b64": base64.b64encode(b"BB").decode(),
+                              "offset": 2, "final": True})
+    assert (tmp_path / "f").read_bytes() == b"bbBB"
+
+
+def test_a_write_pushed_out_by_newer_ones_leaves_nothing_behind(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
+    for n in range(4):
+        assert ex.run("file.write", {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})["ok"]
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 2
 
 
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):

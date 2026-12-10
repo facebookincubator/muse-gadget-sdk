@@ -62,10 +62,8 @@ MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Held while a file.write chunk runs (Executor.file_op).
 _FILE_WRITES = threading.Lock()
-# Each write in progress, by path: the directory and file its first chunk
-# made, held open for its later chunks, and the directory's name (fileops).
-# The oldest are let go past this many.
-_UPLOADS: OrderedDict = OrderedDict()
+# Writes one Executor keeps in progress at once; past this, the oldest is
+# discarded (fileops removes its directory).
 _MAX_UPLOADS = 64
 
 
@@ -87,12 +85,6 @@ class _Upload:
     def close(self) -> None:
         for fd in (self.file, self.directory, self.parent):
             os.close(fd)
-
-
-def _forget(key) -> None:
-    upload = _UPLOADS.pop(key, None)
-    if upload is not None:
-        upload.close()
 
 
 def _received(channel: socket.socket):
@@ -198,6 +190,10 @@ class Executor:
         self._drop_ins = {c.name: c for c in drop_ins
                           if c.name not in COMMAND_SPECS and c.name != device_guide.COMMAND}
         self.drop_ins = dict(self._drop_ins)
+        # Each write in progress, by path: the target's directory and the
+        # directory and file its first chunk made, held open for its later
+        # chunks (fileops).
+        self._uploads: OrderedDict = OrderedDict()
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -363,7 +359,7 @@ class Executor:
             first = int(params.get("offset") or 0) == 0
         except (TypeError, ValueError):
             first = False   # the child refuses it
-        current = _UPLOADS.get(key)
+        current = self._uploads.get(key)
         held, replaces = (None, current) if first else (current, None)
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.REPLACES, fileops.KEEP_SOCKET, fileops.RETRY)}
@@ -380,24 +376,36 @@ class Executor:
             ours.close()
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         if kept is not None and key is None:
-            kept.close()
+            self._discard(kept)
         elif kept is not None:
             # A new write took over the path (the child removed the old one's
             # directory).
-            _forget(key)
-            _UPLOADS[key] = kept
-            while len(_UPLOADS) > _MAX_UPLOADS:
-                _UPLOADS.popitem(last=False)[1].close()
+            self._forget(key)
+            self._uploads[key] = kept
+            while len(self._uploads) > _MAX_UPLOADS:
+                self._discard(self._uploads.popitem(last=False)[1])
         elif first:
             if isinstance(result, dict) and result.get("ok"):
-                _forget(key)   # written in one chunk, over the old write
+                self._forget(key)   # written in one chunk, over the old write
             # Refused: the write in progress, if any, goes on.
         elif held is not None and not retry and (params.get("final") or not result.get("ok")):
             # Published, discarded or failed: the child removed its directory.
             # Refused before writing (a wrong offset, bad data): it can be
             # sent again.
-            _forget(key)
+            self._forget(key)
         return result
+
+    def _forget(self, key) -> None:
+        upload = self._uploads.pop(key, None)
+        if upload is not None:
+            upload.close()
+
+    def _discard(self, upload: _Upload) -> None:
+        """Let go of a write that won't go on, removing its directory."""
+        try:
+            self._file_op("drop", {fileops.UPLOAD: upload.message()}, pass_fds=upload.fds())
+        finally:
+            upload.close()
 
     def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
         request = json.dumps({**params, "op": op})

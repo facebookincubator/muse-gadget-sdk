@@ -124,10 +124,12 @@ def _make_directory(parent: int) -> tuple:
                               "account (a mount with a fixed uid); mount it with this account's uid")
         if os.listdir(directory):
             raise FileOpError("the upload directory changed; try again")
-        if info.st_mode & 0o077:
-            # Not the directory just made 0700 (or a file system that sets
-            # modes itself, where this changes nothing). Left alone otherwise,
-            # so a setgid directory's group stays for the file.
+        if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
+            # Not 0700 as asked (a default ACL can take the owner's search
+            # permission away, and a directory renamed to the name can be
+            # open to others; on a file system that sets modes itself this
+            # changes nothing). Left alone otherwise, so a setgid
+            # directory's group stays for the file.
             os.fchmod(directory, 0o700 | (info.st_mode & stat.S_ISGID))
     except BaseException:
         _remove_directory(parent, name, directory)   # only while empty
@@ -289,7 +291,7 @@ def write(request: dict, upload: object = None, keep=None, replaces: object = No
         if len(data) > MAX_CHUNK_BYTES:
             raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
         head, tail = os.path.split(path)
-        if not tail:
+        if tail in ("", ".", ".."):
             raise FileOpError("path must name a file")
     except (FileOpError, ValueError, TypeError) as exc:
         raise NotWritten(str(exc) or type(exc).__name__) from None
@@ -403,6 +405,9 @@ def main() -> int:
         keep = _keeper(request.pop(KEEP_SOCKET, None))
         if request["op"] == "write":
             result = {"ok": True, "payload": write(request, upload=upload, keep=keep, replaces=replaces)}
+        elif request["op"] == "drop":   # the service lets go of a write
+            _drop(upload)
+            result = {"ok": True, "payload": {}}
         else:
             result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except NotWritten as exc:
