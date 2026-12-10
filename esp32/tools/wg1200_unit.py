@@ -46,7 +46,6 @@ TABLE_AT, TABLE_SIZE = 0x00C000, 0x1000
 OTADATA_AT, OTADATA_SIZE = 0x013000, 0x2000
 OTA_0_AT, OTA_1_AT, APP_SIZE = 0x420000, 0x820000, 0x400000
 HEADER_SIZE = 0x120   # image header, first segment header and esp_app_desc_t
-SECTOR = 0x1000
 MUSE_PROJECT = "muse-gadget"
 ESP32_S3_CHIP_ID = 9   # esp_image_header_t chip_id
 
@@ -421,13 +420,13 @@ def install(unit: Unit, new_table: bytes, image: bytes, backup_dir: Path, script
     # What the unit boots now, and what install would overwrite in ota_1.
     otadata = unit.read(OTADATA_AT, OTADATA_SIZE, "otadata")
     active = active_slot(otadata)
-    first = unit.read(OTA_1_AT, SECTOR, "ota_1's first sector")
-    project = app_project(first)
+    project = app_project(unit.read(OTA_1_AT, HEADER_SIZE, "ota_1's image header"))
     print(f"The unit boots {active}; ota_1 holds {project or 'no app image'}.")
-    # Nothing to lose in ota_1 when it holds Muse, or has no image header at all: its
-    # first sector erased, as an install or update that stopped after erasing it leaves it.
-    if first == b"\xff" * SECTOR:
-        print("ota_1's first sector is erased: no image there to back up.")
+    # Only another app image in ota_1 needs a backup: Muse is rewritten, and a slot with
+    # no valid image header (erased or torn by an install or update that stopped) holds
+    # nothing that boots.
+    if not project:
+        print("ota_1 has no valid image header: nothing there to back up.")
     elif project != MUSE_PROJECT:
         if active == "ota_1":
             print(f"The unit runs {project or 'its firmware'} from ota_1: install replaces it with Muse, "

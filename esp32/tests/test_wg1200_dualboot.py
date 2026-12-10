@@ -527,7 +527,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertIn("Run '", result.stderr)
         self.assertIn("backup' first; nothing written", result.stderr)
         # The selector and ota_1's header, each read whole, and the chip's MAC.
-        self.assertEqual(self.read_regions(), [[0xC000, 0x1000], [0x13000, 0x2000], [0x820000, 0x1000]])
+        self.assertEqual(self.read_regions(), [[0xC000, 0x1000], [0x13000, 0x2000], [0x820000, 0x120]])
         self.assertEqual(len([c for c in self.calls("esptool") if c[0] == "read_mac"]), 1)
 
     def test_install_over_stock_firmware_with_a_backup_of_it(self) -> None:
@@ -767,13 +767,17 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.writes()), 1)
 
-    def test_an_ota_1_without_an_image_header_needs_no_backup_but_a_damaged_one_does(self) -> None:
-        # An install or update that stopped after erasing ota_1 left no image there to lose.
+    def test_only_another_app_image_in_ota_1_needs_a_backup(self) -> None:
+        # An install or update that stopped partway left no image there that boots: a
+        # retry rewrites it, as main did. A valid WeatherXM image still needs its backup.
         self.table.write_bytes(partition_table(DUAL_BOOT))
         self.flash(0x013000, otadata((2, 2), (1, 2)))
+        torn = bytearray(app_header("wg1200-firmware"))
+        torn[0x20:0x24] = b"\x00\x00\xff\xff"   # its first page half programmed
         for name, slot, ok in (("erased", b"", True),
                                ("first sector erased, data after it", b"\xff" * 0x1000 + b"stock bytes", True),
-                               ("a damaged header", b"\xff" * 0x100 + b"stock bytes", False)):
+                               ("a torn first sector", bytes(torn) + b"stock bytes", True),
+                               ("WeatherXM", app_header("wg1200-firmware") + b"stock bytes", False)):
             with self.subTest(name):
                 self.log.write_text("")
                 self.flash(0x820000, slot)
@@ -823,7 +827,7 @@ class Wg1200DualbootTest(unittest.TestCase):
                 self.log.write_text("")
                 result = self.run_script("install", PORT)   # no backup
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("first sector is erased", result.stdout)
+                self.assertIn("no valid image header", result.stdout)
                 self.assertEqual(len(self.writes()), 1)
 
     def test_a_torn_partition_table_is_a_layout_error(self) -> None:

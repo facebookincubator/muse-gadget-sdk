@@ -177,13 +177,13 @@ The backup holds everything `install` writes. When `ota_1` doesn't hold Muse,
 in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
 `otadata` are the unit's now, and whose `ota_1.bin` has the same MD5 as the
 unit's `ota_1`; with none, it writes nothing. A unit that updated since its
-backup needs a new one; an `ota_1` whose first sector is erased (an install or
-update stopped after erasing it) needs none. `install` takes only a whole Muse
+backup needs a new one; an `ota_1` without a valid app image header (erased
+or torn by an install or update that stopped) needs none. `install` takes only a whole Muse
 Gadget image built for the ESP32-S3 (its header, checksum and SHA-256), writes
 the table, then `ota_1`, then the boot selector, and fails rather than reconnect
 if the unit drops off mid-write. If it stops partway, run it again: after the
-table, the same backup still counts; once `ota_1` is erased or holds Muse, none
-is needed. If the unit runs WeatherXM from `ota_1` (its last update went there),
+table, the same backup still counts; once `ota_1` holds no valid WeatherXM
+image header, none is needed. If the unit runs WeatherXM from `ota_1` (its last update went there),
 `install` says so: Muse replaces that image, and `boot-weatherxm` then boots
 `ota_0` or `factory`.
 
