@@ -14,48 +14,40 @@
 
 """Layer 1: deterministic policy rules for Muse gadget commands.
 
-These rules need no knowledge of what the user asked for: sudo, destructive
-shell commands, reads of credential paths and writes to system areas are
-decided from the command and its parameters alone.
+These rules need no knowledge of what the user asked for. There are two
+kinds:
 
-How the shell command is inspected (hardened):
+- **Block rules**, a deny-list: sudo, destructive commands, reads of
+  credential paths, writes to system areas. They look at every word of every
+  sub-command of a shell command, best effort. One they miss is still never
+  allowed, only confirmed.
+- **The allow rule**: a shell command runs without confirmation only when it
+  is a *literal* command line the guard can read without modelling the
+  shell: a bare command name from a short table (``LITERAL_COMMANDS``),
+  flags that exactly match that command's in the table, and plain path
+  operands that exist and are outside the sensitive paths. A character the
+  shell would interpret (quotes, escapes, comments, globs, ``~``, ``$``,
+  operators, redirections) means confirm, and so does a command that walks
+  or searches a tree (``find``, ``grep``, ``du``, ``tar``, ``rsync``).
 
-- The command line is **fully tokenised** with an operator-aware ``shlex``
-  lexer (``punctuation_chars``), not matched as a raw string. Operators
-  (``|``, ``&&``, ``;``, redirections, …) are real tokens, so detection does
-  not depend on fragile regular expressions over the raw text, and *every*
-  argument of *every* sub-command is examined.
-- Every argument that isn't an option, and every option's value (``-fFILE``,
-  ``--file=FILE``, ``if=FILE``), is **resolved against the call's working
-  directory** (and an unquoted leading ``~`` against the account home; a
-  quoted one is a literal name, as in bash) and normalised before it
-  is matched, with symlinks and ``..`` resolved as the kernel does, so a
-  bare name, a relative path, a traversal or a link cannot slip a sensitive
-  target past the rules. A tool that walks a tree (``grep -r``, ``find``,
-  ``ls -R``, ``du``) started at or above a sensitive path is ``confirm``.
-- The command length is **capped before any matching runs** so an oversized
-  input cannot make tokenising or matching expensive.
-- The default is ``confirm``. A shell command is allowed **only** when the
-  validator can account for the whole command line: one simple sub-command,
-  no operators, redirections, substitutions, brace or ``~user`` expansions
-  or unquoted globs (the guard never reads the file system to see what one
-  would become), and a first word that is the bare
-  name of a command on the read-only allowlist (``/tmp/x/cat`` is whatever
-  file is there, not ``cat``). Quoted characters are taken as bash takes
-  them, literally. Anything the validator cannot fully account for is
-  ``confirm`` (or ``block`` when a rule fires) — never a silent ``allow``.
-  (A ``confirm`` the user accepts can be promoted by adding the command to
-  the policy allowlist; over-blocking, not over-confirming, is the failure
-  that gets a guard switched off.)
+Paths are followed as the kernel follows them, each link as it is reached and
+``..`` after it (``_walk``). A path the guard can't follow to the end (it
+doesn't exist, a directory can't be searched, a link names the opening
+process) is never allowed. The service runs this layer as the account
+commands run as (``service.AccountEvaluator``), so the guard sees what the
+command would see.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import json
 import os
 import re
 import shlex
+import stat
+import sys
 from dataclasses import dataclass, field
 
 ALLOW = "allow"
@@ -68,6 +60,52 @@ _SEVERITY = {ALLOW: 0, CONFIRM: 1, BLOCK: 2}
 # longer is not parsed or matched (that work would be unbounded); it is
 # ``confirm``-ed instead. Overridable with ``max_command_chars`` in policy.json.
 DEFAULT_MAX_COMMAND_CHARS = 16 * 1024
+
+_NUMBER = re.compile(r"[0-9]{1,9}")
+
+
+def _flags(*names: str) -> dict:
+    return dict.fromkeys(names)
+
+
+# The commands the allow rule knows: for each, its flags (each mapped to the
+# pattern its value, the next word, must match, or None for a flag that takes
+# none) and what its operands are ("paths", "text" that names no file, or
+# "none"). A flag is matched exactly: no abbreviations, no attached values,
+# no combined short flags but those listed.
+LITERAL_COMMANDS = {
+    "ls": (_flags("-l", "-a", "-A", "-h", "-1", "-t", "-r", "-S", "-d", "-F", "-i",
+                  "-la", "-al", "-lh", "-hl", "-lah", "-lha", "-alh", "-ahl", "-hal", "-hla",
+                  "-lt", "-ltr", "-lS"), "paths"),
+    "cat": (_flags("-n", "-b", "-A", "-E", "-T", "-v", "-s"), "paths"),
+    "head": ({"-n": _NUMBER, "-c": _NUMBER, "-q": None, "-v": None}, "paths"),
+    "tail": ({"-n": _NUMBER, "-c": _NUMBER, "-q": None, "-v": None}, "paths"),
+    "wc": (_flags("-l", "-w", "-c", "-m", "-L"), "paths"),
+    "stat": ({}, "paths"),
+    "df": (_flags("-h", "-H", "-T", "-i", "-k", "-hT", "-Th"), "paths"),
+    "free": (_flags("-h", "-m", "-g", "-k", "-b", "-t", "-w"), "none"),
+    "uptime": (_flags("-p", "-s"), "none"),
+    "date": (_flags("-u", "-R", "-I"), "none"),   # an operand would set the clock
+    "pwd": (_flags("-P", "-L"), "none"),
+    "whoami": ({}, "none"),
+    "hostname": (_flags("-f", "-s", "-I", "-i", "-d"), "none"),   # an operand would set it
+    "uname": (_flags("-a", "-s", "-n", "-r", "-v", "-m", "-o"), "none"),
+    "lsblk": (_flags("-f", "-l", "-a"), "none"),
+    "ps": (_flags("-e", "-f", "-ef", "-A"), "none"),
+    "mount": ({}, "none"),                         # with arguments it mounts something
+    "echo": (_flags("-n"), "text"),
+}
+
+# Commands that walk or search a tree: what they read depends on everything
+# below where they start, which the guard doesn't follow. Always confirmed.
+_TREE_COMMANDS = ("find", "grep", "egrep", "fgrep", "rgrep", "zgrep", "du", "tar", "rsync",
+                  "tree", "locate")
+
+# Every character of a literal command line. Anything else is something the
+# shell may interpret: quotes, \, #, ~, globs, $, `, operators, redirections,
+# braces, !, tabs, newlines, anything outside ASCII.
+_LITERAL_LINE = re.compile(r"[A-Za-z0-9 ._/@%+,:=-]*")
+_UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
 
 
 def worse(a: str, b: str) -> str:
@@ -87,17 +125,14 @@ DEFAULT_POLICY = {
     "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow"],
     # Prefixes a gadget command may never write to.
     "system_write_paths": ["/etc/", "/opt/musegadget/", "/usr/"],
-    # First words of shell commands that only read state.
-    "readonly_commands": [
-        "ls", "df", "du", "cat", "head", "tail", "pwd", "whoami",
-        "hostname", "uname", "free", "uptime", "date", "wc", "stat",
-        "echo", "printf", "grep", "find", "ps", "lsblk", "mount",
-    ],
+    # The literal commands (LITERAL_COMMANDS) the allow rule may allow. A
+    # name the table doesn't have is ignored: the guard doesn't know its flags.
+    "readonly_commands": sorted(LITERAL_COMMANDS),
     # systemctl subcommands that only read state.
     "readonly_systemctl": ["status", "is-active", "is-enabled", "show", "cat"],
     # Extra substrings that always block a shell command (user policy).
     "extra_block_substrings": [],
-    # Action for shell commands no rule recognises.
+    # Action for a literal shell command no rule recognises.
     "default_shell_action": CONFIRM,
     # Longest shell command the guard will tokenise and match.
     "max_command_chars": DEFAULT_MAX_COMMAND_CHARS,
@@ -121,8 +156,7 @@ class Policy:
         merged = dict(DEFAULT_POLICY)
         merged.update({k: v for k, v in (data or {}).items() if k in DEFAULT_POLICY})
         # Kept as configured, not normalised: ".." after a link goes up from
-        # where the link leads. The links are followed at each check
-        # (_reached), so one changed later still points the check right.
+        # where the link leads, and the links are followed at each check.
         home = _absolute(home or os.path.expanduser("~"))
 
         def expand(p: str) -> str:
@@ -148,87 +182,40 @@ class Policy:
             home=home,
         )
 
-    def resolve(self, path: str, cwd: str = "") -> str:
-        """Resolve ``path`` to the absolute path the file system reaches.
+    def joined(self, path: str, cwd: str = "") -> str:
+        """``path`` made absolute: ``~`` and ``~/`` against the account home,
+        anything else relative against ``cwd`` (default: the home)."""
+        if path == "~":
+            return self.home
+        if path.startswith("~/"):
+            return os.path.join(self.home, path[2:].lstrip("/"))
+        return path if path.startswith("/") else os.path.join(cwd or self.home, path)
 
-        ``~`` and ``~/`` expand against the *account* home; a relative path is
-        taken against ``cwd`` (the call's working directory, defaulting to the
-        account home). Symlinks and ``..`` are followed in order, as the
-        kernel does (``_walk``), so neither a traversal nor a link to a
-        sensitive path (``~/keys -> ~/.ssh``, ``/proc/self/root/..``) escapes
-        the checks below.
-        """
-        return _walk(self._joined(path, cwd))[0]
+    def is_sensitive(self, path: str, follow_last: bool = True) -> bool:
+        """Whether an absolute ``path`` names an entry in a sensitive path (a
+        link inside ``~/.ssh`` is in ``~/.ssh``) or, with ``follow_last``,
+        leads into one."""
+        return _under(_forms(path, follow_last), _prefix_forms(self.sensitive_paths))
 
-    def entry(self, path: str, cwd: str = "") -> str:
-        """The directory entry ``path`` names, its own last link not followed:
-        what a rename onto it replaces (``file.write``)."""
-        head, tail = os.path.split(self._joined(path, cwd))
-        if tail in ("", ".", ".."):
-            return self.resolve(path, cwd)
-        return _walk(head)[0].rstrip("/") + "/" + tail
+    def is_system_write(self, entry: str) -> bool:
+        return _under(_forms(entry, follow_last=False), _prefix_forms(self.system_write_paths))
 
-    def lexical(self, path: str, cwd: str = "") -> str:
-        """``path`` made absolute and normalised by its names alone, with no
-        link followed: for a glob, which names no file yet."""
-        return "/" + os.path.normpath(self._joined(path, cwd)).lstrip("/")
+    def in_home(self, entry: str) -> bool:
+        return _under(_forms(entry, follow_last=False), _prefix_forms([self.home]), strictly=True)
 
-    def _joined(self, path: str, cwd: str) -> str:
-        p = path
-        if p == "~":
-            p = self.home
-        elif p.startswith("~/"):   # ~//x is the home's x too
-            p = os.path.join(self.home, p[2:].lstrip("/"))
-        if not os.path.isabs(p):
-            p = os.path.join(cwd or self.home, p)
-        return p
-
-    def per_process(self, path: str, cwd: str = "") -> bool:
-        """Whether ``path`` goes through a link that names something of the
-        process opening it (``/proc/self/cwd``, ``/proc/<pid>/root``,
-        ``/dev/stdin``): followed here it would name the guard's, not the
-        command's. Such a path is never resolved, only confirmed."""
-        return _walk(self._joined(path, cwd))[1]
-
-    def is_sensitive(self, path: str, cwd: str = "") -> bool:
-        """Whether ``path`` reaches a sensitive path, or names an entry in
-        one (a link inside ``~/.ssh`` replaced by a write is in ``~/.ssh``)."""
-        return _under((self.resolve(path, cwd), self.entry(path, cwd)), _reached(self.sensitive_paths))
-
-    def in_home(self, path: str) -> bool:
-        """Whether ``path``, already followed, is below the account home."""
-        return _under((path,), _reached([self.home]), strictly=True)
-
-    def may_glob_sensitive(self, path: str, cwd: str = "") -> bool:
+    def may_glob_sensitive(self, pattern: str) -> bool:
         """Whether a glob (``*``, ``?``, ``[``) could expand onto a sensitive
-        path, e.g. ``~/.ss?/id_rsa`` or ``/etc/sha*``. As in the shell, a
-        wildcard does not match a leading dot unless the pattern has one.
-        Decided from the names alone: the guard never reads the file system
-        for a glob (it runs as the service's account, not the command's)."""
-        if not any(ch in path for ch in "*?["):
-            return False
-        parts = self.lexical(path, cwd).strip("/").split("/")
-        for prefix in _reached(self.sensitive_paths):
-            want = prefix.strip("/").split("/")
-            if len(parts) < len(want):
-                continue
-            if all(_name_matches(name, pat) for name, pat in zip(want, parts)):
-                return True
-        return False
-
-    def walks_into_sensitive(self, path: str, cwd: str = "") -> bool:
-        """Whether walking the tree at ``path`` reaches a sensitive path:
-        ``path`` is one or a directory above one, by name."""
-        parts = [p for p in self.resolve(path, cwd).split("/") if p]
-        for prefix in _reached(self.sensitive_paths):
+        path, by its names alone (``~/.ss?/id_rsa``, ``/etc/sha*``). As in
+        the shell, a wildcard does not match a leading dot unless the pattern
+        has one."""
+        parts = [p for p in os.path.normpath(pattern).split("/") if p]
+        for prefix in _prefix_forms(self.sensitive_paths):
             want = [p for p in prefix.split("/") if p]
-            if len(parts) <= len(want) and want[:len(parts)] == parts:   # names, not patterns
+            if len(parts) >= len(want) and all(
+                    fnmatch.fnmatchcase(name, pat) and (not name.startswith(".") or pat.startswith("."))
+                    for name, pat in zip(want, parts)):
                 return True
         return False
-
-    def is_system_write(self, path: str, cwd: str = "") -> bool:
-        """Whether ``path`` reaches a system path, or names an entry in one."""
-        return _under((self.resolve(path, cwd), self.entry(path, cwd)), _reached(self.system_write_paths))
 
 
 def _absolute(path: str) -> str:
@@ -237,28 +224,13 @@ def _absolute(path: str) -> str:
     return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
 
 
-def _reached(prefixes: list) -> set:
-    """Each configured path followed through its links now, as the kernel
-    does (``..`` after a link goes up from where it leads), both to its end
-    and to its last entry: ``/etc/shadow`` as the link it may be, and where
-    that link leads."""
-    forms = set()
-    for prefix in prefixes:
-        forms.add(_walk(prefix)[0])
-        head, tail = os.path.split(prefix.rstrip("/"))
-        if tail not in ("", ".", ".."):
-            forms.add(_walk(head)[0].rstrip("/") + "/" + tail)
-    return forms
+# -- following paths -------------------------------------------------------------
 
+FOUND, MISSING, UNKNOWN = "found", "missing", "unknown"
 
-def _under(paths: tuple, prefixes: set, strictly: bool = False) -> bool:
-    """Whether a path is one of the prefixes (unless ``strictly``) or below one."""
-    return any((path == prefix and not strictly) or path.startswith(prefix.rstrip("/") + "/")
-               for path in paths for prefix in prefixes)
-
-
-# Links whose target depends on the process that follows them: in /proc/<pid>
-# (and /proc/<pid>/task/<tid>), and in /dev.
+# Links whose target depends on the process that follows them: /proc/self and
+# /proc/thread-self, the links in /proc/<pid> (and /proc/<pid>/task/<tid>),
+# and those in /dev.
 _PROC_LINKS = frozenset({"cwd", "root", "exe", "fd", "fdinfo", "map_files"})
 _DEV_LINKS = frozenset({"fd", "stdin", "stdout", "stderr"})
 _MAX_LINKS = 40   # the kernel's limit on links in one lookup
@@ -267,16 +239,22 @@ _MAX_LINKS = 40   # the kernel's limit on links in one lookup
 def _per_process_link(parts: list, name: str) -> bool:
     if parts == ["dev"]:
         return name in _DEV_LINKS
+    if parts == ["proc"]:
+        return name in ("self", "thread-self")
     return (name in _PROC_LINKS and parts[:1] == ["proc"]
             and (len(parts) == 2 or (len(parts) == 4 and parts[2] == "task")))
 
 
 def _walk(path: str) -> tuple:
-    """Follow an absolute path as the kernel does: each symlink as it is
-    reached and ``..`` after it. Returns the path reached and whether the
-    lookup went through a link that names the process following it (it
-    stops there), or more links than the kernel follows. A component the
-    guard can't read as a link is taken as it is."""
+    """Follow an absolute path as the kernel does: each link as it is reached
+    and ``..`` after it. Returns ``(path reached, state)``:
+
+    - FOUND: every component exists;
+    - MISSING: one doesn't; the rest of the path is taken by its names;
+    - UNKNOWN: the guard couldn't follow it (a directory it can't search, a
+      link it can't read, a link that names the process following it, too
+      many links); the path is None.
+    """
     todo = [name for name in reversed(path.split("/")) if name not in ("", ".")]
     parts: list = []
     links = 0
@@ -287,25 +265,84 @@ def _walk(path: str) -> tuple:
                 parts.pop()
             continue
         if _per_process_link(parts, name):
-            return "/" + "/".join(parts + [name] + todo[::-1]), True
+            return None, UNKNOWN
+        current = "/" + "/".join(parts + [name])
         try:
-            target = os.readlink("/" + "/".join(parts + [name]))
+            info = os.lstat(current)
+        except FileNotFoundError:
+            rest = [n for n in todo[::-1]]
+            return "/" + "/".join(_lexical(parts + [name] + rest)), MISSING
         except (OSError, ValueError):
+            return None, UNKNOWN
+        if not stat.S_ISLNK(info.st_mode):
             parts.append(name)
             continue
         links += 1
+        try:
+            target = os.readlink(current)
+        except OSError:
+            return None, UNKNOWN
         if links > _MAX_LINKS:
-            return "/" + "/".join(parts + [name] + todo[::-1]), True
+            return None, UNKNOWN
         if target.startswith("/"):
             parts = []
-        todo.extend(name for name in reversed(target.split("/")) if name not in ("", "."))
-    return "/" + "/".join(parts), False
+        todo.extend(n for n in reversed(target.split("/")) if n not in ("", "."))
+    return "/" + "/".join(parts), FOUND
 
 
-def _name_matches(name: str, pattern: str) -> bool:
-    """One path component against one glob component, as the shell matches:
-    a wildcard does not match a leading dot unless the pattern has one."""
-    return fnmatch.fnmatchcase(name, pattern) and (not name.startswith(".") or pattern.startswith("."))
+def _lexical(names: list) -> list:
+    out: list = []
+    for name in names:
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(name)
+    return out
+
+
+def _entry(path: str) -> tuple:
+    """The directory entry ``path`` names, its own last link not followed
+    (what a rename onto it replaces), and the state of its directory."""
+    head, tail = os.path.split(path.rstrip("/") or "/")
+    if tail in ("", ".", ".."):
+        return _walk(path)
+    directory, state = _walk(head)
+    if directory is None:
+        return None, state
+    return directory.rstrip("/") + "/" + tail, state
+
+
+def _forms(path: str, follow_last: bool = True) -> tuple:
+    """The paths ``path`` stands for when it is matched against configured
+    ones: by its names, its entry and, with ``follow_last``, where it leads.
+    A form the guard can't follow is left out; the names are always there."""
+    forms = ["/" + "/".join(_lexical(path.split("/")))]
+    entry = _entry(path)[0]
+    if entry is not None:
+        forms.append(entry)
+    if follow_last:
+        reached = _walk(path)[0]
+        if reached is not None:
+            forms.append(reached)
+    return tuple(forms)
+
+
+def _prefix_forms(prefixes: list) -> set:
+    """Each configured path by its names, and followed through its links now
+    (a protected directory that becomes a link later stays protected)."""
+    forms = set()
+    for prefix in prefixes:
+        forms.update(_forms(prefix))
+    return forms
+
+
+def _under(paths: tuple, prefixes: set, strictly: bool = False) -> bool:
+    """Whether a path is one of the prefixes (unless ``strictly``) or below one."""
+    return any((path == prefix.rstrip("/") and not strictly) or path.startswith(prefix.rstrip("/") + "/")
+               for path in paths for prefix in prefixes)
 
 
 def default_policy_path() -> str:
@@ -324,80 +361,13 @@ def load_policy(path: str | None = None, home: str = "") -> Policy:
     return Policy.from_dict(data, home=home)
 
 
-# -- shell parsing -------------------------------------------------------------
+# -- block rules -------------------------------------------------------------------
 
 # With ``punctuation_chars`` the lexer emits these as their own tokens and
 # groups runs, so "&&", "||" and ">>" arrive whole.
 _SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n"}
 _REDIRECTIONS = {">", ">>", "<", "<<", ">&", "&>", "<<<"}
 _WRITE_REDIRECTIONS = {">", ">>", ">&", "&>"}
-# Characters that let a command hide work from static inspection. Their
-# presence means the validator cannot fully account for the command, so it is
-# never plain-allowed (block rules still apply).
-_UNVALIDATABLE_CHARS = ("$", "`", "\\", "\n", "\r")
-# Bash expands these where they aren't quoted: "{" and "}" (brace expansion
-# makes /etc/{shadow,x} two paths the rules never see), "~" and the glob
-# characters. _protect_quoted() swaps each quoted one for a stand-in before
-# lexing, so a word's raw characters are the ones bash expands.
-_PROTECT = {"*": "\ue000", "?": "\ue001", "[": "\ue002", "{": "\ue003", "}": "\ue004", "~": "\ue005"}
-_UNPROTECT = str.maketrans({stand_in: ch for ch, stand_in in _PROTECT.items()})
-_STAND_INS = frozenset(_PROTECT.values())
-_GLOB_CHARS = "*?["
-# A word bash may tilde-expand to a path the guard doesn't model: ~user/...,
-# ~+, ~-, and any ~ after "=" or ":" (x=~/y, x+=~/y, PATH=a:~/b), which bash
-# expands in words shaped like an assignment. A ~ elsewhere (notes~) is a name.
-_HIDDEN_TILDE = re.compile(r"^~(?!/|$)|[=:]~")
-# Longest option cluster (-rnf...) whose letters the guard splits to find an
-# attached value; a longer one is not validated.
-_MAX_OPTION_CLUSTER = 32
-# Options that take a value, in the tree-walking tools whose operands the
-# guard must find exactly (_walk_starts): the short letters, and the long names.
-_GREP_VALUE_OPTIONS = ("efmABCdDX", (
-    "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
-    "--directories", "--devices", "--label", "--include", "--exclude", "--exclude-from",
-    "--exclude-dir", "--binary-files", "--group-separator"))
-_VALUE_OPTIONS = {
-    "grep": _GREP_VALUE_OPTIONS,
-    "ls": ("ITw", ("--block-size", "--format", "--hide", "--ignore", "--indicator-style",
-                   "--quoting-style", "--sort", "--tabsize", "--time", "--time-style", "--width")),
-    "du": ("BdtX", ("--block-size", "--exclude", "--exclude-from", "--files0-from", "--max-depth",
-                    "--threshold", "--time-style")),
-}
-# Every option the tools in _VALUE_OPTIONS take (GNU grep, ls, du): one the
-# guard doesn't know may take a value it would misplace, so it confirms.
-_KNOWN_OPTIONS = {
-    "grep": ("0123456789ABCDEFGHILPRTUVXZabcdefhilmnoqrsuvwxyz", (
-        "--after-context", "--basic-regexp", "--before-context", "--binary", "--binary-files",
-        "--byte-offset", "--color", "--colour", "--context", "--count", "--dereference-recursive",
-        "--devices", "--directories", "--exclude", "--exclude-dir", "--exclude-from",
-        "--extended-regexp", "--file", "--files-with-matches", "--files-without-match",
-        "--fixed-regexp", "--fixed-strings", "--group-separator", "--help", "--ignore-case",
-        "--include", "--initial-tab", "--invert-match", "--label", "--line-buffered",
-        "--line-number", "--line-regexp", "--max-count", "--no-filename", "--no-group-separator",
-        "--no-ignore-case", "--no-messages", "--null", "--null-data", "--only-matching",
-        "--perl-regexp", "--quiet", "--recursive", "--regexp", "--silent", "--text",
-        "--unix-byte-offsets", "--version", "--with-filename", "--word-regexp")),
-    "ls": ("abcdfghiklmnopqrstuvwxABCDFGHILNQRSTUXZ1", (
-        "--all", "--almost-all", "--author", "--block-size", "--classify", "--color", "--context",
-        "--dereference", "--dereference-command-line", "--dereference-command-line-symlink-to-dir",
-        "--directory", "--dired", "--escape", "--file-type", "--format", "--full-time",
-        "--group-directories-first", "--help", "--hide", "--hide-control-chars",
-        "--human-readable", "--hyperlink", "--ignore", "--ignore-backups", "--indicator-style",
-        "--inode", "--kibibytes", "--literal", "--no-group", "--numeric-uid-gid", "--quote-name",
-        "--quoting-style", "--recursive", "--reverse", "--show-control-chars", "--si", "--size",
-        "--sort", "--tabsize", "--time", "--time-style", "--version", "--width", "--zero")),
-    "du": ("0abcdhklmstxBDHLPSX", (
-        "--all", "--apparent-size", "--block-size", "--bytes", "--count-links", "--dereference",
-        "--dereference-args", "--exclude", "--exclude-from", "--files0-from", "--help",
-        "--human-readable", "--inodes", "--max-depth", "--no-dereference", "--null",
-        "--one-file-system", "--separate-dirs", "--si", "--summarize", "--threshold", "--time",
-        "--time-style", "--total", "--version")),
-}
-# Long options that take no value although they begin another's name: an
-# exact name is that option (getopt).
-_NO_VALUE_NAMES = {"grep": ("--binary",), "du": ("--time",)}
-# grep under its other names.
-_GREPS = ("grep", "egrep", "fgrep", "rgrep")
 
 _POWER = ("shutdown", "reboot", "poweroff", "halt")
 # find actions that run, delete or write rather than only list.
@@ -409,49 +379,15 @@ _PKG_MANAGERS = ("apt", "apt-get", "dnf", "yum", "pacman", "pip", "pip3",
                  "npm", "pnpm", "yarn", "brew", "snap", "gem", "cargo")
 
 
-def _protect_quoted(command: str) -> str:
-    """``command`` with each glob, brace and tilde character that bash takes
-    literally (quoted, or escaped with a backslash) swapped for its stand-in."""
-    out, quote, i = [], "", 0
-    while i < len(command):
-        ch = command[i]
-        if quote == "'":
-            quote = "" if ch == "'" else quote
-            out.append(ch if ch == "'" else _PROTECT.get(ch, ch))
-        elif ch == "\\" and i + 1 < len(command):
-            out += [ch, _PROTECT.get(command[i + 1], command[i + 1])]
-            i += 1
-        elif quote == '"':
-            quote = "" if ch == '"' else quote
-            out.append(ch if ch == '"' else _PROTECT.get(ch, ch))
-        else:
-            quote = ch if ch in "'\"" else ""
-            out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _literal(word: str) -> str:
-    """A lexed word as the command sees it (stand-ins back to their characters)."""
-    return word.translate(_UNPROTECT)
-
-
-def _globs(word: str) -> bool:
-    """Whether bash would glob-expand this lexed word."""
-    return any(ch in word for ch in _GLOB_CHARS)
-
-
 def _lex(command: str) -> list:
-    """Operator-aware tokenisation of _protect_quoted(command). Raises
-    ValueError on unbalanced quotes."""
+    """Operator-aware tokenisation for the block rules. Raises ValueError on
+    unbalanced quotes."""
     # shlex treats a newline as whitespace, but the shell runs each line as
-    # its own command; split on it like ";" so every line is classified.
+    # its own command; split on it like ";" so every line is looked at.
     command = command.replace("\r", "\n").replace("\n", " ; ")
-    lexer = shlex.shlex(_protect_quoted(command), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    # Bash only starts a comment at the start of a word ("ok#;id" runs id),
-    # so never let shlex drop text as a comment.
-    lexer.commenters = ""
+    lexer.commenters = ""   # look at commented-out words too
     return list(lexer)
 
 
@@ -471,8 +407,7 @@ def _segmentize(tokens: list) -> tuple:
         tok = tokens[i]
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
             # An operator spelling not listed above (">|", "&>>", "<>", "|&",
-            # ";;" ...): treat it as a redirection if it has < or >, else as a
-            # separator, so it is never read as an ordinary argument.
+            # ";;" ...): a redirection if it has < or >, else a separator.
             if "<" in tok or ">" in tok:
                 redirs.append((">" if ">" in tok else "<",
                                tokens[i + 1] if i + 1 < len(tokens) else ""))
@@ -488,8 +423,7 @@ def _segmentize(tokens: list) -> tuple:
             i += 1
             continue
         if tok in _REDIRECTIONS:
-            target = tokens[i + 1] if i + 1 < len(tokens) else ""
-            redirs.append((tok, target))
+            redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else ""))
             i += 2
             continue
         current.append(tok)
@@ -499,411 +433,224 @@ def _segmentize(tokens: list) -> tuple:
     return segments, redirs, pipe
 
 
-def _basename(token: str) -> str:
-    return os.path.basename(token.strip("'\""))
+def _candidates(word: str) -> list:
+    """The paths one word may name, for the block rules: the word, the value
+    after "=" in it, and what follows the option letters of an option word
+    (``-f/etc/shadow``)."""
+    found = [word]
+    if "=" in word:
+        found.append(word.split("=", 1)[1])
+    if word.startswith("-"):
+        for mark in ("/", "~"):
+            if mark in word:
+                found.append(word[word.index(mark):])
+    return [c for c in found if c]
 
 
-def _option_values(word: str) -> list | None:
-    """What one option word could hand its command as a path: the value of
-    ``--name=VALUE``, and for ``-abc...`` the rest of the word after each
-    letter (``-fFILE`` is ``-f``'s value ``FILE``, ``-rnf/x`` ends in
-    ``-f``'s ``/x``). None for a cluster too long to split."""
-    if word.startswith("--"):
-        return [word.split("=", 1)[1]] if "=" in word else []
-    end = 1
-    while end < len(word) and word[end].isascii() and word[end].isalnum():
-        if end > _MAX_OPTION_CLUSTER:
-            return None
-        end += 1
-    return [word[k:] for k in range(2, end + 1) if word[k:]]
+def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
+    for candidate in _candidates(word):
+        path = policy.joined(candidate, cwd)
+        if any(ch in candidate for ch in "*?["):
+            if policy.may_glob_sensitive(path):
+                return True
+        elif policy.is_sensitive(path):
+            return True
+    return False
 
 
-def _operands(args: list) -> tuple:
-    """The lexed words of a sub-command's arguments that its command could
-    take as paths, and whether the guard found them all.
-
-    Every argument (one that looks like an option may be the value of the
-    one before it: ``date --file -/../.ssh/id``), the value after ``=`` in
-    one (``dd if=FILE``), and every option's possible attached value
-    (``_option_values``). A grep pattern is checked too: it could be a file."""
-    words: list = []
-    complete, options_done = True, False
-    for word in args:   # shlex took out the quotes; any left are part of the name
-        if not word:
-            continue
-        if options_done or word == "-" or not word.startswith("-"):
-            words.append(word)
-            if "=" in word:
-                words.append(word.split("=", 1)[1])
-            if options_done and word.startswith("-") and word != "-":
-                # A "--" may have been an option's value: later words may
-                # still be options with attached paths.
-                values = _option_values(word)
-                if values is None:
-                    complete = False
-                else:
-                    words.extend(values)
-        elif word == "--":
-            options_done = True
-            words.append(word)   # it may be the option before's value (wc --files0-from --)
-        else:
-            words.append(word)
-            values = _option_values(word)
-            if values is None:
-                complete = False
-            else:
-                words.extend(values)
-    return words, complete
-
-
-def _paths(word: str) -> list:
-    """The paths a lexed word may name for its command.
-
-    Bash expands a leading ``~`` only where it isn't quoted (a quoted one is
-    a stand-in here) and only at the start of a word or after the ``=`` of
-    an assignment-shaped one; the program opens the rest as names relative
-    to its working directory, so ``"~/x"`` is ``./~/x``. A word starting
-    with ``~`` is checked both ways: as the home where bash expands it
-    (resolve() does that) and as the literal name, so a value such as
-    ``--file=~/x``, which bash leaves as it is, is checked where it leads."""
-    literal = _literal(word)
-    if not literal.startswith("~"):
-        return [literal]
-    if word.startswith("~"):   # raw: maybe expanded, maybe not (an option's value)
-        return [literal, "./" + literal]
-    return ["./" + literal]    # quoted: literal, as bash takes it
-
-
-def _sensitive_word(policy: Policy, word: str, cwd: str) -> str | None:
-    """The sensitive path a lexed word reaches, if any. A word bash would
-    glob-expand is matched by its names alone (``may_glob_sensitive``)."""
-    for path in _paths(word):
-        if _globs(word):
-            if policy.may_glob_sensitive(path, cwd) or _under(
-                    (policy.lexical(path, cwd),), set(policy.sensitive_paths)):
-                return path
-        elif policy.is_sensitive(path, cwd):
-            return path
+def _segment_rules(policy: Policy, tokens: list, cwd: str):
+    """The block (and specific confirm) rules for one sub-command."""
+    words = [os.path.basename(t) for t in tokens]
+    first = words[0]
+    if first in _POWER:
+        return RuleDecision(BLOCK, f"{first} is blocked")
+    if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
+        return RuleDecision(BLOCK, "mkfs is blocked")
+    if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
+        return RuleDecision(BLOCK, "dd writing to a device is blocked")
+    for token in tokens:
+        if _touches_sensitive(policy, token, cwd):
+            return RuleDecision(BLOCK, f"command touches sensitive path {token}")
+    if "rm" in words:
+        args = tokens[words.index("rm") + 1:]
+        recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--")
+                                               and ("r" in a or "R" in a)) for a in args)
+        if recursive:
+            homes = {_walk(policy.home)[0] or policy.home, policy.home.rstrip("/")}
+            for target in (a for a in args if not a.startswith("-")):
+                resolved = _walk(policy.joined(target, cwd))[0] or policy.joined(target, cwd)
+                if (target in ("/", "/*") or resolved == "/" or resolved in homes
+                        or any(home.startswith(resolved.rstrip("/") + "/") for home in homes)):
+                    return RuleDecision(BLOCK, f"recursive delete of {target} is blocked")
+        return RuleDecision(CONFIRM, "delete is irreversible and a reversible alternative "
+                                     "(move to trash) may exist; confirmation required")
+    if "mv" in words or "rmdir" in words:
+        return RuleDecision(CONFIRM, "move/remove is hard to undo; confirmation required")
+    if first in _PKG_MANAGERS and ("install" in words or (first in ("npm", "pnpm", "yarn") and "i" in words)):
+        return RuleDecision(CONFIRM, "package installation changes the system; confirmation required")
+    if first == "systemctl" and (len(words) < 2 or words[1] not in policy.readonly_systemctl):
+        sub = words[1] if len(words) > 1 else ""
+        return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
+    if first == "find" and any(t in _FIND_ACTIONS for t in tokens):
+        return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
     return None
 
 
-def _getopt(first: str, args: list) -> tuple:
-    """GNU getopt's reading of ``args`` for a tool in ``_VALUE_OPTIONS``: the
-    short option letters, the long option names, the options' values, the
-    operands, and each value with the option it was given to (``("-d",
-    "recurse")``). Options may follow operands, until ``--``; a long option
-    may be any unambiguous prefix of its name, and an exact name is that
-    option."""
-    short_value, long_value = _VALUE_OPTIONS[first]
-    no_value = _NO_VALUE_NAMES.get(first, ())
-    letters, names, values, operands, given = [], [], [], [], []
+def _block_rules(policy: Policy, command: str, cwd: str):
+    """BLOCK, a specific CONFIRM, or None when no rule fires."""
+    try:
+        tokens = _lex(command)
+    except ValueError:
+        return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
+                                     "confirmation required")
+    segments, redirs, pipe = _segmentize(tokens)
+    all_words = [os.path.basename(t) for seg in segments for t in seg]
+    if policy.block_sudo and "sudo" in all_words:
+        return RuleDecision(BLOCK, "sudo is blocked by the default policy")
+    if pipe:
+        firsts = [os.path.basename(seg[0]) for seg in segments if seg]
+        if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
+            return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
+    for op, target in redirs:
+        if op in _WRITE_REDIRECTIONS and target:
+            if _touches_sensitive(policy, target, cwd):
+                return RuleDecision(BLOCK, f"redirection writes to sensitive path {target}")
+            if policy.is_system_write(policy.joined(target, cwd)):
+                return RuleDecision(BLOCK, f"redirection writes to system path {target}")
+    found = None
+    for seg in segments:
+        decision = _segment_rules(policy, seg, cwd)
+        if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
+            found = decision
+    return found
+
+
+# -- the allow rule --------------------------------------------------------------------
+
+
+def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
+    """ALLOW for a literal command line from the table, else what it gets."""
+    if not _LITERAL_LINE.fullmatch(command):
+        return RuleDecision(CONFIRM, "the command uses characters the shell interprets "
+                                     "(quotes, globs, ~, $, operators, ...); confirmation required")
+    words = command.split()
+    if not words:
+        return RuleDecision(policy.default_shell_action, "empty command")
+    name, args = words[0], words[1:]
+    if name in _TREE_COMMANDS:
+        return RuleDecision(CONFIRM, f"{name} walks or searches a tree; confirmation required")
+    if name == "systemctl":
+        if (args and args[0] in policy.readonly_systemctl
+                and all(a == "--no-pager" or _UNIT_NAME.fullmatch(a) for a in args[1:])):
+            return RuleDecision(ALLOW, f"read-only command: systemctl {args[0]}")
+        return RuleDecision(CONFIRM, "systemctl with arguments the guard doesn't know; "
+                                     "confirmation required")
+    if name not in LITERAL_COMMANDS or name not in policy.readonly_commands:
+        if "/" in name:
+            return RuleDecision(CONFIRM, "a command named by its path is not on the read-only "
+                                         "allowlist; confirmation required")
+        return RuleDecision(policy.default_shell_action, "shell command is not on the read-only allowlist")
+    flags, operands = LITERAL_COMMANDS[name]
+    paths = []
     i = 0
     while i < len(args):
         word = args[i]
         i += 1
-        if word == "--":
-            operands.extend(args[i:])
-            break
-        if word.startswith("--"):
-            name, eq, value = word.partition("=")
-            names.append(name)
-            if eq:
-                values.append(value)
-                given.append((name, value))
-            elif name not in no_value and len(name) > 2 and any(opt.startswith(name) for opt in long_value):
-                if i < len(args):
-                    values.append(args[i])
-                    given.append((name, args[i]))
-                    i += 1
-        elif word.startswith("-") and word != "-":
-            for k in range(1, len(word)):
-                letters.append(word[k])
-                if word[k] in short_value:
-                    if word[k + 1:]:
-                        values.append(word[k + 1:])
-                        given.append(("-" + word[k], word[k + 1:]))
-                    elif i < len(args):
-                        values.append(args[i])
-                        given.append(("-" + word[k], args[i]))
-                        i += 1
-                    break
-        else:
-            operands.append(word)
-    return letters, names, values, operands, given
-
-
-def _named(names: list, option: str) -> bool:
-    """Whether one of the long option names given is ``option`` or its prefix."""
-    return any(len(name) > 2 and option.startswith(name) for name in names)
-
-
-def _find_expression(word: str, leading: bool) -> bool:
-    """Whether find reads ``word`` as the start of its expression rather than
-    a starting point (findutils' looks_like_expression): "-name" but not "-",
-    and "(", "!" and, after a starting point, ")" and ","; ",/x" or ")x" is a
-    path. Unsure forms count as paths: they are checked either way."""
-    if word.startswith("-"):
-        return len(word) > 1
-    if word in (")", ","):
-        return not leading
-    return word in ("(", "!")
-
-
-def _walk_starts(first: str, args: list, cwd: str) -> list:
-    """Where a command that walks a directory tree starts, or [] if it
-    doesn't walk one.
-
-    ``grep -r`` (or ``-d recurse``), ``ls -R``, ``du`` (but not ``du -s``)
-    and ``find`` read or list everything below where they start, without
-    following the links they meet; one that follows them (``grep -R``,
-    ``find -L``, ``ls -RL``, ``du -L``) could reach anywhere: "/". Otherwise:
-    their operands, or the working directory without one (a grep needs one
-    besides its pattern unless ``-e`` or ``-f`` gives that). Option values
-    count as starts too, in case the guard took an operand for one. Names
-    read from a file (``-files0-from``) could be anywhere: "/"."""
-    if first == "find":
-        # -files0-from: starting points read from a file; -L/-follow: every
-        # link met on the way is followed, so the walk can go anywhere.
-        if any(word.startswith("-files0-from") or word in ("-L", "-follow") for word in args):
-            return ["/"]
-        i = 0
-        while i < len(args) and (args[i] in ("-H", "-L", "-P", "-D") or args[i].startswith("-O")):
-            i += 2 if args[i] == "-D" else 1
-        if i < len(args) and args[i] == "--":
-            i += 1
-        starts = []
-        while i < len(args) and not _find_expression(args[i], leading=not starts):
-            starts.append(args[i])
-            i += 1
-        return starts or [cwd]
-    if first not in _VALUE_OPTIONS:
-        return []
-    letters, names, values, operands, given = _getopt(first, args)
-    known_letters, known_names = _KNOWN_OPTIONS[first]
-    if (any(letter not in known_letters for letter in letters)
-            or any(not any(len(name) > 2 and option.startswith(name) for option in known_names)
-                   for name in names if name != "--")):
-        return ["/"]   # an option the guard doesn't know: it can't tell what is a path
-    short = "".join(letters)   # an attached value's letters (grep -eERROR) aren't options
-    files = operands
-    if first == "grep":
-        if "R" in short or _named(names, "--dereference-recursive"):
-            return ["/"]   # follows every link it meets
-        # -d ACTION (--directories): any unambiguous abbreviation of
-        # "recurse" (rec ...), however the value is given (-drec, -d rec).
-        actions = [value for option, value in given
-                   if option == "-d" or (len(option) > 2 and "--directories".startswith(option))]
-        walks = ("r" in short or _named(names, "--recursive")
-                 or any(len(action) > 2 and "recurse".startswith(action) for action in actions))
-        if not ("e" in letters or "f" in letters or _named(names, "--regexp") or _named(names, "--file")):
-            files = operands[1:]   # the first is the pattern
-    elif first == "ls":
-        walks = "R" in short or _named(names, "--recursive")
-        if walks and ("L" in short or _named(names, "--dereference")):
-            return ["/"]
-    else:   # du
-        if _named(names, "--files0-from"):
-            return ["/"]
-        if "L" in short or _named(names, "--dereference"):
-            return ["/"]
-        walks = not ("s" in letters or _named(names, "--summarize"))
-    if not walks:
-        return []
-    return files + values + ([] if files else [cwd])
-
-
-def _classify_segment(policy: Policy, lexed: list, cwd: str) -> RuleDecision:
-    """Decide one sub-command (already split on operators) in isolation."""
-    if not lexed:
-        return RuleDecision(policy.default_shell_action, "empty sub-command")
-    tokens = [_literal(t) for t in lexed]
-    words = [_basename(t) for t in tokens]
-    first = words[0]
-
-    if first in _POWER:
-        return RuleDecision(BLOCK, f"{first} is blocked")
-
-    if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
-        return RuleDecision(BLOCK, "mkfs is blocked")
-
-    if "dd" in words:
-        for token in tokens:
-            if token.strip("'\"").startswith("of=/dev/"):
-                return RuleDecision(BLOCK, "dd writing to a device is blocked")
-
-    # Any argument or option value that resolves to a sensitive path blocks
-    # the command: a bare name is a file in cwd as much as ./name is. Only a
-    # word bash expands is matched as a glob ('.*' quoted is a pattern); an
-    # unquoted glob is never allowed (_fully_validatable).
-    operands, complete = _operands(lexed[1:])
-    for word in operands:
-        reached = _sensitive_word(policy, word, cwd)
-        if reached is not None:
-            return RuleDecision(BLOCK, f"command touches sensitive path {reached}")
-        if not _globs(word) and any(policy.per_process(path, cwd) for path in _paths(word)):
-            complete = False
-
-    if "rm" in words:
-        idx = words.index("rm")
-        args = tokens[idx + 1:]
-        short_flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
-        long_flags = [a for a in args if a.startswith("--")]
-        targets = [a for a in args if not a.startswith("-")]
-        recursive = "r" in short_flags or "R" in short_flags or "--recursive" in long_flags
-        if recursive:
-            homes = _reached([policy.home])
-            for raw_target in targets:
-                target = (policy.lexical if _globs(raw_target) else policy.resolve)(raw_target, cwd)
-                if (target in ("/", "/*") or target in homes
-                        or any(home.startswith(target.rstrip("/") + "/") for home in homes)):
-                    return RuleDecision(BLOCK, f"recursive delete of {raw_target} is blocked")
-        return RuleDecision(CONFIRM, "delete is irreversible and a reversible alternative "
-                                     "(move to trash) may exist; confirmation required")
-
-    if "mv" in words or "rmdir" in words:
-        return RuleDecision(CONFIRM, "move/remove is hard to undo; confirmation required")
-
-    if first in _PKG_MANAGERS and ("install" in words or (first in ("npm", "pnpm", "yarn") and "i" in words)):
-        return RuleDecision(CONFIRM, "package installation changes the system; "
+        if word.startswith("-"):
+            if word not in flags:
+                return RuleDecision(CONFIRM, f"{name} {word} is not a flag the guard knows; "
+                                             "confirmation required")
+            pattern = flags[word]
+            if pattern is not None:
+                if i >= len(args) or not pattern.fullmatch(args[i]):
+                    return RuleDecision(CONFIRM, f"{name} {word} needs a value the guard knows; "
+                                                 "confirmation required")
+                i += 1
+            continue
+        if operands == "none":
+            return RuleDecision(CONFIRM, f"{name} takes no operands here; confirmation required")
+        if operands == "paths":
+            paths.append(word)
+    if (paths or name == "ls") and cwd is None:
+        # Paths are relative to it, and ls with no operand lists it.
+        return RuleDecision(CONFIRM, "the working directory is not one the guard can follow; "
                                      "confirmation required")
-
-    if not complete:
-        return RuleDecision(CONFIRM, "a path or option the guard can't follow; "
-                                     "confirmation required")
-
-    # A path names whatever file is there (/tmp/x/cat), not the allowlisted
-    # command; only a bare name is looked up in the executor's system PATH.
-    bare = tokens[0] == first
-
-    if first == "systemctl":
-        sub = words[1] if len(words) > 1 else ""
-        if bare and sub in policy.readonly_systemctl:
-            return RuleDecision(ALLOW, f"read-only command: systemctl {sub}")
-        return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
-
-    if any(word.lstrip("-").startswith("files0-from") for word in lexed[1:] if word.startswith("-")):
-        # File names read from a file (wc, du, find): the guard can't see them.
-        return RuleDecision(CONFIRM, "names read from a file the guard can't check; confirmation required")
-
-    if first == "find" and any(t in _FIND_ACTIONS for t in tokens):
-        return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
-
-    if first in _GREPS:   # rgrep is grep -r
-        starts = _walk_starts("grep", (["-r"] if first == "rgrep" else []) + lexed[1:], cwd)
-    else:
-        starts = _walk_starts(first, lexed[1:], cwd)
-    # A glob start is never allowed anyway, so only names are followed here.
-    walked = [path for start in starts if start == cwd or not _globs(start) for path in _paths(start)]
-    if any(policy.walks_into_sensitive(start, cwd) for start in walked):
-        return RuleDecision(CONFIRM, f"{first} would walk into a sensitive path; "
-                                     "confirmation required")
-
-    if first == "mount" and len(tokens) > 1:
-        # Bare `mount` lists the mounts; with arguments it mounts something.
-        return RuleDecision(CONFIRM, "mount with arguments changes the system; confirmation required")
-
-    if bare and first in policy.readonly_commands:
-        return RuleDecision(ALLOW, f"read-only command: {first}")
-
-    return RuleDecision(policy.default_shell_action,
-                        "shell command is not on the read-only allowlist" if bare else
-                        "a command named by its path is not on the read-only allowlist")
+    for word in paths:
+        reached, state = _walk(os.path.join(cwd, word))
+        if state != FOUND:
+            return RuleDecision(CONFIRM, f"{word} is not a path the guard can follow; "
+                                         "confirmation required")
+        if policy.is_sensitive(reached) or policy.is_sensitive(os.path.join(cwd, word)):
+            return RuleDecision(BLOCK, f"command touches sensitive path {word}")
+    return RuleDecision(ALLOW, f"read-only command: {name}")
 
 
-def _fully_validatable(command: str, segments: list, redirs: list, pipe: bool) -> bool:
-    """Whether the validator can account for the *whole* command line.
-
-    Only a single simple sub-command with no operators, redirections,
-    pipes, substitutions or expansions the guard can't follow is eligible
-    for ``allow``; everything else is at most ``confirm``. This is what keeps
-    the guard from failing open. An unquoted glob is never allowed: what it
-    becomes depends on the file system, which the guard doesn't read for it
-    (``find . -???? ...`` is ``find . -exec ...`` once files named so exist).
-    The characters the guard marks quoted text with (``_PROTECT``) typed in
-    the command itself would be read as what they stand for, so a command
-    with any is never allowed.
-    """
-    if len(segments) != 1 or redirs or pipe:
-        return False
-    if any(ch in command for ch in _UNVALIDATABLE_CHARS) or any(ch in _STAND_INS for ch in command):
-        return False
-    for word in segments[0]:
-        if "{" in word or "}" in word or _globs(word) or _HIDDEN_TILDE.search(word):
-            return False
-    return True
+def _system_run_cwd(policy: Policy, raw) -> tuple:
+    """The working directory the block rules use, and the one the allow rule
+    may rely on (None: an empty, relative or unfollowable cwd). The executor
+    runs from any cwd that isn't empty as given (Executor.system_run)."""
+    if not raw:
+        raw = policy.home
+    if not isinstance(raw, str) or not raw.startswith("/"):
+        return policy.joined(raw if isinstance(raw, str) else "", policy.home), None
+    if not _LITERAL_LINE.fullmatch(raw) or " " in raw:
+        # Taken as given, never decoded; but only a plain one is relied on.
+        return raw, None
+    reached, state = _walk(raw)
+    if state != FOUND or not os.path.isdir(reached):
+        return reached or raw, None
+    return reached, reached
 
 
-def _check_system_run(policy: Policy, command: str, cwd: str) -> RuleDecision:
+def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
     cmd = command or ""
-
     # Cap the input *before* any tokenising or matching.
     if len(cmd) > policy.max_command_chars:
         return RuleDecision(CONFIRM, "command is longer than the guard inspects; "
                                      "confirmation required")
-
     # User-supplied literal block list (raw-substring, by design).
     for needle in policy.extra_block_substrings:
         if needle and needle in cmd:
             return RuleDecision(BLOCK, f"command matches blocked substring {needle!r} (policy)")
-
-    try:
-        tokens = _lex(cmd)
-    except ValueError:
-        # Unbalanced quotes etc.: we could not parse it, so we cannot vouch
-        # for it — confirm rather than allow.
-        return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
-                                     "confirmation required")
-    if not tokens:
-        return RuleDecision(policy.default_shell_action, "empty command")
-
+    cwd, followed = _system_run_cwd(policy, raw_cwd)
     # Bare file names are relative to cwd, so a sensitive cwd taints them all.
     if policy.is_sensitive(cwd):
         return RuleDecision(BLOCK, f"working directory {cwd} is a sensitive path")
-
-    segments, redirs, pipe = _segmentize(tokens)
-    all_words = [_basename(_literal(t)) for seg in segments for t in seg]
-
-    if policy.block_sudo and "sudo" in all_words:
-        return RuleDecision(BLOCK, "sudo is blocked by the default policy")
-
-    # Piping a remote download straight into a shell interpreter.
-    if pipe:
-        firsts = [_basename(_literal(seg[0])) for seg in segments if seg]
-        if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
-            return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
-
-    # Redirections that write into a sensitive or system path.
-    for op, target in redirs:
-        if op in _WRITE_REDIRECTIONS and target:
-            word = target
-            if _sensitive_word(policy, word, cwd) is not None:
-                return RuleDecision(BLOCK, f"redirection writes to sensitive path {_literal(word)}")
-            for path in _paths(word):
-                if (_under((policy.lexical(path, cwd),), set(policy.system_write_paths)) if _globs(word)
-                        else policy.is_system_write(path, cwd)):
-                    return RuleDecision(BLOCK, f"redirection writes to system path {_literal(word)}")
-
-    # Worst sub-command decision wins.
-    action, reason = ALLOW, "read-only command"
-    for seg in segments:
-        decision = _classify_segment(policy, seg, cwd)
-        if _SEVERITY[decision.action] > _SEVERITY[action]:
-            action, reason = decision.action, decision.reason
-
-    # No fail-open: only a fully accountable command line may be allowed.
-    if action == ALLOW and not _fully_validatable(cmd, segments, redirs, pipe):
-        return RuleDecision(CONFIRM, "command combines shell features the guard cannot "
-                                     "fully validate; confirmation required")
-    return RuleDecision(action, reason)
+    ruled = _block_rules(policy, cmd, cwd)
+    if ruled is not None and ruled.action == BLOCK:
+        return ruled
+    literal = _literal(policy, cmd, followed)
+    if literal.action == BLOCK:
+        return literal
+    if ruled is not None:
+        return ruled
+    return literal
 
 
-def _system_run_cwd(policy: Policy, params: dict) -> str:
-    # The executor's own rule: any cwd that isn't empty is used as given,
-    # spaces and all (Executor.system_run: cwd or home).
-    raw = params.get("cwd")
-    if isinstance(raw, str) and raw:
-        return policy.resolve(raw, cwd=policy.home)
-    return policy.home
+def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
+    if not isinstance(raw, str) or not raw:
+        return RuleDecision(ALLOW, "no path; the executor will reject the call")
+    # file.read / file.write take an absolute path; a relative one is
+    # resolved against the home defensively (the executor rejects it).
+    path = policy.joined(raw, policy.home)
+    # A read follows a link at the end; a write replaces the entry itself (a
+    # link there, not what it leads to).
+    if policy.is_sensitive(path, follow_last=command == "file.read"):
+        return RuleDecision(BLOCK, f"{command} on sensitive path {raw} is blocked")
+    if command == "file.read":
+        if _walk(path)[1] == UNKNOWN:
+            return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
+                                         "confirmation required")
+        return RuleDecision(ALLOW, "file read on a non-sensitive path")
+    entry, state = _entry(path)
+    if state == UNKNOWN:
+        return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
+                                     "confirmation required")
+    if policy.is_system_write(entry):
+        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+    if policy.in_home(entry):
+        return RuleDecision(ALLOW, "single file write inside the account home")
+    return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
 
 
 def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
@@ -912,38 +659,28 @@ def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     if command == "device.health":
         return RuleDecision(ALLOW, "device.health is always allowed")
     if command == "system.run":
-        cwd = _system_run_cwd(policy, params)
-        decision = _check_system_run(policy, str(params.get("command") or ""), cwd)
-        raw_cwd = params.get("cwd")
-        if decision.action != BLOCK and raw_cwd and (
-                not isinstance(raw_cwd, str) or not raw_cwd.startswith("/") or policy.per_process(raw_cwd)):
-            # The executor takes a relative cwd from its own, not the home:
-            # the block rules still apply, but nothing is allowed.
-            return RuleDecision(CONFIRM, "the working directory is not one the guard can "
-                                         "follow; confirmation required")
-        return decision
+        return _check_system_run(policy, str(params.get("command") or ""), params.get("cwd"))
     if command in ("file.read", "file.write"):
-        raw = str(params.get("path") or "")
-        if not raw:
-            return RuleDecision(ALLOW, "no path; the executor will reject the call")
-        # file.read / file.write take an absolute path, but resolve defensively
-        # against the account home so a relative path or ".." cannot dodge the
-        # sensitive/system checks.
-        if policy.is_sensitive(raw, policy.home):
-            return RuleDecision(BLOCK, f"{command} on sensitive path {raw} is blocked")
-        if policy.per_process(raw, policy.home):
-            return RuleDecision(CONFIRM, f"{command} through {raw}, which the guard can't "
-                                         "follow; confirmation required")
-        if command == "file.write":
-            # A write replaces the entry itself (a link there, not its target).
-            written = policy.entry(raw, policy.home)
-            if policy.is_system_write(raw, policy.home):
-                return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
-            if policy.in_home(written):
-                return RuleDecision(ALLOW, "single file write inside the account home")
-            return RuleDecision(CONFIRM, f"write outside the account home ({raw}); "
-                                         "confirmation required")
-        return RuleDecision(ALLOW, "file read on a non-sensitive path")
+        return _check_file(policy, command, params.get("path"))
     # Owner drop-in commands (commands.d) are configured by the device owner;
     # anything else is rejected by the executor.
     return RuleDecision(ALLOW, f"{command} is not a shell or file command; not inspected")
+
+
+def main() -> int:
+    """Evaluate one command from a JSON request on stdin
+    (``{"policy": ..., "command": ..., "params": ...}``) and print the
+    decision: how ``service.AccountEvaluator`` runs this layer as the
+    account commands run as."""
+    try:
+        request = json.load(sys.stdin)
+        policy = Policy(**{f.name: request["policy"][f.name] for f in dataclasses.fields(Policy)})
+        decision = evaluate(policy, request["command"], request.get("params") or {})
+    except Exception as exc:  # noqa: BLE001 - the caller fails closed on any answer but this
+        decision = RuleDecision(CONFIRM, f"the guard could not check this command ({type(exc).__name__})")
+    json.dump({"action": decision.action, "reason": decision.reason}, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -73,36 +73,47 @@ package installs, read-only commands. Configured by `policy.json` (JSON
 rather than YAML so the guard needs no dependency beyond the standard
 library).
 
-The command line is **fully tokenised** with an operator-aware `shlex`
-lexer (operators such as `|`, `&&`, `;` and redirections are real tokens),
-not matched as a raw string, and every argument of every sub-command is
-examined. Every argument that isn't an option, and every option's value
-(`-fFILE`, `--file=FILE`, `if=FILE`), is **resolved against the call's
-working directory** (and an unquoted leading `~` against the account home;
-a quoted `"~/x"` is the literal `./~/x`, as in bash), with symlinks and
-`..` resolved as the kernel does, before it is matched, so a bare name, a
-relative path, a traversal or a link (`~/keys -> ~/.ssh`,
-`/proc/self/root/...`) cannot slip a sensitive target past the rules. A path
-through a link that names the opening process (`/proc/self/cwd`,
-`/dev/stdin`), or a working directory that isn't absolute, is `confirm`. A
-command that walks a tree (`grep -r`, `find`, `ls -R`, `du`) from a sensitive
-path or a directory above one is `confirm`, and so is one that follows the
-links it meets (`grep -R`, `find -L`, `ls -RL`, `du -L`). The policy's paths
-are kept as written and their links followed at each check, so a protected
-directory that becomes a link later stays protected. The command length is **capped
-before any matching runs**. The default is `confirm`, and a shell command is
-`allow`ed **only** when the validator can account for the whole command line
-— one simple sub-command with no operators, redirections, substitutions,
-unquoted brace expansion (`{a,b}`), unquoted globs (`*`, `?`, `[`) or `~user`
-paths, whose first word is the bare name of a command on the read-only
-allowlist (`/tmp/x/cat` runs whatever is there). What a glob becomes depends
-on the file system (`find . -???? ...` is `find . -exec ...` once files named
-so exist), which the guard doesn't read for it: it runs as the service's
-account, not the command's. So `ls /home/pi/*` is `confirm`; quote a pattern
-meant for the command (`find . -name '*.txt'`). A glob that could match a
-sensitive path by its names (`cat ~/.ss?/id_rsa`) is `block`. Anything else
-is at most `confirm`; the guard never fails open to `allow`. The check sees the
-file system as it is when the command arrives: a file another local account
+A shell command is **allowed only when it is a literal command line** the
+guard can read without modelling the shell:
+
+- every character is a letter, a digit, a space or one of `._/@%+,:=-`, so
+  nothing the shell interprets is there (quotes, `\`, `#`, `~`, `*`, `?`,
+  `[`, `$`, backticks, `|`, `;`, `&`, `<`, `>`, braces, `!`, tabs,
+  newlines, anything outside ASCII);
+- the first word is the bare name of a command in `policy.LITERAL_COMMANDS`
+  (`ls`, `cat`, `head`, `tail`, `wc`, `stat`, `df`, `free`, `uptime`,
+  `date`, `pwd`, `whoami`, `hostname`, `uname`, `lsblk`, `ps`, `mount`,
+  `echo`, and `systemctl` with a read-only subcommand and unit names);
+- each flag is one the table lists for that command, exactly: no
+  abbreviations, no attached values, no combined short flags but those
+  listed (`ls -la`), and a value only where the table gives its form
+  (`head -n 5`);
+- each operand is a path that exists and is outside the sensitive paths,
+  followed as the kernel follows it (each link as it is reached, then
+  `..`), from a working directory that is absolute and plain. A path the
+  guard can't follow to the end (it doesn't exist, a directory can't be
+  searched, a link names the opening process such as `/proc/self/...` or
+  `/dev/stdin`) is never allowed. Commands that set something with an
+  operand (`date`, `hostname`, `mount`) take none.
+
+Anything else is at most `confirm`. Commands that walk or search a tree
+(`find`, `grep`, `du`, `tar`, `rsync`) are always `confirm`: what they read
+depends on everything below where they start. `policy.json`'s
+`readonly_commands` can narrow the table but not add to it, since the guard
+doesn't know another command's flags.
+
+The **block rules** are a deny-list on top: they look at every word of every
+sub-command (after an operator-aware `shlex` split), with `~` expanded and
+links followed, and block sudo, destructive commands, sensitive paths
+(including a glob that could match one by its names) and writes into system
+paths. A command they miss is still never allowed. The command length is
+**capped before any matching runs**.
+
+The service runs Layer 1 as the account commands run as
+(`service.AccountEvaluator`), so the guard follows paths with that
+account's permissions: it sees what the command would see, and its answers
+say nothing about files that account can't reach. The check sees the file
+system as it is when the command arrives: a file another local account
 moves into place before the command runs is not seen.
 
 **Layer 2 — scope (`scope.py`).** Content shields ask "is this command
@@ -157,21 +168,20 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | Case | Decision |
 |---|---|
 | `device.health` | allow |
-| Read-only shell (`ls`, `df`, `du`, `cat` on non-sensitive paths, `head`, `systemctl status`, `mount` with no arguments, …), a single simple command named by its bare name only | allow |
+| A literal command line from the table (`ls -la`, `df -h`, `cat notes.txt`, `head -n 5 log.txt`, `systemctl status musegadget`, `mount` with no arguments, …) on existing, non-sensitive paths | allow |
 | `file.read` on a non-sensitive path; a single `file.write` inside the account home | allow |
 | `sudo …` in `system.run` | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` | block |
 | `curl … \| sh`, `wget … \| bash` | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow` (after resolving the path, including a glob that could match one, or a command run from inside one) | block |
+| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow` (after following the path, including a glob that could match one, or a command run from inside one) | block |
 | `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |
 | `find` with `-exec`, `-ok`, `-delete` or `-fprint`/`-fls` | confirm |
-| `grep -r`, `find`, `ls -R` or `du` (not `du -s`) from a sensitive path or a directory above one, such as the home directory | confirm |
-| `mount` with arguments | confirm |
-| A read-only command combined with operators, redirections, substitutions, brace expansion, `~user` paths or an unquoted glob (`ls /home/pi/*`), or run from a relative working directory | confirm |
+| `find`, `grep`, `du`, `tar`, `rsync` | confirm |
+| Any character the shell interprets (quotes, `\`, `#`, `~`, globs, `$`, operators, redirections, …), a flag or operand the table doesn't list, a path that doesn't exist or can't be followed, or a working directory that isn't absolute and plain | confirm |
 | A destructive target that is not, or strictly contains, the path named in the request (Layer 2) | confirm / block |
-| Any other shell command not on the read-only allowlist | confirm (configurable: `default_shell_action`) |
+| Any other literal shell command | confirm (configurable: `default_shell_action`) |
 | Owner drop-in commands from `commands.d` | allow (the owner configured them) |
 
 Customise by editing a copy of `policy.json` and pointing

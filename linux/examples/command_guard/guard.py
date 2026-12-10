@@ -73,11 +73,15 @@ class Decision:
 
 class Guard:
     def __init__(self, policy: Policy | None = None, ledger: Ledger | None = None,
-                 home: str = "", scope_checker: ScopeChecker | None = None) -> None:
+                 home: str = "", scope_checker: ScopeChecker | None = None,
+                 evaluate=None) -> None:
         self.home = home or os.path.expanduser("~")
         self.policy = policy or load_policy(home=self.home)
         self.ledger = ledger
         self.scope_checker = scope_checker or ScopeChecker(home=self.home)
+        # Layer 1, in this process by default; the service runs it as the
+        # account commands run as (service.AccountEvaluator).
+        self.evaluate = evaluate
 
     def check(self, command: str, params: dict,
               request: str | None = None,
@@ -114,7 +118,7 @@ class Guard:
             request = context.request
         params = params or {}
 
-        layer1 = policy_module.evaluate(self.policy, command, params)
+        layer1 = (self.evaluate or policy_module.evaluate)(self.policy, command, params)
         scope = self.scope_checker.check(request, command, params)
 
         action = layer1.action

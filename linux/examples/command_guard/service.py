@@ -44,16 +44,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
+import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 from dataclasses import dataclass
 
-from musegadget import __version__, commands, config, identity as identity_mod
+from musegadget import __version__, commands, config, identity as identity_mod, reaper
 from musegadget.executor import Account, Executor, error
 from musegadget.service import Service
 
+from command_guard import policy as policy_module
 from command_guard.guard import Guard, build_guard
 
 log = logging.getLogger("command_guard")
@@ -89,6 +93,46 @@ class GuardedService(Service):
         except Exception as exc:  # noqa: BLE001 - never surface an exception to Muse
             log.exception("guarded run_command failed; failing closed")
             return error(f"guard: block: internal error ({type(exc).__name__})")
+
+
+class AccountEvaluator:
+    """Run Layer 1 in a child process as the account commands run as.
+
+    The guard follows paths (links, directories) to decide, and the service
+    runs as root: in-process it would see what that account can't, and its
+    answers would tell a Muse turn about files the account has no access to.
+    As the account, it sees what the command would. Any failure is confirm.
+    """
+
+    def __init__(self, account: Account, timeout_s: float = 10.0) -> None:
+        self.account = account
+        self.timeout_s = timeout_s
+
+    def __call__(self, policy, command: str, params: dict):
+        if command not in ("system.run", "file.read", "file.write"):
+            return policy_module.evaluate(policy, command, params)   # reads no files
+        request = json.dumps({"policy": dataclasses.asdict(policy), "command": command,
+                              "params": params})
+        here = os.path.dirname(os.path.abspath(__file__))
+        package = os.path.dirname(os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__)))
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+               "PYTHONPATH": os.pathsep.join([os.path.dirname(here), package])}
+        options: dict = {}
+        if os.geteuid() == 0 and self.account.uid != 0:
+            options = dict(user=self.account.uid, group=self.account.gid,
+                           extra_groups=os.getgrouplist(self.account.name, self.account.gid))
+        try:
+            proc = reaper.run([sys.executable, "-m", "command_guard.policy"], input=request.encode(),
+                              capture_output=True, timeout=self.timeout_s, cwd="/", env=env,
+                              start_new_session=True, **options)
+            answer = json.loads(proc.stdout)
+            if answer.get("action") in (policy_module.ALLOW, policy_module.CONFIRM, policy_module.BLOCK):
+                return policy_module.RuleDecision(answer["action"], str(answer.get("reason", "")))
+        except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+            pass
+        return policy_module.RuleDecision(
+            policy_module.CONFIRM, f"the guard could not check this command as {self.account.name}; "
+                                   "confirmation required")
 
 
 def run_guarded_service(identity, executor: Executor, guard: Guard | None,
@@ -146,6 +190,7 @@ def main(argv: list | None = None) -> int:
         sdk_token = None
 
     guard = build_guard(home=account.home)
+    guard.evaluate = AccountEvaluator(account)
     log.info("musegadget %s (command guard enabled): commands run as %s",
              __version__, account.name)
     drop_ins = commands.load(config.commands_dir())
