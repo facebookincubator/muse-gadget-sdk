@@ -137,7 +137,7 @@ dependencies:
   espressif/esp_lcd_touch_cst9220:
     version: "^0.1"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} in [\"esp_mosaico\", \"seeed_xiao_amoled_216\"]"
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"esp_mosaico\""
   # The Mosaico's BQ27220 keeps its battery profile in RAM: programmed at boot,
   # as Espressif's BSP does (board_esp_mosaico.c, gauge_task).
   espressif/bq27220:

@@ -438,6 +438,8 @@ if(CONFIG_MUSE_UI_FREEINK)
     # FreeInk's board profile, for the panel and its pins. PUBLIC: FreeInk's
     # headers read it too, in every file that includes them.
     idf_component_get_property(freeink_lib freeink-sdk COMPONENT_LIB)
+    # FreeInk's SPI.h with the two accessors its Sticky driver needs
+    # (eink/freeink_idf_shim/SPI.h), ahead of its own copy. ESP-IDF builds only.
     if(COMMAND idf_build_get_property)
         target_include_directories(${freeink_lib} BEFORE PUBLIC "${COMPONENT_DIR}/eink/freeink_idf_shim")
     endif()

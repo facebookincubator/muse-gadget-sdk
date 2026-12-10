@@ -710,9 +710,12 @@ their upstream licenses:
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
 - [`main/epd_ssd1677.c`](main/epd_ssd1677.c), the reTerminal Sticky SSD1677
-  driver based on the Seeed-reTerminal-E10xx-Firmware refresh sequence (the
-  Sticky's Link status profile), is MIT and retains the source's copyright and
-  license notice.
+  and SSD2677 driver based on the Seeed-reTerminal-E10xx-Firmware refresh
+  sequences (the Sticky's Link status profile), is MIT and retains the source's
+  copyright and license notice.
+- [`components/muse/eink/freeink_idf_shim/SPI.h`](components/muse/eink/freeink_idf_shim/SPI.h),
+  FreeInk's ESP-IDF `SPI.h` with two accessors added, is MIT and retains
+  FreeInk's notice.
 - [`main/uc8179_gray4_lut.h`](main/uc8179_gray4_lut.h) adapts the Seeed_GFX2
   UC8179 four-gray waveforms and retains the MIT license and copyright notice.
 - [`main/epd_it8951.c`](main/epd_it8951.c), the reTerminal E1003 IT8951
