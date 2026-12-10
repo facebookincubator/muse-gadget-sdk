@@ -28,9 +28,11 @@
  * whose alpha plane is smaller than LVGL reads, with or without sanitizers.
  * A draw buffer over the caller's memory gets the same checks: unpatched,
  * lv_draw_buf_init() takes such shapes, lv_draw_buf_from_image() takes an
- * RGB565A8 image whose data stops before its alpha plane (drawing it reads
- * past the data: here into an unreadable page), and lv_draw_buf_adjust_stride()
- * moves an RGB565A8 image's colour rows and leaves its alpha plane behind.
+ * image whose data stops before its alpha plane or leaves no room for its
+ * palette (drawing an RGB565A8 one reads past the data: here into an
+ * unreadable page), and lv_draw_buf_adjust_stride() moves an RGB565A8 image's
+ * colour rows and leaves its alpha plane behind. An RGB565A8 canvas given a
+ * buffer from lv_draw_buf_create() still draws.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -173,6 +175,15 @@ static void caller_memory(void)
     img.data_size = 200 * 50 + 100 * 50;
     check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_OK && buf.header.stride == 200,
           "lv_draw_buf_from_image: an RGB565A8 image with both planes");
+    /* An indexed image's palette (256 colours of 4 bytes for I8) comes before its rows. */
+    img.header.cf = LV_COLOR_FORMAT_I8;
+    img.header.stride = 100;
+    img.data_size = 100 * 50;
+    check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_INVALID,
+          "lv_draw_buf_from_image: an I8 image without room for its palette is refused");
+    img.data_size = 256 * 4 + 100 * 50;
+    check(lv_draw_buf_from_image(&buf, &img) == LV_RESULT_OK,
+          "lv_draw_buf_from_image: an I8 image with its palette");
 
     /* An RGB565A8 buffer's stride stays as it is: its alpha plane, after the colour rows, would
      * be left where the old stride put it. */
@@ -204,7 +215,11 @@ static uint8_t *guarded(size_t bytes, void **whole, size_t *whole_bytes)
     size_t guard = 16 * page;
     *whole_bytes = body + guard;
     uint8_t *base = mmap(NULL, *whole_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED || mprotect(base, body, PROT_READ | PROT_WRITE) != 0) {
+    if (base == MAP_FAILED) {
+        return NULL;
+    }
+    if (mprotect(base, body, PROT_READ | PROT_WRITE) != 0) {
+        munmap(base, *whole_bytes);
         return NULL;
     }
     *whole = base;
@@ -256,6 +271,38 @@ static void short_image(lv_display_t *disp)
     lv_obj_delete(marker);
     lv_refr_now(disp);
     munmap(whole, whole_bytes);
+}
+
+/* An RGB565A8 canvas with a buffer from lv_draw_buf_create() (both planes, and LVGL knows it)
+ * draws: the supported way, as lv_canvas_set_buffer() records only the colour rows. */
+static void rgb565a8_canvas(lv_display_t *disp)
+{
+    lv_draw_buf_t *buf = lv_draw_buf_create(20, 20, LV_COLOR_FORMAT_RGB565A8, LV_STRIDE_AUTO);
+    check(buf != NULL, "a 20x20 RGB565A8 canvas buffer");
+    if (!buf) {
+        return;
+    }
+    uint32_t stride = buf->header.stride;
+    for (uint32_t y = 0; y < 20; y++) {
+        uint16_t *row = (uint16_t *)(buf->data + y * stride);
+        for (uint32_t x = 0; x < 20; x++) {
+            row[x] = 0xf800;
+        }
+        memset(buf->data + stride * 20 + y * (stride / 2), 0xff, 20);
+    }
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *canvas = lv_canvas_create(scr);
+    lv_canvas_set_draw_buf(canvas, buf);
+    lv_obj_set_pos(canvas, 100, 100);
+
+    memset(s_frame, 0, sizeof s_frame);
+    lv_obj_invalidate(scr);
+    lv_refr_now(disp);
+    check(s_frame[110 * DISP_W + 110] == 0xf800, "an RGB565A8 canvas with both planes draws");
+
+    lv_obj_delete(canvas);
+    lv_refr_now(disp);
+    lv_draw_buf_destroy(buf);
 }
 
 static void layer(lv_display_t *disp)
@@ -310,6 +357,7 @@ int main(void)
     buffers();
     caller_memory();
     short_image(disp);
+    rgb565a8_canvas(disp);
     layer(disp);
 
     if (s_failed) {

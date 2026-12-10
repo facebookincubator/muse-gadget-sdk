@@ -198,9 +198,12 @@ to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
 
 The UI's LVGL is the `lvgl/lvgl` component that `components/muse/idf_component.yml`
 pins (`lvgl__lvgl` in ESP-IDF). The build compiles fixed copies of two of its
-files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) and
-stops if a product brings LVGL in a component of another name, alone or beside
-it: the fixes would not reach that copy.
+files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) into
+that component only, so it stops if a product brings LVGL in a component of
+another name, alone or beside it (`cmake/lvgl_component.cmake` looks for LVGL's
+sources at the top of each component and one directory below). Don't build
+LVGL deeper in a component of your own or link a prebuilt one: neither fix
+would reach it, and the check can't see it.
 
 ## Transport compatibility
 
