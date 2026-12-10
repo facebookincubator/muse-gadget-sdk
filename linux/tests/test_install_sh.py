@@ -1338,6 +1338,36 @@ def test_a_root_only_an_unapplied_conf_edit_selects_needs_no_repair(tmp_path):
     assert systemctl_calls(tmp_path) == []
 
 
+def test_a_conf_the_store_only_partly_matches_is_left_to_the_administrator(tmp_path):
+    # The store has Comodo, and the conf also selects G3 in an edit not yet applied: a
+    # rebuild would apply that too, so the installer changes nothing and the check decides.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    conf.write_text(BULLSEYE_CONF)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert "still trusts Comodo AAA Services root." in result.stderr and "Deselected" not in result.stdout
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+
+
+def test_a_conf_whose_mode_changes_while_being_repaired_keeps_it(tmp_path):
+    # Metadata counts as a change too: an administrator's chmod 0640 meanwhile stands.
+    conf, store = bullseye_store(tmp_path)
+    conf.chmod(0o660)
+    python = python_with(tmp_path, "import os, sys\n"
+                                   "real_fsync = os.fsync\n"
+                                   "def fsync(fd):\n"
+                                   "    real_fsync(fd)\n"
+                                   "    os.chmod(sys.argv[2], 0o640)\n"
+                                   "os.fsync = fsync\n")
+    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
+    assert result.returncode == 78, result.stdout + result.stderr
+    assert oct(conf.stat().st_mode & 0o777) == "0o640" and conf.read_text() == BULLSEYE_CONF
+    assert "couldn't change" in result.stderr and not (tmp_path / "update-calls").exists()
+
+
 def test_a_conf_with_a_nul_is_left_alone(tmp_path):
     # update-ca-certificates' read loop drops it, so the conf isn't what it reads.
     conf, store = bullseye_store(tmp_path)
