@@ -88,6 +88,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_lcd_bands.h"
+#include "muse_lvgl_hold.h"   /* every pause bounded */
 #include "muse_mem.h"
 #include "muse_state.h"
 
@@ -672,13 +673,13 @@ static void display_pause(bool pause)
 {
     if (pause) {
         s_waiter = xTaskGetCurrentTaskHandle();   /* the input task, before INT can fire */
-        esp_lv_adapter_pause(-1);
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, true);
         tp_sleep();
         lcd_power(false);
     } else {
         lcd_power(true);
         tp_reset();
-        esp_lv_adapter_resume();
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, false);
         if (esp_lv_adapter_lock(-1) == ESP_OK) {
             lv_obj_invalidate(lv_screen_active());
             esp_lv_adapter_unlock();
@@ -740,6 +741,10 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     es7243e_codec_cfg_t adc_cfg = { .ctrl_if = adc_ctrl };
     const audio_codec_if_t *adc = es7243e_codec_new(&adc_cfg);
     ESP_RETURN_ON_FALSE(adc, ESP_FAIL, TAG, "ES7243E not responding");
+    /* muse_audio opens the codecs right after this and calls audio_power only
+     * around a rest, so the amp goes on here for the first open. */
+    ESP_RETURN_ON_ERROR(exp_set(EXP_PA_EN, true), TAG, "amp on");
+    vTaskDelay(pdMS_TO_TICKS(AMP_ON_MS));
 
     esp_codec_dev_cfg_t out_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = dac, .data_if = data_if };
     esp_codec_dev_cfg_t in_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = adc, .data_if = data_if };
@@ -848,9 +853,17 @@ static esp_err_t read_power(muse_power_t *out)
  */
 static esp_err_t power_off(void)
 {
+    uint8_t level = s_lcd_level;   /* the UI's, back if this fails */
     set_brightness(0);
     lcd_power(false);
-    ESP_RETURN_ON_ERROR(exp_set(EXP_PA_EN | EXP_ADC_EN, false), TAG, "rails off");
+    esp_err_t err = exp_set(EXP_PA_EN | EXP_ADC_EN, false);
+    if (err != ESP_OK) {
+        /* Still on: the UI says it couldn't power off, on a lit screen. */
+        ESP_LOGE(TAG, "rails off: %s", esp_err_to_name(err));
+        lcd_power(true);
+        muse_lcd_bands_run(send_brightness, &level);
+        return err;
+    }
     tp_sleep();
     uint16_t in;
     while (exp_read(&in) == ESP_OK && !(in & EXP_KEY_ENTER)) {
