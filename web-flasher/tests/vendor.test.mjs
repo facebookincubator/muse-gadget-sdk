@@ -81,24 +81,38 @@ test("the page's policy runs scripts from the site only, and the page has no oth
 // Every module a script imports, as written (static, side-effect and dynamic),
 // and any import from another origin.
 const imports = (code) =>
-  [...code.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'`]([^"'`\s]+\.m?js)["'`]/g)].map((m) => m[1]);
+  [...code.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'`]([^"'`\s]+\.m?js(?:\?[^"'`\s]*)?)["'`]/g)].map((m) => m[1]);
 const remoteImport = /(?:\bfrom|\bimport)\s*\(?\s*["'`](?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
-test("the site the Pages job assembles has every script the page loads, all from the site", async (t) => {
-  // The "Add page" step's copies, run as written against this checkout.
+test("the site the Pages job assembles has every script the page loads, all from the site and this deploy's", async (t) => {
+  // The "Add page" step's file commands, run as written against this checkout.
   const workflow = await readFile(path.join(dir, "../.github/workflows/esp32.yml"), "utf8");
   const step = workflow.slice(workflow.indexOf("- name: Add page"));
   const run = step.slice(step.indexOf("run: |") + 6, step.search(/\n\s*- (?:uses|name):/)).split("\n")
-    .map((line) => line.trim()).filter((line) => /^(?:cp|mkdir) /.test(line));
+    .map((line) => line.trim()).filter((line) => /^(?:cp|mkdir|python3) /.test(line));
   assert.ok(run.some((line) => line.includes("vendor")), run.join("\n"));
   const work = await mkdtemp(path.join(tmpdir(), "web-flasher-site-"));
   t.after(() => rm(work, { recursive: true, force: true }));
   await symlink(dir, path.join(work, "web-flasher"));
-  execFileSync("bash", ["-euc", `mkdir -p site\n${run.join("\n")}`], { cwd: work });
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  execFileSync("bash", ["-euc", `mkdir -p site\n${run.join("\n")}`],
+    { cwd: work, env: { ...process.env, GITHUB_SHA: commit } });
   const site = path.join(work, "site");
+  const deployed = await readFile(path.join(site, "index.html"), "utf8");
 
+  // The page's own modules (the site's top level) are loaded at this deploy's URLs
+  // only: a cached module from another deploy is another URL, never paired with them.
+  const urls = new Map();   // module file -> the URLs it is loaded at
+  const load = (file, spec) => {
+    const own = path.dirname(file) === site;
+    if (own) assert.ok(spec.endsWith(`?v=${commit}`), `${path.relative(site, file)} at ${spec}`);
+    urls.set(file, new Set([...(urls.get(file) ?? []), spec.replace(/^.*\//, "")]));
+    return file;
+  };
   const seen = new Set();
-  const pending = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => path.join(site, m[1]));
+  const pending = [...deployed.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)]
+    .map((m) => load(path.join(site, m[1].split("?")[0]), m[1]));
+  assert.ok(pending.includes(path.join(site, "page.js")));
   while (pending.length) {
     const file = pending.pop();
     if (seen.has(file)) continue;
@@ -108,9 +122,10 @@ test("the site the Pages job assembles has every script the page loads, all from
     assert.doesNotMatch(code, remoteImport, path.relative(site, file));
     for (const spec of imports(code)) {
       assert.match(spec, /^\.\.?\//, `${path.relative(site, file)} imports ${spec}`);
-      pending.push(path.resolve(path.dirname(file), spec));
+      pending.push(load(path.resolve(path.dirname(file), spec.split("?")[0]), spec));
     }
   }
   assert.ok([...seen].some((f) => path.basename(f).startsWith("install-dialog-")), "the dialog loads");
   assert.ok(seen.has(path.join(site, "flasher-hooks.js")));
+  for (const [file, specs] of urls) assert.equal(specs.size, 1, `${path.relative(site, file)} loads once: ${[...specs]}`);
 });

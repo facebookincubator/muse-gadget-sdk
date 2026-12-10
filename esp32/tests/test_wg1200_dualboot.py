@@ -101,9 +101,27 @@ def app_header(project: str, chip_id: int = 9) -> bytes:
     return bytes(out)
 
 
+def app_image(project: str = "muse-gadget", payload: bytes = b"", chip_id: int = 9) -> bytes:
+    """A whole ESP-IDF app image as esptool writes it: header (chip_id, SHA-256
+    appended), one segment starting with the esp_app_desc_t, then padding, the
+    checksum byte and the SHA-256 of everything before it."""
+    desc = bytearray(0x100)
+    struct.pack_into("<I", desc, 0, 0xABCD5432)
+    desc[0x30:0x50] = project.encode().ljust(32, b"\0")
+    data = bytes(desc) + payload
+    header = bytearray(struct.pack("<BBBBIBBBBHBHH4sB", 0xE9, 1, 2, 0x4F, 0x42000020, 0xEE, 0, 0, 0,
+                                   chip_id, 0, 0, 0xFFFF, bytes(4), 1))
+    out = bytes(header) + struct.pack("<II", 0x3C000020, len(data)) + data
+    checksum = 0xEF
+    for b in data:
+        checksum ^= b
+    out += bytes(15 - len(out) % 16) + bytes([checksum])
+    return out + hashlib.sha256(out).digest()
+
+
 def muse_image(payload: bytes = b"") -> bytes:
     """A Muse Gadget app image for the ESP32-S3."""
-    return app_header("muse-gadget") + payload
+    return app_image("muse-gadget", payload)
 
 
 def otadata(*entries: tuple[int, int]) -> bytes:
@@ -131,9 +149,12 @@ def log(*entry):
 def flash(offset, size):
     if offset == 0xC000 and os.environ.get("STUB_TABLE"):
         return open(os.environ["STUB_TABLE"], "rb").read()[:size]
-    for at, path in json.loads(os.environ.get("STUB_REGIONS", "{}")).items():
-        if int(at, 0) == offset:
-            return (open(path, "rb").read() + b"\xff" * size)[:size]
+    # A region holds its file from its offset, erased after it, up to 4 MB.
+    regions = [(int(at, 0), path) for at, path in json.loads(os.environ.get("STUB_REGIONS", "{}")).items()]
+    for at, path in sorted(regions, reverse=True):
+        if at <= offset < at + 0x400000:
+            data = open(path, "rb").read()[offset - at:offset - at + size]
+            return data + b"\xff" * (size - len(data))
     return b"\xa5" * size
 
 
@@ -168,6 +189,11 @@ def detect_chip(port, baud, connect_mode, *args, **kwargs):
     if os.environ.get("STUB_FAIL_CONNECT"):
         raise RuntimeError("no device")
     return Loader()
+
+
+def run_stub(esp, *args, **kwargs):
+    log("run_stub")
+    return esp
 
 
 def attach_flash(esp, *args, **kwargs):
@@ -250,7 +276,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         # ota_1 holds Muse unless a test says otherwise, so install needs no
         # backup.
         self.regions: dict[str, str] = {}
-        self.flash(0x820000, app_header("muse-gadget"))
+        self.flash(0x820000, muse_image())
         self.written = self.tmp / "written"   # what each write_flash wrote, by offset
         self.written.mkdir()
         self.mac = "7c:df:a1:00:00:01"   # the unit's chip
@@ -318,8 +344,11 @@ class Wg1200DualbootTest(unittest.TestCase):
         check, *regions = self.read_regions()
         self.assertEqual(check, [0xC000, 0x1000])   # the unit's table, before anything is saved
         self.assertEqual(regions, [[offset, size] for offset, size, _ in BACKUP_REGIONS])
-        # One connection at the ROM loader's baud, then 460800, no stub, and a restart at the end.
+        # One connection at the ROM loader's baud, esptool's stub (as its command line
+        # runs it), then 460800, and a restart at the end.
         self.assertEqual(self.connects(), [[PORT, 115200, "default-reset"]])
+        ops = [c[0] for c in self.calls("esptool")]
+        self.assertEqual(ops[:4], ["connect", "run_stub", "change_baud", "attach_flash"])
         self.assertIn(["change_baud", 460800], self.calls("esptool"))
         self.assertEqual(self.calls("esptool")[-2:], [["reset_chip", "hard-reset"], ["close"]])
         self.assertEqual(
@@ -459,7 +488,7 @@ class Wg1200DualbootTest(unittest.TestCase):
                         shutil.rmtree(self.backup_dir, ignore_errors=True)
                         self.assertEqual(self.run_script("backup", PORT).returncode, 0)
                     else:
-                        self.flash(0x820000, app_header("muse-gadget"))
+                        self.flash(0x820000, muse_image())
                     self.log.write_text("")
                     result = self.run_script(command, PORT)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -498,7 +527,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertIn("Run '", result.stderr)
         self.assertIn("backup' first; nothing written", result.stderr)
         # The selector and ota_1's header, each read whole, and the chip's MAC.
-        self.assertEqual(self.read_regions(), [[0xC000, 0x1000], [0x13000, 0x2000], [0x820000, 0x120]])
+        self.assertEqual(self.read_regions(), [[0xC000, 0x1000], [0x13000, 0x2000], [0x820000, 0x1000]])
         self.assertEqual(len([c for c in self.calls("esptool") if c[0] == "read_mac"]), 1)
 
     def test_install_over_stock_firmware_with_a_backup_of_it(self) -> None:
@@ -673,7 +702,12 @@ class Wg1200DualbootTest(unittest.TestCase):
             "a header cut short": (partition_table(DUAL_BOOT), muse_image()[:0x100]),
             "not an app image": (partition_table(DUAL_BOOT), b"\xa5" * 0x1000),
             "another project's image": (partition_table(DUAL_BOOT), app_header("wg1200-firmware") + bytes(64)),
-            "an image for another chip": (partition_table(DUAL_BOOT), app_header("muse-gadget", chip_id=0x17)),
+            "an image for another chip": (partition_table(DUAL_BOOT), app_image("muse-gadget", chip_id=0x17)),
+            "only an image's header": (partition_table(DUAL_BOOT), app_header("muse-gadget")),
+            "an image cut short": (partition_table(DUAL_BOOT), muse_image(bytes(0x1000))[:-0x800]),
+            "an image with a changed byte": (partition_table(DUAL_BOOT), muse_image(bytes(0x1000)).replace(
+                bytes(0x40), b"\1" + bytes(0x3F), 1)),
+            "an image whose SHA-256 doesn't match": (partition_table(DUAL_BOOT), muse_image()[:-1] + b"\0"),
             "the stock table": (partition_table(STOCK), muse_image()),
             "a table past its sector": (partition_table(DUAL_BOOT) + b"\xa5", muse_image()),
         }
@@ -733,12 +767,13 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.writes()), 1)
 
-    def test_an_erased_ota_1_needs_no_backup_but_a_damaged_one_does(self) -> None:
-        # An install that stopped after erasing ota_1 left nothing there to lose.
+    def test_an_ota_1_without_an_image_header_needs_no_backup_but_a_damaged_one_does(self) -> None:
+        # An install or update that stopped after erasing ota_1 left no image there to lose.
         self.table.write_bytes(partition_table(DUAL_BOOT))
         self.flash(0x013000, otadata((2, 2), (1, 2)))
         for name, slot, ok in (("erased", b"", True),
-                               ("erased header, data after it", b"\xff" * 0x1000 + b"stock bytes", False)):
+                               ("first sector erased, data after it", b"\xff" * 0x1000 + b"stock bytes", True),
+                               ("a damaged header", b"\xff" * 0x100 + b"stock bytes", False)):
             with self.subTest(name):
                 self.log.write_text("")
                 self.flash(0x820000, slot)
@@ -758,33 +793,45 @@ class Wg1200DualbootTest(unittest.TestCase):
     def test_boot_muse_needs_muse_in_ota_1(self) -> None:
         # A table-only install left WeatherXM in ota_1: selecting it wouldn't boot Muse.
         self.table.write_bytes(partition_table(DUAL_BOOT))
-        for slot, ok in ((app_header("wg1200-firmware"), False), (b"", False), (app_header("muse-gadget"), True)):
-            with self.subTest(slot=slot[0x50:0x60]):
+        whole = muse_image(b"muse" * 0x4000)
+        cases = {
+            "WeatherXM": (app_header("wg1200-firmware"), False),
+            "erased": (b"", False),
+            "only Muse's header": (app_header("muse-gadget"), False),   # an install that stopped after it
+            "Muse cut short": (whole[:len(whole) // 2], False),
+            "Muse with a changed byte": (whole[:0x200] + b"\0" + whole[0x201:], False),
+            "Muse, whole": (whole, True),
+        }
+        for name, (slot, ok) in cases.items():
+            with self.subTest(name):
                 self.log.write_text("")
                 self.flash(0x820000, slot)
                 result = self.run_script("boot-muse", PORT)
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
                 self.assertEqual(len(self.writes()), 1 if ok else 0)
 
-    def test_an_install_that_stopped_while_writing_ota_1_runs_again_with_its_backup(self) -> None:
-        # The new image is shorter than stock: a drop after the erase leaves an erased
-        # header and the stock image's tail, which no backup holds.
-        self.stock_unit_running_ota_1()
-        self.flash(0x820000, app_header("wg1200-firmware") + b"\xa5" * 0x200000)
-        self.assertEqual(self.run_script("backup", PORT).returncode, 0)
-        [saved] = self.backup_dir.iterdir()
-        self.assertNotEqual(self.run_script("install", PORT, STUB_FAIL_WRITE="1").returncode, 0)
-        self.table.write_bytes(partition_table(DUAL_BOOT))
-        self.flash(0x820000, b"\xff" * 0x1000 + b"\xa5" * 0x1FF000)
-        self.log.write_text("")
-        result = self.run_script("install", PORT)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"checked against the unit: {saved}", result.stdout)
-        self.assertEqual(len(self.writes()), 1)
-        # Finished: the backup is no longer marked, so the same damage is refused next time.
-        self.log.write_text("")
+    def test_an_install_that_stopped_while_writing_ota_1_runs_again(self) -> None:
+        # The new image is shorter than what ota_1 held: a drop after the erase leaves an
+        # erased first sector and the old image's tail. A retry rewrites it, as main did.
+        for name, old in (("over stock firmware", app_header("wg1200-firmware")),
+                          ("reinstalling over Muse", muse_image())):
+            with self.subTest(name):
+                shutil.rmtree(self.backup_dir, ignore_errors=True)
+                self.table.write_bytes(partition_table(DUAL_BOOT))
+                self.flash(0x013000, otadata((2, 2), (1, 2)))
+                self.flash(0x820000, b"\xff" * 0x1000 + (old + b"\xa5" * 0x200000)[0x1000:])
+                self.log.write_text("")
+                result = self.run_script("install", PORT)   # no backup
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("first sector is erased", result.stdout)
+                self.assertEqual(len(self.writes()), 1)
+
+    def test_a_torn_partition_table_is_a_layout_error(self) -> None:
+        # A drop while the table's sector was rewritten: no recovery guesses at the layout.
+        self.table.write_bytes(partition_table(DUAL_BOOT)[:0x40] + b"\xff" * 0xFC0)
         result = self.run_script("install", PORT)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no WG1200 partition table", result.stderr)
         self.assertEqual(self.writes(), [])
 
     def test_a_stock_selector_only_matches_its_own_backup(self) -> None:

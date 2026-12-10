@@ -177,17 +177,21 @@ The backup holds everything `install` writes. When `ota_1` doesn't hold Muse,
 in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
 `otadata` are the unit's now, and whose `ota_1.bin` has the same MD5 as the
 unit's `ota_1`; with none, it writes nothing. A unit that updated since its
-backup needs a new one; an erased `ota_1` needs none. `install` takes only a
-Muse Gadget image built for the ESP32-S3 (its header says so), writes the
-table, then `ota_1`, then the boot selector, and fails rather than reconnect if
-the unit drops off mid-write. It marks the backup it uses (`install-started`) until
-it finishes; if it stops partway, run it again: that backup still counts. If the unit runs WeatherXM from `ota_1` (its last update went there),
+backup needs a new one; an `ota_1` whose first sector is erased (an install or
+update stopped after erasing it) needs none. `install` takes only a whole Muse
+Gadget image built for the ESP32-S3 (its header, checksum and SHA-256), writes
+the table, then `ota_1`, then the boot selector, and fails rather than reconnect
+if the unit drops off mid-write. If it stops partway, run it again: after the
+table, the same backup still counts; once `ota_1` is erased or holds Muse, none
+is needed. If the unit runs WeatherXM from `ota_1` (its last update went there),
 `install` says so: Muse replaces that image, and `boot-weatherxm` then boots
 `ota_0` or `factory`.
 
 The script has no restore command. To undo an install, write that backup's
 `partition-table.bin`, `otadata.bin` and `ota_1.bin` back to `0x00C000`,
-`0x013000` and `0x820000` with `esptool write_flash`. That leaves Muse's
+`0x013000` and `0x820000` with `esptool write_flash`, all three together: a
+unit with only some of them written back can pass `install`'s backup check
+with a selector that isn't the backup's. That leaves Muse's
 `muse_nvs` (`0xF21000`, 64 KB: Wi-Fi, pairing, the SDK token) in flash; to
 remove them, erase it on the WG1200's port with
 `esptool -p PORT erase_region 0xF21000 0x10000` (on a unit with Secure Boot
@@ -241,7 +245,7 @@ Settings > Devices > Developer mode).
   tools/wg1200_dualboot.sh boot-weatherxm
   tools/wg1200_dualboot.sh boot-muse
   ```
-  `boot-muse` switches only when `ota_1` holds Muse Gadget.
+  `boot-muse` switches only when `ota_1` holds a whole Muse Gadget image.
 
 ### Boot check in QEMU
 

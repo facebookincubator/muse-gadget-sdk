@@ -633,6 +633,8 @@ jobs:
           cp web-flasher/index.html web-flasher/*.js web-flasher/boards.json site/
           mkdir site/vendor
           cp -R web-flasher/vendor/esp-web-tools site/vendor/
+          # This deploy's module URLs, so a browser's cached module from the last one can't mix in.
+          python3 web-flasher/stamp_modules.py site "$GITHUB_SHA"
           echo "{\"commit\": \"$GITHUB_SHA\"}" > site/build.json
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
