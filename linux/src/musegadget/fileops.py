@@ -110,18 +110,30 @@ def _make_directory(parent: int) -> tuple:
         os.mkdir(name, 0o700, dir_fd=parent)
     finally:
         os.umask(umask)
+    # A handle that needs no permission on the directory itself (O_PATH): a
+    # default ACL can leave its owner without read or search.
     try:
-        directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        handle = os.open(name, _O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     except OSError:
         raise FileOpError("the upload directory changed; try again") from None
     try:
-        info = os.fstat(directory)
+        info = os.fstat(handle)
         if info.st_uid != os.geteuid():
             # Made here, it belongs to another account: a FAT or CIFS mount
             # with a fixed uid= for another account (or another account put
             # its own directory at the name).
             raise FileOpError("can't write here: files made in this directory belong to another "
                               "account (a mount with a fixed uid); mount it with this account's uid")
+        if info.st_mode & 0o700 != 0o700:
+            _chmod_handle(handle, 0o700 | (info.st_mode & stat.S_ISGID))
+        directory = _reopen(handle)
+    except BaseException:
+        _remove_directory(parent, name, handle)   # only while empty
+        os.close(handle)
+        raise
+    os.close(handle)
+    try:
+        info = os.fstat(directory)
         if os.listdir(directory):
             raise FileOpError("the upload directory changed; try again")
         if stat.S_IMODE(info.st_mode) & 0o777 != 0o700:
@@ -136,6 +148,25 @@ def _make_directory(parent: int) -> tuple:
         os.close(directory)
         raise
     return directory, name
+
+
+def _chmod_handle(handle: int, mode: int) -> None:
+    """chmod the directory an O_PATH ``handle`` holds (fchmod refuses one)."""
+    if _O_PATH != os.O_RDONLY and os.path.isdir("/proc/self/fd"):
+        os.chmod(f"/proc/self/fd/{handle}", mode)
+    else:
+        os.fchmod(handle, mode)
+
+
+def _reopen(handle: int) -> int:
+    """A descriptor to read the directory ``handle`` holds: the same one."""
+    if _O_PATH == os.O_RDONLY or not os.path.isdir("/proc/self/fd"):
+        return os.dup(handle)
+    directory = os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_DIRECTORY)
+    if _identity(os.fstat(directory)) != _identity(os.fstat(handle)):
+        os.close(directory)
+        raise FileOpError("the upload directory changed; try again")
+    return directory
 
 
 def _remove_directory(parent: int, name: str, directory: int, fd: int | None = None) -> None:

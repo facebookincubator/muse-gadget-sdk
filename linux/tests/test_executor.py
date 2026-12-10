@@ -294,6 +294,35 @@ def test_releasing_an_executor_lets_go_of_its_writes(tmp_path, release):
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
+def test_a_low_descriptor_limit_still_lets_writes_finish(ex, tmp_path):
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if len(os.listdir("/proc/self/fd")) > 24:
+        pytest.skip("too many descriptors already open for a limit of 64")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+    try:
+        for n in range(20):
+            started = ex.run("file.write", {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})
+            assert started["ok"], (n, started)
+        done = ex.run("file.write", {"path": str(tmp_path / "f19"), "data_b64": "aGk=", "offset": 2,
+                                     "final": True})
+        assert done["ok"], done
+        assert (tmp_path / "f19").read_bytes() == b"hihi"
+        held = [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+        assert len(held) <= 64 // 2 // 3
+    finally:
+        ex.close()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_a_write_whose_descriptors_never_came_back_is_not_acknowledged(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_received", lambda channel: None)
+    result = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
+    assert not result["ok"] and "start again" in result["error"]
+
+
 def test_a_continuation_with_bad_data_can_be_sent_again(ex, tmp_path):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]

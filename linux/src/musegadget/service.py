@@ -127,6 +127,9 @@ class Service:
     # One waiting request at a time per chat: Muse's replies don't name the
     # message they answer, so two waits on one chat would take each other's.
     _reply_waits: dict[str, tuple[asyncio.Lock, int]] = field(default_factory=dict, init=False, repr=False)
+    # The pairing the loop last ran with, or rotated to: any other one is
+    # another owner (unpaired, paired again).
+    _pairing_seen: dict | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -145,6 +148,10 @@ class Service:
         token_rejected = False
         while not self._stop.is_set():
             pairing = config.load_json(config.PAIRING_FILE)
+            if pairing != self._pairing_seen:
+                if self._pairing_seen is not None:
+                    await self._owner_changed()
+                self._pairing_seen = pairing
             if not pairing:
                 log.info("not paired; run `musegadget pair` to set up")
                 await self._sleep(UNPAIRED_POLL_S)
@@ -202,6 +209,13 @@ class Service:
                      else backoff.next_delay())
             log.info("reconnecting in %.0fs", delay)
             await self._sleep(delay)
+
+    async def _owner_changed(self) -> None:
+        """Another owner, or none: nothing of the last one's stays with the
+        executor (unfinished uploads go, their directories removed)."""
+        close = getattr(self.executor, "close", None)
+        if callable(close):
+            await asyncio.to_thread(close)
 
     def describe(self) -> DeviceDescription:
         """Describe the device to register with Muse for each session."""
@@ -312,6 +326,7 @@ class Service:
                     log.warning("pairing changed while its token rotated; not saving the rotated one")
                     return None   # the loop reads the pairing there is now
                 config.save_json(config.PAIRING_FILE, rotated)
+                self._pairing_seen = rotated   # the same owner
             log.info("device token rotated")
             return rotated
         if status == 401:

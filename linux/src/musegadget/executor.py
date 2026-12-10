@@ -64,8 +64,37 @@ SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Held while a file.write chunk runs (Executor.file_op).
 _FILE_WRITES = threading.Lock()
 # Writes one Executor keeps in progress at once; past this, the oldest is
-# discarded (fileops removes its directory).
+# discarded (fileops removes its directory). Each holds 3 descriptors, so
+# fewer under a low descriptor limit (_upload_cap).
 _MAX_UPLOADS = 64
+# Descriptors a chunk needs while it runs (its socket pair, the child's
+# pipes, the drop child for an eviction), kept free for any write to finish.
+_CHUNK_FDS = 16
+
+
+def _upload_cap() -> int:
+    """Uploads to hold at once: at most half the descriptor limit, so the
+    rest of the service and the next chunk always have descriptors."""
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except (ImportError, OSError, ValueError):
+        return _MAX_UPLOADS
+    if soft < 0 or soft == getattr(resource, "RLIM_INFINITY", -1):
+        return _MAX_UPLOADS
+    return max(1, min(_MAX_UPLOADS, soft // 2 // 3))
+
+
+def _free_fds() -> int | None:
+    """Descriptors this process can still open, where it can tell."""
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        if soft < 0 or soft == resource.RLIM_INFINITY:
+            return None
+        return soft - len(os.listdir("/proc/self/fd"))
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 @dataclass
@@ -362,6 +391,7 @@ class Executor:
             first = False   # the child refuses it
         current = self._uploads.get(key)
         held, replaces = (None, current) if first else (current, None)
+        self._make_room(keep=current)
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.REPLACES, fileops.KEEP_SOCKET, fileops.RETRY)}
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -383,11 +413,16 @@ class Executor:
             # directory).
             self._forget(key)
             self._uploads[key] = kept
-            while len(self._uploads) > _MAX_UPLOADS:
+            while len(self._uploads) > _upload_cap():
                 self._discard(self._uploads.popitem(last=False)[1])
         elif first:
             if isinstance(result, dict) and result.get("ok"):
                 self._forget(key)   # written in one chunk, over the old write
+                payload = result.get("payload")
+                if isinstance(payload, dict) and payload.get("complete") is False:
+                    # Started, but its descriptors never came back: its next
+                    # chunk would find no write.
+                    return error("the write could not be kept for its next chunk; start again at offset 0")
             # Refused: the write in progress, if any, goes on.
         elif held is not None and not retry and (params.get("final") or not result.get("ok")):
             # Published, discarded or failed: the child removed its directory.
@@ -395,6 +430,18 @@ class Executor:
             # sent again.
             self._forget(key)
         return result
+
+    def _make_room(self, keep) -> None:
+        """Discard the oldest uploads (not ``keep``) while too few descriptors
+        are free for a chunk to run."""
+        while True:
+            free = _free_fds()
+            if free is None or free >= _CHUNK_FDS:
+                return
+            oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
+            if oldest is None:
+                return
+            self._discard(self._uploads.pop(oldest))
 
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress: their descriptors are closed and

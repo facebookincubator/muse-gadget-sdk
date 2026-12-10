@@ -475,16 +475,22 @@ def test_a_setgid_directory_repaired_for_a_nonmember_keeps_its_group_or_refuses(
     target = project / "job.sh"
     target.write_bytes(b"old")
     target.chmod(0o770)
-    mkdir, fchmod, fchown = os.mkdir, os.fchmod, os.fchown
+    mkdir, chmod, fchmod, fchown = os.mkdir, os.chmod, os.fchmod, os.fchown
 
     def acl_mkdir(path, mode=0o777, *, dir_fd=None):
         mkdir(path, mode, dir_fd=dir_fd)
-        os.chmod(path, 0o2600, dir_fd=dir_fd)
+        chmod(path, 0o2600, dir_fd=dir_fd)
 
+    # As for an account outside the directory's group: chmod drops setgid.
     def nonmember_fchmod(fd, mode):
         if stat.S_ISDIR(os.fstat(fd).st_mode):
             mode &= ~stat.S_ISGID
         fchmod(fd, mode)
+
+    def nonmember_chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
+        if stat.S_ISDIR(os.stat(path, dir_fd=dir_fd).st_mode):
+            mode &= ~stat.S_ISGID
+        chmod(path, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
 
     def nonmember_fchown(fd, uid, gid):
         if gid == others[0] and not member:
@@ -492,6 +498,7 @@ def test_a_setgid_directory_repaired_for_a_nonmember_keeps_its_group_or_refuses(
         fchown(fd, uid, gid)
     monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
     monkeypatch.setattr(fileops.os, "fchmod", nonmember_fchmod)
+    monkeypatch.setattr(fileops.os, "chmod", nonmember_chmod)
     monkeypatch.setattr(fileops.os, "fchown", nonmember_fchown)
     request = request_for(target, overwrite=True)
     if member:
@@ -520,6 +527,22 @@ def test_a_partial_a_default_acl_makes_read_only_still_takes_its_next_chunk(tmp_
     service.send(request_for(target, final=False))
     assert service.send(request_for(target, offset=8))["complete"]
     assert target.read_bytes() == b"contentscontents"
+
+
+def test_a_directory_a_default_acl_leaves_unreadable_still_takes_writes(tmp_path, service, monkeypatch):
+    # A default ACL of u::-wx: the new upload directory can't be opened to
+    # read until its owner's permissions are given back.
+    mkdir = os.mkdir
+
+    def acl_mkdir(path, mode=0o777, *, dir_fd=None):
+        mkdir(path, mode, dir_fd=dir_fd)
+        os.chmod(path, 0o300, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", acl_mkdir)
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

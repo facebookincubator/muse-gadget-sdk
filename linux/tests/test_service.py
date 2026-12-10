@@ -872,6 +872,50 @@ def test_select_vm_without_a_default_takes_the_first():
     assert service_module.select_vm(named, "vm-named") is named[0]
 
 
+@pytest.mark.parametrize("then", ["unpaired", "paired_again", "reconnect"])
+def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, then):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    seen = []
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            if then == "unpaired":
+                return Outcome.UNPAIRED, 0.0
+            if then == "paired_again":
+                config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "b"})
+            return Outcome.CLOSED, 0.0
+
+        async def sleep(delay):
+            # Paired again during the session: the loop reads the new pairing
+            # after this delay, and the next delay comes after its session.
+            seen.append(sorted(p.name for p in files.iterdir()))
+            if then != "paired_again" or len(seen) == 2:
+                service.stop()
+
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(scenario())
+    held = [name for name in seen[-1] if name.startswith(".musegadget-")]
+    if then == "reconnect":
+        assert held   # the same owner: the write goes on
+    else:
+        assert not held and not executor._uploads
+
+
 def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
     # The Muse's unpair (or a revoked token) for the pairing a session ran with: its owner's state goes. Paired again
     # meanwhile: the new owner's stays.
