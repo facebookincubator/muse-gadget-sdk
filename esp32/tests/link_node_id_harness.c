@@ -259,7 +259,8 @@ static void test_unstored_credentials(void) {
     expect("", "unstored credentials");
     CHECK(!identity_paired_node_id()[0], "unstored credentials used under %s", identity_paired_node_id());
     // Gone (the unpair): not set up, the device offers its own.
-    CHECK(config_erase_key("access_token") && config_erase_key("refresh_token"), "unpair");
+    CHECK(config_erase_key("access_token") && config_erase_key("refresh_token") && config_erase_key("setup_complete"),
+          "unpair");
     (void)identity_refresh_node_id();
     expect(SETUP_ID, "unstored credentials gone");
 #endif
@@ -301,6 +302,17 @@ static void test_unreadable_stored_id(void) {
     expect("", "the id while the journal's marker can't be read");
     s_read_fails = NULL;
     config_erase_key("rp_open");
+    // Set up with none stored and tokens that can't be read: no proof it's unset, so no id either.
+    unstored_setup();
+    s_read_fails = "access_token";
+    s_read_fail_times = 0;
+    boot();
+#ifdef HOME_LINK
+    expect(SETUP_ID, "unreadable tokens on a Home Link build");   // its own id, as with readable ones
+#else
+    expect("", "the setup id for unreadable tokens");
+#endif
+    s_read_fails = NULL;
     // One stored empty (a torn write) is no id either, never the setup id in its place.
     other_setup();
     config_set_str("node_id", "");

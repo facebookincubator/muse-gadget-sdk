@@ -1055,6 +1055,8 @@ static void test_stored_node_id(void)
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_SETUP_COMPLETE, id) < 0);   /* no flag: no id named, never a guess */
 	c.node_id = "acme-123";   /* a board's own id: always that */
 	CHECK(mgls_stored_node_id(&c, 0, id) == 8 && strcmp(id, "acme-123") == 0);
+	/* A set committed under the derived id keeps it when a later build names the board itself. */
+	CHECK(mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, id) == 13 && strcmp(id, "gadget-abcdef") == 0);
 	c.node_id = NULL;
 	c.bd_addr = NULL;
 	CHECK(mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, id) < 0);   /* nothing to name it by */

@@ -1316,8 +1316,15 @@ static void reboot_handles_each_state(void) {
     // A new setup on that boot uses its own pair; one that fails puts the withheld pair back, still withheld.
     CHECK(config_reprovision_begin() && config_set_str("access_token", "access-2") && !config_credentials_withheld(),
           "a new setup's own pair withheld");
+    char at[32], rt[32];
+    CHECK(!config_get_token_pair(at, sizeof(at), rt, sizeof(rt)), "the withheld pair read as the committed one");
     CHECK(config_reprovision_rollback() && config_credentials_withheld() && !strcmp(value_of("access_token"), "access-1"),
           "a failed setup released the withheld pair");
+    // One that commits: its pair is the committed one.
+    CHECK(config_reprovision_begin() && config_set_str("refresh_token", "refresh-2")
+          && config_set_str("access_token", "access-2") && config_reprovision_commit(), "fixture");
+    CHECK(config_get_token_pair(at, sizeof(at), rt, sizeof(rt)) && !strcmp(at, "access-2") && !strcmp(rt, "refresh-2"),
+          "a committed setup's pair not read");
     // The next boot (the update kept by then, or rolled back) decides again: the unpair.
     s_image_pending = s_commit_fails = false;
     atomic_store(&s_ota_pending_verify, false);

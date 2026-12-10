@@ -235,18 +235,18 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 	static const char prefix[] = "gadget-";
 	size_t n;
 
-	if (cfg->node_id != NULL) {
-		n = strlen(cfg->node_id);
-		if (n > MGLS_ID_MAX) {
+	/* The set's own record first: committed under the derived id, it keeps it whatever the board names now. */
+	if (!(cred_flags & MGLS_CRED_GADGET_NODE)) {
+		if (cfg->node_id == NULL || (n = strlen(cfg->node_id)) > MGLS_ID_MAX) {
 			return -1;
 		}
 		memcpy(out, cfg->node_id, n + 1);
 		return (int)n;
 	}
-	if (cfg->bd_addr == NULL || !(cred_flags & MGLS_CRED_GADGET_NODE)) {
+	n = sizeof(prefix) - 1;
+	if (cfg->bd_addr == NULL || n + 6 > MGLS_ID_MAX) {
 		return -1;
 	}
-	n = sizeof(prefix) - 1;
 	memcpy(out, prefix, n);
 	for (int i = 0; i < 3; i++) {
 		hex_byte(&out[n + (size_t)i * 2], cfg->bd_addr[3 + i], 0);

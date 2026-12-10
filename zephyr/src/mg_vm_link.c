@@ -763,8 +763,13 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 		if (f.status == 200 && f.end_body) {
 			/* As the ESP32 (noise_control.cpp): a 200 that ends
 			 * the body ends the control stream; the client reports
-			 * closed and the session's re-ask reopens. */
+			 * closed and the session's re-ask reopens. Its inline
+			 * body's control messages count first (a last
+			 * link.unpaired among them). */
 			LOG_INF("mg.link: /link-control open");
+			if (f.body.n) {
+				ctrl_feed(f.body.p, f.body.n);
+			}
 			LOG_WRN("mg.link: the VM ended /link-control in its response");
 		} else if (f.status == 200) {
 			LOG_INF("mg.link: /link-control open");

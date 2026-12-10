@@ -1405,6 +1405,25 @@ static void test_vm_unpaired(void)
 		CHECK(!mg_setup_store_complete() && !mg_vm_session_is_open());
 		CHECK(mg_setup_store_load() == 0 && !mg_setup_store_complete());
 	}
+	/* One in the inline body of the 200 that ends /link-control: read before the end. */
+	{
+		static uint8_t c[128], m[256];
+		size_t n;
+		int len;
+
+		use_vector_commands();
+		connect_fresh(247, true, true, true);
+		hello(65536, 65536);
+		state(mg_session_state_open, 1);
+		n = control("{\"type\":\"event\",\"event\":\"node.unpaired\"}", c);
+		const struct mg_env_frame last = {.stream_id = 1, .kind = MG_ENV_RESPONSE, .status = 200,
+						  .body = {c, n}, .end_body = true};
+		len = mg_env_encode_response_message(&last, m, sizeof(m));
+		CHECK(len > 0);
+		send_frag(mg_session_data, m, len > 0 ? (size_t)len : 0);
+		host_advance(1);
+		CHECK(!mg_setup_store_complete());
+	}
 	/* Tokens rotated on the session (credentials_update) are the same setup's: its unpair still goes. */
 	use_vector_commands();
 	open_session(247, 65536);

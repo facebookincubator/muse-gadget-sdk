@@ -323,7 +323,9 @@ bool config_get_token_pair(char *access_token, size_t access_size, char *refresh
     if (atomic_load(&s_credentials_withheld)) return false;
     if (config_reprovision_open()) {
         // A journal is open (a re-setup, or a token update a failed write
-        // couldn't roll back yet): the committed pair is the one kept aside.
+        // couldn't roll back yet): the committed pair is the one kept aside,
+        // none while that's the pair boot withheld.
+        if (atomic_load(&s_journal_withheld)) return false;
         return config_get_str("rp_at", access_token, access_size)
                && config_get_str("rp_rt", refresh_token, refresh_size)
                && access_token[0] && refresh_token[0];

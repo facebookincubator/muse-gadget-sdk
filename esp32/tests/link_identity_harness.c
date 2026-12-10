@@ -84,6 +84,9 @@ config_key_lookup_t config_read_node_id(char *out, size_t size) {
 bool config_is_provisioned(void) {
     return find("access_token") >= 0 || find("auth_token") >= 0;
 }
+config_key_lookup_t config_key_lookup(const char *key) {
+    return find(key) >= 0 ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
+}
 
 static void erase(const char *key) {
     int i = find(key);

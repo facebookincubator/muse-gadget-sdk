@@ -321,12 +321,13 @@ typedef struct mgls {
 
 /* ---- API ---------------------------------------------------------------- */
 
-/* The node id a stored set is for (K's HKDF info, the id its tokens were issued for), from the set's flags: cfg's
- * node_id when given, else "gadget-" derived from bd_addr when the set has MGLS_CRED_GADGET_NODE. The device session
- * (mgds node_id()) and anything else naming the gadget use it while it holds that set; a new setup offers, and
- * commits, the derived "gadget-". The length, or -1: the set names no id (no flag: a set from before it, whose id
- * can't be known, or no set readable; erase it and set up again, never guess), no bd_addr, or a node_id over
- * MGLS_ID_MAX. */
+/* The node id a stored set is for (K's HKDF info, the id its tokens were issued for), from the set's flags: with
+ * MGLS_CRED_GADGET_NODE, "gadget-" derived from bd_addr (even if cfg now gives a node_id); without, cfg's node_id
+ * (a board's own id, which never changes under a set). The device session (mgds node_id()) and anything else naming
+ * the gadget use it while it holds that set; a new setup offers, and commits, the derived "gadget-". The length, or
+ * -1: no id named (no flag and no node_id: a set from before the flag, whose id can't be known; once it has loaded,
+ * erase it and set up again, never guess. A store that couldn't be read names none either, but erase nothing then:
+ * the next load reads it again), no bd_addr, or an id over MGLS_ID_MAX. */
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1]);
 
 /* Once at boot. cfg must stay valid (const, in flash) for the lifetime. MGLS_OK, or MGLS_E_CONFIG when a required
