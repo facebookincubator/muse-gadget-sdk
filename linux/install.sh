@@ -599,7 +599,7 @@ update_ca_certificates() {
 # the installer offers that for a compromised root still selected there. The
 # trust store check after it still decides.
 distrust_compromised_roots() {
-    local out found stale
+    local out found stale token
     if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
         return 0
     fi
@@ -609,7 +609,8 @@ distrust_compromised_roots() {
         warn "couldn't check $CA_CERTIFICATES_CONF for compromised root CAs."
         return 0
     fi
-    found="${out%%$'\t'*}" stale="${out#*$'\t'}"
+    found="${out%%$'\t'*}" out="${out#*$'\t'}"
+    stale="${out%%$'\t'*}" token="${out#*$'\t'}"
     if [ -n "$found" ]; then
         say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
         ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
@@ -617,7 +618,9 @@ distrust_compromised_roots() {
         # its trust store may still be connected through these roots, and an
         # install that fails after the repair must not leave it running.
         stop_service
-        if ! compromised_conf_lines apply; then
+        # Only the change you were shown: apply refuses a conf or store that
+        # changed since.
+        if ! compromised_conf_lines "apply:$token"; then
             warn "couldn't change $CA_CERTIFICATES_CONF."
             return 0
         fi
@@ -627,6 +630,10 @@ distrust_compromised_roots() {
         say "The system trust store still trusts $stale, which $CA_CERTIFICATES_CONF already deselects."
         ask "Rebuild the trust store (update-ca-certificates)?" || return 0
         stop_service
+        if ! compromised_conf_lines "same:$token"; then
+            warn "$CA_CERTIFICATES_CONF or the trust store changed meanwhile; not rebuilding it."
+            return 0
+        fi
     else
         return 0
     fi
@@ -642,12 +649,14 @@ distrust_compromised_roots() {
 # With "list", prints the names of the compromised roots that lines of
 # $CA_CERTIFICATES_CONF select, matched as the trust store check matches
 # them, then a tab and those of the ones it deselects that the system CA
-# bundle still has: nothing unless the bundle has every root it selects.
-# With "apply", puts a '!' in front of the selecting lines: a new file
-# beside it with the same bytes otherwise, owner, group and mode, renamed
-# over it only if it is still the file that was read, metadata included. A
-# line is only taken when every certificate in its file is a compromised
-# root: deselecting a file drops all of them.
+# bundle still has, then a tab and a token for the conf and the bundle as
+# read: no names unless the bundle has every compromised root in a file the
+# conf selects. With "apply:TOKEN", puts a '!' in front of the selecting
+# lines, if the token still matches: a new file beside it with the same
+# bytes otherwise, owner, group and mode, renamed over it only if it is
+# still the file that was read, metadata included. "same:TOKEN" only checks
+# the token. A line is only taken when every certificate in its file is a
+# compromised root: deselecting a file drops all of them.
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
@@ -657,6 +666,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 mode, conf, directory, bundle = sys.argv[1:5]
+mode, _, given = mode.partition(":")
 roots = [entry.split(" ", 2) for entry in sys.argv[5:]]
 PEM = rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$"
 
@@ -697,20 +707,47 @@ def compromised(path):
     return set().union(*found) if all(found) else set()
 
 
-def in_bundle():
-    # The compromised roots in the system CA bundle.
+def leading(der):
+    # The certificate in a TRUSTED CERTIFICATE block, which OpenSSL follows
+    # with its trust settings.
+    if len(der) < 2 or der[0] != 0x30:
+        return der
+    if der[1] < 0x80:
+        return der[:2 + der[1]]
+    size = der[1] & 0x7F
+    return der[:2 + size + int.from_bytes(der[2:2 + size], "big")] if 0 < size <= 4 else der
+
+
+def names_in(path):
+    # The compromised roots in the file at path, whatever else it holds.
+    if not os.path.isfile(path):    # never wait on a FIFO
+        return set()
     try:
-        with open(bundle, "rb") as pem:
-            blocks = re.findall(PEM, pem.read(), re.M | re.S)
+        with open(path, "rb") as pem:
+            text = pem.read()
     except OSError:
         return set()
     found = set()
-    for block in blocks:
+    for block in re.findall(rb"^-----BEGIN (?:TRUSTED )?CERTIFICATE-----\r?$(.*?)"
+                            rb"^-----END (?:TRUSTED )?CERTIFICATE-----\r?$", text, re.M | re.S):
         try:
-            found |= names_of(base64.b64decode(b"".join(block.split()), validate=True))
+            found |= names_of(leading(base64.b64decode(b"".join(block.split()), validate=True)))
         except ValueError:
             pass
     return found
+
+
+def identity(info):
+    return tuple(getattr(info, field) for field in
+                 ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_size", "st_mtime_ns", "st_ctime_ns"))
+
+
+def bundle_token():
+    try:
+        with open(bundle, "rb") if os.path.isfile(bundle) else open(os.devnull, "rb") as pem:
+            return repr(identity(os.fstat(pem.fileno()))).encode() + pem.read()
+    except OSError:
+        return b""
 
 
 with open(conf, "rb") as source:
@@ -728,12 +765,12 @@ if attributes or re.search(rb"[\x00\r\\\x0b\x0c]", data):
     # update-ca-certificates reads differently (its read loop keeps a CR,
     # drops a NUL and takes a backslash as an escape): leave the file to the
     # administrator.
-    if mode == "apply":
+    if mode != "list":
         sys.exit(1)
-    print("\t")
+    print("\t\t")
     sys.exit(0)
 lines = data.splitlines(keepends=True)
-selected, deselected, out = set(), set(), []
+selected, deselected, contained, out = set(), set(), set(), []
 for line in lines:
     # As update-ca-certificates reads it: each whole line (its read loop
     # drops a last one without a newline) that is not empty and does not
@@ -745,22 +782,28 @@ for line in lines:
             deselected |= compromised(directory.encode() + b"/" + entry[1:].strip(b" \t"))
         else:
             found = compromised(directory.encode() + b"/" + entry)
+            contained |= names_in(directory.encode() + b"/" + entry)
     selected |= found
     out.append(b"!" + line if found else line)
-# Only when the conf and the store agree: a compromised root the conf
-# selects but the store lacks is an edit not yet applied, and a rebuild
-# would apply it and the conf's other edits too. Then the check decides.
-present = in_bundle()
-agree = not selected - present
+# Only when the conf and the store agree: a compromised root in a file the
+# conf selects (even beside other roots) but the store lacks is an edit not
+# yet applied, and a rebuild would apply it and the conf's other edits too.
+# Then the check decides.
+present = names_in(bundle.encode())
+agree = not contained - present
+token = hashlib.sha256(repr(identity(read_as)).encode() + data + bundle_token()).hexdigest()
+if mode != "list" and given != token:   # not what you were shown
+    sys.exit(1)
 
 
 def same(a, b):
     # The same file, with the same contents, owner, mode and attributes
     # (a change to any of them changes its ctime).
-    return all(getattr(a, field) == getattr(b, field) for field in
-               ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_size", "st_mtime_ns", "st_ctime_ns"))
+    return identity(a) == identity(b)
 
 
+if mode == "same":
+    sys.exit(0 if agree else 1)
 if mode == "apply":
     if not selected or not agree or not stat.S_ISREG(os.lstat(conf).st_mode):   # such as a symbolic link
         sys.exit(1)
@@ -782,9 +825,9 @@ if mode == "apply":
         os.unlink(new)
         sys.exit(1)
 elif agree:
-    print(", ".join(sorted(selected)) + "\t" + ", ".join(sorted(deselected & present)))
+    print(", ".join(sorted(selected)) + "\t" + ", ".join(sorted(deselected & present)) + "\t" + token)
 else:
-    print("\t")
+    print("\t\t")
 EOF
 }
 

@@ -1135,18 +1135,20 @@ def bullseye_store(tmp_path, g3=None):
     return conf, store
 
 
-def distrust_then_check(tmp_path, conf, store, *, answer=True, distrust_python=None):
+def distrust_then_check(tmp_path, conf, store, *, answer=True, distrust_python=None, while_asked=":",
+                        bundles=None):
     """distrust_compromised_roots, answering ``answer``, then the check before downloads.
 
-    ``distrust_python`` is the system Python the first step alone gets."""
+    ``distrust_python`` is the system Python the first step alone gets; ``while_asked`` runs
+    while the prompt is open; ``bundles`` stand in for CA_BUNDLES (the store by default)."""
     python = f"SYSTEM_PYTHON={shlex.quote(str(distrust_python))}" if distrust_python else ":"
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
                f"UPDATE_CA_CERTIFICATES={shlex.quote(str(tmp_path / 'bin' / 'update-ca-certificates'))}; "
-               f"ask() {{ {'true' if answer else 'false'}; }}; chown() {{ :; }}; "
+               f"ask() {{ {while_asked}; {'true' if answer else 'false'}; }}; chown() {{ :; }}; "
                f'checked_python="$SYSTEM_PYTHON"; {python}; distrust_compromised_roots; '
                f'SYSTEM_PYTHON="$checked_python"; ')
-    return check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=prelude)
+    return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
 
 
 @pytest.mark.parametrize("g3", ["published", "reissued"])
@@ -1366,6 +1368,44 @@ def test_a_conf_whose_mode_changes_while_being_repaired_keeps_it(tmp_path):
     assert result.returncode == 78, result.stdout + result.stderr
     assert oct(conf.stat().st_mode & 0o777) == "0o640" and conf.read_text() == BULLSEYE_CONF
     assert "couldn't change" in result.stderr and not (tmp_path / "update-calls").exists()
+
+
+def test_a_pending_file_with_a_compromised_root_beside_others_blocks_the_repair(tmp_path):
+    # The store has Comodo; an edit not yet applied selects a file holding G3 and another
+    # root. A rebuild would put G3 in the store, so nothing is touched and the check decides.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    g3 = published_roots()["emSign ECC Root CA - G3"]
+    (tmp_path / "share" / "mozilla" / "Mixed.crt").write_text(g3 + self_signed_ca("Other"))
+    pending = conf.read_text() + "mozilla/Mixed.crt\n"
+    conf.write_text(pending)
+    result = distrust_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert "Deselected" not in result.stdout and not (tmp_path / "update-calls").exists()
+    assert conf.read_text() == pending and g3.strip() not in store.read_text()
+
+
+def test_the_repair_applies_only_what_the_prompt_showed(tmp_path):
+    # The prompt names Comodo (G3 is already deselected); an administrator selects G3 again
+    # while it is open. The installer changes nothing rather than deselect a root it didn't name.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    reselect = f"printf '%s' {shlex.quote(BULLSEYE_CONF)} > {shlex.quote(str(conf))}"
+    result = distrust_then_check(tmp_path, conf, store, while_asked=reselect)
+    assert result.returncode == 78
+    assert "still trusts Comodo AAA Services root, which" in result.stdout
+    assert "couldn't change" in result.stderr and conf.read_text() == BULLSEYE_CONF
+    assert not (tmp_path / "update-calls").exists()
+
+
+def test_a_bundle_that_is_a_fifo_does_not_hang_the_repair(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    fifo = tmp_path / "fifo.crt"
+    os.mkfifo(fifo)
+    result = distrust_then_check(tmp_path, conf, store, bundles=[fifo, store])
+    assert result.returncode == 78 and not (tmp_path / "update-calls").exists()
 
 
 def test_a_conf_with_a_nul_is_left_alone(tmp_path):
