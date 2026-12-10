@@ -804,7 +804,7 @@ def test_a_swap_with_this_account_s_own_group_is_refused_on_a_group_mount(tmp_pa
     assert target.stat().st_gid == others[0]   # never this account's own group
 
 
-@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT, errno.EMLINK])
+@pytest.mark.parametrize("refusal", [errno.EACCES, errno.EPERM, errno.EDQUOT, errno.EMLINK, errno.ENOSPC])
 def test_a_target_that_refuses_directories_still_takes_writes(tmp_path, service, monkeypatch, refusal):
     # Some FUSE, NFS or quota setups let files be made but not directories.
     def no_directories(path, mode=0o777, *, dir_fd=None):
@@ -847,6 +847,43 @@ def test_dropping_a_write_tells_a_failed_removal_from_one_already_gone(tmp_path,
     monkeypatch.setattr(fileops.os, "rmdir", rmdir)
     assert fileops._drop(upload) is True and not leftovers(tmp_path)
     assert fileops._drop(upload) is True   # already gone
+
+
+def test_a_zero_byte_write_on_a_full_disk_still_lands(tmp_path, service, monkeypatch):
+    # A directory needs a data block, an empty file doesn't.
+    def full(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+    monkeypatch.setattr(fileops.os, "mkdir", full)
+    target = tmp_path / "empty"
+    assert service.send(request_for(target, data_b64=""))["complete"]
+    assert target.read_bytes() == b""
+    assert not leftovers(tmp_path)
+
+
+@pytest.mark.parametrize("mode,writes", [(0o700, True), (0o1777, True), (0o770, False), (0o777, False)])
+def test_the_file_is_made_in_the_target_only_where_nobody_else_can_rename(tmp_path, service, monkeypatch,
+                                                                          mode, writes):
+    # The fallback that makes the file in the target (here: directories
+    # refused) can't stop another account swapping it before the publish,
+    # so it is used only where no other account can rename there.
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target_dir.chmod(mode)
+
+    def no_directories(path, m=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    target = target_dir / "new"
+    if writes:
+        assert service.send(request_for(target))["complete"]
+        assert target.read_bytes() == b"contents"
+    else:
+        with pytest.raises(fileops.FileOpError, match="another account can rename") as refused:
+            service.send(request_for(target))
+        assert not isinstance(refused.value, fileops.NotWritten)
+        assert "refuses a staging directory" in str(refused.value)
+        assert not target.exists()
+    assert not leftovers(target_dir)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

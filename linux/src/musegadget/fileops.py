@@ -94,7 +94,22 @@ class NotWritten(FileOpError):
 
 
 class _NoPrivateDirectory(Exception):
-    """The staging directory can't be made usable here (see _FLAT_NAME)."""
+    """The staging directory can't be made usable here (see _FLAT_NAME); the
+    message says why."""
+
+
+def _flat_directory(parent: int, why: str) -> tuple:
+    """The target directory as the write's own, for a file made there as main
+    made it: only where no other account can rename in it (this account's or
+    root's, and not writable by group or others unless sticky). Elsewhere
+    another account could swap the file between its hash and its publish,
+    which no check by name can prevent, so the write is refused."""
+    info = os.fstat(parent)
+    shared = info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & stat.S_ISVTX
+    if info.st_uid not in (os.geteuid(), 0) or shared:
+        raise FileOpError(f"can't write here safely: {why}, and another account can rename "
+                          "files in this directory")
+    return os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
 
 
 def _flat(name: str) -> bool:
@@ -141,7 +156,8 @@ def _probe_group(parent: int) -> int:
 # A staging directory refused where files can still be made (some FUSE, NFS
 # or quota setups): the file is then made in the target, as main made it.
 _NO_DIRECTORIES = frozenset({errno.EACCES, errno.EPERM, errno.ENOTSUP,
-                             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT, errno.EMLINK})
+                             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.EDQUOT, errno.EMLINK,
+                             errno.ENOSPC})
 
 
 def _make_directory(parent: int, group: int) -> tuple:
@@ -152,7 +168,8 @@ def _make_directory(parent: int, group: int) -> tuple:
         os.mkdir(name, 0o700, dir_fd=parent)
     except OSError as exc:
         if exc.errno in _NO_DIRECTORIES:
-            raise _NoPrivateDirectory() from None
+            raise _NoPrivateDirectory(f"this directory refuses a staging directory "
+                                      f"({errno.errorcode.get(exc.errno, exc.errno)})") from None
         raise
     finally:
         os.umask(umask)
@@ -278,7 +295,8 @@ def _open_to_read(parent: int, name: str, handle: int, info: os.stat_result) -> 
             raise FileOpError("the upload directory changed; try again")
         return directory
     if not (_O_PATH != os.O_RDONLY and os.path.isdir("/proc/self/fd")) and not info.st_mode & stat.S_IXUSR:
-        raise _NoPrivateDirectory()
+        raise _NoPrivateDirectory("a staging directory can't be used here (no /proc, and a default "
+                                  "ACL gives its owner neither read nor search)")
     _chmod_handle(handle, 0o700 | (info.st_mode & stat.S_ISGID))
     return _reopen(handle)
 
@@ -489,8 +507,8 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
         group = _probe_group(parent)
         try:
             directory, name = _make_directory(parent, group)
-        except _NoPrivateDirectory:
-            directory, name = os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
+        except _NoPrivateDirectory as exc:
+            directory, name = _flat_directory(parent, str(exc))
         try:
             writer = [_create(directory, name)]
         except OSError as exc:
@@ -500,7 +518,8 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
                 raise
             # The staging directory took the last inode the file needed: with
             # it gone, the file is made in the target, as main made it.
-            directory, name = os.dup(parent), f".musegadget-{secrets.token_hex(8)}.partial"
+            directory, name = _flat_directory(parent, "the staging directory took the last inode "
+                                                      "the file needed")
             try:
                 writer = [_create(directory, name)]
             except BaseException:
