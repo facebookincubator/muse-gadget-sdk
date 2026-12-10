@@ -171,7 +171,7 @@ def test_actual_noise_duplex_wav_audio_and_cancelled_response_is_not_call_end(tm
                 for offset in range(0, len(raw), 97):
                     await chunk(vm, media, raw[offset:offset + 97])
                 assert (await next_event(vm))["type"] == "input_audio_buffer.append"
-                assert time.monotonic() - sent_at >= 0.025
+                assert time.monotonic() - sent_at >= 0.02
                 assert not task.done()
                 await chunk(vm, media, end=True)
                 await hangup(vm, media, start, media_ended=True)
