@@ -37,7 +37,8 @@
  * a snapshot into a buffer past 64 KB, and partial display buffers with room
  * for 65536 rows or more or a stride the header can't take (LVGL draws their
  * areas with an automatic one), and a rotated display's buffers laid out for
- * it. A display refused new buffers keeps its own.
+ * it, and a buffer's own stride when it's drawn in DIRECT mode. A display
+ * refused new buffers keeps its own.
  * Then the way the UI meets it: an object much larger than the screen inside a
  * scaled-down parent gets a transform layer as large as itself. Unpatched,
  * clearing that layer writes far past its buffer (AddressSanitizer stops it,
@@ -157,7 +158,7 @@ static void caller_memory(void)
     check(lv_draw_buf_init(&buf, 65537, 1, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO, mem, sizeof mem) == LV_RESULT_INVALID,
           "lv_draw_buf_init: a width past the header's 16 bits is refused");
     check(lv_draw_buf_init(&buf, 2, 65537, LV_COLOR_FORMAT_A8, 65536, mem, 65536) == LV_RESULT_INVALID,
-          "lv_draw_buf_init: a size that wraps 32 bits is refused");
+          "lv_draw_buf_init: a shape whose size wraps 32 bits is refused");
     check(lv_draw_buf_init(&buf, 100, 2, LV_COLOR_FORMAT_RGB565, 100, mem, 200) == LV_RESULT_INVALID,
           "lv_draw_buf_init: a stride shorter than a row is refused");
     check(lv_draw_buf_init(&buf, 100, 2, LV_COLOR_FORMAT_RGB565A8, 201, mem, 603) == LV_RESULT_INVALID,
@@ -498,6 +499,36 @@ static void rotated(lv_display_t *main_disp)
     }
 }
 
+/* A partial buffer given its own stride, then drawn in DIRECT mode: its rows stay at that stride, as
+ * the controller reads them. */
+static void ready_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
+{
+    (void)area;
+    (void)px;
+    lv_display_flush_ready(disp);
+}
+
+static void kept_stride(lv_display_t *main_disp)
+{
+    static uint8_t buf[12 * 2] __attribute__((aligned(64)));
+    memset(buf, 0xAA, sizeof buf);
+    lv_display_t *d = lv_display_create(4, 2);
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(d, ready_flush);
+    lv_display_set_buffers_with_stride(d, buf, NULL, sizeof buf, 12, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_render_mode(d, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_obj_t *scr = lv_display_get_screen_active(d);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0xff0000), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_invalidate(scr);
+    lv_refr_now(d);
+    uint16_t second_row;
+    memcpy(&second_row, buf + 12, 2);
+    check(lv_display_get_buf_active(d)->header.stride == 12 && second_row == 0xf800 && buf[8] == 0xAA,
+          "a buffer drawn in DIRECT mode keeps the stride it was given");
+    narrow_done(d, main_disp);
+}
+
 static void layer(lv_display_t *disp)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -567,6 +598,7 @@ int main(int argc, char **argv)
     RUN(narrow_strides, narrow_strides(disp));
     RUN(narrow_replacement, narrow_replacement(disp));
     RUN(rotated, rotated(disp));
+    RUN(kept_stride, kept_stride(disp));
     RUN(layer, layer(disp));
     RUN(short_image, short_image(disp));
 

@@ -43,11 +43,12 @@
 # compiles fixed copies of them too: the deprecated lv_snapshot_take_to_buf()
 # (src/draw/snapshot/lv_snapshot.c) passed its buffer's size as a stride and
 # ignored the result, and now starts with LV_STRIDE_AUTO and checks it; a
-# partial display buffer (src/display/lv_display.c) took its height from its
-# size and the caller's stride, which LVGL then ignores to draw each area with
-# an automatic one, and is now described with that stride and a height the
-# header holds. Both take the same buffers as before, and a display keeps its
-# buffers when it's handed ones lv_draw_buf_init() refuses. lv_draw_buf_reshape()
+# display's buffers (src/display/lv_display.c) were described with the
+# display's width and a height from their size, which LVGL never draws with
+# (each use reshapes them), and are now described only as wide and high as
+# their stride and size hold. Both take the same buffers as before, and a
+# display keeps its buffers when it's handed ones lv_draw_buf_init() refuses
+# (or a full-screen one whose stride holds no row of either side). lv_draw_buf_reshape()
 # refuses a buffer of no known format, as a refused lv_draw_buf_init() leaves
 # one.
 # lv_draw_buf_adjust_stride() refuses RGB565A8, whose alpha plane it would
@@ -69,7 +70,7 @@ set(MUSE_LVGL_DRAW_BUF_FIX_SHA256 "93d0ff7af3397258e5648d7c3fc71bcc63ccb5b6a2723
 # sha256 of the fixed lv_snapshot.c and lv_display.c: 9.6.0's with the edits in
 # muse_lvgl_snapshot_fix_text() and muse_lvgl_display_fix_text().
 set(MUSE_LVGL_SNAPSHOT_FIX_SHA256 "9db14154922af1533e8870e395da396feba8a24494704b08d0c9c769f1a436d1")
-set(MUSE_LVGL_DISPLAY_FIX_SHA256 "652985ed3ed4e2cc1befd1a2ea5ea7084126effbdde97189cc7f8e3e6f0eb58b")
+set(MUSE_LVGL_DISPLAY_FIX_SHA256 "834aea321cb09c7f62d8d4d68e779cfc2597ac9fa75bd5efd72c0303bef99bed")
 # The files fixed copies are compiled for, from the root of LVGL's tree.
 set(MUSE_LVGL_DRAW_BUF_FIX_SOURCES src/draw/lv_draw_buf.c src/draw/snapshot/lv_snapshot.c src/display/lv_display.c)
 set(MUSE_LVGL_DRAW_BUF_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
@@ -311,53 +312,45 @@ function(muse_lvgl_snapshot_fix_text code out_var)
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 
-# Rewrites lv_display.c's text (code) into out_var: a partial buffer is
-# described with the stride LVGL draws its areas with (an automatic one, from
-# its size, whatever the caller's: rows of the display's width, or of its
-# height when only those fit, as a quarter-turn rotation draws) and a height
-# the header holds (the display's past 65535 rows); a full-screen buffer laid
-# out for the display rotated a quarter turn is described that way; and the
-# display takes new buffers only once lv_draw_buf_init() accepts them, keeping
-# the ones it has otherwise.
+# Rewrites lv_display.c's text (code) into out_var. The display's buffers are
+# reshaped to what they draw before each use (refr_area()): a partial one from
+# its size alone, a full-screen one with its stride when the caller gave one,
+# rows of the display's width or, turned a quarter, of its height. So they're
+# described with the caller's stride (an automatic one where a partial buffer's
+# can't be held), only as wide and as high as that stride and their size hold;
+# a full-screen buffer whose stride can't hold a row of either side is
+# refused. The display takes new buffers only once lv_draw_buf_init() accepts
+# them, keeping the ones it has otherwise.
 function(muse_lvgl_display_fix_text code out_var)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
-        h = buf_size / stride;
-        LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
-    }
-    else {
         LV_CHECK_ARG_FORMAT_MSG(stride * h <= buf_size, return, "%s mode requires screen sized buffer(s)",
                                 render_mode == LV_DISPLAY_RENDER_MODE_FULL ? "FULL" : "DIRECT");
     }
+
+    lv_draw_buf_init(&disp->_static_buf1, w, h, cf, stride, buf1, buf_size);
 ]=] [=[
-        h = buf_size / stride;
-        LV_CHECK_ARG_MSG(h, return, "the buffer is too small");
-        /*Each area is drawn after reshaping the buffer to it with an automatic stride (refr_area()), so
-         *describe it with that one: rows of the display's width or, rotated a quarter turn, of its
-         *height (the widest area either way), as many as the header holds*/
-        stride = lv_draw_buf_width_to_stride(w, cf);
-        if(stride > buf_size) {
-            w = (uint32_t)lv_display_get_original_vertical_resolution(disp);
-            stride = lv_draw_buf_width_to_stride(w, cf);
-        }
-        if(stride == 0 || stride > buf_size) {
-            LV_LOG_WARN("The buffer is smaller than a row");
-            return;
-        }
-        h = buf_size / stride;
-        if(h > 0xFFFF) h = LV_MIN((uint32_t)lv_display_get_original_vertical_resolution(disp), 0xFFFFu);
-    }
-    else {
         LV_CHECK_ARG_FORMAT_MSG(stride * h <= buf_size, return, "%s mode requires screen sized buffer(s)",
                                 render_mode == LV_DISPLAY_RENDER_MODE_FULL ? "FULL" : "DIRECT");
-        /*A framebuffer laid out for the display rotated a quarter turn has rows of its height, and LVGL
-         *draws it so (refr_area()): describe it that way*/
-        if(stride < lv_draw_buf_width_to_stride(w, cf) && stride >= lv_draw_buf_width_to_stride(h, cf) &&
-           (uint64_t)stride * w <= buf_size) {
-            uint32_t rows = w;
-            w = h;
-            h = rows;
-        }
     }
+
+    /*Each use reshapes the buffer to what it draws (refr_area()): a partial one from its size alone, a
+     *full-screen one with this stride when it's given, rows of the display's width or, turned a quarter,
+     *of its height. So keep the stride (an automatic one where a partial buffer's can't be held), with a
+     *width and a height the stride, the size and the header hold*/
+    uint32_t bpp = lv_color_format_get_bpp(cf);
+    uint32_t ver = (uint32_t)lv_display_get_original_vertical_resolution(disp);
+    if(render_mode == LV_DISPLAY_RENDER_MODE_PARTIAL && stride > 0xFFFF) {
+        stride = lv_draw_buf_width_to_stride(w, cf);
+    }
+    if(render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL && (uint64_t)stride * 8 < (uint64_t)LV_MIN(w, ver) * bpp) {
+        LV_LOG_WARN("A row of the display doesn't fit in a %" LV_PRIu32 "-byte stride", stride);
+        return;
+    }
+    if(bpp && (uint64_t)w * bpp > (uint64_t)stride * 8) w = (uint32_t)(((uint64_t)stride * 8) / bpp);
+    if(stride && h > buf_size / stride) h = buf_size / stride;
+    if(h > 0xFFFF) h = LV_MIN(ver, 0xFFFFu);
+
+    lv_draw_buf_init(&disp->_static_buf1, w, h, cf, stride, buf1, buf_size);
 ]=] "edit 1 of lv_display.c" code)
     muse_lvgl_draw_buf_fix_once("${code}" [=[
     lv_draw_buf_init(&disp->_static_buf1, w, h, cf, stride, buf1, buf_size);
@@ -369,6 +362,7 @@ function(muse_lvgl_display_fix_text code out_var)
     /*Shaped aside first: buffers lv_draw_buf_init() refuses leave the display the ones it has*/
     lv_draw_buf_t new_buf1;
     lv_draw_buf_t new_buf2;
+    lv_memzero(&new_buf2, sizeof(new_buf2));
     if(lv_draw_buf_init(&new_buf1, w, h, cf, stride, buf1, buf_size) != LV_RESULT_OK ||
        (buf2 && lv_draw_buf_init(&new_buf2, w, h, cf, stride, buf2, buf_size) != LV_RESULT_OK)) {
         LV_LOG_WARN("Buffers refused: the display keeps its own");
@@ -436,8 +430,10 @@ function(muse_lvgl_draw_buf_fix_file lvgl_dir dir out_var)
             muse_lvgl_draw_buf_fix_text("${code}" code)
         elseif(part STREQUAL "snapshot")
             muse_lvgl_snapshot_fix_text("${code}" code)
-        else()
+        elseif(part STREQUAL "display")
             muse_lvgl_display_fix_text("${code}" code)
+        else()
+            message(FATAL_ERROR "LVGL draw buffer fix: no edits for ${rel}.")
         endif()
         string(TOUPPER "${part}" part)
         string(SHA256 fixed_sha "${code}")

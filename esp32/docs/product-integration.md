@@ -205,14 +205,15 @@ sources at the top of each component and one directory below), or if another
 component's target compiles LVGL's files. Don't link a prebuilt LVGL: neither
 fix would reach it, and the check can't see it.
 
-The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe,
-and an image whose `data_size` doesn't cover all of it (an indexed palette, an
+The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe, and
+an image whose `data_size` doesn't cover all of it (an indexed palette, an
 RGB565A8 alpha plane): give an RGB565A8 canvas a buffer from
 `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()` (one set with
 `lv_canvas_set_buffer()` isn't drawn), and declare an image's whole data.
 `lv_snapshot_take_to_buf()`, partial display buffers of any size or stride and
-buffers laid out for a display turned a quarter work as before (the build fixes `lv_snapshot.c` and `lv_display.c` for them),
-and a display handed buffers it can't take keeps its own.
+buffers laid out for a display turned a quarter work as before, keeping the
+stride they're given (the build fixes `lv_snapshot.c` and `lv_display.c` for
+them), and a display handed buffers it can't take keeps its own.
 
 ## Transport compatibility
 

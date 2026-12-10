@@ -19,9 +19,9 @@
 # components/, a renamed fork), would build unfixed, so the build stops
 # instead. A component holds LVGL when its directory, or a directory one level
 # below it, has LVGL's src/lv_init.c (a tree at another registered component's
-# top is that component's). Once every component's target exists, the build
-# also stops when a target other than lvgl__lvgl's compiles LVGL's sources:
-# an lv_init.c anywhere, or any file of lvgl__lvgl's tree (a component holding
+# top is that component's). Once every target exists, the build also stops
+# when a target other than lvgl__lvgl's compiles LVGL's sources: an lv_init.c
+# anywhere, or any source file of lvgl__lvgl's tree (a component holding
 # lvgl__lvgl's directory could compile its files too). A prebuilt LVGL isn't
 # seen. components/muse checks before it uses LVGL, and the check stays when
 # either fix is dropped. The host test is tests/test_lvgl_component.py.
@@ -84,9 +84,21 @@ function(muse_lvgl_check_component)
     endif()
 endfunction()
 
-# Stops the build when a component's target other than lvgl__lvgl's compiles
-# LVGL's sources: an lv_init.c, or any file in lvgl__lvgl's tree. Runs once
-# every component's target exists.
+# The targets defined in `dir` and the directories below it, into out_var.
+function(muse_lvgl_targets dir out_var)
+    get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(sub IN LISTS subdirs)
+        muse_lvgl_targets("${sub}" below)
+        list(APPEND targets ${below})
+    endforeach()
+    set(${out_var} "${targets}" PARENT_SCOPE)
+endfunction()
+
+# Stops the build when a target other than lvgl__lvgl's compiles LVGL's
+# sources: an lv_init.c, or any source file of lvgl__lvgl's tree (headers a
+# target lists aren't compiled, so they don't count). Runs once every target
+# exists (cmake_language(DEFER), in ESP-IDF's CMake 3.22 and later).
 function(muse_lvgl_check_sources)
     idf_build_get_property(components BUILD_COMPONENTS)
     set(lvgl_lib "")
@@ -97,24 +109,21 @@ function(muse_lvgl_check_sources)
         idf_component_get_property(dir lvgl__lvgl COMPONENT_DIR)
         get_filename_component(lvgl_tree "${dir}" REALPATH)
     endif()
+    muse_lvgl_targets("${CMAKE_SOURCE_DIR}" targets)
     set(found "")
-    foreach(component IN LISTS components)
-        idf_component_get_property(lib ${component} COMPONENT_LIB)
-        idf_component_get_property(dir ${component} COMPONENT_DIR)
-        if(NOT TARGET "${lib}" OR lib STREQUAL lvgl_lib)
-            continue()
-        endif()
-        get_target_property(type ${lib} TYPE)
-        get_target_property(srcs ${lib} SOURCES)
-        if(type STREQUAL "INTERFACE_LIBRARY" OR NOT srcs)
+    foreach(target IN LISTS targets)
+        get_target_property(type ${target} TYPE)
+        get_target_property(srcs ${target} SOURCES)
+        get_target_property(src_dir ${target} SOURCE_DIR)
+        if(target STREQUAL lvgl_lib OR type STREQUAL "INTERFACE_LIBRARY" OR NOT srcs)
             continue()
         endif()
         foreach(s IN LISTS srcs)
-            if(s MATCHES "\\$<")    # a generator expression: nothing to read yet
+            if(s MATCHES "\\$<" OR NOT s MATCHES "\\.(c|cc|cpp|cxx|S|s)$")   # generator expressions, headers
                 continue()
             endif()
             if(NOT IS_ABSOLUTE "${s}")
-                set(s "${dir}/${s}")
+                set(s "${src_dir}/${s}")
             endif()
             get_filename_component(s "${s}" REALPATH)
             set(in_tree -1)
@@ -122,7 +131,7 @@ function(muse_lvgl_check_sources)
                 string(FIND "${s}/" "${lvgl_tree}/" in_tree)
             endif()
             if(s MATCHES "/src/lv_init\\.c$" OR in_tree EQUAL 0)
-                list(APPEND found ${component})
+                list(APPEND found ${target})
                 break()
             endif()
         endforeach()
@@ -130,7 +139,7 @@ function(muse_lvgl_check_sources)
     if(NOT found STREQUAL "")
         list(JOIN found ", " names)
         message(FATAL_ERROR
-            "LVGL's sources are compiled by the component(s) ${names}: the build's LVGL fixes "
+            "LVGL's sources are compiled by the target(s) ${names}: the build's LVGL fixes "
             "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake) only reach lvgl__lvgl's, so those "
             "would build unfixed. Leave LVGL's files to lvgl/lvgl as components/muse/idf_component.yml pins it "
             "(esp32/AGENTS.md, Configuration gotchas).")

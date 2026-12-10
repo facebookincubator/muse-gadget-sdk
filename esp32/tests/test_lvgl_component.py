@@ -182,18 +182,36 @@ class LvglComponent(unittest.TestCase):
         self.assertEqual(rc, 0, log)
         self.assertIn("LVGL component checked", log)
 
+    def test_listing_lvgls_headers_is_not_compiling_it(self) -> None:
+        """ui listing lvgl.h of the tree it holds (for an IDE, say) compiles no LVGL: the build goes on."""
+        rc, log = self.configure("sources-header", ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""},
+                                 {"lvgl__lvgl": ["ui/lvgl__lvgl/src/lv_init.c"],
+                                  "ui": ["ui/src/main.c", "ui/lvgl__lvgl/lvgl.h"]},
+                                 dirs={"lvgl__lvgl": "ui/lvgl__lvgl"})
+        self.assertEqual(rc, 0, log)
+        self.assertIn("LVGL component checked", log)
+
+    def test_without_lvgl__lvgl_an_lvgl_compiled_elsewhere_stops_the_build(self) -> None:
+        """No lvgl__lvgl at all, and a component compiling an LVGL deeper than the directory check looks."""
+        rc, log = self.configure("sources-no-lvgl", ["main", "ui"], {},
+                                 {"ui": ["ui/src/main.c", "ui/third_party/gfx/lvgl/src/lv_init.c"]})
+        self.assertNotEqual(rc, 0)
+        self.assertIn("LVGL's sources are compiled by the target(s) __idf_ui:", log)
+        rc, log = self.configure("sources-none", ["main", "ui"], {}, {})
+        self.assertEqual(rc, 0, log)
+
     def test_another_target_compiling_lvgls_sources_stops_the_build(self) -> None:
         """ui compiling a file of the lvgl__lvgl tree it holds, or a component compiling an LVGL deeper
         than the directory check looks: the build stops."""
         for name, srcs, names in [
-                ("parent", {"ui": ["ui/src/main.c", "ui/lvgl__lvgl/src/draw/lv_draw_buf.c"]}, "ui"),
-                ("deep", {"ui": ["ui/src/main.c", "ui/third_party/gfx/lvgl/src/lv_init.c"]}, "ui")]:
+                ("parent", {"ui": ["ui/src/main.c", "ui/lvgl__lvgl/src/draw/lv_draw_buf.c"]}, "__idf_ui"),
+                ("deep", {"ui": ["ui/src/main.c", "ui/third_party/gfx/lvgl/src/lv_init.c"]}, "__idf_ui")]:
             with self.subTest(name):
                 srcs["lvgl__lvgl"] = ["ui/lvgl__lvgl/src/lv_init.c"]
                 rc, log = self.configure("sources-" + name, ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""}, srcs,
                                          dirs={"lvgl__lvgl": "ui/lvgl__lvgl"})
                 self.assertNotEqual(rc, 0)
-                self.assertIn(f"LVGL's sources are compiled by the component(s) {names}:", log)
+                self.assertIn(f"LVGL's sources are compiled by the target(s) {names}:", log)
 
     def test_lvgl_below_the_lvgl_components_top_stops_the_build(self) -> None:
         """The fixes look for LVGL's sources at lvgl__lvgl's top."""
