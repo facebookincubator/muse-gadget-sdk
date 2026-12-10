@@ -494,6 +494,25 @@ def test_a_relative_source_is_read_from_the_callers_directory_even_where_missing
     assert out == [f"{os.path.realpath(cwd)}/{source}" for source in sources]
 
 
+def test_file_urls_and_requirements_are_read_from_the_callers_directory_as_uv_reads_them(tmp_path):
+    # uv reads file:x.whl and name @ file:x.whl from its current directory, and file:/x.whl,
+    # file:///x.whl and name @ https://... as they are; it runs in /, so only the relative
+    # ones change, to what they meant here.
+    here = os.path.realpath(tmp_path)
+    cases = {"file:m.whl": f"file:{here}/m.whl", "file:/srv/m.whl": "file:/srv/m.whl",
+             "file:///srv/m.whl": "file:///srv/m.whl",
+             "musegadget @ https://example.com/m.whl": "musegadget @ https://example.com/m.whl",
+             "musegadget[x] @ file:m.whl": f"musegadget[x] @ file:{here}/m.whl",
+             "musegadget @ file:/srv/m.whl": "musegadget @ file:/srv/m.whl",
+             "musegadget @ dist/m.whl": f"musegadget @ {here}/dist/m.whl"}
+    (tmp_path / "file:" / "srv").mkdir(parents=True)  # another account's look-alike of file:/srv
+    script = (f'source "{INSTALL_SH}"; cd {shlex.quote(str(tmp_path))}; while IFS= read -r SOURCE; do '
+              'resolve_source; printf "%s\\n" "$SOURCE"; done')
+    out = subprocess.run(["bash", "-c", script], input="".join(f"{c}\n" for c in cases), capture_output=True,
+                         text=True, timeout=60).stdout.splitlines()
+    assert out == list(cases.values())
+
+
 def test_a_local_source_whose_directory_ends_in_a_newline_stays_that_file(tmp_path):
     # Command substitution drops trailing newlines; the sibling without one is another account's.
     (tmp_path / "trusted\n").mkdir()
@@ -1148,6 +1167,8 @@ def guide_then_check(tmp_path, conf, store, *, bundles=None):
 # The commands the installer prints start with sudo, unless it runs as root (as in CI's
 # root run); guide_then_check gives a non-root run sudo.
 SUDO = "" if os.geteuid() == 0 else "sudo "
+# Without sudo, update-ca-certificates gets what sudo would give it: no TMPDIR, TMP or TEMP.
+UPDATE = f"{SUDO}update-ca-certificates" if SUDO else "env -u TMPDIR -u TMP -u TEMP update-ca-certificates"
 
 
 def printed_commands(result):
@@ -1178,7 +1199,7 @@ def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(t
     conf, store = bullseye_store(tmp_path, self_signed_ca("Reissue", key) if g3 == "reissued" else None)
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == [g3_and_comodo_sed(conf), f"{SUDO}update-ca-certificates"]
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
     assert "then run this installer again" in result.stderr
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
@@ -1204,16 +1225,17 @@ def test_a_file_with_another_root_beside_a_compromised_one_is_left_out_of_the_co
 def test_an_entry_with_characters_sed_reads_specially_is_matched_exactly(tmp_path):
     conf, store = bullseye_store(tmp_path)
     (tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt").rename(
-        tmp_path / "share" / "mozilla" / "G3 [x].*$|^.crt")
-    conf.write_text(BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt", "mozilla/G3 [x].*$|^.crt")
-                    + "mozilla/G3 x.crt\n")
+        tmp_path / "share" / "mozilla" / "G3[x].*$|^&.crt")
+    # No space: Debian's update-ca-certificates mishandles one in a deselected name (a known limit).
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt", "mozilla/G3[x].*$|^&.crt")
+                    + "mozilla/G3x.crt\n")
     subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
     (tmp_path / "update-calls").unlink()
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
     follow(tmp_path, printed_commands(result))
     text = conf.read_text()
-    assert "\n!mozilla/G3 [x].*$|^.crt\n" in text and "\nmozilla/G3 x.crt\n" in text
+    assert "\n!mozilla/G3[x].*$|^&.crt\n" in text and "\nmozilla/G3x.crt\n" in text
     assert guide_then_check(tmp_path, conf, store).returncode == 0
 
 
@@ -1234,7 +1256,7 @@ def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
     conf.write_text(BULLSEYE_CONF + "mozilla/fifo.crt\n")
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == [g3_and_comodo_sed(conf), f"{SUDO}update-ca-certificates"]
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
 
 
 def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
@@ -1243,7 +1265,7 @@ def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
         "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == [f"{SUDO}update-ca-certificates"]
+    assert printed_commands(result) == [UPDATE]
     follow(tmp_path, printed_commands(result))
     assert guide_then_check(tmp_path, conf, store).returncode == 0
 

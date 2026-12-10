@@ -732,7 +732,9 @@ if lines:
             sys.exit(1)
         expressions.append("-e 's|^" + re.sub(r"([][\\.*^$|])", r"\\\1", text) + "$|!&|'")
     commands.append(prefix + "sed -i " + " ".join(expressions) + " " + shlex.quote(conf))
-commands.append(prefix + "update-ca-certificates")
+# Run as root, the installer gives what sudo would: no TMPDIR, TMP or TEMP,
+# which update-ca-certificates stages the new bundle in.
+commands.append(prefix + "update-ca-certificates" if prefix else "env -u TMPDIR -u TMP -u TEMP update-ca-certificates")
 print("\n".join("    " + command for command in commands))
 EOF
 }
@@ -1038,16 +1040,36 @@ data_dir() {
 }
 
 # uv runs in / (run_uv), so a local source is given to it by its absolute path.
+# uv reads a requirement (name @ location) as it reads a location: a URL, an
+# absolute file: URL or path as is, a relative file: URL or path from the
+# current directory. So each relative one is made absolute, from here,
+# whether or not this account can see it (root may, and a missing one must
+# stay missing).
 resolve_source() {
+    if [[ "$SOURCE" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*(\[[^]@]*\])?[[:space:]]*@[[:space:]]*)(.+)$ ]]; then
+        local name="${BASH_REMATCH[1]}"
+        absolute_location "${BASH_REMATCH[3]}"
+        SOURCE="$name$LOCATION"
+    else
+        absolute_location "$SOURCE"
+        SOURCE="$LOCATION"
+    fi
+}
+
+absolute_location() {
     local cwd
+    LOCATION="$1"
     # A URL (even where a path of that name exists), or already absolute.
-    if [[ "$SOURCE" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${SOURCE:0:1}" = / ]; then return; fi
-    # Anything else is a local path from here, whether or not this account
-    # can see it (root may, and a missing one must stay missing). The x keeps
-    # a directory name that ends in a newline whole: command substitution
-    # drops trailing newlines.
+    if [[ "$LOCATION" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || [ "${LOCATION:0:1}" = / ]; then return; fi
+    case "$LOCATION" in file:/*) return ;; esac
+    # The x keeps a directory name that ends in a newline whole: command
+    # substitution drops trailing newlines.
     cwd="$(pwd -P && echo x)" || die "couldn't resolve the current directory."
-    SOURCE="${cwd%$'\n'x}/$SOURCE"
+    cwd="${cwd%$'\n'x}"
+    case "$LOCATION" in
+        file:*) LOCATION="file:$cwd/${LOCATION#file:}" ;;
+        *) LOCATION="$cwd/$LOCATION" ;;
+    esac
 }
 
 install_musegadget() {
