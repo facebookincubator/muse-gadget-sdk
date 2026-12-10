@@ -17,7 +17,7 @@ session) on the host, against protocols/test-vectors/mg-session-v1.json.
 
 Two levels:
 
-- The BLE side (components/muse_gadget_ble/mg_session.c through mg_proto.c):
+- The BLE side (../xplat/mg_ble_core/src/mg_session.c through mg_proto.c):
   what the vectors don't reach: a full BLE stack, the window, disconnects,
   the JSON both ways.
 - The whole gadget, byte for byte: every exchange of the vectors through
@@ -39,7 +39,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build, compile_and_run  # noqa: E402
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build, compile_and_run  # noqa: E402
 from host_cjson import cjson_dir, require_cjson  # noqa: E402
 from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
@@ -319,10 +319,10 @@ def mg_build(gen: Path) -> tuple[list[Path], list[str], list[Path], list[Path]]:
     """The protocol's C sources (SBC only), defines, includes and vendored codec sources."""
     vendor, defs, incs = codec_build(False)
     defs = [*defs, "MG_SESSION_TEST_HOOKS=1"]   # the vectors' counters event
-    srcs = [MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c", MG / "mg_codec.c",
-            MG / "mg_play.c", MG / "mg_resample.c", ROOT / "components/muse_vstream/muse_vstream.c",
+    srcs = [CORE / "src/mg_proto.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_codec.c",
+            CORE / "src/mg_play.c", CORE / "src/mg_resample.c", ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c",
             ROOT / "tests/mg_token_proof_ref.c", *SEAL_SRCS]
-    includes = [gen, MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs, *SEAL_INCS]
+    includes = [gen, MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs, *SEAL_INCS]
     return srcs, defs, includes, vendor
 
 

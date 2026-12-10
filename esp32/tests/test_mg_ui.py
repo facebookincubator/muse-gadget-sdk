@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""UI input (components/muse_gadget_ble/mg_ui.c) on the host: hid_map parsing,
+"""UI input (../xplat/mg_ble_core/src/mg_ui.c) on the host: hid_map parsing,
 the offset map, the HID report map (parsed here into its reports), the
 reports and the relative pointer's park-and-step moves."""
 
@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
-from test_mg_ble import MG, PROTOCOLS, ROOT, compile_and_run
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, compile_and_run
 
 
 def parse_report_map(desc: bytes) -> dict:
@@ -83,8 +83,8 @@ def parse_report_map(desc: bytes) -> dict:
 class MgUiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        out = compile_and_run(cls(), [ROOT / "tests/mg_ui_harness.c", MG / "mg_ui.c"], [],
-                              [MG, MG / "include", PROTOCOLS])
+        out = compile_and_run(cls(), [ROOT / "tests/mg_ui_harness.c", CORE / "src/mg_ui.c"], [],
+                              [MG, MG / "include", CORE / "src", CORE / "include", PROTOCOLS])
         cls.out = {}
         cls.maps = {}
         cls.dropped = {}

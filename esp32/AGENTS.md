@@ -1078,7 +1078,7 @@ the design, the Wi-Fi protocol and the numbers.
 - **Pieces:** `../xplat/tinyh264` and `../xplat/libvpx_vp8` (the
   decoders, behind `muse_vdec.c`; `components/tinyh264` and
   `components/libvpx_vp8` build them),
-  `components/muse_vstream` (the receive ring and frame format any transport
+  `../xplat/muse_vstream` (the receive ring and frame format any transport
   shares), `components/muse/muse_video.c` (decode and show tasks, pacing,
   bands, the view), `muse_video_fit.c` (where the picture goes: fit, or a
   round panel's cover), `muse_yuv*.c/.S` (colour conversion and scaling),
@@ -2181,7 +2181,7 @@ its constants.
   USB) serves MCUmgr SMP,
   what the Muse apps' firmware update and `tools/mg_ble_client.py images` /
   `dfu` speak: the MCUmgr SMP core, vendored in
-  `components/muse_gadget_ble/smp/` (`VENDORED.md` describes the copy; don't
+  `../xplat/mg_ble_core/smp/` (`VENDORED.md` describes the copy; don't
   edit it here), under the ESP-IDF backend `mg_smp_esp.c`. The file is an
   MCUboot envelope around the signed app: `board.sh` writes
   `muse-gadget.mcuboot.bin` beside `muse-gadget.bin` (`tools/muse/mcuboot_wrap.py`,
@@ -2296,7 +2296,7 @@ its constants.
   coming (the component README, Firmware update; `test_mg_smp`'s
   UpdateStopLine).
 - **Link modes (mgcommands.h "Link modes";
-  `components/muse_gadget_ble/mg_linkpol.c`):** sleep 100/160/4/600, ready
+  `../xplat/mg_ble_core/src/mg_linkpol.c`):** sleep 100/160/4/600, ready
   24/36/5/400, active 12/12/0/400. Ready at every connect (asked after the
   central's first update, or 1 s after connect); active on the gadget's own
   activity (its talk press at touch-down, a call from Calling... on (Calling... and connecting for at most 30 s,
@@ -3112,7 +3112,7 @@ its constants.
   `components/libopus` fetches xiph.org's BSD-3-Clause 1.6.1 release archive
   at build time, checks its SHA-256 (`opus_config.cmake` pins both; the host
   tests fetch it the same way, `tests/host_opus.py`), and builds only its
-  CELT files, which `components/muse_gadget_ble/mg_opus.c` calls. Third-party
+  CELT files, which `../xplat/mg_ble_core/src/mg_opus.c` calls. Third-party
   code nobody changes is pinned by version and hash like this, never copied
   into the tree.
 

@@ -28,7 +28,7 @@ board and no phone:
   An SMP reset ends the process with status 77 and `run.py serve` starts it
   again, MCUboot first, on the same flash file.
 - **The link** (`src/link.c`) is the conformance link that
-  `esp32/components/muse_gadget_ble/smp/conformance/smplink.py` speaks: fake
+  `xplat/mg_ble_core/smp/conformance/smplink.py` speaks: fake
   GATT over UDP. ATT writes in, at most
   MTU-3 and 512 bytes each (Android refuses longer writes), and
   notifications out; plus connect, disconnect (the gadget

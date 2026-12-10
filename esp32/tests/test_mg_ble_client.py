@@ -32,7 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import mg_ble_client as C  # noqa: E402
-from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build  # noqa: E402
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build  # noqa: E402
 
 
 class SimLinkDevice:
@@ -358,11 +358,11 @@ class MgBleClientTest(unittest.TestCase):
         lib = Path(tmp) / ("fake.dylib" if sys.platform == "darwin" else "fake.so")
         cc = shlex.split(os.environ.get("CC", "cc"))
         cmd = [*cc, "-std=c11", "-D_DEFAULT_SOURCE", "-O1", "-shared", "-fPIC", "-w", *[f"-D{d}" for d in defs]]
-        for inc in (MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs, *SEAL_INCS):
+        for inc in (MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs, *SEAL_INCS):
             cmd += ["-I", str(inc)]
         cmd += [str(ROOT / "tests/mg_fake_gadget.c"), str(ROOT / "tests/mg_token_proof_ref.c"), *map(str, SEAL_SRCS),
-                *(str(MG / f) for f in ("mg_proto.c", "mg_session.c", "mg_ui.c", "mg_play.c", "mg_resample.c", "mg_codec.c",
-                                        "mg_queue.c")), str(ROOT / "components/muse_vstream/muse_vstream.c"), *map(str, srcs),
+                *(str(CORE / "src" / f) for f in ("mg_proto.c", "mg_session.c", "mg_ui.c", "mg_play.c", "mg_resample.c", "mg_codec.c",
+                                        "mg_queue.c")), str(ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c"), *map(str, srcs),
                 "-lm", "-o", str(lib)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-4000:])

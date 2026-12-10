@@ -100,14 +100,14 @@ class SubtitleVectorsTest(unittest.TestCase):
             sp.write_text("\n".join(script) + "\n")
             t.proof_vectors_header(Path(gen))
             srcs, defs, incs = t.codec_build(False)
-            MG = t.MG
+            MG, CORE = t.MG, t.CORE
             out = t.compile_and_run(
                 self,
-                [ROOT / "tests/subs_vectors_harness.c", MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                 MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
+                [ROOT / "tests/subs_vectors_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c",
+                 CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                 ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
                  MUSE / "muse_subs_core.c"],
-                defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", t.PROTOCOLS,
+                defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", t.PROTOCOLS,
                        MUSE, *incs], args=[str(sp)], vendor=srcs)
         lines = out.splitlines()
         i = 0
@@ -241,14 +241,14 @@ class SubtitleModeTest(unittest.TestCase):
             sp.write_text("\n".join(script) + "\n")
             t.proof_vectors_header(Path(gen))
             srcs, defs, incs = t.codec_build(False)
-            MG = t.MG
+            MG, CORE = t.MG, t.CORE
             out = t.compile_and_run(
                 self,
-                [ROOT / "tests/subs_vectors_harness.c", MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                 MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
+                [ROOT / "tests/subs_vectors_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c",
+                 CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                 ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
                  MUSE / "muse_subs_core.c"],
-                defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", t.PROTOCOLS,
+                defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", t.PROTOCOLS,
                        MUSE, *incs], args=[str(sp)], vendor=srcs)
         lines = out.splitlines()
         self.assertEqual(len(lines), 2 * len(steps), out)

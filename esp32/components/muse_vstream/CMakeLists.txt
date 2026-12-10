@@ -14,5 +14,6 @@
 
 
 # The receive ring and frame format every video transport shares (Wi-Fi in
-# components/muse/muse_video_wifi.c). Plain C: the host tests build it too.
-idf_component_register(SRCS "muse_vstream.c" INCLUDE_DIRS "include")
+# components/muse/muse_video_wifi.c), built from xplat/muse_vstream.
+set(src_dir "${CMAKE_CURRENT_LIST_DIR}/../../../xplat/muse_vstream")
+idf_component_register(SRCS "${src_dir}/src/muse_vstream.c" INCLUDE_DIRS "${src_dir}/include")

@@ -16,7 +16,7 @@
 
 /*
  * The "fake GATT" link (the one
- * esp32/components/muse_gadget_ble/smp/conformance/smplink.py speaks): UDP
+ * xplat/mg_ble_core/smp/conformance/smplink.py speaks): UDP
  * datagrams of one type byte and a value. Data
  * from the client is one ATT write without response (at most MTU - 3
  * bytes); data to it is one notification. The SMP side copies smp_bt.c:

@@ -46,7 +46,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 TINY = ROOT.parent / "xplat/tinyh264/src"
 MUSE = ROOT / "components/muse"
-VSTREAM = ROOT / "components/muse_vstream"
+VSTREAM = ROOT.parent / "xplat/muse_vstream"
 VEC = ROOT / "tests/vectors/h264"
 
 # ffmpeg's decode (cropping honored) of each clip, all 60 pictures, I420.

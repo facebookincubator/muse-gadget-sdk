@@ -682,13 +682,13 @@ class VoicePeCallLoop(unittest.TestCase):
                 *cjson_source(JSON_SRC), '-lm', '-o', str(cls.binary)]])
 
         # With musegadgets BLE audio: a press goes to the phone or to Muse by route.
-        mg = ROOT / 'components/muse_gadget_ble'
+        core = ROOT.parent / 'xplat/mg_ble_core'
         cls.ble_binary = Path(cls.tmp.name) / 'voice_pe_ble'
         build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
                 '-Wno-unused-variable', '-DCONFIG_MUSE_GADGET_BLE_AUDIO=1', '-I', str(FAKES / 'voice_pe'),
                 '-I', str(FAKES), '-I', str(JSON_SRC), '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE),
-                '-I', str(mg / 'include'), '-I', str(ROOT.parent / 'protocols'),
-                str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'), str(mg / 'mg_route.c'),
+                '-I', str(core / 'include'), '-I', str(ROOT.parent / 'protocols'),
+                str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'), str(core / 'src/mg_route.c'),
                 str(JSON_SRC / 'cJSON.c'), '-lm', '-o', str(cls.ble_binary)]])
 
     def run_case(self, case, binary=None):

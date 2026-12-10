@@ -72,10 +72,10 @@ NOT_SECURITY = {
 SECURITY_FILES = [
     "main/link_pairing.c",
     "components/muse_gadget_ble/mg_ble.c",
-    "components/muse_gadget_ble/mg_proto.c",
+    "../xplat/mg_ble_core/src/mg_proto.c",
     "components/muse_gadget_ble/mg_unlock.c",
     "components/muse_gadget_ble/mg_token_proof.c",
-    "components/muse_gadget_ble/mg_session.c",
+    "../xplat/mg_ble_core/src/mg_session.c",
     "components/muse_gadget_ble/mg_seal_crypto.c",
     "components/muse/muse_ble.c",
     "components/muse/muse_passcode_esp.c",   # the passcode's salt
@@ -96,12 +96,13 @@ def _strip_comments(src: str) -> str:
 
 
 def _firmware_sources():
-    for top in ("main", "components", "components_mosaico"):
+    # The BLE core the firmware builds from xplat/ too.
+    for top in ("main", "components", "components_mosaico", "../xplat/mg_ble_core", "../xplat/muse_vstream"):
         base = ROOT / top
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
-            rel = path.relative_to(ROOT).as_posix()
+            rel = Path(os.path.relpath(path, ROOT)).as_posix()
             if path.suffix not in (".c", ".cpp", ".h", ".hpp") or rel.startswith(THIRD_PARTY):
                 continue
             yield rel, path

@@ -168,7 +168,7 @@ class VideoAdmit(unittest.TestCase):
             if r.returncode:
                 raise AssertionError(r.stdout + r.stderr)
             objs.append(str(obj))
-        inc = ["-I", str(MUSE), "-I", str(ROOT / "components/muse_vstream/include"), "-I", str(TINY)]
+        inc = ["-I", str(MUSE), "-I", str(ROOT.parent / "xplat/muse_vstream/include"), "-I", str(TINY)]
         warn = ["-Wall", "-Werror"]
         for name in ("muse_vdec", "muse_vdec_same"):
             obj = cls.tmp / f"{name}.o"

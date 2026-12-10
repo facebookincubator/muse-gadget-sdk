@@ -23,14 +23,14 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
-from test_mg_ble import MG
+from test_mg_ble import CORE, MG
 
 
 class ATurnNotKeptSendsNothingMore(unittest.TestCase):
     def test_mute_drops_before_any_flush(self) -> None:
         # A turn not kept (mute) drops before any flush: the encoder's residue, a held turn, the guard's turn; a live
         # turn ends with its stop_mic and nothing after it.
-        src = (MG / "mg_voice.c").read_text()
+        src = (CORE / "src/mg_voice.c").read_text()
         end = src[src.index("void mg_voice_end(bool keep)\n{"):]
         end = end[:end.index("\n}\n", end.index("static void end_live("))]   # with the live end it calls
         nk = end[end.index("    if (!keep) {"):]

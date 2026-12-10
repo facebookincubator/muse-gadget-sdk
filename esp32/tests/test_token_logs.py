@@ -161,7 +161,7 @@ class TokenLogsTest(unittest.TestCase):
         # ota?: read-only, slots, states and the bootloader's rollback verdict.
         self.assertEqual(glue.count('if (!strcmp(line, "ota?")) {'), 2)
         # The SMP server (the SMP core, vendored): OS and image groups only.
-        smp = (ROOT / "components" / "muse_gadget_ble" / "smp" / "mg_smp.c").read_text()
+        smp = (ROOT.parent / "xplat/mg_ble_core/smp/mg_smp.c").read_text()
         self.assertEqual(sorted(set(re.findall(r"group == (GRP_\w+)", smp))), ["GRP_IMG", "GRP_OS"])
         z = ROOT.parent / "zephyr"
         znus = (z / "src" / "mg_nus.c").read_text()

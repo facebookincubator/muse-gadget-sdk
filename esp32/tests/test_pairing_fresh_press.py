@@ -1726,7 +1726,8 @@ class AScreenlessBoardsKeyOpensStartMic(unittest.TestCase):
             r = subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                                 "-Wno-unused-parameter", "-g", *sanitizer_flags(),
                                 "-DCONFIG_HOMEHUB_VOICE=1", "-I", str(inc), "-I", str(ROOT / "main"),
-                                "-I", str(ROOT / "components/muse_gadget_ble/include"), str(out / "h.c"),
+                                "-I", str(ROOT / "components/muse_gadget_ble/include"),
+                                "-I", str(ROOT.parent / "xplat/mg_ble_core/include"), str(out / "h.c"),
                                 "-o", str(out / "h")], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(out / "h")], capture_output=True, text=True, timeout=60)

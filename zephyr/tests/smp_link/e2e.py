@@ -16,7 +16,7 @@
 
 Drives the smp_link gadget (Zephyr MCUmgr + src/mg_ota.c + MCUboot's loader on
 native_sim, in the colima container) through the Muse apps' update flows as
-esp32/components/muse_gadget_ble/smp/conformance/smplink.py models them
+xplat/mg_ble_core/smp/conformance/smplink.py models them
 (smplink.AndroidFlow and IOSFlow). Run on the Mac with the container and both
 relay ends up (README.md, Running it):
 
@@ -33,7 +33,7 @@ import time
 import unittest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-sys.path.insert(0, os.path.join(REPO, "esp32", "components", "muse_gadget_ble", "smp", "conformance"))
+sys.path.insert(0, os.path.join(REPO, "xplat", "mg_ble_core", "smp", "conformance"))
 import smplink as sl  # noqa: E402
 
 IMAGES = os.path.expanduser(os.environ.get("SMP_LINK_IMAGES", ""))

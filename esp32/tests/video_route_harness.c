@@ -17,8 +17,8 @@
 /*
  * A Live call's video beside reply audio on one Data characteristic, replayed
  * on the host through the gadget's own code (tests/test_video_route.py):
- * components/muse_gadget_ble/mg_proto.c (routing, change_data_type, the
- * streams' start and end), components/muse_vstream (the receive ring and its
+ * ../xplat/mg_ble_core/src/mg_proto.c (routing, change_data_type, the
+ * streams' start and end), ../xplat/muse_vstream (the receive ring and its
  * frame format), muse_vgate.h (the decode task's keyframe gate) and
  * muse_vdec.c on the real tinyh264, decoding a real H.264 clip
  * (tests/vectors/h264/testsrc2_208.264). Every picture is checked against the

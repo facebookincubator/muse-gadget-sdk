@@ -15,7 +15,7 @@
  */
 
 /*
- * Playback (components/muse_gadget_ble/mg_play.c, mg_resample.c) on the host:
+ * Playback (../xplat/mg_ble_core/src/mg_play.c, mg_resample.c) on the host:
  * the resampler's frequency response and aliasing at every supported rate,
  * the ring's flow control, prebuffer, underruns, drain and drop, and the
  * decoder end to end on SBC, PCM and LC3 streams made with the real encoders.

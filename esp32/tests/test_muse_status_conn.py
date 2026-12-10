@@ -44,6 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components" / "muse"
 MG = ROOT / "components" / "muse_gadget_ble"
 
+CORE = ROOT.parent / "xplat/mg_ble_core"
 DRIVER = r"""
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,7 +238,7 @@ class StatusConnTest(unittest.TestCase):
         # can carry prints client_name, client_app or the GAP name: they reach the screen only.
         names = re.compile(r"client_name|client_app|gap_name|app_name|app_version|peer\.|s_gap_name|\bb\b,")
         call = re.compile(r"\b(ESP_LOG[EWIDV]|ESP_EARLY_LOG[EWIDV]|printf|nus_printf|mg_nus_\w+|puts)\s*\(", re.S)
-        files = [MG / "mg_ble.c", MG / "mg_proto.c", MUSE / "muse_home.c", MUSE / "muse_status_conn.c",
+        files = [MG / "mg_ble.c", CORE / "src/mg_proto.c", MUSE / "muse_home.c", MUSE / "muse_status_conn.c",
                  MUSE / "muse_input.c", ROOT / "main" / "mg_glue.c", ROOT / "main" / "muse_glue.c"]
         for path in files:
             text = path.read_text()
@@ -246,7 +247,7 @@ class StatusConnTest(unittest.TestCase):
                 stmt = text[m.start():end]
                 self.assertIsNone(names.search(stmt), f"{path.name}: {stmt[:160]}")
         # mg_proto holds them and logs nothing at all (no IDF in it).
-        self.assertNotIn("ESP_LOG", (MG / "mg_proto.c").read_text())
+        self.assertNotIn("ESP_LOG", (CORE / "src/mg_proto.c").read_text())
 
 
 if __name__ == "__main__":
