@@ -158,10 +158,11 @@ typedef struct storage
     u32 ppsChangeAllowed;
     seqParamSet_t *goodSps;
     picParamSet_t *goodPps;
-    /* OPT: the id of the picture parameter set that last IDR picture decoded
-     * with, which the guard above holds whether or not its copy (goodPps)
-     * could be made: without one, against the set stored with that id */
-    u32 keptPpsId;
+    /* OPT: the ids of the parameter sets that last IDR picture decoded with,
+     * which the guard above holds whether or not their copies (goodSps,
+     * goodPps) could be made: without one, against the set stored with that
+     * id */
+    u32 keptSpsId, keptPpsId;
 #if H264BSD_LOWMEM
     /* OPT: low-memory mode (h264bsdSetLowMem, h264bsd_lowmem.c) */
     u32 lmFlags;            /* H264BSD_LOWMEM_* */
@@ -260,6 +261,9 @@ u32 h264bsdStoreSeqParamSet(storage_t *pStorage, seqParamSet_t *pSeqParamSet);
 #define H264BSD_SPS_PAST_LIMITS 2
 #endif
 u32 h264bsdStorePicParamSet(storage_t *pStorage, picParamSet_t *pPicParamSet);
+/* OPT: the same picture parameter set (one slice group each), as the guard
+ * compares them */
+u32 h264bsdSamePicParamSets(const picParamSet_t *a, const picParamSet_t *b);
 u32 h264bsdActivateParamSets(storage_t *pStorage, u32 ppsId, u32 isIdr);
 void h264bsdComputeSliceGroupMap(storage_t *pStorage,
     u32 sliceGroupChangeCycle);

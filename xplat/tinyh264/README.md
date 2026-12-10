@@ -72,10 +72,11 @@ them on the 256-stream corpus of "Checking a change" below):
   and lock the stream's size and profile (other sequence parameter sets are
   refused in `h264bsdStoreSeqParamSet`; one that changes the kept one, SPS
   or PPS, only while `h264bsdAllowParamSetChange`, a keyframe's access
-  unit), and put them back after an error. Without memory for the copies the
-  size and profile still lock and the keyframe's PPS id is still the guarded
-  one (against the set stored with it); an earlier keyframe's copies are
-  dropped, neither guarding nor put back. `h264bsdDecode` returns an
+  unit), and put them back after an error. A set unchanged since the last
+  keyframe keeps its copy; without memory for a changed one's copy the size
+  and profile still lock and the keyframe's SPS and PPS ids are still the
+  guarded ones (against the sets stored with them), and an earlier keyframe's
+  copy is dropped, neither guarding nor put back. `h264bsdDecode` returns an
   error, not a NULL dereference, for a picture that reached no output, and
   stops at the buffer's end with `H264BSD_RDY` (parameter sets alone)
   instead of failing on an empty buffer. With `gaps_in_frame_num_allowed`

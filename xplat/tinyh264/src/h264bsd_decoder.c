@@ -1235,30 +1235,38 @@ u32 h264bsdKeepParamSets(storage_t *pStorage)
 {
     seqParamSet_t *sps;
     picParamSet_t *pps;
+    u32 ok = HANTRO_TRUE;
 
     if (pStorage->activeSps == NULL || pStorage->activePps == NULL)
         return HANTRO_OK;
-    /* The format locks, and this picture's set is the one guarded, even if
-     * the copies below can't be made. */
-    pStorage->lockWidthMbs = pStorage->activeSps->picWidthInMbs;
-    pStorage->lockHeightMbs = pStorage->activeSps->picHeightInMbs;
-    pStorage->lockProfileIdc = pStorage->activeSps->profileIdc;
-    pStorage->keptPpsId = pStorage->activePps->picParameterSetId;
-    sps = CopySps(pStorage->activeSps);
-    pps = sps ? CopyPps(pStorage->activePps) : NULL;
-    if (pps == NULL)
+    sps = pStorage->activeSps;
+    pps = pStorage->activePps;
+    /* The format locks, and this picture's sets are the ones guarded, even
+     * if their copies can't be made. */
+    pStorage->lockWidthMbs = sps->picWidthInMbs;
+    pStorage->lockHeightMbs = sps->picHeightInMbs;
+    pStorage->lockProfileIdc = sps->profileIdc;
+    pStorage->keptSpsId = sps->seqParameterSetId;
+    pStorage->keptPpsId = pps->picParameterSetId;
+    /* A copy of each set that changed since the last ones (an unchanged one
+     * stays), the old copy freed first: without memory for the new one there
+     * is none, so an earlier keyframe's set is neither guarded nor put back. */
+    if (pStorage->goodSps == NULL ||
+        pStorage->goodSps->seqParameterSetId != sps->seqParameterSetId ||
+        h264bsdCompareSeqParamSets(pStorage->goodSps, sps) != 0)
     {
-        /* An earlier keyframe's copies are neither put back nor guarded. */
-        FreeSps(&sps);
         FreeSps(&pStorage->goodSps);
-        FreePps(&pStorage->goodPps);
-        return MEMORY_ALLOCATION_ERROR;
+        pStorage->goodSps = CopySps(sps);
+        ok = pStorage->goodSps != NULL;
     }
-    FreeSps(&pStorage->goodSps);
-    FreePps(&pStorage->goodPps);
-    pStorage->goodSps = sps;
-    pStorage->goodPps = pps;
-    return HANTRO_OK;
+    if (pStorage->goodPps == NULL ||
+        !h264bsdSamePicParamSets(pStorage->goodPps, pps))
+    {
+        FreePps(&pStorage->goodPps);
+        pStorage->goodPps = CopyPps(pps);
+        ok = ok && pStorage->goodPps != NULL;
+    }
+    return ok ? HANTRO_OK : MEMORY_ALLOCATION_ERROR;
 }
 
 /* OPT: see h264bsd_decoder.h */
@@ -1270,35 +1278,40 @@ void h264bsdAllowParamSetChange(storage_t *pStorage, u32 allow)
 /* OPT: see h264bsd_decoder.h */
 u32 h264bsdRestoreParamSets(storage_t *pStorage)
 {
-    seqParamSet_t *sps;
-    picParamSet_t *pps;
-    u32 tmp, allowed;
+    seqParamSet_t *sps = NULL;
+    picParamSet_t *pps = NULL;
+    u32 tmp = HANTRO_OK, allowed;
 
-    if (pStorage->goodSps == NULL || pStorage->goodPps == NULL)
-        return HANTRO_OK;
-    sps = CopySps(pStorage->goodSps);
-    pps = sps ? CopyPps(pStorage->goodPps) : NULL;
-    if (pps == NULL)
+    if (pStorage->goodSps && (sps = CopySps(pStorage->goodSps)) == NULL)
+        return MEMORY_ALLOCATION_ERROR;
+    if (pStorage->goodPps && (pps = CopyPps(pStorage->goodPps)) == NULL)
     {
         FreeSps(&sps);
         return MEMORY_ALLOCATION_ERROR;
     }
-    /* Stored as if they had come in the stream: unchanged ones are no-ops,
-     * changed ones are re-activated at the next IDR picture. The store takes
-     * the copies' arrays (and frees them when it doesn't keep them). */
+    /* Each kept one stored as if it had come in the stream: unchanged ones
+     * are no-ops, changed ones are re-activated at the next IDR picture. The
+     * store takes the copies' arrays (and frees them when it doesn't keep
+     * them). */
     allowed = pStorage->ppsChangeAllowed;
     pStorage->ppsChangeAllowed = HANTRO_TRUE;   /* the kept ones: never refused */
-    tmp = h264bsdStoreSeqParamSet(pStorage, sps);
-    if (tmp == MEMORY_ALLOCATION_ERROR)
-        FreeSps(&sps);   /* not taken */
-    FREE(sps);
-    if (tmp == HANTRO_OK)
-        tmp = h264bsdStorePicParamSet(pStorage, pps);
-    else
-        FreePps(&pps);
-    if (tmp == MEMORY_ALLOCATION_ERROR)
-        FreePps(&pps);
-    FREE(pps);
+    if (sps)
+    {
+        tmp = h264bsdStoreSeqParamSet(pStorage, sps);
+        if (tmp == MEMORY_ALLOCATION_ERROR)
+            FreeSps(&sps);   /* not taken */
+        FREE(sps);
+    }
+    if (pps)
+    {
+        if (tmp == HANTRO_OK)
+            tmp = h264bsdStorePicParamSet(pStorage, pps);
+        else
+            FreePps(&pps);
+        if (tmp == MEMORY_ALLOCATION_ERROR)
+            FreePps(&pps);
+        FREE(pps);
+    }
     pStorage->ppsChangeAllowed = allowed;
     return tmp;
 }

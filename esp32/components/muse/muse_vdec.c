@@ -634,9 +634,19 @@ bool muse_vdec_may_realloc(const muse_vdec_t *d, const uint8_t *buf, uint32_t le
     return false;
 }
 
+/* Not a byte stream: tinyh264 takes such a buffer whole as one NAL unit
+ * (h264bsdExtractNalUnit), whose type its first byte gives. */
+static bool bare_nal(const uint8_t *buf, uint32_t len)
+{
+    return len && !(len > 3 && buf[0] == 0 && buf[1] == 0 && (buf[2] & 0xfe) == 0);
+}
+
 /* An IDR slice (NAL unit type 5) in the access unit. */
 static bool au_has_idr(const uint8_t *buf, uint32_t len)
 {
+    if (bare_nal(buf, len)) {
+        return (buf[0] & 0x1f) == 5;
+    }
     for (uint32_t i = 0; i + 3 < len; i++) {
         if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
             uint8_t t = buf[i + 3] & 0x1f;
@@ -657,6 +667,9 @@ static bool au_has_idr(const uint8_t *buf, uint32_t len)
  * decoder edits its input in place). */
 static bool au_ps_only(const uint8_t *buf, uint32_t len)
 {
+    if (bare_nal(buf, len)) {
+        return (buf[0] & 0x1f) == 7 || (buf[0] & 0x1f) == 8;
+    }
     bool ps = false;
     for (uint32_t i = 0; i + 3 < len; i++) {
         if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
@@ -755,9 +768,9 @@ static muse_vdec_result_t h264_decode(muse_vdec_t *d, const uint8_t *buf, uint32
         if (idr) {
             /* The stream's own parameter sets and format, from a keyframe
              * that made a picture: kept, to put back after damage. Without
-             * memory for the copies the format still locks and this
-             * keyframe's picture set is still the guarded one; an earlier
-             * keyframe's copies go (the next keyframe tries again). */
+             * memory for a changed set's copy the format still locks and
+             * this keyframe's sets are still the guarded ones; an earlier
+             * keyframe's copy of it goes (the next keyframe tries again). */
             h264bsdKeepParamSets(d->h264);
         }
         return MUSE_VDEC_PICTURE;

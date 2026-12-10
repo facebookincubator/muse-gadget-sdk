@@ -764,6 +764,52 @@ class VideoAdmit(unittest.TestCase):
                 self.assertEqual([v[3] for v in verdicts if v[0] != "take"], [1, 1, 1, 1], verdicts)
                 self.assertGreaterEqual(low, RESERVE)
 
+    @staticmethod
+    def level(sps_nal, level_idc):
+        """A sequence parameter set NAL unit with another level_idc (its third byte, before any coded field)."""
+        b = bytearray(sps_nal)
+        b[7] = level_idc
+        return bytes(b)
+
+    def test_a_keyframe_whose_sets_cant_be_kept_guards_its_sequence_set(self):
+        # A second keyframe on the same sets with no room left for copies: those kept from the first are still
+        # its own and stay. Freed, they left nothing guarding the sequence set: once memory was back, a stray one
+        # with its id outside a keyframe (another level) replaced it, and the next picture was refused. A keyframe on new sets
+        # (sequence set 1, with VUI, sent earlier) with no room for the copy of its bigger sequence set: that set
+        # is guarded against the one stored, and the first keyframe's copy goes: a stray change to sequence set
+        # 1 is refused, one to the old set 0 is taken, and pictures on set 1 play.
+        base = sps(30, 30, 14)
+        key0 = self.file("key-s0.264", base + pps() + idr(900))
+        same = self.file("key-s0-again.264", idr(900, idr_pic_id=1))
+        stray0 = self.file("stray-s0-p.264", self.level(base, 31) + non_idr(900, frame_num=1))
+        sets1 = self.file("sets-s1-vui.264", self.sps_vui(1) + pps(pps_id=1, sps_id=1))
+        key1 = self.file("key-s1.264", idr(900, pps_id=1, idr_pic_id=1))
+        stray1 = self.file("stray-s1-p.264", self.level(self.sps_vui(1), 31) + non_idr(900, pps_id=1, frame_num=1))
+        old0 = self.file("old-s0-p.264", self.level(base, 31) + non_idr(900, pps_id=1, frame_num=2))
+        free = self.admit(1 << 30, key0)[2] + RESERVE + 64 * 1024
+        vui = self.vui_bytes()
+        for before, second, after, tight in (((), same, (stray0,), 16), ((sets1,), key1, (stray1, old0), vui // 2)):
+            seen = self.free_seen(free, key0, *before, second, *after)[1 + len(before)]
+            for room, kept in ((tight, "no room for copies"), (64 * 1024, "with room")):
+                with self.subTest(second=Path(second).name, kept=kept):
+                    n = seen - RESERVE - room   # taken for the second keyframe, given back after it
+                    verdicts, low = self.stream(free, key0, *before, self.take(n), second, self.take(-n), *after)
+                    shown = [v[3] for v in verdicts]
+                    self.assertEqual([shown[0], *shown[1 + len(before):]], [1] * (2 + len(after)), verdicts)
+                    self.assertGreaterEqual(low, RESERVE)
+
+    def test_a_keyframe_without_start_codes_guards_its_sets(self):
+        # An access unit that is one NAL unit with no start code (tinyh264 takes the buffer whole): a keyframe
+        # switching to picture set 1 that way wasn't seen as one, so set 0 stayed guarded and its valid
+        # replacement outside a keyframe was refused, losing the picture on it. It is a keyframe; set 0 is
+        # replaced and plays.
+        key0 = self.file("key-pps0-q24.264", sps(30, 30, 14) + self.pps_qp(0, 24) + self.pps_qp(1, 26) + idr(900))
+        bare = self.file("bare-idr-pps1.264", idr(900, pps_id=1, idr_pic_id=1)[4:])
+        p0 = self.file("p-pps0-q26.264", self.pps_qp(0, 26) + self.non_idr_qp(900, 0, 1, -25))
+        verdicts, low = self.stream(self.admit(1 << 30, key0)[2] + RESERVE + 64 * 1024, key0, bare, p0)
+        self.assertEqual([v[3] for v in verdicts], [1, 1, 1], verdicts)
+        self.assertGreaterEqual(low, RESERVE)
+
     def test_the_heaps_own_charge_counts_against_the_reserve(self):
         # A heap keeps a header beside each block. Checked by what the decoder asked for alone, its last block
         # took PSRAM those bytes into the reserve: with one byte too few for the decoder as the heap charges it,
