@@ -1076,7 +1076,7 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
 def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("install_packages", "update_ca_certificates", "distrust_compromised_roots", "prepare_prefix",
+    steps = ("install_packages", "update_ca_certificates", "guide_compromised_roots", "prepare_prefix",
              "check_trust_store_before_downloads", "install_distutils", "install_uv", "install_musegadget",
              "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
@@ -1135,96 +1135,91 @@ def bullseye_store(tmp_path, g3=None):
     return conf, store
 
 
-def distrust_then_check(tmp_path, conf, store, *, answer=True, distrust_python=None, while_asked=":",
-                        bundles=None):
-    """distrust_compromised_roots, answering ``answer``, then the check before downloads.
+def guide_then_check(tmp_path, conf, store, *, bundles=None):
+    """guide_compromised_roots, then the check before downloads, as an account that uses sudo.
 
-    ``distrust_python`` is the system Python the first step alone gets; ``while_asked`` runs
-    while the prompt is open; ``bundles`` stand in for CA_BUNDLES (the store by default)."""
-    python = f"SYSTEM_PYTHON={shlex.quote(str(distrust_python))}" if distrust_python else ":"
+    ``bundles`` stand in for CA_BUNDLES (the store by default)."""
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
-               f"UPDATE_CA_CERTIFICATES={shlex.quote(str(tmp_path / 'bin' / 'update-ca-certificates'))}; "
-               f"ask() {{ {while_asked}; {'true' if answer else 'false'}; }}; chown() {{ :; }}; "
-               f'checked_python="$SYSTEM_PYTHON"; {python}; distrust_compromised_roots; '
-               f'SYSTEM_PYTHON="$checked_python"; ')
+               "pick_elevate() { ELEVATE=sudo; }; guide_compromised_roots; ")
     return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
 
 
+def printed_commands(result):
+    """The commands the check's message gives, one per indented line."""
+    return [line.strip() for line in result.stderr.splitlines() if line.startswith("    ")]
+
+
+def follow(tmp_path, commands):
+    """Runs them as the administrator would, with the stand-in update-ca-certificates."""
+    if subprocess.run(["sed", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("the commands are Debian's, for GNU sed")   # BSD sed (macOS) reads -i differently
+    for command in commands:
+        assert command.startswith("sudo "), command
+        command = command.removeprefix("sudo ").replace(
+            "update-ca-certificates", shlex.quote(str(tmp_path / "bin" / "update-ca-certificates")))
+        subprocess.run(["bash", "-c", command], check=True)
+
+
+def g3_and_comodo_sed(conf):
+    return ("sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' "
+            f"-e 's|^mozilla/emSign_ECC_Root_CA_-_G3\\.crt$|!&|' {conf}")
+
+
 @pytest.mark.parametrize("g3", ["published", "reissued"])
-def test_bullseye_stops_trusting_its_compromised_roots_and_installs(tmp_path, g3):
-    # Debian 11's last ca-certificates still has both, and no update will drop them.
+def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(tmp_path, g3):
+    # It writes nothing to /etc and stops as main does; after those two commands it installs.
     key = x509.load_pem_x509_certificate(published_roots()["emSign ECC Root CA - G3"].encode()).public_key()
     conf, store = bullseye_store(tmp_path, self_signed_ca("Reissue", key) if g3 == "reissued" else None)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 0, result.stderr
-    assert "carried on with CA_FILE=" in result.stdout
-    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout
-    assert conf.read_text() == BULLSEYE_CONF.replace(
-        "mozilla/Comodo_AAA_Services_root.crt", "!mozilla/Comodo_AAA_Services_root.crt").replace(
-        "\nmozilla/emSign_ECC_Root_CA_-_G3.crt", "\n!mozilla/emSign_ECC_Root_CA_-_G3.crt")
-    assert (tmp_path / "update-calls").read_text() == "ran\n"
-    # An earlier install's service is stopped first, as for a refused store, so an install
-    # that fails after the repair never leaves it connected through those roots.
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
-
-
-@needs_namespace
-def test_the_repaired_conf_keeps_its_owner_group_and_mode(tmp_path):
-    # As root, for a root:other-group 0660 conf. Not through run(): its tmpfs over /opt
-    # would hide this test's own Python (CI's lives under /opt/hostedtoolcache).
-    conf, store = bullseye_store(tmp_path)
-    script = f"""
-source "{INSTALL_SH}"
-chown 0:{OTHER_UID} {conf}; chmod 0660 {conf}
-DISTRO_FAMILY=debian ASSUME_YES=1 SYSTEM_PYTHON={shlex.quote(sys.executable)}
-CA_CERTIFICATES_CONF={conf} CA_CERTIFICATES_DIR={tmp_path / "share"} CA_BUNDLES=({store})
-UPDATE_CA_CERTIFICATES={tmp_path / "bin" / "update-ca-certificates"}
-systemd_running() {{ false; }}; openrc_running() {{ false; }}; dinit_running() {{ false; }}
-distrust_compromised_roots
-stat -c 'meta=%u:%g %a' {conf}
-"""
-    result = subprocess.run(NAMESPACE + ["bash", "-c", script], capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout, result.stderr
-    assert f"meta=0:{OTHER_UID} 660" in result.stdout
-    assert "!mozilla/Comodo_AAA_Services_root.crt" in conf.read_text()
-
-
-def test_bullseye_keeps_its_store_when_you_decline(tmp_path):
-    conf, store = bullseye_store(tmp_path)
-    before = store.read_bytes()
-    result = distrust_then_check(tmp_path, conf, store, answer=False)
+    result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert "not installing: the system trust store still trusts Comodo AAA Services root, emSign ECC Root CA - G3. " \
-           "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf" \
-           in result.stderr
-    assert conf.read_text() == BULLSEYE_CONF and store.read_bytes() == before
-    assert not (tmp_path / "update-calls").exists()
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), "sudo update-ca-certificates"]
+    assert "then run this installer again" in result.stderr
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    follow(tmp_path, printed_commands(result))
+    assert conf.read_text() == BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
+    again = guide_then_check(tmp_path, conf, store)
+    assert again.returncode == 0, again.stderr
+    assert "carried on with CA_FILE=" in again.stdout
 
 
 @pytest.mark.parametrize("label", ["CERTIFICATE", "TRUSTED CERTIFICATE"])
-def test_a_file_with_another_root_beside_a_compromised_one_stays_selected(tmp_path, label):
-    # Deselecting it would drop that root too; the check still stops the installer.
+def test_a_file_with_another_root_beside_a_compromised_one_is_left_out_of_the_commands(tmp_path, label):
+    # Deselecting it would drop that root too, so only the other line is in them.
     other = self_signed_ca("Private").replace("CERTIFICATE-----", f"{label}-----")
     conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + other)
-    result = distrust_then_check(tmp_path, conf, store)
+    result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert "Deselected Comodo AAA Services root in " in result.stdout
-    assert "\nmozilla/emSign_ECC_Root_CA_-_G3.crt\n" in conf.read_text()
-    assert "still trusts emSign ECC Root CA - G3." in result.stderr
+    assert printed_commands(result)[0] == (
+        f"sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' {conf}")
 
 
-def test_a_conf_it_cannot_replace_still_stops_the_installer_and_the_service(tmp_path):
-    # write_root_file refuses a symbolic link; the check after it still decides.
+def test_an_entry_with_characters_sed_reads_specially_is_matched_exactly(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    (tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt").rename(
+        tmp_path / "share" / "mozilla" / "G3 [x].*$|^.crt")
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt", "mozilla/G3 [x].*$|^.crt")
+                    + "mozilla/G3 x.crt\n")
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    follow(tmp_path, printed_commands(result))
+    text = conf.read_text()
+    assert "\n!mozilla/G3 [x].*$|^.crt\n" in text and "\nmozilla/G3 x.crt\n" in text
+    assert guide_then_check(tmp_path, conf, store).returncode == 0
+
+
+def test_a_symlinked_conf_gets_the_general_hint(tmp_path):
+    # sed -i would put a file in place of the link.
     conf, store = bullseye_store(tmp_path)
     link = tmp_path / "linked.conf"
     link.symlink_to(conf)
-    result = distrust_then_check(tmp_path, link, store)
-    assert result.returncode == 78, result.stderr
-    assert "couldn't change" in result.stderr and "still trusts Comodo AAA Services root" in result.stderr
-    assert conf.read_text() == BULLSEYE_CONF
-    assert set(systemctl_calls(tmp_path)) == {"systemctl stop musegadget.service"}
+    result = guide_then_check(tmp_path, link, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
 
 
 def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
@@ -1232,190 +1227,69 @@ def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
     conf, store = bullseye_store(tmp_path)
     os.mkfifo(tmp_path / "share" / "mozilla" / "fifo.crt")
     conf.write_text(BULLSEYE_CONF + "mozilla/fifo.crt\n")
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 0, result.stderr
-    assert "\nmozilla/fifo.crt\n" in conf.read_text() and "!mozilla/Comodo" in conf.read_text()
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), "sudo update-ca-certificates"]
 
 
-def test_a_store_not_rebuilt_after_deselecting_is_rebuilt(tmp_path):
-    # As when an earlier run stopped between changing the conf and update-ca-certificates.
+def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
     conf, store = bullseye_store(tmp_path)
-    deselected = BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
-        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert printed_commands(result) == ["sudo update-ca-certificates"]
+    follow(tmp_path, printed_commands(result))
+    assert guide_then_check(tmp_path, conf, store).returncode == 0
+
+
+@pytest.mark.parametrize("text", [BULLSEYE_CONF.replace("\n", "\r\n"), "# a\x00b\n" + BULLSEYE_CONF],
+                         ids=["crlf", "nul"])
+def test_a_conf_debian_reads_differently_gets_the_general_hint(tmp_path, text):
+    conf, store = bullseye_store(tmp_path)
+    conf.write_bytes(text.encode())
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert conf.read_bytes() == text.encode()
+
+
+def test_a_root_only_an_unapplied_conf_edit_selects_gets_nothing(tmp_path):
+    # The store doesn't have it: the check passes as on main.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    conf.write_text(BULLSEYE_CONF)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == BULLSEYE_CONF
+
+
+@pytest.mark.parametrize("pending", ["G3's own line", "a file holding G3 and another root"])
+def test_a_conf_the_store_only_partly_matches_gets_the_general_hint(tmp_path, pending):
+    # The store has Comodo; an edit not yet applied selects G3, which update-ca-certificates
+    # would then add: no commands, as they would not do what they say.
+    conf, store = bullseye_store(tmp_path)
+    deselected = BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
     conf.write_text(deselected)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 0, result.stderr
-    assert "already deselects" in result.stdout and (tmp_path / "update-calls").read_text() == "ran\n"
-    assert conf.read_text() == deselected
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
-
-
-def test_the_conf_keeps_its_end_and_the_last_line_debian_skips(tmp_path):
-    # update-ca-certificates never reads a last line without a newline, so it is no root of the store.
-    conf, store = bullseye_store(tmp_path)
-    text = BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt\n", "") + "mozilla/emSign_ECC_Root_CA_-_G3.crt"
-    conf.write_text(text)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 0, result.stderr
-    assert conf.read_text() == text.replace("mozilla/Comodo", "!mozilla/Comodo")
-
-
-def test_a_conf_debian_reads_differently_is_left_alone(tmp_path):
-    # update-ca-certificates keeps a CR in each name, so it would rebuild without these roots.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_bytes(BULLSEYE_CONF.replace("\n", "\r\n").encode())
-    before = store.read_bytes()
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    assert conf.read_bytes() == BULLSEYE_CONF.replace("\n", "\r\n").encode() and store.read_bytes() == before
-    assert not (tmp_path / "update-calls").exists() and "Deselected" not in result.stdout
-
-
-def test_a_conf_with_an_acl_or_other_attributes_is_left_alone(tmp_path):
-    # A new file would lose them.
-    conf, store = bullseye_store(tmp_path)
-    try:
-        os.setxattr(conf, "user.musegadget-test", b"1")
-    except (AttributeError, OSError):  # no os.setxattr off Linux
-        pytest.skip("no extended attributes here")
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
-
-
-def python_with(tmp_path, preamble):
-    """A system Python that runs ``preamble`` before a program it gets on stdin (python -I - ARGS)."""
-    python = tmp_path / "python-with-preamble"
-    (tmp_path / "preamble.py").write_text(preamble)
-    python.write_text(
-        "#!/bin/sh\n"
-        f'[ "$2" = - ] || exec {shlex.quote(sys.executable)} "$@"\n'
-        f"shift 2; exec {shlex.quote(sys.executable)} -I -c "
-        f"\"import sys; sys.argv[0] = '-'; exec(open({str(tmp_path / 'preamble.py')!r}).read()); "
-        "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\" \"$@\"\n")
-    python.chmod(0o755)
-    return python
-
-
-def test_a_conf_whose_attributes_cannot_be_read_is_left_alone(tmp_path):
-    # If they can't be listed, they can't be kept: here listing them fails with E2BIG.
-    conf, store = bullseye_store(tmp_path)
-    python = python_with(tmp_path, "import errno, os\n"
-                                   "def fail(*args, **kwargs): raise OSError(errno.E2BIG, 'too big')\n"
-                                   "os.listxattr = fail\n")
-    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
-    assert result.returncode == 78, result.stdout + result.stderr
-    assert "couldn't check" not in result.stdout + result.stderr  # it ran, and declined
-    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
-
-
-def test_a_conf_changed_while_being_repaired_keeps_that_change(tmp_path):
-    # Another program edits it after it was read: the repair is dropped, not written over theirs.
-    conf, store = bullseye_store(tmp_path)
-    python = python_with(tmp_path, "import os, sys\n"
-                                   "real_fsync = os.fsync\n"
-                                   "def fsync(fd):\n"
-                                   "    real_fsync(fd)\n"
-                                   "    with open(sys.argv[2], 'ab') as conf: conf.write(b'# changed meanwhile\\n')\n"
-                                   "os.fsync = fsync\n")
-    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
-    assert result.returncode == 78, result.stdout + result.stderr
-    assert conf.read_text() == BULLSEYE_CONF + "# changed meanwhile\n"
-    assert "couldn't change" in result.stderr and not (tmp_path / "update-calls").exists()
-    assert not list(tmp_path.glob(".ca-certificates.conf.*"))
-
-
-def test_a_root_only_an_unapplied_conf_edit_selects_needs_no_repair(tmp_path):
-    # The store doesn't have it (the edit isn't applied yet): no rebuild, which would apply
-    # the conf's other edits too, and the check passes as on main.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo")
-                    .replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
     subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
-    (tmp_path / "update-calls").unlink()
-    conf.write_text(BULLSEYE_CONF)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
-    assert systemctl_calls(tmp_path) == []
+    if pending == "G3's own line":
+        conf.write_text(BULLSEYE_CONF)
+    else:
+        (tmp_path / "share" / "mozilla" / "Mixed.crt").write_text(
+            published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Other"))
+        conf.write_text(deselected + "mozilla/Mixed.crt\n")
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "still trusts Comodo AAA Services root." in result.stderr
 
 
-def test_a_conf_the_store_only_partly_matches_is_left_to_the_administrator(tmp_path):
-    # The store has Comodo, and the conf also selects G3 in an edit not yet applied: a
-    # rebuild would apply that too, so the installer changes nothing and the check decides.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
-    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
-    (tmp_path / "update-calls").unlink()
-    conf.write_text(BULLSEYE_CONF)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    assert "still trusts Comodo AAA Services root." in result.stderr and "Deselected" not in result.stdout
-    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
-
-
-def test_a_conf_whose_mode_changes_while_being_repaired_keeps_it(tmp_path):
-    # Metadata counts as a change too: an administrator's chmod 0640 meanwhile stands.
-    conf, store = bullseye_store(tmp_path)
-    conf.chmod(0o660)
-    python = python_with(tmp_path, "import os, sys\n"
-                                   "real_fsync = os.fsync\n"
-                                   "def fsync(fd):\n"
-                                   "    real_fsync(fd)\n"
-                                   "    os.chmod(sys.argv[2], 0o640)\n"
-                                   "os.fsync = fsync\n")
-    result = distrust_then_check(tmp_path, conf, store, distrust_python=python)
-    assert result.returncode == 78, result.stdout + result.stderr
-    assert oct(conf.stat().st_mode & 0o777) == "0o640" and conf.read_text() == BULLSEYE_CONF
-    assert "couldn't change" in result.stderr and not (tmp_path / "update-calls").exists()
-
-
-def test_a_pending_file_with_a_compromised_root_beside_others_blocks_the_repair(tmp_path):
-    # The store has Comodo; an edit not yet applied selects a file holding G3 and another
-    # root. A rebuild would put G3 in the store, so nothing is touched and the check decides.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
-    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
-    (tmp_path / "update-calls").unlink()
-    g3 = published_roots()["emSign ECC Root CA - G3"]
-    (tmp_path / "share" / "mozilla" / "Mixed.crt").write_text(g3 + self_signed_ca("Other"))
-    pending = conf.read_text() + "mozilla/Mixed.crt\n"
-    conf.write_text(pending)
-    result = distrust_then_check(tmp_path, conf, store)
-    assert result.returncode == 78
-    assert "Deselected" not in result.stdout and not (tmp_path / "update-calls").exists()
-    assert conf.read_text() == pending and g3.strip() not in store.read_text()
-
-
-def test_the_repair_applies_only_what_the_prompt_showed(tmp_path):
-    # The prompt names Comodo (G3 is already deselected); an administrator selects G3 again
-    # while it is open. The installer changes nothing rather than deselect a root it didn't name.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
-    reselect = f"printf '%s' {shlex.quote(BULLSEYE_CONF)} > {shlex.quote(str(conf))}"
-    result = distrust_then_check(tmp_path, conf, store, while_asked=reselect)
-    assert result.returncode == 78
-    assert "still trusts Comodo AAA Services root, which" in result.stdout
-    assert "couldn't change" in result.stderr and conf.read_text() == BULLSEYE_CONF
-    assert not (tmp_path / "update-calls").exists()
-
-
-def test_a_bundle_that_is_a_fifo_does_not_hang_the_repair(tmp_path):
+def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):
     conf, store = bullseye_store(tmp_path)
     fifo = tmp_path / "fifo.crt"
     os.mkfifo(fifo)
-    result = distrust_then_check(tmp_path, conf, store, bundles=[fifo, store])
-    assert result.returncode == 78 and not (tmp_path / "update-calls").exists()
-
-
-def test_a_conf_with_a_nul_is_left_alone(tmp_path):
-    # update-ca-certificates' read loop drops it, so the conf isn't what it reads.
-    conf, store = bullseye_store(tmp_path)
-    conf.write_bytes(b"# a\x00b\n" + BULLSEYE_CONF.encode())
-    result = distrust_then_check(tmp_path, conf, store)
+    result = guide_then_check(tmp_path, conf, store, bundles=[fifo, store])
     assert result.returncode == 78
-    assert conf.read_bytes() == b"# a\x00b\n" + BULLSEYE_CONF.encode()
-    assert not (tmp_path / "update-calls").exists()
 
 
 def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(tmp_path):
@@ -1424,11 +1298,11 @@ def test_a_compromised_root_the_conf_does_not_select_still_stops_the_installer(t
     (tmp_path / "local").mkdir()
     (tmp_path / "local" / "mine.crt").write_text(published_roots()["emSign ECC Root CA - G3"])
     subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
-    (tmp_path / "update-calls").unlink()
-    result = distrust_then_check(tmp_path, conf, store)
+    result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert "Deselected Comodo AAA Services root, emSign ECC Root CA - G3 in " in result.stdout
-    assert "still trusts emSign ECC Root CA - G3." in result.stderr
+    follow(tmp_path, printed_commands(result))
+    again = guide_then_check(tmp_path, conf, store)
+    assert again.returncode == 78 and "still trusts emSign ECC Root CA - G3." in again.stderr
 
 
 def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils", missing=False):

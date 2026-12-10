@@ -598,8 +598,9 @@ linked to eMudhra:
   if the store still trusts one of these roots.
   Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
   updates, and their last one still has both roots, which Debian 12 and later
-  dropped. There the installer offers to stop trusting them on the machine,
-  as described below, then runs `update-ca-certificates`.
+  dropped. There, once, stop trusting them on the machine with the two
+  commands below, which the installer prints when it stops, then run the
+  installer again.
   openSUSE's store still includes Comodo AAA Services root (for email), so
   on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
@@ -619,8 +620,8 @@ sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
 sudo update-ca-certificates
 ```
 
-For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye, which is
-what the installer does when you agree:
+For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye (the
+commands the installer prints):
 
 ```sh
 sudo sed -i -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' \

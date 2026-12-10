@@ -76,7 +76,6 @@ CA_FILE=""   # The CA bundle downloads use, once checked: $PREFIX/ca-bundle.crt.
 # under CA_CERTIFICATES_DIR per line, and '!' in front of a line deselects it.
 CA_CERTIFICATES_CONF=/etc/ca-certificates.conf
 CA_CERTIFICATES_DIR=/usr/share/ca-certificates
-UPDATE_CA_CERTIFICATES=/usr/sbin/update-ca-certificates
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
 # The interpreter musegadget's venv is built on, with the distro's bindings
@@ -595,78 +594,40 @@ update_ca_certificates() {
 # Debian 11 (Raspberry Pi OS Bullseye) gets no more ca-certificates updates,
 # and its last one still has the compromised roots, which Debian 12 and later
 # dropped. Without an update, Debian stops trusting a root by a '!' in front
-# of its line in /etc/ca-certificates.conf, then update-ca-certificates, so
-# the installer offers that for a compromised root still selected there. The
-# trust store check after it still decides.
-distrust_compromised_roots() {
-    local out found stale token
-    if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null; then
-        return 0
+# of its line in /etc/ca-certificates.conf, then update-ca-certificates. The
+# installer changes nothing there: when the conf selects a compromised root
+# the store has, the trust store check's message gives the exact commands
+# (GUIDED_FIX), and the check stops the install as it does anyway.
+GUIDED_FIX=""
+guide_compromised_roots() {
+    local elevate=""
+    if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null ||
+        as_root test -L "$CA_CERTIFICATES_CONF" </dev/null; then
+        return 0    # sed -i would replace a symbolic link with a file
     fi
-    # Nothing here stops the installer: the check after it does, and that
-    # also stops an earlier install's service.
-    if ! out="$(compromised_conf_lines list)"; then
-        warn "couldn't check $CA_CERTIFICATES_CONF for compromised root CAs."
-        return 0
-    fi
-    found="${out%%$'\t'*}" out="${out#*$'\t'}"
-    stale="${out%%$'\t'*}" token="${out#*$'\t'}"
-    if [ -n "$found" ]; then
-        say "The system trust store still trusts $found, which current ca-certificates packages no longer include."
-        ask "Stop trusting them on this machine (a '!' in front of their lines in $CA_CERTIFICATES_CONF)?" || return 0
-        # As a refused store would: a service from before musegadget checked
-        # its trust store may still be connected through these roots, and an
-        # install that fails after the repair must not leave it running.
-        stop_service
-        # Only the change you were shown: apply refuses a conf or store that
-        # changed since.
-        if ! compromised_conf_lines "apply:$token"; then
-            warn "couldn't change $CA_CERTIFICATES_CONF."
-            return 0
-        fi
-    elif [ -n "$stale" ]; then
-        # Deselected already, but the store wasn't rebuilt after that, as when
-        # an earlier run stopped between the two.
-        say "The system trust store still trusts $stale, which $CA_CERTIFICATES_CONF already deselects."
-        ask "Rebuild the trust store (update-ca-certificates)?" || return 0
-        stop_service
-        if ! compromised_conf_lines "same:$token"; then
-            warn "$CA_CERTIFICATES_CONF or the trust store changed meanwhile; not rebuilding it."
-            return 0
-        fi
-    else
-        return 0
-    fi
-    if ! as_root "$UPDATE_CA_CERTIFICATES" >/dev/null </dev/null; then
-        warn "update-ca-certificates failed."
-    elif [ -n "$found" ]; then
-        say "Deselected $found in $CA_CERTIFICATES_CONF and rebuilt the trust store. To undo, remove the '!' in front of their lines there and run 'sudo update-ca-certificates'."
-    else
-        say "Rebuilt the trust store."
-    fi
+    if [ "$(id -u)" -ne 0 ]; then pick_elevate; elevate="$ELEVATE "; fi
+    # Without exact commands to give, the check's own message stands.
+    GUIDED_FIX="$(compromised_conf_lines "$elevate" 2>/dev/null)" || GUIDED_FIX=""
 }
 
-# With "list", prints the names of the compromised roots that lines of
+# Prints the commands that stop trusting the compromised roots the lines of
 # $CA_CERTIFICATES_CONF select, matched as the trust store check matches
-# them, then a tab and those of the ones it deselects that the system CA
-# bundle still has, then a tab and a token for the conf and the bundle as
-# read: no names unless the bundle has every compromised root in a file the
-# conf selects. With "apply:TOKEN", puts a '!' in front of the selecting
-# lines, if the token still matches: a new file beside it with the same
-# bytes otherwise, owner, group and mode, renamed over it only if it is
-# still the file that was read, metadata included. "same:TOKEN" only checks
-# the token. A line is only taken when every certificate in its file is a
-# compromised root: deselecting a file drops all of them.
+# them, each prefixed with $1 (sudo or doas): a sed that puts '!' in front of
+# exactly those lines, then update-ca-certificates. A line is only taken
+# when every certificate in its file is a compromised root, as deselecting a
+# file drops all of them. Prints nothing, failing, when those commands would
+# not do it exactly: bytes update-ca-certificates reads differently, or a
+# selected file with a compromised root the store lacks (an edit not yet
+# applied, which a rebuild would apply too).
 compromised_conf_lines() {
     as_root "$SYSTEM_PYTHON" -I - "$1" "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" \
         "${COMPROMISED_ROOTS[@]}" <<'EOF'
-import base64, errno, hashlib, os, re, stat, sys, tempfile, warnings
+import base64, hashlib, os, re, shlex, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-mode, conf, directory, bundle = sys.argv[1:5]
-mode, _, given = mode.partition(":")
+prefix, conf, directory, bundle = sys.argv[1:5]
 roots = [entry.split(" ", 2) for entry in sys.argv[5:]]
 PEM = rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$"
 
@@ -737,97 +698,42 @@ def names_in(path):
     return found
 
 
-def identity(info):
-    return tuple(getattr(info, field) for field in
-                 ("st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_size", "st_mtime_ns", "st_ctime_ns"))
-
-
-def bundle_token():
-    try:
-        with open(bundle, "rb") if os.path.isfile(bundle) else open(os.devnull, "rb") as pem:
-            return repr(identity(os.fstat(pem.fileno()))).encode() + pem.read()
-    except OSError:
-        return b""
-
-
 with open(conf, "rb") as source:
-    read_as = os.fstat(source.fileno())
     data = source.read()
-try:
-    attributes = os.listxattr(conf)
-except AttributeError:  # this Python has no extended attributes (not Linux)
-    attributes = []
-except OSError as error:
-    # None on this file system; if they can't be read, they can't be kept.
-    attributes = [] if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else [None]
-if attributes or re.search(rb"[\x00\r\\\x0b\x0c]", data):
-    # An ACL or other attributes the new file would lose, or bytes that
-    # update-ca-certificates reads differently (its read loop keeps a CR,
-    # drops a NUL and takes a backslash as an escape): leave the file to the
-    # administrator.
-    if mode != "list":
-        sys.exit(1)
-    print("\t\t")
-    sys.exit(0)
-lines = data.splitlines(keepends=True)
-selected, deselected, contained, out = set(), set(), set(), []
-for line in lines:
+# Its read loop keeps a CR, drops a NUL and takes a backslash as an escape.
+if re.search(rb"[\x00\r\\\x0b\x0c]", data):
+    sys.exit(1)
+lines, selected, deselected, contained = [], set(), set(), set()
+for line in data.splitlines(keepends=True):
     # As update-ca-certificates reads it: each whole line (its read loop
     # drops a last one without a newline) that is not empty and does not
     # start with # names a file under the directory, deselected after a !.
     entry = line.strip(b" \t\n")
-    found = set()
-    if line.endswith(b"\n") and entry and line[:1] != b"#":
-        if line[:1] == b"!":
-            deselected |= compromised(directory.encode() + b"/" + entry[1:].strip(b" \t"))
-        else:
-            found = compromised(directory.encode() + b"/" + entry)
-            contained |= names_in(directory.encode() + b"/" + entry)
-    selected |= found
-    out.append(b"!" + line if found else line)
-# Only when the conf and the store agree: a compromised root in a file the
-# conf selects (even beside other roots) but the store lacks is an edit not
-# yet applied, and a rebuild would apply it and the conf's other edits too.
-# Then the check decides.
+    if not line.endswith(b"\n") or not entry or line[:1] == b"#":
+        continue
+    if line[:1] == b"!":
+        deselected |= compromised(directory.encode() + b"/" + entry[1:].strip(b" \t"))
+        continue
+    path = directory.encode() + b"/" + entry
+    contained |= names_in(path)
+    found = compromised(path)
+    if found:
+        selected |= found
+        lines.append(line[:-1])
 present = names_in(bundle.encode())
-agree = not contained - present
-token = hashlib.sha256(repr(identity(read_as)).encode() + data + bundle_token()).hexdigest()
-if mode != "list" and given != token:   # not what you were shown
+if contained - present or not (selected or deselected & present):
     sys.exit(1)
-
-
-def same(a, b):
-    # The same file, with the same contents, owner, mode and attributes
-    # (a change to any of them changes its ctime).
-    return identity(a) == identity(b)
-
-
-if mode == "same":
-    sys.exit(0 if agree else 1)
-if mode == "apply":
-    if not selected or not agree or not stat.S_ISREG(os.lstat(conf).st_mode):   # such as a symbolic link
-        sys.exit(1)
-    fd, new = tempfile.mkstemp(prefix="." + os.path.basename(conf) + ".", dir=os.path.dirname(conf))
-    try:
-        with os.fdopen(fd, "wb") as target:
-            target.write(b"".join(out))
-            os.fchown(target.fileno(), read_as.st_uid, read_as.st_gid)
-            os.fchmod(target.fileno(), stat.S_IMODE(read_as.st_mode))
-            target.flush()
-            os.fsync(target.fileno())
-        with open(conf, "rb") as source:
-            unchanged = (same(os.fstat(source.fileno()), read_as) and source.read() == data
-                         and same(os.lstat(conf), read_as))
-        if not unchanged:   # someone else changed it meanwhile: theirs stands
-            raise OSError("changed while being repaired")
-        os.replace(new, conf)
-    except OSError:
-        os.unlink(new)
-        sys.exit(1)
-elif agree:
-    print(", ".join(sorted(selected)) + "\t" + ", ".join(sorted(deselected & present)) + "\t" + token)
-else:
-    print("\t\t")
+commands = []
+if lines:
+    expressions = []
+    for line in lines:
+        text = line.decode()
+        if "'" in text:
+            sys.exit(1)
+        expressions.append("-e 's|^" + re.sub(r"([][\\.*^$|])", r"\\\1", text) + "$|!&|'")
+    commands.append(prefix + "sed -i " + " ".join(expressions) + " " + shlex.quote(conf))
+commands.append(prefix + "update-ca-certificates")
+print("\n".join("    " + command for command in commands))
 EOF
 }
 
@@ -837,6 +743,8 @@ trust_store_fix() {
         echo "Update ca-certificates, or put '!' in front of its line in /etc/ca-certificates.conf and run 'doas update-ca-certificates', then run this installer again."
     elif [ "$DISTRO_FAMILY" = suse ]; then
         echo "Update ca-certificates-mozilla, or put the root in /etc/pki/trust/blocklist/ and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
+    elif [ "$DISTRO_FAMILY" = debian ] && [ -n "$GUIDED_FIX" ]; then
+        printf 'Stop trusting them on this machine with these commands (see "Root CAs" in the musegadget README), then run this installer again:\n%s\n' "$GUIDED_FIX"
     elif [ "$DISTRO_FAMILY" = debian ]; then
         echo "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
     else
@@ -1670,7 +1578,7 @@ main() {
     choose_account
     install_packages
     update_ca_certificates
-    distrust_compromised_roots
+    guide_compromised_roots
     enable_bluez
     prepare_prefix
     check_trust_store_before_downloads
