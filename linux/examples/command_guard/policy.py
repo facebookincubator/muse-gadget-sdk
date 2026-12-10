@@ -364,7 +364,7 @@ def load_policy(path: str | None = None, home: str = "") -> Policy:
     if candidate and os.path.exists(candidate):
         with open(candidate, encoding="utf-8") as fh:
             data = json.load(fh)
-        loaded = os.path.abspath(candidate)
+        loaded = os.path.realpath(candidate)
     policy = Policy.from_dict(data, home=home)
     policy.path = loaded
     return policy
@@ -599,9 +599,11 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
 
 
 def _system_run_cwd(policy: Policy, raw) -> tuple:
-    """The working directory the block rules use, and the one the allow rule
-    may rely on (None: an empty, relative or unfollowable cwd). The executor
-    runs from any cwd that isn't empty as given (Executor.system_run)."""
+    """The working directory the block rules use, as given (its own spelling
+    and where it leads both count), and the one the allow rule resolves
+    operands from (None: an empty, relative or unfollowable cwd). The
+    executor runs from any cwd that isn't empty as given
+    (Executor.system_run)."""
     if not raw:
         raw = policy.home
     if not isinstance(raw, str) or not raw.startswith("/"):
@@ -611,8 +613,8 @@ def _system_run_cwd(policy: Policy, raw) -> tuple:
         return raw, None
     reached, state = _walk(raw)
     if state != FOUND or not os.path.isdir(reached):
-        return reached or raw, None
-    return reached, reached
+        return raw, None
+    return raw, reached
 
 
 def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
@@ -643,16 +645,20 @@ def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
 def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
     if not isinstance(raw, str) or not raw:
         return RuleDecision(ALLOW, "no path; the executor will reject the call")
-    if command == "file.write" and os.path.basename(raw) in ("", ".", ".."):
-        # It names a directory: the write's own file would go inside it.
-        return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
     # file.read / file.write take an absolute path; a relative one is
     # resolved against the home defensively (the executor rejects it).
     path = policy.joined(raw, policy.home)
-    # A read follows a link at the end; a write replaces the entry itself (a
-    # link there, not what it leads to).
-    if policy.is_sensitive(path, follow_last=command == "file.read"):
+    directory = command == "file.write" and os.path.basename(raw) in ("", ".", "..")
+    # A read follows a link at the end, as does a path naming a directory; a
+    # write replaces the entry itself (a link there, not what it leads to).
+    if policy.is_sensitive(path, follow_last=command == "file.read" or directory):
         return RuleDecision(BLOCK, f"{command} on sensitive path {raw} is blocked")
+    if directory:
+        # It names a directory: the write's own file would go inside it.
+        reached = _walk(path)[0]
+        if policy.is_system_write(path) or (reached and policy.is_system_write(reached)):
+            return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+        return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
     if command == "file.read":
         if _walk(path)[1] == UNKNOWN:
             return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "

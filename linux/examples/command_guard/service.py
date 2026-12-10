@@ -139,7 +139,8 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     # The interpreter as launched and where its links lead (the evaluator
     # runs the latter, _python()), and the standard library it imports.
     roots = [here, package, sys.executable, _python(),
-             os.path.dirname(os.path.abspath(os.__file__)), policy_path or policy_module.default_policy_path()]
+             os.path.dirname(os.path.abspath(os.__file__)),
+             _policy_location(policy_path or policy_module.default_policy_path())]
     problems = []
     for root in roots:
         paths = [root]
@@ -151,6 +152,16 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
                 problems.append(path)
                 break
     return problems
+
+
+def _policy_location(path: str) -> str:
+    """What decides the policy the guard loads: the file, where its links
+    lead, or, while there is none (the built-in policy is in use), the
+    nearest directory that exists on its way, where one could be made."""
+    path = os.path.realpath(path)
+    while not os.path.lexists(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path
 
 
 def _changeable_by(path: str, uid: int, groups: set) -> bool:

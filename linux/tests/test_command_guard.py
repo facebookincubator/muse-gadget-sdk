@@ -511,6 +511,43 @@ def test_a_path_through_a_missing_directory_and_dotdot_is_not_allowed(lpol, home
     assert layer1(lpol, "file.read", params) != "allow", path
 
 
+def test_a_working_directory_linked_out_of_a_protected_one_is_still_protected(lpol, home, tmp_path):
+    # ~/.ssh/keys is a link to a readable directory outside the home: the
+    # command runs there by its protected name.
+    outside = tmp_path / "srv-keys"
+    outside.mkdir()
+    (outside / "id_ed25519").write_text("key")
+    (home / ".ssh" / "keys").symlink_to(outside)
+    for command in ("cat id_ed25519", "ls", "head -n 1 id_ed25519"):
+        assert run(lpol, command, cwd=f"{home}/.ssh/keys") == "block", command
+
+
+@pytest.mark.parametrize("path", ["{H}/.ssh/", "{H}/.ssh/.", "{H}/ssh-link/", "/etc/", "/etc/."])
+def test_a_write_to_a_protected_directory_path_is_blocked(lpol, home, path):
+    (home / "ssh-link").symlink_to(home / ".ssh")
+    params = {"path": path.replace("{H}", str(home)), "data_b64": "eA=="}
+    assert layer1(lpol, "file.write", params) == "block", path
+
+
+def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(tmp_path):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
+    # No policy file, in a directory that account can't change: the built-in
+    # policy is in use, and nothing can put a file there.
+    assert "/etc/musegadget-guard-test/missing/policy.json" not in install_problems(
+        other, "/etc/musegadget-guard-test/missing/policy.json")
+    assert not [p for p in install_problems(other, "/etc/musegadget-guard-test/missing/policy.json")
+                if p.startswith("/etc")]
+    # One where it could make the file.
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    drop.chmod(0o777)
+    assert str(drop) in install_problems(other, str(drop / "policy.json"))
+
+
 def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path, monkeypatch):
     # A .pth file in the account's user site-packages runs in every Python it
     # starts, unless isolated; a file.write could put one there.
