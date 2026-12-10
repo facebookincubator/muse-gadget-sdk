@@ -1145,6 +1145,11 @@ def guide_then_check(tmp_path, conf, store, *, bundles=None):
     return check_before_downloads(tmp_path, bundles or [store], cert_file=store, unit=True, prelude=prelude)
 
 
+# The commands the installer prints start with sudo, unless it runs as root (as in CI's
+# root run); guide_then_check gives a non-root run sudo.
+SUDO = "" if os.geteuid() == 0 else "sudo "
+
+
 def printed_commands(result):
     """The commands the check's message gives, one per indented line."""
     return [line.strip() for line in result.stderr.splitlines() if line.startswith("    ")]
@@ -1155,14 +1160,14 @@ def follow(tmp_path, commands):
     if subprocess.run(["sed", "--version"], capture_output=True).returncode != 0:
         pytest.skip("the commands are Debian's, for GNU sed")   # BSD sed (macOS) reads -i differently
     for command in commands:
-        assert command.startswith("sudo "), command
-        command = command.removeprefix("sudo ").replace(
+        assert command.startswith(SUDO), command
+        command = command[len(SUDO):].replace(
             "update-ca-certificates", shlex.quote(str(tmp_path / "bin" / "update-ca-certificates")))
         subprocess.run(["bash", "-c", command], check=True)
 
 
 def g3_and_comodo_sed(conf):
-    return ("sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' "
+    return (f"{SUDO}sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' "
             f"-e 's|^mozilla/emSign_ECC_Root_CA_-_G3\\.crt$|!&|' {conf}")
 
 
@@ -1173,7 +1178,7 @@ def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(t
     conf, store = bullseye_store(tmp_path, self_signed_ca("Reissue", key) if g3 == "reissued" else None)
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == [g3_and_comodo_sed(conf), "sudo update-ca-certificates"]
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), f"{SUDO}update-ca-certificates"]
     assert "then run this installer again" in result.stderr
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
@@ -1193,7 +1198,7 @@ def test_a_file_with_another_root_beside_a_compromised_one_is_left_out_of_the_co
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
     assert printed_commands(result)[0] == (
-        f"sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' {conf}")
+        f"{SUDO}sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' {conf}")
 
 
 def test_an_entry_with_characters_sed_reads_specially_is_matched_exactly(tmp_path):
@@ -1229,7 +1234,7 @@ def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
     conf.write_text(BULLSEYE_CONF + "mozilla/fifo.crt\n")
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == [g3_and_comodo_sed(conf), "sudo update-ca-certificates"]
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), f"{SUDO}update-ca-certificates"]
 
 
 def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
@@ -1238,7 +1243,7 @@ def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
         "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
     result = guide_then_check(tmp_path, conf, store)
     assert result.returncode == 78
-    assert printed_commands(result) == ["sudo update-ca-certificates"]
+    assert printed_commands(result) == [f"{SUDO}update-ca-certificates"]
     follow(tmp_path, printed_commands(result))
     assert guide_then_check(tmp_path, conf, store).returncode == 0
 
