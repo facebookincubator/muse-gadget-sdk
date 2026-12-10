@@ -480,7 +480,6 @@ static void rotated(lv_display_t *main_disp)
 {
     static uint8_t full[4 * 2 * 8] __attribute__((aligned(64)));
     static uint8_t row[4 * 2] __attribute__((aligned(64)));
-    static uint8_t wide[8 * 2 * 4] __attribute__((aligned(64)));
     struct {
         int32_t w, h;   /* the display's own sides, before it's turned */
         void *buf;
@@ -491,8 +490,6 @@ static void rotated(lv_display_t *main_disp)
         {8, 4, full, sizeof full, 4 * 2, LV_DISPLAY_RENDER_MODE_FULL,
          "a rotated display's full-screen buffer with its rows draws"},
         {8, 4, row, sizeof row, 4 * 2, LV_DISPLAY_RENDER_MODE_PARTIAL, "a rotated display's one-row partial buffer draws"},
-        {4, 8, wide, sizeof wide, 8 * 2, LV_DISPLAY_RENDER_MODE_FULL,
-         "a tall display turned wide draws its full-screen buffer with wide rows"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         lv_display_t *d = lv_display_create(cases[i].w, cases[i].h);
@@ -543,6 +540,7 @@ static void neither_way(lv_display_t *main_disp)
     static uint8_t good[8 * 2 * 4] __attribute__((aligned(64)));
     static uint8_t bad[8 * 4] __attribute__((aligned(64)));
     static uint8_t tight[3 * 2 * 3] __attribute__((aligned(64)));
+    static uint8_t wide[8 * 2 * 4] __attribute__((aligned(64)));
     struct {
         int32_t w, h;
         void *buf;
@@ -554,6 +552,9 @@ static void neither_way(lv_display_t *main_disp)
         /* LVGL sizes a draw buffer up to LV_DRAW_BUF_ALIGN: 3x3 RGB565 needs 20 bytes, not 18 */
         {3, 3, tight, sizeof tight, 6,
          "a display refused a full-screen buffer short of LVGL's aligned size keeps its own"},
+        /* a tall display, unturned, and a buffer laid out for it turned wide: refused, as before */
+        {4, 8, wide, sizeof wide, 8 * 2,
+         "a display refused a full-screen buffer laid out for it turned the other way keeps its own"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         lv_display_t *d = lv_display_create(cases[i].w, cases[i].h);
@@ -566,6 +567,36 @@ static void neither_way(lv_display_t *main_disp)
         check(before && rotated_draws(d, 0x00ff00) && lv_display_get_buf_active(d)->data == good, cases[i].what);
         narrow_done(d, main_disp);
     }
+}
+
+/* A double-buffered DIRECT display turned a quarter: the second buffer is synchronized from the first
+ * before its own first draw (refr_sync_areas()), so it's shaped as LVGL draws it from the start. */
+static void direct_double(lv_display_t *main_disp)
+{
+    static uint8_t first[4 * 2 * 8] __attribute__((aligned(64)));
+    static uint8_t second[4 * 2 * 8] __attribute__((aligned(64)));
+    lv_display_t *d = lv_display_create(8, 4);
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(d, ready_flush);
+    lv_display_set_buffers_with_stride(d, first, second, sizeof first, 4 * 2, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_rotation(d, LV_DISPLAY_ROTATION_90);
+    lv_obj_t *scr = lv_display_get_screen_active(d);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0xff0000), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_invalidate(scr);
+    lv_refr_now(d);   /* the whole screen, red, into the first buffer */
+    lv_obj_t *left = lv_obj_create(scr);
+    lv_obj_remove_style_all(left);
+    lv_obj_set_size(left, 2, 8);
+    lv_obj_set_style_bg_color(left, lv_color_hex(0x0000ff), 0);
+    lv_obj_set_style_bg_opa(left, LV_OPA_COVER, 0);
+    lv_refr_now(d);   /* the left half into the second, its right half copied over from the first */
+    uint16_t right, left_px;
+    memcpy(&right, second + 7 * 8 + 3 * 2, 2);
+    memcpy(&left_px, second + 7 * 8, 2);
+    check(right == 0xf800 && left_px == 0x001f,
+          "a rotated double-buffered DIRECT display synchronizes its second buffer");
+    narrow_done(d, main_disp);
 }
 
 static void layer(lv_display_t *disp)
@@ -639,6 +670,7 @@ int main(int argc, char **argv)
     RUN(rotated, rotated(disp));
     RUN(kept_stride, kept_stride(disp));
     RUN(neither_way, neither_way(disp));
+    RUN(direct_double, direct_double(disp));
     RUN(layer, layer(disp));
     RUN(short_image, short_image(disp));
 

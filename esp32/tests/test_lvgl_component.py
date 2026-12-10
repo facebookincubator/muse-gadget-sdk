@@ -78,6 +78,9 @@ if(HANDED)   # sources an interface library hands every target linking it
     add_library(lvgl_sources INTERFACE)
     target_sources(lvgl_sources INTERFACE ${HANDED})
 endif()
+if(HANDED_BY_LVGL)   # sources lvgl__lvgl's own library hands the targets linking it
+    target_sources(__idf_lvgl__lvgl INTERFACE ${HANDED_BY_LVGL})
+endif()
 message(STATUS "LVGL component checked")
 """
 
@@ -156,7 +159,7 @@ class LvglComponent(unittest.TestCase):
             self.assertIn("LVGL is in the component(s) lvgl__lvgl, lvgl:", log)
 
     def configure(self, name: str, components: list, lvgl: dict, srcs: dict, dirs: dict = None, listed: list = None,
-                  header_only: list = None, handed: list = None):
+                  header_only: list = None, handed: list = None, handed_by_lvgl: list = None):
         """The checks in a configured project: components laid out as check() does, each library compiling
         `srcs[component]` (paths relative to the root; its own src/main.c when not given), and a utility
         target listing `listed`."""
@@ -171,7 +174,7 @@ class LvglComponent(unittest.TestCase):
                 (src / "draw").mkdir(parents=True, exist_ok=True)
                 (src / "lv_init.c").write_text("")
                 (src / "draw/lv_draw_buf.c").write_text("")
-        for files in list(srcs.values()) + [listed or [], handed or []]:
+        for files in list(srcs.values()) + [listed or [], handed or [], handed_by_lvgl or []]:
             for f in files:
                 (root / f).parent.mkdir(parents=True, exist_ok=True)
                 (root / f).touch()
@@ -183,7 +186,8 @@ class LvglComponent(unittest.TestCase):
         for c in components:
             files = srcs.get(c, [f"{dirs.get(c, c)}/src/main.c"])
             args.append(f"-DSRCS_{c}={';'.join(str(root / f) for f in files)}")
-        for var, files in (("LISTED", listed), ("HEADER_ONLY", header_only), ("HANDED", handed)):
+        for var, files in (("LISTED", listed), ("HEADER_ONLY", header_only), ("HANDED", handed),
+                           ("HANDED_BY_LVGL", handed_by_lvgl)):
             if files:
                 args.append(f"-D{var}={';'.join(str(root / f) for f in files)}")
         r = subprocess.run([self.cmake, "-S", str(project), "-B", str(project / "build"), *args],
@@ -221,6 +225,12 @@ class LvglComponent(unittest.TestCase):
                                  handed=["ui/lvgl__lvgl/src/draw/lv_draw_buf.c"])
         self.assertNotEqual(rc, 0)
         self.assertIn("LVGL's sources are compiled by the target(s) lvgl_sources:", log)
+        # lvgl__lvgl's own library compiles the fixed copies, but what it hands on would be the originals.
+        rc, log = self.configure("sources-handed-by-lvgl", ["main", "ui", "lvgl__lvgl"], {"lvgl__lvgl": ""},
+                                 {"lvgl__lvgl": ["ui/lvgl__lvgl/src/lv_init.c"]}, dirs={"lvgl__lvgl": "ui/lvgl__lvgl"},
+                                 handed_by_lvgl=["ui/lvgl__lvgl/src/draw/lv_draw_buf.c"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("LVGL's sources are compiled by the target(s) __idf_lvgl__lvgl:", log)
 
     def test_without_lvgl__lvgl_an_lvgl_compiled_elsewhere_stops_the_build(self) -> None:
         """No lvgl__lvgl at all, and a component compiling an LVGL deeper than the directory check looks."""

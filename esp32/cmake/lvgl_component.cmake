@@ -20,12 +20,14 @@
 # instead. A component holds LVGL when its directory, or a directory one level
 # below it, has LVGL's src/lv_init.c (a tree at another registered component's
 # top is that component's). Once every target exists, the build also stops
-# when a target other than lvgl__lvgl's compiles LVGL's library sources: an
-# lv_init.c anywhere, or a source file under lvgl__lvgl's src/ (a component
-# holding lvgl__lvgl's directory could compile its files too; its demos and
-# examples are another target's to build). A prebuilt LVGL, or a source added
-# through a generator expression, isn't seen. components/muse checks before it uses LVGL, and the check stays when
-# either fix is dropped. The host test is tests/test_lvgl_component.py.
+# when a target other than lvgl__lvgl's compiles LVGL's library sources, or
+# any target hands them to the targets linking it: an lv_init.c anywhere, or a
+# source file under lvgl__lvgl's src/ (a component holding lvgl__lvgl's
+# directory could compile its files too; its demos and examples are another
+# target's to build). A prebuilt LVGL, or a source added through a generator
+# expression, isn't seen. components/muse checks before it uses LVGL, and the
+# check stays when either fix is dropped. The host test is
+# tests/test_lvgl_component.py.
 
 # Stops the build unless its LVGL, if it has one, is lvgl__lvgl with LVGL's
 # sources at its top. ESP-IDF knows every component's directory before any is
@@ -119,14 +121,13 @@ function(muse_lvgl_check_sources)
     muse_lvgl_targets("${CMAKE_SOURCE_DIR}" targets)
     set(found "")
     foreach(target IN LISTS targets)
-        if(target STREQUAL lvgl_lib)
-            continue()
-        endif()
         get_target_property(type ${target} TYPE)
         get_target_property(src_dir ${target} SOURCE_DIR)
-        # What a target compiles itself, and what it hands every target linking it to compile.
+        # What a target compiles itself (lvgl__lvgl's own: the fixed copies), and what it hands every
+        # target linking it to compile (lvgl__lvgl's too: those would be the originals).
         set(lists INTERFACE_SOURCES)
-        if(type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+        if(NOT target STREQUAL lvgl_lib AND
+           type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
             list(APPEND lists SOURCES)
         endif()
         foreach(list_name IN LISTS lists)

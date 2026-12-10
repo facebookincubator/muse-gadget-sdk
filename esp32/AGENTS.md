@@ -3354,12 +3354,12 @@ For app authoring and the guide to send Muse, see
   and size hold, the stride kept, since each use reshapes them; so partial
   buffers of any size or stride, and buffers laid out for the display turned a
   quarter, work as before), and a display keeps its buffers when it's handed
-  ones it can't take (or a full-screen one whose stride holds no row).
+  ones it can't take, or a full-screen one LVGL can't draw either way round.
   `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it would
   leave behind. Configure stops unless LVGL is 9.6.0, each edit matches once
-  and the result has the pinned sha256. **On an LVGL version bump**, check
+  and each fixed copy has its pinned sha256. **On an LVGL version bump**, check
   whether the release has the fix (then drop the file) or re-derive the edits
-  and the hash (`tests/test_lvgl_draw_buf_fix.py` runs them on
+  and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
 - Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
