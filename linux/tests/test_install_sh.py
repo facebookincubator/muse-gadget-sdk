@@ -523,11 +523,19 @@ def test_a_directory_named_with_spaces_is_that_directory(tmp_path):
                                                         ("linux ", f"{here}/linux", "src")]
 
 
-def test_a_named_git_url_gets_git(tmp_path):
+@pytest.mark.parametrize("source,git", [
+    ("musegadget @ git+https://example.invalid/x", True),
+    ("musegadget @ https://github.com/facebookincubator/muse-gadget-sdk.git#subdirectory=linux", True),
+    ("https://example.invalid/sdk.GIT/?ref=main", True),
+    ("https://example.invalid/m-0.1-py3-none-any.whl", False),
+    ("musegadget @ https://example.invalid/git/m-0.1-py3-none-any.whl#sha256=00", False),
+])
+def test_a_url_uv_fetches_with_git_gets_git(tmp_path, source, git):
+    # uv fetches a git+ URL, or one whose path ends in .git, with git.
     calls = run_distutils(tmp_path, PYTHON_39, steps=(
         "command() { if [ \"$2\" = git ]; then return 1; fi; builtin command \"$@\"; }; "
-        "SOURCE='musegadget @ git+https://example.invalid/x'; resolve_source; install_packages"))
-    assert any(call.startswith("install ") and call.endswith(" git") for call in calls), calls
+        f"SOURCE={shlex.quote(source)}; resolve_source; install_packages"))
+    assert any(call.startswith("install ") and call.endswith(" git") for call in calls) == git, calls
 
 
 def test_other_sources_are_refused(tmp_path):
@@ -1189,14 +1197,30 @@ def bullseye_store(tmp_path, g3=None):
     conf.write_text(BULLSEYE_CONF)
     (tmp_path / "bin").mkdir(exist_ok=True)
     update = tmp_path / "bin" / "update-ca-certificates"
+    certs = tmp_path / "certs"
     update.write_text(
-        "#!/bin/sh\n"
+        "#!/bin/bash\n"
         f'echo ran >> {shlex.quote(str(tmp_path / "update-calls"))}\n'
         f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
         f'    if [ -f {shlex.quote(str(share))}/"$crt" ]; then cat {shlex.quote(str(share))}/"$crt"; fi\n'
         f"done > {shlex.quote(str(store))}\n"
         f"find -L {shlex.quote(str(tmp_path / 'local'))} -type f -name '*.crt' -exec cat {{}} + "
-        f">> {shlex.quote(str(store))} 2>/dev/null || :\n")
+        f">> {shlex.quote(str(store))} 2>/dev/null || :\n"
+        # With a CA directory (ca_directory), its links as Debian's script keeps them: NAME.pem
+        # removed for a ! line and made for a selected one, then every hash link remade.
+        f"certs={shlex.quote(str(certs))}\n"
+        'if [ -d "$certs" ]; then\n'
+        f"    sed -n -e '/^$/d' -e 's/^!//p' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        '        pem="$certs/$(basename "$crt" .crt).pem"; if [ -L "$pem" ]; then rm -f "$pem"; fi; done\n'
+        f"    sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        f'        if [ -f {shlex.quote(str(share))}/"$crt" ]; then\n'
+        f'            ln -sf {shlex.quote(str(share))}/"$crt" "$certs/$(basename "$crt" .crt).pem"; fi; done\n'
+        '    for link in "$certs"/*; do\n'
+        '        if [ -L "$link" ] && [[ "${link##*/}" =~ ^[0-9a-f]{8}\\.[0-9]+$ ]]; then rm -f "$link"; fi; done\n'
+        '    n=0; for file in "$certs"/*.pem "$certs"/*.crt; do\n'
+        '        if [ -f "$file" ] && [ "$(grep -c -- "^-----BEGIN " "$file")" = 1 ]; then\n'
+        '            n=$((n + 1)); ln -s "${file##*/}" "$certs/$(printf %08x "$n").0"; fi; done\n'
+        "fi\n")
     update.chmod(0o755)
     subprocess.run([update], check=True)
     (tmp_path / "update-calls").unlink()
@@ -1210,6 +1234,7 @@ def guide_then_check(tmp_path, conf, store, *, bundles=None, cert_dir=None):
     prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
                f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
                f"CA_CERTIFICATES_LOCAL_DIR={shlex.quote(str(tmp_path / 'local'))}; "
+               f"CA_CERTIFICATES_LINK_DIR={shlex.quote(str(tmp_path / 'certs'))}; "
                "pick_elevate() { ELEVATE=sudo; }; ")
     return check_before_downloads(tmp_path, bundles or [store], cert_file=store, cert_dir=cert_dir, unit=True,
                                   prelude=prelude)
@@ -1387,23 +1412,31 @@ def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):
 
 
 def ca_directory(tmp_path, *names):
-    """OpenSSL's CA directory as update-ca-certificates makes it: a hash link to each file."""
+    """OpenSSL's CA directory as update-ca-certificates makes it: NAME.pem to each file, and a
+    hash link to each of those."""
     certs = tmp_path / "certs"
     certs.mkdir()
     for number, name in enumerate(names):
-        (certs / f"{number:08x}.0").symlink_to(tmp_path / "share" / "mozilla" / name)
+        pem = name.removesuffix(".crt") + ".pem"
+        (certs / pem).symlink_to(tmp_path / "share" / "mozilla" / name)
+        (certs / f"{number:08x}.0").symlink_to(pem)
     return certs
 
 
-def test_the_ca_directory_as_update_ca_certificates_makes_it_gets_the_commands(tmp_path):
+def test_the_ca_directory_as_update_ca_certificates_makes_it_gets_the_commands_and_they_work(tmp_path):
     conf, store = bullseye_store(tmp_path)
     certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt", "Fine.crt")
     result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
     assert result.returncode == 78
     assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+    follow(tmp_path, printed_commands(result))
+    assert not (certs / "emSign_ECC_Root_CA_-_G3.pem").exists() and (certs / "Fine.pem").is_symlink()
+    again = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert again.returncode == 0, again.stderr
 
 
-@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand", "PEM a rehash would index"])
+@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand", "PEM a rehash would index",
+                                  "another link to the same file", "a hash link straight to the file"])
 def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_the_general_hint(tmp_path, case):
     # update-ca-certificates removes a link only for a line with a '!': the next run would
     # find G3 there again, so no commands are given.
@@ -1414,8 +1447,12 @@ def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_th
         subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
     elif case == "PEM put there by hand":
         (certs / "abcdef01.0").write_text(published_roots()["emSign ECC Root CA - G3"])
-    else:   # update-ca-certificates' openssl rehash links any file of one certificate
+    elif case == "PEM a rehash would index":   # openssl rehash links any file of one certificate
         (certs / "saved.pem").write_text(published_roots()["emSign ECC Root CA - G3"])
+    elif case == "another link to the same file":   # Debian removes only its own NAME.pem
+        (certs / "saved.pem").symlink_to(tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt")
+    else:
+        (certs / "abcdef01.0").symlink_to(tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt")
     result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
     assert result.returncode == 78 and printed_commands(result) == []
     assert "put '!' in front of its line" in result.stderr

@@ -78,6 +78,8 @@ CA_CERTIFICATES_CONF=/etc/ca-certificates.conf
 CA_CERTIFICATES_DIR=/usr/share/ca-certificates
 # update-ca-certificates also adds every .crt under this one.
 CA_CERTIFICATES_LOCAL_DIR=/usr/local/share/ca-certificates
+# Its links, one NAME.pem per certificate it adds, and OpenSSL's hash links.
+CA_CERTIFICATES_LINK_DIR=/etc/ssl/certs
 # An empty CA directory for curl and git, so that they look only in CA_FILE.
 NO_CA_DIR="$PREFIX/no-ca-dir"
 # The interpreter musegadget's venv is built on, with the distro's bindings
@@ -498,12 +500,9 @@ install_packages() {
             dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || missing+=("$pkg")
         done
     fi
-    case "${SOURCE_URL:-$SOURCE}" in
-        git+*)
-            if ! command -v git >/dev/null; then
-                if [ "$DISTRO_FAMILY" = gentoo ]; then missing+=(dev-vcs/git); else missing+=(git); fi
-            fi ;;
-    esac
+    if [ -z "${LOCAL_SOURCE:-}" ] && url_needs_git "${SOURCE_URL:-$SOURCE}" && ! command -v git >/dev/null; then
+        if [ "$DISTRO_FAMILY" = gentoo ]; then missing+=(dev-vcs/git); else missing+=(git); fi
+    fi
     if [ "${#missing[@]}" -eq 0 ]; then return; fi
     say "Installing system packages: ${missing[*]}"
     if [ "$DISTRO_FAMILY" = fedora ]; then
@@ -521,8 +520,20 @@ install_packages() {
     fi
 }
 
+# Whether uv fetches the URL $1 with git: a git+ URL, or one whose path
+# ends in .git.
+url_needs_git() {
+    local path="${1%%#*}"
+    case "$1" in git+*) return 0 ;; esac
+    path="${path%%\?*}"
+    while [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    case "$path" in *.[gG][iI][tT]) return 0 ;; *) return 1 ;; esac
+}
+
 APT_UPDATED=0
-# apt-get install, after one apt-get update per run.
+# apt-get install, after an apt-get update the first time in a run
+# (update_ca_certificates runs its own before it, for the ca-certificates
+# upgrade alone).
 apt_install() {
     if [ "$APT_UPDATED" = 0 ]; then
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -624,14 +635,14 @@ compromised_conf_lines() {
     # The same Python, and the same OpenSSL CA directory, as the check's.
     as_root env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - "$1" \
         "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" "$CA_CERTIFICATES_LOCAL_DIR" \
-        "${COMPROMISED_ROOTS[@]}" <<'EOF'
+        "$CA_CERTIFICATES_LINK_DIR" "${COMPROMISED_ROOTS[@]}" <<'EOF'
 import base64, hashlib, os, re, shlex, ssl, sys, warnings
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-prefix, conf, directory, bundle, local = sys.argv[1:6]
-roots = [entry.split(" ", 2) for entry in sys.argv[6:]]
+prefix, conf, directory, bundle, local, link_dir = sys.argv[1:7]
+roots = [entry.split(" ", 2) for entry in sys.argv[7:]]
 PEM = rb"^-----BEGIN CERTIFICATE-----\r?$(.*?)^-----END CERTIFICATE-----\r?$"
 
 
@@ -732,7 +743,9 @@ for line in data.splitlines(keepends=True):
         # link would stay).
         if re.search(rb"[ ,()]", entry):
             sys.exit(1)
-        removed.add(os.path.realpath(directory.encode() + b"/" + entry))
+        # The link it removes: NAME.pem, for NAME.crt, and only that one.
+        name = os.path.basename(entry)
+        removed.add((name[:-4] if name.endswith(b".crt") and len(name) > 4 else name) + b".pem")
 present = names_in(bundle.encode())
 # A rebuild adds the local ones back, and those the conf keeps selected.
 seen = set()
@@ -744,9 +757,11 @@ for top, dirs, files in os.walk(local, followlinks=True):
     kept |= set().union(*(names_in(os.path.join(top, name)) for name in files if name.endswith(".crt")))
 # And every compromised root the check finds in OpenSSL's CA directory,
 # now or once update-ca-certificates rehashes it (a file of one certificate
-# or CRL ending in .pem, .crt, .cer or .crl), is one of those files: a link
-# update-ca-certificates removes, not a PEM put there by hand or a link left
-# from a line since commented out. Its CA file too must be the bundle.
+# or CRL ending in .pem, .crt, .cer or .crl), comes through a link it
+# removes: its own NAME.pem in its link directory, or a hash link to one of
+# those; not another link to the same file, a PEM put there by hand or a
+# link left from a line since commented out. Its CA file too must be the
+# bundle.
 paths = ssl.get_default_verify_paths()
 if paths.cafile and names_in(paths.cafile.encode()) and \
         os.path.realpath(paths.cafile.encode()) != os.path.realpath(bundle.encode()):
@@ -757,9 +772,13 @@ for ca_dir in listed.split(os.pathsep) if listed else [paths.capath] if paths.ca
         names = os.listdir(ca_dir)
     except OSError:
         continue
+    managed = os.path.realpath(ca_dir) == os.path.realpath(link_dir)
     for name in names:
         path = os.path.join(ca_dir, name).encode()
-        if not re.fullmatch(r"[0-9a-f]{8}\.r?[0-9]+", name, re.I):
+        if re.fullmatch(r"[0-9a-f]{8}\.r?[0-9]+", name, re.I):
+            target = os.readlink(path) if os.path.islink(path) else b""
+            goes = managed and b"/" not in target and target in removed
+        else:
             if not name.lower().endswith((".pem", ".crt", ".cer", ".crl")) or not os.path.isfile(path):
                 continue
             try:
@@ -768,7 +787,8 @@ for ca_dir in listed.split(os.pathsep) if listed else [paths.capath] if paths.ca
                         continue    # rehash skips it
             except OSError:
                 continue
-        if names_in(path) and os.path.realpath(path) not in removed:
+            goes = managed and os.path.islink(path) and name.encode() in removed
+        if names_in(path) and not goes:
             sys.exit(1)
 if contained - present or kept or not (selected or deselected & present):
     sys.exit(1)
