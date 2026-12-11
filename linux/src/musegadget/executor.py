@@ -474,12 +474,22 @@ class Executor:
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress and remove their files; with
         ``wait``, until they are removed (_CLOSE_S at most)."""
-        self.release()   # their removals go to the worker
         if not wait:
+            self.release()
             return
+        deadline = time.monotonic() + _CLOSE_S
+        # A chunk in flight finishes first, so whatever it leaves is let go
+        # of too; then the removals go to the worker.
+        held = _FILE_WRITES.acquire(timeout=_CLOSE_S)
+        try:
+            self.release()
+        finally:
+            if held:
+                _FILE_WRITES.release()
         self._start_dropper()   # one that couldn't start before
         with self._drops.all_tasks_done:
-            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks, timeout=_CLOSE_S)
+            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks,
+                                                timeout=max(0.0, deadline - time.monotonic()))
 
     def _drop_later(self, uploads: list) -> None:
         """Queue writes let go of for the worker, which removes their files off

@@ -302,19 +302,20 @@ class Service:
         if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
             return True
         try:
-            with config.owner_lock(blocking=False):
+            with config.owner_lock(blocking=False):   # one snapshot, classified as it is
                 pairing = config.load_json(config.PAIRING_FILE)
                 seen = self._pairing_seen
+                gone = pairing is None and _pairing_gone()
         except BlockingIOError:
             return False
         except OSError:   # can't tell now: the loop looks again before the next session
             return True
         if pairing == seen:
             return True
-        if (pairing is None and _pairing_gone()) or (pairing is not None and config.pairing_problem(pairing) is None):
+        if gone or (pairing is not None and config.pairing_problem(pairing) is None):
             self.executor.release(admitted)
             return False
-        return True
+        return False   # unreadable, or not a pairing: refused for now, the write kept
 
     def _executor_generation(self):
         generation = getattr(self.executor, "generation", None)

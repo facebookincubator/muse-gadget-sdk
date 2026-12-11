@@ -711,6 +711,7 @@ def test_a_link_that_took_effect_and_then_reported_an_error_completes(tmp_path, 
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="needs handles to directories that can't be read")
 def test_a_drop_box_others_can_write_but_not_read_takes_writes(tmp_path, service):
     drop = shared(tmp_path / "drop", 0o333)   # write and search only, as a drop box
     try:
@@ -733,6 +734,51 @@ def test_a_link_a_consumer_moved_before_its_late_error_completes(tmp_path, monke
     monkeypatch.setattr(fileops.os, "link", linked_moved_then_timeout)
     assert fileops.write(request_for(target))["complete"]
     assert (tmp_path / "taken").read_bytes() == b"contents" and not leftovers(tmp_path)
+
+
+def test_a_collision_stays_a_refusal_whatever_links_the_file_has(tmp_path, monkeypatch):
+    # A same-account backup links the staging file while it is published,
+    # and the destination already exists: refused, not complete.
+    target = tmp_path / "taken"
+    target.write_bytes(b"original")
+    real_link = os.link
+
+    def backup_then_link(src, dst, *args, src_dir_fd=None, **kwargs):
+        real_link(src, str(tmp_path / "backup"), src_dir_fd=src_dir_fd, follow_symlinks=False)
+        return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", backup_then_link)
+    with pytest.raises(fileops.FileOpError, match="exists"):
+        fileops.write(request_for(target))
+    assert target.read_bytes() == b"original"
+
+
+def test_a_directory_back_where_it_was_lets_the_write_go_on(tmp_path, service):
+    d = tmp_path / "d"
+    d.mkdir()
+    target = d / "f"
+    service.send(request_for(target, final=False))
+    d.rename(tmp_path / "away")   # gone for a moment
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    (tmp_path / "away").rename(d)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+
+
+@pytest.mark.parametrize("where", ["private", "shared"])
+@pytest.mark.parametrize("left", ["read-only", "two links"])
+def test_a_write_an_interrupted_final_chunk_left_behind_is_removed(tmp_path, service, where, left):
+    drop = shared(tmp_path / "drop") if where == "shared" else tmp_path
+    target = drop / "new"
+    service.send(request_for(target, final=False))
+    record = service.uploads[str(target)]
+    staged = (drop / record["dir"] / record["name"]) if record["dir"] else drop / record["name"]
+    if left == "read-only":
+        staged.chmod(0o444)   # its mode set for publication, then the child died
+    else:
+        os.link(staged, target)   # linked into place, then the child died before removing its own name
+    fileops.drop({"path": str(target), fileops.UPLOAD: record})
+    assert not leftovers(drop)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

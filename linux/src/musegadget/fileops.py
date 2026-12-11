@@ -243,9 +243,8 @@ def _start(parent: int, info, name: str) -> tuple:
     return directory, record, fd
 
 
-def _reopen(parent: int, info, record: object) -> tuple:
-    """The write's file again, by name, if it still is the same one: (its
-    directory, the file). Not there or not the same: FileOpError(NO_WRITE)."""
+def _names(record: object) -> tuple:
+    """The write's subdirectory ("" if none) and file names from its record."""
     try:
         sub, name = record["dir"], record["name"]
         if not (isinstance(sub, str) and isinstance(name, str) and name.startswith(_PREFIX) and "/" not in name
@@ -253,6 +252,13 @@ def _reopen(parent: int, info, record: object) -> tuple:
             raise TypeError
     except (KeyError, TypeError):
         raise FileOpError(NO_WRITE) from None
+    return sub, name
+
+
+def _reopen(parent: int, info, record: object) -> tuple:
+    """The write's file again, by name, if it still is the same one: (its
+    directory, the file). Not there or not the same: FileOpError(NO_WRITE)."""
+    sub, name = _names(record)
     directory = fd = -1
     try:
         if sub:
@@ -310,8 +316,10 @@ def write(request: dict) -> dict:
     try:
         parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     except OSError as exc:
-        if not offset or isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        if not offset:
             raise
+        # Gone for now (renamed away, a mount that dropped), or unreadable:
+        # the write's file, wherever it is, is checked again on the next try.
         raise NotWritten(f"couldn't open the target directory ({type(exc).__name__}); send the chunk again") \
             from None
     try:
@@ -403,6 +411,10 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") from None
         if not published:
             _roll_back(directory, record, offset, exc.cause, held)
+    except FileOpError:   # a definite collision (the name is taken): refused
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
+        raise
     except BaseException:
         # Published despite the error (a link or rename that took effect and
         # then reported a timeout, a lost reply after the rename that fills a
@@ -592,6 +604,42 @@ def _drop_unknown(parent: int, info, name: object) -> dict:
     return {}
 
 
+def _drop_known(parent: int, info, record: object) -> dict:
+    """Remove a write's file by name if the name still is it (device and
+    inode), opening nothing: whatever mode or links an interrupted final
+    chunk left it with. In its own subdirectory (checked first), or in the
+    target while that is still private."""
+    try:
+        sub, name = _names(record)
+    except FileOpError:
+        return {}
+    if not sub:
+        if _private(info):
+            with contextlib.suppress(FileNotFoundError):
+                if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == record["file"]:
+                    os.unlink(name, dir_fd=parent)
+        return {}
+    try:
+        directory = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return {}
+        raise
+    try:
+        held = os.fstat(directory)
+        if _identity(held) != record["sub"] or held.st_uid != os.geteuid() or held.st_mode & 0o777 != 0o700:
+            return {}
+        with contextlib.suppress(FileNotFoundError):
+            if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == record["file"]:
+                os.unlink(name, dir_fd=directory)
+        _rmdir(parent, sub, record["sub"])
+    finally:
+        os.close(directory)
+    return {}
+
+
 def drop(request: dict) -> dict:
     """Remove the file of a write the service lets go of, if it still is it."""
     head = os.path.dirname(_require_absolute(request.get("path")))
@@ -600,18 +648,7 @@ def drop(request: dict) -> dict:
         record = request.get(UPLOAD)
         if isinstance(record, dict) and record.get("file") is None:
             return _drop_unknown(parent, os.fstat(parent), record.get("name"))
-        try:
-            directory, fd = _reopen(parent, os.fstat(parent), request.get(UPLOAD))
-        except NotWritten:
-            raise
-        except FileOpError:
-            return {}   # gone already, or no longer this write's: nothing to remove
-        try:
-            _remove(parent, directory, request[UPLOAD])
-        finally:
-            os.close(fd)
-            os.close(directory)
-        return {}
+        return _drop_known(parent, os.fstat(parent), record)
     finally:
         os.close(parent)
 

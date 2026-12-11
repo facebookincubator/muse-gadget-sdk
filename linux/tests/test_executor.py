@@ -604,3 +604,23 @@ def test_close_starts_a_removal_worker_that_couldn_t_start_before(ex, tmp_path, 
     broken[0] = False
     ex.close()
     assert not leftovers(tmp_path)
+
+
+def test_close_waits_for_a_first_chunk_in_flight_and_removes_what_it_made(ex, tmp_path, monkeypatch):
+    real = ex.file_op
+    running, go = threading.Event(), threading.Event()
+
+    def slow(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write":   # its file made, its reply not yet back as the service stops
+            running.set()
+            go.wait(10)
+        return result
+    monkeypatch.setattr(ex, "file_op", slow)
+    worker = threading.Thread(target=ex.run, args=("file.write", chunk(tmp_path / "f")))
+    worker.start()
+    assert running.wait(10)
+    threading.Timer(0.2, go.set).start()
+    ex.close()
+    assert not leftovers(tmp_path)   # as close returns, nothing of it is left
+    worker.join(10)

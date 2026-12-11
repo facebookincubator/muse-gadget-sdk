@@ -1218,6 +1218,26 @@ def test_a_write_while_the_pairing_is_being_saved_is_refused_and_kept(tmp_path, 
     assert (files / "f").read_bytes() == b"hihi"
 
 
+def test_a_pairing_made_while_the_owner_check_looks_doesn_t_pass_the_last_owner_s_write(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load = config.load_json
+
+    def gone_then_new(name, *args, **kwargs):   # read as gone ...
+        if name == config.PAIRING_FILE:
+            return None
+        return real_load(name, *args, **kwargs)
+
+    def made_meanwhile():   # ... and by the next look a new pairing is there
+        config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "new owner"})
+        return False
+    monkeypatch.setattr(config, "load_json", gone_then_new)
+    monkeypatch.setattr(service_module, "_pairing_gone", made_meanwhile)
+    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    assert not done["ok"] and not (files / "f").exists()
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)
