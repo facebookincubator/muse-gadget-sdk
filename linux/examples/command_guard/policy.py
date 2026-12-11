@@ -18,7 +18,8 @@ These rules need no knowledge of what the user asked for. There are two
 kinds:
 
 - **Block rules**, a deny-list: sudo, destructive commands, reads of
-  credential paths, writes to system areas. They look at every word of every
+  credential paths, writes to system areas and to places code runs from
+  (``CODE_PATHS``). They look at every word of every
   sub-command of a shell command, best effort. One they miss is still never
   allowed, only confirmed.
 - **The allow rule**: a shell command runs without confirmation only when it
@@ -44,6 +45,7 @@ import dataclasses
 import fnmatch
 import json
 import os
+import pwd
 import re
 import shlex
 import stat
@@ -107,6 +109,23 @@ _TREE_COMMANDS = ("find", "grep", "egrep", "fgrep", "rgrep", "zgrep", "du", "tar
 _LITERAL_LINE = re.compile(r"[A-Za-z0-9 ._/@%+,:=-]*")
 _UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
 
+# Where the account's own sessions load code from, in its home: what its
+# shells and logins run when they start, systemd's and the desktop's
+# autostart, the commands on its PATH and the keys that let a login in. A
+# command may read these but never write them, whatever policy.json says
+# (Policy.loads_code); Python's site directories count wherever they are.
+# Any other hidden file or directory of the home, at any depth (a project's
+# .git), is confirmed (Policy.in_hidden).
+CODE_PATHS = (
+    "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
+    "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout",
+    "~/.xinitrc", "~/.xsession", "~/.xsessionrc", "~/.xprofile", "~/.pam_environment",
+    "~/.config/systemd/", "~/.config/environment.d/", "~/.config/autostart/", "~/.config/lxsession/",
+    "~/.config/labwc/", "~/.config/wayfire.ini", "~/.config/fish/",
+    "~/.local/bin/", "~/bin/", "~/.ssh/",
+)
+_SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, sitecustomize
+
 
 def worse(a: str, b: str) -> str:
     return a if _SEVERITY[a] >= _SEVERITY[b] else b
@@ -152,6 +171,9 @@ class Policy:
     max_command_chars: int = DEFAULT_MAX_COMMAND_CHARS
     home: str = ""
     path: str = ""   # the policy file it was loaded from, as named, if any
+    # Besides CODE_PATHS, what the gadget itself loads, wherever it is
+    # configured (service.GuardedService adds it): never written.
+    code_paths: list = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict, home: str = "") -> "Policy":
@@ -185,13 +207,26 @@ class Policy:
         )
 
     def joined(self, path: str, cwd: str = "") -> str:
-        """``path`` made absolute: ``~`` and ``~/`` against the account home,
-        anything else relative against ``cwd`` (default: the home)."""
-        if path == "~":
-            return self.home
-        if path.startswith("~/"):
-            return os.path.join(self.home, path[2:].lstrip("/"))
+        """``path`` made absolute: a leading ``~`` as the shell expands it
+        (``~``, ``~user``, ``~+``), anything else relative against ``cwd``
+        (default: the home)."""
+        if path.startswith("~"):
+            name, slash, rest = path[1:].partition("/")
+            base = self._tilde(name, cwd)
+            if base is not None:
+                return os.path.join(base, rest.lstrip("/")) if slash else base
         return path if path.startswith("/") else os.path.join(cwd or self.home, path)
+
+    def _tilde(self, name: str, cwd: str):
+        """What ``~name`` stands for, or None where the shell leaves it as written."""
+        if not name:
+            return self.home
+        if name == "+":
+            return cwd or self.home
+        try:
+            return pwd.getpwnam(name).pw_dir or None
+        except (KeyError, ValueError):
+            return None
 
     def is_sensitive(self, path: str, follow_last: bool = True) -> bool:
         """Whether an absolute ``path`` names an entry in a sensitive path (a
@@ -201,6 +236,24 @@ class Policy:
 
     def is_system_write(self, entry: str) -> bool:
         return _under(_forms(entry, follow_last=False), _prefix_forms(self.system_write_paths))
+
+    def loads_code(self, entry: str) -> bool:
+        """Whether a write to ``entry`` changes code the account or the
+        gadget runs later: CODE_PATHS, ``code_paths`` or a Python site
+        directory, by its names or where its directory leads."""
+        forms = _forms(entry, follow_last=False)
+        if any(name in _SITE_DIRS for form in forms for name in form.split("/")):
+            return True
+        return _under(forms, _prefix_forms([self.joined(p) for p in CODE_PATHS] + list(self.code_paths)))
+
+    def in_hidden(self, entry: str) -> bool:
+        """Whether ``entry`` is a hidden file of the home or in a hidden
+        directory there, at any depth (``~/.config/...``, a project's
+        ``.git``), by its names or where its directory leads: where programs
+        keep their startup, settings and hooks."""
+        homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
+        return any(form.startswith(home) and any(name.startswith(".") for name in form[len(home):].split("/"))
+                   for form in _forms(entry, follow_last=False) for home in homes)
 
     def in_home(self, entry: str) -> bool:
         return _under(_forms(entry, follow_last=False), _prefix_forms([self.home]), strictly=True)
@@ -392,6 +445,41 @@ _DOWNLOADERS = ("curl", "wget", "fetch")
 _PKG_MANAGERS = ("apt", "apt-get", "dnf", "yum", "pacman", "pip", "pip3",
                  "npm", "pnpm", "yarn", "brew", "snap", "gem", "cargo")
 
+# What can come before the command a sub-command runs (_runs): assignments,
+# the shell's reserved words, and commands that run the rest of their words
+# as a command, each with its options that take the next word as their value
+# and the operands it takes before that command (a duration, a mask, ...).
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=.*", re.S)
+_RESERVED = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"})
+_WRAPPERS = {
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"}, 0),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "nohup": ((), 0),
+    "command": ((), 0),
+    "builtin": ((), 0),
+    "exec": ({"-a"}, 0),
+    "time": ({"-f", "--format", "-o", "--output"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "stdbuf": ({"-i", "--input", "-o", "--output", "-e", "--error"}, 0),
+    "setsid": ((), 0),
+    "ionice": ({"-c", "--class", "-n", "--classdata"}, 0),
+    "chrt": ((), 1),
+    "taskset": ((), 1),
+    "flock": ({"-w", "--timeout", "-E", "--conflict-exit-code"}, 1),
+    "xargs": ({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n", "--max-args",
+               "-P", "--max-procs", "-s", "--max-chars"}, 0),
+    "doas": ({"-u", "-C"}, 0),
+    "busybox": ((), 0),
+    "unbuffer": ((), 0),
+    "watch": ({"-n", "--interval", "-q", "--equexit"}, 0),   # runs the rest as a script
+}
+# Options whose value is a script a shell runs.
+_SCRIPT_OPTIONS = {("env", "-S"), ("env", "--split-string"), ("flock", "-c"), ("flock", "--command"),
+                   ("su", "-c"), ("su", "--command"), ("runuser", "-c"), ("runuser", "--command")}
+_SHELL_VALUED = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+_FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
+_MAX_NESTING = 8
+
 
 def _lex(command: str) -> list:
     """Operator-aware tokenisation for the block rules. Raises ValueError on
@@ -447,6 +535,85 @@ def _segmentize(tokens: list) -> tuple:
     return segments, redirs, pipe
 
 
+def _runs(words: list) -> tuple:
+    """What one sub-command runs, resolved once for every rule: the word
+    lists of the commands it runs (its own first, past what comes before it;
+    then what find -exec runs) and the scripts it hands a shell (sh -c,
+    eval, env -S, ...). Its own list is empty when it runs nothing."""
+    runs: list = []
+    scripts: list = []
+    wrapper = None
+    i = 0
+    while i < len(words):
+        base = os.path.basename(words[i])
+        if words[i] in _RESERVED or _ASSIGNMENT.fullmatch(words[i]):
+            i += 1
+            continue
+        if base not in _WRAPPERS:
+            break
+        wrapper = base
+        valued, operands = _WRAPPERS[base]
+        i += 1
+        while i < len(words) and len(words[i]) > 1 and words[i].startswith("-"):
+            option, eq, value = words[i].partition("=")
+            i += 1
+            if option == "--":
+                break
+            if option in valued and not eq:
+                value = words[i] if i < len(words) else ""
+                i += 1
+            if (base, option) in _SCRIPT_OPTIONS:
+                scripts.append(value)
+            if base == "command" and option in ("-v", "-V"):
+                return [[]], scripts   # only says what the name is
+        i += operands
+        if base == "flock" and i < len(words) and words[i] in ("-c", "--command"):
+            scripts.append(" ".join(words[i + 1:i + 2]))
+            i = len(words)
+    own = words[i:]
+    runs.append(own)
+    if not own:
+        return runs, scripts
+    if wrapper == "watch":
+        scripts.append(" ".join(own))
+    base, args = os.path.basename(own[0]), own[1:]
+    if base in _SHELLS:
+        script = _shell_script(args)
+        if script is not None:
+            scripts.append(script)
+    elif base == "eval":
+        scripts.append(" ".join(args))
+    elif base in ("su", "runuser"):
+        for j, arg in enumerate(args):
+            option, eq, value = arg.partition("=")
+            if (base, option) in _SCRIPT_OPTIONS:
+                scripts.append(value if eq else " ".join(args[j + 1:j + 2]))
+    elif base == "find":
+        for j, arg in enumerate(args):
+            if arg in _FIND_RUNS:
+                end = next((k for k in range(j + 1, len(args)) if args[k] in ("+", ";")), len(args))
+                nested, nested_scripts = _runs(args[j + 1:end])
+                runs.extend(nested)
+                scripts.extend(nested_scripts)
+    return runs, scripts
+
+
+def _shell_script(args: list):
+    """The script a shell's arguments give it with -c, or None."""
+    given = False
+    i = 0
+    while i < len(args) and args[i][:1] in ("-", "+") and len(args[i]) > 1:
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            break
+        if arg in _SHELL_VALUED:
+            i += 1
+        elif arg[0] == "-" and not arg.startswith("--") and "c" in arg[1:]:
+            given = True
+    return args[i] if given and i < len(args) else None
+
+
 def _candidates(word: str) -> list:
     """The paths one word may name, for the block rules: the word, the value
     after "=" in it, and what follows the option letters of an option word
@@ -472,12 +639,15 @@ def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
     return False
 
 
-def _segment_rules(policy: Policy, tokens: list, cwd: str):
-    """The block (and specific confirm) rules for one sub-command."""
+def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
+    """The block (and specific confirm) rules for one sub-command, for each
+    command it runs (_runs), and the scripts it hands a shell."""
     words = [os.path.basename(t) for t in tokens]
-    first = words[0]
-    if first in _POWER:
-        return RuleDecision(BLOCK, f"{first} is blocked")
+    runs, scripts = _runs(tokens)
+    runs = [[os.path.basename(t) for t in run] for run in runs if run]
+    for run in runs:
+        if run[0] in _POWER:
+            return RuleDecision(BLOCK, f"{run[0]} is blocked")
     if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
         return RuleDecision(BLOCK, "mkfs is blocked")
     if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
@@ -485,6 +655,13 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str):
     for token in tokens:
         if _touches_sensitive(policy, token, cwd):
             return RuleDecision(BLOCK, f"command touches sensitive path {token}")
+    nested = None
+    for script in scripts:
+        decision = (_block_rules(policy, script, cwd, depth + 1) if depth < _MAX_NESTING
+                    else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
+        if decision is not None and decision.action == BLOCK:
+            return decision
+        nested = nested or decision
     if "rm" in words:
         args = tokens[words.index("rm") + 1:]
         recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--")
@@ -505,17 +682,19 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str):
                                      "(move to trash) may exist; confirmation required")
     if "mv" in words or "rmdir" in words:
         return RuleDecision(CONFIRM, "move/remove is hard to undo; confirmation required")
-    if first in _PKG_MANAGERS and ("install" in words or (first in ("npm", "pnpm", "yarn") and "i" in words)):
-        return RuleDecision(CONFIRM, "package installation changes the system; confirmation required")
-    if first == "systemctl" and (len(words) < 2 or words[1] not in policy.readonly_systemctl):
-        sub = words[1] if len(words) > 1 else ""
-        return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
-    if first == "find" and any(t in _FIND_ACTIONS for t in tokens):
-        return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
-    return None
+    for run in runs:
+        first = run[0]
+        if first in _PKG_MANAGERS and ("install" in run or (first in ("npm", "pnpm", "yarn") and "i" in run)):
+            return RuleDecision(CONFIRM, "package installation changes the system; confirmation required")
+        if first == "systemctl" and (len(run) < 2 or run[1] not in policy.readonly_systemctl):
+            sub = run[1] if len(run) > 1 else ""
+            return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
+        if first == "find" and any(t in _FIND_ACTIONS for t in run):
+            return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
+    return nested
 
 
-def _block_rules(policy: Policy, command: str, cwd: str):
+def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     """BLOCK, a specific CONFIRM, or None when no rule fires."""
     try:
         tokens = _lex(command)
@@ -527,18 +706,22 @@ def _block_rules(policy: Policy, command: str, cwd: str):
     if policy.block_sudo and "sudo" in all_words:
         return RuleDecision(BLOCK, "sudo is blocked by the default policy")
     if pipe:
-        firsts = [os.path.basename(seg[0]) for seg in segments if seg]
+        firsts = [os.path.basename(run[0]) for seg in segments for run in _runs(seg)[0] if run]
         if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
             return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
     for op, target in redirs:
-        if op in _WRITE_REDIRECTIONS and target:
-            if _touches_sensitive(policy, target, cwd):
-                return RuleDecision(BLOCK, f"redirection writes to sensitive path {target}")
-            if policy.is_system_write(policy.joined(target, cwd)):
-                return RuleDecision(BLOCK, f"redirection writes to system path {target}")
+        if not target:
+            continue
+        # Reading (<, <<<, <>) as much as writing.
+        if _touches_sensitive(policy, target, cwd):
+            return RuleDecision(BLOCK, f"redirection touches sensitive path {target}")
+        if op in _WRITE_REDIRECTIONS:
+            refused = _refused_write(policy, policy.joined(target, cwd), target, "redirection writes to")
+            if refused is not None:
+                return refused
     found = None
     for seg in segments:
-        decision = _segment_rules(policy, seg, cwd)
+        decision = _segment_rules(policy, seg, cwd, depth)
         if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
             found = decision
     return found
@@ -555,6 +738,9 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     words = command.split()
     if not words:
         return RuleDecision(policy.default_shell_action, "empty command", by_default=True)
+    own = _runs(words)[0][0]
+    if len(own) < len(words):
+        return _prefixed(policy, words[0])
     name, args = words[0], words[1:]
     if name in _TREE_COMMANDS:
         return RuleDecision(CONFIRM, f"{name} walks or searches a tree; confirmation required")
@@ -629,6 +815,15 @@ def _path_named(name: str) -> RuleDecision:
                                  "confirmation required")
 
 
+def _prefixed(policy: Policy, word: str) -> RuleDecision:
+    """A command with something before it (an assignment, env, nice, ...)
+    that changes how it runs, which the guard doesn't read: never allowed
+    by a permissive default, still blocked by a strict one."""
+    action = worse(policy.default_shell_action, CONFIRM)
+    return RuleDecision(action, f"{word} comes before the command"
+                                + ("" if action == BLOCK else "; confirmation required"), by_default=True)
+
+
 def _not_listed(policy: Policy, name: str) -> RuleDecision:
     """A command the policy doesn't list: never allowed by a permissive
     default, still blocked by a strict one (main's rule)."""
@@ -651,7 +846,9 @@ def _segments(policy: Policy, command: str, cwd: str):
             continue
         decision = _segment_rules(policy, words, cwd)
         kind = _name_kind(policy, words[0])
-        if decision is None and kind == "unlisted":
+        if decision is None and len(_runs(words)[0][0]) < len(words):
+            decision = _prefixed(policy, words[0])
+        elif decision is None and kind == "unlisted":
             decision = _not_listed(policy, words[0])
         elif decision is None and kind == "path":
             decision = _path_named(words[0])
@@ -723,32 +920,48 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
     if directory:
         # It names a directory: the write's own file would go inside it.
         reached = _walk(path)[0]
-        if policy.is_system_write(path) or (reached and policy.is_system_write(reached)):
-            return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+        for target in (path, reached):
+            refused = target and _refused_write(policy, target, raw)
+            if refused:
+                return refused
         return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
     if command == "file.read":
         if _walk(path)[1] == UNKNOWN:
             return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
                                          "confirmation required")
         return RuleDecision(ALLOW, "file read on a non-sensitive path")
-    # A system path by its own spelling stays one, wherever a link in it
-    # leads (main's rule), as does an entry a link leads into one.
-    if policy.is_system_write(path):
-        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+    # A system path or code by its own spelling stays one, wherever a link
+    # in it leads (main's rule), as does an entry a link leads into one.
+    refused = _refused_write(policy, path, raw)
+    if refused is not None:
+        return refused
     entry, state = _entry(path)
     if state == UNKNOWN:
         return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
                                      "confirmation required")
-    if policy.is_system_write(entry):
-        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+    refused = _refused_write(policy, entry, raw)
+    if refused is not None:
+        return refused
     # Inside the home as spelled, against the home as configured (main's
     # rule), and as the entry it resolves to: a spelling outside it can be
     # pointed elsewhere after the check.
     spelled = "/" + "/".join(_lexical(path.split("/")))
     home = "/" + "/".join(_lexical(policy.home.split("/")))
     if policy.in_home(entry) and _under((spelled,), {home}, strictly=True):
+        if policy.in_hidden(path) or policy.in_hidden(entry):
+            return RuleDecision(CONFIRM, f"{raw} is a hidden file of the home, where programs keep their "
+                                         "startup, settings and hooks; confirmation required")
         return RuleDecision(ALLOW, "single file write inside the account home")
     return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
+
+
+def _refused_write(policy: Policy, path: str, raw: str, how: str = "write to"):
+    """BLOCK for a write into a system path or a place code runs from, else None."""
+    if policy.is_system_write(path):
+        return RuleDecision(BLOCK, f"{how} system path {raw} is blocked")
+    if policy.loads_code(path):
+        return RuleDecision(BLOCK, f"{how} {raw} is blocked: code runs from there later")
+    return None
 
 
 def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:

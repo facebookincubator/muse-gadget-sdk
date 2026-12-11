@@ -43,13 +43,12 @@ or from your own code:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import dataclasses
+import functools
 import itertools
 import json
 import logging
 import os
-import signal
 import stat
 import subprocess
 import sys
@@ -57,7 +56,7 @@ from dataclasses import dataclass
 
 from musegadget import __version__, commands, config, identity as identity_mod, reaper
 from musegadget.executor import Account, Executor, error
-from musegadget.service import Service
+from musegadget.service import Service, run_service
 
 from command_guard import policy as policy_module
 from command_guard.guard import Guard, build_guard
@@ -84,6 +83,7 @@ class GuardedService(Service):
         account = self.executor.account
         if self.guard is None:
             return
+        self.guard.policy = _with_own_files(self.guard.policy, self.guard.ledger)
         for home in (self.guard.home, self.guard.policy.home):
             if os.path.normpath(home) != os.path.normpath(account.home):
                 raise ValueError(f"the guard was built for the home {home}, but commands run "
@@ -127,6 +127,31 @@ class GuardedService(Service):
         except Exception as exc:  # noqa: BLE001 - never surface an exception to Muse
             log.exception("guarded run_command failed; failing closed")
             return error(f"guard: block: internal error ({type(exc).__name__})")
+
+
+def _with_own_files(policy, ledger):
+    """``policy`` protecting the gadget's own files wherever they are
+    configured: its state (the pairing's tokens) and the guard's ledger,
+    never read or written; what it loads (the owner's drop-in commands, the
+    guard's policy and code, the musegadget package), never written."""
+    state = policy_module._absolute(str(config.state_dir()))
+    home = policy.home.rstrip("/") + "/"
+    if home.startswith(state.rstrip("/") + "/"):
+        # A state directory holding the home: its files, not all of it.
+        secret = [os.path.join(state, name) for name in
+                  (config.PAIRING_FILE, config.SDK_TOKEN_FILE, config.IDENTITY_FILE, config.ERROR_REPORT_FILE)]
+    else:
+        secret = [state.rstrip("/") + "/"]
+    if ledger is not None:
+        secret.append(os.path.abspath(ledger.path))
+    code = [policy_module._absolute(str(config.commands_dir())).rstrip("/") + "/",
+            os.path.dirname(os.path.abspath(__file__)) + "/",
+            os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__)) + "/",
+            policy.path or policy_module.default_policy_path()]
+    return dataclasses.replace(
+        policy,
+        sensitive_paths=policy.sensitive_paths + [p for p in secret if p not in policy.sensitive_paths],
+        code_paths=policy.code_paths + [p for p in code if p not in policy.code_paths])
 
 
 # The evaluator child: runs the policy code it is given on the request.
@@ -359,22 +384,9 @@ class AccountEvaluator:
 
 def run_guarded_service(identity, executor: Executor, guard: Guard | None,
                         sdk_token: str | None = None) -> None:
-    """Run a :class:`GuardedService` the way ``service.run_service`` runs a
-    plain one: install signal handlers, start the local socket, serve."""
-
-    async def _main() -> None:
-        service = GuardedService(identity=identity, executor=executor,
-                                 guard=guard, sdk_token=sdk_token)
-        loop = asyncio.get_running_loop()
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(signum, service.stop)
-        server = await service.serve_local(config.socket_path())
-        try:
-            await service.run()
-        finally:
-            server.close()
-
-    asyncio.run(_main())
+    """Run a :class:`GuardedService` through ``service.run_service``, as a
+    plain one runs."""
+    run_service(identity, executor, sdk_token, make_service=functools.partial(GuardedService, guard=guard))
 
 
 def _resolve_account(run_as: str | None) -> Account:

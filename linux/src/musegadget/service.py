@@ -192,6 +192,8 @@ class Service:
                 await self._sleep(backoff.next_delay())
                 continue
 
+            if not config.pairing_is(config.pairing_owner(pairing)):
+                continue   # removed or replaced while the VMs were fetched: never connect with it
             outcome, lasted = await self._session(vm, pairing)
             if self._owner_gone and not self._stop.is_set():
                 continue   # the pairing was removed or replaced: read the one there is now
@@ -836,9 +838,12 @@ async def _discard_line(reader, timeout_s: float = 10) -> None:
         pass
 
 
-def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None) -> None:
+def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None,
+                make_service=Service) -> None:
+    """Serve until a signal stops it, with the local socket, orphans reaped as PID 1 and a crash noted for the next
+    run to report. ``make_service`` builds the service from these arguments (a Service subclass, say)."""
     async def main() -> None:
-        service = Service(identity=identity, executor=executor, sdk_token=sdk_token)
+        service = make_service(identity=identity, executor=executor, sdk_token=sdk_token)
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, service.stop)

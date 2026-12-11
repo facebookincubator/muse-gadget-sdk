@@ -99,11 +99,17 @@ depends on everything below where they start. `policy.json`'s
 doesn't know another command's flags.
 
 The **block rules** are a deny-list on top: they look at every word of every
-sub-command (after an operator-aware `shlex` split), with `~` expanded and
-links followed, and block sudo, destructive commands, sensitive paths
-(including a glob that could match one by its names) and writes into system
-paths. A command they miss is still never allowed. The command length is
-**capped before any matching runs**.
+sub-command (after an operator-aware `shlex` split), with `~`, `~user` and
+`~+` expanded and links followed, and block sudo, destructive commands,
+sensitive paths (including a glob that could match one by its names, and a
+redirection from one) and writes into system paths or places code runs from.
+Each rule takes the command a sub-command actually runs, resolved once
+(`policy._runs`): past assignments (`FOO=1`), the shell's reserved words
+(`if`, `{`, `!`) and commands that run another (`env`, `nice`, `nohup`,
+`timeout`, `xargs`, ...), and into `sh -c`, `eval`, `env -S` and
+`find -exec`. A command with an assignment or one of those before it is
+never allowed. A command the rules miss is still never allowed. The command
+length is **capped before any matching runs**.
 
 `GuardedService` runs Layer 1 as the account its executor runs commands as
 (`service.AccountEvaluator`: a child process running Python isolated, on the
@@ -157,9 +163,9 @@ invent an out-of-band one.
 **In this example, `confirm` therefore behaves exactly like `block`: the
 command does not run.** The two are kept as distinct decisions on purpose:
 `confirm` marks "a human could reasonably approve this" (and the ledger
-records it as `confirm`), whereas `block` marks "never". A real deployment
-can turn a recurring `confirm` into an `allow` by adding the command to the
-policy allowlist, or build a genuine approval channel on top of the
+records it as `confirm`), whereas `block` marks "never". `policy.json` can
+only narrow the allowlist; to allow another command, add it with its flags to
+`policy.LITERAL_COMMANDS`, or build a genuine approval channel on top of the
 `Decision` the guard returns. This choice — document the current
 equivalence rather than fake an approval step — is also noted in
 `service.py`.
@@ -175,12 +181,14 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 |---|---|
 | `device.health` | allow |
 | A literal command line from the table (`ls -la`, `df -h`, `cat notes.txt`, `head -n 5 log.txt`, `systemctl status musegadget`, `mount` with no arguments, …) on existing, non-sensitive paths | allow |
-| `file.read` on a non-sensitive path; a single `file.write` inside the account home | allow |
+| `file.read` on a non-sensitive path; a single `file.write` inside the account home, outside its hidden files | allow |
 | `sudo …` in `system.run` | block |
-| `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` | block |
-| `curl … \| sh`, `wget … \| bash` | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow` (after following the path, including a glob that could match one, or a command run from inside one) | block |
+| `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt`, also through `env`, `nice`, `sh -c`, ... | block |
+| `curl … \| sh`, `wget … \| bash`, also through `env`, `nice`, `sh -c`, ... | block |
+| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one) | block |
 | `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
+| `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.config/systemd/`, the desktop's autostart, `~/bin/`, `~/.local/bin/`, `~/.ssh/`, any Python `site-packages` or `dist-packages` (`policy.CODE_PATHS`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy and code) | block |
+| `file.write` into any other hidden file or directory of the home, at any depth (`~/.config/...`, a project's `.git`) | confirm |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |
 | `find` with `-exec`, `-ok`, `-delete` or `-fprint`/`-fls` | confirm |
