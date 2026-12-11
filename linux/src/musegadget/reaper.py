@@ -112,14 +112,28 @@ class ChildReaper:
             self._stop.wait(self._interval)
 
 
+class SpawnRefused(RuntimeError):
+    """A ReapingPopen's gate said no: no child was started."""
+
+
 class ReapingPopen(subprocess.Popen):
-    """A Popen whose exit status may already have been reaped and stashed."""
+    """A Popen whose exit status may already have been reaped and stashed.
+
+    ``gate``, if given, is called under the reaper's lock right before the
+    child starts; a false answer raises SpawnRefused instead (whatever the
+    caller waited for until then, it is asked last)."""
+
+    def __init__(self, *args, gate=None, **kwargs):
+        self._gate = gate
+        super().__init__(*args, **kwargs)
 
     def _execute_child(self, *args, **kwargs):
         # A stashed status for this pid belongs to an earlier process that
         # had it. Start the child under the lock, so the reaper can't stash
         # the new child's status before that stale entry is dropped.
         with _lock:
+            if self._gate is not None and not self._gate():
+                raise SpawnRefused("not started")
             super()._execute_child(*args, **kwargs)
             _statuses.pop(self.pid, None)
 
@@ -149,7 +163,7 @@ class ReapingPopen(subprocess.Popen):
 
 
 def run(*popenargs, timeout=None, check=False, input=None,
-        capture_output=False, **kwargs) -> subprocess.CompletedProcess:
+        capture_output=False, gate=None, **kwargs) -> subprocess.CompletedProcess:
     """Drop-in for subprocess.run that survives the reaper.
 
     subprocess.run builds a plain Popen, whose wait would miss a status
@@ -169,7 +183,7 @@ def run(*popenargs, timeout=None, check=False, input=None,
         if kwargs.get("stdin") is not None:
             raise ValueError("stdin and input arguments may not both be used.")
         kwargs["stdin"] = subprocess.PIPE
-    with ReapingPopen(*popenargs, **kwargs) as proc:
+    with ReapingPopen(*popenargs, gate=gate, **kwargs) as proc:
         try:
             stdout, stderr = proc.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:

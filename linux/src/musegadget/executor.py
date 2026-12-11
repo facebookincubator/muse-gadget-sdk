@@ -172,7 +172,9 @@ def _receive(channel: socket.socket, box: list) -> None:
 
 def _never_started(exc: BaseException) -> bool:
     """Whether a failed chunk's child never started (no process or pipe to be
-    had), so nothing was written."""
+    had, or its gate refused), so nothing was written."""
+    if isinstance(exc, reaper.SpawnRefused):
+        return True
     return isinstance(exc, OSError) and exc.errno in (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 
 
@@ -494,14 +496,18 @@ class Executor:
                     else current.borrow()
         except OSError:
             return error("out of descriptors for the write; send the chunk again")
+        # Asked last, under the reaper's lock right before the child starts:
+        # whatever this chunk waited for (that lock too), an owner change
+        # meanwhile starts no child. Only the fork and exec themselves follow.
+        gate = None if admitted is None else (lambda: self.generation == admitted)
         try:
-            return self._run_chunk(params, key, first, current, held, generation, options)
+            return self._run_chunk(params, key, first, current, held, generation, options, gate)
         finally:
             if held is not None:
                 held.close()
 
     def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int,
-                   options: dict | None = None) -> dict:
+                   options: dict | None = None, gate=None) -> dict:
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
         # Only a first chunk that isn't the last hands back descriptors.
@@ -517,7 +523,7 @@ class Executor:
             request = {**clean, fileops.KEEP_SOCKET: theirs.fileno() if theirs else None,
                        fileops.UPLOAD: held.message() if held else None}
             passed = ((theirs.fileno(),) if theirs else ()) + (held.fds() if held else ())
-            result = self._file_op("write", request, pass_fds=passed, options=options)
+            result = self._file_op("write", request, pass_fds=passed, options=options, gate=gate)
         except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
             failure = exc   # such as a timeout that stopped the child
         finally:
@@ -538,10 +544,15 @@ class Executor:
                 self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
+        payload = result.get("payload") if isinstance(result, dict) else None
+        left = payload.pop(fileops.STAGING_LEFT, None) if isinstance(payload, dict) else None
         if kept is not None:
             for upload in self._install(key, kept, generation):
                 self._discard(upload)
         elif first:
+            if left is not None:
+                # Written in one chunk: no descriptors to remove it with later.
+                log.warning("a published write's staging directory couldn't be removed")
             if isinstance(result, dict) and result.get("ok"):
                 with self._table:   # written in one chunk, over the old write
                     replaced = self._uploads.pop(key, None) if self._generation == generation else None
@@ -554,20 +565,21 @@ class Executor:
                     return error("the write could not be kept for its next chunk; start again at offset 0")
             # Refused: the write in progress, if any, goes on.
         elif held is not None and not retry and result.get("ok") and params.get("final"):
-            left = (result.get("payload") or {}).pop(fileops.STAGING_LEFT, None) \
-                if isinstance(result.get("payload"), dict) else None
             if left is None:
                 self._forget(key, current)   # published: the child removed its directory
             else:
                 # Published, but its staging directory stayed (an I/O error, an
                 # NFS client holding the removed file): removed later, by the
-                # same retries as any other.
+                # same retries as any other. Only if this chunk still owns the
+                # write: one an owner change took is its new owner's to dispose of.
                 with self._table:
-                    if self._uploads.get(key) is current:
+                    claimed = self._uploads.get(key) is current
+                    if claimed:
                         del self._uploads[key]
-                if isinstance(left, dict) and left.get("file_removed"):
-                    current.release_file()
-                self._keep_for_retry(current)
+                if claimed:
+                    if isinstance(left, dict) and left.get("file_removed"):
+                        current.release_file()
+                    self._keep_for_retry(current)
         elif held is not None and not retry and not result.get("ok"):
             # Failed for good. The child removes the write's directory when it
             # can say so; one that died without a word didn't, so the removal
@@ -723,7 +735,8 @@ class Executor:
         if self._discards and time.monotonic() - self._retried >= _RETRY_S:
             threading.Thread(target=self._retry_discards, daemon=True).start()
 
-    def _file_op(self, op: str, params: dict, pass_fds: tuple = (), options: dict | None = None) -> dict:
+    def _file_op(self, op: str, params: dict, pass_fds: tuple = (), options: dict | None = None,
+                 gate=None) -> dict:
         request = json.dumps({**params, "op": op})
         options = options if options is not None else self._child_options()
         # The child runs in isolated mode (-I): the account's own Python
@@ -737,7 +750,7 @@ class Executor:
                   "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
             [sys.executable, "-I", "-c", launch], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, **options,
+            capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, gate=gate, **options,
         )
         try:
             return json.loads(proc.stdout)

@@ -432,10 +432,14 @@ def _held(upload: object, file_optional: bool = False) -> tuple:
     try:
         for fd in fds:
             held.append(os.dup(fd))
-    except OSError:
+    except OSError as exc:
         for fd in held:
             os.close(fd)
-        raise FileOpError(_NO_WRITE) from None
+        if exc.errno == errno.EBADF:
+            raise FileOpError(_NO_WRITE) from None   # not descriptors this child was given
+        # Out of descriptors, say: the write is there, and it stays.
+        raise NotWritten(f"couldn't take the write's descriptors ({type(exc).__name__}); send the chunk "
+                         "again") from None
     return held[0], held[1], held[2] if len(held) == 3 else None, name, tail
 
 
@@ -465,6 +469,8 @@ def _drop(upload: object) -> tuple:
     has only its directory left to remove."""
     try:
         parent, directory, fd, name, _tail = _held(upload, file_optional=True)
+    except NotWritten:
+        return False, False   # couldn't even look: tried again later
     except FileOpError:
         return True, True
     try:

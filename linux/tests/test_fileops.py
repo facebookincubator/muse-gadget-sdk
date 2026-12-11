@@ -1461,6 +1461,28 @@ def test_a_published_write_whose_staging_directory_stays_says_so(tmp_path, servi
     assert leftovers(tmp_path)   # left for the service to remove
 
 
+def test_running_out_of_descriptors_for_a_write_leaves_it_to_resume(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_dup = os.dup
+    armed = [True]
+
+    def emfile(fd):
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real_dup(fd)
+    monkeypatch.setattr(fileops.os, "dup", emfile)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    upload = service.uploads[str(target)]
+    armed[0] = True
+    assert fileops._drop(upload) == (False, False)   # not removed: tried again later
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

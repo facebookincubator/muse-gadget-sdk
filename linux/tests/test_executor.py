@@ -695,6 +695,65 @@ def test_a_staging_directory_left_after_publication_is_removed_later(ex, tmp_pat
     assert not ex._discards
 
 
+def test_a_release_racing_a_staging_left_final_chunk_disposes_of_the_write_once(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "threading", types.SimpleNamespace(Thread=_InlineRemoval, Lock=threading.Lock))
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    [upload] = ex._uploads.values()
+    closes = []
+    real_close = executor._Upload.close
+
+    def counting(self):
+        if self is upload and self.directory >= 0:
+            closes.append(True)
+        return real_close(self)
+    monkeypatch.setattr(executor._Upload, "close", counting)
+    real = ex._file_op
+
+    def published_then_released(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
+        if op == "write":
+            ex.release()   # the owner changes as the chunk finishes
+            result["payload"][fileops.STAGING_LEFT] = {"file_removed": True}
+        return result
+    monkeypatch.setattr(ex, "_file_op", published_then_released)
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
+    assert upload not in ex._discards and len(closes) == 1
+
+
+def test_a_stale_write_waiting_to_start_its_child_starts_none(ex, tmp_path):
+    # Admitted for the last owner, it waits for the reaper's lock to start
+    # its child; the owner changes meanwhile.
+    from musegadget import reaper
+
+    admitted = ex.generation
+    result = []
+    reaper._lock.acquire()
+    try:
+        worker = threading.Thread(target=lambda: result.append(ex.run(
+            "file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True}, generation=admitted)))
+        worker.start()
+        time.sleep(0.3)   # it is waiting for the lock now
+        ex.release()
+    finally:
+        reaper._lock.release()
+    worker.join(10)
+    assert not result[0]["ok"] and not (tmp_path / "f").exists()
+
+
+def test_a_one_chunk_write_never_shows_its_staging_note(ex, tmp_path, monkeypatch):
+    real = ex._file_op
+
+    def left(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
+        if op == "write":
+            result["payload"][fileops.STAGING_LEFT] = {"file_removed": True}
+        return result
+    monkeypatch.setattr(ex, "_file_op", left)
+    done = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True})
+    assert done["ok"] and fileops.STAGING_LEFT not in done["payload"]
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 
@@ -825,7 +884,7 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
     running, most = [0], [0]
     gate = threading.Lock()
 
-    def file_op(self, op, params, pass_fds=(), options=None):
+    def file_op(self, op, params, pass_fds=(), **kwargs):
         with gate:
             running[0] += 1
             most[0] = max(most[0], running[0])
