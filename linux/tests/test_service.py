@@ -1047,7 +1047,7 @@ def test_a_pairing_replaced_while_the_old_one_s_lookup_fails_connects_without_wa
     monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
     monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", fetched)
     monkeypatch.setattr(service_module.muse_api, "refresh_device_token",
-                        lambda *args, **kwargs: refreshed.append(args) or None)
+                        lambda *args, **kwargs: refreshed.append(args) or (None, None))
     monkeypatch.setattr(service_module, "LinkSession", LocalSession)
 
     async def scenario():

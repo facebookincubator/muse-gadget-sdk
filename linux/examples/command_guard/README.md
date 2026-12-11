@@ -103,13 +103,14 @@ sub-command (after an operator-aware `shlex` split), with `~`, `~user` and
 `~+` expanded and links followed, and block sudo, destructive commands,
 sensitive paths (including a glob that could match one by its names, and a
 redirection from one) and writes into system paths or places code runs from.
-Each rule takes the command a sub-command actually runs, from one resolver
-(`policy._runs`): past assignments (`FOO=1`), the shell's reserved words
-(`if`, `{`, `!`) and commands that run another (`env`, `nice`, `nohup`,
-`timeout`, `xargs`, ...), and into `sh -c`, `eval`, `env -S` and
-`find -exec`, up to 8 levels deep (deeper is confirmed). A command with an assignment or one of those before it is
-never allowed. A command the rules miss is still never allowed. The command
-length is **capped before any matching runs**.
+The power, download-into-shell, install, `systemctl` and `find` rules take
+the command a sub-command actually runs, from one resolver (`policy._runs`):
+past assignments (`FOO=1`), the shell's reserved words (`if`, `{`, `!`) and
+commands that run another (`env`, `nice`, `nohup`, `timeout`, `xargs`,
+...), and into `sh -c`, `eval`, `env -S` and `find -exec`, 8 levels deep at
+most (deeper is confirmed). A command run through another is never allowed.
+A command the rules miss is still never allowed. The command length is
+**capped before any matching runs**.
 
 `GuardedService` runs Layer 1 as the account its executor runs commands as
 (`service.AccountEvaluator`: a child process running Python isolated, on the

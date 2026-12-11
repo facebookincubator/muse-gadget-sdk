@@ -1239,6 +1239,8 @@ def test_reading_a_sensitive_path_through_a_redirection_is_blocked(lpol, home, s
     "timeout -k5s 10 reboot",
     "su -lc reboot",
     "su root -c reboot",
+    "env - reboot",
+    "timeout --sig KILL 5 reboot",
 ])
 def test_a_command_run_through_another_is_blocked_as_itself(home, shell):
     for default in ("confirm", "allow"):
@@ -1247,7 +1249,8 @@ def test_a_command_run_through_another_is_blocked_as_itself(home, shell):
 
 
 @pytest.mark.parametrize("shell", ["FOO=1 ls", "PATH=. ls", "LD_PRELOAD=x.so ls", "env ls",
-                                   "nice cat notes.txt", "nohup cat notes.txt", "time ls"])
+                                   "nice cat notes.txt", "nohup cat notes.txt", "time ls",
+                                   "eval uptime", "sh -c uptime", "watch uptime"])
 def test_something_before_the_command_is_never_allowed(home, shell):
     permissive = policy_module.Policy.from_dict({"default_shell_action": "allow"}, home=str(home))
     strict = policy_module.Policy.from_dict({"default_shell_action": "block"}, home=str(home))
@@ -1266,7 +1269,8 @@ def test_another_spelling_of_the_home_is_expanded_as_the_shell_does(lpol, home, 
             return type("Entry", (), {"pw_dir": str(home)})()
         return real(name)
     monkeypatch.setattr(pwd, "getpwnam", getpwnam)
-    for shell in ("cat ~pi/.ssh/id_rsa", "rm -rf ~pi", "cat ~+/.ssh/id_rsa", "cat < ~pi/.ssh/id_rsa"):
+    for shell in ("cat ~pi/.ssh/id_rsa", "rm -rf ~pi", "cat ~+/.ssh/id_rsa", "cat < ~pi/.ssh/id_rsa",
+                  "cat ~0/.ssh/id_rsa", "cat ~+0/.ssh/id_rsa"):
         assert run(lpol, shell, cwd=str(home)) == "block", shell
 
 
@@ -1300,6 +1304,7 @@ def test_nested_find_actions_are_checked_in_bounded_time(home):
     started = time.monotonic()
     assert run(pol, "find" + " -exec find" * 60, cwd=str(home)) == "confirm"
     assert run(pol, "find . -exec find . -exec reboot", cwd=str(home)) == "block"
+    assert run(pol, "watch eval " * 8 + "a " * 2000, cwd=str(home)) == "confirm"
     assert time.monotonic() - started < 5
 
 

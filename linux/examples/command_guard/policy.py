@@ -222,7 +222,7 @@ class Policy:
         """What ``~name`` stands for, or None where the shell leaves it as written."""
         if not name:
             return self.home
-        if name == "+":
+        if name in ("+", "0", "+0"):   # $PWD, the top of an empty directory stack
             return cwd or self.home
         try:
             return pwd.getpwnam(name).pw_dir or None
@@ -558,10 +558,12 @@ def _runs(words: list, depth: int = 0) -> tuple:
         wrapper = base
         valued, operands = _WRAPPERS[base]
         i += 1
-        while i < len(words) and len(words[i]) > 1 and words[i].startswith("-"):
-            if words[i] == "--":
+        while i < len(words) and words[i].startswith("-") and (len(words[i]) > 1 or base == "env"):
+            if words[i] in ("--", "-"):   # env's "-" is -i
                 i += 1
-                break
+                if words[i - 1] == "--":
+                    break
+                continue
             options, i = _options(words, i, valued)
             for option, value in options:
                 if (base, option) in _SCRIPT_OPTIONS:
@@ -577,7 +579,8 @@ def _runs(words: list, depth: int = 0) -> tuple:
     if not own:
         return runs, scripts
     if wrapper == "watch":
-        scripts.append(" ".join(own))
+        scripts.append(" ".join(own))   # its shell resolves the rest
+        return runs, scripts
     base, args = os.path.basename(own[0]), own[1:]
     if base in _SHELLS:
         script = _shell_script(args)
@@ -619,6 +622,10 @@ def _options(words: list, i: int, valued) -> tuple:
     i += 1
     if word.startswith("--"):
         option, eq, value = word.partition("=")
+        # An unambiguous abbreviation is the option (--sig is --signal).
+        longer = [name for name in valued if name.startswith(option) and name.startswith("--")]
+        if option not in valued and len(longer) == 1:
+            option = longer[0]
         if option in valued and not eq:
             value = words[i] if i < len(words) else ""
             i += 1
@@ -682,7 +689,7 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
     """The block (and specific confirm) rules for one sub-command, for each
     command it runs (_runs), and the scripts it hands a shell."""
     words = [os.path.basename(t) for t in tokens]
-    runs, scripts = _runs(tokens)
+    runs, scripts = _runs(tokens, depth)
     runs = [[os.path.basename(t) for t in run] for run in runs if run]
     for run in runs:
         if run[0] in _POWER:
@@ -749,7 +756,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
             return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
     for op, target in redirs:
-        if not target or (op in (">&", "<&") and (target.isdigit() or target == "-")):
+        if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
             continue   # none, or another file descriptor (2>&1)
         # Reading (<, <<<, <>) as much as writing.
         if _touches_sensitive(policy, target, cwd):
@@ -780,8 +787,8 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     words = command.split()
     if not words:
         return RuleDecision(policy.default_shell_action, "empty command", by_default=True)
-    own = _runs(words)[0][0]
-    if len(own) < len(words):
+    runs, scripts = _runs(words)
+    if len(runs[0]) < len(words) or len(runs) > 1 or scripts:
         return _prefixed(policy, words[0])
     name, args = words[0], words[1:]
     if name in _TREE_COMMANDS:
@@ -858,11 +865,11 @@ def _path_named(name: str) -> RuleDecision:
 
 
 def _prefixed(policy: Policy, word: str) -> RuleDecision:
-    """A command with something before it (an assignment, env, nice, ...)
-    that changes how it runs, which the guard doesn't read: never allowed
-    by a permissive default, still blocked by a strict one."""
+    """A command run through another (an assignment, env, nice, eval,
+    sh -c, find -exec, ...), which the guard doesn't read as the table's:
+    never allowed by a permissive default, still blocked by a strict one."""
     action = worse(policy.default_shell_action, CONFIRM)
-    return RuleDecision(action, f"{word} comes before the command"
+    return RuleDecision(action, f"{word} runs another command"
                                 + ("" if action == BLOCK else "; confirmation required"), by_default=True)
 
 
@@ -888,7 +895,8 @@ def _segments(policy: Policy, command: str, cwd: str):
             continue
         decision = _segment_rules(policy, words, cwd)
         kind = _name_kind(policy, words[0])
-        if decision is None and len(_runs(words)[0][0]) < len(words):
+        runs, scripts = _runs(words)
+        if decision is None and (len(runs[0]) < len(words) or len(runs) > 1 or scripts):
             decision = _prefixed(policy, words[0])
         elif decision is None and kind == "unlisted":
             decision = _not_listed(policy, words[0])

@@ -19,8 +19,8 @@ the seam a gadget needs (see "Building a gadget" in ``linux/AGENTS.md``):
 ``Service.run_command(name, params, timeout_ms)`` handles each command from
 Muse and, by default, calls the ``Executor``. ``GuardedService`` overrides
 only that one method — it runs the guard first, and lets the command
-through to the base implementation only on an ``allow``. Nothing in the
-core SDK changes.
+through to the base implementation only on an ``allow``.
+``service.run_service`` runs it as it runs the plain ``Service``.
 
 ``run_command`` runs in a worker thread and commands can run concurrently;
 the guard's ledger is locked accordingly (see ``ledger.py``).

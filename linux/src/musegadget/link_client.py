@@ -1187,6 +1187,9 @@ def _owned_connection(owned: Callable[[], bool]):
     too) carries the bearer."""
     from websockets.asyncio.client import ClientConnection
 
+    if not callable(getattr(ClientConnection, "handshake", None)):
+        raise RuntimeError("this websockets has no upgrade step to check the pairing at")
+
     class OwnedConnection(ClientConnection):
         async def handshake(self, *args, **kwargs):
             if not owned():

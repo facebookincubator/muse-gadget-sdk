@@ -49,8 +49,10 @@ OWNED_MARK_FILE = ".musegadget-state"
 KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, ERROR_REPORT_FILE, OWNER_LOCK_FILE, OWNED_MARK_FILE, "guard-ledger.jsonl")
 # A new pairing, written beside the one it replaces until the earlier owner's files are gone (save_pairing()).
 _NEXT_PAIRING_FILE = ".pairing.next"
-# What save_json() adds to a file's name for the copy it writes first.
-_COPY_NAME = re.compile(r"\.[0-9a-f]{16}\.tmp")
+# save_json()'s copy of a file before it takes the file's place: hidden, at most the name's first 32 characters,
+# then a random part, so it is short whatever the name.
+_COPY_NAME_CHARS = 32
+_COPY_SUFFIX = re.compile(r"\.[0-9a-f]{16}\.tmp")
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
@@ -156,9 +158,9 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     """
     directory = directory or state_dir()
     _make_dir(directory)
-    # A copy of its own (_COPY_NAME), so writers at once never share one; a cut in between leaves it there.
+    # A copy of its own (_copy_prefix), so writers at once never share one; a cut in between leaves it there.
     while True:
-        tmp = directory / f"{name}.{secrets.token_hex(8)}.tmp"
+        tmp = directory / f"{_copy_prefix(name)}{secrets.token_hex(8)}.tmp"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             break
@@ -176,18 +178,24 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
         raise
 
 
+def _copy_prefix(name: str) -> str:
+    return f".{name[:_COPY_NAME_CHARS]}."
+
+
 def _drop_pairing_copies(directory: Path) -> None:
     """The copies of a pairing a cut left mid-write (save_json()), the new pairing's and the saved one's: in a
-    directory this package didn't make, which no sweep empties, they'd keep the tokens. Only files named as
-    save_json() names them (or NAME.tmp, an earlier version's), never anything else there; one that can't go
-    doesn't stop the unpair or the pairing."""
+    directory this package didn't make, which no sweep empties, they'd keep the tokens. Only regular files named
+    as save_json() names them (or NAME.tmp, an earlier version's), never anything else there."""
     for name in (_NEXT_PAIRING_FILE, PAIRING_FILE):
-        for copy in [directory / (name + ".tmp"), *directory.glob(name + ".*.tmp")]:
-            if copy.name != name + ".tmp" and not _COPY_NAME.fullmatch(copy.name[len(name):]):
+        prefix = _copy_prefix(name)
+        for copy in [directory / (name + ".tmp"), *directory.glob(prefix + "*.tmp")]:
+            if copy.name != name + ".tmp" and not _COPY_SUFFIX.fullmatch("." + copy.name[len(prefix):]):
                 continue
-            with contextlib.suppress(OSError):
+            try:
                 if stat.S_ISREG(copy.lstat().st_mode):
                     copy.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def _make_dir(directory: Path) -> None:
