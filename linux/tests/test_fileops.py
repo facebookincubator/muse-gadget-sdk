@@ -1494,8 +1494,11 @@ def _create_but_not_delete(monkeypatch):
     monkeypatch.setattr(fileops.os, "unlink", refused)
 
 
-@pytest.mark.skipif(not hasattr(os, "O_TMPFILE"), reason="needs O_TMPFILE")
 def test_learning_the_group_leaves_nothing_where_files_can_t_be_removed(tmp_path, service, monkeypatch):
+    try:   # this file system's own support, not just Python's flag
+        os.close(os.open(tmp_path, os.O_TMPFILE | os.O_WRONLY, 0o600))
+    except (AttributeError, OSError):
+        pytest.skip("tmp_path's file system has no unnamed files (O_TMPFILE)")
     _create_but_not_delete(monkeypatch)
     for i in range(3):
         assert service.send(request_for(tmp_path / f"f{i}"))["complete"]

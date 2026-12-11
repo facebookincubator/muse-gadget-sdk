@@ -686,7 +686,9 @@ def test_forced_refresh_failure_keeps_revocation_distinct_from_transient_failure
     tmp_path, monkeypatch, refresh_status, retained,
 ):
     trace = run_auth_cycles(tmp_path, monkeypatch, [401], refresh_status=refresh_status)
-    assert [x[1] for x in trace if x[0] == "sleep"] == [service_module.TOKEN_RETRY_S]
+    # A transient failure waits to try again; a revocation doesn't wait
+    # (the last owner's writes go at once).
+    assert [x[1] for x in trace if x[0] == "sleep"] == ([service_module.TOKEN_RETRY_S] if retained else [])
     assert (tmp_path / config.PAIRING_FILE).exists() is retained
     if retained:
         assert config.load_json(config.PAIRING_FILE)["access_token"] == "a"
@@ -872,6 +874,36 @@ def test_select_vm_without_a_default_takes_the_first():
     # Matched as the session connects: vm_id, else vm_name.
     named = [dict(SETUP_VM, vm_id="", vm_name="vm-named"), dict(DEFAULT_VM)]
     assert service_module.select_vm(named, "vm-named") is named[0]
+
+
+def test_a_queued_write_is_refused_as_soon_as_a_revocation_is_confirmed(tmp_path, monkeypatch):
+    # VM discovery and the forced refresh both return 401: the pairing is
+    # removed, and a command the revoked session queued writes nothing, even
+    # before the service waits.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    results = []
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+        callback = service._bound_run_command(executor.generation)   # the revoked session's
+
+        async def sleep(seconds):   # whatever the service waits for next, the write runs then
+            results.append(await asyncio.to_thread(
+                callback, "file.write", {"path": str(files / "f"), "data_b64": "aGk=", "final": True}))
+            service.stop()
+
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([], 401))
+        monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))
+        monkeypatch.setattr(service, "_sleep", sleep)
+        await asyncio.wait_for(service.run(), 10)
+
+    asyncio.run(scenario())
+    assert results and not results[0]["ok"] and not (files / "f").exists()
 
 
 @pytest.mark.parametrize("then", ["unpaired", "paired_again", "reconnect"])

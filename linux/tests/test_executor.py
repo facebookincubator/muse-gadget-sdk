@@ -246,6 +246,7 @@ def test_an_offset_of_text_zero_starts_a_write_and_holds_one_file(ex, tmp_path):
     before = len(os.listdir("/proc/self/fd"))
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 0})["ok"]
     assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": "0"})["ok"]
+    _removals_done(ex)
     assert len(os.listdir("/proc/self/fd")) == before + 3   # the second's directories and file, not both
     done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
     assert done["ok"], done
@@ -273,6 +274,7 @@ def test_a_write_pushed_out_by_newer_ones_leaves_nothing_behind(ex, tmp_path, mo
     monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
     for n in range(4):
         assert ex.run("file.write", {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})["ok"]
+    _removals_done(ex)
     assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 2
 
 
@@ -454,6 +456,14 @@ def test_an_nfs_removal_lets_go_of_the_file_and_retries_only_the_directory(ex, t
     assert not staging.exists()
 
 
+def _removals_done(ex):
+    """Wait for the background removal of a replaced or evicted write (and
+    run any left over)."""
+    with ex._retrying:   # one running now finishes first
+        pass
+    ex._retry_discards(force=True)
+
+
 def _settled(ex, tmp_path, real):
     """Let the background removals finish with a working mount, so they
     don't reach into later tests."""
@@ -549,6 +559,7 @@ def test_a_first_chunk_that_started_before_an_owner_change_isn_t_kept(ex, tmp_pa
     monkeypatch.setattr(ex, "_file_op", racing)
     ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
     assert not ex._uploads   # nothing goes to the next owner
+    _removals_done(ex)
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
@@ -566,6 +577,7 @@ def test_a_release_at_the_commit_keeps_the_write_from_the_next_owner(ex, tmp_pat
     monkeypatch.setattr(ex, "_install", install, raising=False)
     ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})
     assert fired and not ex._uploads
+    _removals_done(ex)
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
@@ -806,6 +818,48 @@ def test_a_probe_the_service_couldn_t_remove_is_logged(ex, tmp_path, monkeypatch
     assert "learn its group" in caplog.text
 
 
+def test_spellings_of_one_path_are_one_write(ex, tmp_path):
+    # A restart under another spelling of the same path takes over the
+    # write, as it took over the one partial file before.
+    d = tmp_path / "d"
+    d.mkdir()
+    assert ex.run("file.write", {"path": f"{d}/f", "data_b64": base64.b64encode(b"A").decode()})["ok"]
+    assert ex.run("file.write", {"path": f"{d}/./f", "data_b64": base64.b64encode(b"B").decode()})["ok"]
+    done = ex.run("file.write", {"path": f"{d}//f", "data_b64": base64.b64encode(b"!").decode(),
+                                 "offset": 1, "final": True})
+    assert done["ok"], done
+    assert (d / "f").read_bytes() == b"B!"
+    _removals_done(ex)
+    assert [p.name for p in d.iterdir()] == ["f"]
+
+
+def test_a_hung_evicted_write_holds_up_nothing(ex, tmp_path, monkeypatch):
+    # At the cap, a new write pushes out the oldest, whose mount hangs: neither
+    # this write's acknowledgement nor another write waits for its removal.
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
+    for n in range(2):
+        assert ex.run("file.write", {"path": str(tmp_path / f"old{n}"), "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+    unhung, entered, left = threading.Event(), threading.Event(), threading.Event()
+
+    def hung(op, params, pass_fds=(), **kwargs):
+        if op == "drop":
+            entered.set()
+            unhung.wait(5)
+            left.set()
+            raise OSError(errno.ETIMEDOUT, "timed out")
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", hung)
+    assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk="})["ok"]   # pushes out old0
+    assert entered.wait(10) and not left.is_set()   # acknowledged while the removal hangs
+    assert ex.run("file.write", {"path": str(tmp_path / "other"), "data_b64": "aGk=", "final": True})["ok"]
+    assert not left.is_set()   # another write too
+    unhung.set()
+    ex._file_op = real
+    ex.close()   # the writes still in progress go too
+    _settled(ex, tmp_path, real)
+
+
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     import time as clock
 
@@ -858,6 +912,7 @@ def test_a_new_first_chunk_replaces_the_write_and_its_directory(ex, tmp_path):
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": base64.b64encode(b"old").decode()})["ok"]
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    _removals_done(ex)
     assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 1
     done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
     assert done["ok"], done

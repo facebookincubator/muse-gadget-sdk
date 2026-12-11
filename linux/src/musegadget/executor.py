@@ -170,6 +170,18 @@ def _receive(channel: socket.socket, box: list) -> None:
         box.append(upload)
 
 
+def _upload_key(path) -> str | None:
+    """The table key for a write's path: spellings of the same path that differ
+    only in repeated separators or ``.`` components are one write, as they
+    named one partial file before. Nothing is resolved: a symlink or ``..``
+    keeps its own spelling."""
+    if not isinstance(path, str):
+        return None
+    if not path.startswith("/"):
+        return path   # refused by the child
+    return "/" + "/".join(part for part in path.split("/") if part not in ("", "."))
+
+
 def _never_started(exc: BaseException) -> bool:
     """Whether a failed chunk's child never started (it couldn't be made, or
     its gate refused), so nothing was written."""
@@ -461,8 +473,7 @@ class Executor:
             return self._write_chunk(params, generation)
 
     def _write_chunk(self, params: dict, admitted: int | None = None) -> dict:
-        path = params.get("path")
-        key = path if isinstance(path, str) else None
+        key = _upload_key(params.get("path"))
         # Each chunk runs in a new child. The first hands back descriptors
         # for the target's directory and the directory and file it made,
         # which this process keeps open and passes to the path's later
@@ -545,8 +556,7 @@ class Executor:
         payload = result.get("payload") if isinstance(result, dict) else None
         left = payload.pop(fileops.STAGING_LEFT, None) if isinstance(payload, dict) else None
         if kept is not None:
-            for upload in self._install(key, kept, generation):
-                self._discard(upload)
+            self._discard_soon(self._install(key, kept, generation))
         elif first:
             if left is not None:
                 # Written in one chunk: no descriptors to remove it with later.
@@ -555,7 +565,7 @@ class Executor:
                 with self._table:   # written in one chunk, over the old write
                     replaced = self._uploads.pop(key, None) if self._generation == generation else None
                 if replaced is not None:
-                    self._discard(replaced)
+                    self._discard_soon([replaced])
                 payload = result.get("payload")
                 if isinstance(payload, dict) and payload.get("complete") is False:
                     # Started, but its descriptors never came back: its next
@@ -710,11 +720,26 @@ class Executor:
             self._discard(upload)
         self._retry_discards(force=True)   # an owner change retries earlier removals too
 
-    def _retry_discards(self, force: bool = False) -> None:
+    def _discard_soon(self, uploads: list) -> None:
+        """Let go of writes from the write path (a replaced or evicted one):
+        queued with the removals to retry, whose bound their descriptors count
+        against, and removed by a retry started now in the background, so a
+        hung mount holds up neither this chunk nor any other write."""
+        if not uploads:
+            return
+        for upload in uploads:
+            self._keep_for_retry(upload)
+        try:
+            threading.Thread(target=self._retry_discards, kwargs={"force": True, "wait": False},
+                             daemon=True).start()
+        except RuntimeError:   # no thread to be had: the next retry removes them
+            pass
+
+    def _retry_discards(self, force: bool = False, wait: bool | None = None) -> None:
         """Try again to remove the directories of writes let go of earlier:
         at close and owner change (``force``), otherwise at most once a
-        minute."""
-        if not self._discards or not self._retrying.acquire(blocking=force):
+        minute. Without ``wait``, a retry already running takes them later."""
+        if not self._discards or not self._retrying.acquire(blocking=force if wait is None else wait):
             return
         try:
             if not force and time.monotonic() - self._retried < _RETRY_S:
