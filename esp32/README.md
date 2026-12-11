@@ -346,6 +346,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-C6-Touch-AMOLED-1.8, BLE only | UI, push-to-talk to the Muse app over BLE, no Wi-Fi | `tools/muse/board.sh build c6ble` |
 | Seeed SenseCAP Watcher | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental, hardware-verified 11 Dec 2026) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -700,12 +701,9 @@ their upstream licenses:
   [`cmake/lvgl_transform_fix.cmake`](cmake/lvgl_transform_fix.cmake), is MIT and
   retains LVGL's notice.
 - [`tests/vectors/lvgl/draw_buf_9.6.0.c`](tests/vectors/lvgl/draw_buf_9.6.0.c),
-  [`snapshot_9.6.0.c`](tests/vectors/lvgl/snapshot_9.6.0.c) and
-  [`display_9.6.0.c`](tests/vectors/lvgl/display_9.6.0.c), LVGL 9.6.0's
-  `src/draw/lv_draw_buf.c`, `src/draw/snapshot/lv_snapshot.c` and
-  `src/display/lv_display.c`, kept verbatim as the fixtures for
-  [`cmake/lvgl_draw_buf_fix.cmake`](cmake/lvgl_draw_buf_fix.cmake), are MIT and
-  retain LVGL's notice.
+  LVGL 9.6.0's `src/draw/lv_draw_buf.c`, kept verbatim as the fixture for
+  [`cmake/lvgl_draw_buf_fix.cmake`](cmake/lvgl_draw_buf_fix.cmake), is MIT and
+  retains LVGL's notice.
 - [`components/muse/boards/echoear_display_init.h`](components/muse/boards/echoear_display_init.h),
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
@@ -831,12 +829,6 @@ their upstream licenses:
   regression corpus, holds frames of an x264 encode of Big Buck Bunny
   (c) 2008 Blender Foundation, CC BY 3.0; see its
   [`README.md`](tests/vectors/h264/regress/README.md).
-- [`../xplat/mg_link_setup/third_party/micro-ecc`](../xplat/mg_link_setup/third_party/micro-ecc),
-  the P-256 code that `tests/test_muse_passcode.py` builds with
-  `xplat/mg_link_setup`'s builtin crypto backend (the firmware doesn't build
-  it), is kmackay/micro-ecc at `541b3a78`, BSD-2-Clause under Kenneth
-  MacKay's copyright. See
-  [`LICENSE.txt`](../xplat/mg_link_setup/third_party/micro-ecc/LICENSE.txt).
 
 - The OLIGHKER [`card_font.h`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h)
   and [`epd420_cjk.bin`](main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin)

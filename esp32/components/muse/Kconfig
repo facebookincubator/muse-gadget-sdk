@@ -216,6 +216,10 @@ menu "Muse"
             bool "M5Stack Cardputer ADV (ESP32-S3, keyboard, no PSRAM)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_M5STACK_CARDPUTER_V11
+            bool "M5Stack Cardputer v1.1 (ESP32-S3, 74HC138 keyboard, NS4168/PDM audio, no PSRAM)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_M5STACK_ATOMS3
             bool "M5Stack AtomS3 + Atomic Voice Base (ESP32-S3, no PSRAM)"
             depends on IDF_TARGET_ESP32S3
@@ -395,6 +399,7 @@ menu "Muse"
         default "crowpanel_advance_43" if MUSE_BOARD_CROWPANEL_ADVANCE_43
         default "m5stack_stickc_plus2" if MUSE_BOARD_M5STACK_STICKC_PLUS2
         default "m5stack_cardputer_adv" if MUSE_BOARD_M5STACK_CARDPUTER_ADV
+        default "m5stack_cardputer_v11" if MUSE_BOARD_M5STACK_CARDPUTER_V11
         default "m5stack_atoms3" if MUSE_BOARD_M5STACK_ATOMS3
         default "m5stack_stopwatch" if MUSE_BOARD_M5STACK_STOPWATCH
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD

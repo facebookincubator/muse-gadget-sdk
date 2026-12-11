@@ -255,6 +255,8 @@ if(CONFIG_MUSE_ENABLED)
         endif()
     elseif(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV)
         list(APPEND srcs "boards/board_m5stack_cardputer_adv.c")
+    elseif(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
+        list(APPEND srcs "boards/board_m5stack_cardputer_v11.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
         list(APPEND srcs "boards/board_m5stack_atoms3.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_STICKS3)
@@ -443,13 +445,6 @@ if(CONFIG_MUSE_UI_FREEINK)
     set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES
         COMPILE_OPTIONS "-I${COMPONENT_DIR}/eink/lvgl_font")
 elseif(CONFIG_MUSE_ENABLED)
-    # The UI's LVGL must be the lvgl/lvgl component, the one the fixes below
-    # reach: LVGL in a component of another name stops the build
-    # (cmake/lvgl_component.cmake).
-    include("${COMPONENT_DIR}/../../cmake/lvgl_component.cmake")
-    if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
-        muse_lvgl_check_component()
-    endif()
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace
     # and reboots. PUBLIC reaches LVGL and every file that includes lvgl.h.

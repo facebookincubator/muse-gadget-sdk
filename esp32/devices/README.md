@@ -69,6 +69,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-C6-Touch-AMOLED-2.06** | ESP32-C6 | 2.06" 410×502 AMOLED, touch | 16 MB / none | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-C6-Touch-AMOLED-2.06) | [Waveshare](https://www.waveshare.com/esp32-c6-touch-amoled-2.06.htm) |
 | **Seeed SenseCAP Watcher** | ESP32-S3 | 1.45" 412×412 round LCD, touch | 32 MB / 8 MB | [Seeed wiki](https://wiki.seeedstudio.com/watcher/), [GitHub](https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware) | [Seeed Studio](https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html) |
 | **M5Stack Cardputer ADV (experimental)** | ESP32-S3 | 1.14" 240×135 LCD | 8 MB / none | [M5Stack docs](https://docs.m5stack.com/en/core/Cardputer-Adv) | — |
+| **M5Stack Cardputer v1.1 (experimental, hardware-verified 11 Dec 2026)** | ESP32-S3 | 1.14" 240×135 LCD | 8 MB / none | [M5Stack docs](https://docs.m5stack.com/en/core/Cardputer_v1.1) | — |
 | **M5Stack AtomS3 + Atomic Voice Base (experimental)** | ESP32-S3 | 0.85" 128×128 LCD, ES8311 mic/speaker | 8 MB / none | [AtomS3](https://docs.m5stack.com/en/core/AtomS3), [Atomic Voice Base](https://docs.m5stack.com/en/atom/Atomic_Voice_Base), [M5Unified](https://github.com/m5stack/M5Unified) | — |
 | **M5Stack StickS3** | ESP32-S3 | 1.14" 135×240 LCD | 8 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StickS3), [M5Unified](https://github.com/m5stack/M5Unified) | [M5Stack](https://shop.m5stack.com/products/m5sticks3-esp32s3-mini-iot-dev-kit) |
 | **M5Stack StopWatch** | ESP32-S3 | 1.75" 466×466 round AMOLED, touch | 16 MB / 8 MB | [M5Stack docs](https://docs.m5stack.com/en/core/StopWatch), [M5Unified](https://github.com/m5stack/M5Unified), [factory firmware](https://github.com/m5stack/M5StopWatch-UserDemo) | — |
@@ -770,6 +771,41 @@ Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/s3lcd35-MAC.bin`
 sequence follow xiaozhi-esp32's esp32-s3-touch-lcd-3.5 board and Waveshare's
 schematic.
 
+## Cardputer v1.1 port
+
+Experimental v1.1-only port (K132-V11, Stamp-S3A), hardware-verified
+on 11 Dec 2026 (pairing, Wi-Fi, voice notes and text replies). Same display, chip, flash and GO button as the ADV, but a
+74HC138 GPIO keyboard matrix instead of the TCA8418, and an NS4168 I2S
+speaker plus SPM1423 PDM microphone instead of the ES8311 codec. Speaker
+and mic share GPIO43, so they are never enabled at once: the firmware
+switches to the mic on talk press and back to the speaker on release.
+No IMU, no 3.5 mm jack, no EXT bus.
+
+- Hold **Space/GO** to talk. **Esc** (`) opens/closes the menu or goes back;
+  **Enter** selects and confirms pairing.
+- **Up/Down** (`;`/`.`) navigate; **Left/Right** (`,`/`/`) change values,
+  with or without Fn. Typing chat messages is not supported.
+- Menu power-off enters deep sleep; **GO** wakes it. Use the side switch
+  for physical power-off.
+
+Same limits as the ADV: voice notes and text replies only, no spoken
+replies, images, home-network tunnel, battery telemetry or extra
+peripherals. Replies may be shortened; use the Muse app for the full
+conversation.
+
+Set your SDK token in `build-muse-m5stack-cardputer-v11/sdkconfig` (ignored
+by Git). Build with `tools/muse/board.sh build cardputer-v11` and flash with
+`tools/muse/board.sh flash cardputer-v11 PORT`. To enter download mode,
+switch off, hold GO while connecting USB, then release GO.
+
+Back up the original 8 MB firmware before flashing; keep it outside Git:
+
+```sh
+tools/flash_backup.py cardputer-v11 --chip esp32s3 -p PORT 0 0x800000
+```
+
+Restore with `write-flash 0 ~/.local/share/muse-gadgets/backups/cardputer-v11-MAC.bin`. In Muse, turn on community devices (Settings > Devices) before pairing, as for the ADV.
+
 ## Cardputer ADV port
 
 Experimental ADV-only port, tested with ESP-IDF 6.0.1. Supports the display,
@@ -1078,6 +1114,7 @@ board's overlays, in order:
 | SenseCAP Watcher | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-sensecap-watcher`](sdkconfig.muse-sensecap-watcher) | by hand |
 | SenseCAP Watcher, Muse Gadget (SCW1) | `esp32s3` | the Watcher's, then [`devices/sdkconfig.muse-sensecap-watcher-gadget`](sdkconfig.muse-sensecap-watcher-gadget) | `tools/muse/board.sh build watcher-gadget` |
 | M5Stack Cardputer ADV | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-m5stack-sticks3`](sdkconfig.muse-m5stack-sticks3) | by hand |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | [`devices/sdkconfig.muse`](sdkconfig.muse), [`devices/sdkconfig.muse-crowpanel-advance-43`](sdkconfig.muse-crowpanel-advance-43) | `tools/muse/board.sh build crowpanel-43` |
