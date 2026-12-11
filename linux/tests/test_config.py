@@ -325,3 +325,24 @@ def test_writers_saving_one_file_at_once_each_land_whole(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []
     config.save_json("n" * 245 + ".json", {"x": 1}, tmp_path)   # a copy's name fits whatever the file's
     assert config.load_json("n" * 245 + ".json", tmp_path) == {"x": 1}
+    (tmp_path / "profiles").mkdir()
+    config.save_json("profiles/ui.json", {"y": 2}, tmp_path)   # and goes beside it
+    assert config.load_json("profiles/ui.json", tmp_path) == {"y": 2}
+    assert sorted(p.name for p in (tmp_path / "profiles").iterdir()) == ["ui.json"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists any directory")
+def test_an_unpair_that_can_t_look_for_pairing_copies_keeps_the_pairing(tmp_path):
+    # In a directory it can open files in but not list, a copy left there can't be found: the unpair says so
+    # rather than reporting the owner's data removed.
+    state = tmp_path / "state"
+    state.mkdir()
+    config.save_json(config.PAIRING_FILE, {"access_token": "a", "refresh_token": "r"}, state)
+    (state / ("." + config.PAIRING_FILE + ".00112233445566aa.tmp")).write_text('{"access_token": "cut"}')
+    state.chmod(0o300)
+    try:
+        with pytest.raises(PermissionError):
+            config.forget_owner(state)
+        assert config.load_json(config.PAIRING_FILE, state)["access_token"] == "a"
+    finally:
+        state.chmod(0o700)

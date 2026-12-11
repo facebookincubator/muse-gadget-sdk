@@ -1568,7 +1568,7 @@ def test_a_session_whose_pairing_is_gone_sends_neither_its_bearer_nor_a_handshak
     async def scenario():
         connects = []
         session, _ = make_session(lambda *a: {"ok": True}, connects, owner_guard=lambda: False)
-        with pytest.raises((ConnectionError, asyncio.TimeoutError)):
+        with pytest.raises(ConnectionError):
             await asyncio.wait_for(session.run(asyncio.Event()), 1)
         assert connects == []
 
@@ -1581,7 +1581,7 @@ def test_a_session_whose_pairing_is_gone_sends_neither_its_bearer_nor_a_handshak
             owned[0] = False   # musegadget unpair, right then
             return ws
         session._connect = connect
-        with pytest.raises((ConnectionError, asyncio.TimeoutError)):
+        with pytest.raises(ConnectionError):
             await asyncio.wait_for(session.run(asyncio.Event()), 1)
         sent = []
         while not vm.ws._inbox.empty():

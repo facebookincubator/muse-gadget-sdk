@@ -474,9 +474,10 @@ _WRAPPERS = {
     "unbuffer": ((), 0),
     "watch": ({"-n", "--interval", "-q", "--equexit"}, 0),   # runs the rest as a script
 }
-# Options whose value is a script a shell runs.
-_SCRIPT_OPTIONS = {("env", "-S"), ("env", "--split-string"), ("flock", "-c"), ("flock", "--command"),
+# Options whose value is a script a shell runs, and env's whose value is split into the words of its command.
+_SCRIPT_OPTIONS = {("flock", "-c"), ("flock", "--command"),
                    ("su", "-c"), ("su", "--command"), ("runuser", "-c"), ("runuser", "--command")}
+_SPLIT_OPTIONS = {("env", "-S"), ("env", "--split-string")}
 _SU_VALUED = {"-c", "--command", "-s", "--shell", "-g", "--group", "-G", "--supp-group",
               "-w", "--whitelist-environment"}
 _SHELL_VALUED = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
@@ -568,6 +569,12 @@ def _runs(words: list, depth: int = 0) -> tuple:
             for option, value in options:
                 if (base, option) in _SCRIPT_OPTIONS:
                     scripts.append(value)
+                if (base, option) in _SPLIT_OPTIONS:
+                    try:
+                        split = shlex.split(value)
+                    except ValueError:
+                        split = [value]
+                    words = words[:i] + split + words[i:]
                 if base == "command" and option in ("-v", "-V"):
                     return [[]], scripts   # only says what the name is
         i += operands
@@ -642,6 +649,22 @@ def _options(words: list, i: int, valued) -> tuple:
             break
         options.append((option, ""))
     return options, i
+
+
+def _firsts(words: list, depth: int = 0) -> list:
+    """The names of the commands a sub-command runs, its scripts' included
+    (``eval sh`` runs ``sh``)."""
+    runs, scripts = _runs(words, depth)
+    names = [os.path.basename(run[0]) for run in runs if run]
+    for script in scripts:
+        if script is _TOO_DEEP or depth >= _MAX_NESTING:
+            continue
+        try:
+            segments = _segmentize(_lex(script))[0]
+        except ValueError:
+            continue
+        names += [name for seg in segments for name in _firsts(seg, depth + 1)]
+    return names
 
 
 def _shell_script(args: list):
@@ -752,7 +775,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     if policy.block_sudo and "sudo" in all_words:
         return RuleDecision(BLOCK, "sudo is blocked by the default policy")
     if pipe:
-        firsts = [os.path.basename(run[0]) for seg in segments for run in _runs(seg)[0] if run]
+        firsts = [name for seg in segments for name in _firsts(seg, depth)]
         if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
             return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
     for op, target in redirs:

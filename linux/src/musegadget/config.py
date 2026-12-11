@@ -158,9 +158,10 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     """
     directory = directory or state_dir()
     _make_dir(directory)
-    # A copy of its own (_copy_prefix), so writers at once never share one; a cut in between leaves it there.
+    path = directory / name
+    # A copy of its own beside it (_copy_prefix), so writers at once never share one; a cut in between leaves it.
     while True:
-        tmp = directory / f"{_copy_prefix(name)}{secrets.token_hex(8)}.tmp"
+        tmp = path.parent / f"{_copy_prefix(path.name)}{secrets.token_hex(8)}.tmp"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             break
@@ -171,7 +172,7 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
             json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, directory / name)
+        os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -185,12 +186,14 @@ def _copy_prefix(name: str) -> str:
 def _drop_pairing_copies(directory: Path) -> None:
     """The copies of a pairing a cut left mid-write (save_json()), the new pairing's and the saved one's: in a
     directory this package didn't make, which no sweep empties, they'd keep the tokens. Only regular files named
-    as save_json() names them (or NAME.tmp, an earlier version's), never anything else there."""
+    as save_json() names them (or NAME.tmp, an earlier version's), never anything else there. A directory it
+    can't list raises: it can't tell no copy is left."""
+    with os.scandir(directory) as entries:
+        names = [entry.name for entry in entries]
     for name in (_NEXT_PAIRING_FILE, PAIRING_FILE):
         prefix = _copy_prefix(name)
-        for copy in [directory / (name + ".tmp"), *directory.glob(prefix + "*.tmp")]:
-            if copy.name != name + ".tmp" and not _COPY_SUFFIX.fullmatch("." + copy.name[len(prefix):]):
-                continue
+        copies = [n for n in names if n.startswith(prefix) and _COPY_SUFFIX.fullmatch("." + n[len(prefix):])]
+        for copy in [directory / (name + ".tmp"), *(directory / n for n in copies)]:
             try:
                 if stat.S_ISREG(copy.lstat().st_mode):
                     copy.unlink()
