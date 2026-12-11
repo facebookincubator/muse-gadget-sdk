@@ -79,17 +79,34 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd _: CBService, error: Error?) {
         if let error = error { fail("adding the setup service", error) }
-        // CoreBluetooth has no manufacturer data for peripherals: the apps read
-        // a missing paired flag as 0, as BlueZ advertises it while unpaired.
-        peripheral.startAdvertising([
-            CBAdvertisementDataLocalNameKey: name,
-            CBAdvertisementDataServiceUUIDsKey: [setupService],
-        ])
+        advertise()
+    }
+
+    // macOS puts a 128-bit service UUID in the advertisement and the name only in
+    // the scan response, which an iPhone was seen never to read. So it takes turns,
+    // from one address: the setup service (with the name), then the name alone, in
+    // the advertisement itself; the apps put the two together. CoreBluetooth has no
+    // manufacturer data for peripherals: the apps read a missing paired flag as 0,
+    // as BlueZ advertises it while unpaired.
+    var named = true
+    var turns: DispatchSourceTimer?
+
+    func advertise() {
+        named.toggle()
+        manager.stopAdvertising()
+        manager.startAdvertising(
+            named ? [CBAdvertisementDataLocalNameKey: name]
+                : [CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [setupService]])
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
         if let error = error { fail("advertising", error) }
+        guard turns == nil else { return }
         send("advertising")
+        turns = DispatchSource.makeTimerSource(queue: .main)
+        turns?.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        turns?.setEventHandler { [self] in if manager.state == .poweredOn { advertise() } }
+        turns?.resume()
     }
 
     func peripheralManager(
