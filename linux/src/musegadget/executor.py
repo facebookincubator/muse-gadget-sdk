@@ -390,9 +390,12 @@ class Executor:
             if current is None:
                 return error(fileops.NO_WRITE)
             request[fileops.UPLOAD] = current
-        elif self._drops.qsize() >= _MAX_UPLOADS:   # removals stalled (a hung mount): no more files for now
-            return error("cleanup backlog; send the chunk again")
-        else:   # its name is chosen here, so a first chunk that fails unseen can still be removed
+        else:
+            if self._drops.qsize() >= _MAX_UPLOADS:
+                self._start_dropper()   # one that couldn't start before
+                if self._drops.qsize() >= _MAX_UPLOADS:   # removals stalled (a hung mount): no more files for now
+                    return error("cleanup backlog; send the chunk again")
+            # Its name is chosen here, so a first chunk that fails unseen can still be removed.
             request[fileops.NAME] = fileops.new_name()
         # Everything that can take time (the account's groups can come from a
         # directory service) before the last check, which the reaper asks
@@ -408,13 +411,14 @@ class Executor:
             elif first and not _never_started(exc):
                 self._drop_later([unknown])   # stopped before saying which file it made
                 if params.get("final"):
-                    self._retire(key, generation)
+                    self._retire(key, generation, os.path.basename(params["path"]))
             raise
         if not isinstance(result, dict):
             return error("file operation failed")
         no_reply = result.pop(_NO_REPLY, False)
         retry = result.pop(fileops.RETRY, False)
         published = result.pop(fileops.PUBLISHED, False)   # published, then an error after it
+        published = result.pop(fileops.MAYBE, False) or published   # or perhaps: retired over all the same
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
         payload = payload if isinstance(payload, dict) else {}
@@ -422,7 +426,7 @@ class Executor:
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
             if params.get("final"):
-                self._retire(key, generation)
+                self._retire(key, generation, os.path.basename(params["path"]))
         if first and (result.get("ok") or published):
             gone = []
             with self._table:
@@ -453,13 +457,17 @@ class Executor:
             self._let_go(key, current, drop=left or not result.get("ok"))
         return result
 
-    def _retire(self, key, generation: int) -> None:
+    def _retire(self, key, generation: int, basename: str) -> None:
         """A final first chunk whose child said nothing may have published: an
-        older write of the same path can't be let finish over it."""
+        older write of the same path can't be let finish over it, nor, not
+        knowing the directory the child found, one of the same name under
+        another spelling (any directory: it starts again)."""
         with self._table:
-            old = self._uploads.pop(key, None) if self._generation == generation else None
-        if old is not None:
-            self._drop_later([old])
+            if self._generation != generation:
+                return
+            old = [self._uploads.pop(k) for k, u in list(self._uploads.items())
+                   if k == key or os.path.basename(u["path"]) == basename]
+        self._drop_later(old)
 
     def _may_start(self, admitted: int) -> bool:
         """The gate the reaper asks under its lock right before a write's child

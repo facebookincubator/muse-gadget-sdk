@@ -83,6 +83,17 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
+def _still(pairing: dict) -> bool:
+    """Whether the saved pairing is still this one. One that can't be read
+    counts as unchanged: nothing changes on a failed read, and it is read
+    again after the wait."""
+    try:
+        return config.load_json(config.PAIRING_FILE) == pairing
+    except OSError as exc:
+        log.warning("couldn't read the pairing (%s); trying again", type(exc).__name__)
+        return True
+
+
 def _pairing_gone() -> bool:
     """Whether the pairing file is confirmed absent (not merely unreadable)."""
     try:
@@ -203,7 +214,7 @@ class Service:
             self._warn_if_sdk_token_changed(pairing)
             refreshed = await self._maybe_refresh(pairing)
             if refreshed is None:
-                if config.load_json(config.PAIRING_FILE) == pairing:   # unchanged: try again later
+                if _still(pairing):   # unchanged: try again later
                     await self._sleep(TOKEN_RETRY_S)
                 continue
             pairing = refreshed
@@ -215,7 +226,7 @@ class Service:
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
-                    if config.load_json(config.PAIRING_FILE) == pairing:   # unchanged: try again later
+                    if _still(pairing):   # unchanged: try again later
                         await self._sleep(TOKEN_RETRY_S)
                     # Revoked (the pairing is gone): straight back to the top,
                     # where the last owner's writes are let go of at once,

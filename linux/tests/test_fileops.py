@@ -869,6 +869,47 @@ def test_a_name_left_after_the_link_is_handed_to_the_service(tmp_path, monkeypat
     assert not leftovers(tmp_path) and target.stat().st_nlink == 1
 
 
+def test_a_rename_timeout_that_changed_nothing_leaves_the_write_to_go_on(tmp_path, service, monkeypatch):
+    target = tmp_path / "out"
+    target.write_bytes(b"old")
+    service.send(request_for(target, final=False, overwrite=True))
+    real_replace = os.replace
+    armed = [True]
+
+    def timed_out(*args, **kwargs):   # an NFS rename that timed out without taking effect
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+        return real_replace(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", timed_out)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, overwrite=True))
+    assert target.read_bytes() == b"old"
+    assert service.send(request_for(target, offset=8, overwrite=True))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+
+
+def test_an_overwrite_in_a_sticky_shared_directory_stays_private_until_it_lands(tmp_path, monkeypatch):
+    drop = tmp_path / "tmp"
+    drop.mkdir()
+    drop.chmod(0o1777)   # /tmp-style: anyone writes, only owners replace
+    target = drop / "tool"
+    target.write_bytes(b"old")
+    target.chmod(0o755)
+    real_replace, seen = os.replace, []
+
+    def refused(src, dst, *args, src_dir_fd=None, **kwargs):   # sticky rules: another account's file
+        seen.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd).st_mode))
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+    monkeypatch.setattr(fileops.os, "replace", refused)
+    with pytest.raises(OSError):
+        fileops.write(request_for(target, overwrite=True))
+    assert seen and not seen[0] & 0o077   # never readable by others
+    monkeypatch.setattr(fileops.os, "replace", real_replace)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755 and not leftovers(drop)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

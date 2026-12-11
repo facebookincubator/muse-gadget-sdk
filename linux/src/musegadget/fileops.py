@@ -65,6 +65,7 @@ UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"d
 NAME = "_name"       # the name a first chunk makes its file (and subdirectory) under, chosen by the service
 PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
 LEFT = "_left"       # in a completed result: the write's own name couldn't be removed; the service removes it
+MAYBE = "_maybe"     # in a failed result: whether the file was published couldn't be told (UPLOAD says which)
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
 
@@ -82,7 +83,7 @@ _NO_HARD_LINKS = frozenset(
 )
 # Errors from the publishing rename or link that may pass and, unless a lost
 # reply hides a publication (NFS), change nothing: the chunk is rolled back.
-_TRANSIENT = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS})
+_TRANSIENT = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS, errno.ETIMEDOUT, errno.ESTALE})
 # Errors reading the replaced file's mode that may pass: retried rather than
 # giving the new file the default mode, which can be wider.
 _MAY_PASS = frozenset({errno.EIO, errno.ENOMEM, errno.ETIMEDOUT, errno.ESTALE})
@@ -102,6 +103,13 @@ class Published(FileOpError):
     def __init__(self, message: str, record: dict):
         super().__init__(message)
         self.record = record
+
+
+class MaybePublished(Published):
+    """Whether the write was published can't be told: final, nothing rolled back."""
+
+    def __init__(self, record: dict):
+        super().__init__("couldn't tell whether the file was published; nothing was rolled back", record)
 
 
 class _Unpublished(Exception):
@@ -406,14 +414,17 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         mode = _mode(request, parent, tail)
         # Out of everyone's reach in its own subdirectory, it takes its mode
         # now. Made in the target itself, where others may hold a handle to
-        # it, it takes it now only when replacing a file (a rename, which
-        # fails only on errors that undo the chunk), so it lands readable and
-        # runnable; a target whose group or others may write gets all of it,
-        # since whoever that lets change the bytes first can change the
-        # published file anyway. Without overwrite (a link, refused when the
-        # name is taken) it keeps its owner's bits until it is linked, so a
-        # write refused for an existing file was never readable by others.
-        early = mode if record["dir"] or request.get("overwrite", True) else mode & 0o700
+        # it, it takes it now only when replacing a file in a directory only
+        # its owner can write (a rename, which fails only on errors that undo
+        # the chunk), so it lands readable and runnable; a target whose group
+        # or others may write gets all of it, since whoever that lets change
+        # the bytes first can change the published file anyway. Without
+        # overwrite (a link, refused when the name is taken), or in a sticky
+        # directory others write too (where the rename itself can be refused
+        # for another account's file), it keeps its owner's bits until it is
+        # published, so a write refused there was never readable by others.
+        sticky = os.fstat(parent).st_mode & 0o022
+        early = mode if record["dir"] or (request.get("overwrite", True) and not sticky) else mode & 0o700
         os.fchmod(fd, early)
     except OSError as exc:
         _roll_back(directory, record, offset, exc, held)
@@ -422,7 +433,7 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
     except _Unpublished as exc:
         published = _published(parent, directory, tail, record["name"], fd, exc.by_link, exc.cause.errno)
         if published is None:
-            raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") from None
+            raise MaybePublished(record) from None
         if not published:
             _roll_back(directory, record, offset, exc.cause, held)
     except FileOpError:   # a definite collision (the name is taken): refused
@@ -430,19 +441,10 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             os.fchmod(fd, 0o600)
         raise
     except BaseException:
-        # Published despite the error (a link or rename that took effect and
-        # then reported a timeout, a lost reply after the rename that fills a
-        # reservation) only if the target is the write's file: finished as
-        # any other. Another link to it says nothing of which name it is.
+        # A definite error (an ambiguous one is reconciled above): refused for
+        # good, unless the target is the write's file after all.
         if not _is(parent, tail, fd):
-            try:
-                linked = not request.get("overwrite", True) and os.fstat(fd).st_nlink > 1
-            except OSError:
-                linked = False
-            if linked:
-                raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") \
-                    from None
-            if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
+            if _is(directory, record["name"], fd):   # nobody else's to read while it goes
                 with contextlib.suppress(OSError):
                     os.fchmod(fd, 0o600)
                 raise
@@ -593,7 +595,7 @@ def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_li
             # someone's backup), or an I/O error that may hide a link already
             # taken away: can't tell. A full disk, quota or read-only file
             # system made nothing.
-            return None if info.st_nlink > 1 or error == errno.EIO else False
+            return None if info.st_nlink > 1 or error in (errno.EIO, errno.ETIMEDOUT) else False
         try:
             if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == _identity(info):
                 return False
@@ -690,6 +692,8 @@ def main() -> int:
         result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except NotWritten as exc:
         result = {"ok": False, "error": str(exc), RETRY: True}
+    except MaybePublished as exc:
+        result = {"ok": False, "error": str(exc), MAYBE: True, UPLOAD: exc.record}
     except Published as exc:
         result = {"ok": False, "error": str(exc), PUBLISHED: True, UPLOAD: exc.record}
     except (FileOpError, OSError, ValueError, KeyError) as exc:

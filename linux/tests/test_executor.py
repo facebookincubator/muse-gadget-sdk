@@ -699,3 +699,62 @@ def test_a_first_chunk_waits_out_a_cleanup_backlog(ex, tmp_path, monkeypatch):
     unhung.set()
     removed(ex)
     assert ex.run("file.write", chunk(tmp_path / "g"))["ok"]
+
+
+def test_an_unheard_replacement_through_another_spelling_retires_the_old_write(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    (tmp_path / "alias").symlink_to(real_dir)
+    assert ex.run("file.write", chunk(tmp_path / "alias" / "f", b"o"))["ok"]   # an older write, unfinished
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            raise subprocess.TimeoutExpired("write", 60)   # published, then killed before its reply
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(real_dir / "f", b"NEW", final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    late = ex.run("file.write", chunk(tmp_path / "alias" / "f", b"ld", offset=1, final=True))
+    assert not late["ok"] and (real_dir / "f").read_bytes() == b"NEW"
+
+
+def test_a_replacement_that_can_t_tell_whether_it_published_retires_the_old_write(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    maybe = fileops.MAYBE
+    assert ex.run("file.write", chunk(target, b"o"))["ok"]
+    real = ex.file_op
+
+    def couldn_t_tell(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            record = result["payload"].pop(fileops.UPLOAD)
+            return {"ok": False, "error": "couldn't tell whether the file was published; nothing was rolled back",
+                    maybe: True, fileops.UPLOAD: record}   # as the child reports it
+        return result
+    monkeypatch.setattr(ex, "file_op", couldn_t_tell)
+    assert not ex.run("file.write", chunk(target, b"NEW", final=True))["ok"]
+    late = ex.run("file.write", chunk(target, b"ld", offset=1, final=True))
+    assert not late["ok"] and target.read_bytes() == b"NEW"
+
+
+def test_a_cleanup_backlog_with_no_worker_running_starts_one(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
+    real_thread = threading.Thread
+    broken = [True]
+
+    def no_thread_yet(*args, target=None, **kwargs):
+        if broken[0] and target == ex._drain:
+            raise RuntimeError("can't start new thread")
+        return real_thread(*args, target=target, **kwargs)
+    monkeypatch.setattr(executor.threading, "Thread", no_thread_yet)
+    for n in range(2):
+        assert ex.run("file.write", chunk(tmp_path / f"f{n}"))["ok"]
+    ex.release()   # its worker can't start: removals wait, at the cap
+    broken[0] = False   # threads to be had again
+    ex.run("file.write", chunk(tmp_path / "g"))   # refused or not, it starts the worker
+    removed(ex)
+    assert ex.run("file.write", chunk(tmp_path / "h"))["ok"]
