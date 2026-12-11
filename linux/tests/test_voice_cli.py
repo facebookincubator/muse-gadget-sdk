@@ -30,7 +30,7 @@ from test_voice_call import TONE, cavd, line
 def test_cli_audiosocket_mode_rejects_other_io_and_video_options(capsys):
     for options in (["--live"], ["--in-wav", "in.wav", "--out-wav", "out.wav"],
                     ["--video-player"], ["--wake-word"]):
-        assert cli.main(["voice-call", "--audiosocket", *options]) == 2
+        assert cli.main(["voice-call", "--vm-id", "target", "--audiosocket", *options]) == 2
     errors = capsys.readouterr().err
     assert "Choose --audiosocket" in errors
     assert "voice-only" in errors
