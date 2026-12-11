@@ -246,6 +246,13 @@ esp_err_t esp_wifi_connect(void) {
         return ESP_OK;
     }
     s_joined = best;
+    // Associated (the driver names the network), then the address.
+    wifi_event_sta_connected_t assoc = { .channel = a->channel, .authmode = a->auth };
+    size_t n = strnlen(a->ssid, sizeof(assoc.ssid));
+    memcpy(assoc.ssid, a->ssid, n);
+    assoc.ssid_len = (uint8_t)n;
+    memcpy(assoc.bssid, a->bssid, 6);
+    s_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &assoc);
     ip_event_got_ip_t ip = {0};
     s_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &ip);
     return ESP_OK;
@@ -261,8 +268,9 @@ esp_err_t esp_wifi_disconnect(void) {
     return ESP_OK;
 }
 
+static bool s_ap_info_fails;   // the driver's AP lookup fails (a coprocessor call that timed out)
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) {
-    if (s_joined < 0) return ESP_FAIL;
+    if (s_joined < 0 || s_ap_info_fails) return ESP_FAIL;
     fake_ap_t *a = &s_aps[s_joined];
     memset(ap, 0, sizeof(*ap));
     memcpy(ap->bssid, a->bssid, 6);
@@ -995,15 +1003,24 @@ int main(int argc, char **argv) {
         CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0);
         CHECK(join("home", "longpassword") && on(home));
         CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && epoch != home_epoch);
+        // The AP lookup failing as the connection gets its address: counted
+        // all the same, under the network its association named.
+        s_ap_info_fails = true;
+        CHECK(join("cafe", "") && on(cafe));
+        s_now_us += 3000000;
+        s_ap_info_fails = false;
+        CHECK(wifi_mgr_link_stats("cafe", &links, &on_us, &epoch) && links == 1 && on_us >= 3000000);   // counted afresh (made room)
+        CHECK(join("home", "longpassword") && on(home));
         // A reconnect just as the time is read (the event loop first): the
         // time connected never goes back.
         s_now_us += 4000000;
         int64_t before;
-        CHECK(wifi_mgr_link_stats("home", &links, &before, &epoch) && before >= 4000000);
+        uint32_t had;
+        CHECK(wifi_mgr_link_stats("home", &had, &before, &epoch) && before >= 4000000);
         wifi_mgr_disconnect();
         s_now_us += 1000000;
         s_on_critical = rejoin_home;
-        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 2 && on_us >= before);
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == had + 1 && on_us >= before);
         printf("PASS link_stats\n");
     } else if (!strcmp(which, "answered")) {
         // An answer from Muse is noted against the connection it came over,

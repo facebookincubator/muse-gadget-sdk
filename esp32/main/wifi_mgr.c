@@ -102,6 +102,10 @@ typedef struct {
 } link_net_t;
 static portMUX_TYPE s_link_lock = portMUX_INITIALIZER_UNLOCKED;
 static link_net_t s_link_nets[LINK_NETS];
+// The network the station is associated with, as the driver's own
+// association event names it (until it drops): what a connection that gets
+// its address is counted under.
+static char s_assoc_ssid[SSID_MAX + 1];
 static int s_link_cur = -1;        // the entry of the connection in use, or the last one
 static uint32_t s_link_seq;
 static void (*s_link_up_hook)(void);   // wifi_mgr_on_link_up()
@@ -335,11 +339,23 @@ static void schedule_reconnect(void) {
     }
 }
 
-// A connection got its address (a new one: not a renewal), or ended.
+static void note_associated(const wifi_event_sta_connected_t *ev) {
+    portENTER_CRITICAL(&s_link_lock);
+    size_t n = ev && ev->ssid_len <= SSID_MAX ? ev->ssid_len : 0;
+    if (ev) memcpy(s_assoc_ssid, ev->ssid, n);
+    s_assoc_ssid[n] = '\0';
+    portEXIT_CRITICAL(&s_link_lock);
+}
+
+// A connection got its address (a new one: not a renewal), or ended. Counted
+// under the network its association named; an AP lookup only if none did.
 static void note_link_up(void) {
+    char ssid[SSID_MAX + 1];
+    portENTER_CRITICAL(&s_link_lock);
+    memcpy(ssid, s_assoc_ssid, sizeof(ssid));
+    portEXIT_CRITICAL(&s_link_lock);
     wifi_ap_record_t ap;
-    char ssid[SSID_MAX + 1] = "";
-    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    if (!ssid[0] && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         size_t n = strnlen((const char *)ap.ssid, SSID_MAX);
         memcpy(ssid, ap.ssid, n);
         ssid[n] = '\0';
@@ -513,6 +529,7 @@ static void event_handler(void *arg, esp_event_base_t base,
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         // Don't auto-connect — wait for explicit wifi_mgr_connect() call.
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        note_associated((const wifi_event_sta_connected_t *)data);
         if (s_connecting) {
             // Joined: the network is there and took the password, whatever an
             // earlier attempt's reason said.

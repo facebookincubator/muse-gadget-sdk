@@ -175,6 +175,9 @@ typedef struct { int unused; } wifi_init_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() { 0 }
 
 typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
+typedef struct {
+    uint8_t ssid[32]; uint8_t ssid_len; uint8_t bssid[6]; uint8_t channel; wifi_auth_mode_t authmode; uint16_t aid;
+} wifi_event_sta_connected_t;
 typedef struct { struct { uint32_t addr; } ip; } fake_ip_info_t;
 typedef struct { fake_ip_info_t ip_info; } ip_event_got_ip_t;
 #define IPSTR "%u"

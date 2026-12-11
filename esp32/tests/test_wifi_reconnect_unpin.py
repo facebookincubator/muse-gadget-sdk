@@ -110,6 +110,8 @@ static void xEventGroupSetBits(EventGroupHandle_t e, int b) { (void)e; (void)b; 
 static bool s_has_ip;
 static int64_t s_ip_lost_us;
 static _Atomic int64_t s_got_ip_us;
+typedef struct { uint8_t ssid[32]; uint8_t ssid_len; } wifi_event_sta_connected_t;
+static void note_associated(const wifi_event_sta_connected_t *ev) { (void)ev; }
 static void note_link_up(void) {}
 static void note_link_down(void) {}
 static atomic_bool s_sta_idle;
