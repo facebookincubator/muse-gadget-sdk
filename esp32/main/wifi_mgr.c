@@ -344,8 +344,10 @@ static void note_link_up(void) {
         memcpy(ssid, ap.ssid, n);
         ssid[n] = '\0';
     }
-    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_link_lock);
+    // Read with the links it's measured against (here and in each reader): no
+    // event comes between, so a connection's time only ever grows.
+    int64_t now = esp_timer_get_time();
     if (s_link_cur >= 0 && s_link_nets[s_link_cur].up) {   // a drop the driver never told
         link_net_t *was = &s_link_nets[s_link_cur];
         was->closed_us += now - was->open_us;
@@ -375,8 +377,8 @@ static void note_link_up(void) {
 }
 
 static void note_link_down(void) {
-    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_link_lock);
+    int64_t now = esp_timer_get_time();
     if (s_link_cur >= 0 && s_link_nets[s_link_cur].up) {
         link_net_t *net = &s_link_nets[s_link_cur];
         net->closed_us += now - net->open_us;
@@ -921,9 +923,9 @@ bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_u
     *connected_us = 0;
     *epoch = 0;
     if (!ssid || !*ssid) return false;
-    int64_t now = esp_timer_get_time();
     bool counted = false;
     portENTER_CRITICAL(&s_link_lock);
+    int64_t now = esp_timer_get_time();   // with the links (note_link_up())
     for (int i = 0; i < LINK_NETS && !counted; i++) {
         const link_net_t *net = &s_link_nets[i];
         if (!net->count || strcmp(ssid, net->ssid) != 0) continue;
@@ -937,8 +939,8 @@ bool wifi_mgr_link_stats(const char *ssid, uint32_t *links, int64_t *connected_u
 }
 
 void wifi_mgr_note_answer(void) {
-    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_link_lock);
+    int64_t now = esp_timer_get_time();
     if (s_link_cur >= 0 && s_link_nets[s_link_cur].up) s_link_nets[s_link_cur].answered_us = now;
     portEXIT_CRITICAL(&s_link_lock);
 }

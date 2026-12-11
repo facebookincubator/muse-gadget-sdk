@@ -68,6 +68,13 @@ static int64_t s_now_us;
 TickType_t xTaskGetTickCount(void) { return s_ticks; }
 void vTaskDelay(TickType_t ticks) { s_ticks += ticks; s_now_us += (int64_t)ticks * 1000; }
 int64_t esp_timer_get_time(void) { return s_now_us; }
+/* Armed, runs once as the next critical section is asked for (another task, the event loop, just before it). */
+static void (*s_on_critical)(void);
+void fake_enter_critical(void) {
+    void (*hook)(void) = s_on_critical;
+    s_on_critical = NULL;
+    if (hook) hook();
+}
 
 struct fake_event_group { EventBits_t bits; };
 EventGroupHandle_t xEventGroupCreate(void) { return calloc(1, sizeof(struct fake_event_group)); }
@@ -357,6 +364,11 @@ static bool join(const char *ssid, const char *password) {
 }
 
 static bool on(int ap) { return s_joined == ap && wifi_mgr_is_connected(); }
+/* The driver reconnecting to home a second on (run as s_on_critical: just as a reader asks for the links). */
+static void rejoin_home(void) {
+    s_now_us += 1000000;
+    if (!join("home", "longpassword")) abort();
+}
 
 static bool first_pinned(int ap) {
     return s_first_cfg.sta.bssid_set && memcmp(s_first_cfg.sta.bssid, s_aps[ap].bssid, 6) == 0;
@@ -983,6 +995,15 @@ int main(int argc, char **argv) {
         CHECK(!wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 0);
         CHECK(join("home", "longpassword") && on(home));
         CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 1 && epoch != home_epoch);
+        // A reconnect just as the time is read (the event loop first): the
+        // time connected never goes back.
+        s_now_us += 4000000;
+        int64_t before;
+        CHECK(wifi_mgr_link_stats("home", &links, &before, &epoch) && before >= 4000000);
+        wifi_mgr_disconnect();
+        s_now_us += 1000000;
+        s_on_critical = rejoin_home;
+        CHECK(wifi_mgr_link_stats("home", &links, &on_us, &epoch) && links == 2 && on_us >= before);
         printf("PASS link_stats\n");
     } else if (!strcmp(which, "answered")) {
         // An answer from Muse is noted against the connection it came over,

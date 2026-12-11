@@ -49,7 +49,9 @@ typedef uint32_t TickType_t;
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m))
+/* The harness's (fake_enter_critical()): another task's work, armed, done just as a critical section is asked for. */
+void fake_enter_critical(void);
+#define portENTER_CRITICAL(m) ((void)(m), fake_enter_critical())
 #define portEXIT_CRITICAL(m) ((void)(m))
 TickType_t xTaskGetTickCount(void);
 void vTaskDelay(TickType_t ticks);
