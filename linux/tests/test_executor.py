@@ -624,3 +624,21 @@ def test_close_waits_for_a_first_chunk_in_flight_and_removes_what_it_made(ex, tm
     ex.close()
     assert not leftovers(tmp_path)   # as close returns, nothing of it is left
     worker.join(10)
+
+
+def test_a_replacement_published_before_its_error_still_retires_the_old_write(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    assert ex.run("file.write", chunk(target, b"o"))["ok"]   # an older write, unfinished
+    real = ex.file_op
+
+    def published_then_error(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            record = result["payload"].pop(fileops.UPLOAD)
+            return {"ok": False, "error": "published, but couldn't give it its mode (OSError)",
+                    fileops.PUBLISHED: True, fileops.UPLOAD: record}   # as the child reports it
+        return result
+    monkeypatch.setattr(ex, "file_op", published_then_error)
+    assert not ex.run("file.write", chunk(target, b"NEW", final=True))["ok"]
+    late = ex.run("file.write", chunk(target, b"ld", offset=1, final=True))
+    assert not late["ok"] and target.read_bytes() == b"NEW"

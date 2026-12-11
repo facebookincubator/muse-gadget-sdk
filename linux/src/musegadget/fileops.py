@@ -63,6 +63,7 @@ import sys
 MAX_CHUNK_BYTES = 64 * 1024
 UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"dir", "name", "file", "sub"}
 NAME = "_name"       # the name a first chunk makes its file (and subdirectory) under, chosen by the service
+PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
 
@@ -92,6 +93,14 @@ class FileOpError(Exception):
 
 class NotWritten(FileOpError):
     """Nothing changed: the same chunk can be sent again."""
+
+
+class Published(FileOpError):
+    """The write was published, then something after it failed."""
+
+    def __init__(self, message: str, record: dict):
+        super().__init__(message)
+        self.record = record
 
 
 class _Unpublished(Exception):
@@ -259,6 +268,10 @@ def _reopen(parent: int, info, record: object) -> tuple:
     """The write's file again, by name, if it still is the same one: (its
     directory, the file). Not there or not the same: FileOpError(NO_WRITE)."""
     sub, name = _names(record)
+    if record.get("parent") not in (None, _identity(info)):
+        # The path leads to another directory for now (a switched symlink):
+        # the write's file, wherever it is, is looked for again next time.
+        raise NotWritten("the target directory isn't the write's for now; send the chunk again")
     directory = fd = -1
     try:
         if sub:
@@ -418,13 +431,16 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
     except BaseException:
         # Published despite the error (a link or rename that took effect and
         # then reported a timeout, a lost reply after the rename that fills a
-        # reservation): finished as any other. A link left the file a second
-        # name, even if a consumer has already moved it.
-        try:
-            linked = not request.get("overwrite", True) and os.fstat(fd).st_nlink > 1
-        except OSError:
-            linked = False
-        if not linked and not _is(parent, tail, fd):
+        # reservation) only if the target is the write's file: finished as
+        # any other. Another link to it says nothing of which name it is.
+        if not _is(parent, tail, fd):
+            try:
+                linked = not request.get("overwrite", True) and os.fstat(fd).st_nlink > 1
+            except OSError:
+                linked = False
+            if linked:
+                raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") \
+                    from None
             if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
                 with contextlib.suppress(OSError):
                     os.fchmod(fd, 0o600)
@@ -442,7 +458,7 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             if named == _identity(os.fstat(fd)):
                 os.fchmod(fd, mode)
         except OSError as exc:
-            raise FileOpError(f"published, but couldn't give it its mode ({type(exc).__name__})") from None
+            raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record) from None
     if record["dir"]:
         with contextlib.suppress(OSError):
             _rmdir(parent, record["dir"], record["sub"])
@@ -556,17 +572,16 @@ def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_li
     try:
         info = os.fstat(fd)
         if by_link:
-            if info.st_nlink > 1:
-                return True
             try:
                 if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info):
                     return True
             except FileNotFoundError:
                 pass
-            # After an I/O error the link may have been made and already taken
-            # away (a consumer that opened and removed it): can't tell. A full
-            # disk, quota or read-only file system made nothing.
-            return None if error == errno.EIO else False
+            # Another link to the file (made, then moved by a consumer, or
+            # someone's backup), or an I/O error that may hide a link already
+            # taken away: can't tell. A full disk, quota or read-only file
+            # system made nothing.
+            return None if info.st_nlink > 1 or error == errno.EIO else False
         try:
             named = os.stat(name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
@@ -662,6 +677,8 @@ def main() -> int:
         result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
     except NotWritten as exc:
         result = {"ok": False, "error": str(exc), RETRY: True}
+    except Published as exc:
+        result = {"ok": False, "error": str(exc), PUBLISHED: True, UPLOAD: exc.record}
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
     json.dump(result, sys.stdout)

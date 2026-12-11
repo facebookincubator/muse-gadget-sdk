@@ -1238,6 +1238,24 @@ def test_a_pairing_made_while_the_owner_check_looks_doesn_t_pass_the_last_owner_
     assert not done["ok"] and not (files / "f").exists()
 
 
+def test_a_pairing_that_can_t_be_read_refuses_the_write_and_keeps_it(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load = config.load_json
+
+    def denied(name, *args, **kwargs):
+        if name == config.PAIRING_FILE:
+            raise PermissionError(13, "Permission denied")
+        return real_load(name, *args, **kwargs)
+    chunk = {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True}
+    monkeypatch.setattr(config, "load_json", denied)
+    assert not callback("file.write", chunk)["ok"] and not (files / "f").exists()
+    assert executor._uploads   # kept
+    monkeypatch.setattr(config, "load_json", real_load)
+    assert callback("file.write", chunk)["ok"] and (files / "f").read_bytes() == b"hihi"
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

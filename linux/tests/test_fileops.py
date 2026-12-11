@@ -723,7 +723,9 @@ def test_a_drop_box_others_can_write_but_not_read_takes_writes(tmp_path, service
     assert target.read_bytes() == b"contentscontents" and not leftovers(drop)
 
 
-def test_a_link_a_consumer_moved_before_its_late_error_completes(tmp_path, monkeypatch):
+def test_a_link_a_consumer_moved_before_its_late_error_can_t_be_told(tmp_path, monkeypatch):
+    # The target isn't the write's file any more; another link to it doesn't
+    # say which name it is: final, and the moved file is left as it is.
     target = tmp_path / "new"
     real_link = os.link
 
@@ -732,8 +734,63 @@ def test_a_link_a_consumer_moved_before_its_late_error_completes(tmp_path, monke
         os.rename(target, tmp_path / "taken")   # a consumer took it at once
         raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
     monkeypatch.setattr(fileops.os, "link", linked_moved_then_timeout)
-    assert fileops.write(request_for(target))["complete"]
-    assert (tmp_path / "taken").read_bytes() == b"contents" and not leftovers(tmp_path)
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+        fileops.write(request_for(target))
+    umask = os.umask(0)
+    os.umask(umask)
+    taken = tmp_path / "taken"
+    assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o600 & ~umask
+
+
+def test_a_backup_link_doesn_t_make_a_failed_link_a_publication(tmp_path, monkeypatch):
+    target = tmp_path / "new"
+    real_link = os.link
+
+    def backup_then_full(src, dst, *args, src_dir_fd=None, **kwargs):
+        real_link(src, str(tmp_path / "backup"), src_dir_fd=src_dir_fd, follow_symlinks=False)
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))   # the destination link itself failed
+    monkeypatch.setattr(fileops.os, "link", backup_then_full)
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+        fileops.write(request_for(target))
+    assert not target.exists()
+
+
+def test_an_error_after_publication_says_the_file_was_published(tmp_path, monkeypatch):
+    real_stat = os.stat
+    linked = []
+    real_link = os.link
+
+    def link(*args, **kwargs):
+        linked.append(True)
+        return real_link(*args, **kwargs)
+
+    def eio(path, *args, **kwargs):
+        if linked and path == "new":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", link)
+    monkeypatch.setattr(fileops.os, "stat", eio)
+    with pytest.raises(fileops.Published) as raised:
+        fileops.write(request_for(tmp_path / "new"))
+    assert raised.value.record["name"].startswith(".musegadget-")
+
+
+def test_a_target_directory_switched_for_a_moment_lets_the_write_go_on(tmp_path, service):
+    real, other = tmp_path / "real", tmp_path / "other"
+    real.mkdir()
+    other.mkdir()
+    current = tmp_path / "current"
+    current.symlink_to(real)
+    target = current / "f"
+    service.send(request_for(target, final=False))
+    current.unlink()
+    current.symlink_to(other)   # the path leads elsewhere for a moment
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    current.unlink()
+    current.symlink_to(real)
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert (real / "f").read_bytes() == b"contentscontents"
 
 
 def test_a_collision_stays_a_refusal_whatever_links_the_file_has(tmp_path, monkeypatch):

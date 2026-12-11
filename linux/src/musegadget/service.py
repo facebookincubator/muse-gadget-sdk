@@ -306,10 +306,8 @@ class Service:
                 pairing = config.load_json(config.PAIRING_FILE)
                 seen = self._pairing_seen
                 gone = pairing is None and _pairing_gone()
-        except BlockingIOError:
+        except OSError:   # held elsewhere, or unreadable: can't tell now, refused to be sent again
             return False
-        except OSError:   # can't tell now: the loop looks again before the next session
-            return True
         if pairing == seen:
             return True
         if gone or (pairing is not None and config.pairing_problem(pairing) is None):

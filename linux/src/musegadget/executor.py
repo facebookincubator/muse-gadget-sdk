@@ -410,11 +410,13 @@ class Executor:
             return error("file operation failed")
         no_reply = result.pop(_NO_REPLY, False)
         retry = result.pop(fileops.RETRY, False)
+        published = result.pop(fileops.PUBLISHED, False)   # published, then an error after it
         payload = result.get("payload")
-        record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else None
+        record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
+        payload = payload if isinstance(payload, dict) else {}
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
-        if first and result.get("ok"):
+        if first and (result.get("ok") or published):
             gone = []
             with self._table:
                 if self._generation == generation:
