@@ -48,9 +48,11 @@ def _function(source: str, signature: str) -> str:
 
 
 def app_confirm_source() -> str:
-    """app.c's setup confirmation timers as written there (start_confirm_timeout() through confirm_timer_fire(), and
-    setup_fail_for_session()'s failed Wi-Fi join), between fakes: the test fires the timer, its task runs at once,
-    and the status and disconnect go through the real session (link_pairing.c) the harness set up."""
+    """app.c's setup confirmation timers as written there (start_confirm_timeout() through confirm_timer_fire(),
+    setup_fail_for_session()'s failed Wi-Fi join, and on_provision()'s start: its refusals, up to its Wi-Fi or
+    token-only work), between fakes:
+    the test fires the timer, its task runs at once, and the status and disconnect go through the real session
+    (link_pairing.c) the harness set up."""
     app = (ROOT / "main/app.c").read_text()
     kinds = re.search(r"^typedef enum \{ CONFIRM_TO_NONE[^}]*\} confirm_to_t;$", app, re.M).group(0)
     limits = "".join(re.search(rf"^#define {name} .*$", app, re.M).group(0) + "\n"
@@ -60,6 +62,10 @@ def app_confirm_source() -> str:
     fail = _function(app, "static void setup_fail_for_session(")
     joined = fail[fail.index("    if (wifi_only) {\n") + len("    if (wifi_only) {\n"):
                   fail.index("\n    } else if (session_generation != 0) {")]
+    provision = _function(app, "static void on_provision(")
+    start = provision.index("    if (!provision_gate_take()) {\n")
+    starts = provision[start:provision.index("#if CONFIG_MUSE_GADGET_BLE_STANDALONE", start)]
+    starts = starts.replace("        return;\n", "        return false;\n").replace("goto done;", "return false;")
     return r"""
 #undef ESP_LOGW
 #undef ESP_LOGE
@@ -128,6 +134,23 @@ static void confirm_timer_fire(void *arg);
 """ + _function(app, "static BaseType_t start_confirm_timeout(") + tasks + """
 static void test_failed_join(uint32_t session_generation) {
 """ + joined + """
+}
+#include "device_key.h"
+#undef ESP_LOGI
+#define ESP_LOGI(tag, fmt, ...) ((void)sizeof(tag))
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static bool test_gate_busy;   // another operation holds the gate
+static bool provision_gate_take(void) { return !test_gate_busy; }
+static bool test_attestation;   // this build checks a VM's attestation
+static bool noise_ctrl_attestation_supported(void) { return test_attestation; }
+static uint32_t s_consumed_session;   // a gadget session whose setup committed
+static bool config_setup_complete(void) { return false; }   // a first setup here
+static bool reprovision_begin_holding_session_tokens(void) { return true; }
+// True: the attempt goes on past its start (on_provision()'s refusals); device_key as the request carried it.
+static bool test_provision_starts(uint32_t session_generation, const device_key_binding_t *device_key) {
+""" + starts + """    (void)s_setup_wifi_out; (void)s_setup_wifi_owed_now; (void)s_consumed_session;
+    (void)config_setup_complete; (void)reprovision_begin_holding_session_tokens;
+    return true;
 }
 """
 
@@ -258,6 +281,13 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         executable = self.harnesses()[(False, False)]
         self.assertIn(f"ok {name}\n", self.run_checked([str(executable), name], executable.parent))
 
+    def setup_scenario(self, name: str) -> None:
+        """A setup-timer scenario on a Link build and a Muse Gadget build (BLE gadget audio: the bench's)."""
+        for gadget in (False, True):
+            with self.subTest(gadget=gadget):
+                executable = self.harnesses()[(False, gadget)]
+                self.assertIn(f"ok {name}\n", self.run_checked([str(executable), name], executable.parent))
+
     # A record's counter goes through link_pairing_decrypt_command() as the phone sends it. Each refused record is
     # one the gadget accepts under its own label (sealed at the counter it expects), so only the label is wrong.
     def test_record_counter_must_be_a_decimal_string(self) -> None:
@@ -275,11 +305,16 @@ class LinkPairingHandshakeTest(unittest.TestCase):
     def test_a_setup_retry_gets_its_own_window(self) -> None:
         # After a failed Wi-Fi join, a retry accepted near the end of the 2 minutes isn't ended by the idle limit
         # and has 2 minutes of its own.
-        self.scenario("setup-retry-before-timeout")
+        self.setup_scenario("setup-retry-before-timeout")
+
+    def test_a_setup_retry_refused_at_the_gate_renews_nothing(self) -> None:
+        # A retry the worker refuses (error_operation_in_progress, or a VM key this build can't check) starts nothing:
+        # the 2 minutes still end the session.
+        self.setup_scenario("setup-retry-refused-at-gate")
 
     def test_no_setup_retry_ends_the_session_saying_so(self) -> None:
         # No retry within the 2 minutes: pairing_confirm_timeout and a disconnect, the log naming the missing retry.
-        self.scenario("setup-timeout-without-retry")
+        self.setup_scenario("setup-timeout-without-retry")
 
     def test_a_refused_record_ends_the_session(self) -> None:
         # After a refused record the next counter's record is refused too, and a session whose first record was

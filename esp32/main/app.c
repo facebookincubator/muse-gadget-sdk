@@ -2789,6 +2789,12 @@ static void on_provision(const char *ssid, const char *password,
         ESP_LOGI(TAG, "setting a set-up gadget up again; the old setup stays until the commit");
     }
 #endif
+    // Past every refusal, the attempt starts, with the whole provisioning
+    // window from now: a retry after a failed Wi-Fi join too, which would
+    // otherwise run on the failure's, nearly spent (the idle limit armed then
+    // would end it mid-join). A request refused above renews nothing, so that
+    // limit still ends the session. Gone by now: the stage checks below fail.
+    (void)link_pairing_extend_provisioning_deadline(session_generation);
 
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // wifi "none": ble_server.c refuses any request with an ssid, and the

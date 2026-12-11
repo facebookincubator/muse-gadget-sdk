@@ -833,7 +833,8 @@ static void setup_retry_before_timeout(void) {
     uint32_t provisioning = failed_join_session();
     int64_t accepted = test_timer_due - 3 * 1000000LL;
     test_now = accepted;
-    assert(link_pairing_mark_provisioning_active() == provisioning);   // the retry, in the same session
+    assert(link_pairing_mark_provisioning_active() == provisioning);   // the retry, in the same session (ble_server.c)
+    assert(test_provision_starts(provisioning, NULL));                 // and its worker (app.c on_provision())
     fire_confirm_timer();
     assert(!test_sent && test_disconnects == 0 && link_pairing_provisioning_session_valid(provisioning));
     test_now = accepted + PAIRING_PROVISIONING_TIMEOUT_US - 1000000LL;
@@ -842,6 +843,29 @@ static void setup_retry_before_timeout(void) {
     test_commit_result = true;
     assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker) && test_commits == 1);
     assert(link_pairing_reset_session(provisioning));
+}
+
+// A retry refused before it starts (on_provision(): another operation holds the gate, or a VM key this build can't
+// check) renews nothing: when the 2 minutes run out the session ends as if none had come.
+static void setup_retry_refused_at_gate(void) {
+    static const struct { bool busy; const char *refusal; } refused[] = {
+        {true, "error_operation_in_progress"}, {false, "error_attestation_unsupported"},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        uint32_t provisioning = failed_join_session();
+        test_now = test_timer_due - 3 * 1000000LL;
+        assert(link_pairing_mark_provisioning_active() == provisioning);
+        device_key_binding_t attested = {.vm_kind = DEVICE_VM_KIND_ATTESTED, .vm_kind_name = "tdx"};
+        test_gate_busy = refused[i].busy;
+        test_attestation = false;
+        assert(!test_provision_starts(provisioning, refused[i].busy ? NULL : &attested));
+        test_gate_busy = false;
+        assert(test_sent && strcmp(test_sent, refused[i].refusal) == 0);
+        test_sent = NULL;
+        fire_confirm_timer();
+        assert(test_sent && strcmp(test_sent, "pairing_confirm_timeout") == 0 && test_sealed);
+        assert(test_disconnects == 1);
+    }
 }
 
 // The other order: no retry in the 2 minutes after a failed Wi-Fi join ends the session with
@@ -863,6 +887,7 @@ int main(int argc, char **argv) {
             {"counter-not-next", counter_not_next}, {"refused-ends-session", refused_ends_session},
 #ifdef TEST_APP_CONFIRM_SOURCE
             {"setup-retry-before-timeout", setup_retry_before_timeout},
+            {"setup-retry-refused-at-gate", setup_retry_refused_at_gate},
             {"setup-timeout-without-retry", setup_timeout_without_retry},
 #endif
         };

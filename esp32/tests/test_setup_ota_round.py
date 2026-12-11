@@ -138,6 +138,7 @@ static char g_status[48];
 static bool provision_gate_take(void) { ev("gate"); return true; }
 static void operation_gate_give(void) { ev("ungate"); }
 static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0; }
+static bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0; }
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
 static bool link_pairing_session_is_current(uint32_t g) { return g != 0; }
 static void setup_stage_set(const char *s) { (void)s; }

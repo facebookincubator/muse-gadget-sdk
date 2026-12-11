@@ -198,6 +198,10 @@ static bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)
 static bool link_pairing_provisioning_session_valid(uint32_t generation) {
     (void)generation; return true;
 }
+/* The attempt's provisioning window renewed as it starts (on_provision(); test_link_pairing_handshake runs it). */
+static bool link_pairing_extend_provisioning_deadline(uint32_t generation) {
+    (void)generation; return true;
+}
 static void identity_note_paired_sdk_token(void) {}
 static const char *identity_node_id(void) { return "node"; }
 /* The id to mint, refresh or register with (identity.h): "" while there's none to use. */
