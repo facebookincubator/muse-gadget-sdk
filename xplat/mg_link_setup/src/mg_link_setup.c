@@ -20,7 +20,9 @@
  * link_pairing.c session, zephyr/src/mg_setup.c), with the Muse Gadget setup
  * contract v2 changes: hello is accepted on a set-up gadget, provision_v2 on
  * a confirmed session replaces the stored set through one atomic commit,
- * sdk_token comes from the platform.
+ * sdk_token comes from the platform. With MGLS_ENABLE_WIFI, a network in
+ * provision_v2 runs the Wi-Fi step as the ESP32 Wi-Fi boards do (ble_server.c
+ * provision_v2, app.c on_provision), the join itself the platform's.
  */
 
 #include "mg_link_setup.h"
@@ -57,6 +59,9 @@ enum phase {
 	PH_READY,
 	PH_PROVISIONING,
 	PH_DONE, /* auth_ok sent on this session */
+#if MGLS_ENABLE_WIFI
+	PH_WIFI, /* provision_v2 named a network: the platform's Wi-Fi step runs */
+#endif
 };
 
 #define F_CONNECTED  0x01u
@@ -92,6 +97,8 @@ enum after {
 	AFTER_DISC500,
 };
 
+#define AFTER_RECORD 0x80u /* on any of them, set by queue_record(): a record, which ends its session if it fails */
+
 /* Every status the device sends. The first six may go out as plaintext
  * (and so be what a read of TX returns). */
 enum status {
@@ -114,6 +121,13 @@ enum status {
 	ST_IN_PROGRESS,
 	ST_CONFIRM_REQUIRED_ERR,
 	ST_UNPAIRED,
+#if MGLS_ENABLE_WIFI
+	ST_WIFI_CONNECTING,
+	ST_WIFI_CONNECTED,
+	ST_WIFI_FAILED,
+	ST_AUTH_FAILED,
+	ST_INVALID_HOST,
+#endif
 };
 
 static const char *const STATUS[] = {
@@ -135,6 +149,13 @@ static const char *const STATUS[] = {
 	"error_operation_in_progress",
 	"error_pairing_confirm_required",
 	"unpaired",
+#if MGLS_ENABLE_WIFI
+	"wifi_connecting",
+	"wifi_connected",
+	"wifi_failed",
+	"auth_failed",
+	"error_invalid_host",
+#endif
 };
 
 /* hello's working memory, at the end of the RX buffer behind the message. */
@@ -273,6 +294,14 @@ static const char *fw_version(const mgls_t *s)
 
 /* ---- Workspace ----------------------------------------------------------- */
 
+#if MGLS_ENABLE_WIFI
+/* mgls_t.wifi_op: what wifi_tok names now, or that the connection only waits for a drop. */
+#define WIFI_OP_NONE 0u
+#define WIFI_OP_JOIN 1u /* the Wi-Fi step's wifi_join() */
+#define WIFI_OP_SCAN 2u /* a wifi_scan() not answered yet */
+#define WIFI_OP_DROP 3u /* auth_failed went out: until its drop, the connection's writes are dropped */
+#endif
+
 static bool attach(mgls_t *s)
 {
 	void *p;
@@ -332,6 +361,54 @@ static void set_deadline(mgls_t *s, uint32_t ms)
 	s->flags |= F_DEADLINE;
 }
 
+#if MGLS_ENABLE_WIFI
+/* A token of its own for a join or a scan: the one its report or result must carry; any earlier operation's is
+ * stale from now. 32 bits, so none comes back while a late report could still arrive. */
+static uint32_t wifi_new_op(mgls_t *s, uint8_t op)
+{
+	if (++s->wifi_tok == 0) {
+		s->wifi_tok = 1;
+	}
+	s->wifi_op = op;
+	return s->wifi_tok;
+}
+
+/* The provision_v2 held for the Wi-Fi step goes, wiped; a write taken meanwhile in front of it stays. */
+static void wifi_unhold(mgls_workspace_t *ws)
+{
+	if (ws->wifi_hold != 0) {
+		mglsc_wipe(&ws->rx[ws->wifi_hold], sizeof(ws->rx) - ws->wifi_hold);
+	}
+	mglsc_wipe(ws->f, sizeof(ws->f));
+	ws->wifi_hold = 0;
+	ws->wifi_base = 0;
+}
+
+/* RX back to idle, wiped: the held provision_v2 and any write taken meanwhile. */
+static void wifi_release(mgls_workspace_t *ws)
+{
+	wifi_unhold(ws);
+	ws->rx_state = RXS_IDLE;
+	ws->rx_len = 0;
+	mglsc_wipe(ws->rx, sizeof(ws->rx));
+}
+
+/* The most a message may fill: RX, or while the Wi-Fi step holds its provision_v2 at the end of RX, the room in
+ * front of it (with the tag after a ciphertext decoded in place, then a NUL, still before it). */
+static size_t rx_room(const mgls_workspace_t *ws)
+{
+	return ws->wifi_hold == 0 ? RX_MSG_MAX : ws->wifi_hold - 17u;
+}
+
+/* The longest provision_v2 a message carries (its text decoded from base64), held with its fields, leaves room in
+ * front for an unframed write. */
+typedef char mgls_check_hold[(MGLS_RX_CAP >= 3 * RX_MSG_MAX / 4 + 1 + MGLS_JSON_MAX_FIELDS * sizeof(mgls_jfield_t) +
+				  17 + SINGLE_MAX) ? 1 : -1];
+#define RX_ROOM(ws) rx_room(ws)
+#else
+#define RX_ROOM(ws) RX_MSG_MAX
+#endif
+
 /* Forgets the session's keys and phase (link_pairing.c reset_locked()). takeover: a valid new hello on the prompt's
  * own connection takes over the prompt that is up: it stays up (no session_ended, a press made meanwhile kept for the
  * new session). Otherwise a prompt that is up ends with it, in any phase (session_ended). */
@@ -346,7 +423,16 @@ static void wipe_session(mgls_t *s, bool takeover)
 		mglsc_wipe(s->ws->sid_b64, sizeof(s->ws->sid_b64));
 		s->ws->rx_ctr = 0;
 		s->ws->tx_ctr = 0;
+#if MGLS_ENABLE_WIFI
+		if (s->ws->wifi_hold != 0) {
+			wifi_release(s->ws); /* the Wi-Fi step's message goes with its session, and any write meanwhile */
+		}
+		s->ws->wifi_pending = 0;
+#endif
 	}
+#if MGLS_ENABLE_WIFI
+	s->wifi_op = WIFI_OP_NONE; /* a late report or scan result of this session never reaches the next */
+#endif
 	s->phase = PH_IDLE;
 	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | (keep ? 0u : (F_PRESS | F_SHOWN)));
 	if (active && !keep) {
@@ -368,6 +454,9 @@ static void reset_session(mgls_t *s)
 /* A disconnect `ms` from now: of the session `gen` (0: whatever runs then). */
 static void disconnect_later(mgls_t *s, uint32_t ms, uint8_t gen)
 {
+	if (s->lost) {
+		return; /* a lost record's drop is due now */
+	}
 	s->disc_gen = gen;
 	s->disc_at = s->now + ms;
 	s->flags |= F_DISC;
@@ -397,6 +486,19 @@ static void arm(mgls_t *s)
 
 static void finish_after(mgls_t *s, uint8_t after, bool ok)
 {
+	if (after & AFTER_RECORD) {
+		after &= (uint8_t)~AFTER_RECORD;
+		if (!ok) {
+			/* A record that didn't go out (not MGLS_AGAIN) spent its counter, so the phone could open nothing
+			 * after it: the session ends now (one that already ended, a timeout's, as well: the record decides,
+			 * not whether keys are left), nothing runs behind it, and the link drops at the next check, whatever
+			 * the caller resets or schedules after this (s->lost). */
+			reset_session(s);
+			disconnect_later(s, 0, 0);
+			s->lost = 1;
+			return;
+		}
+	}
 	switch (after) {
 	case AFTER_ARM:
 		if (ok) {
@@ -520,6 +622,7 @@ static bool queue_msg(mgls_t *s, size_t len, uint8_t after)
 	ws->tx_idx = 0;
 	ws->tx_chunks = (uint8_t)chunks;
 	ws->tx_after = after;
+	ws->tx_at = s->now;
 	tx_pump(s);
 	return true;
 }
@@ -566,6 +669,7 @@ static bool queue_record(mgls_t *s, size_t n, uint8_t after)
 	mgj_w w;
 	int len, b;
 
+	after |= AFTER_RECORD;
 	record_nonce(D2M, ws->tx_ctr, nonce);
 	if (al < 0 ||
 	    mglsc_gcm_seal(ws->tx_key, nonce, (const uint8_t *)aad, (size_t)al, pt, n)) {
@@ -624,6 +728,7 @@ static void send_plain(mgls_t *s, enum status st, uint8_t after)
 	ws->tx_kind = TXK_PLAIN;
 	ws->tx_status = (uint8_t)st;
 	ws->tx_after = after;
+	ws->tx_at = s->now;
 	tx_pump(s);
 }
 
@@ -1031,7 +1136,7 @@ static enum status decrypt_record(mgls_t *s, char *base, char **out, size_t *out
 		return ST_DECRYPT;
 	}
 	uint8_t *ct = (uint8_t *)(uintptr_t)ct_s;
-	size_t room = (size_t)(&ws->rx[RX_MSG_MAX] - ct);
+	size_t room = (size_t)(&ws->rx[RX_ROOM(ws)] - ct);
 
 	if (mgls_b64_decode(tag_s, strlen(tag_s), tag, sizeof(tag), &tl) || tl != 16 ||
 	    mgls_b64_decode(ct_s, strlen(ct_s), ct, room, &cl)) {
@@ -1150,58 +1255,194 @@ static bool pair_ok(mgls_t *s, const char *base, const mgls_jfield_t *at, const 
 	return true;
 }
 
-static void handle_provision(mgls_t *s, const char *base)
+#if MGLS_ENABLE_WIFI
+/* ---- The Wi-Fi option: provision_v2's network ----------------------------- */
+
+static uint8_t wifi_mode(const mgls_t *s)
 {
-	mgls_workspace_t *ws = s->ws;
-	const mgls_jfield_t *f = ws->f;
-	const size_t n = ws->nfields;
-	const mgls_jfield_t *at = mgj_get(base, f, n, "access_token");
-	const mgls_jfield_t *rt = mgj_get(base, f, n, "refresh_token");
-	const char *tt = mgj_str(base, f, n, "token_type");
+	uint8_t m = s->cfg->wifi;
+
+	return m == MGLS_WIFI_OPTIONAL ? m : MGLS_WIFI_NONE;
+}
+
+/* A nonempty string member, or NULL. */
+static const char *opt_str(const char *base, const mgls_jfield_t *f, size_t n, const char *key)
+{
+	const mgls_jfield_t *fl = mgj_get(base, f, n, key);
+
+	return fl != NULL && fl->type == MGJ_STRING && fl->len > 0 ? base + fl->val : NULL;
+}
+
+/* The longest network name and password a network may have: 802.11's 32-byte name, and the 64 bytes of a WPA key
+ * (a 63-character passphrase or 64 hex digits), as the reference stores them (wifi_known.h) and its driver takes
+ * them. */
+#define WIFI_SSID_MAX     32u
+#define WIFI_PASSWORD_MAX 64u
+
+/* provision_v2's network against the board's mode (ble_server.c provision_v2): *network when it names one (an ssid
+ * of 1 to WIFI_SSID_MAX bytes and a password string of at most WIFI_PASSWORD_MAX, "" for an open network). ssid and
+ * password both absent or empty is token-only. ST_IDLE, or the status that refuses it. */
+static enum status wifi_fields(const mgls_t *s, const char *base, bool *network)
+{
+	const mgls_jfield_t *f = s->ws->f;
+	const size_t n = s->ws->nfields;
+	const mgls_jfield_t *ss = mgj_get(base, f, n, "ssid");
+	const mgls_jfield_t *pw = mgj_get(base, f, n, "password");
+	bool token_only = absent_or_empty(base, f, n, "ssid") && absent_or_empty(base, f, n, "password");
+
+	*network = ss != NULL && ss->type == MGJ_STRING && ss->len > 0 && ss->len <= WIFI_SSID_MAX && pw != NULL &&
+		   pw->type == MGJ_STRING && pw->len <= WIFI_PASSWORD_MAX;
+	if (wifi_mode(s) == MGLS_WIFI_NONE) {
+		*network = false;
+		return token_only ? ST_IDLE : ST_WIFI_UNSUPPORTED; /* nothing is stored */
+	}
+	return token_only || *network ? ST_IDLE : ST_MISSING_CREDENTIALS;
+}
+
+#if !MGLS_CUSTOM_SERVER_HOSTS
+/* An API base as the Muse app sends it: the origin alone (API paths are appended to it). NULL, the default,
+ * passes. */
+static bool muse_api(const char *v)
+{
+	return v == NULL || strcmp(v, "https://api.muse.ai") == 0 || strcmp(v, "https://hatch-api.meta.ai") == 0;
+}
+#endif
+
+/* provision_v2's endpoints, where the device sends its account and VM credentials: only Muse's, exactly as the Muse
+ * app sends them (the list of esp32/components/muse/muse_server_hosts.h, which this one follows). A missing or empty
+ * value is the default and passes; MGLS_CUSTOM_SERVER_HOSTS lifts the check for development. On "none" they never
+ * leave the core, so nothing is checked. */
+static bool hosts_allowed(const mgls_t *s, const char *base)
+{
+#if MGLS_CUSTOM_SERVER_HOSTS
+	(void)s;
+	(void)base;
+	return true;
+#else
+	const mgls_jfield_t *f = s->ws->f;
+	const size_t n = s->ws->nfields;
+	const char *noise = opt_str(base, f, n, "noise_host");
+
+	return wifi_mode(s) == MGLS_WIFI_NONE ||
+	       (muse_api(opt_str(base, f, n, "api_url")) && muse_api(opt_str(base, f, n, "api_url_v2")) &&
+		(noise == NULL || strcmp(noise, "hatch.metaaivm.com") == 0));
+#endif
+}
+
+static const char *const WIFI_AUTH_NAME[] = {"", "open", "owe", "psk", "sae"};
+
+/* The kinds this core knows in mgls_config_t.wifi_auth: any other bit is ignored. */
+#define WIFI_AUTH_KNOWN                                                                                   \
+	(MGLS_WIFI_AUTH_BIT(MGLS_WIFI_AUTH_OPEN) | MGLS_WIFI_AUTH_BIT(MGLS_WIFI_AUTH_OWE) |                \
+	 MGLS_WIFI_AUTH_BIT(MGLS_WIFI_AUTH_PSK) | MGLS_WIFI_AUTH_BIT(MGLS_WIFI_AUTH_SAE))
+
+/* provision_v2's auth against the kinds the board joins (wifi_auth): MGLS_WIFI_AUTH_UNKNOWN when it names none
+ * (absent, null) or the board lists none; -1 for a kind the board doesn't list, a name it doesn't know, or a password
+ * that doesn't fit the kind ("open" and "owe" take an empty one, "psk" and "sae" a nonempty one). */
+static int wifi_kind(const mgls_t *s, const char *base)
+{
+	const mgls_jfield_t *fl = mgj_get(base, s->ws->f, s->ws->nfields, "auth");
+	const char *pw = mgj_str(base, s->ws->f, s->ws->nfields, "password");
+
+	if ((s->cfg->wifi_auth & WIFI_AUTH_KNOWN) == 0 || fl == NULL || fl->type == MGJ_NULL) {
+		return MGLS_WIFI_AUTH_UNKNOWN;
+	}
+	for (int k = MGLS_WIFI_AUTH_OPEN; fl->type == MGJ_STRING && k <= MGLS_WIFI_AUTH_SAE; k++) {
+		if (strcmp(base + fl->val, WIFI_AUTH_NAME[k]) == 0) {
+			bool open = k == MGLS_WIFI_AUTH_OPEN || k == MGLS_WIFI_AUTH_OWE;
+
+			return (s->cfg->wifi_auth & MGLS_WIFI_AUTH_BIT(k)) && pw != NULL && open == (pw[0] == '\0') ? k : -1;
+		}
+	}
+	return -1;
+}
+
+/* v if it is at most max bytes of 0x21-0x7E (printable ASCII: no control character or space), else NULL. */
+static const char *printable(const char *v, size_t max)
+{
+	size_t len = v != NULL ? strlen(v) : 0;
+
+	for (size_t i = 0; i < len; i++) {
+		if ((unsigned char)v[i] < 0x21 || (unsigned char)v[i] > 0x7E) {
+			return NULL;
+		}
+	}
+	return len <= max ? v : NULL;
+}
+
+/* An https:// URL with something after the scheme, under 1,024 bytes of printable ASCII (the core's own bound: the
+ * ESP32 takes any https:// URL), or NULL. */
+static const char *https_url(const char *v)
+{
+	v = printable(v, 1023);
+	return v != NULL && strncmp(v, "https://", 8) == 0 && v[8] != '\0' ? v : NULL;
+}
+
+/* preferred_vm_id if it is a VM id (1 to 64 bytes of 0x21-0x7E): a hint, so anything else is ignored. */
+static const char *vm_id(const char *base, const mgls_jfield_t *f, size_t n)
+{
+	return printable(opt_str(base, f, n, "preferred_vm_id"), 64);
+}
+
+/* What the provision_v2 at base carries beyond the tokens and K: nothing on wifi "none" (protocols/README.md); the
+ * endpoints, username and preferred VM otherwise; with a network, it, its kind and (to a board that installs over
+ * Wi-Fi, not on a re-setup) an https ota_url. */
+static void wifi_credentials(const mgls_t *s, const char *base, bool network, mgls_credentials_t *c)
+{
+	const mgls_jfield_t *f = s->ws->f;
+	const size_t n = s->ws->nfields;
+
+	memset(c, 0, sizeof(*c));
+	if (wifi_mode(s) == MGLS_WIFI_NONE) {
+		return;
+	}
+	c->username = opt_str(base, f, n, "username");
+	c->api_url = opt_str(base, f, n, "api_url");
+	c->api_url_v2 = opt_str(base, f, n, "api_url_v2");
+	c->noise_host = opt_str(base, f, n, "noise_host");
+	c->preferred_vm_id = vm_id(base, f, n);
+	if (!network) {
+		return; /* token-only ignores ota_url and ota_force */
+	}
+	int kind = wifi_kind(s, base);
+	const mgls_jfield_t *of = mgj_get(base, f, n, "ota_force");
+
+	c->ssid = opt_str(base, f, n, "ssid");
+	c->password = mgj_str(base, f, n, "password");
+	c->auth = (uint8_t)(kind > 0 ? kind : MGLS_WIFI_AUTH_UNKNOWN);
+	if (s->cfg->wifi_ota && !(s->flags & F_RESETUP)) { /* a re-setup ignores ota_url (logged by resetup_ota_url()) */
+		c->ota_url = https_url(opt_str(base, f, n, "ota_url"));
+		c->ota_force = c->ota_url != NULL && of != NULL && of->type == MGJ_TRUE;
+	}
+}
+#endif
+
+/* The one commit of the provision_v2 at base (checked, in its window gen; at and rt its tokens) and, once it is
+ * durable, auth_ok: the session is consumed. network: after its Wi-Fi step (the set carries the network), else
+ * token-only. */
+static void commit_set(mgls_t *s, const char *base, const mgls_jfield_t *at, const mgls_jfield_t *rt, uint8_t gen,
+		       bool network)
+{
+	const char *node = id_node(s);
 	mgls_credentials_t cred;
 	uint8_t k[32];
-	uint8_t gen;
 	int err;
-
-	if (at == NULL || at->type != MGJ_STRING || at->len == 0 || rt == NULL ||
-	    rt->type != MGJ_STRING || rt->len == 0 || tt == NULL || strcmp(tt, "device") != 0) {
-		(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
-		return;
-	}
-	/* wifi "none": no Wi-Fi to join; nothing is stored. */
-	if (!absent_or_empty(base, f, n, "ssid") || !absent_or_empty(base, f, n, "password")) {
-		(void)send_status(s, ST_WIFI_UNSUPPORTED, 0, AFTER_NONE);
-		return;
-	}
-	/* link_pairing_mark_provisioning_active() */
-	if (s->phase == PH_READY) {
-		advance_gen(s);
-		s->phase = PH_PROVISIONING;
-		set_deadline(s, MGLS_PROVISIONING_MS);
-	}
-	if (s->phase != PH_PROVISIONING) {
-		s->disc_gen = s->gen;
-		(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_DISC0);
-		return;
-	}
-	gen = s->gen;
-	if (!pair_ok(s, base, at, rt)) {
-		provision_failed(s, ST_STORAGE, gen);
-		return;
-	}
-	resetup_ota_url(s, base); /* token-only takes no ota_url anyway */
-	const char *node = id_node(s);
 
 	/* K (mgcommands.h, Token proof): the token proof's own derivation. */
 	err = mgtp_derive_key(base + at->val, at->len, node, strlen(node), k);
 	if (!err) {
+#if MGLS_ENABLE_WIFI
+		wifi_credentials(s, base, network, &cred);
+#else
+		(void)network;
+#endif
 		cred.access_token = base + at->val;
 		cred.access_len = at->len;
 		cred.refresh_token = base + rt->val;
 		cred.refresh_len = rt->len;
 		cred.k = k;
 		/* The id K was derived with, named with the set (mgls_stored_node_id()). */
-		cred.flags = (uint8_t)(MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED |
+		cred.flags = (uint8_t)(MGLS_CRED_SETUP_COMPLETE | (network ? 0u : MGLS_CRED_WIFI_SKIPPED) |
 				       (s->cfg->node_id ? MGLS_CRED_OWN_NODE : MGLS_CRED_GADGET_NODE));
 		err = s->cfg->commit ? s->cfg->commit(s->cfg->ctx, &cred) : -1;
 	}
@@ -1222,6 +1463,383 @@ static void handle_provision(mgls_t *s, const char *base)
 	LOG(s, "setup stored");
 	event(s, MGLS_EV_PROVISIONED);
 	(void)send_status(s, ST_AUTH_OK, s->gen, AFTER_NONE);
+}
+
+#if MGLS_ENABLE_WIFI
+/* ---- The Wi-Fi step (app.c on_provision) ---------------------------------- */
+
+#define WIFI_P_CONNECTED 0x01u /* reported, wifi_connected not yet sent */
+#define WIFI_P_SENT      0x02u /* wifi_connected went out */
+#define WIFI_P_LATE      0x04u /* the deadline passed with the end pending: one more window for it to go out */
+#define WIFI_P_FAILED    0x10u /* in PH_PROVISIONING: its wifi_failed is still going out */
+#define WIFI_P_AUTH      0x20u
+#define WIFI_P_READY     0x40u /* in PH_PROVISIONING: its failed commit's error_storage is still going out */
+#define WIFI_P_END       (WIFI_P_FAILED | WIFI_P_AUTH | WIFI_P_READY)
+
+static const char *const WIFI_REASON[] = {
+	"", "not_found", "wrong_password", "unsupported_security", "no_ip", "timeout", "muse_unreachable",
+};
+
+/* A report of the step with this token: ignored unless it is the running join's, or once an end is pending. */
+static void wifi_report(mgls_t *s, uint32_t token, uint8_t bit, uint8_t reason)
+{
+	mgls_workspace_t *ws = s->ws;
+
+	if (ws == NULL || s->phase != PH_WIFI || s->wifi_op != WIFI_OP_JOIN || token != s->wifi_tok || bit == 0 ||
+	    (ws->wifi_pending & WIFI_P_END) != 0) {
+		LOG1(s, "Wi-Fi report %ld ignored", bit);
+		return;
+	}
+	if (ws->wifi_pending & (WIFI_P_CONNECTED | WIFI_P_SENT)) {
+		bit &= (uint8_t)~WIFI_P_CONNECTED; /* wifi_connected goes out once */
+		if (bit == 0) {
+			return;
+		}
+	}
+	if ((bit & (WIFI_P_AUTH | WIFI_P_READY)) && !(ws->wifi_pending & WIFI_P_SENT)) {
+		bit |= WIFI_P_CONNECTED; /* joined: wifi_connected goes out first */
+	}
+	ws->wifi_pending |= bit;
+	ws->wifi_reason = reason;
+}
+
+/* The step's window (a join's, or the next try's after wifi_failed): MGLS_PROVISIONING_MS, but never past end: the end
+ * of the session's tries (wifi_end), so a phone that keeps failing can't hold the session, or MGLS_PROVISIONING_MS
+ * after it for a report's message still going out then. */
+static void wifi_window(mgls_t *s, uint32_t end)
+{
+	int32_t left = (int32_t)(end - s->now);
+
+	set_deadline(s, left <= 0 ? 0u : (uint32_t)left < MGLS_PROVISIONING_MS ? (uint32_t)left : MGLS_PROVISIONING_MS);
+}
+
+/* Joins the network of the provision_v2 at base (checked, in its window): wifi_connecting, then the platform's
+ * wifi_join(). The message stays in the workspace until the step ends (wifi_hold()); a write meanwhile is answered
+ * error_operation_in_progress, or ends the session if it doesn't fit beside it. */
+static void wifi_start(mgls_t *s, const char *base)
+{
+	mgls_workspace_t *ws = s->ws;
+	mgls_credentials_t req;
+
+	ws->wifi_pending = 0;
+	ws->wifi_reason = MGLS_WIFI_REASON_NONE;
+	if (s->disc_gen != 0) {
+		s->flags &= (uint8_t)~F_DISC; /* this retry cancels an earlier attempt's drop (error_storage's) for good */
+	}
+	advance_gen(s);
+	s->phase = PH_WIFI;
+	(void)wifi_new_op(s, WIFI_OP_JOIN); /* a scan not answered yet is stale from here */
+	wifi_window(s, ws->wifi_end);
+	LOG(s, "Wi-Fi step");
+	(void)send_status(s, ST_WIFI_CONNECTING, s->gen, AFTER_NONE);
+	if (s->ws != ws || s->phase != PH_WIFI) {
+		return; /* a callback ended the connection (mgls_disconnected()), or wifi_connecting couldn't go out: no join */
+	}
+	if (wifi_kind(s, base) < 0) {
+		/* A kind the board doesn't join, or a password that doesn't fit it: not joined. */
+		LOG(s, "Wi-Fi: the network's kind and its password don't go together, or the board can't join it");
+		ws->wifi_pending = WIFI_P_FAILED;
+		ws->wifi_reason = MGLS_WIFI_UNSUPPORTED_SECURITY;
+		return;
+	}
+	wifi_credentials(s, base, true, &req);
+	/* The tokens too, for a board that checks Muse with them before READY; K comes with the commit. */
+	const mgls_jfield_t *at = mgj_get(base, ws->f, ws->nfields, "access_token");
+	const mgls_jfield_t *rt = mgj_get(base, ws->f, ws->nfields, "refresh_token");
+
+	req.access_token = base + at->val;
+	req.access_len = at->len;
+	req.refresh_token = base + rt->val;
+	req.refresh_len = rt->len;
+	/* The id the commit will name with the set (commit_set()), so mgls_stored_node_id() gives the tokens' node id
+	 * before READY. */
+	req.flags = (uint8_t)(MGLS_CRED_SETUP_COMPLETE | (s->cfg->node_id ? MGLS_CRED_OWN_NODE : MGLS_CRED_GADGET_NODE));
+	if (s->cfg->wifi_join == NULL || s->cfg->wifi_join(s->cfg->ctx, s->wifi_tok, &req) != 0) {
+		wifi_report(s, s->wifi_tok, WIFI_P_FAILED, MGLS_WIFI_REASON_NONE); /* unless it reported an end already */
+	}
+	mglsc_wipe(&req, sizeof(req));
+}
+
+/* Once wifi_start() ran on the provision_v2 at base (len bytes, NUL-terminated, its fields parsed): its text goes to
+ * the end of RX, its fields right before it, so a write during the step is taken in front of them, its counter kept
+ * in step. What it left in front is wiped with the rest of the message (process_rx()). */
+static void wifi_hold(mgls_t *s, mgls_workspace_t *ws, const char *base, size_t len)
+{
+	if (s->ws != ws || s->phase != PH_WIFI || ws->wifi_hold != 0) {
+		return; /* no step started, or a callback ended the connection (ws went back) */
+	}
+	size_t fl = (size_t)ws->nfields * sizeof(ws->f[0]);
+	size_t at = sizeof(ws->rx) - (len + 1);
+
+	memmove(&ws->rx[at], base, len + 1);
+	memcpy(&ws->rx[at - fl], ws->f, fl);
+	ws->wifi_base = (uint16_t)at;
+	ws->wifi_hold = (uint16_t)(at - fl);
+}
+
+/* wifi_failed, with its reason when the platform gave one: {"type":"status","status":"wifi_failed","reason":".."}. */
+static void send_wifi_failed(mgls_t *s, uint8_t reason)
+{
+	mgj_w w;
+	int n;
+
+	if (reason == MGLS_WIFI_REASON_NONE || reason >= sizeof(WIFI_REASON) / sizeof(WIFI_REASON[0])) {
+		(void)send_status(s, ST_WIFI_FAILED, s->gen, AFTER_NONE);
+		return;
+	}
+	mgj_begin(&w, (char *)enc_pt(s), MGLS__ENC_PT_CAP);
+	mgj_kstr(&w, "type", "status");
+	mgj_kstr(&w, "status", STATUS[ST_WIFI_FAILED]);
+	mgj_kstr(&w, "reason", WIFI_REASON[reason]);
+	n = mgj_end(&w);
+	s->last_status = ST_ENCRYPTED;
+	if (n < 0) {
+		mglsc_wipe(enc_pt(s), MGLS__ENC_PT_CAP);
+		return;
+	}
+	(void)queue_record(s, (size_t)n, AFTER_NONE);
+}
+
+/* Reported progress, one message at a time while nothing else goes out: wifi_connected before anything that ends
+ * the step. */
+static void wifi_step(mgls_t *s)
+{
+	mgls_workspace_t *ws = s->ws;
+	uint8_t p;
+
+	if (ws == NULL || s->phase != PH_WIFI || ws->tx_kind != TXK_NONE ||
+	    (ws->wifi_pending & (WIFI_P_CONNECTED | WIFI_P_END)) == 0) {
+		return;
+	}
+	p = ws->wifi_pending;
+	if (p & WIFI_P_CONNECTED) {
+		ws->wifi_pending = (uint8_t)((p & ~WIFI_P_CONNECTED) | WIFI_P_SENT);
+		LOG(s, "Wi-Fi joined");
+		(void)send_status(s, ST_WIFI_CONNECTED, s->gen, AFTER_NONE); /* MGLS_AGAIN: the end waits for it */
+		return;
+	}
+	ws->wifi_pending = 0;
+	s->wifi_op = WIFI_OP_NONE; /* the join is over: a later report of it is stale */
+	s->phase = PH_PROVISIONING;
+	if (p & WIFI_P_READY) {
+		/* The commit, with the network, from the held message and its fields; a failed one leaves the session for
+		 * a retry, as on token-only, once its error_storage went out. Until it has, the deadline gives it one more
+		 * window, as for any end (check_timers()). */
+		const char *base = (const char *)ws->rx + ws->wifi_base;
+
+		ws->nfields = (uint8_t)((ws->wifi_base - ws->wifi_hold) / sizeof(ws->f[0]));
+		memcpy(ws->f, &ws->rx[ws->wifi_hold], (size_t)(ws->wifi_base - ws->wifi_hold));
+		commit_set(s, base, mgj_get(base, ws->f, ws->nfields, "access_token"),
+			   mgj_get(base, ws->f, ws->nfields, "refresh_token"), s->gen, true);
+		if (s->ws == ws) { /* else a callback ended the connection: the workspace went back, wiped */
+			wifi_unhold(ws);
+			if (s->phase == PH_PROVISIONING) {
+				ws->wifi_pending = WIFI_P_READY; /* the commit failed: its error_storage is going out */
+			}
+		}
+	} else if (p & WIFI_P_AUTH) {
+		/* auth_failed ends the session at once, as a timeout does: the sealed status, then its keys go, so
+		 * nothing more on it is taken. The drop 500 ms after the status went out is the connection's, not a
+		 * session's: until then its writes are dropped, so none starts a session or moves the drop, and another
+		 * connection is busy. If the status finds no buffer, the drop comes MGLS_PROVISIONING_MS from now. */
+		wifi_release(ws);
+		LOG(s, "Wi-Fi joined, Muse refused the tokens");
+		disconnect_later(s, MGLS_PROVISIONING_MS, 0);
+		(void)send_status(s, ST_AUTH_FAILED, s->gen, AFTER_DISC500);
+		reset_session(s);
+		s->wifi_op = WIFI_OP_DROP;
+	} else {
+		/* app.c setup_fail_for_session("wifi"): wifi_failed, and the session stays for another try (another
+		 * network, or token-only where the board allows it), its window started again (wifi_window()). Until
+		 * wifi_failed has gone out, the deadline gives it one more window, as for any end (check_timers()). */
+		wifi_unhold(ws);
+		advance_gen(s);
+		wifi_window(s, ws->wifi_end);
+		LOG1(s, "Wi-Fi step failed (reason %ld)", ws->wifi_reason);
+		ws->wifi_pending = WIFI_P_FAILED;
+		send_wifi_failed(s, ws->wifi_reason);
+	}
+}
+
+void mgls_wifi_progress(mgls_t *s, uint32_t token, enum mgls_wifi_progress p)
+{
+	static const uint8_t BIT[] = {0, WIFI_P_CONNECTED, WIFI_P_FAILED, WIFI_P_AUTH, WIFI_P_READY};
+
+	wifi_report(s, token, (unsigned)p < sizeof(BIT) ? BIT[p] : 0u, MGLS_WIFI_REASON_NONE);
+}
+
+void mgls_wifi_failed(mgls_t *s, uint32_t token, enum mgls_wifi_reason reason)
+{
+	wifi_report(s, token, WIFI_P_FAILED, (uint8_t)reason);
+}
+
+/* A name provision_v2 can send back: 1 to WIFI_SSID_MAX bytes of UTF-8 (shortest forms, no surrogates), no NUL. */
+static bool scan_name_ok(const char *name, size_t n)
+{
+	const unsigned char *p = (const unsigned char *)name;
+
+	if (n == 0 || n > WIFI_SSID_MAX) {
+		return false;
+	}
+	for (size_t i = 0; i < n;) {
+		unsigned char c = p[i];
+		size_t more = c >= 0xF0 ? 3u : c >= 0xE0 ? 2u : c >= 0xC0 ? 1u : 0u;
+		uint32_t cp = c & (0x7Fu >> more);
+
+		if (c == 0 || (c >= 0x80 && c < 0xC2) || c > 0xF4 || n - i <= more) {
+			return false; /* NUL, a stray continuation byte, an overlong lead, past U+10FFFF, or cut short */
+		}
+		for (size_t k = 1; k <= more; k++) {
+			if ((p[i + k] & 0xC0) != 0x80) {
+				return false;
+			}
+			cp = (cp << 6) | (p[i + k] & 0x3Fu);
+		}
+		if ((more == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) ||
+		    (more == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
+			return false;
+		}
+		i += more + 1;
+	}
+	return true;
+}
+
+/* The longest wifi_scan_result record: its plaintext (the networks array within MGLS_WIFI_SCAN_MAX), sealed in a
+ * pairing_encrypted envelope (a 22-character session id and tag, a counter of up to 10 digits). It goes out in at
+ * most 255 chunks at the smallest MTU (23: 17 bytes a chunk), so a full list never fails to go out. */
+#define SCAN_PT_MAX  (sizeof("{\"type\":\"wifi_scan_result\",\"networks\":[]}") - 1u + MGLS_WIFI_SCAN_MAX)
+#define SCAN_REC_MAX                                                                                        \
+	(sizeof("{\"type\":\"pairing_encrypted\",\"session_id\":\"\",\"counter\":\"\",\"ciphertext\":\"\",\"tag\":\"\"}") - \
+	 1u + 22u + 10u + 22u + MGLS__B64LEN(SCAN_PT_MAX))
+typedef char mgls_check_scan_max[(SCAN_REC_MAX <= 255u * (23u - 3u - CHUNK_HDR)) ? 1 : -1];
+
+int mgls_wifi_scan_result(mgls_t *s, uint32_t token, const mgls_wifi_ap_t *aps, size_t n)
+{
+	mgj_w w;
+	size_t arr;
+	int len;
+
+	if (!keys_available(s) || !confirmed(s) || s->wifi_op != WIFI_OP_SCAN || token != s->wifi_tok) {
+		LOG(s, "Wi-Fi scan result dropped");
+		return MGLS_E_STALE;
+	}
+	if (s->ws->tx_kind != TXK_NONE) {
+		return MGLS_AGAIN; /* the scan stays live for the retry */
+	}
+	s->wifi_op = WIFI_OP_NONE; /* one answer per scan */
+	mgj_begin(&w, (char *)enc_pt(s), MGLS__ENC_PT_CAP);
+	mgj_cstr(&w, "{\"type\":\"wifi_scan_result\",\"networks\":[");
+	arr = w.len - 1; /* the array's '[' */
+	for (size_t i = 0; aps != NULL && i < n; i++) {
+		const mgls_wifi_ap_t *ap = &aps[i];
+		size_t mark = w.len;
+		mgj_w e;
+		int el;
+
+		if (ap->ssid == NULL || !scan_name_ok(ap->ssid, ap->ssid_len)) {
+			continue;
+		}
+		if (w.len > arr + 1) {
+			mgj_raw(&w, ",", 1);
+		}
+		/* The entry as its own object, written in place, room left for the array's ']' within
+		 * MGLS_WIFI_SCAN_MAX. */
+		mgj_begin(&e, &w.buf[w.len], arr + MGLS_WIFI_SCAN_MAX > w.len ? arr + MGLS_WIFI_SCAN_MAX - w.len : 0);
+		mgj_kstrn(&e, "ssid", ap->ssid, ap->ssid_len);
+		if (ap->rssi < 0) {
+			mgj_kraw(&e, "rssi", "-");
+			mgj_u32(&e, (uint32_t)-(int32_t)ap->rssi);
+		} else {
+			mgj_kint(&e, "rssi", (uint32_t)ap->rssi);
+		}
+		mgj_kraw(&e, "secure", ap->secure ? "true" : "false");
+		el = mgj_end(&e);
+		if (el < 0) {
+			w.len = mark; /* it doesn't fit: the list ends with the stronger ones before it */
+			break;
+		}
+		w.len += (size_t)el;
+	}
+	mgj_cstr(&w, "]}");
+	len = mgj_finish(&w);
+	if (len < 0) {
+		mglsc_wipe(enc_pt(s), MGLS__ENC_PT_CAP);
+		finish_after(s, AFTER_RECORD, false); /* answered with nothing: the session ends, as for a failed seal */
+		return MGLS_E_SEAL;
+	}
+	return queue_record(s, (size_t)len, AFTER_NONE) ? MGLS_OK : MGLS_E_SEAL;
+}
+#endif
+
+static void handle_provision(mgls_t *s, const char *base)
+{
+	mgls_workspace_t *ws = s->ws;
+	const mgls_jfield_t *f = ws->f;
+	const size_t n = ws->nfields;
+	const mgls_jfield_t *at = mgj_get(base, f, n, "access_token");
+	const mgls_jfield_t *rt = mgj_get(base, f, n, "refresh_token");
+	const char *tt = mgj_str(base, f, n, "token_type");
+	uint8_t gen;
+
+	if (at == NULL || at->type != MGJ_STRING || at->len == 0 || rt == NULL ||
+	    rt->type != MGJ_STRING || rt->len == 0 || tt == NULL || strcmp(tt, "device") != 0) {
+		(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
+		return;
+	}
+#if MGLS_ENABLE_WIFI
+	bool network;
+	enum status refused = wifi_fields(s, base, &network);
+
+	if (refused == ST_IDLE && !hosts_allowed(s, base)) {
+		LOG(s, "provision_v2: an endpoint that isn't Muse's");
+		refused = ST_INVALID_HOST; /* nothing joined or stored */
+	}
+	if (refused != ST_IDLE) {
+		(void)send_status(s, refused, 0, AFTER_NONE);
+		return;
+	}
+	if (s->phase == PH_PROVISIONING && (int32_t)(ws->wifi_end - s->now) <= 0) {
+		/* The session's tries are over (MGLS_WIFI_TRIES_MS): no new attempt, token-only or with a network; what
+		 * time is left only lets a report already in go out. The session ends as a timeout does, at the next poll
+		 * (pairing_confirm_timeout and a drop). */
+		LOG(s, "provision_v2 after the Wi-Fi tries ended");
+		set_deadline(s, 0);
+		return;
+	}
+#else
+	/* wifi "none": no Wi-Fi to join; nothing is stored. */
+	if (!absent_or_empty(base, f, n, "ssid") || !absent_or_empty(base, f, n, "password")) {
+		(void)send_status(s, ST_WIFI_UNSUPPORTED, 0, AFTER_NONE);
+		return;
+	}
+#endif
+	/* link_pairing_mark_provisioning_active() */
+	if (s->phase == PH_READY) {
+		advance_gen(s);
+		s->phase = PH_PROVISIONING;
+		set_deadline(s, MGLS_PROVISIONING_MS);
+#if MGLS_ENABLE_WIFI
+		ws->wifi_end = s->now + MGLS_WIFI_TRIES_MS;
+#endif
+	}
+	if (s->phase != PH_PROVISIONING) {
+		s->disc_gen = s->gen;
+		(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_DISC0);
+		return;
+	}
+	gen = s->gen;
+	if (!pair_ok(s, base, at, rt)) {
+		provision_failed(s, ST_STORAGE, gen);
+		return;
+	}
+	resetup_ota_url(s, base); /* token-only takes no ota_url anyway */
+#if MGLS_ENABLE_WIFI
+	if (network) {
+		wifi_start(s, base);
+		return;
+	}
+#endif
+	commit_set(s, base, at, rt, gen, false);
 }
 
 static void handle_unpair(mgls_t *s)
@@ -1265,7 +1883,34 @@ static void send_device_info(mgls_t *s)
 	dyn[V_MAC] = id_mac(s);
 	dyn[V_FW] = fw_version(s);
 	mgj_begin(&w, (char *)&s->ws->tx[CHUNK_HDR], MGLS_TX_CAP - CHUNK_HDR);
+#if MGLS_ENABLE_WIFI
+	/* The table up to wifi, then wifi as the mode says, mgcommands, and the kinds provision_v2's auth takes. */
+	emit(&w, DEVICE_INFO, nf - 2, dyn, true);
+	mgj_kstr(&w, "wifi", wifi_mode(s) == MGLS_WIFI_OPTIONAL ? "optional" : "none");
+	if (s->cfg->mgcommands) {
+		mgj_kraw(&w, "mgcommands", "1");
+	}
+	if (wifi_mode(s) != MGLS_WIFI_NONE && (s->cfg->wifi_auth & WIFI_AUTH_KNOWN) != 0) {
+		char list[32];
+		mgj_w l;
+
+		mgj_begin(&l, list, sizeof(list));
+		mgj_cstr(&l, "[");
+		for (int k = MGLS_WIFI_AUTH_OPEN; k <= MGLS_WIFI_AUTH_SAE; k++) {
+			if (s->cfg->wifi_auth & MGLS_WIFI_AUTH_BIT(k)) {
+				mgj_cstr(&l, l.len > 1 ? ",\"" : "\"");
+				mgj_cstr(&l, WIFI_AUTH_NAME[k]);
+				mgj_cstr(&l, "\"");
+			}
+		}
+		mgj_cstr(&l, "]");
+		if (mgj_finish(&l) > 0) {
+			mgj_kraw(&w, "wifi_auth", list);
+		}
+	}
+#else
 	emit(&w, DEVICE_INFO, s->cfg->mgcommands ? nf : nf - 1, dyn, true);
+#endif
 	n = mgj_end(&w);
 	if (n > 0) {
 		(void)queue_msg(s, (size_t)n, AFTER_NONE);
@@ -1287,6 +1932,12 @@ static void dispatch(mgls_t *s, char *base, size_t len, bool decrypted)
 		act = "";
 	}
 
+#if MGLS_ENABLE_WIFI
+	if (!decrypted && s->phase == PH_WIFI && strcmp(act, "pairing_client_hello") == 0) {
+		/* The Wi-Fi step runs (a hello's scratch is where its message is held): busy, the session goes on. */
+		send_hello_refusal(s, ST_IN_PROGRESS);
+	} else
+#endif
 	if (!decrypted && strcmp(act, "pairing_client_hello") == 0) {
 		enum status err = handle_hello(s, base);
 
@@ -1316,11 +1967,29 @@ static void dispatch(mgls_t *s, char *base, size_t len, bool decrypted)
 		LOG(s, "plaintext ignored");
 	} else if (!decrypted && sensitive(act)) {
 		(void)send_status(s, ST_ENC_REQUIRED, 0, AFTER_NONE);
+#if MGLS_ENABLE_WIFI
+	} else if (decrypted && s->phase == PH_WIFI) {
+		/* The Wi-Fi step runs: a record meanwhile is answered busy (its counter taken, as each answer's), nothing
+		 * else changes (ble_server.c answers a second provision_v2 so; a rescan gets its cached list). */
+		(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_NONE);
+#endif
 	} else if (decrypted && strcmp(act, "pairing_client_finished") == 0) {
 		handle_client_finished(s, base);
 	} else if (decrypted && sensitive(act) && !confirmed(s)) {
 		(void)send_status(s, ST_CONFIRM_REQUIRED_ERR, 0, AFTER_NONE);
 	} else if (decrypted && strcmp(act, "wifi_scan") == 0) {
+#if MGLS_ENABLE_WIFI
+		/* The platform answers with mgls_wifi_scan_result(), with this scan's own token (an earlier one's is
+		 * stale from here). */
+		if (wifi_mode(s) != MGLS_WIFI_NONE && s->cfg->wifi_scan != NULL) {
+			uint32_t tok = wifi_new_op(s, WIFI_OP_SCAN);
+
+			if (s->cfg->wifi_scan(s->cfg->ctx, tok) == 0 || s->wifi_op != WIFI_OP_SCAN || s->wifi_tok != tok) {
+				return; /* started, or answered from inside the call already */
+			}
+			s->wifi_op = WIFI_OP_NONE;
+		}
+#endif
 		/* No Wi-Fi radio: an empty list (apps skip the scan for wifi "none"). */
 		send_encrypted_json(s, "{\"type\":\"wifi_scan_result\",\"networks\":[]}");
 	} else if (decrypted && strcmp(act, "unpair") == 0) {
@@ -1329,6 +1998,9 @@ static void dispatch(mgls_t *s, char *base, size_t len, bool decrypted)
 		(void)send_status(s, ST_UNKNOWN_ACTION, 0, AFTER_NONE);
 	} else if (decrypted) {
 		handle_provision(s, base);
+#if MGLS_ENABLE_WIFI
+		wifi_hold(s, ws, base, len);
+#endif
 	} else if (strcmp(act, "get_device_info") == 0) {
 		send_device_info(s);
 	} else if (strcmp(act, "get_version") == 0) {
@@ -1365,7 +2037,11 @@ static void process_rx(mgls_t *s)
 	}
 	ws->rx_len = 0;
 	mglsc_wipe(ws->f, sizeof(ws->f));
+#if MGLS_ENABLE_WIFI
+	mglsc_wipe(ws->rx, ws->wifi_hold != 0 ? ws->wifi_hold : sizeof(ws->rx)); /* the Wi-Fi step's message stays */
+#else
 	mglsc_wipe(ws->rx, sizeof(ws->rx));
+#endif
 }
 
 /* ---- Timeouts ------------------------------------------------------------ */
@@ -1374,6 +2050,15 @@ static void check_timers(mgls_t *s)
 {
 	if ((s->flags & F_DISC) && due(s->now, s->disc_at)) {
 		s->flags &= (uint8_t)~F_DISC;
+		if (s->lost) {
+			s->lost = 0;
+			s->disc_gen = s->gen; /* a lost record's drop: whatever session runs now goes with the link */
+		}
+#if MGLS_ENABLE_WIFI
+		if (s->wifi_op == WIFI_OP_DROP) {
+			s->wifi_op = WIFI_OP_NONE; /* the drop is due: writes are taken again from here */
+		}
+#endif
 		/* ble_server_disconnect_pairing_session(): only if that session is
 		 * still the current one. */
 		if (s->disc_gen == 0 || s->disc_gen == s->gen) {
@@ -1390,12 +2075,33 @@ static void check_timers(mgls_t *s)
 		return;
 	}
 	s->flags &= (uint8_t)~F_DEADLINE;
+#if MGLS_ENABLE_WIFI
+	if ((s->phase == PH_WIFI || s->phase == PH_PROVISIONING) && s->ws != NULL &&
+	    (s->ws->wifi_pending & WIFI_P_END) != 0 && !(s->ws->wifi_pending & WIFI_P_LATE)) {
+		/* The join's end came in time and only waits for TX (wifi_step() ran first), or what it sent does (its
+		 * wifi_failed, a failed commit's error_storage): the step's window once more for it to go out, never past
+		 * MGLS_PROVISIONING_MS after the tries' end, then the session ends as below. */
+		s->ws->wifi_pending |= WIFI_P_LATE;
+		wifi_window(s, s->ws->wifi_end + MGLS_PROVISIONING_MS);
+		return;
+	}
+#endif
 	/* From the press on (waiting for it, for the provision, or after a failed commit) a deadline ends with the
 	 * sealed status and a drop, so the app never waits on a dead session. What is stored stays as it is. */
 	if (s->phase == PH_CONFIRM_REQUIRED || s->phase == PH_READY || s->phase == PH_PROVISIONING ||
+#if MGLS_ENABLE_WIFI
+	    s->phase == PH_WIFI || /* a join that never reported */
+#endif
 	    (s->flags & F_SHOWN)) {
+#if MGLS_ENABLE_WIFI
+		LOG1(s, "ended (%ld: 0 the prompt dismissed, 1 no provision, 2 the Wi-Fi join never reported, 3 its end "
+			"never went out)",
+		     s->phase == PH_CONFIRM_REQUIRED || (s->flags & F_SHOWN) ? 0
+		     : s->ws != NULL && (s->ws->wifi_pending & WIFI_P_END) != 0 ? 3 : s->phase == PH_WIFI ? 2 : 1);
+#else
 		LOG1(s, "ended (%ld: 0 the prompt dismissed, 1 no provision)",
 		     s->phase == PH_CONFIRM_REQUIRED || (s->flags & F_SHOWN) ? 0 : 1);
+#endif
 		event(s, MGLS_EV_CONFIRM_TIMEOUT);
 		if (s->ws != NULL && s->ws->tx_kind == TXK_NONE) {
 			(void)send_status(s, ST_CONFIRM_TIMEOUT, s->gen, AFTER_DISC100);
@@ -1460,16 +2166,21 @@ static void follow(mgls_t *s, uint16_t conn, uint32_t now_ms)
 	reset_session(s);
 	s->conn = conn;
 	s->flags = F_CONNECTED;
+	s->lost = 0;
 	s->mtu = 23;
 	s->last_status = ST_IDLE;
 	s->prompted = 0; /* the prompt's rate is per connection */
 }
 
-/* A setup runs on the connection followed: from its pairing_ready until its session ends, a prompt included, and
- * while anything of it still goes out (auth_ok held back by the stack after PH_DONE). */
+/* A setup runs on the connection followed: from its pairing_ready until its session ends, a prompt included, while
+ * anything of it still goes out (auth_ok held back by the stack after PH_DONE), and from a record that couldn't go
+ * out until its drop; with the Wi-Fi option also from auth_failed until its drop. */
 static bool setup_runs(const mgls_t *s)
 {
-	return (s->flags & F_SHOWN) || (s->phase != PH_IDLE && s->phase != PH_DONE) ||
+	return (s->flags & F_SHOWN) || (s->phase != PH_IDLE && s->phase != PH_DONE) || s->lost ||
+#if MGLS_ENABLE_WIFI
+	       s->wifi_op == WIFI_OP_DROP ||
+#endif
 	       (s->ws != NULL && s->ws->tx_kind != TXK_NONE);
 }
 
@@ -1494,6 +2205,7 @@ void mgls_conn_disconnected(mgls_t *s, uint16_t conn)
 	reset_session(s);
 	detach(s);
 	s->flags = 0;
+	s->lost = 0;
 	s->mtu = 23;
 	s->prompted = 0;
 }
@@ -1559,6 +2271,12 @@ static void rx_followed(mgls_t *s, const uint8_t *data, size_t len)
 	if (data == NULL || len == 0) {
 		return;
 	}
+#if MGLS_ENABLE_WIFI
+	if (s->wifi_op == WIFI_OP_DROP) {
+		LOG1(s, "RX %ld B dropped: auth_failed, the connection ends", len);
+		return;
+	}
+#endif
 	if (!attach(s)) {
 		LOG1(s, "RX %ld B dropped: no workspace", len);
 		return;
@@ -1596,7 +2314,7 @@ static void rx_followed(mgls_t *s, const uint8_t *data, size_t len)
 		ws->rx_total = 0;
 		return;
 	}
-	if ((size_t)ws->rx_len + flen > RX_MSG_MAX) {
+	if ((size_t)ws->rx_len + flen > RX_ROOM(ws)) {
 		ws->rx_state = RXS_OVERFLOW;
 		ws->rx_total = 0;
 		return;
@@ -1619,7 +2337,43 @@ void mgls_poll(mgls_t *s, uint32_t now_ms)
 
 	s->now = now_ms;
 	tx_pump(s);
+#if MGLS_ENABLE_WIFI
+	/* A write that came in during the step is taken before the step's end: opened and answered busy, or, one that
+	 * doesn't fit beside the held provision_v2 or doesn't open, the session ends, so a READY behind it commits
+	 * nothing. */
+	ws = s->ws;
+	if (ws != NULL && s->phase == PH_WIFI && ws->tx_kind == TXK_NONE &&
+	    (ws->rx_state == RXS_COMPLETE || ws->rx_state == RXS_OVERFLOW)) {
+		process_rx(s);
+	}
+	/* Reported progress before the deadline is checked, so a report that came in time isn't lost to it. */
+	wifi_step(s);
+	wifi_step(s); /* wifi_connected went out at once: what ends the step goes out in this poll too */
+	ws = s->ws;
+	if (ws != NULL && s->phase == PH_PROVISIONING && ws->tx_kind == TXK_NONE) {
+		/* What the step's end sent went out: no more time for it at the deadline. A wifi_failed past the tries'
+		 * end was all the session still waited for: it ends now, as a timeout does (check_timers()). */
+		if ((ws->wifi_pending & WIFI_P_FAILED) && (int32_t)(ws->wifi_end - s->now) <= 0) {
+			set_deadline(s, 0);
+		}
+		ws->wifi_pending = 0;
+	}
+#endif
 	check_timers(s);
+	ws = s->ws;
+	if (ws != NULL && ws->tx_kind != TXK_NONE && !(s->flags & F_DEADLINE) &&
+	    due(s->now, ws->tx_at + MGLS_PROVISIONING_MS)) {
+		/* A message still without a buffer MGLS_PROVISIONING_MS after it was queued, with no phase deadline left
+		 * to end it (auth_ok after the commit, a timeout's status after its session ended): given up as failed, so
+		 * a record ends its session and drops the link (finish_after()); a commit that succeeded stays. */
+		uint8_t after = ws->tx_after;
+
+		LOG(s, "TX timed out");
+		ws->tx_kind = TXK_NONE;
+		ws->tx_after = AFTER_NONE;
+		mglsc_wipe(ws->tx, sizeof(ws->tx));
+		finish_after(s, after, false);
+	}
 	ws = s->ws;
 	if (arm_due && ws != NULL && ws->tx_kind == TXK_NONE && ws->tx_after == AFTER_ARM) {
 		ws->tx_after = AFTER_NONE;
@@ -1747,9 +2501,23 @@ size_t mgls_read_status(const mgls_t *s, char *out, size_t cap)
 
 void mgls_abort(mgls_t *s)
 {
+#if MGLS_ENABLE_WIFI
+	uint8_t op = s->wifi_op;
+#endif
+
 	reset_session(s);
 	detach(s);
-	s->flags &= (uint8_t)~(F_DISC | F_PRESS);
+	/* A lost record's drop (its mark) and auth_failed's (WIFI_OP_DROP, below) stay, and nothing cancels them:
+	 * mgls_idle() stays false until they have run. Another drop already set for the connection (F_DISC with no
+	 * session's gen: after a record that didn't open, an unpaired that went out) stays while this connection is
+	 * followed; another connection's write that takes the core (follow()) cancels it. One that belongs to the session
+	 * ended here (its gen: after error_storage, a timeout's or a dismiss's status) ends with it, and one that was to
+	 * follow a notification still queued goes with the notification. */
+#if MGLS_ENABLE_WIFI
+	if (op == WIFI_OP_DROP) {
+		s->wifi_op = op; /* auth_failed's: its connection's writes stay dropped, another connection busy, until then */
+	}
+#endif
 }
 
 uint8_t mgls_adv_flags(bool set_up)

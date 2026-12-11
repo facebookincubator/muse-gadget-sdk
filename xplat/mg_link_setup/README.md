@@ -25,7 +25,7 @@ guide.
 
 | Path | What |
 |---|---|
-| `include/mg_link_setup.h` | the setup core: the 0xFE framing, community pairing v5, get_device_info, the press, token-only `provision_v2`, advertising helpers |
+| `include/mg_link_setup.h` | the setup core: the 0xFE framing, community pairing v5, get_device_info, the press, token-only `provision_v2`, advertising helpers; with `MGLS_ENABLE_WIFI`, the Wi-Fi step (experimental) |
 | `include/mg_token_proof.h` | `mg_command_token_proof` (34) for an mgcommands handler |
 | `include/mgls_store.h` | optional: the setup set on two raw flash slots (atomic replace) |
 | `include/mgls_crypto.h` | the crypto backend interface |
@@ -66,6 +66,11 @@ mgls_dismiss(&setup);                          /* "Not now": the back gesture */
 mgls_confirm_armed(&setup);                    /* the UI shows "Tap to pair" / "Press <key> to pair" */
 mgls_disconnected(&setup);
 
+/* MGLS_ENABLE_WIFI (a board that joins Wi-Fi itself): .wifi = MGLS_WIFI_OPTIONAL, .wifi_auth, .wifi_join, .wifi_scan */
+mgls_wifi_progress(&setup, token, MGLS_WIFI_CONNECTED); /* then MGLS_WIFI_READY: the commit, auth_ok */
+mgls_wifi_failed(&setup, token, MGLS_WIFI_WRONG_PASSWORD); /* wifi_failed + reason: the session may try again */
+mgls_wifi_scan_result(&setup, token, aps, n);       /* a wifi_scan's networks, strongest first */
+
 static mgtp_t proof;                           /* 40 B, per connection */
 mgtp_rx(&proof, payload_after_cmd_34, len);    /* mgcommands command 34 */
 mgtp_reset(&proof);                            /* connect, disconnect, MGLS_EV_PROVISIONED */
@@ -83,11 +88,11 @@ measured 403 B and 1,396 B).
 
 | | Bytes |
 |---|---|
-| `mgls_t` (permanent) | 36 on rv32 / Cortex-M |
+| `mgls_t` (permanent) | 36 on rv32 / Cortex-M (44 with `MGLS_ENABLE_WIFI`) |
 | `mgtp_t` (permanent, or per connection) | 40 |
 | `mglss_t` (optional store) | 16 |
 | static data (the RNG hook) | 12 |
-| workspace, lent only while the setup service is in use | 4,564 (RX 3,624, TX 572, JSON fields 192, session 96, identity 64, reassembly and transmission state 16) |
+| workspace, lent only while the setup service is in use | 4,568 (RX 3,624, TX 572, JSON fields 192, session 96, identity 64, reassembly and transmission state 20) |
 | stack, `mgls_poll()` handling a hello (P-256) | 960-992 worst case (GCC call graph); 1,040 measured under QEMU with the callbacks |
 | stack, `mgls_poll()` other steps / `mgtp_rx()` | 880 measured / 712-800 worst case (672 measured) |
 | stack, `mgls_rx()` / `mgls_press()` | 40-80 / 16 |
@@ -97,14 +102,19 @@ without the optional store; libc's mem*/str* not counted):
 
 | Target | Logs on | Logs off (`MGLS_ENABLE_LOG=0`) |
 |---|---|---|
-| rv32imc, xPack GCC 15.2 | 21,538 B | 20,140 B |
-| Cortex-M4 thumb, Zephyr SDK GCC 14.3 | 20,637 B | 18,570 B |
+| rv32imc, xPack GCC 15.2 | 23,970 B | 21,612 B |
+| Cortex-M4 thumb, Zephyr SDK GCC 14.3 | 23,589 B | 19,950 B |
 
-What dominates (rv32imc, logs off): the protocol core 8.2 KB (handshake,
-records, dispatch, provisioning, framing; 1.4 KB more with logs), micro-ecc
-P-256 4.6 KB, SHA-256 / HMAC / HKDF / AES-256-GCM 3.7 KB, the strict JSON
-reader/writer and base64url 3.1 KB, the token proof 0.5 KB. The optional
-two-slot store adds 1.3-1.6 KB. `tools/size.sh` reproduces these.
+What dominates (rv32imc, logs off): the protocol core 9.5 KB (handshake,
+records, dispatch, provisioning, framing; 2.3 KB more with logs), micro-ecc
+P-256 4.7 KB, SHA-256 / HMAC / HKDF / AES-256-GCM 3.7 KB, the strict JSON
+reader/writer and base64url 3.1 KB, the token proof 0.6 KB. The optional
+two-slot store adds 1.6-1.9 KB. `tools/size.sh` reproduces these.
+`MGLS_ENABLE_WIFI` adds 3,542 B of code with logs off, 4,214 B with them
+(Cortex-M33 thumb, Arm GCC 10.3; 3,540 B and 4,214 B on a Cortex-M4), and
+grows the workspace to 6,112 B (TX 1,764 B for the scan list, RX 3,964 B
+for a `provision_v2` with a network) and `mgls_poll()`'s worst-case stack
+to 1,088 B (1,080 B with logs off).
 
 **Time** (`tools/qemu/run.sh`: rv32imc instructions retired under QEMU
 `-icount`): a hello costs 27.0 M instructions (P-256 key generation 13.2 M,
@@ -122,7 +132,8 @@ uses.
 
 ```sh
 tests/run.sh          # strict -Werror build, unit tests in four builds,
-                      # end-to-end (ASan + UBSan, and on PSA)
+                      # end-to-end (ASan + UBSan, and on PSA), and again
+                      # with the Wi-Fi option
 ```
 
 - `tests/test_unit.c`: SHA-256 / HMAC / HKDF / AES-256-GCM KATs, P-256
@@ -149,9 +160,48 @@ tests/run.sh          # strict -Werror build, unit tests in four builds,
   flash operation (the old set stays, `error_storage`); an oversized
   `provision_v2`; replayed, skipped, tampered and foreign records (session
   reset and disconnect); every error status; no / overlong SDK token; the
-  longest identity strings; notification back-pressure; workspace denial.
+  longest identity strings; notification back-pressure; workspace denial; a
+  record that can't go out ending its session, nothing committed behind it
+  and its drop kept (a failed commit's `error_storage`, an
+  `error_unknown_action`, a timeout's with a hello behind it or held back
+  past its session's end, another connection's write or `mgls_abort()`
+  before the drop); a
+  message the stack never takes with no phase deadline left (`auth_ok`
+  after the commit, a timeout's status) given up after 120 s and the link
+  dropped, the commit kept.
   The sim checks that the workspace is returned wiped and that no
   notification exceeds MTU - 3.
+- `tests/test_e2e_wifi.py`: the same phone against the sim built with
+  `MGLS_ENABLE_WIFI` (which also passes all of `test_e2e.py` with wifi
+  `none`): `device_info` for each mode; token-only with the endpoints; a
+  network that isn't one refused (an ssid of 1 to 32 bytes, a password of at
+  most 64); endpoints that aren't Muse's refused (`error_invalid_host`),
+  the list read against `esp32/components/muse/muse_server_hosts.h`; the
+  step's statuses in order, an open network, every `wifi_failed` reason and
+  a retry with another network or none, writes during the step answered busy
+  with their counters kept in step (the held message untouched) and taken
+  before the step's end, one that doesn't fit beside the held message (a
+  second `provision_v2` of the apps' size) or doesn't open (a bad tag)
+  ending the step before a report behind it; a record that can't go out
+  ending its session, nothing committed behind it (each of the step's, a
+  scan's answer, an `error_storage` after the join or before the step); the
+  tries ending 10 min after the first
+  `provision_v2`, and a retry after that refused, token-only or with a
+  network, while a report already in (`READY` and its failed commit's
+  `error_storage`, or a `wifi_failed` with its reason, after which the
+  session ends) still goes out; a report just before the deadline still
+  handled, its messages held back by the stack too (bounded); `auth` kinds
+  checked against the board's list; `auth_failed` ending the session (nothing taken
+  until the drop, nothing moving or cancelling it, `mgls_abort()` included,
+  another connection busy, the drop bounded when it never goes out); a join
+  that never reports, reports from
+  inside the call or late; a disconnect during the step; a failed commit
+  after the join; a re-setup with a network (`ota_url` ignored); `ota_url`
+  only as https (under 1,024 bytes, no control character) and only to a
+  board that takes it; `preferred_vm_id`; the scan (names escaped and
+  unusable ones left out, a long list cut to what fits, from inside the
+  call, `MGLS_AGAIN`, only the live scan answered, only on a confirmed
+  session, a late result dropped).
 
 ## Behavior
 
@@ -165,8 +215,9 @@ reference: after `auth_ok` a further `provision_v2` (or `unpair`,
 a new setup needs a new hello and press; a `provision_v2` that failed
 (`error_missing_credentials`, `error_wifi_unsupported`, `error_storage`)
 leaves the session usable for a retry (`error_storage` still ends the
-connection 500 ms later; a retry that commits first cancels that). Where it
-differs, and why:
+connection 500 ms later; a retry that commits first, or with the Wi-Fi
+option one that starts the Wi-Fi step, cancels that; one that can't go
+out, as any record, ends its session at once). Where it differs, and why:
 
 - The firmware can take the workspace back from a consumed session with
   `mgls_abort()` (for media on the same connection); a record after that
@@ -181,6 +232,58 @@ differs, and why:
 - An unframed write in the middle of a chunked message drops the partial
   message (the reference keeps both).
 - Record counters are 32-bit (a larger counter fails as a mismatch would).
+- A record (anything encrypted under the session) that can't go out
+  (`notify()` < 0) spent a counter the phone never saw, so nothing after it
+  could be opened: its session ends at once, nothing runs behind it (no
+  retry, no commit), and the link drops at the next poll, whatever was due
+  to follow the record.
+- A message the stack never takes (`MGLS_AGAIN`), with no phase deadline
+  left to end it (`auth_ok` after the commit, a timeout's status after its
+  session ended, or one while the prompt is up), is given up 120 s after it
+  was queued: a record so ends its session (and the prompt) and the link
+  drops; any other message is only dropped. A commit that succeeded stays.
+
+With `MGLS_ENABLE_WIFI` (experimental: host-tested only, not yet run on a
+gadget or with the apps; `INTEGRATION.md` section 10) the Wi-Fi step
+follows `esp32/main/app.c` `on_provision()`, with the join, the saved
+networks and any check with Muse the board's, and refuses endpoints that
+aren't Muse's (`error_invalid_host`) as the ESP32 does, on `optional`. A
+gadget is `none` or `optional` (no `required` mode yet). It leaves out what
+the ESP32 adds beyond `protocols/README.md`:
+`proxy`, the device key fields, and the `url` / `force` names for
+`ota_url` / `ota_force`. Where it differs:
+
+- A write during the step is answered `error_operation_in_progress` (a
+  record under the session's keys, its counter taken); a rescan
+  (`wifi_scan`) too (the ESP32 answers it with its cached list), and a
+  hello, in plaintext (the ESP32 starts over). A write too large for the
+  room left in RX in front of the held `provision_v2` (at least 890 B with
+  the default limits) ends the session, as an oversized message does, so a
+  second `provision_v2` as the apps send one ends the setup (the ESP32
+  answers it `error_operation_in_progress`; the apps send none during the
+  step).
+- `ota_url` reaches only a board that sets `wifi_ota`, on a first setup
+  with a network, and only as an `https://` URL of under 1,024 bytes of
+  printable ASCII (the ESP32 takes any `https://` URL).
+- A join that never reports ends, 120 s after `wifi_connecting`, with
+  `pairing_confirm_timeout` and a drop (the ESP32 answers `wifi_failed`
+  after its own join timeout and keeps the session; a board does that with
+  `mgls_wifi_failed(MGLS_WIFI_TIMEOUT)` before the 120 s).
+- Each `wifi_failed` gives the next try 120 s, as on the ESP32, but the
+  tries end 10 min after the session's first `provision_v2`
+  (`MGLS_WIFI_TRIES_MS`): no join's window or wait after a `wifi_failed`
+  runs past it (a report already in still gets its one 120 s to go out),
+  the session then ends as a timeout does, and a `provision_v2` after it
+  is refused that way (the ESP32 starts its window again at every
+  `wifi_failed`, with no end).
+- `auth_failed` ends the session at once and the connection 500 ms later
+  (120 s later if `auth_failed` never finds a buffer); writes until then
+  are dropped (another connection gets `error_operation_in_progress`).
+- An ssid over 32 bytes or a password over 64 is
+  `error_missing_credentials` (the ESP32 cuts them at its driver).
+- A `null` ssid and password count as absent: token-only where the gadget
+  allows it (the ESP32 answers `error_missing_credentials`, or
+  `error_wifi_unsupported` on `none`), as the core does without the option.
 
 ## License
 

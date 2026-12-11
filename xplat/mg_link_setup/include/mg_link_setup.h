@@ -35,13 +35,18 @@ extern "C" {
  * wifi "none" and mgcommands 1, the physical-press confirmation,
  * pairing_confirmed with sdk_token, and token-only provision_v2 committed
  * through the platform before auth_ok. A set-up gadget accepts a new
- * pairing_client_hello (re-provisioning, contract 7).
+ * pairing_client_hello (re-provisioning, contract 7). With MGLS_ENABLE_WIFI
+ * a board that joins Wi-Fi itself also takes a network (the Wi-Fi step:
+ * mgls_config_t.wifi).
  *
  *   get_device_info -> device_info
  *   pairing_client_hello -> pairing_ready                (60 s for:)
  *   encrypted pairing_client_finished -> confirm_required (the prompt: until a press)
  *   press -> pairing_confirmed [+ sdk_token]             (120 s for:)
  *   provision_v2 -> commit(tokens, K, setup marker, Wi-Fi skipped) -> auth_ok
+ *   with MGLS_ENABLE_WIFI, provision_v2 naming a network -> wifi_connecting, wifi_join() (120 s for its reports:)
+ *     CONNECTED -> wifi_connected; READY -> commit(.., the network) -> auth_ok
+ *     failed -> wifi_failed [+ reason] (another try within 120 s); AUTH_FAILED -> auth_failed, the session ends
  *
  * C99, no allocation, no threads, no OS calls. Every entry point runs to
  * completion on the caller's context; call them all from one context (the
@@ -54,10 +59,12 @@ extern "C" {
  * new setup needs a new hello and press). A provision_v2 that failed
  * (nothing committed) doesn't consume it: a retry on the same session is
  * taken (within its window; error_storage also ends the connection 500 ms
- * later, as the reference firmware).
+ * later, as the reference firmware, unless a retry commits first or, with
+ * MGLS_ENABLE_WIFI, starts the Wi-Fi step; one that can't go out, as any
+ * record, ends the session at once).
  *
- * Memory: mgls_t (36 B on a 32-bit target: Arm Cortex-M, RV32; 48 B on a 64-bit host) is all the permanent RAM. Everything else, the
- * session keys included, lives in a workspace the firmware lends through
+ * Memory: mgls_t (36 B on a 32-bit target: Arm Cortex-M, RV32, 44 B with MGLS_ENABLE_WIFI; 48 B on a 64-bit host)
+ * is all the permanent RAM. Everything else, the session keys included, lives in a workspace the firmware lends through
  * borrow() only while the setup service is in use: from the first RX write
  * until the session can't continue (a plaintext-only exchange, a timeout or
  * error), the client disconnects, or the firmware calls mgls_abort(). After
@@ -80,11 +87,20 @@ extern "C" {
 	0x6c, 0x5b, 0x4a, 0x3f, 0x2e, 0x1d, 0x0a, 0x8f, 0x9c, 0x4e, 0x2b, 0x7b, 0xca, 0xc4, 0x5d, 0xd7
 
 /* Phase timeouts (ms), as the reference firmware. The confirm prompt has none: it stays up until the press or
- * tap, a dismiss (mgls_dismiss()), or the phone giving up (a disconnect, a new hello). The transcript's
- * confirm_timeout_seconds (60) is how long the phone waits. */
+ * tap, a dismiss (mgls_dismiss()), the phone giving up (a disconnect, a new hello), or a notification the stack
+ * holds back MGLS_PROVISIONING_MS (notify()). The transcript's confirm_timeout_seconds (60) is how long the phone
+ * waits. */
 #define MGLS_CLIENT_FINISHED_MS (60u * 1000u)
 #define MGLS_CONFIRMED_IDLE_MS  (120u * 1000u)
 #define MGLS_PROVISIONING_MS    (120u * 1000u)
+#if MGLS_ENABLE_WIFI
+/* The Wi-Fi step's tries: each window (a join's MGLS_PROVISIONING_MS, or the next try's after a wifi_failed) ends at
+ * the latest this long after the session's first provision_v2, however many tries, and a provision_v2 after that ends
+ * the session as a timeout does. Only what a report already in sends (a wifi_failed, a failed commit's error_storage
+ * too) that still waits for a buffer then gets its one more MGLS_PROVISIONING_MS; a wifi_failed that goes out then
+ * ends the session at once. */
+#define MGLS_WIFI_TRIES_MS (600u * 1000u)
+#endif
 
 /* Link setup advertisement manufacturer data: company 0xFFFF, one flags
  * byte (contract 2.1). */
@@ -108,6 +124,35 @@ typedef struct mgls_credentials {
 	size_t refresh_len;
 	const uint8_t *k; /* the token proof key K, 32 bytes */
 	uint8_t flags;    /* MGLS_CRED_* */
+#if MGLS_ENABLE_WIFI
+	/* With wifi not MGLS_WIFI_NONE: the network (ssid NULL on a token-only
+	 * provisioning; password "" for an open network), its kind
+	 * (MGLS_WIFI_AUTH_*), and what a device that reaches Muse itself stores
+	 * with the set. NUL-terminated, valid only during the call; NULL when
+	 * absent or empty. ssid is 1 to 32 bytes and password at most 64 (a
+	 * longer one is error_missing_credentials), any bytes but NUL: an
+	 * 802.11 name is any 32 octets. username is as sent (any bytes but NUL,
+	 * as long as the message allows). api_url and api_url_v2 are exactly
+	 * "https://api.muse.ai" or "https://hatch-api.meta.ai", noise_host
+	 * exactly "hatch.metaaivm.com": the device sends its credentials there,
+	 * so anything else is error_invalid_host, before anything changes
+	 * (MGLS_CUSTOM_SERVER_HOSTS takes any, for development). ota_url and
+	 * ota_force come only with a network, never on a re-setup, and only to
+	 * a board that sets wifi_ota; ota_url only as an https:// URL of under
+	 * 1,024 bytes of 0x21-0x7E (anything else is left out);
+	 * preferred_vm_id only if it is a VM id (1 to 64 bytes of 0x21-0x7E;
+	 * anything else is ignored). */
+	const char *ssid;
+	const char *password;
+	uint8_t auth;
+	bool ota_force;
+	const char *username;
+	const char *api_url;
+	const char *api_url_v2;
+	const char *noise_host;
+	const char *preferred_vm_id;
+	const char *ota_url;
+#endif
 } mgls_credentials_t;
 
 #define MGLS_CRED_SETUP_COMPLETE 0x01u
@@ -118,6 +163,42 @@ typedef struct mgls_credentials {
  * the board's id), names no id: mgls_stored_node_id() refuses it and the gadget is set up again. */
 #define MGLS_CRED_GADGET_NODE    0x04u
 #define MGLS_CRED_OWN_NODE       0x08u
+
+#if MGLS_ENABLE_WIFI
+/* mgls_config_t.wifi: what provision_v2 needs of Wi-Fi (device_info.wifi). */
+#define MGLS_WIFI_NONE     0u /* "none" (as without the option): tokens only, a network refused */
+#define MGLS_WIFI_OPTIONAL 1u /* "optional": a network, or none (token-only) */
+
+/* A network's kind: provision_v2's auth, mgls_credentials_t.auth. */
+enum mgls_wifi_auth {
+	MGLS_WIFI_AUTH_UNKNOWN = 0, /* none named: the board's scan and saved networks decide */
+	MGLS_WIFI_AUTH_OPEN,        /* "open": an empty password */
+	MGLS_WIFI_AUTH_OWE,         /* "owe" (Enhanced Open): an empty password */
+	MGLS_WIFI_AUTH_PSK,         /* "psk" (WPA2-Personal or better) */
+	MGLS_WIFI_AUTH_SAE,         /* "sae" (WPA3-Personal only, with protected management frames) */
+};
+/* mgls_config_t.wifi_auth: the kinds the board joins, as a mask of these bits. */
+#define MGLS_WIFI_AUTH_BIT(kind) (1u << (kind))
+
+/* What the board reports from the Wi-Fi step (mgls_wifi_progress()). */
+enum mgls_wifi_progress {
+	MGLS_WIFI_CONNECTED = 1, /* joined: wifi_connected goes out */
+	MGLS_WIFI_FAILED,        /* not joined, no reason known: wifi_failed; the session may try again */
+	MGLS_WIFI_AUTH_FAILED,   /* joined, but Muse refused the tokens: auth_failed; the session ends */
+	MGLS_WIFI_READY,         /* done: the commit, then auth_ok */
+};
+
+/* Why the step failed: wifi_failed's reason (mgls_wifi_failed()). */
+enum mgls_wifi_reason {
+	MGLS_WIFI_REASON_NONE = 0,       /* can't tell: no reason sent */
+	MGLS_WIFI_NOT_FOUND,             /* "not_found": no network by that name in range */
+	MGLS_WIFI_WRONG_PASSWORD,        /* "wrong_password": the network refused the password */
+	MGLS_WIFI_UNSUPPORTED_SECURITY,  /* "unsupported_security": not with security this join can use */
+	MGLS_WIFI_NO_IP,                 /* "no_ip": joined, but no address in time */
+	MGLS_WIFI_TIMEOUT,               /* "timeout": nothing heard back in time */
+	MGLS_WIFI_MUSE_UNREACHABLE,      /* "muse_unreachable": joined, but Muse didn't answer over it */
+};
+#endif
 
 enum mgls_event {
 	/* pairing_ready went out: a phone is pairing. */
@@ -132,13 +213,17 @@ enum mgls_event {
 	 * Show or log that the gadget has no SDK token (contract 5). */
 	MGLS_EV_NO_SDK_TOKEN,
 	/* The prompt was dismissed (mgls_dismiss()), or no provision_v2 came
-	 * within 120 s of the confirm. */
+	 * within 120 s of the confirm. With the Wi-Fi step also: its join
+	 * didn't report within 120 s, or no provision_v2 came within 120 s of
+	 * a wifi_failed, or the tries reached MGLS_WIFI_TRIES_MS (or a
+	 * provision_v2 came after that). */
 	MGLS_EV_CONFIRM_TIMEOUT,
 	/* commit() succeeded and auth_ok is going out. The old token set and K
 	 * are gone: reset the token proof on every live mgcommands connection
 	 * (mgtp_reset()) and advertise as set up (flags 0x03). Once mgls_idle()
-	 * is true auth_ok has gone out, and mgls_abort() may take the lent
-	 * workspace back (e.g. for media). */
+	 * is true auth_ok has gone out, or was given up after 120 s with the
+	 * link dropped, and mgls_abort() may take the lent workspace back (e.g.
+	 * for media). */
 	MGLS_EV_PROVISIONED,
 	/* commit() failed: error_storage went out; the old set stays. */
 	MGLS_EV_STORAGE_FAILED,
@@ -166,8 +251,9 @@ typedef struct mgls_config {
 	const char *mac;
 	const char *firmware_version;
 	/* device_info.mgcommands: 1 when the gadget serves the musegadgets
-	 * service (MG_SERVICE_UUID), 0 to omit the field. wifi is always
-	 * "none": this core provisions tokens only. */
+	 * service (MG_SERVICE_UUID), 0 to omit the field. wifi is "none": this
+	 * core provisions tokens only, unless MGLS_ENABLE_WIFI and wifi (below)
+	 * say otherwise. */
 	uint8_t mgcommands;
 
 	/* Lends the workspace: at least `need` (= sizeof(mgls_workspace_t))
@@ -180,7 +266,13 @@ typedef struct mgls_config {
 	/* One notification on the TX characteristic. The callee must copy the
 	 * bytes before returning. MGLS_OK: queued. MGLS_AGAIN: no buffer now
 	 * (the core retries from the same chunk at the next mgls_poll()). < 0:
-	 * failed (not connected or not subscribed): the message is dropped. */
+	 * failed (not connected or not subscribed): the message is dropped, and
+	 * a record (anything under the session's keys) ends its session and
+	 * the link drops: it spent a counter the phone never saw. A message
+	 * still without a buffer MGLS_PROVISIONING_MS after it was queued, with
+	 * no phase deadline left to end it (auth_ok, a timeout's status, or
+	 * while the prompt is up), is given up as failed: a record so, any
+	 * other message only dropped. */
 	int (*notify)(void *ctx, const uint8_t *data, size_t len);
 	/* Optional, for a board whose stack takes more than one connection at a time (mgls_conn_*()): as notify, to
 	 * connection conn. Set, the core uses it for every notification (its followed connection's, mgls_conn(), and
@@ -193,11 +285,14 @@ typedef struct mgls_config {
 	 * builtin P-256 (key generation and Z randomization). */
 	int (*random)(void *ctx, uint8_t *out, size_t len);
 
-	/* Atomically replaces the stored set with this one: both tokens, K, the
-	 * setup-complete marker and the Wi-Fi-skipped marker. Return 0 only once
-	 * it is durable; on any failure return nonzero and leave the previous
-	 * set (if any) exactly as it was. mgls_store.h implements this on two
-	 * flash slots. */
+	/* Atomically replaces the stored set with this one: both tokens, K and
+	 * the flags (the setup-complete and Wi-Fi-skipped markers, the id:
+	 * MGLS_CRED_*); with the Wi-Fi step, also what the credentials carry for
+	 * it. Return 0 only once it is durable; on any failure return nonzero
+	 * and leave the previous set (if any) exactly as it was. mglss_commit()
+	 * (mgls_store.h, two flash slots) stores the tokens, K and the flags
+	 * only: a Wi-Fi board stores the rest in its own journal, atomically
+	 * with the set (INTEGRATION.md section 10). */
 	int (*commit)(void *ctx, const mgls_credentials_t *cred);
 	/* Erases the stored set (encrypted unpair on a confirmed session). 0 on
 	 * success. May be NULL: unpair then answers error_storage. */
@@ -234,6 +329,41 @@ typedef struct mgls_config {
 	 * reports its key as MGLS_KEY_OTHER (it isn't the talk key there). NULL (a board with another key or a touch
 	 * screen): every re-setup hello goes on. */
 	bool (*setup_mode)(void *ctx);
+#if MGLS_ENABLE_WIFI
+	/* The Wi-Fi step, for a board that joins Wi-Fi itself. wifi: MGLS_WIFI_NONE (0, as without the option) or
+	 * MGLS_WIFI_OPTIONAL (any other value is none). Optional: a provision_v2 naming a network (an ssid of 1 to 32
+	 * bytes and a password string of at most 64, "" for an open network) runs the step: wifi_connecting,
+	 * wifi_join(), then wifi_connected, the commit (the network and the endpoints in the credentials) and auth_ok;
+	 * or wifi_failed (the session may try again) or auth_failed (the session ends). One with ssid and password both
+	 * absent or empty is token-only (its endpoints and username committed with the set); anything else is
+	 * error_missing_credentials.
+	 * wifi_auth: the kinds the board joins (MGLS_WIFI_AUTH_BIT()), listed in device_info.wifi_auth; provision_v2's
+	 * auth is checked against them (a kind not listed, or a password that doesn't fit it: wifi_failed
+	 * unsupported_security, no join); 0 (or no bit of a kind above) lists none and ignores auth
+	 * (MGLS_WIFI_AUTH_UNKNOWN); a bit of no kind above is ignored. */
+	uint8_t wifi;
+	uint8_t wifi_auth;
+	/* wifi_ota: 1 for a board that installs a firmware image over the network it just joined (provision_v2's ota_url
+	 * and ota_force, as the ESP32 Wi-Fi boards' setup can): fetched over https only, installed only if its signature
+	 * checks against the board's production key (never the public development key), and never below the board's
+	 * anti-rollback floor, which ota_force doesn't lower (INTEGRATION.md section 10). 0 (the default, a board that
+	 * updates over Bluetooth): neither reaches it. */
+	uint8_t wifi_ota;
+	/* Starts the step for the network in req (both tokens too; req->k NULL; req->flags the setup marker and the id the
+	 * set will name, so mgls_stored_node_id(cfg, req->flags, ..) is the tokens' node id; its strings valid only during
+	 * the call: copy what you keep). Report with this token through mgls_wifi_progress() / mgls_wifi_failed(), from
+	 * the core's context (inside this call too), within MGLS_PROVISIONING_MS: CONNECTED once joined, then READY or
+	 * AUTH_FAILED; a failure instead if it can't join. 0: started; else wifi_failed at once (NULL: every network
+	 * fails). The network stays the setup's until a commit() carrying it succeeds: a failure the board reports, a
+	 * failed commit() or MGLS_EV_SESSION_ENDED first puts the saved networks back as they were. Every join and scan
+	 * gets a token of its own, never reused: a report with any other (an earlier join's or scan's, or one whose
+	 * session ended) is ignored. */
+	int (*wifi_join)(void *ctx, uint32_t token, const mgls_credentials_t *req);
+	/* Starts a scan for a wifi_scan on a confirmed session; answer once with mgls_wifi_scan_result() and this token
+	 * (inside this call too). A newer wifi_scan, the Wi-Fi step or the session's end makes the token stale. NULL, or
+	 * nonzero with no answer from inside the call: an empty list at once. */
+	int (*wifi_scan)(void *ctx, uint32_t token);
+#endif
 } mgls_config_t;
 
 #define MGLS_NO_PROMPT         0xFFFFFFFFu /* may_prompt(): no dismissed re-setup prompt on this connection yet */
@@ -251,7 +381,14 @@ typedef struct mgls_config {
 /* TX: pairing_ready with the longest identity strings, or an encrypted
  * status (with sdk_token) and its plaintext staged behind it; 3 bytes of
  * chunk header room in front. */
+#if MGLS_ENABLE_WIFI
+/* or a wifi_scan_result with the longest networks array */
+#define MGLS__ENC_PT_CAP                                                                           \
+	((62 + MGLS_SDK_TOKEN_MAX) > (48 + MGLS_WIFI_SCAN_MAX) ? (62 + MGLS_SDK_TOKEN_MAX)          \
+							       : (48 + MGLS_WIFI_SCAN_MAX))
+#else
 #define MGLS__ENC_PT_CAP  (62 + MGLS_SDK_TOKEN_MAX)
+#endif
 #define MGLS__ENC_MAX     (137 + MGLS__B64LEN(MGLS__ENC_PT_CAP) + MGLS__ENC_PT_CAP + 16)
 #define MGLS__READY_MAX   (440 + 4 * MGLS_ID_MAX)
 #define MGLS__MAX(a, b)   ((a) > (b) ? (a) : (b))
@@ -269,7 +406,7 @@ typedef struct mgls_jfield {
 /*
  * The lent workspace. Its fields are private; only its size matters to the
  * firmware: lend sizeof(mgls_workspace_t) bytes (about 4.4 KB with the
- * default limits).
+ * default limits, about 6 KB with MGLS_ENABLE_WIFI).
  */
 typedef struct mgls_workspace {
 	/* session */
@@ -291,6 +428,14 @@ typedef struct mgls_workspace {
 	uint8_t tx_idx, tx_chunks;
 	uint8_t nfields;
 	uint8_t id_ready;
+	uint32_t tx_at;    /* when the message going out was queued: its deadline (mgls_poll()) */
+#if MGLS_ENABLE_WIFI
+	uint16_t wifi_base;   /* the provision_v2 held for the Wi-Fi step: its text's offset in rx */
+	uint16_t wifi_hold;   /* where in rx its fields are kept, right before its text; 0: nothing held */
+	uint8_t wifi_pending; /* reported progress not yet handled */
+	uint8_t wifi_reason;  /* wifi_failed's reason (enum mgls_wifi_reason) */
+	uint32_t wifi_end;    /* when the session's Wi-Fi tries end (MGLS_WIFI_TRIES_MS after its first provision_v2) */
+#endif
 	/* identity strings derived from bd_addr */
 	char id_node[16];
 	char id_mac[18];
@@ -317,8 +462,15 @@ typedef struct mgls {
 	uint8_t last_status;
 	uint8_t prompted;   /* prompt_at holds this connection's last dismissed re-setup prompt (may_prompt()) */
 	uint8_t refused;    /* mgls_init() refused the config (MGLS_E_CONFIG): every hello gets error_pairing_unavailable */
+	uint8_t lost;       /* a record couldn't go out: its drop is due, and nothing moves or cancels it */
+#if MGLS_ENABLE_WIFI
+	uint8_t wifi_op;    /* what wifi_tok names now (none, the Wi-Fi step's join or a scan), or auth_failed's drop due */
+#endif
 	uint16_t conn;      /* the connection followed (mgls_conn_*(); 0 with the plain calls) */
 	uint32_t prompt_at; /* when it was dismissed */
+#if MGLS_ENABLE_WIFI
+	uint32_t wifi_tok;  /* the last join's or scan's token (a counter: a token never comes back) */
+#endif
 } mgls_t;
 
 /* ---- API ---------------------------------------------------------------- */
@@ -336,6 +488,11 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 /* Once at boot. cfg must stay valid (const, in flash) for the lifetime. MGLS_OK, or MGLS_E_CONFIG when a required
  * hook is missing (set_up; may_prompt in a release build): the core then fails closed (every pairing_client_hello
  * gets error_pairing_unavailable in plaintext, nothing shows) and the board's self-test must stop on it. */
+#if MGLS_ENABLE_WIFI
+/* The option changes mgls_t and mgls_config_t: under its own name a Wi-Fi build's mgls_init() links only with
+ * sources built with the option too. */
+#define mgls_init mgls_init_wifi
+#endif
 int mgls_init(mgls_t *s, const mgls_config_t *cfg);
 
 #if !MGLS_RELEASE
@@ -364,8 +521,9 @@ void mgls_disconnected(mgls_t *s);
  * mgls_connected(), mgls_disconnected(), mgls_mtu_changed() and mgls_rx() (which are connection 0), with
  * notify_to set. The core follows one connection, mgls_conn(): the first that connects, or another whose write
  * comes while no setup runs on the one followed. While one runs there (from its pairing_ready until its session
- * ends, a prompt included), a write from another connection is answered error_operation_in_progress in plaintext at
- * a message's first write and changes nothing: only a hello on the prompt's own connection takes the prompt over.
+ * ends, a prompt included, and from a record that couldn't go out until its drop; with the Wi-Fi option also from
+ * auth_failed until its drop), a write from another connection is answered error_operation_in_progress in plaintext
+ * at a message's first write and changes nothing: only a hello on the prompt's own connection takes the prompt over.
  * disconnect() and mgls_read_status() are about mgls_conn(). */
 void mgls_conn_connected(mgls_t *s, uint16_t conn, uint32_t now_ms);
 void mgls_conn_disconnected(mgls_t *s, uint16_t conn);
@@ -451,7 +609,14 @@ size_t mgls_read_status(const mgls_t *s, char *out, size_t cap);
 
 /* Ends any session at once and gives the workspace back (wiped): before a
  * media stream needs the lent RAM (after a setup, once mgls_idle()), or at a
- * factory reset. A notification still queued is dropped. */
+ * factory reset. A notification still queued is dropped, and with it a drop
+ * that was to follow it. A lost record's drop and auth_failed's still come,
+ * whatever the connections do: mgls_idle() stays false until they have. A
+ * drop already set for the connection (after a record that didn't open, or
+ * an unpaired that went out) comes while that connection stays the one
+ * followed: another connection's write that takes the core cancels it. One
+ * that belongs to the session it ends (after error_storage, or a timeout's
+ * or a dismiss's status) ends with that session. */
 void mgls_abort(mgls_t *s);
 
 /* Advertising (contract 2): the manufacturer flags byte, and a whole Link
@@ -468,6 +633,38 @@ size_t mgls_adv_build(uint8_t *out, size_t cap, bool set_up);
  * takes 2 + length bytes, so the name can be at most 29 chars (a model of up
  * to 11 chars) and a 22-char name leaves 7 bytes for other elements. */
 size_t mgls_format_name(char *out, size_t cap, const char *model, const uint8_t bd_addr[6]);
+
+#if MGLS_ENABLE_WIFI
+/* The Wi-Fi step's progress, with wifi_join()'s token, from the core's context; it goes out from the next
+ * mgls_poll(). A token that isn't the running step's (an earlier join's or a scan's, or the session ended) is
+ * ignored. */
+void mgls_wifi_progress(mgls_t *s, uint32_t token, enum mgls_wifi_progress p);
+/* As mgls_wifi_progress(MGLS_WIFI_FAILED), with the reason wifi_failed carries (protocols/README.md). */
+void mgls_wifi_failed(mgls_t *s, uint32_t token, enum mgls_wifi_reason reason);
+
+/* One network a scan heard. ssid: its name's bytes as the beacon carries them (ssid_len of them, no NUL needed);
+ * secure: it asks for a password (false for an open or OWE network). */
+typedef struct mgls_wifi_ap {
+	const char *ssid;
+	uint8_t ssid_len;
+	int8_t rssi; /* dBm */
+	bool secure;
+} mgls_wifi_ap_t;
+
+/* mgls_wifi_scan_result()'s failures. */
+#define MGLS_E_STALE (-1) /* not the live scan (a newer one, the Wi-Fi step or the session's end made the token stale,
+			   * or it was answered already): nothing changes */
+#define MGLS_E_SEAL  (-3) /* the live scan, its token now spent, but its list couldn't be sealed: the session ends */
+
+/* A wifi_scan's answer, with wifi_scan()'s token: the n networks heard, strongest first. The core writes them,
+ * names escaped as JSON strings, into {"type":"wifi_scan_result","networks":[{"ssid":"..","rssi":-50,"secure":true},
+ * ...]}, sent encrypted: in this order while the array fits MGLS_WIFI_SCAN_MAX bytes, leaving out a name
+ * provision_v2 couldn't send back (empty, over 32 bytes, not UTF-8, or with a NUL byte). aps NULL or n 0: an empty
+ * list. MGLS_OK queued (the scan is answered: its token is spent; if it then can't go out, notify() < 0, the session
+ * ends); MGLS_AGAIN a notification is still going out (call again after the next mgls_poll()); MGLS_E_STALE or
+ * MGLS_E_SEAL (above). */
+int mgls_wifi_scan_result(mgls_t *s, uint32_t token, const mgls_wifi_ap_t *aps, size_t n);
+#endif
 
 #if defined(MGLS_ENABLE_SIMULATED_PRESS)
 /* Bench builds only (a console ">pair.confirm"): as mgls_press_key(s, MGLS_KEY_OTHER). */
