@@ -862,6 +862,8 @@ class Wg1200DualbootTest(unittest.TestCase):
             # Signed with two keys (a key rotation): the unit may trust only the second.
             "Muse, its second signature block cut": (two_keys[:-0x1000 + 1216 + 600] + b"\xff" * (0x1000 - 1816),
                                                      False),
+            # Cut right after the first block's CRC: its padding and the second block are erased.
+            "Muse, cut after its first block's CRC": (two_keys[:-0x1000 + 1200] + b"\xff" * (0x1000 - 1200), False),
             "Muse signed with two keys": (two_keys, True),
             "Muse without a signature block": (app_image("muse-gadget", b"muse" * 0x4000), False),
             "Muse, whole": (whole, True),

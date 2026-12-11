@@ -249,7 +249,9 @@ Settings > Devices > Developer mode).
   ```
   `boot-muse` switches only when `ota_1` holds a whole Muse Gadget image, its
   signature block included (a write cut in its last sector leaves it part erased,
-  and the app stops at startup without it).
+  and the app stops at startup without it). An image signed with two keys whose
+  first block was written whole and second lost whole looks like a one-key
+  image; a unit that trusts only the second key still refuses to boot it.
 
 ### Boot check in QEMU
 

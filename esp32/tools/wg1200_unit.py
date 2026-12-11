@@ -50,7 +50,8 @@ MUSE_PROJECT = "muse-gadget"
 ESP32_S3_CHIP_ID = 9   # esp_image_header_t chip_id
 # Secure Boot V2's signature sector follows the image at its next 4 KB boundary: up to
 # three blocks (ets_secure_boot_signature_t: magic, version, the image's digest, RSA key,
-# signature, then a CRC of the 1196 bytes before it), one per signing key, erased after.
+# signature, a CRC of the 1196 bytes before it, then 16 zero bytes), one per signing
+# key, erased after.
 SIGNATURE_ALIGN, SIGNATURE_BLOCK, SIGNATURE_CRC_AT, SIGNATURE_BLOCKS = 0x1000, 1216, 1196, 3
 NO_SIGNATURE = "it has no signature block"
 
@@ -210,6 +211,8 @@ def signature_problem(image: bytes) -> str | None:
             return f"{which} isn't a Secure Boot V2 RSA block"
         if struct.unpack_from("<I", block, SIGNATURE_CRC_AT)[0] != binascii.crc32(block[:SIGNATURE_CRC_AT]):
             return f"{which} is incomplete or damaged (its CRC doesn't match)"
+        if block[SIGNATURE_CRC_AT + 4:] != bytes(SIGNATURE_BLOCK - SIGNATURE_CRC_AT - 4):
+            return f"{which} is incomplete (its padding after the CRC isn't written)"
         if block[4:36] != digest:
             return f"{which} is for other contents"
     return None

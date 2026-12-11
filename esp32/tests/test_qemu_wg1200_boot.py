@@ -263,6 +263,7 @@ class AppImageTest(unittest.TestCase):
             # Signed with two keys: the unit may trust only the second.
             "its second block cut": app_image(signed=True, keys=2)[:block_at + 1216 + 600].ljust(len(signed), b"\xff"),
             "a file cut between its blocks": app_image(signed=True, keys=2)[:block_at + 1216],
+            "cut after its first block's CRC": app_image(signed=True, keys=2)[:block_at + 1200].ljust(len(signed), b"\xff"),
             "its first block erased, not its second": (signed[:block_at] + b"\xff" * 1216
                                                        + app_image(signed=True, keys=2)[block_at + 1216:]),
         }
