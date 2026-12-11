@@ -234,7 +234,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
 
     async def invoke(audio, source):
         current_state, current_pairing = config.pairing_state()
-        if current_state not in (config.VALID, config.INVALID) or not current_pairing.get("access_token"):
+        if (current_state not in (config.VALID, config.INVALID) or not current_pairing
+                or not current_pairing.get("access_token")):
             raise ConnectionError("paired device credentials are no longer available")
         # This call's pairing names the id its tokens are for (a pair --force
         # meanwhile may have replaced the one this command started with).

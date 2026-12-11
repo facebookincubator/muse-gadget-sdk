@@ -240,7 +240,8 @@ def save_pairing(record: dict, directory: Path | None = None) -> None:
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
         if _owned(directory):   # elsewhere the file isn't this package's
-            delete_json(REJECTED_FILE, directory)
+            with contextlib.suppress(OSError):   # a stale mark names the old pairing, never this one
+                delete_json(REJECTED_FILE, directory)
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
@@ -290,7 +291,7 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
         except OSError:
             return UNCLEAR, None
         try:
-            record = json.loads(raw)
+            record = json.loads(raw.decode("utf-8"))   # as load_json reads it
         except ValueError:   # empty, partial, not UTF-8
             return INVALID, None
         # A record after all: the first read failed, so what it holds can't be told.

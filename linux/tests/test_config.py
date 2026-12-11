@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 from pathlib import Path
 
@@ -284,3 +285,25 @@ def test_a_reader_racing_the_cleanup_never_takes_the_removed_pairing_for_valid(t
     assert config.pairing_state()[0] in (config.REJECTED, config.GONE)
     assert raced
 
+
+def test_a_pairing_file_that_starts_with_a_byte_order_mark_holds_no_record(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    (tmp_path / "state" / config.PAIRING_FILE).write_bytes(b"\xef\xbb\xbf" + json.dumps(_a_pairing()).encode())
+    assert config.pairing_state() == (config.INVALID, None)
+
+
+def test_a_stale_mark_that_won_t_go_doesn_t_fail_a_new_pairing(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    old = _a_pairing()
+    config.save_json(config.PAIRING_FILE, old)
+    config.mark_rejected(old)
+    real_delete = config.delete_json
+
+    def stuck(name, *args, **kwargs):
+        if name == config.REJECTED_FILE:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_delete(name, *args, **kwargs)
+    monkeypatch.setattr(config, "delete_json", stuck)
+    config.save_pairing({**old, "access_token": "new"})
+    assert config.pairing_state() == (config.VALID, {**old, "access_token": "new"})

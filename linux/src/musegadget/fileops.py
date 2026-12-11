@@ -509,18 +509,18 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
 def _aliases(tail: str, verdicts: dict, before: dict | None = None, folds: bool | None = None) -> list:
     """The names the filesystem takes for this write's: the same entry, or one
     that can't be told, under a name that folds to this one (a file moved onto
-    another write's name isn't that write's); none in a directory that keeps
-    names differing in case apart (``folds`` False). With ``before`` (the
-    verdicts before publishing), one found different there stays different,
-    one found the same stays the same, and only what couldn't be told then
-    goes by ``verdicts``."""
-    if folds is False:
-        return []
+    another write's name isn't that write's); on a directory that keeps names
+    differing in case apart (``folds`` False), none that differs in ASCII case
+    alone. With ``before`` (the verdicts before publishing), one found
+    different there stays different, one found the same stays the same, and
+    only what couldn't be told then goes by ``verdicts``."""
     try:
         before = before or {}
         found = []
         for name in dict.fromkeys([*before, *verdicts]):
             if caseless(name) != caseless(tail) or before.get(name) is False:
+                continue
+            if folds is False and _ascii_fold(name) == _ascii_fold(tail):   # case alone: another entry here
                 continue
             if before.get(name) is True or (name in verdicts and verdicts[name] is not False):
                 found.append(name)
@@ -647,8 +647,8 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     mode = 0o644 & ~umask
     if request.get("overwrite", True):   # without overwrite, nothing is there to keep
         try:
-            replaced = os.stat(tail, dir_fd=parent)
-            if stat.S_ISREG(replaced.st_mode):   # a directory's bits aren't a file's
+            replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid():   # only this account's own file's
                 mode = stat.S_IMODE(replaced.st_mode) & 0o777
         except OSError as exc:
             if exc.errno in _MAY_PASS:

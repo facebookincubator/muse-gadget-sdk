@@ -1348,6 +1348,45 @@ def test_overwriting_a_path_that_is_a_directory_never_gives_the_file_its_mode(tm
     assert 0o755 not in modes
 
 
+def test_an_overwrite_takes_no_mode_from_a_planted_symlink(tmp_path, umask022):
+    (tmp_path / "elsewhere").write_bytes(b"theirs")
+    os.chmod(tmp_path / "elsewhere", 0o666)
+    (tmp_path / "target").symlink_to(tmp_path / "elsewhere")
+    assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
+    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o644
+
+
+def test_an_overwrite_takes_no_mode_from_another_account_s_file(tmp_path, monkeypatch, umask022):
+    (tmp_path / "target").write_bytes(b"theirs")
+    os.chmod(tmp_path / "target", 0o666)
+    real_stat = os.stat
+
+    def theirs(path, *args, **kwargs):   # planted by another account
+        info = real_stat(path, *args, **kwargs)
+        if path == "target":
+            return os.stat_result((*info[:4], info.st_uid + 1, *info[5:10]))
+        return info
+    monkeypatch.setattr(fileops.os, "stat", theirs)
+    assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
+    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o644
+
+
+def test_a_unicode_form_alias_on_a_case_sensitive_normalizing_directory_is_still_found(tmp_path, monkeypatch):
+    # Case-sensitive but normalizing (ZFS formD): the decomposed name is the
+    # composed one's entry, which the identity shows.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: False)
+    nfc, nfd = "Caf\u00e9", "Cafe\u0301"
+    (tmp_path / nfc).write_bytes(b"there")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat = os.stat
+
+    def normalizing(path, *args, **kwargs):
+        return real_stat(nfc if path == nfd else path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", normalizing)
+    result = fileops.write({**request_for(tmp_path / nfc, overwrite=True), fileops.VARIANTS: [[here, nfd]]})
+    assert result["complete"] and result[fileops.ALIASES] == [nfd]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
