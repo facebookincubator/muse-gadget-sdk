@@ -175,7 +175,7 @@ class HandoverTest(unittest.TestCase):
             c_file.write_text(source)
             r = subprocess.run(
                 [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", *sanitizer_flags(), "-g",
-                 "-I", str(ROOT / "components/muse_gadget_ble/include"), "-I", str(ROOT.parent / "xplat/mg_ble_core/include"),
+                 "-I", str(ROOT.parent / "xplat/mg_ble_core/include"),
                  "-I", str(ROOT.parent / "protocols"),
                  str(c_file), "-o", str(binary)],
                 capture_output=True, text=True)
