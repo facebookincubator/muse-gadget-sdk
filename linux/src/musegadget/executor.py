@@ -22,21 +22,24 @@ the device credentials. A command gets exactly the access that account has.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
 import pwd
+import queue
 import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Iterable
 
-from musegadget import __version__, device_guide, reaper
+from musegadget import __version__, device_guide, fileops, reaper
 from musegadget.commands import DropInCommand, InvalidCommand
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, DeviceDescription, MAX_CONTROL_MESSAGE_BYTES,
@@ -57,6 +60,37 @@ READ_SLICE_S = 0.01
 # room for the JSON envelope and escaping.
 MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# One write chunk at a time: two at once could append to a file the other has
+# just hashed or published.
+_FILE_WRITES = threading.Lock()
+# The executor's generation when the running command's session began, set by
+# the session's callback (Service): whatever the command waits for after that,
+# a write it carries touches nothing of a later owner's. None outside one.
+ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None)
+# Writes in progress kept at once (a record each, nothing held open); past
+# that the oldest is let go of.
+_MAX_UPLOADS = 64
+_CLOSE_S = 60.0   # close() waits this long at most for the files to go
+_NO_REPLY = "_no_reply"   # in file_op's result: the child said nothing (it died, or was killed)
+_WRITE_WAIT_S = 5.0   # a chunk waits this long at most for the write before it, then is refused to be sent again
+
+
+def _upload_key(path) -> str | None:
+    """The table key for a write's path: spellings of the same path that differ
+    only in repeated separators or ``.`` components are one write, as they
+    named one partial file before. Nothing is resolved: a symlink or ``..``
+    keeps its own spelling."""
+    if not isinstance(path, str):
+        return None
+    if not path.startswith("/"):
+        return path   # refused by the child
+    return "/" + "/".join(part for part in path.split("/") if part not in ("", "."))
+
+
+def _never_started(exc: BaseException) -> bool:
+    """Whether a failed chunk's child never started (it couldn't be made, or
+    its gate refused), so nothing was written."""
+    return isinstance(exc, (reaper.SpawnRefused, reaper.SpawnFailed))
 
 COMMAND_SPECS = {
     "system.run": {
@@ -143,6 +177,17 @@ class Executor:
         self._drop_ins = {c.name: c for c in drop_ins
                           if c.name not in COMMAND_SPECS and c.name != device_guide.COMMAND}
         self.drop_ins = dict(self._drop_ins)
+        # Writes in progress, by path: which file each is (fileops.UPLOAD),
+        # nothing held open. Guarded against release() from other threads.
+        self._uploads: dict = {}
+        self._table = threading.Lock()
+        self._generation = 0   # one more at each release (an owner change)
+        # Writes let go of, whose files one background worker removes.
+        self._drops: queue.Queue = queue.Queue()
+        self._dropper: threading.Thread | None = None
+        # The service's check, asked right before a write's child starts, that
+        # the write's owner is still the device's (Service sets it).
+        self.owner_check = None
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -173,12 +218,32 @@ class Executor:
         self.drop_ins = admitted
         return specs
 
-    def run(self, command: str, params: dict, timeout_ms: int | None = None) -> dict:
+    @property
+    def generation(self) -> int:
+        """One more at each owner change (release)."""
+        with self._table:
+            return self._generation
+
+    def run(self, command: str, params: dict, timeout_ms: int | None = None, *,
+            generation: int | None = None) -> dict:
+        """Run one command; ``generation`` is the executor's when the command
+        was admitted (by default ADMITTED, set for each session's commands)."""
+        if generation is None:
+            generation = ADMITTED.get()
         try:
             if command == "system.run":
                 return self.system_run(params, timeout_ms)
-            if command in ("file.read", "file.write"):
-                return self.file_op(command.split(".")[1], params)
+            if command == "file.read":
+                return self.file_op("read", params)
+            if command == "file.write":
+                # Bounded, so writes queued behind one that hangs give their
+                # command slots back instead of holding every one.
+                if not _FILE_WRITES.acquire(timeout=_WRITE_WAIT_S):
+                    return error("another write is in progress; send the chunk again")
+                try:
+                    return self._write_chunk(params, generation)
+                finally:
+                    _FILE_WRITES.release()
             if command == "device.health":
                 return ok(device_health())
             if command in self.drop_ins:
@@ -289,30 +354,217 @@ class Executor:
                 if pipe is not None:
                     pipe.close()
 
-    def file_op(self, op: str, params: dict) -> dict:
+    def file_op(self, op: str, params: dict, options: dict | None = None, gate=None,
+                timeout: float = 60) -> dict:
         request = json.dumps({**params, "op": op})
-        options = self._child_options()
-        # The child runs with a scrubbed env and cwd="/", so it can only
-        # import musegadget.fileops when the package happens to be
-        # installed into sys.executable's environment. When the service
-        # runs from a source tree (a checkout, an embedded port) it is
-        # not, and every file operation dies with ModuleNotFoundError
-        # before reading the request. Put the package's parent directory
-        # on the child's PYTHONPATH so the child can always import the
-        # same package this process is running.
+        options = options if options is not None else self._child_options()
+        # The child runs in isolated mode (-I): the account's own Python
+        # startup files (user site-packages, a .pth file there) and PYTHON*
+        # variables don't run in it, so nothing the account wrote decides
+        # what the child does. It imports musegadget.fileops from the
+        # package this process is running, wherever that is (an installed
+        # package, a checkout, an embedded port).
         package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = dict(options.get("env") or {})
-        existing = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = package_root + (os.pathsep + existing if existing else "")
-        options["env"] = env
+        launch = ("import sys; sys.path.insert(0, %r); "
+                  "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
-            [sys.executable, "-m", "musegadget.fileops"], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", **options,
+            [sys.executable, "-I", "-c", launch], input=request.encode(),
+            capture_output=True, timeout=timeout, cwd="/", gate=gate, **options,
         )
         try:
             return json.loads(proc.stdout)
         except json.JSONDecodeError:
-            return error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed")
+            return {**error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed"), _NO_REPLY: True}
+
+    # -- Writes in progress ---------------------------------------------------
+
+    def _write_chunk(self, params: dict, admitted: int | None) -> dict:
+        key = _upload_key(params.get("path"))
+        request = {k: v for k, v in params.items() if k != fileops.UPLOAD}   # Muse's own never stands in
+        try:   # as the child reads it: "0" starts a write too
+            first = int(params.get("offset") or 0) == 0
+        except (TypeError, ValueError):
+            first = False   # the child refuses it
+        with self._table:
+            if admitted is not None and admitted != self._generation:
+                # Admitted for the last owner (a command still running after
+                # an unpair): nothing of it touches the next owner's writes.
+                return error("the device's owner changed; start the write again at offset 0")
+            current = self._uploads.get(key)
+            generation = self._generation
+        request.pop(fileops.NAME, None)
+        if not first:
+            if current is None:
+                return error(fileops.NO_WRITE)
+            request[fileops.UPLOAD] = current
+        else:
+            if self._drops.qsize() >= _MAX_UPLOADS:
+                self._start_dropper()   # one that couldn't start before
+                if self._drops.qsize() >= _MAX_UPLOADS:   # removals stalled (a hung mount): no more files for now
+                    return error("cleanup backlog; send the chunk again")
+            # Its name is chosen here, so a first chunk that fails unseen can still be removed.
+            request[fileops.NAME] = fileops.new_name()
+        # Everything that can take time (the account's groups can come from a
+        # directory service) before the last check, which the reaper asks
+        # right before the child starts: an owner change meanwhile starts none.
+        options = self._child_options()
+        # The owner check reads the state directory: here, after every wait
+        # but the spawn's own, never under the process-wide spawn lock, where
+        # a stalled mount would hold up every child. The gate under it checks
+        # only the generation the check bumps when the owner is gone.
+        check = self.owner_check
+        if admitted is not None and check is not None and not check(admitted):
+            return error("the device's owner couldn't be confirmed; send the chunk again")
+        gate = None if admitted is None else (lambda: self.generation == admitted)
+        unknown = {"dir": "", "name": request.get(fileops.NAME), "file": None, "path": params.get("path")}
+        try:
+            result = self.file_op("write", request, options, gate)
+        except Exception as exc:
+            if not first and not _never_started(exc):
+                self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
+            elif first and not _never_started(exc):
+                self._drop_later([unknown])   # stopped before saying which file it made
+                if params.get("final"):
+                    self._retire(key, generation, os.path.basename(params["path"]))
+            raise
+        if not isinstance(result, dict):
+            return error("file operation failed")
+        no_reply = result.pop(_NO_REPLY, False)
+        retry = result.pop(fileops.RETRY, False)
+        published = result.pop(fileops.PUBLISHED, False)   # published, then an error after it
+        published = result.pop(fileops.MAYBE, False) or published   # or perhaps: retired over all the same
+        payload = result.get("payload")
+        record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
+        payload = payload if isinstance(payload, dict) else {}
+        left = payload.pop(fileops.LEFT, False)   # published, but its own name is still there
+        if first and no_reply:
+            self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
+            if params.get("final"):
+                self._retire(key, generation, os.path.basename(params["path"]))
+        if first and (result.get("ok") or published):
+            gone = []
+            with self._table:
+                if self._generation == generation:
+                    replaced = self._uploads.pop(key, None)   # a new write takes over the path
+                    if replaced is not None:
+                        gone.append(replaced)
+                    if record is not None:
+                        # ... under any spelling: the same name in the same directory
+                        # (a symlinked parent, say), as the child found them.
+                        target = (record.get("parent"), os.path.basename(params["path"]))
+                        for other in [k for k, u in self._uploads.items()
+                                      if (u.get("parent"), os.path.basename(u["path"])) == target]:
+                            # removed through this path: the same directory, as the child found it
+                            gone.append({**self._uploads.pop(other), "path": params["path"]})
+                        if payload.get("complete") is False:   # written in one chunk: nothing to keep
+                            self._uploads[key] = {**record, "path": params["path"]}
+                        while len(self._uploads) > _MAX_UPLOADS:
+                            gone.append(self._uploads.pop(next(iter(self._uploads))))
+                elif record is not None and payload.get("complete") is False:
+                    gone.append({**record, "path": params["path"]})   # started before an owner change: nobody's
+            if left and record is not None:
+                gone.append({**record, "path": params["path"]})
+            self._drop_later(gone)
+        elif not first and not retry and (params.get("final") or not result.get("ok")):
+            # Published, or over: the child removed its file, or, if it died
+            # without a word, the removal makes sure. Refused before writing
+            # (a wrong offset, bad data): it can be sent again.
+            self._let_go(key, current, drop=left or not result.get("ok"))
+        return result
+
+    def _retire(self, key, generation: int, basename: str) -> None:
+        """A final first chunk whose child said nothing may have published: an
+        older write of the same path can't be let finish over it, nor, not
+        knowing the directory the child found, one of the same name under
+        another spelling (any directory: it starts again)."""
+        with self._table:
+            if self._generation != generation:
+                return
+            old = [self._uploads.pop(k) for k, u in list(self._uploads.items())
+                   if k == key or os.path.basename(u["path"]) == basename]
+        self._drop_later(old)
+
+    def _let_go(self, key, upload: dict, drop: bool = True) -> None:
+        with self._table:
+            if self._uploads.get(key) is not upload:
+                return
+            del self._uploads[key]
+        if drop:
+            self._drop_later([upload])
+
+    def release(self, only: int | None = None) -> None:
+        """Let go of every write in progress at once (an owner change): they
+        leave this executor now, and their files are removed in the
+        background, so nothing waits on the disk. With ``only``, only while
+        the generation still is that one: a late check doesn't undo a newer
+        owner's writes."""
+        with self._table:
+            if only is not None and self._generation != only:
+                return
+            old, self._uploads = self._uploads, {}
+            self._generation += 1
+        self._drop_later(list(old.values()))
+
+    def close(self, wait: bool = True) -> None:
+        """Let go of every write in progress and remove their files; with
+        ``wait``, until they are removed (_CLOSE_S at most)."""
+        if not wait:
+            self.release()
+            return
+        deadline = time.monotonic() + _CLOSE_S
+        self.release()   # first: a chunk in flight can no longer start its child
+        # Then it finishes, so whatever it leaves is let go of too, before the
+        # removals are waited for.
+        if _FILE_WRITES.acquire(timeout=_CLOSE_S):
+            _FILE_WRITES.release()
+        self._start_dropper()   # one that couldn't start before
+        with self._drops.all_tasks_done:
+            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks,
+                                                timeout=max(0.0, deadline - time.monotonic()))
+
+    def _drop_later(self, uploads: list) -> None:
+        """Queue writes let go of for the worker, which removes their files off
+        the write path; started if none is running."""
+        for upload in uploads:
+            self._drops.put(upload)
+        if uploads:
+            self._start_dropper()
+
+    def _start_dropper(self) -> None:
+        if self._drops.empty():
+            return
+        with self._table:
+            if self._dropper is not None:
+                return
+            try:
+                self._dropper = threading.Thread(target=self._drain, daemon=True)
+                self._dropper.start()
+            except RuntimeError:   # no thread to be had: the next one, or close, removes them
+                self._dropper = None
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                upload = self._drops.get(timeout=1)
+            except queue.Empty:
+                with self._table:   # a write queued after this check starts another worker
+                    if self._drops.empty():
+                        self._dropper = None
+                        return
+                continue
+            try:
+                self._drop(upload)
+            finally:
+                self._drops.task_done()
+
+    def _drop(self, upload: dict) -> None:
+        try:
+            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload})
+        except Exception as exc:  # noqa: BLE001 - cleanup must not end the worker
+            log.warning("couldn't remove an unfinished write (%s)", type(exc).__name__)
+            return
+        if not (isinstance(result, dict) and result.get("ok")):
+            log.warning("couldn't remove an unfinished write")
 
 
 def _read_available(pipe, deadline: float) -> tuple[bytes, bool]:

@@ -168,3 +168,28 @@ def test_start_child_reaper_only_when_pid1(monkeypatch):
         if reaper._reaper is not None:
             reaper._reaper.stop()
             reaper._reaper = None
+
+
+def test_a_killed_child_that_doesn_t_go_is_left_after_a_bound(monkeypatch):
+    # A child stuck in the kernel (uninterruptible I/O) after its kill: run()
+    # gives up waiting for it, and the caller's timeout still comes back.
+    import subprocess
+    import time
+
+    monkeypatch.setattr(reaper, "KILLED_WAIT_S", 0.3)
+    real_communicate = subprocess.Popen.communicate
+    calls = []
+
+    def stuck(self, input=None, timeout=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        if len(calls) == 2:   # after the kill: it doesn't go
+            time.sleep(timeout if timeout is not None else 2)
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return real_communicate(self, input, timeout)
+    monkeypatch.setattr(subprocess.Popen, "communicate", stuck)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        reaper.run(["sleep", "0"], capture_output=True, timeout=1)
+    assert time.monotonic() - started < 3 and calls[1] == 0.3

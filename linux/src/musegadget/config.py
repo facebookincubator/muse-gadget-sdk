@@ -176,13 +176,25 @@ def _owned(directory: Path) -> bool:
 
 
 @contextlib.contextmanager
-def owner_lock(directory: Path | None = None):
-    """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other."""
+def owner_lock(directory: Path | None = None, blocking: bool = True, shared: bool = False):
+    """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other.
+    Without ``blocking``, a lock held elsewhere raises BlockingIOError. ``shared`` is a reader's: the existing
+    lock file, opened read-only (a read-only state directory allows it), locked against those changes only;
+    with no lock file, nothing has changed the pairing under one, and nothing is locked."""
     directory = directory or state_dir()
-    _make_dir(directory)
-    fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    if shared:
+        try:
+            fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDONLY)
+        except FileNotFoundError:
+            yield
+            return
+        mode = fcntl.LOCK_SH
+    else:
+        _make_dir(directory)
+        fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        mode = fcntl.LOCK_EX
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)   # and with it the lock

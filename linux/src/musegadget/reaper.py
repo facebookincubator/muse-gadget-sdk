@@ -36,6 +36,7 @@ because it is always empty.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -84,6 +85,9 @@ def drain_children() -> int:
         reaped += 1
 
 
+KILLED_WAIT_S = 5.0   # how long run() waits for a child it killed before leaving it to be reaped
+
+
 class ChildReaper:
     """Polls for exited children and reaps them into the status stash."""
 
@@ -112,14 +116,33 @@ class ChildReaper:
             self._stop.wait(self._interval)
 
 
+class SpawnRefused(RuntimeError):
+    """A ReapingPopen's gate said no: no child was started."""
+
+
+class SpawnFailed(OSError):
+    """run() couldn't start the child at all (no process, no interpreter):
+    nothing of it ran."""
+
+
 class ReapingPopen(subprocess.Popen):
-    """A Popen whose exit status may already have been reaped and stashed."""
+    """A Popen whose exit status may already have been reaped and stashed.
+
+    ``gate``, if given, is called under the reaper's lock right before the
+    child starts; a false answer raises SpawnRefused instead (whatever the
+    caller waited for until then, it is asked last)."""
+
+    def __init__(self, *args, gate=None, **kwargs):
+        self._gate = gate
+        super().__init__(*args, **kwargs)
 
     def _execute_child(self, *args, **kwargs):
         # A stashed status for this pid belongs to an earlier process that
         # had it. Start the child under the lock, so the reaper can't stash
         # the new child's status before that stale entry is dropped.
         with _lock:
+            if self._gate is not None and not self._gate():
+                raise SpawnRefused("not started")
             super()._execute_child(*args, **kwargs)
             _statuses.pop(self.pid, None)
 
@@ -149,7 +172,7 @@ class ReapingPopen(subprocess.Popen):
 
 
 def run(*popenargs, timeout=None, check=False, input=None,
-        capture_output=False, **kwargs) -> subprocess.CompletedProcess:
+        capture_output=False, gate=None, **kwargs) -> subprocess.CompletedProcess:
     """Drop-in for subprocess.run that survives the reaper.
 
     subprocess.run builds a plain Popen, whose wait would miss a status
@@ -169,18 +192,33 @@ def run(*popenargs, timeout=None, check=False, input=None,
         if kwargs.get("stdin") is not None:
             raise ValueError("stdin and input arguments may not both be used.")
         kwargs["stdin"] = subprocess.PIPE
-    with ReapingPopen(*popenargs, **kwargs) as proc:
+    try:
+        proc = ReapingPopen(*popenargs, gate=gate, **kwargs)
+    except OSError as exc:
+        raise SpawnFailed(exc.errno, exc.strerror, exc.filename) from exc
+    # Not `with proc`, whose exit waits without a bound: a killed child stuck
+    # in the kernel (uninterruptible I/O) is left to be reaped later.
+    try:
         try:
             stdout, stderr = proc.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
-            stdout, stderr = proc.communicate()
+            try:
+                stdout, stderr = proc.communicate(timeout=KILLED_WAIT_S)
+            except subprocess.TimeoutExpired:
+                stdout = stderr = None
             raise subprocess.TimeoutExpired(
                 proc.args, timeout, output=stdout, stderr=stderr)
         except BaseException:
             proc.kill()
-            proc.wait()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=KILLED_WAIT_S)
             raise
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
     result = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     if check and result.returncode:
         raise subprocess.CalledProcessError(
