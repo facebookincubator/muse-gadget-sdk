@@ -1482,6 +1482,22 @@ def test_a_late_link_error_after_a_consumer_took_the_file_leaves_its_mode(tmp_pa
     assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o640
 
 
+def test_a_failed_rename_after_a_backup_linked_the_file_leaves_the_backup_whole(tmp_path, monkeypatch, umask022):
+    target, backup = tmp_path / "out", tmp_path / "backup"
+    target.write_bytes(b"old")
+    target.chmod(0o644)
+
+    def backed_up_then_full(src, dst, *args, src_dir_fd=None, **kwargs):
+        os.link(src, backup, src_dir_fd=src_dir_fd, follow_symlinks=False)   # a backup tool, meanwhile
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    monkeypatch.setattr(fileops.os, "replace", backed_up_then_full)
+    with pytest.raises(fileops.FileOpError, match="from the start") as raised:
+        fileops.write(request_for(target, overwrite=True))
+    assert not isinstance(raised.value, fileops.NotWritten)
+    assert backup.read_bytes() == b"contents" and stat.S_IMODE(backup.stat().st_mode) == 0o644
+    assert target.read_bytes() == b"old" and not leftovers(tmp_path)
+
+
 def test_the_alias_check_never_looks_up_a_name_that_can_t_be_this_one_s(tmp_path, monkeypatch):
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
     real_stat, looked = os.stat, []

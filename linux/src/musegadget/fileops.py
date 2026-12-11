@@ -652,7 +652,12 @@ def _roll_back(directory: int, record: dict, offset: int, exc: OSError, held: li
     """Undo a chunk that failed after its first byte: the write is as before
     it. Its mode goes back to 0600 through the chunk's own descriptor first
     (the publication mode may not let even its owner write, 0444), then a
-    writer of its own, by name and checked, truncates it."""
+    writer of its own, by name and checked, truncates it. Only while the file
+    has no other name (a backup's link): otherwise the write ends untouched."""
+    linked = FileOpError(f"chunk not written ({type(exc).__name__}) and the file has another name; "
+                         "send the write again from the start")
+    if held and not _only_its_own(held[0]):
+        raise linked from None
     try:
         for fd in held:
             os.fchmod(fd, 0o600)
@@ -660,6 +665,8 @@ def _roll_back(directory: int, record: dict, offset: int, exc: OSError, held: li
         try:
             if _identity(os.fstat(writer)) != record["file"]:
                 raise OSError(errno.ESTALE, "not the write's file")
+            if not _only_its_own(writer):
+                raise linked
             os.fchmod(writer, 0o600)
             os.ftruncate(writer, offset)
         finally:
