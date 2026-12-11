@@ -1475,6 +1475,45 @@ def test_a_read_only_state_directory_still_lets_writes_through(tmp_path, monkeyp
     assert (files / "f").read_bytes() == b"hihi"
 
 
+def test_a_removed_pairing_whose_cleanup_fails_is_never_connected_with_again(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    sessions, sleeps = [], []
+
+    def read_only(*args, **kwargs):   # the state mount is read-only: the pairing can't go
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def session(vm, current):
+            sessions.append(current)
+            return Outcome.UNPAIRED, 0.0   # the Muse removed the device
+
+        async def sleep(delay):
+            sleeps.append(delay)
+            if len(sleeps) == 3:
+                service.stop()
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        monkeypatch.setattr(config, "forget_owner", read_only)
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert len(sessions) == 1 and config.load_json(config.PAIRING_FILE) is not None
+
+
+def test_a_pairing_there_but_not_read_counts_as_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "load_json", lambda name, *args, **kwargs: None)   # an I/O error, read as nothing
+    assert service_module._still(pairing)
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

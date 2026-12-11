@@ -975,6 +975,42 @@ def test_a_reservation_that_can_t_be_freed_ends_the_write_instead_of_promising_a
     assert not isinstance(raised.value, fileops.NotWritten)   # no "send the chunk again"
 
 
+def test_a_reservation_whose_reply_was_lost_doesn_t_promise_a_retry(tmp_path, monkeypatch):
+    fail_link(monkeypatch, errno.EPERM)   # no hard links: the name is reserved, then renamed over
+    real_open = os.open
+
+    def made_then_timed_out(path, flags, *args, **kwargs):
+        if path == "new" and flags & os.O_EXCL:   # the placeholder made, its reply lost
+            os.close(real_open(path, flags, *args, **kwargs))
+            raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", made_then_timed_out)
+    with pytest.raises(fileops.FileOpError, match="reserved") as raised:
+        fileops.write(request_for(tmp_path / "new"))
+    assert not isinstance(raised.value, fileops.NotWritten)   # a retry would only find the name taken
+
+
+def test_a_reserved_rename_that_took_effect_unseen_can_t_be_told(tmp_path, monkeypatch):
+    fail_link(monkeypatch, errno.EPERM)
+    real_replace, real_stat = os.replace, os.stat
+    renamed = []
+
+    def replaced_then_eio(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        renamed.append(True)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    def eio_on_target(path, *args, **kwargs):
+        if renamed and path == "new":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", replaced_then_eio)
+    monkeypatch.setattr(fileops.os, "stat", eio_on_target)
+    with pytest.raises(fileops.MaybePublished):
+        fileops.write(request_for(tmp_path / "new"))
+    assert (tmp_path / "new").read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -577,8 +577,16 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
     try:
         fd = os.open(tail, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     except OSError as exc:
-        if exc.errno in _TRANSIENT:   # nothing made: rolled back for the chunk to be sent again
-            raise _Unpublished(exc, by_link=False) from None
+        if exc.errno in _TRANSIENT:
+            # Its reply may have been lost after the placeholder was made: the
+            # chunk is sent again only once the name is known to be free.
+            try:
+                os.stat(tail, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                raise _Unpublished(exc, by_link=False) from None   # rolled back
+            except OSError:
+                pass
+            raise FileOpError("couldn't tell whether the name was reserved; nothing was published") from None
         raise
     try:
         reserved = os.fstat(fd)
@@ -591,12 +599,19 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
         # chunk is only ever sent again once it is gone: otherwise the retry
         # would find its own reservation in the way.
         try:
-            if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(reserved):
-                os.unlink(tail, dir_fd=parent)
+            held = os.stat(tail, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
-            pass
+            held = None
         except OSError:
-            raise FileOpError("the name reserved for the file couldn't be freed after a failed rename") from None
+            raise _Unsure from None   # what holds the name can't be seen: maybe the write's file
+        if held is not None and _identity(held) == _identity(reserved):
+            try:
+                os.unlink(tail, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            except OSError:   # the reservation still holds the name: nothing published
+                raise FileOpError("the name reserved for the file couldn't be freed after a failed rename") \
+                    from None
         if exc.errno in _TRANSIENT:   # reconciled and, if nothing was published, rolled back
             raise _Unpublished(exc, by_link=False) from None
         raise

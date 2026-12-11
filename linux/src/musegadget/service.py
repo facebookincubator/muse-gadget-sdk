@@ -88,10 +88,13 @@ def _still(pairing: dict) -> bool:
     counts as unchanged: nothing changes on a failed read, and it is read
     again after the wait."""
     try:
-        return config.load_json(config.PAIRING_FILE) == pairing
+        current = config.load_json(config.PAIRING_FILE)
     except OSError as exc:
         log.warning("couldn't read the pairing (%s); trying again", type(exc).__name__)
         return True
+    if current is None and not _pairing_gone():   # there, but not read (an I/O error): unchanged
+        return True
+    return current == pairing
 
 
 def _pairing_gone() -> bool:
@@ -156,6 +159,9 @@ class Service:
     # The pairing the loop last ran with, or rotated to: any other one is
     # another owner (unpaired, paired again, paired after being unpaired).
     _pairing_seen: object = field(default=_UNSEEN, init=False, repr=False)
+    # A pairing the Muse removed or revoked whose cleanup on disk didn't go
+    # through: never connected with again while it is the one saved.
+    _rejected: dict | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -202,6 +208,12 @@ class Service:
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
+            if self._rejected is not None:
+                if pairing == self._rejected:
+                    forget_owner_of(pairing)   # once more; until it goes, nothing connects with it
+                    await self._sleep(UNPAIRED_POLL_S)
+                    continue
+                self._rejected = None
             if not pairing:
                 log.info("not paired; run `musegadget pair` to set up")
                 await self._sleep(UNPAIRED_POLL_S)
@@ -252,6 +264,7 @@ class Service:
                 return
             if outcome is Outcome.UNPAIRED:
                 await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
+                self._rejected = pairing
                 forget_owner_of(pairing)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
@@ -448,6 +461,7 @@ class Service:
             return rotated
         if status == 401:
             await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
+            self._rejected = pairing
             forget_owner_of(pairing)
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
