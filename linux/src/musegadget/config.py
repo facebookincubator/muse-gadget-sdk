@@ -31,6 +31,9 @@ DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
 DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
+# A hash of a pairing the Muse removed or revoked whose cleanup hasn't gone
+# through yet: never connected with again, across restarts. Goes with the owner.
+REJECTED_FILE = "rejected.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
 SDK_TOKEN_FILE = "sdk_token"
 ERROR_REPORT_FILE = "error_report.json"
@@ -167,12 +170,19 @@ def _make_dir(directory: Path) -> None:
 
 
 def _owned(directory: Path) -> bool:
-    """Whether unpairing may sweep the directory: the default one, or one this package made."""
+    """Whether unpairing may sweep the directory: the default one, or one this package made. OSError when
+    that can't be told."""
     try:
         default = directory.resolve() == DEFAULT_STATE_DIR.resolve()
     except OSError:
         default = False
-    return default or (directory / OWNED_MARK_FILE).exists()
+    if default:
+        return True
+    try:   # any error but "not there" is raised: whether it is can't be told
+        os.stat(directory / OWNED_MARK_FILE)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -211,32 +221,124 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, 
     if not directory.is_dir():
         return True
     with owner_lock(directory, blocking=blocking):
-        if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
+        return _forget_locked(directory, pairing)
+
+
+def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = True) -> bool | None:
+    """A pairing the Muse removed or revoked, in one owner transaction: if it is still the one saved, marked
+    (mark_rejected()), so it is never used again across restarts, then its owner forgotten as forget_owner()
+    does; the mark goes last, with the rest. False, touching nothing, if another pairing is saved now or none
+    is; None, touching nothing, if the saved one can't be read (still to do). A mark that can't be written (no
+    room for it) still lets the removal, which needs none, go on. Without ``blocking``, an owner lock held
+    elsewhere raises BlockingIOError."""
+    directory = directory or state_dir()
+    try:
+        os.stat(directory)
+    except FileNotFoundError:   # no state directory: nothing left of it
+        return True
+    except OSError:   # can't be told: still to do
+        return None
+    with owner_lock(directory, blocking=blocking):
+        try:
+            current = load_json(PAIRING_FILE, directory)
+        except OSError:
+            return None
+        if current is None:   # gone, or there but not read
+            try:
+                os.stat(directory / PAIRING_FILE)
+            except FileNotFoundError:
+                return False
+            except OSError:
+                pass
+            return None
+        if current != pairing:
             return False
-        if _owned(directory):
-            _forget_owner_locked(directory)
-        else:
-            delete_json(PAIRING_FILE, directory)
+        with contextlib.suppress(OSError):
+            mark_rejected(pairing, directory)
+        return _forget_locked(directory, None)
+
+
+def _forget_locked(directory: Path, pairing: dict | None) -> bool:
+    if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
+        return False
+    if _owned(directory):
+        _forget_owner_locked(directory)
+    else:
+        delete_json(PAIRING_FILE, directory)
     return True
 
 
-def save_pairing(record: dict, directory: Path | None = None) -> None:
+class PairedMeanwhile(Exception):
+    """save_pairing(replacing=...): the saved pairing isn't the one setup opened over any more."""
+
+
+ANY = object()   # save_pairing(replacing=ANY): whatever is saved now (a forced pairing)
+
+
+def save_pairing(record: dict, directory: Path | None = None, *, replacing: object = ANY) -> None:
     """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
-    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner."""
+    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner. A removed
+    pairing's mark stays: it names only that pairing, and goes with the next owner sweep. One that can't be read
+    names no pairing and would keep the new one from being used: it goes. With ``replacing``, not over another
+    record than that one (none there, or content that isn't one, is fine): PairedMeanwhile, with nothing
+    changed, as when the saved pairing can't be read."""
     directory = directory or state_dir()
     with owner_lock(directory):
-        if _owned(directory):
+        owned = _owned(directory)   # these, once, before anything is written
+        if replacing is not ANY:
+            current = _saved_record(directory)
+            if current is not None and current != replacing:
+                raise PairedMeanwhile()
+        unclear = _unclear_mark(directory) if owned else None
+        if owned:
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
+        if unclear is not None:
+            _drop_mark(directory, unclear)
+
+
+def _saved_record(directory: Path) -> dict | None:
+    """The saved pairing record, or None if none is there (absent, or content that isn't one); one that can't
+    be read raises PairedMeanwhile: what is there can't be told, so nothing is replaced."""
+    try:
+        record = json.loads((directory / PAIRING_FILE).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise PairedMeanwhile() from None
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _unclear_mark(directory: Path) -> os.stat_result | None:
+    """The removal mark, if one is there that can't be read (it would keep a new pairing from being used); a
+    failed look raises."""
+    try:
+        read = os.stat(directory / REJECTED_FILE)
+    except FileNotFoundError:
+        return None
+    return read if _mark(directory) is None else None
+
+
+def _drop_mark(directory: Path, read: os.stat_result) -> None:
+    """That mark goes, if it is still the one read; or this raises."""
+    path = directory / REJECTED_FILE
+    try:
+        now = os.stat(path)
+        if (now.st_dev, now.st_ino) == (read.st_dev, read.st_ino):
+            path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
-    try:
-        entries = sorted(directory.iterdir(), key=lambda p: p.name == PAIRING_FILE)
+    try:   # the pairing next to last, and a removed pairing's mark last, once the pairing is gone
+        entries = sorted(directory.iterdir(), key=lambda p: (p.name == REJECTED_FILE, p.name == PAIRING_FILE))
     except FileNotFoundError:
         return
     for path in entries:
-        if path.name in KEEP_FILES or (keep_pairing and path.name == PAIRING_FILE):
+        if path.name in KEEP_FILES or (keep_pairing and path.name in (PAIRING_FILE, REJECTED_FILE)):
             continue
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -245,6 +347,74 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
                 path.unlink()
             except FileNotFoundError:
                 pass
+
+
+GONE, VALID, INVALID, UNCLEAR, REJECTED = "gone", "valid", "invalid", "unclear", "rejected"
+
+
+def pairing_fingerprint(pairing: dict) -> str:
+    """A pairing's hash: what a removed pairing's mark holds, never its tokens."""
+    return hashlib.sha256(json.dumps(pairing, sort_keys=True).encode()).hexdigest()
+
+
+def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
+    """The saved pairing as every reader takes it: (VALID, the pairing); (GONE, None) when it is confirmed
+    absent; (REJECTED, the record) when the Muse removed or revoked it and its cleanup hasn't gone through
+    (its mark matches); (INVALID, the record) for one the service doesn't use (pairing_problem()), or (INVALID,
+    None) for content that was read but isn't a JSON object (empty, partial); (UNCLEAR, the record or None)
+    when it can't be told: a failed read, a mark that can't be read.
+    Only REJECTED is reason to remove anything. The mark is read first: cleanup removes the pairing before
+    it, so a matching mark is never missed."""
+    directory = directory or state_dir()
+    mark = _mark(directory)
+    try:
+        pairing = load_json(PAIRING_FILE, directory)
+    except OSError:
+        return UNCLEAR, None
+    if pairing is None:   # gone, unreadable, or not a record: told apart by reading it as it is
+        try:
+            raw = (directory / PAIRING_FILE).read_bytes()
+        except FileNotFoundError:
+            return GONE, None
+        except OSError:
+            return UNCLEAR, None
+        try:
+            record = json.loads(raw.decode("utf-8"))   # as load_json reads it
+        except ValueError:   # empty, partial, not UTF-8
+            return INVALID, None
+        # A record after all: the first read failed, so what it holds can't be told.
+        return (UNCLEAR if isinstance(record, dict) else INVALID), None
+    if mark is None:
+        return UNCLEAR, pairing
+    if mark == pairing_fingerprint(pairing):
+        return REJECTED, pairing
+    return (VALID if pairing_problem(pairing) is None else INVALID), pairing
+
+
+def _mark(directory: Path) -> str | bool | None:
+    """The removal mark's digest; False without one (or outside a state directory of the package's); None
+    when it can't be read."""
+    try:
+        if not _owned(directory):   # the mark is kept only where this package keeps its state
+            return False
+        mark = json.loads((directory / REJECTED_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):   # unreadable, not UTF-8, not JSON
+        return None
+    digest = mark.get("pairing") if isinstance(mark, dict) else None
+    return digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
+
+
+def mark_rejected(pairing: dict, directory: Path | None = None) -> bool:
+    """Mark a pairing the Muse removed or revoked, so it is never used again across restarts while its cleanup
+    hasn't gone through. Only in a state directory this package owns (it never writes a file it didn't make
+    elsewhere): False there."""
+    directory = directory or state_dir()
+    if not _owned(directory):
+        return False
+    save_json(REJECTED_FILE, {"pairing": pairing_fingerprint(pairing)}, directory)
+    return True
 
 
 def delete_json(name: str, directory: Path | None = None) -> None:

@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import io
+import json
 import os
 import pwd
 import re
@@ -44,7 +45,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
-from musegadget import tls
+from musegadget import config, tls
 
 INSTALL_SH = Path(__file__).resolve().parents[1] / "install.sh"
 TARGET = "x86_64-unknown-linux-gnu"
@@ -390,7 +391,8 @@ install -o {OTHER_UID} -m 0644 /dev/null /opt/musegadget/venv/planted.pth
 
 
 def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
-    """A saved pairing the service won't use (no node id, unreadable) is paired again with --force; a good one is
+    """A saved record the service won't use (no node id) is paired again with --force, content that isn't one as new;
+    a good one is
     kept, and a check that fails leaves the pairing to the service rather than replacing it."""
     venv = tmp_path / "venv" / "bin"
     venv.mkdir(parents=True)
@@ -402,19 +404,74 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
               'NO_PAIR=1; pair')
 
-    def pair(text: str) -> str:
-        (state / "pairing.json").write_text(text)
+    def pair_bytes(content: bytes) -> str:
+        (state / "pairing.json").write_bytes(content)
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
         return result.stdout + result.stderr
 
+    def pair(text: str) -> str:
+        return pair_bytes(text.encode())
+
     tokens = '"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1'
     assert "Already paired" in pair('{' + tokens + ', "node_id": "gadget-abcdef"}')
     assert "musegadget pair --force" in pair('{' + tokens + '}')   # made before pairings named their node id
-    assert "musegadget pair --force" in pair('{')
+    for text in ('{', '[]', '\udcff'):   # not a record: paired as new, never forced
+        output = pair(text) if text != '\udcff' else pair_bytes(b'\xff')
+        assert "Skipping pairing" in output and "--force" not in output
+    (state / ".musegadget-state").touch()   # a state directory of the package's ...
+    good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))
+    output = pair(json.dumps(good))   # ... where the Muse removed this one: paired as new, never forced
+    assert "Skipping pairing" in output and "--force" not in output
+    # The service removes the rejected pairing between the installer's look and its read: paired as new.
+    python.write_text(f'#!/bin/sh\nrm -f "{state / "pairing.json"}"\nexec "{sys.executable}" "$@"\n')
+    output = pair(json.dumps(good))
+    assert "Skipping pairing" in output and "--force" not in output
     python.write_text('#!/bin/sh\nexit 1\n')   # the check itself fails
     output = pair('{' + tokens + '}')
     assert "couldn't check the saved pairing" in output and "--force" not in output
+
+
+def test_a_pairing_the_muse_removed_is_paired_again_without_force(tmp_path):
+    # A pairing saved between the installer's look and its pair is then kept:
+    # plain `pair` leaves a valid one alone (test_pair.py).
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    calls = tmp_path / "calls"
+    (venv / "musegadget").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    (venv / "musegadget").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / ".musegadget-state").touch()
+    good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    (state / "pairing.json").write_text(json.dumps(good))
+    (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=0; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().split() == ["pair"]
+
+
+def test_content_that_isn_t_a_pairing_is_paired_again_without_force(tmp_path):
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (venv / "python").chmod(0o755)
+    calls = tmp_path / "calls"
+    (venv / "musegadget").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    (venv / "musegadget").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pairing.json").write_text("[]")
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=0; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().split() == ["pair"]
 
 
 def test_every_python_the_installer_runs_is_isolated():

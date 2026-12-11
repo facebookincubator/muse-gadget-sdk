@@ -1177,32 +1177,33 @@ install_service() {
 pair() {
     local force='' checked=0
     if as_root test -s "$STATE_DIR/pairing.json"; then
-        # One the service won't use (config.pairing_problem(), such as one
-        # from before pairings named their node id) is paired again: 3. Any
-        # other failure (a check that can't run or that fails) leaves it to
-        # the service.
-        as_root "$VENV/bin/python" -I -c 'import json, sys
+        # config.pairing_state(), read once: valid, 0; gone meanwhile (the
+        # service removed one the Muse had removed), removed by the Muse, or
+        # content that isn't a pairing, 4: paired as new, so a pairing saved
+        # since is left alone; a record the service won't use (from before
+        # pairings named their node id), 3: paired again with --force; one
+        # that can't be read, or a check that can't run, 2: left to the service.
+        as_root "$VENV/bin/python" -I -c 'import sys
+from pathlib import Path
 try:
     from musegadget import config
-    with open(sys.argv[1], encoding="utf-8") as f:
-        text = f.read()
+    state, record = config.pairing_state(Path(sys.argv[1]))
 except Exception:
     sys.exit(2)
-try:
-    saved = json.loads(text)
-except ValueError:
-    sys.exit(3)
-sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pairing.json" 2>/dev/null || checked=$?
+sys.exit(4 if state == config.INVALID and record is None else
+         {config.VALID: 0, config.GONE: 4, config.REJECTED: 4, config.UNCLEAR: 2}.get(state, 3))' \
+            "$STATE_DIR" 2>/dev/null || checked=$?
         if [ "$checked" = 0 ]; then
             say "Already paired; the service will reconnect to your Muse."
             return
         fi
-        if [ "$checked" != 3 ]; then
+        if [ "$checked" = 3 ]; then
+            say "The saved pairing can't be used; pair again."
+            force=1
+        elif [ "$checked" != 4 ]; then
             warn "couldn't check the saved pairing; 'sudo musegadget info' shows whether it's used."
             return
         fi
-        say "The saved pairing can't be used; pair again."
-        force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
         say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
