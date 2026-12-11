@@ -89,6 +89,7 @@ static void reset(void) {
     g_revert_fails = false;
     g_require_fails = false;
     g_trial_joins = 0;
+    g_joins_unread = false;
     g_clock_joins = -1;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
@@ -478,6 +479,17 @@ static int trial(void) {
         EXPECT(again ? has("owe") && find("owe") < find("put_back") && find("owe_clear") > find("trial_rename:Cafe")
                      : !has("owe") && !has("owe_clear"),
                "the failure's owed revert taken back with the put-back");
+        // An earlier setup's trial whose joins can't be read isn't taken
+        // over (they'd come back as none): the setup fails before anything of
+        // the trial or the networks changes.
+        reset();
+        g_set_up = again;
+        g_prior_trial = "Cafe";
+        g_trial_joins = 5;
+        g_joins_unread = true;
+        provision("pw", NULL, NULL);
+        EXPECT(has("fail:storage:error_storage") && !has("trial_begin") && !has("set:ssid") && !has("trial_rename:Cafe"),
+               "joins unread: not taken over, nothing saved");
         // A trial that can't begin stops the setup before anything is saved,
         // and what beginning it may have done partway goes: no trial before,
         // none after.

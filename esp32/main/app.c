@@ -969,19 +969,27 @@ static bool save_setup_wifi(const char *ssid, const char *password, wifi_known_a
                             bool *on_trial) {
     *before = wifi_known_snapshot();
     if (!*before) return false;
+    // The heartbeat's count waits from here (the clock's lock), so it never
+    // times the old trial under the new name, nor the new one from before
+    // the setup.
+    trial_clock_take();
+    // A trial already running: what it used up, given back with it if this
+    // setup fails (give_back_trial()). One that can't be read isn't taken
+    // over (its count would come back as none): nothing changed yet.
+    int prior_joins = wifi_known_trial_joins_read();
+    if (prior_joins == WIFI_KNOWN_TRIAL_UNSTORED) {
+        trial_clock_give();
+        ESP_LOGW(TAG, "a Wi-Fi trial's joins can't be read: not taking it over");
+        return false;
+    }
     // From here the trial may have changed, even if beginning it stops
     // partway (a rename whose old count couldn't be erased): a setup that
-    // fails gives it back all the same, with its clock. The heartbeat's count
-    // waits meanwhile (the clock's lock), so it never times the old trial
-    // under the new name, nor the new one from before the setup.
+    // fails gives it back all the same, with its clock.
     *on_trial = true;
     s_setup_wifi_out = true;
     s_setup_wifi_owed_before = wifi_known_trial_revert_owed();
     s_setup_wifi_owed_now = false;
-    trial_clock_take();
-    // A trial already running: what it used up, given back with it if this
-    // setup fails (give_back_trial()).
-    wifi_trial_clock_take_over(wifi_known_trial_joins(0));
+    wifi_trial_clock_take_over(prior_joins);
     bool begun = wifi_known_trial_begin(*before, ssid);
     if (begun) wifi_trial_clock_start(ssid);   // this setup's network: timed from here, even under an old trial's name
     trial_clock_give();

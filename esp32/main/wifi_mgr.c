@@ -1412,7 +1412,10 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
     // of it than what scans heard, which may make room for others later.
     for (int j = 0; j < n; j++) {
         for (int i = 0; i < n_heard; i++) {
-            if (strcmp(out[j].ssid, heard[i].ssid) == 0) out[j].kinds |= heard[i].kinds;
+            if (strcmp(out[j].ssid, heard[i].ssid) != 0) continue;
+            out[j].kinds |= heard[i].kinds;
+            uint8_t mode = heard_authmode(out[j].kinds);   // secured stays secured (heard_into_cache())
+            if (auth_rank(mode) > auth_rank(out[j].auth_mode)) out[j].auth_mode = mode;
         }
     }
     if (!target_ssid) heard_into_cache(heard, n_heard);

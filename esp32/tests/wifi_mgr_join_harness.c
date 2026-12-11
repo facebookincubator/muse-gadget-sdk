@@ -1133,6 +1133,16 @@ int main(int argc, char **argv) {
         }
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 200 other networks heard since
         CHECK(wifi_mgr_heard_network_auth("duet", true) == WIFI_KNOWN_AUTH_PSK);
+        // One a scan heard asking for a password, first listed by a refresh
+        // that hears only an open AP by its name: listed secured (the phone's
+        // secure), not open.
+        s_nap = 0;
+        add_ap("lure", 70, -60, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        s_nap = 0;
+        add_ap("lure", 71, -40, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        CHECK(cached_auth("lure") == WIFI_AUTH_WPA2_PSK);
         printf("PASS cached_kinds\n");
     } else if (!strcmp(which, "records_bound")) {
         // A count past what any driver holds (a coprocessor's word for it):
@@ -1218,12 +1228,13 @@ int main(int argc, char **argv) {
             int twin = add_ap("home", 2, -40, WIFI_AUTH_OWE, NULL);
             s_aps[twin].hidden = hidden;
             CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);
-            // The picker's scan heard only the OWE lookalike; the setup's own
-            // scan hears both.
+            // The picker's scan heard only the OWE lookalike: listed secured
+            // all the same (the setup's scan heard the secured AP before);
+            // the setup's own scan hears both.
             s_aps[home].present = false;
             s_aps[twin].hidden = false;
             CHECK(wifi_mgr_scan_and_cache() == 1);
-            CHECK(cached_auth("home") == WIFI_AUTH_OWE);
+            CHECK(cached_auth("home") == WIFI_AUTH_WPA2_PSK);
             s_aps[home].present = true;
             s_aps[twin].hidden = hidden;
             CHECK(wifi_mgr_network_auth("home") == WIFI_KNOWN_AUTH_PSK);

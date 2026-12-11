@@ -792,6 +792,18 @@ int wifi_known_trial_joins(int added) {
     return joins;
 }
 
+int wifi_known_trial_joins_read(void) {
+    lock();
+    char text[12] = {0};
+    config_key_lookup_t found = config_key_lookup(TRIAL_JOINS_KEY);
+    int joins = found == CONFIG_KEY_NOT_FOUND ? 0
+                : found == CONFIG_KEY_FOUND && config_get_str(TRIAL_JOINS_KEY, text, sizeof(text)) ? atoi(text)
+                : WIFI_KNOWN_TRIAL_UNSTORED;
+    if (joins < 0 && joins != WIFI_KNOWN_TRIAL_UNSTORED) joins = 0;
+    unlock();
+    return joins;
+}
+
 int wifi_known_trial_count_joins(const char *ssid, int added) {
     char name[WIFI_KNOWN_SSID_MAX + 1];
     int joins = -1;

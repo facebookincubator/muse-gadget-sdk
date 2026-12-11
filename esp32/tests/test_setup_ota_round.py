@@ -271,6 +271,8 @@ bool wifi_known_trial_revert(void) {
  * keeps its count until another takes its name). */
 static int g_trial_joins;
 int wifi_known_trial_joins(int added) { return g_trial_joins += added; }
+static bool g_joins_unread;   /* the running trial's joins can't be read */
+int wifi_known_trial_joins_read(void) { ev("joins_read"); return g_joins_unread ? WIFI_KNOWN_TRIAL_UNSTORED : g_trial_joins; }
 /* The heartbeat's clock for the network on trial (wifi_trial_tick()), started
  * (with what the trial it took over had used up), and given back with it. */
 static int g_clock_joins = -1;
