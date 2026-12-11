@@ -231,7 +231,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
-// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// The Cardputers ADV and v1.1 decrypt each inbound frame in place in rx_buf rather than
 // into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
 // TLS and the display didn't fit ("session buffer alloc failed" after the
 // WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB

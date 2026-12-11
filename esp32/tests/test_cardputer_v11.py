@@ -74,7 +74,6 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_RETURN_ON_ERROR(x, tag, msg) do { esp_err_t e_ = (x); if (e_ != ESP_OK) return e_; } while (0)
-#define ESP_RETURN_ON_FALSE(c, err, tag, msg) do { if (!(c)) return (err); } while (0)
 
 typedef int gpio_num_t;
 typedef void *esp_lcd_panel_handle_t;
@@ -127,9 +126,6 @@ static int gpio_get_level(int pin)
     return 1;
 }
 static void esp_rom_delay_us(int us) { (void)us; }
-typedef enum { ESP_LOG_NONE, ESP_LOG_ERROR } esp_log_level_t;
-static esp_log_level_t esp_log_level_get(const char *tag) { (void)tag; return ESP_LOG_ERROR; }
-static void esp_log_level_set(const char *tag, esp_log_level_t l) { (void)tag; (void)l; }
 
 typedef struct { bool pressed; } muse_gpio_button_t;
 static void muse_gpio_button_poll(muse_gpio_button_t *b) { (void)b; }
@@ -153,16 +149,21 @@ enum { I2S_ROLE_MASTER };
 enum { I2S_DATA_BIT_WIDTH_16BIT = 16 };
 enum { I2S_SLOT_MODE_MONO = 1, I2S_SLOT_MODE_STEREO = 2 };
 #define I2S_GPIO_UNUSED -1
-struct chan { int port; bool tx, enabled; int64_t queued_until_us; };
+/* The speaker's DMA ring as ESP-IDF runs it: 6 buffers of 240 frames (15 ms each) sent round and round from
+ * enable; a write fills the buffer DMA has just sent (waiting for one if none is free), so it plays one ring later. */
+#define DESC_FRAMES 240
+#define DESC_US 15000
+#define RING_DESCS 6
+struct chan { int port; bool tx, enabled; int64_t t0_us, audio_end_us; long cursor; };
 typedef struct chan *i2s_chan_handle_t;
 static struct chan chans[4];
 static int nchans;
-typedef struct { int id, role; bool auto_clear; } i2s_chan_config_t;
-#define I2S_CHANNEL_DEFAULT_CONFIG(i, r) ((i2s_chan_config_t){ .id = (i), .role = (r) })
+typedef struct { int id, role; unsigned dma_desc_num, dma_frame_num; bool auto_clear; } i2s_chan_config_t;
+#define I2S_CHANNEL_DEFAULT_CONFIG(i, r) ((i2s_chan_config_t){ .id = (i), .role = (r), .dma_desc_num = 6, .dma_frame_num = 240 })
 static esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
 {
-    if (tx) { chans[nchans] = (struct chan){ cfg->id, true, false, 0 }; *tx = &chans[nchans++]; }
-    if (rx) { chans[nchans] = (struct chan){ cfg->id, false, false, 0 }; *rx = &chans[nchans++]; }
+    if (tx) { chans[nchans] = (struct chan){ cfg->id, true, false, 0, 0, 0 }; *tx = &chans[nchans++]; }
+    if (rx) { chans[nchans] = (struct chan){ cfg->id, false, false, 0, 0, 0 }; *rx = &chans[nchans++]; }
     return ESP_OK;
 }
 typedef struct { int rate; } clk_cfg_t;
@@ -192,6 +193,8 @@ static esp_err_t i2s_channel_enable(i2s_chan_handle_t h)
 {
     if (h->enabled) return ESP_ERR_INVALID_STATE;
     h->enabled = true;
+    h->t0_us = h->audio_end_us = now_us;   /* the queue starts empty: every buffer is DMA's */
+    h->cursor = 0;
     return ESP_OK;
 }
 /* Speaker audio still queued when the channel stops never plays. */
@@ -199,7 +202,7 @@ static int64_t cut_us;
 static esp_err_t i2s_channel_disable(i2s_chan_handle_t h)
 {
     if (!h->enabled) return ESP_ERR_INVALID_STATE;
-    if (h->tx && h->queued_until_us > now_us) cut_us += h->queued_until_us - now_us;
+    if (h->tx && h->audio_end_us > now_us) cut_us += h->audio_end_us - now_us;
     h->enabled = false;
     return ESP_OK;
 }
@@ -210,9 +213,15 @@ static esp_err_t i2s_channel_write(i2s_chan_handle_t h, const void *buf, size_t 
 {
     (void)buf; (void)ticks;
     if (!h->enabled) return ESP_ERR_INVALID_STATE;
-    int64_t dur = (int64_t)(size / 4) * 1000000 / 16000;
-    if (h->queued_until_us < now_us) h->queued_until_us = now_us;
-    h->queued_until_us += dur;
+    long frames = (long)(size / 4), first = h->cursor, last = h->cursor + frames - 1;
+    for (long d = first / DESC_FRAMES; d <= last / DESC_FRAMES; ++d) {
+        int64_t sent = h->t0_us + DESC_US * (d + 1);   /* buffer d's last contents finish */
+        if (now_us < sent) now_us = sent; else h->t0_us += now_us - sent;   /* wait for it, or it was free already */
+    }
+    h->cursor += frames;
+    int64_t end = h->t0_us + DESC_US * (last / DESC_FRAMES + RING_DESCS) + (int64_t)(last % DESC_FRAMES + 1) * 1000000 / 16000;
+    if (end > h->audio_end_us) h->audio_end_us = end;
+    int64_t dur = (int64_t)frames * 1000000 / 16000;
     if (pin_signal[43] == I2S1O_WS_OUT_IDX) heard_us += dur; else unheard_us += dur;
     *wrote = size;
     return ESP_OK;
@@ -243,24 +252,6 @@ typedef int *esp_codec_dev_handle_t;
 static int the_codec;
 static const audio_codec_data_if_t *spk_data;
 static esp_codec_dev_handle_t esp_codec_dev_new(esp_codec_dev_cfg_t *c) { spk_data = c->data_if; return &the_codec; }
-/* esp_codec_dev's own I2S data interface, for a board that hands it the speaker channel: open enables it, close
- * disables it, a write goes straight to the channel. */
-typedef struct { int port; i2s_chan_handle_t tx_handle, rx_handle; } audio_codec_i2s_cfg_t;
-static i2s_chan_handle_t i2s_data_tx;
-static int i2s_data_enable(const audio_codec_data_if_t *h, esp_codec_dev_type_t t, bool on)
-{
-    (void)h; (void)t;
-    if (on) { i2s_channel_disable(i2s_data_tx); i2s_channel_enable(i2s_data_tx); } else i2s_channel_disable(i2s_data_tx);
-    return ESP_CODEC_DEV_OK;
-}
-static int i2s_data_write(const audio_codec_data_if_t *h, uint8_t *d, int size)
-{
-    (void)h;
-    size_t w;
-    return i2s_channel_write(i2s_data_tx, d, size, &w, 1000) == ESP_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
-}
-static const audio_codec_data_if_t i2s_data_if = { .enable = i2s_data_enable, .write = i2s_data_write };
-static const audio_codec_data_if_t *audio_codec_new_i2s_data(audio_codec_i2s_cfg_t *c) { i2s_data_tx = c->tx_handle; return &i2s_data_if; }
 #define MUSE_AUDIO_RATE 16000
 '''
 
@@ -280,11 +271,15 @@ static void start(void)
 }
 static int16_t pcm[320];
 static int read_mic(void) { return mic_read(pcm, 320); }   /* one 20 ms chunk, as muse_audio reads */
-static int play(int ms)   /* ms of stereo 16 kHz, as muse_audio writes */
+static int play(int ms)   /* ms of stereo 16 kHz, in muse_audio's 20 ms pieces */
 {
-    static uint8_t buf[16000 * 4 / 1000 * 100];
-    assert(ms <= 100);
-    return spk_data->write(spk_data, buf, 16 * 4 * ms);
+    static uint8_t buf[320 * 4];
+    for (int done = 0; done < ms; done += 20) {
+        int n = ms - done < 20 ? ms - done : 20;
+        int rc = spk_data->write(spk_data, buf, 16 * 4 * n);
+        if (rc != ESP_CODEC_DEV_OK) return rc;
+    }
+    return ESP_CODEC_DEV_OK;
 }
 
 /* A sound plays on the speaker, then the next mic read waits for it before taking GPIO43: nothing is cut. */
@@ -346,6 +341,16 @@ static void rest_and_wake(void)
     assert(unheard_us == 0 && cut_us == 0);
 }
 
+/* Closing to rest after a mic read stops the mic too: nothing clocks GPIO43 while audio rests. */
+static void rest_after_mic(void)
+{
+    start();
+    assert(read_mic() == ESP_OK && mic()->enabled);
+    assert(spk_data->enable(spk_data, ESP_CODEC_DEV_TYPE_OUT, false) == ESP_CODEC_DEV_OK);
+    assert(!mic()->enabled && !speaker()->enabled);
+    assert(read_mic() == ESP_OK && mic()->enabled);   /* the next read starts it again */
+}
+
 /* A mic read before audio_init() fails rather than touching a missing lock. */
 static void read_before_audio(void)
 {
@@ -398,6 +403,7 @@ int main(int argc, char **argv)
     case 5: read_before_audio(); break;
     case 6: menu_keys(); break;
     case 7: go_and_space(); break;
+    case 8: rest_after_mic(); break;
     default: return 2;
     }
     return 0;
@@ -451,6 +457,9 @@ class CardputerV11(unittest.TestCase):
 
     def test_go_and_space_are_one_talk_control(self):
         self.run_case(7)
+
+    def test_rest_after_a_mic_read_stops_the_mic(self):
+        self.run_case(8)
 
 if __name__ == '__main__':
     unittest.main()

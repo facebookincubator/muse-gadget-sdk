@@ -121,7 +121,8 @@ static bool s_space, s_talk_down;
  * speaker only through spk_enable/spk_write. */
 static i2s_chan_handle_t s_tx, s_mic_rx;
 static bool s_tx_on, s_rx_on;
-static int64_t s_tx_played_us;   /* when what's queued for the speaker will have played */
+static int64_t s_tx_ring_us;     /* the speaker's DMA ring, end to end */
+static int64_t s_tx_played_us;   /* when what's been written to the speaker will have played */
 static SemaphoreHandle_t s_audio_lock;
 
 /* GPIO43's output through the GPIO matrix: the mic's PDM clock (I2S0's RX
@@ -135,9 +136,9 @@ static void route_ws(bool mic)
 }
 _Static_assert(MIC_I2S == I2S_NUM_0 && SPK_I2S == I2S_NUM_1, "route_ws() names I2S0's RX and I2S1's TX signals");
 
-/* The speaker stops: first what's queued plays out (at most its DMA ring,
- * 90 ms), since disabling the channel drops it and a later start would
- * play what was left. With the lock. */
+/* The speaker stops: first what's been written plays out, since disabling
+ * the channel drops it and a later start would play what was left. With
+ * the lock. */
 static void speaker_off(void)
 {
     if (!s_tx_on) return;
@@ -169,12 +170,12 @@ static esp_err_t use_speaker(void)
     route_ws(false);
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "speaker on");
     s_tx_on = true;
-    s_tx_played_us = esp_timer_get_time();
     return ESP_OK;
 }
 
 /* esp_codec_dev's open (nothing until a write takes the pin) and close to
- * rest (the speaker stops, as a codec's would). */
+ * rest: both channels stop, as a codec's would (muse_audio has no mic
+ * codec to close here). */
 static int spk_enable(const audio_codec_data_if_t *h, esp_codec_dev_type_t type, bool on)
 {
     (void)h;
@@ -182,6 +183,10 @@ static int spk_enable(const audio_codec_data_if_t *h, esp_codec_dev_type_t type,
     if (!on) {
         xSemaphoreTake(s_audio_lock, portMAX_DELAY);
         speaker_off();
+        if (s_rx_on) {
+            i2s_channel_disable(s_mic_rx);
+            s_rx_on = false;
+        }
         xSemaphoreGive(s_audio_lock);
     }
     return ESP_CODEC_DEV_OK;
@@ -197,10 +202,9 @@ static int spk_write(const audio_codec_data_if_t *h, uint8_t *data, int size)
         err = i2s_channel_write(s_tx, data, size, &wrote, pdMS_TO_TICKS(1000));
     }
     if (wrote) {
-        /* Copied into the DMA ring: it plays from the end of what's queued. */
-        int64_t now = esp_timer_get_time();
-        if (s_tx_played_us < now) s_tx_played_us = now;
-        s_tx_played_us += (int64_t)(wrote / (2 * sizeof(int16_t))) * 1000000 / MUSE_AUDIO_RATE;
+        /* A write fills the buffers DMA has just sent, so its last samples
+         * play once DMA has gone round the ring again (i2s_common.c). */
+        s_tx_played_us = esp_timer_get_time() + s_tx_ring_us;
     }
     xSemaphoreGive(s_audio_lock);
     return err == ESP_OK && wrote == (size_t)size ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
@@ -400,6 +404,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     i2s_chan_config_t tx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(SPK_I2S, I2S_ROLE_MASTER);
     tx_chan_cfg.auto_clear = true;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&tx_chan_cfg, &s_tx, NULL), TAG, "speaker I2S channel");
+    s_tx_ring_us = (int64_t)tx_chan_cfg.dma_desc_num * tx_chan_cfg.dma_frame_num * 1000000 / MUSE_AUDIO_RATE;
     i2s_chan_config_t rx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(MIC_I2S, I2S_ROLE_MASTER);
     rx_chan_cfg.auto_clear = true;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&rx_chan_cfg, NULL, &s_mic_rx), TAG, "microphone I2S channel");
@@ -543,6 +548,7 @@ static const muse_board_t s_board = {
     .audio_init = audio_init,
     .mic_read = mic_read,
     .mic_slot = 0,              /* one mic, mono PDM */
+    .i2s_ready_at_init = true,  /* audio_init: both channels' DMA buffers, the speaker 16-bit stereo at the defaults */
     .poll_buttons = poll_buttons,
     .power_off = power_off,
     .safe_key = safe_key,
