@@ -1001,7 +1001,7 @@ def test_close_waits_for_a_removal_already_under_way(ex, tmp_path, monkeypatch):
     started, finished = threading.Event(), threading.Event()
 
     def slow(op, params, pass_fds=(), **kwargs):
-        if op == "drop":
+        if op == "drop" and not started.is_set():   # only the worker's removal is slow
             started.set()
             time.sleep(0.3)
             result = real(op, params, pass_fds, **kwargs)
