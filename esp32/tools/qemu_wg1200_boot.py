@@ -302,9 +302,11 @@ STAGES: list[tuple[str, str, re.Pattern[str]]] = [
     ("muse-init", "Muse picked the WG1200 board", re.compile(r"board: WeatherXM WG1200")),
 ]
 STAGE_NAMES = [name for name, _, _ in STAGES]
-# A row of the partition table the bootloader prints: label, usage, then type,
-# subtype, offset and length in hex.
-TABLE_ROW_RE = re.compile(r"boot:\s+\d+\s+(\S+)\s+.*?\s([0-9a-fA-F]{2}) ([0-9a-fA-F]{2}) "
+# A row of the partition table the bootloader prints, in ESP-IDF v6.0.3's own
+# columns ("%2d %-16s %-16s %02x %02x %08x %08x", bootloader_utility.c): the label
+# is its whole 16-character field, spaces included, then usage, type, subtype,
+# offset and length in hex.
+TABLE_ROW_RE = re.compile(r"boot: ([ \d]\d) (.{16}) (.{16}) ([0-9a-fA-F]{2}) ([0-9a-fA-F]{2}) "
                           r"([0-9a-fA-F]{8}) ([0-9a-fA-F]{8})\s*$")
 
 # A CPU exception or memory fault: never expected, at any stage.
@@ -401,8 +403,8 @@ def check_boot_log(text: str, until: str = "muse-init") -> BootResult:
             table = []              # only this boot's table counts
         row = TABLE_ROW_RE.search(line)
         if row:
-            table.append(Partition(row.group(1), int(row.group(2), 16), int(row.group(3), 16),
-                                   int(row.group(4), 16), int(row.group(5), 16)))
+            table.append(Partition(row.group(2).rstrip(" "), int(row.group(4), 16), int(row.group(5), 16),
+                                   int(row.group(6), 16), int(row.group(7), 16)))
         if ABORT_RE.search(line):
             if not done:
                 result.failure = f"the firmware stopped after `{result.last}`: {line.strip()}"

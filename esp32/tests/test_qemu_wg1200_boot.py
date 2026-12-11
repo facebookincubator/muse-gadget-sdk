@@ -389,6 +389,17 @@ class BootLogTest(unittest.TestCase):
         moved = [line.replace("01 00 00013000 00002000", "01 00 00016000 00002000") for line in FULL]
         self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
 
+    def test_a_printed_label_is_its_whole_field(self) -> None:
+        # The bootloader prints each label in a 16-character column; a label with a
+        # space in it is another partition, as it is in the binary table.
+        for row, label in ((BOOTLOADER_LOG[5], "ota_1"), (BOOTLOADER_LOG[6], "muse_nvs")):
+            with self.subTest(label):
+                renamed = row.replace(f" {label:<16} ", f" {label + ' old':<16} ")
+                self.assertNotEqual(renamed, row)
+                result = boot.check_boot_log(log_of([renamed if line == row else line for line in FULL]),
+                                             "bootloader")
+                self.assertFalse(result.ok)
+
     def test_a_fault_after_a_later_stop_still_fails_an_earlier_stage(self) -> None:
         corrupt = HARDWARE_BUILD_IN_QEMU[:-1] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
         result = boot.check_boot_log(log_of(corrupt), "app-start")
