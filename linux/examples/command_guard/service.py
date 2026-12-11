@@ -140,7 +140,12 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     its code, the musegadget package, the Python running it, its policy.
     A guard whose code the guarded account can rewrite (one file.write away)
     guards nothing, so the service won't start on one."""
-    groups = set(os.getgrouplist(account.name, account.gid))
+    # Judged as whoever commands run as: the account, which a root service
+    # switches to, or else this process itself, with its own groups.
+    if os.geteuid() == 0:
+        uid, groups = account.uid, set(os.getgrouplist(account.name, account.gid))
+    else:
+        uid, groups = os.geteuid(), set(os.getgroups()) | {os.getegid()}
     here = os.path.dirname(os.path.abspath(__file__))
     package = os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))
     # The interpreter as launched (with each link it goes through; the
@@ -153,7 +158,7 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     for root in roots:
         tree = _tree(root) if os.path.isdir(root) and root in (here, package) else ()
         for path in itertools.chain([root], tree):
-            if path is None or _changeable_by(path, account.uid, groups):
+            if path is None or _changeable_by(path, uid, groups):
                 problems.append(path or root)
                 break
     return problems

@@ -51,6 +51,13 @@ def pol():
 
 
 @pytest.fixture
+def root_service(monkeypatch):
+    # The install check judges the command account as a root service would,
+    # which switches to it; tests that check another account need that.
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+
+@pytest.fixture
 def guard(tmp_path):
     home = tmp_path / "pi"
     home.mkdir()
@@ -489,7 +496,7 @@ def test_a_guarded_service_built_in_code_checks_the_install(guard):
         _service(guard, evaluate=None)
 
 
-def test_the_install_check_follows_the_interpreter_as_launched(tmp_path, monkeypatch):
+def test_the_install_check_follows_the_interpreter_as_launched(tmp_path, monkeypatch, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
@@ -539,7 +546,7 @@ def test_the_evaluator_runs_the_policy_it_started_with(lpol, home, tmp_path, mon
     assert decision.action == "block", decision
 
 
-def test_the_service_won_t_start_on_code_the_command_account_can_change(tmp_path):
+def test_the_service_won_t_start_on_code_the_command_account_can_change(tmp_path, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
@@ -628,7 +635,7 @@ def test_a_write_by_a_system_path_that_links_into_the_home_is_blocked(home, tmp_
     assert layer1(pol, "file.write", {"path": f"{home}/settings/display.json", "data_b64": "eA=="}) == "allow"
 
 
-def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(tmp_path):
+def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(tmp_path, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
@@ -724,7 +731,8 @@ def test_with_no_policy_configured_the_built_in_policy_runs(tmp_path, monkeypatc
     assert guard.policy == policy_module.Policy.from_dict({}, home=str(tmp_path))
 
 
-def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_path, monkeypatch):
+def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_path, monkeypatch,
+                                                                         root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
@@ -741,7 +749,7 @@ def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_pa
     assert str(kept / "python") in install_problems(other)
 
 
-def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypatch):
+def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypatch, root_service):
     from musegadget.executor import Account
 
     from command_guard import service as service_module
@@ -760,7 +768,27 @@ def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypat
     assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
 
 
-def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(tmp_path):
+def test_a_service_not_run_as_root_is_judged_with_its_own_groups(tmp_path, monkeypatch):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    policy = kept / "policy.json"
+    policy.write_text("{}")
+    policy.chmod(0o664)
+    # Not root, so commands run as this process, with a group (one a
+    # service unit adds, say) that the account's own entry doesn't list.
+    monkeypatch.setattr(os, "geteuid", lambda: _NOBODY)
+    monkeypatch.setattr(os, "getegid", lambda: _NOBODY)
+    monkeypatch.setattr(os, "getgroups", lambda: [policy.stat().st_gid])
+    nobody = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    assert str(policy) in install_problems(nobody, str(policy))
+
+
+def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(tmp_path,
+                                                                                 root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
