@@ -633,7 +633,23 @@ goes out until it reads (`tests/test_link_node_id.py`); a Muse token set by
 hand still lists its own VMs. Nor does boot clear a setup for a saved
 network, or a Wi-Fi skip mark, that can't be read: only one verifiably gone
 counts, and a pair from before the marker whose network can't be read is
-still taken as set up (`tests/test_link_token_refusal.py`). A deferred unpair keeps its
+still taken as set up (`tests/test_link_token_refusal.py`).
+The setup marker reads as set up, unset or unknown (`config_setup_state()`):
+one that can't be read is neither. A boot that reads it unknown holds the
+setup (`config_hold_setup()`) until the restart: everything kept, its tokens
+withheld; no setup window or setup advertising, no hello or provisioning
+taken (`error_pairing_unavailable`, `error_storage`), no talk-key confirm,
+no Wi-Fi trial verdict or trial cleanup; and the store itself refuses what
+would decide it (pairing erase, owner reset record, marker, token pair, a
+recorded owner wipe), so no path erases on it but the owner's own reset,
+which lifts the hold first; a marker that
+reads back as anything but "1" counts as unknown, and so does a token-only
+scope a boot can't read; a gadget's BLE comes up as when set up, so the boot
+guard finds it reachable. The owner's reset still works (one that can't
+verify its erase is retried at the next boot, as ever); the next boot
+decides. What only an unset device does asks `config_setup_unset()`, what
+only a set-up one does asks `config_setup_complete()`
+(`tests/test_link_token_refusal.py`, `tests/test_ble_server.py`). A deferred unpair keeps its
 setup marker, so while it reads that boot opens no setup window and says none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses

@@ -86,7 +86,16 @@ static void provision_task(void *arg) { (void)arg; }
 #define TAG "ble"
 #define ESP_LOGW(tag, ...) ((void)(tag))
 static bool set_up;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 @TYPES@
 static void provision_v2(const char *json) {
     cJSON *root = cJSON_ParseWithLength(json, strlen(json));
@@ -269,7 +278,9 @@ static bool config_reprovision_rollback(void) {
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
 /* Boot's cleanup of an unfinished setup: everything but the binding. */
+static bool setup_held;   /* config_store.c's hold: its store refuses the clear (config_hold_setup()) */
 static bool config_clear_unfinished_setup(void) {
+    if (setup_held) return false;
     char vm[128] = "";
     if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
     config_clear_setup();
@@ -298,7 +309,20 @@ static void disconnect_vm_transports(void) {}
 static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
-static bool config_setup_complete(void) { return get("setup_complete") && !strcmp(get("setup_complete"), "1"); }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+static int marker_reads_left = -1;   /* reads of the marker that go through before it can't be read (-1: every one) */
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    if (marker_reads_left == 0) return CONFIG_SETUP_UNKNOWN;
+    if (marker_reads_left > 0) marker_reads_left--;
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (get("setup_complete") && !strcmp(get("setup_complete"), "1")) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+static void config_withhold_credentials(void);
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; config_withhold_credentials(); }
 static bool config_mark_wifi_skipped(void) { return config_set_str("setup_wifi", "skipped"); }
 static bool config_wifi_skipped(void) { return get("setup_wifi") && !strcmp(get("setup_wifi"), "skipped"); }
 static bool config_is_provisioned(void) { return get("access_token") != NULL; }
@@ -441,6 +465,8 @@ static bool standalone_boot(void) {
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {
+    config_setup_t setup = config_setup_state();   /* on_provision's reading, under the gate */
+    if (setup == CONFIG_SETUP_UNKNOWN) return false;
 @GATE@
     return true;
 done:
@@ -587,6 +613,21 @@ int main(void) {
     commit_fails = true;
     assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
     commit_fails = withheld = false;
+    /* A setup marker that can't be read decides nothing (config_setup_t): a whole setup, then one cut short (no
+     * marker), kept as it is, the boot unset with its tokens withheld; the next boot decides once it reads. */
+    for (int whole = 1; whole >= 0; whole--) {
+        reset();
+        if (whole) config_set_str("setup_complete", "1");
+        config_set_str("mg_proof_k", "@K@");
+        config_set_str("node_id", "@NODE@");
+        config_set_str("access_token", "a");
+        int keys = count();
+        marker_unknown = true;
+        assert(!standalone_boot() && count() == keys && owner_wipes == 0 && withheld && setup_held);
+        assert(setup_changes >= 1);   /* the musegadgets service reads it again: held, set up there too */
+        marker_unknown = setup_held = withheld = false;
+        assert(standalone_boot() == whole && count() == (whole ? keys : 0));
+    }
     /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
     reset();
     config_set_str("setup_complete", "1");
@@ -636,6 +677,11 @@ int main(void) {
     owner_forget_fails = false;
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */
+    /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    marker_reads_left = 1;
+    assert(provision_gate(10) && journal_open);
+    marker_reads_left = -1;
     set_up_first(LINK_WIFI_OPTIONAL);
     assert(provision_gate(10));
     swept_before_answer = -1;
@@ -864,7 +910,16 @@ static int staged_flags = -1, last_flags = -1;   /* Link's manufacturer data fla
 static bool gadget = true;                      /* link_pairing_set_gadget(): serves musegadgets */
 @FLAGS@
 static int gap_event_cb(struct ble_gap_event *e, void *a) { (void)e; (void)a; return 0; }
-static bool config_setup_complete(void) { return setup_done; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (setup_done) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_mgcommands(void) { return gadget; }
 static bool wants(void) { return companion_wants; }
 static int ble_hs_util_ensure_addr(int random) { (void)random; return 0; }
@@ -927,6 +982,15 @@ int main(void) {
     s_adv_turn = false;
     start_advertising();
     assert(last_uuid == 0x1c && last_flags == 0x03);
+    /* Its setup marker can't be read: the same payload says set up, never offering a setup. */
+    setup_done = false;
+    marker_unknown = true;
+    s_advertising_active = false;
+    s_adv_turn = false;
+    start_advertising();
+    assert(last_uuid == 0x1c && last_flags == 0x03);
+    marker_unknown = false;
+    setup_done = true;
     s_companion_advertising = false;
     /* Bench (!SETUP ADV): set up, Link setup in rotation again, flagged as not set
      * up (0x02) so an app that lists only Link setup adverts finds it; it ends by
@@ -975,6 +1039,18 @@ int main(void) {
     s_advertising_active = false;
     start_advertising();
     assert(last_uuid == 0x1c && last_flags == 0x01);
+    /* A setup marker that can't be read offers no setup: no Link setup advert, however it's asked for (here a
+     * build with no companion, so nothing at all). */
+    setup_done = false;
+    marker_unknown = true;
+    ble_server_set_companion_advertising(false);
+    ble_server_stop_advertising(false);
+    s_advertising_active = false;
+    starts = 0;
+    ble_server_begin_advertising();
+    start_advertising();
+    assert(starts == 0);
+    marker_unknown = false;
     printf("PASS advertising\n");
     return 0;
 }
@@ -994,7 +1070,16 @@ static bool set_up, gadget, plaintext_blocked;
 static int hellos;
 static char status[64];
 typedef struct cJSON cJSON;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_mgcommands(void) { return gadget; }
 static void ble_server_send_status(const char *s) { snprintf(status, sizeof(status), "%s", s); }
 static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
@@ -1082,7 +1167,16 @@ static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 static bool set_up, pending, armed, connected;
 static int confirms, windows;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static bool link_pairing_confirmation_required(void) { return pending; }
 static bool ble_server_has_connection(void) { return connected; }
 static uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
@@ -1150,6 +1244,24 @@ int main(void) {
     reset(true, true, true);
     setup_mode = true;
     assert(app_confirm_pairing_press(0, true) && confirms == 1 && dismisses == 0);
+    /* A setup marker that can't be read (config_setup_t): a talk press only dismisses a prompt, never confirms a
+     * setup over what may be an owner's. */
+    for (int mode = 0; mode < 2; mode++) {   /* in setup mode or not */
+        for (int talk = 0; talk < 2; talk++) {   /* the talk key, or the confirm key */
+            reset(false, true, true);
+            setup_mode = mode;
+            marker_unknown = true;
+            assert(app_confirm_pairing_press(0, talk) && confirms == 0 && dismisses == 1 && !pending);
+            marker_unknown = false;
+        }
+        /* The button too: it confirms nothing. */
+        reset(false, true, true);
+        setup_mode = mode;
+        marker_unknown = true;
+        on_button_short_press();
+        assert(confirms == 0);
+        marker_unknown = false;
+    }
     /* Armed but not on show yet (on_pairing_client_finished arms the prompt, then shows it): a press then is the
      * prompt's and confirms nothing. */
     for (int s = 0; s < 2; s++) {
@@ -1219,7 +1331,16 @@ static uint32_t client_finished(void) { assert(state == WAIT); state = CONFIRM; 
 static bool set_up = true, setup_mode, connected = true;
 static char status[64];
 static int disconnects;
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void ble_server_send_status(const char *s) { snprintf(status, sizeof(status), "%s", s); }
 static void ble_server_send_chunked(const char *s) { (void)s; }
 static bool s_plaintext_status_blocked;
@@ -1392,7 +1513,16 @@ static const char *s_setup_stage = "done";
 static bool set_up = true, wifi_up, vm_up, tunnel_up;
 static int led = -1, advertising, generations;
 static char status[32], ble[32];
-static bool config_setup_complete(void) { return set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static uint32_t advance_confirm_generation_locked(void) { return ++generations; }
@@ -1434,6 +1564,13 @@ int main(void) {
     led = -1; generations = 0;
     on_client_disconnected();
     assert(led == -1 && generations == 0);
+    /* A setup marker that can't be read: no setup to fall back to, nor its advertising, nor a setup's LED. */
+    marker_unknown = true;
+    on_client_disconnected();
+    assert(advertising == 0 && led == -1 && strcmp(s_setup_stage, "advertising") != 0);
+    on_client_connected();
+    assert(led == -1);
+    marker_unknown = false;
     /* Not set up: advertising again, as before. */
     set_up = false;
     on_client_disconnected();
@@ -1523,8 +1660,9 @@ class LinkGadgetSetupTest(unittest.TestCase):
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
                      + save_signature + " {" + _function_body(app, save_signature) + "}\n"
                      + save_vm + " {" + _function_body(app, save_vm) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    config_key_lookup_t key",
-                              '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
+        # The BLE-only boot's setup decision, from its marker's reading (run_ble_standalone()).
+        standalone = app[app.index("    bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;\n    config_key_lookup_t key"):]
+        standalone = standalone[:standalone.index('    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')]
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")
         fail_restore = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // Setting a set-up gadget up again (its",
@@ -1538,9 +1676,11 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
         unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        reading = "static config_setup_t boot_setup_reading(void)"
         source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
                                                          re.MULTILINE).group(0)
-                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}")
+                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}"
+                                + "\n" + reading + " {" + _function_body(app, reading) + "}")
         for muse in (1, 0):   # a Muse UI image, and a Link-only one
             with self.subTest(muse=muse):
                 out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])
@@ -1566,7 +1706,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         # Gadget setup v2: a set-up gadget answers pairing_client_hello; Wi-Fi
         # firmware still refuses it.
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
@@ -1590,7 +1730,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         # prompt on show in any phase; the next valid hello asks again and only a press on it confirms. The real
         # hello branch, prompt, press and dismiss.
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]
@@ -1646,7 +1786,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         self.assertEqual([st["event"] for st in takeover["steps"]],
                          ["resetup_request", "resetup_request", "reconnect", "press", "resetup_request", "press"])
         ble = (ROOT / "main/ble_server.c").read_text()
-        branch = _between(ble, '    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()',
+        branch = _between(ble, '    config_setup_t setup = config_setup_state();\n    if (!decrypted && strcmp(act, "pairing_client_hello") == 0',
                           '    } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {')
         gap = (ROOT / "main/resetup_gap.h").read_text()
         gap = gap[gap.index("#define RESETUP_PROMPT_GAP_US"):]

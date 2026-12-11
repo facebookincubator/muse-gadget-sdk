@@ -211,6 +211,7 @@ static atomic_bool s_owner_reset_reboot_required;
 // Tokens a boot left the gadget unset with (config_withhold_credentials()): no reader takes them until a setup stores
 // its own pair.
 static atomic_bool s_credentials_withheld;
+static atomic_bool s_setup_held;   // config_hold_setup(): this boot read the setup marker unknown
 // The pair a re-provisioning journal kept aside was withheld: a rollback puts it back withheld, and its own writes
 // (s_restoring_withheld) aren't a setup's pair.
 static atomic_bool s_journal_withheld, s_restoring_withheld;
@@ -304,6 +305,7 @@ static uint64_t parse_token_expires(const char *s) {
 
 bool config_set_token_pair(const char *access_token, const char *refresh_token, uint64_t access_expires_at) {
     if (!access_token || !*access_token || !refresh_token || !*refresh_token) return false;
+    if (atomic_load(&s_setup_held)) return false;   // held: a pair stored now would make the withheld one readable
     if (config_reprovision_open()) return false;
     // A legacy update journal still there (its erase failed) would be applied over this pair at the next read:
     // gone first, or nothing is written.
@@ -510,6 +512,7 @@ bool config_erase_face(void) {
 static bool copy_key(const char *from, const char *to);
 
 bool config_clear_pairing(void) {
+    if (atomic_load(&s_setup_held)) return false;   // held (config_hold_setup()): nothing goes until it's decided
     // The endpoints, then the re-provisioning journal's marker, before the
     // rest: boot must never restore what this erases, and while the marker
     // stays so do the copies it makes count (a reader takes them as the
@@ -650,6 +653,7 @@ static bool finish_owner_reset(owner_reset_t scope) {
 
 bool config_resume_owner_reset(void) {
     atomic_store(&s_credentials_withheld, false);   // each boot decides for itself whose tokens it uses (app.c)
+    atomic_store(&s_setup_held, false);             // and what its setup marker says
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t scope = read_owner_reset();
     if (scope == OWNER_RESET_ERROR) return false;
@@ -685,6 +689,7 @@ bool config_make_room_for_reset(bool forget_wifi) {
 }
 
 static bool begin_owner_reset(owner_reset_t requested) {
+    if (atomic_load(&s_setup_held)) return false;   // held: no reset recorded until it's decided
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t previous = read_owner_reset();
     if (previous == OWNER_RESET_ERROR) return false;
@@ -964,19 +969,42 @@ bool config_is_provisioned(void) {
     return err == ESP_OK && len > 1;
 }
 
-bool config_setup_complete(void) {
+config_setup_t config_setup_state(void) {
+    if (atomic_load(&s_setup_held)) return CONFIG_SETUP_UNKNOWN;
     char value[2] = {0};
-    return config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value))
-           && value[0] == '1';
+    switch (config_key_lookup(SETUP_COMPLETE_KEY)) {
+    case CONFIG_KEY_NOT_FOUND: return CONFIG_SETUP_UNSET;
+    case CONFIG_KEY_FOUND:
+        // "1" is the only value ever written (config_mark_setup_complete()); anything else read back says nothing.
+        if (!config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value))) return CONFIG_SETUP_UNKNOWN;
+        return strcmp(value, "1") == 0 ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNKNOWN;
+    default: return CONFIG_SETUP_UNKNOWN;
+    }
+}
+
+void config_hold_setup(void) {
+    atomic_store(&s_setup_held, true);
+    atomic_store(&s_credentials_withheld, true);
+}
+
+bool config_setup_held(void) {
+    return atomic_load(&s_setup_held);
+}
+
+void config_release_setup_hold(void) {
+    atomic_store(&s_setup_held, false);
+}
+
+bool config_setup_complete(void) {
+    return config_setup_state() == CONFIG_SETUP_DONE;
+}
+
+bool config_setup_unset(void) {
+    return config_setup_state() == CONFIG_SETUP_UNSET;
 }
 
 bool config_setup_complete_or_unreadable(void) {
-    char value[2] = {0};
-    switch (config_key_lookup(SETUP_COMPLETE_KEY)) {
-    case CONFIG_KEY_NOT_FOUND: return false;
-    case CONFIG_KEY_FOUND: return !config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value)) || value[0] == '1';
-    default: return true;   // the marker can't be read: never "unset"
-    }
+    return !config_setup_unset();
 }
 
 bool config_set_up_or_unreadable(void) {
@@ -989,6 +1017,7 @@ bool config_set_up_or_unreadable(void) {
 }
 
 bool config_mark_setup_complete(void) {
+    if (atomic_load(&s_setup_held)) return false;
     return config_set_str(SETUP_COMPLETE_KEY, "1");
 }
 

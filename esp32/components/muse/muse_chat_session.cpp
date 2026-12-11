@@ -1716,6 +1716,14 @@ static bool record_note(void)
  * parts, since each frame has to fit SCRATCH. A spoken turn names the device
  * (MUSE_CHAT_SPOKEN_DEVICE); a typed one doesn't.
  */
+/* A picker answer that never went out: ready to give again, never "check the Muse app". */
+static void option_unsent(const char *why)
+{
+    if (!s_option_sending) return;
+    muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, why);
+    s_option_sending = false;
+}
+
 static void send_chat(const char *text, const char *modality, bool spoken, cJSON *provided = nullptr)
 {
     s_turn.chat_posted = true;
@@ -1723,15 +1731,17 @@ static void send_chat(const char *text, const char *modality, bool spoken, cJSON
     const char *node = muse_chat_node_id();
     if (!node || !node[0]) {
         cJSON_Delete(provided);
-        if (s_option_sending) {   // never sent: the answer can be given again
-            muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse isn't reachable yet. Try again.");
-            s_option_sending = false;
-        }
+        option_unsent("Muse isn't reachable yet. Try again.");
         turn_fail("CAN'T REACH MUSE");
         return;
     }
     cJSON *body = provided ? provided : cJSON_CreateObject();
-    cJSON_AddStringToObject(body, "node_id", node);
+    if (!body || !cJSON_AddStringToObject(body, "node_id", node)) {   // never a body without its node
+        cJSON_Delete(body);
+        option_unsent("Out of memory. Try again.");
+        turn_fail("OUT OF MEMORY");
+        return;
+    }
     if (!provided) {
         cJSON_AddStringToObject(body, "message", text);
         cJSON_AddStringToObject(body, "output_modality", modality);

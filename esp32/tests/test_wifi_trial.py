@@ -123,7 +123,16 @@ static int64_t wifi_mgr_connected_at_us(void) {
 static int64_t esp_timer_get_time(void) { return g_now_us; }
 static int64_t vm_api_last_answer_us(void) { return g_answer_us; }
 static bool noise_ctrl_is_connected(void) { return g_session; }
-static bool config_setup_complete(void) { return g_set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (g_set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void wifi_mgr_disconnect(void) { ev("disconnect"); g_on[0] = '\0'; }
 
 @DEFINE@
@@ -250,6 +259,26 @@ int main(void) {
     g_answer_us = 101 * SEC;
     tick();
     EXPECT(has("revert") && has("disconnect") && !has("keep"), "no setup, on it: reverted and left");
+
+    // A setup marker that can't be read (config_setup_t) is neither finished nor not: nothing decided, on the
+    // network or off it, however long, until it reads; nor a trial whose network is no longer saved (its backup
+    // stays).
+    reset();
+    marker_unknown = true;
+    g_saved = false;
+    g_now_us = g_joined_us + 600 * SEC;
+    tick();
+    marker_unknown = false;
+    EXPECT(!has("keep") && !has("revert") && has("ungate"), "unknown marker, not saved: trial ended");
+    for (int on_it = 0; on_it < 2; on_it++) {
+        reset();
+        marker_unknown = true;
+        if (!on_it) g_on[0] = '\0';
+        g_now_us = g_joined_us + 600 * SEC;
+        tick();
+        marker_unknown = false;
+        EXPECT(!has("revert") && !has("keep") && !has("disconnect") && has("ungate"), "unknown marker: decided");
+    }
 
     // The network on trial no longer saved (forgotten by firmware that knows
     // nothing of trials, a factory reset there): the trial ends, and nothing
