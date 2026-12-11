@@ -273,8 +273,10 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
     absent; (REJECTED, the record) when the Muse removed or revoked it and its cleanup hasn't gone through
     (its mark matches); (INVALID, the record) for one the service doesn't use (pairing_problem()); (UNCLEAR,
     the record or None) when it can't be told: a failed read, a partial write, a mark that can't be read.
-    Only REJECTED is reason to remove anything."""
+    Only REJECTED is reason to remove anything. The mark is read first: cleanup removes the pairing before
+    it, and a new pairing is saved before it goes, so a matching mark is never missed."""
     directory = directory or state_dir()
+    mark = _mark(directory)
     try:
         pairing = load_json(PAIRING_FILE, directory)
     except OSError:
@@ -287,31 +289,26 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
         except OSError:
             pass
         return UNCLEAR, None
-    rejected = _rejected(pairing, directory)
-    if rejected is None:
+    if mark is None:
         return UNCLEAR, pairing
-    if rejected:
+    if mark == pairing_fingerprint(pairing):
         return REJECTED, pairing
     return (VALID if pairing_problem(pairing) is None else INVALID), pairing
 
 
-def _rejected(pairing: dict, directory: Path) -> bool | None:
-    """Whether the mark names this pairing; None when the mark can't be read."""
+def _mark(directory: Path) -> str | bool | None:
+    """The removal mark's digest; False without one (or outside a state directory of the package's); None
+    when it can't be read."""
     try:
         if not _owned(directory):   # the mark is kept only where this package keeps its state
             return False
-    except OSError:
-        return None
-    try:
         mark = json.loads((directory / REJECTED_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):   # unreadable, not UTF-8, not JSON
         return None
     digest = mark.get("pairing") if isinstance(mark, dict) else None
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        return None
-    return digest == pairing_fingerprint(pairing)
+    return digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
 
 def mark_rejected(pairing: dict, directory: Path | None = None) -> bool:

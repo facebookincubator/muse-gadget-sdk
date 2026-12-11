@@ -266,3 +266,21 @@ def test_a_state_directory_whose_ownership_can_t_be_told_takes_nothing_as_certai
     monkeypatch.setattr(config.os, "stat", real_stat)
     assert config.pairing_state() == (config.REJECTED, pairing)
 
+
+def test_a_reader_racing_the_cleanup_never_takes_the_removed_pairing_for_valid(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+    real_load, raced = config.load_json, []
+
+    def racing(name, *args, **kwargs):   # the cleanup runs right after the pairing is read
+        result = real_load(name, *args, **kwargs)
+        if name == config.PAIRING_FILE and not raced:
+            raced.append(True)
+            config.forget_owner(pairing=pairing)
+        return result
+    monkeypatch.setattr(config, "load_json", racing)
+    assert config.pairing_state()[0] in (config.REJECTED, config.GONE)
+    assert raced
+

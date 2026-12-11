@@ -114,8 +114,10 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     # BleServer needs D-Bus, which only a device that pairs has to install.
     from musegadget.ble_server import BleServer
 
-    # One the Muse removed or revoked is no pairing to keep.
-    if not force and config.pairing_state()[0] in (config.VALID, config.INVALID):
+    # Any record is kept but one the Muse removed or revoked; with none
+    # (or none that can be read), setup opens.
+    state, saved = config.pairing_state()
+    if not force and saved is not None and state not in (config.GONE, config.REJECTED):
         return PairResult(PairOutcome.ALREADY_PAIRED)
 
     try:

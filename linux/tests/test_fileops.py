@@ -1286,6 +1286,33 @@ def test_a_staging_directory_its_owner_can_t_open_isn_t_left_behind(tmp_path, mo
     assert not leftovers(drop)
 
 
+def test_a_new_name_published_and_taken_at_once_on_a_folding_directory_retires_its_case_variant(tmp_path,
+                                                                                                 monkeypatch):
+    # Nothing at Report.txt (its write pending) or report.txt; the one-chunk
+    # report.txt is moved away right after it is published.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_link = os.link
+
+    def linked_then_taken(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(tmp_path / "report.txt", tmp_path / "taken")
+    monkeypatch.setattr(fileops.os, "link", linked_then_taken)
+    result = fileops.write({**request_for(tmp_path / "report.txt"), fileops.VARIANTS: [[here, "Report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
+
+
+def test_composed_and_decomposed_new_names_on_a_non_normalizing_folding_directory_are_two_writes(tmp_path,
+                                                                                                 monkeypatch):
+    # Case-insensitive but keeping Unicode forms apart (NTFS): the probe shows
+    # ASCII case folding only.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    result = fileops.write({**request_for(tmp_path / "Cafe\u0301", final=False),
+                            fileops.VARIANTS: [[here, "Caf\u00e9"]]})
+    assert result[fileops.ALIASES] == []
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -440,6 +440,10 @@ def _folds(directory: int, record: dict) -> bool | None:
     return True if _identity(found) == record["file"] else None
 
 
+def _ascii_fold(name: str) -> str:
+    return "".join(c.lower() if "A" <= c <= "Z" else c for c in name)
+
+
 def caseless(name: str) -> str:
     """A name as compared ignoring case, by Unicode's canonical rule."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
@@ -452,9 +456,10 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
     with the published file itself (``published``, its descriptor) or, before
     publishing, with what is at ``tail``. True: that inode; False: different;
     None: can't tell. Nothing at ``tail`` while a name exists is different (a
-    lookup that folds names would have found it); nothing at either can't be
-    told on a directory that folds case (``folds``), and leaves the name out
-    elsewhere. Never raises."""
+    lookup that folds names would have found it). Nothing at either is the
+    same on a directory that folds case (``folds``) for names that match under
+    ASCII case folding, all the probe shows; otherwise the name is left out.
+    Never raises."""
     try:
         if not isinstance(variants, list):
             return {}
@@ -485,8 +490,8 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
             if target is False:
                 if other is not False:
                     verdicts[name] = False
-                elif folds:
-                    verdicts[name] = None
+                elif folds and _ascii_fold(name) == _ascii_fold(tail):
+                    verdicts[name] = True
             elif other is False:
                 verdicts[name] = False
             elif target is None:

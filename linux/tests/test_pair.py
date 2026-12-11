@@ -237,3 +237,15 @@ def test_a_pairing_file_that_holds_no_record_doesn_t_keep_setup_from_opening(sta
     (state / config.PAIRING_FILE).write_text(saved)   # empty, a partial write, not a record
     monkeypatch.setattr(pair_module, "SetupController", CompletingController)
     assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.PAIRED)
+
+
+def test_plain_pair_leaves_a_pairing_whose_removal_mark_can_t_be_read(state, monkeypatch):
+    (state / config.OWNED_MARK_FILE).touch()
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.save_json("owner-notes.json", {"kept": True})
+    (state / config.REJECTED_FILE).write_text('{"pairing": "ab')   # can't be read
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
+    assert config.load_json(config.PAIRING_FILE) == pairing
+    assert config.load_json("owner-notes.json") == {"kept": True}
