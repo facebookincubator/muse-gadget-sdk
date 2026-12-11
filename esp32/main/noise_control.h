@@ -202,7 +202,7 @@ void noise_ctrl_user_action(void);
 // affects the control session. Up to 3 run at once; queued body bytes are
 // capped (4 KB without PSRAM, 16 KB with it), and one send of more than 8 KB
 // (4 KB on Muse boards without PSRAM and the CYD, 2 KB on the Cardputer ADV
-// and AI Passport) can't be framed and ends that request. Each response frame
+// and v1.1 and AI Passport) can't be framed and ends that request. Each response frame
 // has to fit the session's inbound buffer (12 KB, 17 KB on Muse boards without
 // PSRAM and the CYD): a larger one ends the whole session, which reconnects,
 // and the request with NOISE_CTRL_REQ_TOO_LARGE. Ask for responses that stay

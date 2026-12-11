@@ -515,7 +515,7 @@ answer as captions (Voice PE and reSpeaker Lite replies show up in the Muse app)
 A talk press counts once it has been held 250 ms (the hold contract), timed
 from the press itself, on a lit screen or a dark one.
 From the key- or touch-down the mic records into a 400 ms pre-roll (360 ms on
-the Cardputer ADV and the AI Passport) with the red mic ring on, so the first
+the Cardputers ADV and v1.1 and the AI Passport) with the red mic ring on, so the first
 words are kept, and boards with a vibration motor buzz once the press counts.
 A shorter press is a tap: nothing is sent, and the screen hints "Hold to talk"
 (a tap on the home screen's hold region plays the happy animation instead).

@@ -862,7 +862,7 @@ menu "Muse"
     config MUSE_VOICE_NOTE_TOGGLE
         bool "Press once to record a voice note, press again to send"
         depends on MUSE_ENABLED && !MUSE_REALTIME_VOICE
-        depends on !MUSE_BOARD_SENSECAP_WATCHER && !MUSE_UI_FREEINK && !MUSE_BOARD_M5STACK_CARDPUTER_V11
+        depends on !MUSE_BOARD_SENSECAP_WATCHER && !MUSE_UI_FREEINK
         default n
         help
             A talk-button press starts recording and the next press sends
@@ -873,9 +873,7 @@ menu "Muse"
             the other buttons don't open the menu or sleep the screen.
             Replies remain text unless a separate TTS integration is
             provided. Not available on the SenseCAP Watcher, whose wheel
-            click sleeps, on e-paper (FreeInk) boards, or on the Cardputer
-            v1.1, whose mic and speaker share a pin that follows the held
-            talk key.
+            click sleeps, or on e-paper (FreeInk) boards.
 
 if MUSE_REALTIME_VOICE
 

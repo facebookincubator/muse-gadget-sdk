@@ -41,13 +41,12 @@
  * Audio: NS4168 I2S speaker amp + SPM1423 PDM microphone, NOT the
  *   ADV's ES8311 codec. Speaker: I2S1, BCLK41/WS43/DOUT42. Mic: I2S0
  *   PDM (only I2S0 does PDM), CLK43/DIN46. GPIO43 is BOTH the
- *   speaker's word-select and the mic's PDM clock, so the two can
- *   never be enabled at once. The board therefore switches audio
- *   mode on the talk press/release (see audio_mode_rx/tx below):
- *   recording runs with the speaker channel disabled and GPIO43
- *   carrying the mic's clock, playback with the mic channel disabled
- *   and GPIO43 carrying the speaker's word select (M5Unified sets up
- *   the I2S driver again each time it hands the pin over).
+ *   speaker's word-select and the mic's PDM clock, so the two are
+ *   never enabled at once: the pin follows whichever the voice task
+ *   uses, as on the Core2 (a mic read takes it and the mic stays on
+ *   across reads, a speaker write takes it back once the speaker's
+ *   queued sound has played; see use_mic/use_speaker below). M5Unified
+ *   hands the pin over by setting up the I2S driver again each time.
  * No IMU, no 3.5 mm jack, no EXT bus (all ADV-only). Battery ADC on
  *   GPIO10 exists on the hardware but, as on the ADV port, battery
  *   telemetry is not implemented (read_power is NULL).
@@ -68,6 +67,7 @@
 #include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -115,14 +115,14 @@ static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_talk;
 static bool s_space, s_talk_down;
 
-/* Audio mode switch (GPIO43 is shared). Guarded by s_audio_mux: the
- * input task switches it on talk press/release, the voice task only
- * reads the mic while in RX mode. The mic channel is the board's alone;
- * esp_codec_dev also enables the speaker channel (open) and disables it
- * (close to rest), so s_tx_paused records only a stop made here. */
+/* Who has GPIO43, under s_audio_lock: mic reads and speaker writes come
+ * from the voice task, esp_codec_dev's open and close (spk_enable) maybe
+ * from another. The board owns both channels; esp_codec_dev reaches the
+ * speaker only through spk_enable/spk_write. */
 static i2s_chan_handle_t s_tx, s_mic_rx;
-static bool s_tx_paused, s_rx_on;
-static SemaphoreHandle_t s_audio_mux;
+static bool s_tx_on, s_rx_on;
+static int64_t s_tx_played_us;   /* when what's queued for the speaker will have played */
+static SemaphoreHandle_t s_audio_lock;
 
 /* GPIO43's output through the GPIO matrix: the mic's PDM clock (I2S0's RX
  * word select) or the speaker's word select (I2S1's TX). Enabling a channel
@@ -135,36 +135,75 @@ static void route_ws(bool mic)
 }
 _Static_assert(MIC_I2S == I2S_NUM_0 && SPK_I2S == I2S_NUM_1, "route_ws() names I2S0's RX and I2S1's TX signals");
 
-/* The speaker channel stopped or started without i2s_common's error log
- * when esp_codec_dev has already done it (as muse_audio_power() does). */
-static esp_err_t speaker_channel(bool on)
+/* The speaker stops: first what's queued plays out (at most its DMA ring,
+ * 90 ms), since disabling the channel drops it and a later start would
+ * play what was left. With the lock. */
+static void speaker_off(void)
 {
-    esp_log_level_t lvl = esp_log_level_get("i2s_common");
-    esp_log_level_set("i2s_common", ESP_LOG_NONE);
-    esp_err_t err = on ? i2s_channel_enable(s_tx) : i2s_channel_disable(s_tx);
-    esp_log_level_set("i2s_common", lvl);
-    return err;
+    if (!s_tx_on) return;
+    int64_t left = s_tx_played_us - esp_timer_get_time();
+    if (left > 0) vTaskDelay(pdMS_TO_TICKS(left / 1000) + 1);
+    i2s_channel_disable(s_tx);
+    s_tx_on = false;
 }
 
-static void audio_mode_rx(void)
+/* With the lock: the mic has GPIO43 and is on. */
+static esp_err_t use_mic(void)
 {
-    if (s_rx_on) return;
-    if (speaker_channel(false) == ESP_OK) s_tx_paused = true;
+    if (s_rx_on) return ESP_OK;
+    speaker_off();
     route_ws(true);
-    if (i2s_channel_enable(s_mic_rx) == ESP_OK) s_rx_on = true;
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_mic_rx), TAG, "mic on");
+    s_rx_on = true;
+    return ESP_OK;
 }
 
-static void audio_mode_tx(void)
+/* With the lock: the speaker has GPIO43 and is on. */
+static esp_err_t use_speaker(void)
 {
+    if (s_tx_on) return ESP_OK;
     if (s_rx_on) {
         i2s_channel_disable(s_mic_rx);
         s_rx_on = false;
     }
     route_ws(false);
-    if (s_tx_paused) {
-        speaker_channel(true);   /* back as it was: closed to rest stays closed */
-        s_tx_paused = false;
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "speaker on");
+    s_tx_on = true;
+    s_tx_played_us = esp_timer_get_time();
+    return ESP_OK;
+}
+
+/* esp_codec_dev's open (nothing until a write takes the pin) and close to
+ * rest (the speaker stops, as a codec's would). */
+static int spk_enable(const audio_codec_data_if_t *h, esp_codec_dev_type_t type, bool on)
+{
+    (void)h;
+    (void)type;
+    if (!on) {
+        xSemaphoreTake(s_audio_lock, portMAX_DELAY);
+        speaker_off();
+        xSemaphoreGive(s_audio_lock);
     }
+    return ESP_CODEC_DEV_OK;
+}
+
+static int spk_write(const audio_codec_data_if_t *h, uint8_t *data, int size)
+{
+    (void)h;
+    xSemaphoreTake(s_audio_lock, portMAX_DELAY);
+    size_t wrote = 0;
+    esp_err_t err = use_speaker();
+    if (err == ESP_OK) {
+        err = i2s_channel_write(s_tx, data, size, &wrote, pdMS_TO_TICKS(1000));
+    }
+    if (wrote) {
+        /* Copied into the DMA ring: it plays from the end of what's queued. */
+        int64_t now = esp_timer_get_time();
+        if (s_tx_played_us < now) s_tx_played_us = now;
+        s_tx_played_us += (int64_t)(wrote / (2 * sizeof(int16_t))) * 1000000 / MUSE_AUDIO_RATE;
+    }
+    xSemaphoreGive(s_audio_lock);
+    return err == ESP_OK && wrote == (size_t)size ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
 }
 
 /* Keys Muse's menu needs, from M5Cardputer's 4x14 _key_value_map. */
@@ -347,19 +386,16 @@ static void display_pause(bool pause)
 }
 
 /*
- * Audio: NS4168 speaker on I2S1 (std) and SPM1423 PDM mic on I2S0.
- * The two share GPIO43, so they are never enabled together: the TX
- * channel starts enabled, the PDM RX channel starts disabled, and
- * poll_buttons() switches to RX on talk press and back to TX on
- * talk release. mic_read() therefore normally finds RX already on;
- * it only does a temporary switch for callers outside a talk turn
- * (e.g. the mic self-test), restoring TX before returning.
- * muse_audio drops the PDM DC offset before applying the mic gain.
+ * Audio: NS4168 speaker on I2S1 (std) and SPM1423 PDM mic on I2S0, set
+ * up once and both left off; GPIO43 goes to whichever the voice task
+ * uses next (use_mic/use_speaker). The speaker is esp_codec_dev's,
+ * through spk_enable/spk_write; the mic is read through mic_read, and
+ * muse_audio applies the gain and its high-pass to what it returns.
  */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
-    s_audio_mux = xSemaphoreCreateMutex();
-    if (!s_audio_mux) return ESP_ERR_NO_MEM;
+    s_audio_lock = xSemaphoreCreateMutex();
+    if (!s_audio_lock) return ESP_ERR_NO_MEM;
 
     i2s_chan_config_t tx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(SPK_I2S, I2S_ROLE_MASTER);
     tx_chan_cfg.auto_clear = true;
@@ -389,38 +425,31 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &tx_cfg), TAG, "speaker I2S");
     ESP_RETURN_ON_ERROR(i2s_channel_init_pdm_rx_mode(s_mic_rx, &rx_cfg), TAG, "microphone PDM");
-    route_ws(false);   /* the PDM setup took GPIO43: the speaker holds it between talks */
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "speaker I2S enable");
-    s_rx_on = false;
+    route_ws(false);   /* the PDM setup took GPIO43 */
 
-    audio_codec_i2s_cfg_t tx_data_cfg = { .port = SPK_I2S, .tx_handle = s_tx };
-    const audio_codec_data_if_t *tx_data = audio_codec_new_i2s_data(&tx_data_cfg);
-    ESP_RETURN_ON_FALSE(tx_data, ESP_ERR_NO_MEM, TAG, "speaker data interface");
+    static const audio_codec_data_if_t spk_if = { .enable = spk_enable, .write = spk_write };
     esp_codec_dev_cfg_t tx_dev_cfg = {
         .dev_type = ESP_CODEC_DEV_TYPE_OUT,
         .codec_if = NULL, /* NS4168 is a plain amp, no codec chip */
-        .data_if = tx_data,
+        .data_if = &spk_if,
     };
     *spk = esp_codec_dev_new(&tx_dev_cfg);
     *mic = NULL;
     return *spk ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+/* The mic keeps GPIO43 from one read to the next, so back-to-back reads
+ * (pre-roll, a note, its tail after release) lose nothing between them. */
 static esp_err_t mic_read(int16_t *mono, size_t frames)
 {
-    if (!s_audio_mux) return ESP_FAIL;
-    if (xSemaphoreTake(s_audio_mux, pdMS_TO_TICKS(1000)) != pdTRUE) return ESP_FAIL;
-    bool temp_switch = false;
-    if (!s_rx_on) {
-        /* Outside a talk turn (self-test): switch, read, switch back. */
-        temp_switch = true;
-        audio_mode_rx();
-    }
+    if (!s_audio_lock) return ESP_FAIL;
+    xSemaphoreTake(s_audio_lock, portMAX_DELAY);
     size_t bytes_read = 0;
-    esp_err_t err = i2s_channel_read(s_mic_rx, mono, frames * sizeof(*mono),
-                                     &bytes_read, pdMS_TO_TICKS(1000));
-    if (temp_switch) audio_mode_tx();
-    xSemaphoreGive(s_audio_mux);
+    esp_err_t err = use_mic();
+    if (err == ESP_OK) {
+        err = i2s_channel_read(s_mic_rx, mono, frames * sizeof(*mono), &bytes_read, pdMS_TO_TICKS(1000));
+    }
+    xSemaphoreGive(s_audio_lock);
     if (err != ESP_OK) return err;
     return bytes_read == frames * sizeof(*mono) ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }
@@ -462,16 +491,6 @@ static unsigned poll_buttons(void)
     if (talk != s_talk_down) {
         ev |= talk ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
         s_talk_down = talk;
-    }
-    /* The shared GPIO43 follows the talk state. The input task must not
-     * block: while the voice task holds the lock (a mic read), the switch
-     * waits for a later poll. No lock yet (audio_init() hasn't run, or
-     * never will): no audio to switch, the keys still work. */
-    if (s_audio_mux && xSemaphoreTake(s_audio_mux, 0) == pdTRUE) {
-        if (s_talk_down != s_rx_on) {
-            if (s_talk_down) audio_mode_rx(); else audio_mode_tx();
-        }
-        xSemaphoreGive(s_audio_mux);
     }
     return ev;
 }
