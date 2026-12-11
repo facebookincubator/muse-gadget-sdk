@@ -45,8 +45,8 @@ class ResetsForgetPairings(unittest.TestCase):
         # A reply the old session held back and let through after the account changed, but before the chat task took
         # its forget, is stored under a fresh turn: that forget clears it, after dropping the old session's rows.
         chat = (ROOT / "components" / "muse" / "muse_chat_session.cpp").read_text()
-        forget = chat[chat.index("static void forget_settings(void)"):chat.index("static std::atomic<bool> s_forget_owed")]
-        self.assertLess(forget.index("pending_clear();"), forget.index("muse_review_forget();"))
+        case = chat[chat.index("    case CMD_FORGET:"):chat.index("    case CMD_BEGIN:")]
+        self.assertLess(case.index("pending_clear();"), case.index("muse_review_forget();"))
 
     def test_the_shared_reset_calls_it_after_the_verified_erase(self) -> None:
         reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")

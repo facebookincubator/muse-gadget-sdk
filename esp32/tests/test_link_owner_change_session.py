@@ -195,7 +195,9 @@ static bool config_reprovision_open(void) { return resetup; }
 static void setup_stage_set(const char *s) { (void)s; }
 static bool save_setup_endpoints(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; return true; }
 static char s_vm_url[64];   /* the VM device.set_vm chose, as kept */
+static bool s_erase_fails;   /* NVS keeps the choice it was asked to erase */
 static bool config_erase_key(const char *key) {
+    if (s_erase_fails) return false;
     if (!strcmp(key, "vm_url")) s_vm_url[0] = '\0';
     return true;
 }
@@ -228,10 +230,16 @@ static void restart_after_setup_reset(void) {}
 #define VM_API_MAX_VMS 4
 typedef struct { const char *vm_name, *vm_url; } vm_info_t;
 static void ble_server_send_status(const char *s) { (void)s; }
-static bool s_vm_url_refused;   /* NVS refuses the choice */
+static bool s_vm_url_refused;      /* NVS refuses the choice */
+static bool s_vm_url_late_error;   /* NVS stores it, then fails (a remove of the old entry) */
 static bool config_set_str(const char *key, const char *value) {
     if (!strcmp(key, "vm_url") && s_vm_url_refused) return false;
     if (!strcmp(key, "vm_url")) snprintf(s_vm_url, sizeof(s_vm_url), "%s", value);
+    return !(s_vm_url_late_error && !strcmp(key, "vm_url"));
+}
+static bool config_get_str(const char *key, char *out, size_t cap) {
+    if (strcmp(key, "vm_url") || !s_vm_url[0]) return false;
+    snprintf(out, cap, "%s", s_vm_url);
     return true;
 }
 static bool s_fetch_fails;
@@ -268,10 +276,6 @@ static const vm_info_t *vm_select_unbound(const vm_info_t *vms, int n, const cha
     if (n <= 0) return NULL;
     for (int i = 0; picked_url && *picked_url && i < n; i++) if (!strcmp(vms[i].vm_url, picked_url)) return &vms[i];
     return &vms[0];
-}
-static const vm_info_t *vm_find_bound(const vm_info_t *vms, int n, const char *id) {   /* by id: the name here */
-    for (int i = 0; vms && id && *id && i < n; i++) if (!strcmp(vms[i].vm_name, id)) return &vms[i];
-    return NULL;
 }
 /* The VM Link's session is on (noise_control.cpp): the running session's, "" with none. */
 static bool noise_ctrl_copy_vm_id(char *out, size_t cap) {
@@ -396,7 +400,7 @@ int main(void) {
     /* What ran for the last VM follows only a real move. A refused choice (above), or the VM already in use, stops
      * no app and leaves Muse's voice and chat where they are; another VM stops the app and moves them, once; so does
      * device.reset_vm back to the account's default, and one that can't fetch the list to tell. */
-    /* The choice NVS refuses to keep: refused, nothing changes. */
+    /* The choice NVS refuses to keep: refused, nothing changes (one it stores before an error is kept, below). */
     set_up("access-a");
     s_vm_url[0] = '\0';
     s_vm_url_refused = true;
@@ -432,8 +436,9 @@ int main(void) {
         }
     }
 #if CONFIG_MUSE_ENABLED
-    /* Muse asking for a VM of its own choosing (Settings), with no token of its own: Link moving to it moves the app
-     * but not Muse, which was there; a token of Muse's own: Muse never follows the device's VM. */
+    /* Muse asking for a VM of its own choosing (Settings), with no token of its own, looks its VM up again whenever
+     * Link moves (it may have fallen back to Link's while its own wasn't listed); a token of Muse's own: Muse never
+     * follows the device's VM. */
     s_apps_stops = s_muse_moves = 0;
     s_muse_want = "vm-b";
     set_vm_with_gate_held("wss://vm-b/");
@@ -443,7 +448,7 @@ int main(void) {
     nstarts = 0;
     set_vm_with_gate_held("wss://vm-b/");
     s_muse_token_len = 0;
-    if (s_apps_stops != 3 || s_muse_moves != 0) {
+    if (s_apps_stops != 3 || s_muse_moves != 2) {
         fprintf(stderr, "device VM change, Muse on its own VM or token: %d app stops, %d Muse moves\n",
                 s_apps_stops, s_muse_moves);
         return 1;
@@ -460,12 +465,33 @@ int main(void) {
     nstarts = 0;
     reset_default_vm_with_gate_held();
     s_default_b = false;
-    if (s_apps_stops != 1 || s_muse_moves != CONFIG_MUSE_ENABLED) {
-        fprintf(stderr, "device.reset_vm under a new default: %d app stops, %d Muse moves\n", s_apps_stops,
+    if (s_apps_stops != 1 || s_muse_moves != CONFIG_MUSE_ENABLED || !strstr(noise_running_session(), "vm-b")) {
+        fprintf(stderr, "device.reset_vm under a new default: %d app stops, %d Muse moves, the session '%s'\n",
+                s_apps_stops, s_muse_moves, noise_running_session());
+        return 1;
+    }
+    noise_ctrl_disconnect();
+
+    /* A choice NVS stored before failing is kept: Link goes there and what ran for vm-a follows. A reset whose erase
+     * fails goes where the choice still says (vm-b, where it is): nothing moves. */
+    s_apps_stops = s_muse_moves = 0;
+    set_up("access-a");
+    s_vm_url[0] = '\0';
+    s_vm_url_late_error = true;
+    set_vm_with_gate_held("wss://vm-b/");
+    s_vm_url_late_error = false;
+    s_erase_fails = true;
+    reset_default_vm_with_gate_held();
+    s_erase_fails = false;
+    if (strcmp(s_vm_url, "wss://vm-b/") || !strstr(noise_running_session(), "vm-b") || s_apps_stops != 1
+        || s_muse_moves != CONFIG_MUSE_ENABLED) {
+        fprintf(stderr, "device.set_vm stored before an error, then a reset that can't erase: the choice '%s', the "
+                "session '%s', %d app stops, %d Muse moves\n", s_vm_url, noise_running_session(), s_apps_stops,
                 s_muse_moves);
         return 1;
     }
     noise_ctrl_disconnect();
+    s_vm_url[0] = '\0';
     nstarts = 0;
 
 #if CONFIG_MUSE_ENABLED
@@ -570,10 +596,10 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                   .replace("@RESETVM@", _function_body(app, "static void reset_default_vm_with_gate_held(void) {"))
                   .replace("@MOVED@", "".join(
                       sig + " {" + _function_body(app, sig + " {") + "}\n" for sig in (
-                          "static void link_vm_chosen(const vm_info_t *vms, int count, char *out, size_t cap)",
+                          "static const vm_info_t *link_vm_chosen(const vm_info_t *vms, int count, char *out, "
+                          "size_t cap)",
                           "static void link_vm_now(const vm_info_t *vms, int count, char *out, size_t cap)",
-                          "static void vm_choice_moved(const vm_info_t *vms, int count, const char *link_before, "
-                          "const char *link_after)")))
+                          "static void vm_choice_moved(const char *link_before, const char *link_after)")))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
         session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))

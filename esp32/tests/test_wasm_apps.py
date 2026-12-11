@@ -492,7 +492,7 @@ class WasmAppsTest(unittest.TestCase):
         moved = function(app, "static void vm_choice_moved(")
         self.assertIn("muse_apps_vm_changed();", moved)
         for name in ["static void set_vm_with_gate_held(", "static void reset_default_vm_with_gate_held("]:
-            self.assertIn("vm_choice_moved(vms, count, link_before,", function(app, name), name)
+            self.assertIn("vm_choice_moved(link_before,", function(app, name), name)
             self.assertNotIn("muse_apps_vm_changed();", function(app, name), name)
         changed = function(read("components/muse_apps/muse_apps.c"), "void muse_apps_vm_changed(")
         self.assertLess(changed.index("muse_apps_vm_close_all();"), changed.index("on_view_exit(GADGET_STOP_USER);"))

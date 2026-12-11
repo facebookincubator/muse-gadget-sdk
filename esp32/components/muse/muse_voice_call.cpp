@@ -1564,6 +1564,14 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
     }
 }
 
+void muse_voice_call_settings_changed(void)
+{
+    if (!s_inited) {
+        return;
+    }
+    cleanup_drop("settings changed; not sent to the next server or VM");
+}
+
 void muse_voice_call_disconnected(void)
 {
     if (!s_inited) {

@@ -868,6 +868,19 @@ static void cleanup_expires(void)
     assert(end_calls_for(old_id).empty());
 }
 
+static void cleanup_settings_changed(void)
+{
+    /* The server, VM or account changed during the call: its end-call goes to none of the next ones. */
+    int64_t id = live_call();
+    std::string old_id = call_id_of(id);
+    lose_connection();
+    muse_voice_call_settings_changed();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    s_connected = true;
+    poll(5, 1000000);
+    assert(end_calls_for(old_id).empty());
+}
+
 static void send_fails(void)
 {
     int64_t id = live_call();
@@ -3156,7 +3169,7 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, cleanup_settings_changed };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
