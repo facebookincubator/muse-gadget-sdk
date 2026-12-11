@@ -58,9 +58,11 @@ static inline int64_t esp_timer_get_time(void) { return fake_now_us; }
 /* Logs, kept for the test to read. */
 extern char fake_log[16384];
 void fake_logf(char level, const char *tag, const char *fmt, ...);
+#define ESP_LOGD(tag, ...) fake_logf('D', tag, __VA_ARGS__)   /* (kept: the test reads debug lines too) */
 #define ESP_LOGI(tag, ...) fake_logf('I', tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) fake_logf('W', tag, __VA_ARGS__)
 #define ESP_LOGE(tag, ...) fake_logf('E', tag, __VA_ARGS__)
+
 
 /* Semaphores and queues. */
 typedef struct fake_sem { int count, max; } *SemaphoreHandle_t;
@@ -97,14 +99,17 @@ static inline void *heap_caps_aligned_alloc(size_t align, size_t n, uint32_t cap
     return calloc(1, n);
 }
 
-/* GPIO (the TE line; unused here). */
-typedef struct { uint64_t pin_bit_mask; int mode, intr_type; } gpio_config_t;
+/* GPIO (the TE line: its level, set by the harness's TE cases). */
+typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr_type; } gpio_config_t;
 #define GPIO_MODE_INPUT 1
+#define GPIO_PULLDOWN_ENABLE 1
 #define GPIO_INTR_ANYEDGE 3
 static inline esp_err_t gpio_config(const gpio_config_t *c) { (void)c; return ESP_OK; }
 static inline esp_err_t gpio_install_isr_service(int f) { (void)f; return ESP_OK; }
+static inline esp_err_t muse_gpio_isr_service(void) { return ESP_OK; }
 static inline esp_err_t gpio_isr_handler_add(int g, void (*fn)(void *), void *a) { (void)g; (void)fn; (void)a; return ESP_OK; }
-static inline int gpio_get_level(int g) { (void)g; return 0; }
+extern int fake_te_level;
+static inline int gpio_get_level(int g) { (void)g; return fake_te_level; }
 
 /* The panel and its IO: each piece goes on the fake wire. */
 typedef struct fake_panel *esp_lcd_panel_handle_t;

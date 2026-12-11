@@ -48,6 +48,7 @@ BUILDS = {
     "BLE audio": ["CONFIG_MUSE_GADGET_BLE_AUDIO"],
     "avatar": ["CONFIG_MUSE_AVATAR_SYNC"],
     "apps and avatar": ["CONFIG_MUSE_WASM_APPS", "CONFIG_MUSE_AVATAR_SYNC"],
+    "face-only pixel pack": ["CONFIG_MUSE_PIXEL_AVATAR"],
     "WG1200": ["CONFIG_MUSE_BOARD_WXM_WG1200"],
     "Muse UI, wake word and photo notes": ["CONFIG_MUSE_ENABLED", "CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_PHOTO_NOTES"],
 }

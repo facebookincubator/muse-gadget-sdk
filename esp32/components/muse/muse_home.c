@@ -343,16 +343,22 @@ static void on_flash(lv_timer_t *t)
     top_show();
 }
 
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* The gadget link alone: solid once the app's session is ready (push-to-talk
+ * on), flashing while it advertises or the app connects, off with BLE down.
+ * Not the Phone-setup radio (ble_on), which a gadget link doesn't use. */
+static top_state_t gadget_bt_top(bool started, mg_link_t link)
+{
+    if (!started) return TOP_OFF;
+    return link == MG_LINK_READY ? TOP_ON : TOP_FLASH;
+}
+#endif
+
 static void top_tick(void)
 {
     top_state_t bt = TOP_OFF, wifi = TOP_OFF;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    /* The gadget link alone: solid once the app's session is ready (push-to-talk
-     * on), flashing while it advertises or the app connects, off with BLE down.
-     * Not the Phone-setup radio (ble_on), which a gadget link doesn't use. */
-    if (muse_link_ble_started()) {
-        bt = mg_ble_link() == MG_LINK_READY ? TOP_ON : TOP_FLASH;
-    }
+    bt = gadget_bt_top(muse_link_ble_started(), mg_ble_link());
 #else
     muse_ble_status_t b;
     muse_ble_status(&b);

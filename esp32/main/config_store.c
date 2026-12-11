@@ -492,8 +492,9 @@ static bool clear_and_verify(const char *const *keys, size_t key_count) {
 }
 
 bool config_erase_face(void) {
-    // Every key mg_face.c keeps (the record, the pick, the Muse's name, the Size).
-    static const char *const keys[] = { "rec", "pick", "name", "size" };
+    // Every key mg_face.c keeps (the record, the pick, the Muse's name, the Size), and "owner", which an earlier
+    // test build kept beside the record (the owner is in the record now).
+    static const char *const keys[] = { "rec", "owner", "pick", "name", "size" };
     nvs_handle_t h;
     esp_err_t err = nvs_open(CONFIG_STORE_FACE_NS, NVS_READWRITE, &h);
     if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written

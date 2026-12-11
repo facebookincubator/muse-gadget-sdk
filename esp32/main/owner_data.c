@@ -63,7 +63,7 @@
 #else
 #define WIPE_QUEUE 1
 #endif
-#if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
+#if (CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR) && !CONFIG_MUSE_WASM_APPS
 #define FILES_LIVE 1   /* the avatar mounts files: closed to it at a forget, erased once it can't be reading them */
 #include "muse_avatar.h"
 #endif

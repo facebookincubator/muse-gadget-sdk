@@ -5935,6 +5935,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         muse_bootguard_tick_reachable();   // stays reachable, not only becomes reachable
         mg_face_tick();   // the avatar face's worker, only while it has work (mg_face.h)
+#if CONFIG_MUSE_PIXEL_AVATAR
+        muse_pixel_avatar_poll();   // its worker's retry and an open upload's expiry (no LVGL timer runs during video)
+#endif
         if (tick == 5) muse_boot_marks_log("link.main");   /* after slow log captures attach */
         owner_wipe_retire();   /* a cleanup whose passcode save was still pending */
         if (tick % 30) continue;

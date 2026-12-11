@@ -270,7 +270,9 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         pc = (ROOT / "components" / "muse" / "muse_passcode.c").read_text()
         self.assertIn("bool clean = !s_p.dirty;   /* a failed store stays dirty (store()) */", pc)
         self.assertIn("if (!muse_passcode_platform_save(&s_p.rec)) {\n        if (s_store_failed_ms < 0)", pc)
-        self.assertIn("return erased;", fn((ROOT / "main" / "mg_face.c").read_text(), "bool mg_face_forget(const char *why)\n{"))
+        # (false too while an export of the erased picture may still print: the mark stays, the cleanup runs again)
+        self.assertIn("return erased && quiet;", fn((ROOT / "main" / "mg_face.c").read_text(),
+                                                    "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
         recover = 'bool restored = recover_cut_resetup(&rolled_back);'
         self.assertLess(run.index("bool owner_wipe = wipe_mark != CONFIG_KEY_NOT_FOUND;"), run.index(recover))

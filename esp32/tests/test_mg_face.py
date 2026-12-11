@@ -215,14 +215,94 @@ static void t_record(const char *jpeg_path, const char *png_path)
     int w, h;
     bool prog;
     CHECK(face_jpeg_frame(jpeg, jl, &w, &h, &prog) && w == 480 && h == 480 && !prog);
+    /* pixel.image on a panel over its bound: the picture shrunk to fit, the aspect kept. */
+    {
+        int ew, eh;
+        face_fit(466, 466, FACE_PIXEL_EDGE_MAX, &ew, &eh);
+        CHECK(ew == 466 && eh == 466);
+        face_fit(480, 480, FACE_PIXEL_EDGE_MAX, &ew, &eh);
+        CHECK(ew == 466 && eh == 466);
+        face_fit(720, 360, FACE_PIXEL_EDGE_MAX, &ew, &eh);
+        CHECK(ew == 466 && eh == 233);
+        static uint16_t big[720 * 360];
+        for (int y = 0; y < 360; y++) {
+            for (int x = 0; x < 720; x++) {
+                big[y * 720 + x] = (uint16_t)((y / 60) << 8 | (x / 60));   /* 60 px tiles */
+            }
+        }
+        face_shrink(big, 720, 360, ew, eh);
+        CHECK(big[0] == 0 && big[eh * ew - 1] == (uint16_t)(5 << 8 | 11));
+        CHECK(big[(eh / 2) * ew + ew / 2] == (uint16_t)(2 << 8 | 6));   /* row 116 reads 179, column 233 reads 360 */
+    }
+    /* Segments walked as the ROM's TJpgDec walks them: every marker carries a length. */
+    {
+        static const uint8_t ok[] = {0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0,
+                                     0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(face_jpeg_frame(ok, sizeof(ok), &w, &h, &prog) && w == 30 && h == 20);
+        /* A frame a walker that skips fill bytes and FF 01 finds, but the ROM doesn't: for it FF FF and FF 01
+         * carry a length (here FF C0: past the end), so it never meets that SOF0 and would decode on stale fields. */
+        static const uint8_t fill[] = {0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0,
+                                       0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(!face_jpeg_frame(fill, sizeof(fill), &w, &h, &prog));
+        static const uint8_t ff01[] = {0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0,
+                                       0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(!face_jpeg_frame(ff01, sizeof(ff01), &w, &h, &prog));
+        /* ...and the ROM's own reading of a fill byte: FF FF with a length of 2 is a segment it steps over. */
+        static const uint8_t fill2[] = {0xFF, 0xD8, 0xFF, 0xFF, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1,
+                                        0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(face_jpeg_frame(fill2, sizeof(fill2), &w, &h, &prog) && w == 30 && h == 20);
+        static const uint8_t noframe[] = {0xFF, 0xD8, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(!face_jpeg_frame(noframe, sizeof(noframe), &w, &h, &prog));
+        static const uint8_t two[] = {0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0,
+                                      0xFF, 0xC0, 0, 11, 8, 0, 40, 0, 60, 1, 1, 0x11, 0,
+                                      0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0};
+        CHECK(!face_jpeg_frame(two, sizeof(two), &w, &h, &prog));
+        uint8_t sof1[sizeof(ok)];
+        memcpy(sof1, ok, sizeof(ok));
+        sof1[3] = 0xC1;
+        CHECK(!face_jpeg_frame(sof1, sizeof(sof1), &w, &h, &prog) && !prog);
+        sof1[3] = 0xC2;
+        CHECK(!face_jpeg_frame(sof1, sizeof(sof1), &w, &h, &prog) && prog);
+    }
     size_t cap = sizeof(face_rec_t) + jl;
     uint8_t *blob = malloc(cap);
-    size_t n = face_rec_build(blob, cap, jpeg, (uint32_t)jl, w, h, "\"e1\"", "node-a", "Mika");
+    size_t n = face_rec_build(blob, cap, jpeg, (uint32_t)jl, w, h, "\"e1\"", "node-a", "Mika", FACE_SRC_FILE,
+                              "/fs/raw/workspace/devices/node-a/face.jpg");
     CHECK(n == cap);
     face_rec_t r;
     const uint8_t *j;
     CHECK(face_rec_check(blob, n, "node-a", &r, &j) == FACE_REC_OK);
     CHECK(r.jpeg_len == jl && !memcmp(j, jpeg, jl) && !strcmp(r.etag, "\"e1\"") && !strcmp(r.name, "Mika"));
+    CHECK(r.version == FACE_REC_VERSION && r.source == FACE_SRC_FILE);
+    /* The source goes with the record: one blob, one write. */
+    uint8_t *ab = malloc(cap);
+    const char *u512 = "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg";
+    CHECK(face_rec_build(ab, cap, jpeg, (uint32_t)jl, w, h, "\"a1\"", "node-a", "", FACE_SRC_AVATAR, u512) == cap);
+    CHECK(face_rec_check(ab, cap, "node-a", &r, &j) == FACE_REC_OK && r.source == FACE_SRC_AVATAR);
+    /* Its ETag holds for the URL it was read from only. */
+    CHECK(!strcmp(face_rec_etag_for(&r, true, u512), "\"a1\""));
+    CHECK(!strcmp(face_rec_etag_for(&r, true, "/api/gadget/identity/avatar?v=dark&size=256&format=jpeg"), ""));
+    CHECK(!strcmp(face_rec_etag_for(&r, false, u512), ""));
+    /* A version 2 record (no URL with its ETag) still reads; its ETag holds for no URL. */
+    uint8_t *v2 = malloc(FACE_REC_V2_SIZE + jl);
+    memcpy(v2, ab, FACE_REC_V2_SIZE);
+    ((face_rec_t *)v2)->version = 2;
+    memcpy(v2 + FACE_REC_V2_SIZE, jpeg, jl);
+    CHECK(face_rec_check(v2, FACE_REC_V2_SIZE + jl, "node-a", &r, &j) == FACE_REC_OK && r.source == FACE_SRC_AVATAR);
+    CHECK(r.url_crc == 0 && !strcmp(face_rec_etag_for(&r, true, u512), ""));
+    free(v2);
+    ((face_rec_t *)ab)->source = 7;   /* an unknown source: not trusted */
+    CHECK(face_rec_check(ab, cap, "node-a", &r, &j) == FACE_REC_BAD_MAGIC);
+    /* A version 1 record (no source field) still reads, as face.jpg. */
+    size_t v1n = FACE_REC_V1_SIZE + jl;
+    uint8_t *v1 = malloc(v1n);
+    memcpy(v1, blob, FACE_REC_V1_SIZE);
+    ((face_rec_t *)v1)->version = 1;
+    memcpy(v1 + FACE_REC_V1_SIZE, jpeg, jl);
+    CHECK(face_rec_check(v1, v1n, "node-a", &r, &j) == FACE_REC_OK && r.source == FACE_SRC_FILE &&
+          r.jpeg_len == jl && !memcmp(j, jpeg, jl) && !strcmp(r.name, "Mika"));
+    CHECK(face_rec_check(v1, v1n + 4, "node-a", &r, &j) == FACE_REC_BAD_LEN);
+    free(v1); free(ab);
     /* another pairing's node: not ours */
     CHECK(face_rec_check(blob, n, "node-b", &r, &j) == FACE_REC_OTHER_NODE);
     CHECK(face_rec_check(blob, n, "", &r, &j) == FACE_REC_OTHER_NODE);
@@ -236,10 +316,10 @@ static void t_record(const char *jpeg_path, const char *png_path)
     CHECK(face_rec_check(blob, n, "node-a", &r, &j) == FACE_REC_BAD_MAGIC);
     /* a PNG never makes a record that checks */
     uint8_t *pb = malloc(sizeof(face_rec_t) + pl);
-    size_t pn = face_rec_build(pb, sizeof(face_rec_t) + pl, png, (uint32_t)pl, 64, 64, "", "node-a", "");
+    size_t pn = face_rec_build(pb, sizeof(face_rec_t) + pl, png, (uint32_t)pl, 64, 64, "", "node-a", "", FACE_SRC_FILE, "");
     CHECK(pn && face_rec_check(pb, pn, "node-a", &r, &j) == FACE_REC_BAD_JPEG);
     /* too large to build */
-    CHECK(face_rec_build(blob, cap, jpeg, FACE_JPEG_MAX + 1, w, h, "", "n", "") == 0);
+    CHECK(face_rec_build(blob, cap, jpeg, FACE_JPEG_MAX + 1, w, h, "", "n", "", FACE_SRC_FILE, "") == 0);
     free(pb); free(blob); free(jpeg); free(png);
     printf("record ok\n");
 }
@@ -276,12 +356,38 @@ static void t_sched(void)
         CHECK(waits[i] == exp[i]);
     }
     CHECK(s.owed);
-    face_sched_on_session(&s, 101, t + 5 * S);     /* an owed look goes at the next open */
-    CHECK(face_sched_due(&s, true, t + 5 * S));
+    /* A session that drops and opens again keeps the backoff: no look before its 5 min, and the next failure
+     * still waits 5 min. */
+    for (int k = 1; k <= 29; k++) {
+        face_sched_on_session(&s, 100 + (uint64_t)k, t + k * 10 * S);
+        CHECK(!face_sched_due(&s, true, t + k * 10 * S));
+    }
+    face_sched_on_session(&s, 200, t + 300 * S);
+    CHECK(face_sched_due(&s, true, t + 300 * S));
+    face_sched_on_look(&s, false, t + 300 * S);
+    CHECK(s.next_us == t + 600 * S);
+    face_sched_on_session(&s, 201, t + 601 * S);   /* its wait over: an owed look goes at the next open */
+    CHECK(face_sched_due(&s, true, t + 601 * S));
     face_sched_on_look(&s, true, t);
     face_sched_now(&s, t);
     face_sched_on_look(&s, false, t);
     CHECK((s.next_us - t) / 1000000 == 30);        /* a success resets the backoff */
+    face_sched_on_look(&s, true, t);
+    /* An open with no face.jpg: one look owed, never holding the session; another open
+     * while it's owed (backing off) adds nothing. */
+    face_sched_open(&s, t);
+    CHECK(s.owed && !s.hold && s.next_us == t && !face_sched_wants(&s, t, NULL));
+    face_sched_on_look(&s, false, t);
+    int64_t next = s.next_us;
+    face_sched_open(&s, t + 1000);
+    CHECK(s.next_us == next && !face_sched_wants(&s, t + 1000, NULL));
+    face_sched_on_look(&s, true, t);
+    /* A held look whose avatar part failed lets go of the session; its retry stays. */
+    face_sched_now(&s, t);
+    CHECK(face_sched_wants(&s, t, NULL));
+    face_sched_on_look(&s, false, t);
+    face_sched_unhold(&s);
+    CHECK(s.owed && s.next_us > t && !face_sched_wants(&s, t, NULL));
     face_sched_on_look(&s, true, t);
     printf("sched ok\n");
 }
@@ -302,6 +408,66 @@ static void t_pick_name_set(void)
     const char *u = "{\"result\":{\"name\":\"ab\xc3\xa9\xc3\xa9\"}}";   /* ab + two 2-byte chars */
     CHECK(face_identity_name(u, strlen(u), small, sizeof(small)) && !strcmp(small, "ab\xc3\xa9"));
     CHECK(!strcmp(face_label(""), "My Muse") && !strcmp(face_label("Mika"), "Mika"));
+    /* The Muse's avatar standing in for face.jpg: dark first, a JPEG rendition covering the panel, then the next down. */
+    char url[FACE_AVATAR_URL_MAX];
+#define AV_ID(img, rend) "{\"ok\":true,\"result\":{\"name\":\"M\",\"avatar\":{\"image\":" img rend "}}}"
+#define AV_IMG "{\"light\":\"/api/gadget/identity/avatar?v=light\",\"dark\":\"/api/gadget/identity/avatar?v=dark\"}"
+    const char *a1 = AV_ID(AV_IMG, ",\"still_renditions\":{\"sizes\":[128,256,512,1024],\"formats\":[\"jpeg\",\"webp\"]}");
+    CHECK(face_avatar_url(a1, strlen(a1), 466, false, url, sizeof(url)) &&
+          !strcmp(url, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg"));
+    CHECK(face_avatar_url(a1, strlen(a1), 466, true, url, sizeof(url)) &&
+          !strcmp(url, "/api/gadget/identity/avatar?v=dark&size=256&format=jpeg"));
+    const char *a2 = AV_ID("{\"light\":\"/api/gadget/identity/avatar?v=light\",\"dark\":\"https://x/y\"}",
+                           ",\"still_renditions\":{\"sizes\":[256],\"formats\":[\"webp\"]}");
+    CHECK(face_avatar_url(a2, strlen(a2), 466, false, url, sizeof(url)) &&
+          !strcmp(url, "/api/gadget/identity/avatar?v=light"));   /* no JPEG copy: the still as given */
+    CHECK(!face_avatar_url(a2, strlen(a2), 466, true, url, sizeof(url)) && !url[0]);
+    const char *a3 = AV_ID(AV_IMG, ",\"still_renditions\":{\"sizes\":[1024,2048],\"formats\":[\"jpeg\"]}");
+    CHECK(face_avatar_url(a3, strlen(a3), 466, false, url, sizeof(url)) && strstr(url, "&size=1024&format=jpeg"));
+    CHECK(!face_avatar_url(a3, strlen(a3), 466, true, url, sizeof(url)));
+    /* Every size under the panel: the largest first, then the next one down, never the same one again. */
+    const char *a4 = AV_ID(AV_IMG, ",\"still_renditions\":{\"sizes\":[128,256,256],\"formats\":[\"jpeg\"]}");
+    CHECK(face_avatar_url(a4, strlen(a4), 466, false, url, sizeof(url)) && strstr(url, "&size=256&format=jpeg"));
+    CHECK(face_avatar_url(a4, strlen(a4), 466, true, url, sizeof(url)) && strstr(url, "&size=128&format=jpeg"));
+    const char *a5 = AV_ID(AV_IMG, ",\"still_renditions\":{\"sizes\":[256],\"formats\":[\"jpeg\"]}");
+    CHECK(face_avatar_url(a5, strlen(a5), 466, false, url, sizeof(url)) && strstr(url, "&size=256&format=jpeg"));
+    CHECK(!face_avatar_url(a5, strlen(a5), 466, true, url, sizeof(url)));   /* only one: no second look */
+    const char *none = "{\"ok\":true,\"result\":{\"avatar\":null}}";
+    CHECK(!face_avatar_url(none, strlen(none), 466, false, url, sizeof(url)));
+    const char *bad = AV_ID("{\"dark\":\"/api/gadget/identity/avatar?a b\"}", "");
+    CHECK(!face_avatar_url(bad, strlen(bad), 466, false, url, sizeof(url)));
+    const char *notok = "{\"ok\":false,\"result\":{\"avatar\":{\"image\":" AV_IMG "}}}";
+    CHECK(!face_avatar_url(notok, strlen(notok), 466, false, url, sizeof(url)));
+    CHECK(!face_avatar_url(a1, strlen(a1), 466, false, url, 40));   /* doesn't fit */
+    /* Avatar sync's structural guards: too deep, or a NUL inside a string. */
+    char deep[256];
+    snprintf(deep, sizeof(deep), "{\"ok\":true,\"result\":{\"avatar\":{\"image\":" AV_IMG
+             ",\"x\":[[[[[[[[[[[[1]]]]]]]]]]]]}}}");
+    CHECK(!face_avatar_url(deep, strlen(deep), 466, false, url, sizeof(url)));
+    const char *nul = AV_ID("{\"dark\":\"/api/gadget/identity/avatar?v=\\u0000\"}", "");
+    CHECK(!face_avatar_url(nul, strlen(nul), 466, false, url, sizeof(url)));
+    /* A valid "no avatar" vs an invalid or refused identity. */
+    CHECK(face_avatar_absent(none, strlen(none)));
+    const char *noimg = "{\"ok\":true,\"result\":{\"avatar\":{\"image\":null}}}";
+    CHECK(face_avatar_absent(noimg, strlen(noimg)));
+    const char *noav = "{\"ok\":true,\"result\":{\"name\":\"M\"}}";
+    CHECK(face_avatar_absent(noav, strlen(noav)));
+    CHECK(!face_avatar_absent(notok, strlen(notok)) && !face_avatar_absent(bad, strlen(bad)));
+    CHECK(!face_avatar_absent(deep, strlen(deep)) && !face_avatar_absent(a1, strlen(a1)));
+    const char *noresult = "{\"ok\":true}";
+    CHECK(!face_avatar_absent(noresult, strlen(noresult)));
+    /* One complete envelope: trailing data, a refused one with a name, a result that isn't an object. */
+    face_identity_t fid;
+    char a1t[700];
+    snprintf(a1t, sizeof(a1t), "%s{}", a1);
+    CHECK(!face_identity_parse(a1t, strlen(a1t), 466, &fid) && !fid.name[0] && !fid.url[0]);
+    snprintf(a1t, sizeof(a1t), "%s \n\t", a1);
+    CHECK(face_identity_parse(a1t, strlen(a1t), 466, &fid) && !strcmp(fid.name, "M") && !fid.absent);
+    const char *refused_named = "{\"ok\":false,\"result\":{\"name\":\"X\"}}";
+    CHECK(!face_identity_parse(refused_named, strlen(refused_named), 466, &fid) && !fid.name[0]);
+    const char *strresult = "{\"ok\":true,\"result\":\"X\"}";
+    CHECK(!face_identity_parse(strresult, strlen(strresult), 466, &fid));
+    CHECK(face_identity_parse(none, strlen(none), 466, &fid) && fid.absent && !fid.url[0]);
     const char *own = "workspace/devices/n1/face.jpg";
     uint32_t len;
     char etag[FACE_ETAG_MAX];
@@ -504,6 +670,13 @@ static uint8_t *load(const char *path, size_t *len)
     return p;
 }
 
+/* Leaves the stack below main's frame dirty, where the decoder's locals land next. */
+__attribute__((noinline)) static void dirty_stack(void)
+{
+    volatile uint8_t junk[16384];
+    memset((void *)junk, 0xA5, sizeof(junk));
+}
+
 static void rgb(uint16_t v, int *r, int *g, int *b)
 {
     *r = ((v >> 11) & 31) * 255 / 31;
@@ -523,6 +696,7 @@ int main(int argc, char **argv)
      * orange in the middle, the background near black, the rim white. */
     snprintf(path, sizeof(path), "%s/synthetic_480.jpg", dir);
     uint8_t *j = load(path, &len);
+    dirty_stack();   /* the decoder's JDEC starts zeroed whatever the stack held */
     const char *err = mg_face_jpeg_decode(j, len, px, 480, 480, &w, &h, &s);
     CHECK(err == NULL && w == 480 && h == 480 && s == 1);
     rgb(px[230 * 480 + 240], &r, &g, &b);
@@ -538,6 +712,29 @@ int main(int argc, char **argv)
     CHECK(r > 180);
     /* a cut stream is refused, nothing half drawn kept by the caller */
     CHECK(mg_face_jpeg_decode(j, len / 2, px, 480, 480, &w, &h, &s) != NULL);
+    /* The same file with FF FF (or FF 01) spliced before its SOF0: a walker that skips fill bytes finds the frame,
+     * the ROM reads a length there and never does, so the decode is refused before the decoder runs. */
+    {
+        size_t at = 2;
+        while (at + 4 < len && !(j[at] == 0xFF && j[at + 1] == 0xC0)) {
+            at += 2 + ((size_t)j[at + 2] << 8 | j[at + 3]);
+        }
+        CHECK(at + 4 < len);
+        uint8_t *spliced = malloc(len + 2);
+        CHECK(spliced);
+        for (int k = 0; k < 2; k++) {
+            memcpy(spliced, j, at);
+            spliced[at] = 0xFF;
+            spliced[at + 1] = k ? 0x01 : 0xFF;
+            memcpy(spliced + at + 2, j + at, len - at);
+            int fw, fh;
+            bool fp;
+            CHECK(!face_jpeg_frame(spliced, len + 2, &fw, &fh, &fp));
+            dirty_stack();
+            CHECK(mg_face_jpeg_decode(spliced, len + 2, px, 480, 480, &w, &h, &s) != NULL);
+        }
+        free(spliced);
+    }
     free(j);
     /* 233x233 centered on 480: black around it */
     snprintf(path, sizeof(path), "%s/synthetic_233.jpg", dir);
@@ -845,6 +1042,1806 @@ int main(void)
 """
 
 
+AVATAR_HARNESS = r"""
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mg_face_core.h"
+#include "cJSON.h"
+/* (the fake cJSON's missing helpers, as the library's) */
+static cJSON *cJSON_AddObjectToObject(cJSON *o, const char *name) { return cJSON_AddItemToObject(o, name, cJSON_CreateObject()); }
+#include "avatar_identity.h"
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define FACE_MALLOC(n) malloc(n)
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+static struct { int width, height; } s_board = { 466, 466 }, *muse_board = &s_board;
+
+static bool s_have, s_from_avatar;
+static face_rec_t s_rec;
+static char s_name[FACE_NAME_MAX], s_path[FACE_PATH_MAX] = "/fs/raw/workspace/devices/n1/face.jpg";
+static char s_refused[FACE_ETAG_MAX], s_avatar_refused[FACE_ETAG_MAX];
+static uint32_t s_avatar_refused_url;
+static uint32_t s_cap = FACE_JPEG_MAX;
+static face_sched_t s_sched;
+static atomic_uint s_forgets;
+static unsigned s_forgets_seen;
+static int64_t s_now = 1000000;
+static int64_t now_us(void) { return s_now; }
+
+/* The session: scripted answers, in order. */
+typedef struct { const char *path; bool gadget; int status; uint32_t total; const char *etag; const char *body; } reply_t;
+static reply_t s_script[8];
+static void (*s_on_request)(void);
+static int s_turn, s_turns;
+static bool face_request(const char *path, const char *const *headers, uint8_t *buf, size_t cap, face_head_t *head,
+                         size_t *got, bool gadget)
+{
+    (void)headers;
+    CHECK(s_turn < s_turns);
+    reply_t r = s_script[s_turn++];
+    if (s_on_request) { void (*f)(void) = s_on_request; s_on_request = NULL; f(); }   /* meanwhile, on another task */
+    CHECK(strstr(path, r.path) != NULL && gadget == r.gadget);
+    face_head_reset(head);
+    *got = 0;
+    if (r.status <= 0) {
+        head->status = -1;
+        return false;
+    }
+    head->status = r.status;
+    if (r.total) {
+        char cr[48];
+        snprintf(cr, sizeof(cr), "bytes 0-0/%u", (unsigned)r.total);
+        face_head_header(head, "Content-Range", 13, cr, strlen(cr));
+    }
+    if (r.etag) face_head_header(head, "ETag", 4, r.etag, strlen(r.etag));
+    if (r.body && buf) {
+        size_t n = strlen(r.body);
+        CHECK(n <= cap);
+        memcpy(buf, r.body, n);
+        *got = n;
+    }
+    return true;
+}
+static void script(int n, const reply_t *r) { memcpy(s_script, r, sizeof(reply_t) * (size_t)n); s_turns = n; s_turn = 0; }
+
+static char s_stored_path[FACE_AVATAR_URL_MAX];
+static const char *s_store_err;
+static int s_stores;
+static const char *fetch_store(const face_head_t *probe, const char *path, bool gadget, uint32_t *len, int *w, int *h)
+{
+    s_stores++;
+    snprintf(s_stored_path, sizeof(s_stored_path), "%s", path);
+    if (s_store_err) return s_store_err;
+    s_have = true;
+    s_from_avatar = gadget;
+    snprintf(s_rec.etag, sizeof(s_rec.etag), "%s", probe->etag);
+    s_rec.version = FACE_REC_VERSION;
+    s_rec.url_crc = face_url_crc(path);   /* the record keeps the URL its ETag came from */
+    s_rec.jpeg_len = probe->total;
+    *len = probe->total;
+    *w = *h = 466;
+    return NULL;
+}
+static void set_last(const char *fmt, const char *what) { (void)fmt; (void)what; }
+/* face.set: the command pending, and the results sent for it (noise_ctrl_send_command_result) */
+typedef uint32_t noise_ctrl_session_generation_t;
+static bool s_set_pending;
+static noise_ctrl_session_generation_t s_set_gen;
+static char s_set_id[64];
+static uint32_t s_set_seq;
+static int s_results, s_results_ok;
+static char s_result_code[32];
+static void noise_ctrl_send_command_result(noise_ctrl_session_generation_t gen, const char *id, cJSON *result)
+{
+    (void)gen; (void)id;
+    s_results++;
+    s_results_ok += cJSON_IsTrue(cJSON_GetObjectItem(result, "ok"));
+    cJSON *e = cJSON_GetObjectItem(cJSON_GetObjectItem(result, "error"), "code");
+    snprintf(s_result_code, sizeof(s_result_code), "%s", e && e->valuestring ? e->valuestring : "");
+    cJSON_Delete(result);
+}
+static void accept_set(void) { s_set_pending = true; s_set_seq++; snprintf(s_set_id, sizeof(s_set_id), "r1"); }
+@SET@
+static void read_name(void) {}
+static int s_name_saves, s_erases;
+static void name_save(const char *name)
+{
+    (void)name;
+    s_name_saves++;
+}
+
+/* The boot's load: the stored record (flash), drawn by fakes. */
+static char s_node[FACE_NODE_MAX] = "n1";
+static face_pick_t s_pick;
+static uint8_t *s_flash;
+static size_t s_flash_len;
+static bool s_flash_fails;   /* the record is there but can't be read now */
+static uint8_t *rec_read(size_t *len)
+{
+    *len = s_flash_len;
+    if (!s_flash || s_flash_fails) return NULL;
+    uint8_t *b = malloc(s_flash_len);
+    memcpy(b, s_flash, s_flash_len);
+    return b;
+}
+static bool rec_absent(void) { return !s_flash; }
+static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
+                             int *scale)
+{
+    (void)jpeg; (void)len; (void)size; (void)why;
+    *iw = *ih = 480;
+    *scale = 1;
+    return malloc(4);
+}
+static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
+static void face_plain_drop(void) {}
+__attribute__((unused)) static bool rec_oversized(void) { return false; }
+/* the owner now (the pixel pack's), and whether a record counts as its: always (0), or by its owner field (1) */
+static uint8_t s_owner_now[32] = { 1 };
+static int s_owner_mode;
+__attribute__((unused)) static bool face_owner_now(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+__attribute__((unused)) static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *o)
+{
+    return !s_owner_mode || face_rec_owned_by(r, o);
+}
+static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32]) { (void)jpeg; (void)len; (void)key; return false; }
+static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
+static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
+static void pub_take(void) {}
+static void pub_give(void) {}
+static bool s_unread;
+static void rec_erase(const char *why) { (void)why; }
+static void face_apply(uint16_t *px) { free(px); }
+
+@FORGOT@
+@NAME_STORE@
+@REFUSED@
+@AVATAR_LOOK@
+static bool face_record_unread(void);
+@FACE_LOOK@
+@BOOT_LOAD@
+@UNREAD@
+
+static uint8_t *load(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f);
+    fseek(f, 0, SEEK_END);
+    *len = (size_t)ftell(f);
+    rewind(f);
+    uint8_t *p = malloc(*len);
+    CHECK(fread(p, 1, *len, f) == *len);
+    fclose(f);
+    return p;
+}
+
+#define ID(name, rend) "{\"ok\":true,\"result\":{\"name\":\"" name "\",\"avatar\":{\"image\":{\"dark\":" \
+    "\"/api/gadget/identity/avatar?v=dark\"}" rend "}}}"
+#define JPEGS ",\"still_renditions\":{\"sizes\":[256,512],\"formats\":[\"jpeg\"]}"
+
+static void reset(void)
+{
+    s_have = s_from_avatar = false;
+    memset(&s_rec, 0, sizeof(s_rec));
+    s_name[0] = s_avatar_refused[0] = '\0';
+    s_avatar_refused_url = 0;
+    s_stores = s_name_saves = s_erases = 0;
+    s_store_err = NULL;
+    atomic_store(&s_forgets, 0);
+    s_forgets_seen = 0;
+    face_sched_init(&s_sched);
+    face_sched_now(&s_sched, s_now);
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    /* The source is the record's: after a reboot the stored avatar still stands in (looked at
+     * again), and a record from before the source field reads as face.jpg (kept). */
+    size_t jl;
+    uint8_t *jpeg = load(argv[1], &jl);
+    s_flash_len = sizeof(face_rec_t) + jl;
+    s_flash = malloc(s_flash_len);
+    CHECK(face_rec_build(s_flash, s_flash_len, jpeg, (uint32_t)jl, 480, 480, "\"a1\"", "n1", "", FACE_SRC_AVATAR,
+                         "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg"));
+    reset();
+    face_boot_load();
+    CHECK(s_have && s_from_avatar);
+    reply_t again[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
+    };
+    script(2, again);
+    face_look(false);
+    CHECK(s_turn == 2);
+    face_rec_t v1;
+    memcpy(&v1, s_flash, sizeof(v1));
+    v1.version = 1;
+    memcpy(s_flash, &v1, FACE_REC_V1_SIZE);
+    memmove(s_flash + FACE_REC_V1_SIZE, s_flash + sizeof(face_rec_t), jl);
+    s_flash_len = FACE_REC_V1_SIZE + jl;
+    reset();
+    face_boot_load();
+    CHECK(s_have && !s_from_avatar);
+    free(s_flash);
+    s_flash = NULL;
+    free(jpeg);
+    printf("source with the record ok\n");
+
+    /* No face.jpg, an avatar whose 512 px copy is over the cap: the 256 px one is stored. */
+    reset();
+    reply_t big[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+        { "size=512&format=jpeg", true, 206, FACE_JPEG_MAX + 1, "\"a512\"", NULL },
+        { "size=256&format=jpeg", true, 206, 9000, "\"a256\"", NULL },
+    };
+    script(4, big);
+    face_look(false);
+    CHECK(s_turn == 4 && s_stores == 1 && strstr(s_stored_path, "size=256&format=jpeg"));
+    CHECK(s_have && s_from_avatar && !strcmp(s_name, "Mika") && !s_sched.owed);
+    printf("smaller rendition ok\n");
+
+    /* The same ETag on another rendition URL (ETags come from length and times, not the URL): fetched, since
+     * the stored ETag holds only for the URL it was read from; on the same URL it's up to date. */
+    reset();
+    reply_t first[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+        { "size=512&format=jpeg", true, 206, 9000, "\"e7\"", NULL },
+    };
+    script(3, first);
+    face_look(false);
+    CHECK(s_stores == 1 && strstr(s_stored_path, "size=512&format=jpeg"));
+    script(3, first);
+    face_look(false);
+    CHECK(s_turn == 3 && s_stores == 1);   /* same URL, same ETag: up to date */
+    reply_t moved[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL,
+          ID("Mika", ",\"still_renditions\":{\"sizes\":[256,600],\"formats\":[\"jpeg\"]}") },
+        { "size=600&format=jpeg", true, 206, 9000, "\"e7\"", NULL },
+    };
+    script(3, moved);
+    face_look(false);
+    CHECK(s_turn == 3 && s_stores == 2 && strstr(s_stored_path, "size=600&format=jpeg"));
+    printf("etag per url ok\n");
+
+    /* A copy refused on one URL (not a baseline JPEG) doesn't hide another URL's copy with the same ETag. */
+    reset();
+    s_store_err = "PNG refused: the face takes a baseline JPEG";
+    script(3, first);
+    face_look(false);
+    CHECK(s_stores == 1 && !s_have);
+    s_store_err = NULL;
+    script(3, first);
+    face_look(false);
+    CHECK(s_turn == 3 && s_stores == 1);   /* the same URL and ETag: still refused, not read again */
+    script(3, moved);
+    face_look(false);
+    CHECK(s_turn == 3 && s_stores == 2 && s_have && strstr(s_stored_path, "size=600&format=jpeg"));
+    printf("refused per url ok\n");
+
+    /* An untagged copy (no ETag): read again on every look, its length alone saying nothing (another picture of
+     * the same length at the same URL is a change). */
+    reset();
+    reply_t untagged[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+        { "size=512&format=jpeg", true, 206, 9000, NULL, NULL },
+    };
+    script(3, untagged);
+    face_look(false);
+    CHECK(s_stores == 1 && s_have);
+    script(3, untagged);
+    face_look(false);
+    CHECK(s_turn == 3 && s_stores == 2);
+    printf("untagged read again ok\n");
+
+    /* The boot's read of the stored record failed (it's there, not "none") and face.jpg answers 404: the avatar
+     * isn't stored over the unread record; the look is retried. */
+    reset();
+    static uint8_t rec_bytes[64];
+    s_flash = rec_bytes;
+    s_flash_len = sizeof(rec_bytes);
+    s_flash_fails = true;
+    face_boot_load();
+    CHECK(s_unread && !s_have);
+    reply_t absent[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+        { "size=512&format=jpeg", true, 206, 9000, "\"a512\"", NULL },
+    };
+    script(3, absent);
+    face_look(false);
+    CHECK(s_turn == 1 && s_stores == 0 && s_flash == rec_bytes && s_erases == 0 && s_sched.owed);
+    s_flash_fails = false;
+    s_flash = NULL;
+    s_unread = false;
+    printf("unread record kept ok\n");
+
+    /* The same, but this look's retry reads the record and it's face.jpg's: kept, and no avatar asked for or
+     * stored over it. */
+    reset();
+    size_t fl;
+    uint8_t *fj = load(argv[1], &fl);
+    s_flash_len = sizeof(face_rec_t) + fl;
+    s_flash = malloc(s_flash_len);
+    CHECK(face_rec_build(s_flash, s_flash_len, fj, (uint32_t)fl, 480, 480, "\"f1\"", "n1", "", FACE_SRC_FILE,
+                         "/fs/raw/workspace/devices/n1/face.jpg"));
+    s_flash_fails = true;
+    face_boot_load();
+    CHECK(s_unread && !s_have);
+    s_flash_fails = false;   /* the retry reads it */
+    script(3, absent);
+    face_look(false);
+    CHECK(s_turn == 1 && s_stores == 0 && s_have && !s_from_avatar && !s_unread && s_erases == 0);
+    free(s_flash);
+    s_flash = NULL;
+    free(fj);
+    printf("recovered face.jpg record kept ok\n");
+
+    /* A malformed identity that carries a name (nested past avatar sync's 12 levels): nothing taken from
+     * it, neither the name nor a picture, and it's retried after the usual wait. */
+    reset();
+    reply_t bad[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL,
+          "{\"ok\":true,\"result\":{\"name\":\"Mallory\",\"avatar\":{\"image\":{\"dark\":"
+          "\"/api/gadget/identity/avatar?v=dark\"}}},\"x\":[[[[[[[[[[[[[1]]]]]]]]]]]]]}" },
+    };
+    script(2, bad);
+    face_look(false);
+    CHECK(s_turn == 2 && s_name_saves == 0 && !s_name[0] && s_stores == 0 && s_sched.owed);
+    /* A refused envelope carrying a name, and a valid one with trailing data: no save, nothing taken. */
+    const char *trick[] = {
+        "{\"ok\":false,\"result\":{\"name\":\"X\",\"avatar\":{\"image\":{\"dark\":"
+        "\"/api/gadget/identity/avatar?v=dark\"}}}}",
+        "{\"ok\":true,\"result\":{\"name\":\"X\",\"avatar\":{\"image\":{\"dark\":"
+        "\"/api/gadget/identity/avatar?v=dark\"}}}}{}",
+        "{\"ok\":true,\"result\":\"X\"}",
+    };
+    for (int i = 0; i < 3; i++) {
+        reset();
+        reply_t t2[] = {
+            { "/face.jpg", false, 404, 0, NULL, NULL },
+            { "/api/gadget/identity", true, 200, 0, NULL, trick[i] },
+        };
+        script(2, t2);
+        face_look(false);
+        CHECK(s_turn == 2 && s_name_saves == 0 && !s_name[0] && s_stores == 0 && s_sched.owed);
+    }
+    printf("malformed identity ok\n");
+
+    /* A failure that may pass (no answer from the Gadget API) stays owed: looked at again
+     * after the usual wait, and then stored. */
+    reset();
+    reply_t down[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, -1, 0, NULL, NULL },
+    };
+    script(2, down);
+    face_look(false);
+    CHECK(s_sched.owed && s_sched.next_us == s_now + FACE_RETRY_FIRST_MS * 1000LL && !s_have);
+    CHECK(!face_sched_wants(&s_sched, s_now, NULL));   /* retried later; the session isn't held for it */
+    reply_t up[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+        { "size=512&format=jpeg", true, 206, 9000, "\"a512\"", NULL },
+    };
+    script(3, up);
+    face_look(false);
+    CHECK(!s_sched.owed && s_have && s_from_avatar);
+    /* A broken read or store, too. */
+    reset();
+    s_store_err = "a range wasn't answered";
+    script(3, up);
+    face_look(false);
+    CHECK(s_sched.owed && !s_have);
+    /* An answer is done: no avatar yet, or a copy refused (never read again). */
+    reset();
+    reply_t none[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
+    };
+    script(2, none);
+    face_look(false);
+    CHECK(!s_sched.owed && !s_have);
+    /* A refused identity (ok false) isn't "no avatar": retried, and the face already stored stays. */
+    reset();
+    s_have = true;
+    s_from_avatar = true;
+    reply_t refused[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":false,\"error\":{\"code\":\"busy\"}}" },
+    };
+    script(2, refused);
+    face_look(false);
+    CHECK(s_sched.owed && s_have && s_from_avatar && s_stores == 0);
+    reset();
+    s_store_err = "PNG refused: the face takes a baseline JPEG";
+    script(3, up);
+    face_look(false);
+    CHECK(!s_sched.owed && !strcmp(s_avatar_refused, "\"a512\""));
+    printf("retry ok\n");
+
+    /* A face.jpg stored before stays when the file goes: the avatar isn't asked. */
+    reset();
+    s_have = true;
+    s_from_avatar = false;
+    reply_t gone[] = { { "/face.jpg", false, 404, 0, NULL, NULL } };
+    script(1, gone);
+    face_look(false);
+    CHECK(s_turn == 1 && s_have && !s_from_avatar && !s_sched.owed);
+    printf("face.jpg kept ok\n");
+
+    /* The Muse's name: none saved once a Forget is pending (a Forget during its write: RACE_HARNESS). */
+    reset();
+    atomic_store(&s_forgets, 1);
+    name_store("Mika");
+    CHECK(s_name_saves == 0 && !s_name[0]);
+    printf("name forget ok\n");
+
+    /* A face.set accepted while a background look's probe is out: that look's 404 doesn't answer it (not_found);
+     * the face.set's own look (forced, the next pass) does, from its own probe. */
+    reset();
+    s_set_pending = false;
+    s_results = s_results_ok = 0;
+    s_on_request = accept_set;
+    reply_t bg[] = {
+        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
+    };
+    script(2, bg);
+    face_look(false);
+    CHECK(s_set_pending && s_results == 0);   /* left for its own look */
+    reply_t own[] = { { "/face.jpg", false, 206, 14834, "\"f9\"", NULL } };
+    script(1, own);
+    face_look(true);
+    CHECK(!s_set_pending && s_results == 1 && s_results_ok == 1);
+    printf("face.set answered by its own look ok\n");
+
+    /* A stored untagged face.jpg's validator (its length) stands only for the owner that supplied it: on its own VM
+     * the same length is unchanged; after a VM change (same node) a same-length untagged face.jpg is read again. */
+    s_owner_mode = 1;
+    for (int changed = 0; changed < 2; changed++) {
+        reset();
+        snprintf(s_name, sizeof(s_name), "Muse");
+        s_have = true;
+        s_from_avatar = false;
+        s_rec.version = FACE_REC_VERSION;
+        s_rec.jpeg_len = 14834;
+        memset(s_rec.owner, 0x11, sizeof(s_rec.owner));
+        memset(s_owner_now, changed ? 0x22 : 0x11, sizeof(s_owner_now));
+        reply_t same_len[] = { { "/face.jpg", false, 206, 14834, NULL, NULL } };
+        script(1, same_len);
+        face_look(false);
+        CHECK(s_stores == changed);
+    }
+    s_owner_mode = 0;
+    memset(s_owner_now, 1, sizeof(s_owner_now));
+    printf("validator only for its owner ok\n");
+
+    /* After a known owner change, another owner's face.jpg record doesn't keep the new VM's avatar out: on a 404
+     * its avatar is fetched (the old picture stays until it's stored); this owner's face.jpg stays, as before. */
+    s_owner_mode = 1;
+    for (int changed = 0; changed < 2; changed++) {
+        reset();
+        s_have = true;
+        s_from_avatar = false;
+        memset(s_rec.owner, 0x11, sizeof(s_rec.owner));
+        memset(s_owner_now, changed ? 0x22 : 0x11, sizeof(s_owner_now));
+        reply_t absent[] = {
+            { "/face.jpg", false, 404, 0, NULL, NULL },
+            { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
+            { "size=512&format=jpeg", true, 206, 9000, "\"n512\"", NULL },
+        };
+        script(changed ? 3 : 1, absent);
+        face_look(false);
+        CHECK(s_turn == (changed ? 3 : 1) && s_stores == changed);
+        CHECK(changed ? s_from_avatar : !s_from_avatar);
+    }
+    s_owner_mode = 0;
+    memset(s_owner_now, 1, sizeof(s_owner_now));
+    printf("foreign face.jpg lets the avatar stand in ok\n");
+
+    /* A face.set accepted after the worker read forced=false, before the look began: the background look doesn't
+     * answer it (nor a previously refused ETag as "up to date"); its own forced look does. */
+    reset();
+    s_results = s_results_ok = 0;
+    s_set_pending = false;
+    s_have = true;
+    s_from_avatar = false;
+    snprintf(s_refused, sizeof(s_refused), "\"bad\"");
+    accept_set();
+    reply_t refused_tag[] = { { "/face.jpg", false, 206, 14834, "\"bad\"", NULL } };
+    script(1, refused_tag);
+    face_look(false);
+    CHECK(s_set_pending && s_results == 0);
+    reply_t own_look[] = { { "/face.jpg", false, 206, 14834, "\"good\"", NULL } };
+    script(1, own_look);
+    face_look(true);
+    CHECK(!s_set_pending && s_results == 1 && s_results_ok == 1);
+    s_refused[0] = '\0';
+    printf("face.set never answered by a background look ok\n");
+    return 0;
+}
+"""
+
+# A changed picture read and stored (fetch_store from main/mg_face.c) over a scripted session: ranges, or a
+# server that answers the whole file at once (200) for a copy that fits one range.
+# mg_face_tick (main/mg_face.c) over the real schedule: a session closed and replaced between two ticks is a new open.
+TICK_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_face_core.h"
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+enum { NOISE_TASK_WAIT_FACE = 3 };
+static void noise_ctrl_task_hold(int why, uint32_t ms) { (void)why; (void)ms; }
+static atomic_bool s_enabled = true;
+static int64_t s_now = 1000000;
+static int64_t now_us(void) { return s_now; }
+static uint32_t s_live;
+static uint32_t noise_ctrl_session_live(void) { return s_live; }
+static int s_kicks;
+static void face_kick(void) { s_kicks++; }
+static bool s_loaded = true, s_have, s_from_avatar;
+static face_sched_t s_sched;
+static uint64_t s_gen;
+static uint32_t s_open_session;
+static int64_t s_hold_until;
+static face_rec_t s_rec;
+static uint8_t s_owner_now[32];
+static bool face_owner_now(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *o) { return face_rec_owned_by(r, o); }
+@TICK@
+int main(void)
+{
+    face_sched_init(&s_sched);
+    s_live = 5;
+    mg_face_tick();                                   /* an open, no face.jpg stored: one look */
+    CHECK(face_sched_due(&s_sched, true, s_now));
+    face_sched_on_look(&s_sched, true, s_now);        /* it ran */
+    s_now += 1000000;
+    mg_face_tick();                                   /* the same session: nothing more */
+    CHECK(!face_sched_due(&s_sched, true, s_now));
+    s_live = 6;                                       /* closed and replaced within one pass of the transport */
+    s_now += 1000000;
+    mg_face_tick();
+    CHECK(face_sched_due(&s_sched, true, s_now));     /* a new session: its look runs */
+    printf("replaced session looks ok\n");
+    /* A face.jpg stored: no look per open, but after a known owner change (another owner's record) each open
+     * looks again, as with no face.jpg, so the new VM's avatar can stand in. */
+    face_sched_on_look(&s_sched, true, s_now);
+    s_have = true;
+    s_from_avatar = false;
+    memset(s_rec.owner, 0x11, 32);
+    memset(s_owner_now, 0x11, 32);
+    s_live = 7;
+    s_now += 1000000;
+    mg_face_tick();
+    CHECK(!face_sched_due(&s_sched, true, s_now));    /* this owner's face.jpg: no per-open look */
+    memset(s_owner_now, 0x22, 32);
+    s_live = 8;
+    s_now += 1000000;
+    mg_face_tick();
+    CHECK(face_sched_due(&s_sched, true, s_now));     /* another owner's: a look this open */
+    printf("foreign record looks per open ok\n");
+    return 0;
+}
+"""
+
+# A look keyed to its session (main/mg_face.c face_request and its callbacks, over a session faked here): a session
+# closed mid-look gets no further request, so nothing asks the phone to open another.
+SESSION_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mg_face_core.h"
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define FACE_MALLOC(n) malloc(n)
+#define FACE_CHUNK_MAX 8192
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+static int64_t now_us(void) { return 1000000; }
+static size_t noise_ctrl_req_max_body(void) { return 8192; }
+static atomic_uint s_forgets;
+static unsigned s_forgets_seen;
+static bool s_have, s_from_avatar;
+static face_rec_t s_rec;
+static face_pick_t s_pick;
+static char s_node[FACE_NODE_MAX] = "n1", s_name[FACE_NAME_MAX];
+static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
+                             int *scale)
+{
+    (void)jpeg; (void)len; (void)size; (void)why;
+    *iw = *ih = 233;
+    *scale = 1;
+    return malloc(4);
+}
+static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
+static void face_plain_drop(void) {}
+__attribute__((unused)) static bool rec_oversized(void) { return false; }
+/* the owner now (the pixel pack's), and whether a record counts as its: always (0), or by its owner field (1) */
+static uint8_t s_owner_now[32] = { 1 };
+static int s_owner_mode;
+__attribute__((unused)) static bool face_owner_now(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+__attribute__((unused)) static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *o)
+{
+    return !s_owner_mode || face_rec_owned_by(r, o);
+}
+static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32]) { (void)jpeg; (void)len; (void)key; return false; }
+static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
+static void pub_take(void) {}
+static void pub_give(void) {}
+static bool s_unread;
+static void pick_save(face_pick_t pick) { (void)pick; }
+static void face_apply(uint16_t *px) { free(px); }
+static uint8_t *s_written;
+static size_t s_written_len;
+static uint8_t *rec_read(size_t *len) { *len = 0; return NULL; }   /* none stored before */
+static bool rec_write(const uint8_t *blob, size_t len)
+{
+    free(s_written);
+    s_written = malloc(len);
+    memcpy(s_written, blob, len);
+    s_written_len = len;
+    return true;
+}
+
+/* The session (noise_control.c's side): one session number while open, 0 once closed; every range a 206 of the file,
+ * answered at once; it closes after its first answer when asked to. */
+#define FACE_REQ_MS 15000
+#define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) (ms)
+#define pdTRUE 1
+typedef int *SemaphoreHandle_t;
+static int s_lock_buf, s_done_count;
+static SemaphoreHandle_t s_req_lock = &s_lock_buf;
+static int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) {
+    (void)t;
+    if (s == &s_done_count) { if (s_done_count) { s_done_count--; return pdTRUE; } return 0; }
+    return pdTRUE;
+}
+static void xSemaphoreGive(SemaphoreHandle_t s) { if (s == &s_done_count) s_done_count++; }
+typedef void (*noise_ctrl_req_cb)(void *ctx, int status, const uint8_t *data, size_t len, bool end);
+typedef void (*noise_ctrl_req_hdr_cb)(void *ctx, const char *name, size_t nl, const char *value, size_t vl);
+typedef struct {
+    SemaphoreHandle_t done;
+    uint32_t gen;
+    face_head_t head;
+    uint8_t *buf;
+    size_t cap, len;
+    bool overflow, finished;
+} face_req_t;
+static face_req_t s_req = { &s_done_count, 0, { 0 }, NULL, 0, 0, false, false };
+static const uint8_t *s_file;
+static size_t s_file_len;
+static uint32_t s_live = 7, s_look_session;
+static bool s_close_after_first;
+static int s_opens;
+static uint32_t noise_ctrl_session_live(void) { return s_live; }
+static void noise_ctrl_req_cancel(int64_t id) { (void)id; }
+static int64_t serve(const char *const *headers, noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr, void *ctx)
+{
+    s_opens++;
+    unsigned first = 0, last = 0;
+    CHECK(headers && !strcmp(headers[0], "Range") && sscanf(headers[1], "bytes=%u-%u", &first, &last) == 2);
+    if (last >= s_file_len) last = (unsigned)s_file_len - 1;
+    char v[64];
+    snprintf(v, sizeof(v), "bytes %u-%u/%u", first, last, (unsigned)s_file_len);
+    hdr(ctx, "Content-Range", 13, v, strlen(v));
+    hdr(ctx, "ETag", 4, "\"r1\"", 4);
+    cb(ctx, 206, s_file + first, last - first + 1, true);
+    if (s_close_after_first) s_live = 0;   /* the session closes (the phone went away) */
+    return s_opens;
+}
+static int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget, const char *verb, const char *path,
+                                             const char *const *headers, bool end, noise_ctrl_req_cb cb,
+                                             noise_ctrl_req_hdr_cb hdr, void *ctx)
+{
+    (void)session; (void)gadget; (void)verb; (void)path; (void)end;
+    return serve(headers, cb, hdr, ctx);
+}
+
+@REQ@
+@FORGOT@
+@FETCH@
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    FILE *f = fopen(argv[1], "rb");
+    CHECK(f);
+    static uint8_t jpeg[20000];
+    s_file_len = fread(jpeg, 1, sizeof(jpeg), f);
+    fclose(f);
+    s_file = jpeg;
+    CHECK(s_file_len > 8192);   /* more than one range */
+    face_head_t probe;
+    face_head_reset(&probe);
+    probe.status = 206;
+    char cr[64];
+    snprintf(cr, sizeof(cr), "bytes 0-0/%u", (unsigned)s_file_len);
+    face_head_header(&probe, "Content-Range", 13, cr, strlen(cr));
+    face_head_header(&probe, "ETag", 4, "\"r1\"", 4);
+    uint32_t got_len = 0;
+    int w = 0, h = 0;
+    /* The look's session stays open: every range read, stored. */
+    s_look_session = 7;
+    CHECK(fetch_store(&probe, "/a?size=512", true, &got_len, &w, &h) == NULL && s_have && s_opens >= 2);
+    /* It closes after the first range: no further request (none to open a session again), nothing stored. */
+    s_have = false;
+    s_opens = 0;
+    s_close_after_first = true;
+    CHECK(fetch_store(&probe, "/a?size=512", true, &got_len, &w, &h) != NULL && !s_have && s_opens == 1);
+    /* A session open again is another one: the look that was the old one's asks nothing on it. */
+    s_live = 8;
+    s_close_after_first = false;
+    s_opens = 0;
+    CHECK(fetch_store(&probe, "/a?size=512", true, &got_len, &w, &h) != NULL && s_opens == 0);
+    printf("look ends with its session ok\n");
+    free(s_written);
+    return 0;
+}
+"""
+
+# A face.erase while a store commits (fetch_store's last forget check, its saved pick, its pixel key and its picture,
+# and mg_face_forget, from main/mg_face.c, on two threads): the erase lands wholly before the commit (the store goes)
+# or wholly after it (it erases all of it); never in between with the store's pick saved or its key published after.
+RACE_HARNESS = r"""
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "mg_face_core.h"
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define FACE_MALLOC(n) malloc(n)
+#define FACE_CHUNK_MAX 8192
+#define FACE_REQ_MS 15000
+#define FACE_PSRAM_BSS
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+static int64_t now_us(void) { return 1000000; }
+static size_t noise_ctrl_req_max_body(void) { return 8192; }
+static atomic_uint s_forgets;
+static unsigned s_forgets_seen;
+static atomic_bool s_size_dirty;
+static bool s_have, s_from_avatar, s_unread, s_shown;
+static face_rec_t s_rec;
+static face_pick_t s_pick;
+static face_size_t s_size;
+static char s_node[FACE_NODE_MAX] = "n1", s_name[FACE_NAME_MAX];
+static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+static void (*s_during_render)(void);   /* the boot's load: what happens while it decodes the stored picture */
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
+                             int *scale)
+{
+    (void)jpeg; (void)len; (void)size; (void)why;
+    *iw = *ih = 233;
+    *scale = 1;
+    if (s_during_render) { void (*f)(void) = s_during_render; s_during_render = NULL; f(); }
+    return malloc(4);
+}
+static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
+static void face_plain_drop(void) {}
+__attribute__((unused)) static bool rec_oversized(void) { return false; }
+/* the owner now (the pixel pack's), and whether a record counts as its: always (0), or by its owner field (1) */
+static uint8_t s_owner_now[32] = { 1 };
+static int s_owner_mode;
+__attribute__((unused)) static bool face_owner_now(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+__attribute__((unused)) static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *o)
+{
+    return !s_owner_mode || face_rec_owned_by(r, o);
+}
+static void face_plain_apply(bool show) { (void)show; }
+/* The stored record (flash) the boot's load reads. */
+static uint8_t *s_flash;
+static size_t s_flash_len;
+static uint8_t *rec_read(size_t *len)
+{
+    *len = s_flash_len;
+    if (!s_flash) return NULL;
+    uint8_t *b = malloc(s_flash_len);
+    memcpy(b, s_flash, s_flash_len);
+    return b;
+}
+static bool rec_absent(void) { return !s_flash; }
+static bool rec_erase(const char *why) { (void)why; return true; }
+static char s_saved_name[FACE_NAME_MAX];   /* the Muse's name in NVS */
+static bool s_erase_in_name, s_name_after_ack;
+static void start_erase(void);
+static atomic_bool s_erased;
+static void name_save(const char *name)
+{
+    if (s_erase_in_name) {   /* the erase comes as the name is about to be written */
+        s_erase_in_name = false;
+        start_erase();
+    }
+    s_name_after_ack |= atomic_load(&s_erased);   /* written after the erase answered */
+    snprintf(s_saved_name, sizeof(s_saved_name), "%s", name);
+}
+
+/* What the user sees: the screen's picture, the saved pick (NVS) and the pixel pack's key. */
+static bool s_picture;
+static int s_saved_pick = -1;   /* -1: none saved */
+static int s_key = 0;           /* 1: the face's key published (its pack shows), 0: none */
+static uint8_t *s_written;
+static bool s_erase_in_write, s_written_after_ack;
+static bool rec_write(const uint8_t *blob, size_t len)
+{
+    (void)blob; (void)len;
+    if (s_erase_in_write) {   /* the erase comes just as the store writes */
+        s_erase_in_write = false;
+        start_erase();
+    }
+    s_written_after_ack |= atomic_load(&s_erased);   /* written after the erase answered */
+    s_written = (uint8_t *)1;
+    return true;
+}
+static bool config_erase_face(void)
+{
+    s_written = NULL;
+    s_saved_pick = -1;
+    s_saved_name[0] = '\0';
+    free(s_flash);
+    s_flash = NULL;
+    return true;
+}
+static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32]) { (void)jpeg; (void)len; memset(key, 1, 32); return true; }
+static atomic_uint s_face_gen;
+static void face_pixel_gen_bump(void) { atomic_fetch_add(&s_face_gen, 1); }
+static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored)
+{
+    (void)key;
+    if (stored) face_pixel_gen_bump();
+    s_key = ok;
+}
+static bool face_pixel_export_wait(void) { return true; }
+static atomic_bool s_forget_export_stuck;
+static void face_kick(void) {}
+static void muse_ui_face_bg_set(uint16_t *px) { s_picture = px != NULL; free(px); }
+static void face_apply(uint16_t *px) { if (px) { muse_ui_face_bg_set(px); s_shown = true; } }
+
+/* The lock: a real mutex. */
+typedef pthread_mutex_t *SemaphoreHandle_t;
+#define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) (ms)
+#define pdTRUE 1
+static SemaphoreHandle_t xSemaphoreCreateMutexWithCaps(unsigned caps)
+{
+    (void)caps;
+    pthread_mutex_t *m = malloc(sizeof(*m));
+    pthread_mutex_init(m, NULL);
+    return m;
+}
+static void vSemaphoreDeleteWithCaps(SemaphoreHandle_t m) { pthread_mutex_destroy(m); free(m); }
+static int s_done_count;
+static pthread_mutex_t s_done_buf;
+static SemaphoreHandle_t s_req_lock;
+static int xSemaphoreTake(SemaphoreHandle_t s, unsigned t)
+{
+    (void)t;
+    if (s == &s_done_buf) { if (s_done_count) { s_done_count--; return pdTRUE; } return 0; }
+    pthread_mutex_lock(s);
+    return pdTRUE;
+}
+static void xSemaphoreGive(SemaphoreHandle_t s) { if (s == &s_done_buf) s_done_count++; else pthread_mutex_unlock(s); }
+static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored);
+
+/* The session: the avatar's one range, answered at once. */
+typedef void (*noise_ctrl_req_cb)(void *ctx, int status, const uint8_t *data, size_t len, bool end);
+typedef void (*noise_ctrl_req_hdr_cb)(void *ctx, const char *name, size_t nl, const char *value, size_t vl);
+typedef struct {
+    SemaphoreHandle_t done;
+    uint32_t gen;
+    face_head_t head;
+    uint8_t *buf;
+    size_t cap, len;
+    bool overflow, finished;
+} face_req_t;
+static face_req_t s_req = { &s_done_buf, 0, { 0 }, NULL, 0, 0, false, false };
+static const uint8_t *s_file;
+static size_t s_file_len;
+static uint32_t s_look_session = 7;
+static uint32_t noise_ctrl_session_live(void) { return 7; }
+static void noise_ctrl_req_cancel(int64_t id) { (void)id; }
+static int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget, const char *verb, const char *path,
+                                             const char *const *headers, bool end, noise_ctrl_req_cb cb,
+                                             noise_ctrl_req_hdr_cb hdr, void *ctx)
+{
+    (void)session; (void)gadget; (void)verb; (void)path; (void)end;
+    unsigned first = 0, last = 0;
+    CHECK(headers && sscanf(headers[1], "bytes=%u-%u", &first, &last) == 2);
+    if (last >= s_file_len) last = (unsigned)s_file_len - 1;
+    char v[64];
+    snprintf(v, sizeof(v), "bytes %u-%u/%u", first, last, (unsigned)s_file_len);
+    hdr(ctx, "Content-Range", 13, v, strlen(v));
+    hdr(ctx, "ETag", 4, "\"r1\"", 4);
+    cb(ctx, 206, s_file + first, last - first + 1, true);
+    return 1;
+}
+
+/* The erase, on another thread, once the store is past its checks (from its first pick save). */
+static pthread_t s_eraser;
+static bool s_erase_in_save;
+@FORGET_DECL@
+static void *erase(void *arg) { (void)arg; mg_face_forget("face.erase"); atomic_store(&s_erased, true); return NULL; }
+static void start_erase(void)
+{
+    pthread_create(&s_eraser, NULL, erase, NULL);
+    for (int i = 0; i < 200 && !atomic_load(&s_erased); i++) nanosleep(&(struct timespec){0, 1000000}, NULL);
+}
+static void pick_save(face_pick_t pick)
+{
+    if (s_erase_in_save) {
+        s_erase_in_save = false;
+        start_erase();
+    }
+    s_saved_pick = (int)pick;
+}
+
+@LOCK@
+@REQ@
+@FORGOT@
+@FETCH@
+@FORGET@
+@FORGET_NOW@
+@BOOT@
+@NAME_STORE@
+static void erase_now(void) { mg_face_forget("face.erase"); }
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    FILE *f = fopen(argv[1], "rb");
+    CHECK(f);
+    static uint8_t jpeg[20000];
+    s_file_len = fread(jpeg, 1, sizeof(jpeg), f);
+    fclose(f);
+    s_file = jpeg;
+    s_req_lock = xSemaphoreCreateMutexWithCaps(0);
+    face_head_t probe;
+    face_head_reset(&probe);
+    probe.status = 206;
+    char cr[64];
+    snprintf(cr, sizeof(cr), "bytes 0-0/%u", (unsigned)s_file_len);
+    face_head_header(&probe, "Content-Range", 13, cr, strlen(cr));
+    face_head_header(&probe, "ETag", 4, "\"r1\"", 4);
+    uint32_t got_len = 0;
+    int w = 0, h = 0;
+    /* The first picture (no pick yet): the erase comes once it's past its forget checks. */
+    s_pick = FACE_PICK_UNSET;
+    s_erase_in_save = true;
+    fetch_store(&probe, "/a?size=512", true, &got_len, &w, &h);
+    pthread_join(s_eraser, NULL);
+    CHECK(atomic_load(&s_erased));
+    /* After the erase answered: no saved pick, no pixel key, no record. */
+    CHECK(s_saved_pick == -1);
+    CHECK(s_key == 0);
+    CHECK(!s_written);
+    /* ...and the screen lets go at the worker's next pass (the erase's kick). */
+    CHECK(atomic_load(&s_forgets) != s_forgets_seen);
+    s_forgets_seen = atomic_load(&s_forgets);
+    face_forget_now();
+    CHECK(!s_picture && !s_have && s_key == 0);
+    printf("erase during a store ok\n");
+    /* The erase lands just as a store writes its record: once the erase has answered, the record is never written
+     * again, so a restart right after finds none. */
+    atomic_store(&s_erased, false);
+    s_written_after_ack = false;
+    s_have = false;
+    s_pick = FACE_PICK_AVATAR;
+    s_erase_in_write = true;
+    fetch_store(&probe, "/a?size=512", true, &got_len, &w, &h);
+    pthread_join(s_eraser, NULL);
+    CHECK(atomic_load(&s_erased) && !s_written_after_ack && !s_written);
+    s_forgets_seen = atomic_load(&s_forgets);
+    face_forget_now();
+    printf("erase as a store writes ok\n");
+    /* The boot's load, with a face.erase while it decodes the stored picture: nothing of the record shows or is
+     * published, then or after the erase's pass. */
+    int jw = 0, jh = 0;
+    bool prog = false;
+    CHECK(face_jpeg_frame(jpeg, s_file_len, &jw, &jh, &prog));
+    s_flash_len = sizeof(face_rec_t) + s_file_len;
+    s_flash = malloc(s_flash_len);
+    CHECK(face_rec_build(s_flash, s_flash_len, jpeg, (uint32_t)s_file_len, jw, jh, "\"e1\"", "n1", "", FACE_SRC_FILE,
+                         "/fs/raw/workspace/devices/n1/face.jpg") == s_flash_len);
+    s_pick = FACE_PICK_AVATAR;
+    s_key = 0;
+    s_picture = s_shown = false;
+    s_during_render = erase_now;
+    face_boot_load();
+    CHECK(!s_have && s_key == 0 && !s_picture);
+    CHECK(atomic_load(&s_forgets) != s_forgets_seen);
+    s_forgets_seen = atomic_load(&s_forgets);
+    face_forget_now();
+    CHECK(!s_have && s_key == 0 && !s_picture);
+    printf("erase during the boot load ok\n");
+    /* The Muse's name (the avatar's fallback), with an erase as it's about to be written: the erase never answers
+     * while the name is yet to be written, and after it there's no name to find at a restart. */
+    atomic_store(&s_erased, false);
+    s_name[0] = '\0';
+    s_name_after_ack = false;
+    s_erase_in_name = true;
+    name_store("Mika");
+    pthread_join(s_eraser, NULL);
+    CHECK(atomic_load(&s_erased) && !s_name_after_ack && !s_saved_name[0]);
+    printf("erase during a name write ok\n");
+    return 0;
+}
+"""
+
+# The worker's loop (face_worker and face_work_due from main/mg_face.c; the pass itself faked as face_work_once's
+# own session check and look): a BLE session connected but not registered yet (noise_ctrl_session_live() 0) owes a
+# look but takes none, so the worker ends instead of spinning; once registered, the look runs.
+WORKER_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_face_core.h"
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define CONFIG_MUSE_STACKS_IN_PSRAM 0
+#define FACE_WORKER_STACK 4608
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+static struct { int width, height; } s_board = { 240, 240 }, *muse_board = &s_board;
+static atomic_bool s_enabled = true, s_running, s_pick_dirty, s_size_dirty, s_check_now;
+static atomic_uint s_forgets;
+static unsigned s_forgets_seen;
+static bool s_loaded = true;
+static face_sched_t s_sched;
+static unsigned s_w_stack_used, s_w_int_low, s_w_ms, s_w_runs, s_w_int_before;
+static int64_t s_now = 1000000;
+static int64_t now_us(void) { return s_now; }
+static size_t int_free(void) { return 20000; }
+static bool muse_bootguard_is_healthy(void) { return true; }
+static unsigned uxTaskGetStackHighWaterMark(void *t) { (void)t; return 2000; }
+static void vTaskDelete(void *t) { (void)t; }
+static void face_sync_node(void) {}
+static bool s_connected = true;   /* the BLE link and the session's transport: up */
+__attribute__((unused)) static bool noise_ctrl_is_connected(void) { return s_connected; }
+static uint32_t s_live;          /* noise_ctrl_session_live(): 0 until link.register is acknowledged */
+static uint32_t noise_ctrl_session_live(void) { return s_live; }
+static int s_passes, s_looks;
+static void face_work_once(void)
+{
+    CHECK(++s_passes < 100);   /* the worker spinning on a look it can't take */
+    uint32_t session = noise_ctrl_session_live();
+    if (face_sched_due(&s_sched, session != 0, now_us())) {
+        s_looks++;
+        face_sched_on_look(&s_sched, true, now_us());
+    }
+}
+@DUE@
+@WORKER@
+int main(void)
+{
+    face_sched_init(&s_sched);
+    face_sched_now(&s_sched, s_now);           /* the boot's look, owed */
+    atomic_store(&s_running, true);
+    face_worker(NULL);                         /* connected, register not acknowledged yet */
+    CHECK(s_passes == 1 && s_looks == 0 && !atomic_load(&s_running) && s_sched.owed);
+    s_live = 7;                                /* registered */
+    s_passes = 0;
+    atomic_store(&s_running, true);
+    face_worker(NULL);
+    CHECK(s_looks == 1 && s_passes == 1 && !s_sched.owed);
+    printf("no spin before register ok\n");
+    return 0;
+}
+"""
+
+FETCH_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mg_face_core.h"
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define FACE_MALLOC(n) malloc(n)
+#define FACE_CHUNK_MAX 8192
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+static int64_t now_us(void) { return 1000000; }
+static size_t noise_ctrl_req_max_body(void) { return 8192; }
+static atomic_uint s_forgets;
+static unsigned s_forgets_seen;
+static bool s_have, s_from_avatar;
+static face_rec_t s_rec;
+static face_pick_t s_pick;
+static char s_node[FACE_NODE_MAX] = "n1", s_name[FACE_NAME_MAX];
+static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
+                             int *scale)
+{
+    (void)jpeg; (void)len; (void)size; (void)why;
+    *iw = *ih = 233;
+    *scale = 1;
+    return malloc(4);
+}
+static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
+static void face_plain_drop(void) {}
+__attribute__((unused)) static bool rec_oversized(void) { return false; }
+/* the owner now (the pixel pack's), and whether a record counts as its: always (0), or by its owner field (1) */
+static uint8_t s_owner_now[32] = { 1 };
+static int s_owner_mode;
+__attribute__((unused)) static bool face_owner_now(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+__attribute__((unused)) static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *o)
+{
+    return !s_owner_mode || face_rec_owned_by(r, o);
+}
+static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32]) { (void)jpeg; (void)len; (void)key; return false; }
+static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
+static void pub_take(void) {}
+static void pub_give(void) {}
+static bool s_unread;
+static void pick_save(face_pick_t pick) { (void)pick; }
+static void face_apply(uint16_t *px) { free(px); }
+static uint8_t *s_written;
+static size_t s_written_len;
+static int s_writes;
+static uint8_t *rec_read(size_t *len)
+{
+    *len = s_written_len;
+    if (!s_written) return NULL;
+    uint8_t *b = malloc(s_written_len);
+    memcpy(b, s_written, s_written_len);
+    return b;
+}
+static bool rec_write(const uint8_t *blob, size_t len)
+{
+    s_writes++;
+    free(s_written);
+    s_written = malloc(len);
+    memcpy(s_written, blob, len);
+    s_written_len = len;
+    return true;
+}
+
+/* The session: each range answered as scripted (status, ETag, the bytes given, a Content-Range or Length). */
+static const uint8_t *s_file;
+static size_t s_file_len;
+static int s_status, s_requests;
+static const char *s_etag;
+static size_t s_body_len;   /* a 200's body length (the whole file, or not) */
+static int s_vm_change_at;   /* the request (1-based) during which the owner changes (0: never) */
+static bool face_request(const char *path, const char *const *headers, uint8_t *buf, size_t cap, face_head_t *head,
+                         size_t *got, bool gadget)
+{
+    (void)path; (void)headers; (void)gadget;
+    s_requests++;
+    if (s_vm_change_at && s_requests == s_vm_change_at) s_owner_now[0] ^= 0xff;   /* the VM changes as this range is read */
+    face_head_reset(head);
+    head->status = s_status;
+    if (s_etag) face_head_header(head, "ETag", 4, s_etag, strlen(s_etag));
+    char v[48];
+    snprintf(v, sizeof(v), "%u", (unsigned)s_body_len);
+    face_head_header(head, "Content-Length", 14, v, strlen(v));
+    size_t n = s_body_len < cap ? s_body_len : cap;   /* req_frame: more than cap is an overflow, the request fails */
+    memcpy(buf, s_file, n);
+    *got = n;
+    return s_body_len <= cap;
+}
+
+@FORGOT@
+@FETCH@
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    FILE *f = fopen(argv[1], "rb");
+    CHECK(f);
+    static uint8_t jpeg[16384];
+    s_file_len = fread(jpeg, 1, sizeof(jpeg), f);
+    fclose(f);
+    s_file = jpeg;
+    CHECK(s_file_len > 0 && s_file_len < 8192);   /* a copy that fits one range */
+    /* The probe and every range answered 200 with the whole file (the server ignores Range): it's stored. */
+    face_head_t probe;
+    face_head_reset(&probe);
+    probe.status = 200;
+    char len[16];
+    snprintf(len, sizeof(len), "%u", (unsigned)s_file_len);
+    face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+    face_head_header(&probe, "ETag", 4, "\"r1\"", 4);
+    s_status = 200;
+    s_etag = "\"r1\"";
+    s_body_len = s_file_len;
+    uint32_t got_len = 0;
+    int w = 0, h = 0;
+    const char *err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=256&format=jpeg", true, &got_len,
+                                  &w, &h);
+    CHECK(err == NULL && got_len == s_file_len && s_requests == 1 && s_have && s_from_avatar);
+    CHECK(s_written_len == sizeof(face_rec_t) + s_file_len && !memcmp(s_written + sizeof(face_rec_t), jpeg, s_file_len));
+    CHECK(!memcmp(((const face_rec_t *)s_written)->owner, s_owner_now, 32));   /* stored for the owner it was read for */
+    /* The VM changes between the last range and the commit: the copy isn't stored (another VM's bytes). */
+    {
+        int writes = s_writes;
+        s_have = false;
+        s_requests = 0;
+        s_vm_change_at = 1;
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=256&format=jpeg", true, &got_len, &w, &h);
+        CHECK(err && strstr(err, "changed meanwhile") && !s_have && s_writes == writes);
+        s_vm_change_at = 0;
+        s_owner_now[0] ^= 0xff;
+    }
+    printf("vm change before the commit not stored ok\n");
+    /* A whole reply of another length, or with another ETag (another copy): not stored. */
+    s_have = false;
+    s_body_len = s_file_len - 10;
+    CHECK(fetch_store(&probe, "/x", true, &got_len, &w, &h) != NULL && !s_have);
+    s_body_len = s_file_len;
+    s_etag = "\"r2\"";
+    CHECK(fetch_store(&probe, "/x", true, &got_len, &w, &h) != NULL && !s_have);
+    /* A whole 200 of 9,000 bytes (over the 8 KB range size, under the session's and the probe's bounds): stored. */
+    static uint8_t big[9000];
+    memcpy(big, jpeg, s_file_len);
+    memset(big + s_file_len, 0, sizeof(big) - s_file_len);   /* (after its EOI: the copy is these 9,000 bytes) */
+    s_file = big;
+    s_body_len = sizeof(big);
+    s_etag = "\"r3\"";
+    face_head_reset(&probe);
+    probe.status = 200;
+    snprintf(len, sizeof(len), "%u", (unsigned)sizeof(big));
+    face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+    face_head_header(&probe, "ETag", 4, "\"r3\"", 4);
+    s_have = false;
+    s_requests = 0;
+    err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+    CHECK(err == NULL && got_len == sizeof(big) && s_requests == 1 && s_have);
+    CHECK(s_written_len == sizeof(face_rec_t) + sizeof(big) && !memcmp(s_written + sizeof(face_rec_t), big, sizeof(big)));
+    /* The same untagged copy (no ETag) fetched twice, as an untagged avatar rendition is at each open: one write. */
+    s_etag = NULL;
+    face_head_reset(&probe);
+    probe.status = 200;
+    snprintf(len, sizeof(len), "%u", (unsigned)sizeof(big));
+    face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+    free(s_written);
+    s_written = NULL;
+    s_written_len = 0;
+    s_writes = 0;
+    s_have = false;
+    CHECK(fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h) == NULL);
+    CHECK(fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h) == NULL);
+    CHECK(s_writes == 1 && s_have);
+    printf("same untagged copy written once ok\n");
+    free(s_written);
+    printf("whole 200 ok\n");
+    return 0;
+}
+"""
+
+# The stored face's pixel key before the boot's load (which waits for the healthy mark): read from the record as it
+# is (mg_face_pixel_identity, face_pixel_stored, rec_read, rec_absent from main/mg_face.c), so the pack shows from the
+# first frame.
+BOOTKEY_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_face_core.h"
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define MG_FACE_PIXEL_KEY   0
+#define MG_FACE_PIXEL_NONE  1
+#define MG_FACE_PIXEL_RETRY 2
+#define FACE_NS "mg_face"
+#define FACE_KEY_REC "rec"
+#define CONFIG_MUSE_PIXEL_AVATAR 1
+#define FACE_MALLOC(n) malloc(n)
+#define portMAX_DELAY 0xffffffffu
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL (-1)
+#define ESP_ERR_NVS_NOT_FOUND 0x1102
+typedef int nvs_handle_t;
+enum { NVS_READONLY, NVS_READWRITE };
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+typedef int *SemaphoreHandle_t;
+static int s_lock_buf;
+static SemaphoreHandle_t s_pub_lock;   /* made at the first ask (pub_lock), before mg_face_start() */
+static int s_locks_made;
+static SemaphoreHandle_t pub_lock(void) { if (!s_pub_lock) { s_pub_lock = &s_lock_buf; s_locks_made++; } return s_pub_lock; }
+static void xSemaphoreTake(SemaphoreHandle_t s, unsigned t) { CHECK(s); (void)t; }
+static void xSemaphoreGive(SemaphoreHandle_t s) { CHECK(s); }
+static const char *identity_node_id(void) { return "n1"; }   /* the pairing's node, before mg_face_start() takes it */
+/* NVS: the face's record, or none, or a read that fails */
+static uint8_t *s_flash;
+static size_t s_flash_len;
+static bool s_flash_fails;
+static esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return ESP_OK; }
+static void nvs_close(nvs_handle_t h) { (void)h; }
+/* the pack's owner now (the pairing and the VM) */
+static uint8_t s_owner_now[32];
+static bool muse_pixel_avatar_owner_key(uint8_t out[32]) { memcpy(out, s_owner_now, 32); return true; }
+static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *n)
+{
+    (void)h; (void)key;
+    if (s_flash_fails) return ESP_FAIL;
+    if (!s_flash) return ESP_ERR_NVS_NOT_FOUND;
+    if (out) { CHECK(*n >= s_flash_len); memcpy(out, s_flash, s_flash_len); }
+    *n = s_flash_len;
+    return ESP_OK;
+}
+static bool s_have, s_loaded, s_unread;   /* the boot's load hasn't run: the healthy mark isn't set yet */
+/* The boot's load (face_boot_load) and a pixel export (mg_face_pixel_picture): drawn by fakes. */
+#define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+static const char *TAG = "mg.face";
+static struct { int width, height; } s_board = { 240, 240 }, *muse_board = &s_board;
+static face_rec_t s_rec;
+static bool s_from_avatar;
+static face_pick_t s_pick;
+static char s_name[FACE_NAME_MAX];
+static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
+                             int *scale)
+{
+    (void)jpeg; (void)len; (void)size; (void)why;
+    *iw = *ih = 233;
+    *scale = 1;
+    return malloc(4);
+}
+static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
+static void face_plain_drop(void) {}
+
+static void face_apply(uint16_t *px) { free(px); }
+static int s_rec_erases;
+static void rec_erase(const char *why) { (void)why; s_rec_erases++; free(s_flash); s_flash = NULL; }
+static void name_save(const char *name) { (void)name; }
+static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
+static int s_load_keys;   /* keys the boot's load published (face_pixel_identity_locked with one) */
+static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)stored; s_load_keys += ok; }
+static void (*s_on_pub_take)(void);   /* another task's store, committed as the lock is taken */
+static void pub_take(void) { if (s_on_pub_take) { void (*f)(void) = s_on_pub_take; s_on_pub_take = NULL; f(); } }
+static void pub_give(void) {}
+static uint8_t *s_good;   /* a well-formed record (another task's store) */
+static size_t s_good_len;
+static void store_meanwhile(void) { free(s_flash); s_flash_len = s_good_len; s_flash = malloc(s_good_len); memcpy(s_flash, s_good, s_good_len); }
+static bool face_forgot(void) { return false; }
+static int mg_face_jpeg_decode(const uint8_t *jpeg, size_t len, uint16_t *px, int pw, int ph, int *iw, int *ih, int *sc)
+{
+    (void)jpeg; (void)len;
+    memset(px, 0x5a, (size_t)pw * ph * 2);
+    *iw = pw; *ih = ph; *sc = 1;
+    return 0;
+}
+static char s_node[FACE_NODE_MAX];   /* empty: mg_face_start() hasn't run */
+static atomic_uint s_face_gen;
+/* the pack's side: the key published (muse_pixel_avatar_identity), its matching pack then shows */
+static uint8_t s_shown[32];
+static int s_published;
+static void muse_pixel_avatar_identity(const uint8_t key[32]) { memcpy(s_shown, key, 32); s_published++; }
+static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32])
+{
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(jpeg[(size_t)i * 97 % len] ^ (uint8_t)len);
+    return true;
+}
+@REC@
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    memset(s_owner_now, 0x5a, sizeof(s_owner_now));   /* paired (a digest is never all zero) */
+    FILE *f = fopen(argv[1], "rb");
+    CHECK(f);
+    static uint8_t jpeg[16384];
+    size_t jl = fread(jpeg, 1, sizeof(jpeg), f);
+    fclose(f);
+    int w = 0, h = 0;
+    bool prog = false;
+    CHECK(face_jpeg_frame(jpeg, jl, &w, &h, &prog));
+    s_flash_len = sizeof(face_rec_t) + jl;
+    s_flash = malloc(s_flash_len);
+    CHECK(face_rec_build_owned(s_flash, s_flash_len, jpeg, (uint32_t)jl, w, h, "\"e1\"", "n1", "", FACE_SRC_FILE,
+                               "/fs/raw/workspace/devices/n1/face.jpg", s_owner_now) == s_flash_len);
+    uint8_t want[32];
+    face_pixel_key(jpeg, jl, want);
+    /* A restart: the pixel pack's first step, before mg_face_start() and the healthy mark: the stored face's key is
+     * published from its record (the lock made there, the node read from the pairing). */
+    CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_KEY && s_published == 1 && !memcmp(s_shown, want, 32));
+    CHECK(s_locks_made == 1);
+    /* A record that can't be read now: asked again later, never "no face". */
+    s_flash_fails = true;
+    CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_RETRY && s_published == 1);
+    s_flash_fails = false;
+    /* No stored face (erased): nothing published, the pack stays hidden. */
+    free(s_flash);
+    s_flash = NULL;
+    CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_NONE && s_published == 1);
+    printf("boot key ok\n");
+    /* The boot's load (the healthy mark) with its read failing once: "couldn't read", never "no face": a pixel export
+     * after it reads the record and gets the picture with the face's key. */
+    s_flash_len = sizeof(face_rec_t) + jl;
+    s_flash = malloc(s_flash_len);
+    CHECK(face_rec_build_owned(s_flash, s_flash_len, jpeg, (uint32_t)jl, w, h, "\"e1\"", "n1", "", FACE_SRC_FILE,
+                               "/fs/raw/workspace/devices/n1/face.jpg", s_owner_now) == s_flash_len);
+    snprintf(s_node, sizeof(s_node), "n1");
+    s_loaded = true;
+    s_flash_fails = true;
+    face_boot_load();
+    CHECK(!s_have);
+    s_flash_fails = false;
+    int pw = 0, ph = 0;
+    uint8_t got[32];
+    uint16_t *px = mg_face_pixel_picture(&pw, &ph, got);
+    CHECK(px && pw > 0 && ph > 0 && !memcmp(got, want, 32));
+    free(px);
+    printf("export after a failed boot read ok\n");
+    /* The record carries the owner it was stored for. The VM changes (same node): no key from the old record and
+     * its export is refused; back on that owner, it's its again. */
+    int published = s_published;
+    s_owner_now[0] ^= 0xff;
+    CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_NONE && s_published == published);
+    px = mg_face_pixel_picture(&pw, &ph, got);
+    CHECK(!px);
+    s_owner_now[0] ^= 0xff;
+    CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_KEY && s_published == published + 1);
+    printf("another owner's record ok\n");
+    /* A record without its owner (as the version before kept them, or one written with no owner known) is no
+     * owner's: read and shown at boot, but never adopted by the owner reading it: no key published, no export,
+     * nothing written. (The owner is in the record itself, so a record can't be written without it.) */
+    {
+        size_t v4 = sizeof(face_rec_t) + jl;
+        uint8_t *rec = malloc(v4);
+        CHECK(face_rec_build(rec, v4, jpeg, (uint32_t)jl, w, h, "\"e1\"", "n1", "", FACE_SRC_FILE,
+                             "/fs/raw/workspace/devices/n1/face.jpg") == v4);
+        ((face_rec_t *)rec)->version = 3;   /* version 3's layout: no owner field */
+        memmove(rec + FACE_REC_V3_SIZE, rec + sizeof(face_rec_t), jl);
+        free(s_flash);
+        s_flash = rec;
+        s_flash_len = FACE_REC_V3_SIZE + jl;
+        uint8_t *before = malloc(s_flash_len);
+        memcpy(before, s_flash, s_flash_len);
+        published = s_published;
+        s_loaded = true;
+        s_have = false;
+        s_load_keys = 0;
+        face_boot_load();
+        CHECK(s_have && s_load_keys == 0);   /* shown, its key not published */
+        CHECK(mg_face_pixel_identity() == MG_FACE_PIXEL_NONE && s_published == published);
+        CHECK(!mg_face_pixel_picture(&pw, &ph, got));
+        CHECK(s_flash_len == FACE_REC_V3_SIZE + jl && !memcmp(before, s_flash, s_flash_len));   /* not adopted */
+        free(before);
+    }
+    printf("a record without its owner isn't adopted ok\n");
+    /* A stored blob over the most a record holds: a bad record, not a read that failed now: erased at the boot's
+     * load, which then finds none (not "couldn't read"), so a 404 lets the avatar stand in (face_look's ABSENT). */
+    free(s_flash);
+    s_flash_len = sizeof(face_rec_t) + FACE_JPEG_MAX + 1;
+    s_flash = calloc(1, s_flash_len);
+    s_rec_erases = 0;
+    s_have = false;   /* (a restart: the row before showed its record) */
+    face_boot_load();
+    CHECK(s_rec_erases == 1 && !s_flash && !s_have && !s_unread);
+    printf("oversized record erased ok\n");
+    /* rec_read has no side effect (an oversized record is only reported), and the boot's erase rechecks under
+     * pub_lock: a store committed between the read and the erase is kept. */
+    s_good_len = sizeof(face_rec_t) + jl;
+    s_good = malloc(s_good_len);
+    CHECK(face_rec_build_owned(s_good, s_good_len, jpeg, (uint32_t)jl, w, h, "\"e2\"", "n1", "", FACE_SRC_FILE,
+                               "/fs/raw/workspace/devices/n1/face.jpg", s_owner_now) == s_good_len);
+    s_flash_len = sizeof(face_rec_t) + FACE_JPEG_MAX + 1;
+    s_flash = calloc(1, s_flash_len);
+    s_rec_erases = 0;
+    size_t rl = 1;
+    CHECK(!rec_read(&rl) && rl == 0 && s_rec_erases == 0 && s_flash);
+    s_on_pub_take = store_meanwhile;
+    s_have = false;
+    face_boot_load();
+    CHECK(!s_on_pub_take && s_rec_erases == 0 && s_flash && s_flash_len == s_good_len && s_unread);
+    free(s_good);
+    printf("oversized erase spares a store meanwhile ok\n");
+    return 0;
+}
+"""
+
+# A pixel key read from the stored record, published late: never over a newer face's
+# (mg_face_pixel_identity, face_pixel_identity, face_pixel_gen_bump from main/mg_face.c).
+PUBLISH_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+typedef int *SemaphoreHandle_t;
+#define portMAX_DELAY 0xffffffffu
+static int s_lock_buf, s_held;
+static void xSemaphoreTake(SemaphoreHandle_t m, unsigned t) { (void)t; CHECK(m && !s_held); s_held = 1; }
+static void xSemaphoreGive(SemaphoreHandle_t m) { (void)m; CHECK(s_held); s_held = 0; }
+typedef struct { int unused; } face_rec_t;
+
+/* The pixel pack's view: the key published last ('A', 'B'), or '-' for none. */
+static char s_shown_key = '?';
+static void muse_pixel_avatar_identity(const uint8_t key[32]) { s_shown_key = (char)key[0]; }
+static void muse_pixel_avatar_identity_unavailable(void) { s_shown_key = '-'; }
+
+static atomic_uint s_face_gen;
+static SemaphoreHandle_t s_pub_lock = &s_lock_buf;
+static SemaphoreHandle_t pub_lock(void) { return s_pub_lock; }
+static void pub_take(void) { xSemaphoreTake(s_pub_lock, portMAX_DELAY); }
+static void pub_give(void) { xSemaphoreGive(s_pub_lock); }
+@BUMP@
+@PUBLISH@
+
+/* The record: face A stored; reading it may race with the face task storing B or a Forget. */
+static char s_stored = 'A';
+static void (*s_during_read)(void);
+#define MG_FACE_PIXEL_KEY   0
+#define MG_FACE_PIXEL_RETRY 2
+static uint8_t *face_pixel_stored(face_rec_t *hdr, const uint8_t **jpeg, uint8_t key[32], int *why)
+{
+    (void)hdr;
+    (void)jpeg;
+    *why = MG_FACE_PIXEL_KEY;
+    memset(key, s_stored, 32);   /* the key of the face read */
+    if (s_during_read) {
+        void (*f)(void) = s_during_read;
+        s_during_read = NULL;
+        f();
+    }
+    return malloc(1);
+}
+static void store_b(void)
+{
+    uint8_t key[32];
+    s_stored = 'B';
+    memset(key, 'B', 32);
+    face_pixel_identity(key, true, true);   /* fetch_store's publish after its write */
+}
+static void forget(void)
+{
+    face_pixel_gen_bump();                  /* mg_face_forget */
+    s_stored = 0;
+}
+
+@LATE@
+
+int main(void)
+{
+    /* B stored between the read of A and its publish: the key shown is B's. */
+    s_during_read = store_b;
+    mg_face_pixel_identity();
+    CHECK(s_shown_key == 'B' && !s_held);
+    /* With nothing in between, the read publishes its own key. */
+    mg_face_pixel_identity();
+    CHECK(s_shown_key == 'B');
+    s_stored = 'A';
+    s_shown_key = '?';
+    mg_face_pixel_identity();
+    CHECK(s_shown_key == 'A');
+    /* A Forget between the read and the publish: nothing of the old face is published. */
+    s_shown_key = '?';
+    s_during_read = forget;
+    mg_face_pixel_identity();
+    CHECK(s_shown_key == '?');
+    printf("late publish ok\n");
+    return 0;
+}
+"""
+
+KICK_HARNESS = r"""
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+#define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
+#define CONFIG_MUSE_STACKS_IN_PSRAM @PSRAM@
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_8BIT 2
+#define MALLOC_CAP_SPIRAM 4
+#define pdPASS 1
+#define FACE_PSRAM_BSS
+static const char *TAG = "mg.face";
+typedef int portMUX_TYPE;
+static portMUX_TYPE s_mux;
+#define taskENTER_CRITICAL(m) (void)(m)
+#define taskEXIT_CRITICAL(m) (void)(m)
+typedef uint8_t StackType_t;
+typedef struct { uint8_t opaque[360]; } StaticTask_t;
+typedef struct task *TaskHandle_t;
+typedef enum { eRunning, eReady, eBlocked, eSuspended, eDeleted } eTaskState;
+struct task { eTaskState state; void *stack; void *tcb; };
+#define FACE_WORKER_STACK    4608
+#define FACE_WORKER_HEADROOM 8192
+#if CONFIG_MUSE_STACKS_IN_PSRAM
+#define FACE_WORKER_INTERNAL sizeof(StaticTask_t)
+#else
+#define FACE_WORKER_INTERNAL FACE_WORKER_STACK
+#endif
+
+/* The heap: the largest internal block, and what's held of each kind. */
+static size_t s_largest = 12288;
+static int s_internal_held, s_psram_held, s_created, s_deleted;
+static void *heap_caps_malloc(size_t n, unsigned caps)
+{
+    if (caps & MALLOC_CAP_INTERNAL) {
+        if (n > s_largest) return NULL;
+        s_internal_held++;
+    } else {
+        s_psram_held++;
+    }
+    void *p = malloc(n + sizeof(unsigned));
+    *(unsigned *)p = caps;
+    return (unsigned *)p + 1;
+}
+static void heap_caps_free(void *p)
+{
+    if (!p) return;
+    unsigned *h = (unsigned *)p - 1;
+    if (*h & MALLOC_CAP_INTERNAL) s_internal_held--; else s_psram_held--;
+    free(h);
+}
+static size_t heap_caps_get_largest_free_block(unsigned caps) { (void)caps; return s_largest; }
+static size_t heap_caps_get_free_size(unsigned caps) { (void)caps; return s_largest + 9000; }
+__attribute__((unused)) static struct task s_task;
+__attribute__((unused)) static TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, uint32_t depth, void *arg, unsigned prio,
+                                      StackType_t *stack, StaticTask_t *tcb)
+{
+    (void)fn; (void)name; (void)arg; (void)prio;
+    CHECK(depth == FACE_WORKER_STACK && stack && tcb);
+    s_created++;
+    s_task = (struct task){ eRunning, stack, tcb };
+    return &s_task;
+}
+__attribute__((unused)) static int xTaskCreate(void (*fn)(void *), const char *name, uint32_t depth, void *arg, unsigned prio, void *h)
+{
+    (void)fn; (void)name; (void)arg; (void)prio; (void)h;
+    void *stack = heap_caps_malloc(depth, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!stack) return 0;
+    heap_caps_free(stack);
+    s_created++;
+    return pdPASS;
+}
+__attribute__((unused)) static eTaskState eTaskGetState(TaskHandle_t t) { return t->state; }
+/* A second caller (face.set, a Forget, a pick) kicking at the completed-run boundary: the first has seen
+ * the run done and is deleting it. */
+static bool s_second_caller;
+static void face_kick(void);
+__attribute__((unused)) static void vTaskDelete(TaskHandle_t t)
+{
+    if (s_second_caller) {
+        s_second_caller = false;
+        face_kick();
+    }
+    CHECK(t == &s_task && t->state == eSuspended);   /* deleted once, never a task already gone */
+    s_deleted++;
+    t->state = eDeleted;
+}
+__attribute__((unused)) static void face_worker(void *arg) { (void)arg; }
+
+static atomic_bool s_enabled = true, s_running;
+static bool s_due = true, s_call;
+static unsigned s_w_deferred, s_w_int_before;
+static bool face_work_due(bool open, int64_t now) { (void)open; (void)now; return s_due; }
+static bool face_busy_elsewhere(void) { return s_call; }
+static uint32_t noise_ctrl_session_live(void) { return 7; }
+static int64_t now_us(void) { return 0; }
+static size_t int_free(void) { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+#if CONFIG_MUSE_STACKS_IN_PSRAM
+static StackType_t *s_w_stack;
+static StaticTask_t *s_w_tcb;
+static TaskHandle_t s_w_task;
+static atomic_bool s_w_done;
+#endif
+
+@WORKER_TAIL@
+@KICK@
+
+int main(void)
+{
+    /* The StopWatch at idle: the largest internal block 12 KB. */
+    face_kick();
+#if CONFIG_MUSE_STACKS_IN_PSRAM
+    CHECK(s_created == 1 && atomic_load(&s_running) && s_internal_held == 1 && s_psram_held == 1);
+    /* The run ends: the worker suspends itself, the next tick deletes it and frees its
+     * control block; the PSRAM stack is kept for the next run. */
+    face_kick();
+    CHECK(s_deleted == 0);   /* still running */
+    atomic_store(&s_running, false);
+    atomic_store(&s_w_done, true);
+    s_task.state = eSuspended;
+    s_due = false;
+    s_call = true;   /* a call: nothing starts, and nothing internal is held */
+    face_kick();
+    CHECK(s_deleted == 1 && s_internal_held == 0 && s_psram_held == 1 && !s_w_task);
+    s_call = false;
+    s_due = true;
+    face_kick();
+    CHECK(s_created == 2 && s_psram_held == 1);
+    /* Two callers at the completed-run boundary: one reaps (and starts the next run), the other
+     * finds the kick taken and leaves; the task is deleted and its control block freed once. */
+    atomic_store(&s_running, false);
+    atomic_store(&s_w_done, true);
+    s_task.state = eSuspended;
+    s_second_caller = true;
+    face_kick();
+    CHECK(!s_second_caller && s_deleted == 2 && s_created == 3 && s_internal_held == 1);
+    printf("psram kick ok\n");
+#else
+    CHECK(s_created == 0 && s_w_deferred == 1);   /* an internal 4.6 KB stack needs 12.8 KB */
+    s_largest = 12800;
+    face_kick();
+    CHECK(s_created == 1);
+    printf("internal kick ok\n");
+#endif
+    return 0;
+}
+"""
+
 class FaceCoreTest(unittest.TestCase):
     def test_core(self) -> None:
         with tempfile.TemporaryDirectory(prefix="face-") as d:
@@ -882,6 +2879,147 @@ class FaceCoreTest(unittest.TestCase):
             out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"])
         self.assertIn("size ok", out)
 
+    def test_muse_avatar_stands_in_for_face_jpg(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        harness = AVATAR_HARNESS
+        for tag, sig in (("@FORGOT@", "static bool face_forgot("), ("@NAME_STORE@", "static void name_store("),
+                         ("@REFUSED@", "static bool refused_image("), ("@AVATAR_LOOK@", "static bool avatar_look("),
+                         ("@FACE_LOOK@", "static void face_look("), ("@BOOT_LOAD@", "static void face_boot_load("),
+                         ("@UNREAD@", "static bool face_record_unread(")):
+            harness = harness.replace(tag, function(src, sig))
+        harness = harness.replace("@SET@", function(src, "static uint32_t set_seq_now(") + "\n" +
+                                  function(src, "static void finish_set("))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"],
+                                  [str(VECTORS / "synthetic_480.jpg")])
+        for line in ("source with the record ok", "smaller rendition ok", "etag per url ok", "refused per url ok",
+                     "untagged read again ok", "unread record kept ok", "recovered face.jpg record kept ok",
+                     "malformed identity ok",
+                     "retry ok",
+                     "face.jpg kept ok", "name forget ok", "face.set answered by its own look ok",
+                     "validator only for its owner ok", "foreign face.jpg lets the avatar stand in ok",
+                     "face.set never answered by a background look ok"):
+            self.assertIn(line, out)
+
+    def test_a_rendition_answered_whole_with_200_is_stored(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        harness = (FETCH_HARNESS.replace("@FORGOT@", function(src, "static bool face_forgot("))
+                   .replace("@FETCH@", function(src, "static const char *fetch_store(")))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"],
+                                  [str(VECTORS / "synthetic_233.jpg")])
+        self.assertIn("whole 200 ok", out)
+        self.assertIn("same untagged copy written once ok", out)
+        self.assertIn("vm change before the commit not stored ok", out)
+
+    def test_a_session_replaced_between_ticks_gets_its_look(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(TICK_HARNESS.replace("@TICK@", function(src, "void mg_face_tick(")))
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"])
+        self.assertIn("replaced session looks ok", out)
+        self.assertIn("foreign record looks per open ok", out)
+
+    def test_a_look_ends_with_its_session(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        req = "\n".join(function(src, sig) for sig in ("static void req_hdr(", "static void req_frame(",
+                                                       "static bool face_request("))
+        harness = (SESSION_HARNESS.replace("@REQ@", req)
+                   .replace("@FORGOT@", function(src, "static bool face_forgot("))
+                   .replace("@FETCH@", function(src, "static const char *fetch_store(")))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"],
+                                  [str(VECTORS / "synthetic_480.jpg")])
+        self.assertIn("look ends with its session ok", out)
+
+    def test_an_erase_during_a_store_leaves_nothing_of_it(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        req = "\n".join(function(src, sig) for sig in ("static void req_hdr(", "static void req_frame(",
+                                                       "static bool face_request("))
+        lock = "static SemaphoreHandle_t s_pub_lock;\n" + "\n".join(
+            function(src, sig) for sig in ("static SemaphoreHandle_t pub_lock(", "static void pub_take(",
+                                           "static void pub_give("))
+        identity = function(src, "static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored)\n{\n    pub_take")
+        harness = (RACE_HARNESS.replace("@FORGET_DECL@", "bool mg_face_forget(const char *why);")
+                   .replace("@LOCK@", lock + "\n" + identity)
+                   .replace("@REQ@", req)
+                   .replace("@FORGOT@", function(src, "static bool face_forgot("))
+                   .replace("@FETCH@", function(src, "static const char *fetch_store("))
+                   .replace("@FORGET@", function(src, "bool mg_face_forget("))
+                   .replace("@FORGET_NOW@", function(src, "static void face_forget_now("))
+                   .replace("@BOOT@", function(src, "static void face_boot_load("))
+                   .replace("@NAME_STORE@", function(src, "static void name_store(")))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"],
+                                  [str(VECTORS / "synthetic_233.jpg")])
+        self.assertIn("erase during a name write ok", out)
+        self.assertIn("erase during a store ok", out)
+        self.assertIn("erase as a store writes ok", out)
+        self.assertIn("erase during the boot load ok", out)
+
+    def test_the_worker_doesnt_spin_before_the_register_ack(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        harness = (WORKER_HARNESS.replace("@DUE@", function(src, "static bool face_work_due("))
+                   .replace("@WORKER@", function(src, "static void face_worker(")))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"])
+        self.assertIn("no spin before register ok", out)
+
+    def test_the_stored_faces_key_is_known_before_the_healthy_mark(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        rec = "\n".join(function(src, sig) for sig in ("static bool rec_oversized(", "static uint8_t *rec_read(",
+                                                       "static bool rec_absent(",
+                                                       "static bool face_owner_now(", "static bool face_rec_is_mine(",
+                                                       "static uint8_t *face_pixel_stored(",
+                                                       "int mg_face_pixel_identity(", "static void face_boot_load(",
+                                                       "uint16_t *mg_face_pixel_picture("))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(BOOTKEY_HARNESS.replace("@REC@", rec))
+            out = compile_and_run(self, [h, MAIN / "mg_face_core.c", FAKES / "cJSON.c"],
+                                  [str(VECTORS / "synthetic_233.jpg")])
+        self.assertIn("boot key ok", out)
+        self.assertIn("export after a failed boot read ok", out)
+        self.assertIn("another owner's record ok", out)
+        self.assertIn("a record without its owner isn't adopted ok", out)
+        self.assertIn("oversized record erased ok", out)
+        self.assertIn("oversized erase spares a store meanwhile ok", out)
+
+    def test_a_late_pixel_key_never_overwrites_a_newer_face(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        harness = (PUBLISH_HARNESS.replace("@BUMP@", function(src, "static void face_pixel_gen_bump("))
+                   .replace("@PUBLISH@", function(src, "static void face_pixel_identity_locked(") + "\n" +
+                            function(src, "static void face_pixel_identity("))
+                   .replace("@LATE@", function(src, "int mg_face_pixel_identity(")))
+        with tempfile.TemporaryDirectory(prefix="face-") as d:
+            h = Path(d) / "h.c"
+            h.write_text(harness)
+            out = compile_and_run(self, [h])
+        self.assertIn("late publish ok", out)
+
+    def test_worker_starts_at_12_kb_and_holds_nothing_after(self) -> None:
+        src = (MAIN / "mg_face.c").read_text()
+        reap = src[src.index("#if CONFIG_MUSE_STACKS_IN_PSRAM\n/* The last run's task"):src.index("/* Starts the worker if work is due")]
+        for psram, line in (("1", "psram kick ok"), ("0", "internal kick ok")):
+            harness = KICK_HARNESS.replace("@PSRAM@", psram).replace("@WORKER_TAIL@", reap).replace(
+                "@KICK@", function(src, "static void face_kick("))
+            with tempfile.TemporaryDirectory(prefix="face-") as d:
+                h = Path(d) / "h.c"
+                h.write_text(harness)
+                out = compile_and_run(self, [h])
+            self.assertIn(line, out)
+
     def test_atomic_store(self) -> None:
         src = (MAIN / "mg_face.c").read_text()
         harness = STORE_HARNESS.replace("@REC_WRITE@", function(src, "static bool rec_write(")).replace(
@@ -913,6 +3051,9 @@ class FaceWiringTest(unittest.TestCase):
         forget = function(self.src, "bool mg_face_forget(")
         self.assertIn("config_erase_face();", forget)
         # The screen lets go too, and the name and pick go with the picture.
+        picture = function(self.src, "uint16_t *mg_face_pixel_picture(")
+        self.assertIn("face_fit(pw, ph, FACE_PIXEL_EDGE_MAX, w, h);", picture)   # a panel over pixel.image's bound
+        self.assertIn("face_shrink(px, pw, ph, *w, *h);", picture)
         drop = function(self.src, "static void face_forget_now(")
         self.assertIn("muse_ui_face_bg_set(NULL)", drop)
         self.assertIn("s_name[0] = '\\0'", drop)

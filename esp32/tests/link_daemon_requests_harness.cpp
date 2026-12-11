@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,7 @@
 #define pdTRUE 1
 #define pdFALSE 0
 #define pdMS_TO_TICKS(ms) (ms)
+#define ESP_LOGE(tag, ...) ((void)(tag))
 #define ESP_LOGW(tag, ...) ((void)(tag))
 #define ESP_LOGD(tag, ...) ((void)(tag))
 #define ESP_LOGI(tag, ...) ((void)(tag))
@@ -52,15 +54,19 @@ typedef struct esp_tls esp_tls_t;
 
 static const char *TAG = "test";
 static volatile bool s_connected = true;
+static uint32_t req_session_live(void) { return s_connected ? 1 : 0; }   // noise_control.cpp's, outside the region
 static bool s_req_too_large;
 
 // ---- FreeRTOS queue (one item size, FIFO) and timing ----
+// Fires once at the next take from a request queue (the session task draining it).
+static std::function<void()> s_on_receive;
 struct fake_queue {
     size_t item, cap;
     std::deque<std::vector<uint8_t>> items;
 };
 typedef fake_queue *QueueHandle_t;
 static QueueHandle_t xQueueCreate(unsigned length, unsigned item) { return new fake_queue{item, length, {}}; }
+__attribute__((unused)) static void vQueueDelete(QueueHandle_t q) { delete q; }
 static BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t) {
     if (q->items.size() >= q->cap) return pdFALSE;
     const uint8_t *p = static_cast<const uint8_t *>(item);
@@ -71,10 +77,67 @@ static BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t) {
     if (q->items.empty()) return pdFALSE;
     memcpy(item, q->items.front().data(), q->item);
     q->items.pop_front();
+    if (s_on_receive && q->item != sizeof(void *)) {   /* (a request queue's ops: once its slot is free) */
+        auto f = std::move(s_on_receive);
+        s_on_receive = nullptr;
+        f();
+    }
     return pdTRUE;
 }
 static unsigned uxQueueMessagesWaiting(QueueHandle_t q) { return (unsigned)q->items.size(); }
+#define portMAX_DELAY (-1)
+// s_req_put_lock: one holder; another task's put while it's held waits for its release (the harness runs that
+// put at the release, as the scheduler would let it in then).
+typedef int *SemaphoreHandle_t;
+static int s_lock_obj, s_lock_held;
+static std::vector<std::function<void()>> s_lock_waiters;
+static bool s_mutex_fail;   // xSemaphoreCreateMutex finds no memory
+static bool s_lock_other;   // another task holds the lock (a take waits out its time and fails)
+static int64_t s_lock_busy_us;   // ...or holds it this much longer (us), then lets go: a take that waits that long gets it
+static int64_t s_lock_now;  // the fake clock's ticks for xSemaphoreTake's wait (esp_timer's below, in us)
+static int64_t *s_lock_clock = &s_lock_now;
+static std::function<void()> s_on_take;   // fires once at the next take (another task's work before it)
+static SemaphoreHandle_t xSemaphoreCreateMutex() { return s_mutex_fail ? nullptr : &s_lock_obj; }
+__attribute__((unused)) static void vSemaphoreDelete(SemaphoreHandle_t) {}
+static BaseType_t xSemaphoreTake(SemaphoreHandle_t m, TickType_t t) {
+    if (!m) abort();   // a lock that doesn't exist
+    if (s_on_take) {
+        auto f = std::move(s_on_take);
+        s_on_take = nullptr;
+        f();
+    }
+    if (s_lock_other) {
+        *s_lock_clock += (t < 0 ? 1000000 : (int64_t)t) * 1000;   // (portMAX_DELAY: a long wait, then fails)
+        return pdFALSE;
+    }
+    if (s_lock_busy_us > 0) {
+        int64_t wait_us = t < 0 ? INT64_MAX : (int64_t)t * 1000;
+        if (wait_us < s_lock_busy_us) {
+            *s_lock_clock += wait_us;
+            s_lock_busy_us -= wait_us;
+            return pdFALSE;
+        }
+        *s_lock_clock += s_lock_busy_us;
+        s_lock_busy_us = 0;
+    }
+    s_lock_held++;
+    return pdTRUE;
+}
+static BaseType_t xSemaphoreGive(SemaphoreHandle_t) {
+    if (--s_lock_held == 0 && !s_lock_waiters.empty()) {
+        auto w = std::move(s_lock_waiters);
+        s_lock_waiters.clear();
+        for (auto &f : w) f();
+    }
+    return pdTRUE;
+}
+// Another task's work, now or (while the lock is held) at its release.
+__attribute__((unused)) static void other_task(std::function<void()> f) {
+    if (s_lock_held) s_lock_waiters.push_back(std::move(f)); else f();
+}
 static int64_t s_now;
+__attribute__((unused)) static int s_lock_clock_set = (s_lock_clock = &s_now, 0);   // the lock's waits on this clock
+__attribute__((unused)) static TickType_t xTaskGetTickCount(void) { return (TickType_t)(s_now / 1000); }   // (a tick: 1 ms)
 static int64_t esp_timer_get_time(void) { return s_now; }
 static void vTaskDelay(TickType_t ticks) { s_now += (int64_t)ticks * 1000; }
 
@@ -181,8 +244,49 @@ static void fresh() {
 }
 
 int main() {
-    req_init();
     int a = 1, b = 2, c = 3, d = 4;
+    // No memory for the queue's lock: no queue either, every request refused, and nothing takes a lock that doesn't
+    // exist (the fake aborts on a NULL one).
+    s_connected = true;
+    s_mutex_fail = true;
+    req_init();
+    assert(!s_req_q && !s_req_put_lock);
+    assert(noise_ctrl_req_open("GET", "/chat/history", nullptr, true, on_event, &a) == 0);
+    assert(!noise_ctrl_req_send(REQ_STREAM_BASE, "x", 1, true, 0));
+    noise_ctrl_req_cancel(REQ_STREAM_BASE);
+    s_mutex_fail = false;
+    req_init();
+    assert(s_req_q && s_req_put_lock);
+
+    // The lock's wait is inside the caller's time, at least REQ_LOCK_FLOOR_TICKS: held by another task for good, a
+    // send with wait 0 gives up after the floor (2 ms), a cancel (100 ms) after its 100 ms, and nothing is queued.
+    {
+        int64_t r0 = noise_ctrl_req_open("GET", "/chat/history", nullptr, true, on_event, &a);
+        assert(r0 >= REQ_STREAM_BASE && uxQueueMessagesWaiting(s_req_q) == 1);
+        s_lock_other = true;
+        int64_t t0 = s_now;
+        assert(!noise_ctrl_req_send(r0, "x", 1, true, 0) && s_now - t0 == REQ_LOCK_FLOOR_TICKS * 1000);
+        t0 = s_now;
+        assert(noise_ctrl_req_open("GET", "/x", nullptr, true, on_event, &a) == 0 && s_now - t0 == REQ_LOCK_FLOOR_TICKS * 1000);
+        t0 = s_now;
+        noise_ctrl_req_cancel(r0);
+        assert(s_now - t0 <= 101000 && uxQueueMessagesWaiting(s_req_q) == 1);
+        s_lock_other = false;
+        // Held only briefly (a take or a pass, here 1 ms) with room in the queue: a send and an open with wait 0 get in,
+        // as with main's plain xQueueSend(..., 0).
+        s_lock_busy_us = 1000;
+        assert(noise_ctrl_req_send(r0, "y", 1, true, 0) && uxQueueMessagesWaiting(s_req_q) == 2);
+        s_lock_busy_us = 1000;
+        int64_t r1 = noise_ctrl_req_open("GET", "/z", nullptr, true, on_event, &a);
+        assert(r1 >= REQ_STREAM_BASE && uxQueueMessagesWaiting(s_req_q) == 3);
+        // A full queue with wait 0 refuses at once, the lock free (no wait beyond the take).
+        while (uxQueueMessagesWaiting(s_req_q) < REQ_QUEUE_LEN) assert(noise_ctrl_req_send(r0, "f", 1, false, 0));
+        t0 = s_now;
+        assert(!noise_ctrl_req_send(r0, "g", 1, true, 0) && s_now == t0);
+        req_op op;
+        while (req_take(&op)) req_drop(op);
+        assert(s_req_queued_bytes == 0);
+    }
 
     // GET /chat/history: one request, the head and a later chunk, then done.
     fresh();

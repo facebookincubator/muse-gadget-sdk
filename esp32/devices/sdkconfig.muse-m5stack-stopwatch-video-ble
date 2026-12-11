@@ -31,3 +31,8 @@ CONFIG_LV_DRAW_THREAD_STACK_SIZE=3072
 # those tasks may write NVS; tasks that can map flash (the musegadgets
 # worker, OTA) stay internal.
 CONFIG_MUSE_STACKS_IN_PSRAM=y
+
+# The avatar face's pixel form: tools/muse/pixel_avatar.py makes and installs
+# a pack from the stored face, and Settings > Watch face's Pixel choice shows
+# it in place of Pixel Muse. Its worker's stack is PSRAM (above).
+CONFIG_MUSE_PIXEL_AVATAR=y

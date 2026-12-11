@@ -52,14 +52,8 @@ static esp_err_t button_init(muse_gpio_button_t *b, gpio_num_t gpio, bool active
         .pull_up_en = pull_up ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&io), TAG, "gpio %d", gpio);
-    /* For muse_gpio_buttons_wait(); the line doesn't interrupt until then.
-     * Installing twice works but logs an error. */
-    static bool isr_service;
-    if (!isr_service) {
-        esp_err_t err = gpio_install_isr_service(0);
-        ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG, "gpio isr");
-        isr_service = true;
-    }
+    /* For muse_gpio_buttons_wait(); the line doesn't interrupt until then. */
+    ESP_RETURN_ON_ERROR(muse_gpio_isr_service(), TAG, "gpio isr");
     ESP_RETURN_ON_ERROR(gpio_isr_handler_add(gpio, on_button_line, (void *)(intptr_t)gpio), TAG, "gpio %d isr", gpio);
     return gpio_intr_disable(gpio);
 }
@@ -73,6 +67,19 @@ void muse_board_pin_hold(gpio_num_t pin, int level)
     gpio_set_level(pin, level);
     gpio_set_direction(pin, GPIO_MODE_OUTPUT);
     gpio_set_level(pin, level);
+}
+
+/* Installing it twice works but logs an error: once, whoever asks first (the buttons, the tearing line). */
+esp_err_t muse_gpio_isr_service(void)
+{
+    static bool on;
+    if (on) return ESP_OK;
+    esp_err_t err = gpio_install_isr_service(0);
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+        on = true;
+        err = ESP_OK;
+    }
+    return err;
 }
 
 esp_err_t muse_gpio_button_init(muse_gpio_button_t *b, gpio_num_t gpio)

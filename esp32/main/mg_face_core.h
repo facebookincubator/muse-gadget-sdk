@@ -121,9 +121,18 @@ typedef enum {
 
 face_fmt_t face_sniff(const uint8_t *p, size_t len);
 const char *face_fmt_name(face_fmt_t f);
-/* A JPEG's frame: true for a baseline (SOF0/SOF1) frame before any scan, with
- * its size; false for progressive, arithmetic, lossless or a damaged header. */
+/* A JPEG's frame, walked as the ROM's TJpgDec walks it: true for one baseline
+ * (SOF0) frame before the first scan, with its size; false for progressive,
+ * extended, arithmetic, lossless, no frame, two, or a damaged header. */
 bool face_jpeg_frame(const uint8_t *p, size_t len, int *width, int *height, bool *progressive);
+
+/* pixel.image's bound (MUSE_AVATAR_MAX_EDGE in muse_avatar_render.h, which mg_face.c checks it against, and
+ * tools/muse/pixel_avatar.py): a larger panel's picture is shrunk to it. */
+#define FACE_PIXEL_EDGE_MAX 466
+/* The exported picture's size for a pw x ph panel: the panel's, shrunk (aspect kept) so its longer side fits max. */
+void face_fit(int pw, int ph, int max, int *w, int *h);
+/* A pw x ph picture shrunk in place to w x h (nearest pixel; w <= pw, h <= ph). */
+void face_shrink(uint16_t *px, int pw, int ph, int w, int h);
 
 /* The picture's placement on a w x h panel: the JPEG scale (1, 2, 4 or 8) the
  * decoder shrinks it by, and where its top left lands (may be negative: the
@@ -141,7 +150,12 @@ uint32_t face_etag_tag(const char *etag);
 /* ---- The stored record (one NVS blob) ----------------------------------- */
 
 #define FACE_REC_MAGIC   0x4D474641u   /* "MGFA" */
-#define FACE_REC_VERSION 1
+#define FACE_REC_VERSION 4      /* 3: without owner, 2: without url_crc either, 1: without source either (face.jpg);
+                                 * all still read (a record without its owner is no owner's: shown, never exported) */
+typedef enum {
+    FACE_SRC_FILE = 0,     /* workspace/devices/<node_id>/face.jpg */
+    FACE_SRC_AVATAR = 1,   /* the Muse's own avatar, standing in while there's no face.jpg */
+} face_src_t;
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -151,12 +165,35 @@ typedef struct {
     char etag[FACE_ETAG_MAX];
     char node[FACE_NODE_MAX];     /* the node it was read for */
     char name[FACE_NAME_MAX];     /* the Muse's name, "" until known */
+    uint32_t source;              /* face_src_t (version 2 on) */
+    uint32_t url_crc;             /* face_url_crc() of the URL its ETag belongs to (version 3 on; 0 before) */
+    uint8_t owner[32];            /* the owner it was stored for (the pixel pack's owner digest, version 4 on; all
+                                   * zero: none known, as in an older record): written with the record, in one blob */
 } face_rec_t;
+#define FACE_REC_V1_SIZE offsetof(face_rec_t, source)
+#define FACE_REC_V2_SIZE offsetof(face_rec_t, url_crc)
+#define FACE_REC_V3_SIZE offsetof(face_rec_t, owner)
+
+/* The URL a record's ETag was read from, as a CRC-32 (fixed size, so the record and its header copies on the
+ * tasks' stacks stay small): an ETag counts only for the URL it came with (a rendition URL's change is a
+ * change, whatever the ETag). */
+uint32_t face_url_crc(const char *url);
+/* The stored ETag that holds for url: hdr's, if have and it was read from url; else "". */
+const char *face_rec_etag_for(const face_rec_t *hdr, bool have, const char *url);
+/* hdr's copy was read from url (have, and a version 3 record): its ETag and its length hold for url. */
+bool face_rec_from_url(const face_rec_t *hdr, bool have, const char *url);
 
 /* header || JPEG into out (out_cap >= sizeof(face_rec_t) + jpeg_len). The
  * length, 0 if it doesn't fit. */
 size_t face_rec_build(uint8_t *out, size_t out_cap, const uint8_t *jpeg, uint32_t jpeg_len,
-                      int width, int height, const char *etag, const char *node, const char *name);
+                      int width, int height, const char *etag, const char *node, const char *name,
+                      face_src_t source, const char *url);
+/* The same, stored for owner (32 bytes; NULL: none known). */
+size_t face_rec_build_owned(uint8_t *out, size_t out_cap, const uint8_t *jpeg, uint32_t jpeg_len,
+                            int width, int height, const char *etag, const char *node, const char *name,
+                            face_src_t source, const char *url, const uint8_t *owner);
+/* The record was stored for this owner (32 bytes): false for another's, or a record with none (older ones). */
+bool face_rec_owned_by(const face_rec_t *r, const uint8_t *owner);
 
 typedef enum {
     FACE_REC_OK = 0,
@@ -203,13 +240,18 @@ face_nvs_plan_t face_nvs_plan(uint32_t total_entries, uint32_t free_entries, uin
 
 /* ---- When to look ------------------------------------------------------ */
 
-/* Never a re-check of what the gadget has: one look is owed at boot, at the
- * face's selection, at setup (a restart: the boot's) and on face.set or a
- * console check, and nothing else asks for one. An owed look waits for a
- * session (taken at the next open) and is retried after a failure (30 s
- * doubling to 5 min); one that got an answer, picture or none, is done. While
- * a look is owed (its first 15 min), face_sched_wants() says so: the device
- * session's active task. */
+/* No re-check of a face.jpg the gadget has: one look is owed at boot, at
+ * the face's selection, at setup (a restart: the boot's) and on face.set or
+ * a console check. While there's no face.jpg (no picture, or the Muse's
+ * avatar standing in), a session's open owes one more (face_sched_open):
+ * at most one per open, none while a look is owed already, and it never
+ * holds the session (a probe of face.jpg, the identity and a probe of the
+ * avatar's copy: three small requests on a session that's open anyway). An
+ * owed look waits for a session (taken at the next open) and is retried
+ * after a failure (30 s doubling to 5 min); one that got an answer, picture
+ * or none, is done. While a held look is owed (its first 15 min),
+ * face_sched_wants() says so: the device session's active task. A failure
+ * past face.jpg (the avatar's) lets go of it (face_sched_unhold). */
 #define FACE_RETRY_FIRST_MS      (30 * 1000)        /* a failed look: 30 s, doubling, */
 #define FACE_RETRY_MAX_MS        (5 * 60 * 1000)    /* ...to 5 min */
 #define FACE_OWED_HOLD_MS        (15 * 60 * 1000)   /* an owed look holds the session's task at most this */
@@ -218,12 +260,13 @@ typedef struct {
     uint64_t session;          /* the session generation seen last (0 none) */
     int64_t next_us;           /* the next look; 0: none planned */
     int retry_ms;              /* the next failure's wait */
-    bool owed;                 /* a look is owed (boot, selection, face.set) */
+    bool owed;                 /* a look is owed (boot, selection, face.set, an open without face.jpg) */
+    bool hold;                 /* ...and it holds the session's task (not an open's) */
     int64_t owed_us;           /* ...since */
 } face_sched_t;
 
 void face_sched_init(face_sched_t *s);
-/* A session (re)opened: a look owed goes now; nothing else. */
+/* A session (re)opened: a look owed goes now, unless it's backing off after a failure (that wait stands). */
 void face_sched_on_session(face_sched_t *s, uint64_t generation, int64_t now_us);
 /* A look ended: ok (an answer that said something, picture or none). */
 void face_sched_on_look(face_sched_t *s, bool ok, int64_t now_us);
@@ -231,6 +274,11 @@ void face_sched_on_look(face_sched_t *s, bool ok, int64_t now_us);
 bool face_sched_due(const face_sched_t *s, bool session_open, int64_t now_us);
 /* A look owed now: boot, the face's selection, face.set, a console check. */
 void face_sched_now(face_sched_t *s, int64_t now_us);
+/* A session opened with no face.jpg stored: a look owed, not held, unless
+ * one is owed already. */
+void face_sched_open(face_sched_t *s, int64_t now_us);
+/* The look still owed stops holding the session (its retries stay). */
+void face_sched_unhold(face_sched_t *s);
 /* The device session's task: a look owed (its first FACE_OWED_HOLD_MS);
  * *until_us: when that hold ends. */
 bool face_sched_wants(const face_sched_t *s, int64_t now_us, int64_t *until_us);
@@ -256,6 +304,34 @@ bool face_avatar_shown(face_pick_t pick, bool have_picture);
 bool face_identity_name(const char *json, size_t len, char *out, size_t cap);
 /* The label to show: the stored name, or "My Muse". */
 const char *face_label(const char *stored_name);
+
+/* The Muse's own avatar, the face's stand-in while face.jpg isn't there:
+ * GET FACE_AVATAR_PATH on the Gadget API, {"ok":true,"result":{"name":...,
+ * "avatar":{"image":{"light":URL,"dark":URL},"still_renditions":{"sizes":
+ * [...],"formats":[...]}}}}. face_identity_parse() takes the reply only as a
+ * whole valid envelope: avatar sync's structural guards, one complete parse
+ * with nothing but whitespace after it, "ok": true and an object "result";
+ * everything else is taken from that result. False: invalid or refused
+ * (nothing taken). */
+#define FACE_AVATAR_PATH       "/api/gadget/identity"
+#define FACE_AVATAR_URL_MAX    384
+typedef struct {
+    char name[FACE_NAME_MAX];        /* the Muse's name, "" if none */
+    bool absent;                     /* a valid "no avatar (yet)": avatar or its image null or missing */
+    char url[FACE_AVATAR_URL_MAX];   /* the still: the dark copy (the face's), else the light one; "" none usable */
+    bool jpeg;                       /* JPEG renditions listed */
+    unsigned size_first, size_next;  /* the smallest listed size >= edge (else the largest), the largest below it (0: none) */
+} face_identity_t;
+bool face_identity_parse(const char *json, size_t len, int edge, face_identity_t *out);
+/* The copy to fetch: with JPEG renditions listed, &size=N&format=jpeg for
+ * size_first (the smallest listed size of at least edge px, else the largest
+ * listed), or below, size_next (the largest listed size under size_first: never
+ * the same one again; none if there's no smaller one); without renditions, the
+ * URL as given (below: none). False: none. */
+bool face_identity_url(const face_identity_t *id, bool below, char *out, size_t cap);
+/* face_identity_parse() + face_identity_url() / .absent, for one call. */
+bool face_avatar_url(const char *json, size_t len, int edge, bool below, char *out, size_t cap);
+bool face_avatar_absent(const char *json, size_t len);
 
 /* ---- face.set ----------------------------------------------------------- */
 
