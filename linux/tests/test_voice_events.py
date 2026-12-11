@@ -799,14 +799,17 @@ class DeviceOutput:
     are queued before the call writes any, and the device starts pulling once
     it holds `prebuffer` frames. The CPU stalls for 100 ms inside write number
     `stall_at`, or just before write number `late_at` (playback wakes late for
-    it); pulls during a stall don't count as short, since nothing can be
-    written then.
+    it), for `stall` s; pulls during a stall don't count as short, since nothing
+    can be written then. With a `capacity` in frames, a write that would hold
+    more is refused, as LiveAudio refuses one past eight frames.
     """
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
-                 prebuffer=0):
+                 prebuffer=0, stall=0.1, capacity=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
+        self.stall_seconds = stall
+        self.capacity = capacity * voice.FRAME_BYTES if capacity else None
         self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
@@ -817,6 +820,8 @@ class DeviceOutput:
     def write(self, pcm):
         if len(self.writes) + 1 == self.late_at:
             self.stall()
+        if self.capacity and self.queued + len(pcm) > self.capacity:
+            raise OSError("audio device playback queue full")
         self.writes.append(self.clock[0])
         self.queued += len(pcm)
         if self.next_pull is None and self.queued >= self.prebuffer:
@@ -828,7 +833,7 @@ class DeviceOutput:
 
     def stall(self):
         self.stalling = True
-        self.advance(0.1)
+        self.advance(self.stall_seconds)
         self.stalling = False
 
     def flush(self):
@@ -933,12 +938,10 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
     assert output.most <= 8 * voice.FRAME_BYTES  # LiveAudio refuses more
     if mic_shut:  # the mic stays shut while the device still holds the reply
         assert output.open_mic_pulls == 0
-    gaps = [b - a for a, b in zip(output.writes, output.writes[1:])]
-    bursts = sum(gap < voice.FRAME_SECONDS - 1e-9 for gap in gaps)
-    # No bursts, at the start or after a stall inside write(); after a late
-    # wake that left the device with only that frame, playback writes one more
-    # right after it.
-    assert bursts == (1 if late_at else 0)
+    # A catch-up (the device holding just the frame written) writes one more
+    # frame at once, never two: no two gaps in a row shorter than a frame.
+    short = [b - a < voice.FRAME_SECONDS - 1e-9 for a, b in zip(output.writes, output.writes[1:])]
+    assert not any(a and b for a, b in zip(short, short[1:]))
 
 
 def test_an_output_that_prebuffers_is_fed_at_the_clock_until_it_plays(monkeypatch):
@@ -957,29 +960,64 @@ def test_an_unsigned_write_count_paces_like_an_int(monkeypatch):
     assert max(gaps) <= 2 * voice.FRAME_SECONDS  # frame cadence, not a wait on a wrapped count
 
 
-def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
-    output = DeviceOutput([1000.0], 1e9, 1, preload=100)  # holds 4 s and plays none of it
+def test_a_flush_during_a_lead_wait_lets_the_next_reply_keep_its_pace(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, preload=10)  # playing, with 10 frames queued
 
     async def scenario():
         call = device_call(monkeypatch, output)
-        call._queue_pcm(TONE * 2, "r1")
+        call._queue_pcm(TONE * 3, "r1")
         task = asyncio.create_task(call._play())
         try:
-            while not output.writes:
+            while len(output.writes) < 2:  # the second write sees it playing and waits
                 await asyncio.sleep(0)
-            await voice.asyncio.sleep(0.1)  # on the fake clock, while playback waits
-            call._flush()  # a barge-in: what playback waited for is gone
-            flushed = output.clock[0]
-            call._queue_pcm(TONE, "r2")
-            while len(output.writes) < 2:
+            await voice.asyncio.sleep(0.06)  # on the fake clock, during that wait
+            call._flush()  # a barge-in, with the next reply already queued
+            call._queue_pcm(TONE * 3, "r2")
+            while len(output.writes) < 4:
                 await asyncio.sleep(0)
-            return output.writes[1] - flushed
+            return output.writes[3] - output.writes[2]
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    # The new reply doesn't wait out the old one.
-    assert asyncio.run(scenario()) <= voice.FRAME_SECONDS
+    # Its second frame follows its first a frame later, not after the flushed reply's wait.
+    assert asyncio.run(scenario()) <= voice.FRAME_SECONDS + 1e-9
+
+
+def play_chunks(monkeypatch, output, chunks):
+    """Plays ``chunks`` as one reply; returns how many were written and _play()'s error, if any."""
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        for pcm in chunks:
+            call._playback.append((pcm, True, "r1"))
+            call._playback_bytes += len(pcm)
+            call._audible_frames += 1
+        task = asyncio.create_task(call._play())
+        try:
+            while call._playback and not task.done():
+                await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            return len(output.writes), task.exception() if task.done() else None
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stall", [round(0.05 + 0.01 * n, 2) for n in range(22)])
+def test_a_late_wake_never_overfills_an_output_that_holds_80_ms(monkeypatch, stall):
+    # Real playback, then 40, 20 and 40 ms chunks, playback waking late for the first of them.
+    chunks = [TONE] * 10 + [TONE, TONE[:len(TONE) // 2], TONE] + [TONE] * 5
+    output = DeviceOutput([1000.0], 0.04, 1, late_at=11, stall=stall, capacity=2)
+    assert play_chunks(monkeypatch, output, chunks) == (len(chunks), None)
+
+
+def test_a_device_that_pulls_eight_frames_at_once_stays_fed(monkeypatch):
+    output = DeviceOutput([1000.0], 0.32, 8)  # a 320 ms sound-device period
+    play_reply(monkeypatch, output, 125)
+    assert len(output.writes) == 125 and output.short_pulls == 0
+    assert output.writes[-1] - output.writes[0] <= 125 * voice.FRAME_SECONDS
 
 
 def test_next_slot_keeps_the_schedule_until_a_frame_is_late():
