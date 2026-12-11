@@ -83,9 +83,9 @@ class Service:
                 self.uploads.pop(path, None)
             raise
         record = result.pop(fileops.UPLOAD, None)
-        if record is not None:
+        if record is not None and not result["complete"]:
             self.uploads[path] = record
-        elif not first and request.get("final"):
+        elif request.get("final"):
             self.uploads.pop(path, None)
         return result
 
@@ -221,9 +221,8 @@ def test_no_overwrite_without_hard_links_removes_placeholder_if_rename_fails(tmp
         raise OSError(errno.EIO, os.strerror(errno.EIO))
     monkeypatch.setattr(fileops.os, "replace", replace)
     target = tmp_path / "new"
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(fileops.NotWritten):   # nothing published: rolled back
         fileops.write(request_for(target))
-    assert raised.value.errno == errno.EIO
     assert not os.path.lexists(target)
     assert not leftovers(tmp_path)
 
@@ -313,7 +312,8 @@ def test_a_directory_swapped_in_before_its_first_use_is_refused(tmp_path, monkey
     monkeypatch.setattr(fileops.os, "mkdir", swapped)
     with pytest.raises(fileops.FileOpError, match="shared"):
         fileops.write(request_for(drop / "new"))
-    assert not (drop / "new").exists() and not leftovers(drop)
+    assert not (drop / "new").exists()
+    assert len(leftovers(drop)) == 1   # not known to be the one made: left alone
 
 
 def _acl(*named_users):
@@ -345,7 +345,7 @@ def test_a_directory_swapped_in_with_another_default_acl_is_refused(tmp_path, mo
     monkeypatch.setattr(fileops.os, "mkdir", swapped)
     with pytest.raises(fileops.FileOpError, match="default ACL"):
         fileops.write(request_for(drop / "new"))
-    assert not (drop / "new").exists() and not leftovers(drop)
+    assert not (drop / "new").exists() and len(leftovers(drop)) == 1
 
 
 def test_a_shared_directory_with_a_default_acl_still_takes_writes(tmp_path, service):
@@ -399,7 +399,7 @@ def test_a_write_s_file_replaced_by_another_is_refused(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
     [name] = leftovers(tmp_path)
-    (tmp_path / name).unlink()
+    (tmp_path / name).rename(tmp_path / "aside")   # kept, so its inode can't be reused
     (tmp_path / name).write_bytes(b"contents")   # same name, size and owner; another file
     with pytest.raises(fileops.FileOpError, match="no write in progress"):
         service.send(request_for(target, offset=8))
@@ -600,6 +600,97 @@ def test_an_error_checking_the_target_before_its_last_mode_is_reported(tmp_path,
         fileops.write(request_for(tmp_path / "new"))
 
 
+def test_a_writer_close_error_on_a_chunk_leaves_it_to_send_again(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_fsync, real_close = os.fsync, os.close
+    synced = []
+
+    def fsync(fd):
+        synced.append(fd)
+        return real_fsync(fd)
+
+    def close(fd):   # the writer's close reports a delayed write error
+        real_close(fd)
+        if synced and fd == synced[0]:
+            synced.clear()
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "fsync", fsync)
+    monkeypatch.setattr(fileops.os, "close", close)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, final=False))
+    monkeypatch.setattr(fileops.os, "close", real_close)
+    service.send(request_for(target, offset=8, final=False))
+    assert service.send(request_for(target, offset=16))["complete"]
+    assert target.read_bytes() == b"contents" * 3
+
+
+def test_a_failed_rename_over_a_read_only_target_leaves_the_write_to_go_on(tmp_path, service, monkeypatch):
+    target = tmp_path / "out"
+    target.write_bytes(b"old")
+    target.chmod(0o444)
+    service.send(request_for(target, final=False, overwrite=True))
+    real_replace = os.replace
+    armed = [True]
+
+    def full(*args, **kwargs):
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_replace(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", full)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, overwrite=True))
+    assert service.send(request_for(target, offset=8, overwrite=True))["complete"]
+    assert target.read_bytes() == b"contentscontents" and stat.S_IMODE(target.stat().st_mode) == 0o444
+
+
+def test_an_io_error_reading_the_target_directory_leaves_the_write_to_go_on(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_fstat = os.fstat
+    armed = [True]
+
+    def eio(fd):
+        if armed[0]:   # the first look of the next chunk: the target directory
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_fstat(fd)
+    monkeypatch.setattr(fileops.os, "fstat", eio)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    assert service.send(request_for(target, offset=8))["complete"]
+
+
+def test_a_full_disk_renaming_into_a_reserved_name_leaves_it_to_send_again(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    fail_link(monkeypatch, errno.EPERM)
+    real_replace = os.replace
+    armed = [True]
+
+    def full(*args, **kwargs):
+        if armed[0]:
+            armed[0] = False
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_replace(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", full)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    assert not target.exists()   # the reservation went too
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents" and not leftovers(tmp_path)
+
+
+def test_a_first_chunk_that_fails_right_after_making_its_file_leaves_nothing(tmp_path, monkeypatch):
+    def eio(fd, mode):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "fchmod", eio)
+    with pytest.raises(OSError):
+        fileops.write(request_for(tmp_path / "new", final=False))
+    assert not leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -680,7 +771,7 @@ def test_a_publication_that_can_t_be_confirmed_leaves_the_mode_alone(tmp_path, m
     def replaced_moved_then_eio(*args, **kwargs):
         real_replace(*args, **kwargs)
         os.rename(tmp_path / "new", tmp_path / "taken")   # a consumer took it at once
-        raise OSError(errno.EIO, os.strerror(errno.EIO))
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES))   # and an error that isn't one that may pass
     monkeypatch.setattr(fileops.os, "replace", replaced_moved_then_eio)
     with pytest.raises(fileops.FileOpError, match="couldn't be confirmed"):
         fileops.write(request_for(tmp_path / "new"))
@@ -828,7 +919,7 @@ def test_letting_go_leaves_another_file_at_the_name_alone(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
     [name] = leftovers(tmp_path)
-    (tmp_path / name).unlink()
+    (tmp_path / name).rename(tmp_path / "aside")   # kept, so its inode can't be reused
     (tmp_path / name).write_bytes(b"someone's")
     fileops.drop({"path": str(target), fileops.UPLOAD: service.uploads[str(target)]})
     assert (tmp_path / name).read_bytes() == b"someone's"

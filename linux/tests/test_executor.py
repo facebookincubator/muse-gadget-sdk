@@ -512,17 +512,34 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
 
 
 def test_close_waits_no_longer_than_its_bound(ex, tmp_path, monkeypatch):
+    import subprocess
+
     monkeypatch.setattr(executor, "_CLOSE_S", 0.5)
     real = ex.file_op
 
-    def slow(op, params, *args, **kwargs):
+    def slow(op, params, *args, timeout=60, **kwargs):   # a hung mount: each removal takes 0.4 s
         if op == "drop":
-            time.sleep(0.4)
-        return real(op, params, *args, **kwargs)
+            time.sleep(min(0.4, timeout))
+            if timeout < 0.4:
+                raise subprocess.TimeoutExpired("drop", timeout)
+        return real(op, params, *args, timeout=timeout, **kwargs)
     for n in range(4):
         assert ex.run("file.write", chunk(tmp_path / f"f{n}"))["ok"]
     monkeypatch.setattr(ex, "file_op", slow)
     started = time.monotonic()
     ex.close()
-    assert time.monotonic() - started < 1.5   # four removals would take 1.6 s
+    assert time.monotonic() - started < 0.5 + 0.2   # the bound, give or take scheduling
     removed(ex)
+
+
+def test_a_replacement_through_another_spelling_of_the_directory_retires_the_old_write(ex, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    assert ex.run("file.write", chunk(alias / "f", b"o"))["ok"]
+    assert ex.run("file.write", chunk(real / "f", b"NEW", final=True))["ok"]
+    late = ex.run("file.write", chunk(alias / "f", b"ld", offset=1, final=True))
+    assert not late["ok"] and (real / "f").read_bytes() == b"NEW"
+    removed(ex)
+    assert not leftovers(real)

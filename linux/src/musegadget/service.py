@@ -151,6 +151,18 @@ class Service:
 
     async def run(self) -> None:
         try:
+            await self._run()
+        finally:
+            # Writes in progress can't go on in another process: their files go.
+            close = getattr(self.executor, "close", None)
+            if callable(close):
+                try:
+                    await asyncio.to_thread(close)
+                except Exception as exc:  # noqa: BLE001 - stopping anyway
+                    log.warning("couldn't remove unfinished writes (%s)", type(exc).__name__)
+
+    async def _run(self) -> None:
+        try:
             self.describe()
         except ValueError as exc:
             log.error("invalid device description: %s", exc)
@@ -846,7 +858,6 @@ def run_service(identity: Identity, executor: Executor, sdk_token: str | None = 
             await service.run()
         finally:
             server.close()
-            await asyncio.to_thread(executor.close)   # writes in progress can't go on after a restart
 
     reaper.start_child_reaper()
     with error_report.watch_run(__version__):

@@ -343,7 +343,8 @@ class Executor:
                 if pipe is not None:
                     pipe.close()
 
-    def file_op(self, op: str, params: dict, options: dict | None = None, gate=None) -> dict:
+    def file_op(self, op: str, params: dict, options: dict | None = None, gate=None,
+                timeout: float = 60) -> dict:
         request = json.dumps({**params, "op": op})
         options = options if options is not None else self._child_options()
         # The child runs in isolated mode (-I): the account's own Python
@@ -357,7 +358,7 @@ class Executor:
                   "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
             [sys.executable, "-I", "-c", launch], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", gate=gate, **options,
+            capture_output=True, timeout=timeout, cwd="/", gate=gate, **options,
         )
         try:
             return json.loads(proc.stdout)
@@ -408,11 +409,18 @@ class Executor:
                     if replaced is not None:
                         gone.append(replaced)
                     if record is not None:
-                        self._uploads[key] = {**record, "path": params["path"]}
+                        # ... under any spelling: the same name in the same directory
+                        # (a symlinked parent, say), as the child found them.
+                        target = (record.get("parent"), os.path.basename(params["path"]))
+                        for other in [k for k, u in self._uploads.items()
+                                      if (u.get("parent"), os.path.basename(u["path"])) == target]:
+                            gone.append(self._uploads.pop(other))
+                        if payload.get("complete") is False:   # written in one chunk: nothing to keep
+                            self._uploads[key] = {**record, "path": params["path"]}
                         while len(self._uploads) > _MAX_UPLOADS:
                             gone.append(self._uploads.pop(next(iter(self._uploads))))
-                elif record is not None:   # started before an owner change: goes to nobody
-                    gone.append({**record, "path": params["path"]})
+                elif record is not None and payload.get("complete") is False:
+                    gone.append({**record, "path": params["path"]})   # started before an owner change: nobody's
             self._drop_later(gone)
         elif not first and not retry and (params.get("final") or not result.get("ok")):
             # Published, or over: the child removed its file, or, if it died
@@ -445,13 +453,13 @@ class Executor:
         if not wait:
             return
         deadline = time.monotonic() + _CLOSE_S
-        while time.monotonic() < deadline:   # those the worker hasn't taken: here
+        while time.monotonic() < deadline:   # those the worker hasn't taken: here, in the time left
             try:
                 upload = self._drops.get_nowait()
             except queue.Empty:
                 break
             try:
-                self._drop(upload)
+                self._drop(upload, max(0.1, deadline - time.monotonic()))
             finally:
                 self._drops.task_done()
         with self._drops.all_tasks_done:   # and the one it has
@@ -489,9 +497,9 @@ class Executor:
             finally:
                 self._drops.task_done()
 
-    def _drop(self, upload: dict) -> None:
+    def _drop(self, upload: dict, timeout: float = 60) -> None:
         try:
-            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload})
+            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload}, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - cleanup must not end the worker
             log.warning("couldn't remove an unfinished write (%s)", type(exc).__name__)
             return

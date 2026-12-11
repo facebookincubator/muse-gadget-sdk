@@ -1098,7 +1098,7 @@ def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
     config.save_json(config.PAIRING_FILE, fresh_pairing())
-    calls = []
+    calls, while_running = [], []
 
     class Gadget:
         def close(self):
@@ -1111,6 +1111,7 @@ def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
         service = Service(identity=Identity("02:00:00:00:00:01"), executor=Gadget())
 
         async def session(vm, current):
+            while_running.extend(calls)
             service.stop()
             return Outcome.STOPPED, 0.0
         monkeypatch.setattr(service, "_session", session)
@@ -1119,32 +1120,33 @@ def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
         await service.run()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
-    assert calls == []
+    assert while_running == [] and calls == ["close"]   # closed only as the service stops
 
 
 def test_the_service_lets_go_of_writes_in_progress_when_it_stops(tmp_path, monkeypatch):
-    closed = []
-
-    class Stub:
-        def close(self):
-            closed.append(True)
-
-    class Server:
-        def close(self):
-            pass
-
-    async def run(self):
-        return None
-
-    async def serve_local(self, path):
-        return Server()
-    monkeypatch.setattr(service_module.Service, "run", run)
-    monkeypatch.setattr(service_module.Service, "serve_local", serve_local)
-    monkeypatch.setattr(service_module.Service, "describe", lambda self: None)
-    monkeypatch.setattr(service_module.reaper, "start_child_reaper", lambda: None)
+    # Service.run itself, as the SDK API and the command-guard example use it.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    service_module.run_service(Identity("02:00:00:00:00:01"), Stub())
-    assert closed == [True]
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            service.stop()
+            return Outcome.STOPPED, 0.0
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
 def test_a_cleanup_that_can_t_start_keeps_the_service_running(tmp_path, monkeypatch, caplog):
@@ -1220,7 +1222,10 @@ def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch, 
                 monkeypatch.setattr(config, "load_json",
                                     lambda name, *a, **k: read if name == config.PAIRING_FILE
                                     else real_load(name, *a, **k))
-            else:
+            else:   # still running: the write goes on
+                monkeypatch.setattr(config, "load_json", real_load)
+                done.append(await asyncio.to_thread(executor.run, "file.write", {
+                    "path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True}))
                 service.stop()
 
         monkeypatch.setattr(service, "_session", session)
@@ -1229,11 +1234,9 @@ def test_a_failed_pairing_read_keeps_the_owner_s_uploads(tmp_path, monkeypatch, 
         monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
         await service.run()
 
+    done = []
     asyncio.run(asyncio.wait_for(scenario(), 30))
-    monkeypatch.setattr(config, "load_json", real_load)
-    done = executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2,
-                                       "final": True})
-    assert done["ok"], done
+    assert done and done[0]["ok"], done
     assert (files / "f").read_bytes() == b"hihi"
 
 

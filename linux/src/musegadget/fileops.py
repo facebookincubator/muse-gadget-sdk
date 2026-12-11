@@ -186,26 +186,28 @@ def _start(parent: int, info) -> tuple:
             same_acl = False
         if (made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) != 0o700 | setgid or made.st_gid != group
                 or not same_acl):
+            # Not known to be the one made here: left alone.
             os.close(directory)
-            if made.st_uid == os.geteuid():
-                with contextlib.suppress(OSError):
-                    _rmdir(parent, name, _identity(made))
             raise FileOpError("the target directory is shared and no private directory could be made there "
                               "for the write (its group, mode or default ACL wasn't the expected one)")
+    fd = -1
     try:
         fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         os.fchmod(fd, 0o600)
         made = os.fstat(fd)
-        record = {"dir": sub, "name": name, "file": _identity(made),
+        record = {"dir": sub, "name": name, "file": _identity(made), "parent": _identity(info),
                   "sub": _identity(os.fstat(directory)) if sub else None}
         if made.st_mode & 0o022 or (group is not None and made.st_gid != group):
             # A mount that sets file modes itself (vfat fmask=0111) and lets
             # others change the file, or a file that took another group.
-            _remove(parent, directory, record)
-            os.close(fd)
             raise FileOpError("the target's file system would let other accounts change the file while it is "
                               "written, or give it another group")
     except BaseException:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                if _is(directory, name, fd):
+                    os.unlink(name, dir_fd=directory)
+            os.close(fd)
         if sub:
             with contextlib.suppress(OSError):
                 _rmdir(parent, sub, _identity(os.fstat(directory)))
@@ -286,7 +288,13 @@ def write(request: dict) -> dict:
         raise NotWritten(f"couldn't open the target directory ({type(exc).__name__}); send the chunk again") \
             from None
     try:
-        info = os.fstat(parent)
+        try:
+            info = os.fstat(parent)
+        except OSError as exc:
+            if not offset:
+                raise
+            raise NotWritten(f"couldn't read the target directory ({type(exc).__name__}); send the chunk "
+                             "again") from None
         if offset:
             record = request.get(UPLOAD)
             directory, fd = _reopen(parent, info, record)
@@ -325,6 +333,8 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             view = view[os.write(fd, view):]
         os.fsync(fd)
         if not final:
+            held.remove(fd)
+            os.close(fd)   # its error is the chunk's: rolled back
             result = {"path": path, "received": offset + len(data), "complete": False}
             return {**result, UPLOAD: record} if not offset else result
         # The writer is closed before publication, so a program can be run
@@ -356,7 +366,7 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         early = mode if record["dir"] or request.get("overwrite", True) else mode & 0o700
         os.fchmod(fd, early)
     except OSError as exc:
-        _roll_back(directory, record, offset, exc)
+        _roll_back(directory, record, offset, exc, held)
     try:
         _publish(request, parent, directory, tail, record["name"], fd)
     except _Unpublished as exc:
@@ -364,7 +374,7 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         if published is None:
             raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") from None
         if not published:
-            _roll_back(directory, record, offset, exc.cause)
+            _roll_back(directory, record, offset, exc.cause, held)
     except BaseException:
         if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
             with contextlib.suppress(OSError):
@@ -390,7 +400,8 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
     if record["dir"]:
         with contextlib.suppress(OSError):
             _rmdir(parent, record["dir"], record["sub"])
-    return {"path": path, "size": offset + len(data), "sha256": digest.hexdigest(), "complete": True}
+    result = {"path": path, "size": offset + len(data), "sha256": digest.hexdigest(), "complete": True}
+    return {**result, UPLOAD: record} if not offset else result   # which file it was, for the service
 
 
 def _mode(request: dict, parent: int, tail: str) -> int:
@@ -410,11 +421,14 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     return mode
 
 
-def _roll_back(directory: int, record: dict, offset: int, exc: OSError):
+def _roll_back(directory: int, record: dict, offset: int, exc: OSError, held: list):
     """Undo a chunk that failed after its first byte: the write is as before
-    it. Through a writer of its own, by name and checked, since the chunk's
-    may be closed already."""
+    it. Its mode goes back to 0600 through the chunk's own descriptor first
+    (the publication mode may not let even its owner write, 0444), then a
+    writer of its own, by name and checked, truncates it."""
     try:
+        for fd in held:
+            os.fchmod(fd, 0o600)
         writer = os.open(record["name"], os.O_WRONLY | os.O_NOFOLLOW, dir_fd=directory)
         try:
             if _identity(os.fstat(writer)) != record["file"]:
@@ -478,11 +492,13 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
         os.close(fd)
     try:
         os.replace(name, tail, src_dir_fd=directory, dst_dir_fd=parent)
-    except OSError:
+    except OSError as exc:
         # Remove the placeholder, unless something else has taken the name.
         with contextlib.suppress(OSError):
             if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(reserved):
                 os.unlink(tail, dir_fd=parent)
+        if exc.errno in _TRANSIENT:   # reconciled and, if nothing was published, rolled back
+            raise _Unpublished(exc, by_link=False) from None
         raise
 
 
