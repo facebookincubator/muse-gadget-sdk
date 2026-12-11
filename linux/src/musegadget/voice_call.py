@@ -69,14 +69,10 @@ MAX_HELD_ITEMS = 4096
 SETTLE_SECONDS = 0.2
 # What LiveAudio queues for its sound device before write() refuses more.
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
-# How much a buffered output may hold before playback waits for it: five
-# frames, enough for a device that pulls four per callback, with room under
-# PLAYBACK_QUEUE_BYTES for a late pass.
+# How much a buffered output that is playing may hold before playback waits
+# for it: five frames, enough for a device that pulls four per callback, with
+# room under PLAYBACK_QUEUE_BYTES for a late pass.
 MAX_OUTPUT_LEAD_BYTES = PLAYBACK_QUEUE_BYTES - 3 * FRAME_BYTES
-# How long a buffered output may go without playing before the end-of-call
-# drain stops waiting for it: twice what PLAYBACK_QUEUE_BYTES takes to play
-# (0.64 s), so a device that pulls in bursts never looks stalled between pulls.
-OUTPUT_STALL_SECONDS = 2 * PLAYBACK_QUEUE_BYTES / (SAMPLE_RATE * 2)
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -304,9 +300,9 @@ class VoiceCall:
         self._audible_frames = 0
         self._received_audio = False
         self._playing_until = 0.0
-        self._written_until = 0.0  # when audio handed to the output ends, by the clock
+        self._next_write = self._output_until = 0.0
         self._output_queued = 0  # what the output said it held after the last write
-        self._alive_until = 0.0  # the output counts as playing until then
+        self._output_playing = False  # seen playing since playback last went idle
         self._flushes = 0  # counts flushes, so a wait for the output can end on one
         self._activity = time.monotonic()
         self._used = False
@@ -786,17 +782,14 @@ class VoiceCall:
 
     async def _drain_playback(self) -> None:
         self._remote_ended = True
-        # Keep final speech, but a stalled sink cannot postpone hangup forever:
-        # past the time a full queue takes at real time, keep waiting only
-        # while the output counts as playing (a device slower than the clock),
-        # and never past twice that.
-        start = time.monotonic()
-        budget = MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS
-        deadline, cap = start + budget, start + 2 * budget
-        while self._playback or time.monotonic() < self._playing_until:
-            now = time.monotonic()
-            if now >= cap or (now >= deadline and now > self._alive_until):
-                return
+        # Keep final speech, but a stalled sink cannot postpone hangup forever: a full queue,
+        # after what the output still holds from a catch-up.
+        deadline = (max(time.monotonic(), self._output_until)
+                    + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS)
+        # Until the output has played it all, quiet frames too (the microphone gate waits only for
+        # audible ones).
+        while ((self._playback or time.monotonic() < max(self._playing_until, self._output_until))
+               and time.monotonic() < deadline):
             await asyncio.sleep(FRAME_SECONDS)
 
     async def barge_in(self) -> None:
@@ -833,10 +826,9 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._received_audio = False
-        self._playing_until = 0
-        self._written_until = 0.0
+        self._playing_until = self._output_until = 0
         self._output_queued = 0
-        self._alive_until = 0.0
+        self._output_playing = False
         self._flushes += 1
         error = None
         try:
@@ -953,61 +945,62 @@ class VoiceCall:
                 next_send = max(next_send + step, time.monotonic() - duration)
 
     async def _play(self) -> None:
-        deadline = time.monotonic()
         while True:
             if not self._playback:
+                self._next_write = 0.0   # the next write starts the clock again
+                self._output_queued, self._output_playing = 0, False
                 await asyncio.sleep(0.01)
-                deadline = time.monotonic()
                 continue
             pcm, audible, response_id = self._playback[0]
             pending = self._output.write(pcm)
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
             self._audible_frames -= int(audible)
-            counted = isinstance(pending, Integral) and not isinstance(pending, bool)
-            if counted:
+            reported = isinstance(pending, Integral) and not isinstance(pending, bool)
+            if reported:
                 pending = int(pending)  # an unsigned count (NumPy's) would wrap below zero
-            if self._on_event is not None and counted:
+            if self._on_event is not None and reported:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
             now = time.monotonic()
-            excess = 0.0
-            if counted:
-                # The output says how much it still holds, this frame included;
-                # it played since the last write if that grew by less.
-                playing = pending < self._output_queued + len(pcm)
-                self._output_queued = pending
-                queued = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
-                self._written_until = now + queued / (SAMPLE_RATE * 2)
-                excess = max(0, queued - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
-            else:
-                playing = True
-                self._written_until = max(self._written_until, now) + duration
-            if playing:
-                # Seen playing: the end-of-call drain counts it as playing
-                # until what it holds would have played, and a while after.
-                self._alive_until = self._written_until + OUTPUT_STALL_SECONDS
+            held = pending / (SAMPLE_RATE * 2) if reported else None
+            # When the output finishes it: after what it says it holds, or else what it still
+            # holds from a catch-up.
+            self._output_until = now + held if reported else max(self._output_until, now) + duration
             if audible:
-                # The mic gate waits until everything written has played.
-                self._playing_until = self._written_until + SETTLE_SECONDS
+                self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
-            # Pace against the clock: a pass that runs late catches up by at
-            # most one frame rather than playing slower than real time.
-            deadline = max(deadline + duration, time.monotonic())
-            if excess:
-                # Nor ahead of a device that plays slower than the clock: wait
-                # until it has played what it holds beyond the lead.
-                deadline = max(deadline, time.monotonic() + duration + excess)
-            # Wait in steps of at most a frame, yielding at least once; a flush
-            # ends the wait, since what it waits for is gone.
+            if reported:
+                # Seen playing once what it holds grew by less than this chunk.
+                self._output_playing |= pending < self._output_queued + len(pcm)
+                self._output_queued = pending
+                # One that queues keeps to a schedule too, so passes that run a little late (a slow
+                # single core) don't push every later write back, but never sooner than half a chunk
+                # after this one. A pass more than a chunk late starts the schedule again, writing
+                # the next chunk at once only if the output is playing and holds just this one.
+                if self._next_write and now - self._next_write <= duration:
+                    self._next_write = max(self._next_write + duration, now + duration / 2)
+                elif self._output_playing and pending <= len(pcm):
+                    self._next_write = now
+                else:
+                    self._next_write = now + duration
+                # Once it is playing, it also waits while it holds more than MAX_OUTPUT_LEAD_BYTES,
+                # until it has played the excess. Until then, one that fills a prebuffer before it
+                # plays is fed at the clock.
+                excess = (min(pending, MAX_PLAYBACK_BYTES) - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
+                if self._output_playing and excess > 0:
+                    self._next_write = max(self._next_write, now + duration + excess)
+            else:
+                # One that plays at once keeps to a schedule while audio keeps coming, as VideoCall
+                # paces it: sleeps that wake late don't add up, and it falls at most 0.2 s behind.
+                self._next_write = max((self._next_write or now) + duration, now - 0.2)
+            # Wait in steps of at most a frame, yielding at least once; a flush ends the wait,
+            # since what it waits for is gone.
             flushes = self._flushes
             while True:
-                await asyncio.sleep(max(0.0, min(FRAME_SECONDS, deadline - time.monotonic())))
-                if flushes != self._flushes:
-                    deadline = time.monotonic()
-                    break
-                if time.monotonic() >= deadline:
+                await asyncio.sleep(max(0.0, min(FRAME_SECONDS, self._next_write - time.monotonic())))
+                if flushes != self._flushes or time.monotonic() >= self._next_write:
                     break
 
     async def _watchdog(self) -> None:

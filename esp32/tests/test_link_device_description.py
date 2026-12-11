@@ -181,6 +181,11 @@ void muse_apps_advertise(cJSON *commands);
 #include "register_family.h"   /* device_family and model_id */
 {functions.replace(cap, "size <= 65536 && !json")}
 int main(void) {{
+    if (!s_node_id[0]) {{   /* no id the credentials are for: none goes out */
+        assert(!build_register_json());
+        puts("refused");
+        return 0;
+    }}
     const int depths[] = {{1, 2, 4, 16}};
     for (int i = 0; i < 4; i++) {{
         bits = depths[i];
@@ -195,6 +200,12 @@ int main(void) {{
         with tempfile.TemporaryDirectory() as name:
             output = self.compile_and_run(Path(name), harness, defines, ble, apps, apps_on)
         return output.splitlines()
+
+    def test_no_registration_without_a_node_id(self) -> None:
+        # No id the credentials are for (identity_paired_node_id() read none, or one it can't read yet): no
+        # link.register goes out under another.
+        model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        self.assertEqual(self.registrations(["-DCONFIG_HOMEHUB_TUNNEL=1", *model], node_id=""), ["refused"])
 
     def test_register_describes_the_device(self) -> None:
         model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']

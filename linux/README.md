@@ -242,8 +242,7 @@ on the admitted call's realtime response stream. The item's `call_id` is a
 **control ID**, not the voice call ID; the dedicated stream provides the call
 boundary. Stops are terminal and processed once, and cleanup ignores subsequent
 records. On a stop or remote EOF the client drains queued speech for at most 5.2
-seconds (up to 10.4 while a sound device that plays slower than real time is
-still playing), then explicitly ends the call. Without that server support, use
+seconds, then explicitly ends the call. Without that server support, use
 explicit hang-up or the client idle timer. The SDK adds no server events or
 permissions itself.
 
@@ -600,6 +599,11 @@ linked to eMudhra:
   `ca-certificates` package, then restart musegadget. The installer updates
   that package, and stops before it downloads uv or musegadget (exit code 78)
   if the store still trusts one of these roots.
+  Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
+  updates, and their last one still has both roots, which Debian 12 and later
+  dropped. There, once, stop trusting them on the machine with the two
+  commands below, which the installer prints when it stops, then run the
+  installer again.
   openSUSE's store still includes Comodo AAA Services root (for email), so
   on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
@@ -608,13 +612,23 @@ linked to eMudhra:
   include them. musegadget still connects, but logs a warning, `doctor`
   reports `WARN`, and the installer prints a warning.
 
-To stop trusting the retired roots yourself on Debian, Ubuntu or Raspberry Pi
-OS, put `!` in front of their lines in `/etc/ca-certificates.conf` (change the
-existing lines rather than adding new ones), then rebuild the store:
+To stop trusting one of these roots yourself on Debian, Ubuntu or Raspberry
+Pi OS, put `!` in front of its line in `/etc/ca-certificates.conf` (change the
+existing line rather than adding a new one), then rebuild the store. For the
+retired roots:
 
 ```sh
 sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
     -e 's|^mozilla/emSign_ECC_Root_CA_-_C3\.crt$|!&|' /etc/ca-certificates.conf
+sudo update-ca-certificates
+```
+
+For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye (the
+commands the installer prints):
+
+```sh
+sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' \
+    -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' /etc/ca-certificates.conf
 sudo update-ca-certificates
 ```
 
@@ -636,6 +650,9 @@ uv run --with pytest --with . pytest
 
 The tests run anywhere, with no Bluetooth or Muse needed. To try a change on a
 device, copy this directory to it and run `bash install.sh --from .`.
+`--from` takes a local checkout of this directory, a wheel file, or a URL
+(`git+https://…`, `https://…`, `file:///…`), alone or as `NAME @ URL`, and
+nothing else: uv runs as root there, so it is never given a path to parse.
 
 ## Community
 

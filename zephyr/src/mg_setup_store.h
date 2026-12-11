@@ -161,6 +161,10 @@ int mg_setup_store_get_k(uint8_t k[MG_SETUP_K_LEN]);
  * binding. 0, or
  * the first error (the rest is still attempted; boot recovery finishes it). */
 int mg_setup_store_erase(void);
+/* Changes with every setup committed and every erase, never with a token
+ * refresh (in RAM, since boot): what one setup's session asks for is checked
+ * against it, so it never touches a newer setup. */
+uint32_t mg_setup_store_generation(void);
 
 /*
  * The offline clips must go when the gadget's owner changes, on every build
@@ -175,5 +179,16 @@ int mg_setup_store_mark_clips(void);
 bool mg_setup_store_clips_due(void);
 /* Clears both marks (the record keeps its set). 0, or the first error. */
 int mg_setup_store_clips_gone(void);
+
+/*
+ * What the last owner left beside the set (their settings) must go when a
+ * re-setup changes the owner. The re-setup's commit record carries the mark,
+ * so a failed or abandoned re-setup erases none of it, and a power loss or a
+ * failed erase after the commit leaves it owed: the setup erases it right
+ * after the commit, boot first if it's still owed (mg_setup_owner_resume()).
+ * owner_gone clears the mark (the record keeps its set): 0, or the error.
+ */
+bool mg_setup_store_owner_due(void);
+int mg_setup_store_owner_gone(void);
 
 #endif

@@ -210,11 +210,15 @@ static void error_report_mark_sent(void) {
 
 #include "link_state.inc"
 
-// The reference device's link.register (mg_session_ref.py).
+// The reference device's link.register (mg_session_ref.py); none with no node id, as noise_control.cpp's.
 static char *build_register_json(void) {
+    if (!s_node_id[0]) return nullptr;
     strncpy(s_register_req_id, SV_REGISTER_ID, sizeof(s_register_req_id) - 1);
     return strdup(SV_REGISTER);
 }
+// The id the stored tokens are for (identity.h): what the store reads now.
+static const char *s_paired_id = SV_NODE_ID;
+static const char *identity_paired_node_id(void) { return s_paired_id; }
 static void send_device_health(noise_ctrl_session_generation_t, const char *);
 static void noise_ota_status(const ota_event_t *, void *) {}
 
@@ -847,6 +851,8 @@ static void test_extra() {
     // The heartbeat a Wi-Fi gadget sends after the register reply goes over BLE too.
     reference_heartbeat = false;
     client_credits = true;
+    // A boot that couldn't read the stored node id started with none: the session reads it again and registers.
+    noise_ctrl_set_node_id("");
     connect(247, true);
     open_session(65536, 1);
     auto json = control_json(device_messages());

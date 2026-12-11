@@ -472,7 +472,7 @@ static setup_boot_action_t boot_action(void) {
     bool provisioned = config_is_provisioned();
     bool absent = !provisioned && !lookup("access_token") && !lookup("auth_token");
     return setup_boot_action(lookup("setup_complete") != NULL, provisioned, lookup("ssid") != NULL, absent, false,
-                             true, false, config_wifi_skipped(), false);
+                             true, false, config_wifi_skipped(), false, config_setup_staged_or_unreadable());
 }
 /* Every reset on it finishes, but one with nothing to spare (a keep-Wi-Fi reset on BARE), which is refused with
  * nothing gone. A power cut anywhere leaves either the reset done (boot finishes it from its record) or the old

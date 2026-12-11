@@ -99,6 +99,7 @@ const out = {};
 out.sha256 = input.sha256.map((h) => core.sha256Hex(fromHex(h)));
 out.fingerprint = input.fingerprint.map((s) => core.fingerprint(s));
 out.redact = input.redact.map((s) => core.redactText(s));
+out.secretKeyPattern = core.SECRET_KEY_PATTERN;
 out.parse = input.parse.map((l) => core.parseVersionLine(l));
 out.match = input.match.map(([a, b]) => core.versionsMatch(a, b));
 // What the page says is an i18n.js message: drawn in English, then Japanese.
@@ -222,6 +223,10 @@ REDACT_INPUTS = [
     f"\x1b[0;33mW (77) x: {FAKE[:20]}\x1b[0m",
     "",
     "nothing secret here: link.app:   Version:  1.0.0+g75d81c33",
+    # A gadget's session credentials: its private key and its VM token.
+    json.dumps({"device_key": ACCESS, "vm_auth_token": REFRESH, "key": "volume", "key_id": "k1",
+                "token_type": "Bearer"}),
+    '{"session_secret_hex": "' + ACCESS + '", "wifi_password": "hunter2wifi"}',
 ]
 # Secrets whose tail ("LEAK") an end-of-value guess once let through.
 LEAK_INPUTS = [
@@ -314,6 +319,9 @@ class WebFlasherCoreTest(unittest.TestCase):
             assert_no_secret(self, got)
         for text in LEAK_INPUTS:
             self.assertNotIn("LEAK", redact.redact_text(text), text)
+
+    def test_the_secret_keys_are_redact_py(self) -> None:
+        self.assertEqual(self.out["secretKeyPattern"], redact.SECRET_KEY_PATTERN)
 
     def test_version_lines(self) -> None:
         got = self.out["parse"]
@@ -466,6 +474,11 @@ class MakeManifestTest(unittest.TestCase):
         # False would make ESP Web Tools erase every first install unasked.
         self.assertIs(manifest["new_install_prompt_erase"], True)
         self.assertEqual([p["offset"] for p in manifest["builds"][0]["parts"]], [0, 0x10000, 0x20000])
+        # Each part is named by its content: a manifest never names another build's bytes.
+        self.assertEqual([p["path"] for p in manifest["builds"][0]["parts"]], [
+            f"{hashlib.sha256(data).hexdigest()[:16]}-{name}" for name, data in (
+                ("bootloader.bin", b"\xe9" + bytes(31)), ("partition-table.bin", table),
+                ("muse-gadget.bin", app_image(b"1.0.0+g75d81c33")))])
 
     def test_bad_images(self) -> None:
         with self.assertRaises(ValueError):
@@ -475,6 +488,44 @@ class MakeManifestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_manifest.app_version(app_image(b""))
         self.assertEqual(make_manifest.app_version(app_image(b"x" * 32)), "x" * 32)
+
+
+class FetchEspWebToolsTest(unittest.TestCase):
+    """vendor/fetch_esp_web_tools.py takes only the bundle's plain .js files."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fetch_esp_web_tools", FLASHER / "vendor/fetch_esp_web_tools.py")
+        cls.F = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.F)
+
+    @staticmethod
+    def tarball(*names: str) -> bytes:
+        import io
+        import tarfile
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name in names:
+                info = tarfile.TarInfo(name)
+                info.size = len(name)
+                tar.addfile(info, io.BytesIO(name.encode()))
+        return out.getvalue()
+
+    def test_the_bundle_files_by_name(self) -> None:
+        files = self.F.bundle_files(self.tarball("package/README.md", "package/dist/web/install-button.js",
+                                                 "package/dist/web/styles-sT2V1cOw.js"))
+        self.assertEqual(sorted(files), ["install-button.js", "styles-sT2V1cOw.js"])
+
+    def test_a_name_that_could_leave_the_directory_stops_it(self) -> None:
+        for name in ("..\\fetch_esp_web_tools.js", "../x.js", "sub/x.js", "x.js\\..\\y.js", ".hidden.js",
+                     "x.map", "C:x.js"):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.F.bundle_files(self.tarball("package/dist/web/install-button.js", "package/dist/web/" + name))
+
+    def test_a_bundle_without_its_entry_point_stops_it(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.F.bundle_files(self.tarball("package/dist/web/styles-sT2V1cOw.js"))
 
 
 if __name__ == "__main__":

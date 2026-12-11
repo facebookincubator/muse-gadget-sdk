@@ -254,6 +254,7 @@ void ota_log_refusal(const char *via, const char *url, const char *offered_versi
 static bool noise_ctrl_attestation_supported(void) { return g_attestation_supported; }
 static bool config_clear_device_key(void) { ev("clear_device_key"); return true; }
 static bool config_set_device_key(const device_key_binding_t *k) { (void)k; ev("set_device_key"); return true; }
+static __attribute__((unused)) bool config_mark_setup_staged(void) { ev("stage_setup"); return true; }
 void device_key_id_hint(const uint8_t key_id[DEVICE_KEY_ID_BYTES], char *out) { (void)key_id; strcpy(out, "00000000"); }
 static bool accept_pairing_credentials(const char *a, const char *r, const char *u) {
     (void)a; (void)r; (void)u;
@@ -321,6 +322,7 @@ static struct { bool attempted, have_key; } s_gadget_commit;
 #if !PAIR_THEN_RESTART
 /* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
 static bool owner_data_restart_owed(void) { return false; }
+static __attribute__((unused)) void owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); }
 static void vTaskDelay(TickType_t t) { (void)t; }
 static void restart_after_setup_reset(void) { ev("restart"); }
 #endif
@@ -471,7 +473,7 @@ static void provision(const char *ota_url, const device_key_binding_t *k) {
 static const char *const kCredentials[] = {
     "store_tokens", "set_device_key", "clear_device_key", "commit_image", "connect_vm",
     "setup_complete", "set:api_url", "set:api_url_v2", "set:noise_host", "noise_host_live",
-    "erase:vm_url", "set:setup_vm", "forget_hand_set",
+    "erase:vm_url", "set:setup_vm", "forget_hand_set", "stage_setup",
 };
 
 static void expect_ota_round_stores_only_wifi(const char *what) {
@@ -515,9 +517,14 @@ int main(void) {
     EXPECT(find("commit_image") < find("set_device_key"), "commit before the key");
     EXPECT(find("commit_image") < find("store_tokens"), "commit before the tokens");
     EXPECT(find("set_device_key") < find("store_tokens"), "key before the tokens");
-    // What was set by hand goes once the image is committed (the update round is past) and before the key.
-    EXPECT(find("commit_image") < find("forget_hand_set") && find("forget_hand_set") < find("set_device_key"),
-           "the hand-set account forgotten between the update round and the key");
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // What the setup stores is staged once the image is committed (the update round is past), before the key, so a
+    // boot never takes it for a pair from older firmware; what was set by hand stays until the commit (commit_setup,
+    // test_link_token_refusal.py), so a setup that fails before it keeps that.
+    EXPECT(find("commit_image") < find("stage_setup") && find("stage_setup") < find("set_device_key"),
+           "the setup staged between the update round and the key");
+    EXPECT(!has("forget_hand_set"), "nothing set by hand forgotten before the commit");
+#endif
     EXPECT(has("setup_complete"), "keyed setup completes");
     EXPECT(!atomic_load(&s_ota_pending_verify), "no longer pending");
     // Server endpoints are saved only with this setup's stored credentials,
@@ -665,9 +672,11 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_boot_decision(self) -> None:
         cases = []
-        for complete, provisioned, wifi, absent, override, muse, pending, skipped, gadget in itertools.product(
-                (0, 1), repeat=9):
-            if not complete and provisioned and pending and not skipped:
+        for complete, provisioned, wifi, absent, override, muse, pending, skipped, gadget, staged in itertools.product(
+                (0, 1), repeat=10):
+            if not complete and staged:
+                expected = "SETUP_BOOT_CLEAR_PARTIAL"   # a Wi-Fi setup that hadn't committed: never promoted
+            elif not complete and provisioned and pending and not skipped:
                 expected = "SETUP_BOOT_CLEAR_OTA_ROUND"   # a token-only setup never runs one
             elif override:
                 expected = ("SETUP_BOOT_MARK_COMPLETE" if not complete and provisioned
@@ -689,13 +698,16 @@ class SetupOtaRoundTest(unittest.TestCase):
                 expected = "SETUP_BOOT_KEEP"
             cases.append(
                 f"    assert(setup_boot_action({complete}, {provisioned}, {wifi}, {absent}, "
-                f"{override}, {muse}, {pending}, {skipped}, {gadget}) == {expected});")
+                f"{override}, {muse}, {pending}, {skipped}, {gadget}, {staged}) == {expected});")
         # The two that matter most, spelled out.
         cases.append("    // A setup-time OTA round's tokens on the new image: never promoted.")
-        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 1, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
-        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 1, 1, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 1, 0, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 1, 1, 0, 0, 0) == SETUP_BOOT_CLEAR_OTA_ROUND);")
         cases.append("    // An online device.ota of a paired device keeps everything.")
-        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 1, 0, 0) == SETUP_BOOT_KEEP);")
+        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 1, 0, 0, 0) == SETUP_BOOT_KEEP);")
+        cases.append("    // A Wi-Fi setup's staged tokens and network, cut short: dropped, never a legacy pair.")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
+        cases.append("    assert(setup_boot_action(0, 1, 1, 0, 1, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
         source = ("#include <assert.h>\n#include <stdio.h>\n#include \"setup_boot.h\"\n"
                   "int main(void) {\n" + "\n".join(cases)
                   + "\n    printf(\"boot decision: all checks passed\\n\");\n    return 0;\n}\n")
@@ -703,8 +715,10 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_app_run_follows_the_boot_decision(self) -> None:
         run = function_source(APP.read_text(), "void app_run(void)")
-        decide = run.index("switch (setup_boot_action(setup_complete, provisioned, have_wifi,")
-        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF))", run[decide:decide + 320])
+        decide = run.index("setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi,")
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", run[decide:decide + 500])
+        self.assertIn("staged == CONFIG_KEY_FOUND && !commit_owed);", run[decide:decide + 600])
+        self.assertIn("switch (boot_action) {", run[decide:])
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]
         ota_round = ota_round[:ota_round.index("break;")]

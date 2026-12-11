@@ -548,7 +548,8 @@ def link_code(directory: Path) -> None:
         "link_state.inc": constants + "\n"
         + slice_between(src, "static char s_node_id[64];", "static TaskHandle_t s_task = nullptr;")
         + slice_between(src, "// Only the single Noise session task advances", "// Forward declarations.")
-        + function(src, "static void notify_status(const char *s)"),
+        + function(src, "static void notify_status(const char *s)")
+        + function(src, 'extern "C" void noise_ctrl_set_node_id('),
         "link_sender.inc": slice_between(src, "static bool flush_outbound(", "// ---- Tunnel stream multiplexing"),
         "link_requests.inc": slice_between(src, "#if CONFIG_HOMEHUB_DAEMON_REQUESTS\n\n// Stream ids",
                                            "#endif  // CONFIG_HOMEHUB_DAEMON_REQUESTS", True),

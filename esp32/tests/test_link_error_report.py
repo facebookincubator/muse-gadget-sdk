@@ -236,11 +236,65 @@ int main(void) {
     assert(!kept(SETUP_RESET_FORGET_WIFI, true, true));      /* a factory reset */
     assert(!kept(SETUP_RESET_KEEP_WIFI, true, true));        /* an unpair */
     assert(!kept(SETUP_RESET_KEEP_WIFI, true, false));       /* an unpair whose bonds weren't erased */
-    assert(kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));   /* a refused token: the same owner */
+    assert(!kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));  /* a refused token: its owner's data goes too */
     assert(kept(SETUP_RESET_KEEP_WIFI, false, true));        /* nothing erased: still paired */
     return 0;
 }
 """)
+
+    def test_a_first_setups_vm_check_never_carries_a_report_from_before_it(self) -> None:
+        # The VM check opens the new owner's session, which sends a waiting report once registered: on every build that
+        # checks (a Wi-Fi gadget with BLE audio too), the report from before the setup is gone when the session opens.
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
+        source = (ROOT / "main" / "app.c").read_text()
+        body = source[source.index("static void on_provision("):]
+        start = body.index("    if (check_vm) {")
+        block = body[start:body.index("vm_checked = true;\n    }", start) + len("vm_checked = true;\n    }")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define CONFIG_HOMEHUB_ERROR_REPORT 1
+#define CONFIG_MUSE_GADGET_BLE_AUDIO @AUDIO@
+static bool s_report, s_opened_with_report;
+static void error_report_discard(void) { s_report = false; }
+static void setup_stage_set(const char *s) { (void)s; }
+static void noise_ctrl_set_node_id(const char *s) { (void)s; }
+static const char *identity_setup_node_id(void) { return "gadget-000001"; }
+static int64_t esp_timer_get_time(void) { return 1; }
+static int64_t vm_api_last_request_us(void) { return 0; }
+static int64_t vm_api_last_answer_us(void) { return 0; }
+/* The new owner's session: registered, it sends a report still waiting (noise_control.cpp). */
+static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; s_opened_with_report = s_report; return true; }
+static void setup_fail_for_session(const char *a, const char *b, const char *c, uint32_t g) {
+    (void)a; (void)b; (void)c; (void)g;
+}
+static bool check(bool check_vm) {
+    uint32_t session_generation = 7;
+    bool vm_checked = false;
+@BLOCK@
+done:
+    return vm_checked;
+}
+int main(void) {
+    s_report = true;
+    s_opened_with_report = false;
+    assert(check(true) && !s_opened_with_report);
+    return 0;
+}
+""".replace("@BLOCK@", block)
+        for audio in (0, 1):
+            with self.subTest(ble_audio=audio), tempfile.TemporaryDirectory() as tmpdir:
+                src, binary = Path(tmpdir) / "vm_check.c", Path(tmpdir) / "vm_check"
+                src.write_text(harness.replace("@AUDIO@", str(audio)))
+                compiled = subprocess.run([*cc, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function",
+                                           "-Wno-unused-label", str(src), "-o", str(binary)],
+                                          capture_output=True, text=True)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                ran = subprocess.run([str(binary)], capture_output=True, text=True)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_server_unpair_drops_a_waiting_report_before_answering(self) -> None:
         self.run_harness(["static cJSON *queue_ws_control("], r"""
