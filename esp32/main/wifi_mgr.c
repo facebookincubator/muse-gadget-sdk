@@ -1561,6 +1561,16 @@ int wifi_mgr_scan_and_merge_cache(void) {
             s_cache[s_cache_count++] = fresh[i];
         }
     }
+    // Every kind this scan heard of a network already listed, the fresh list's
+    // cap or not (what scans heard holds them all, just now): a listed
+    // network's entry never misses a kind its refresh heard.
+    for (int j = 0; j < s_cache_count; j++) {
+        portENTER_CRITICAL(&s_bssid_lock);
+        for (int i = 0; i < s_heard_count; i++) {
+            if (strcmp(s_heard[i].ssid, s_cache[j].ssid) == 0) s_cache[j].kinds |= s_heard[i].kinds;
+        }
+        portEXIT_CRITICAL(&s_bssid_lock);
+    }
     int total = s_cache_count;
     xSemaphoreGive(s_cache_mutex);
     ESP_LOGI(TAG, "merged scan: %d fresh, %d cached total", n, total);

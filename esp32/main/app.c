@@ -6514,6 +6514,11 @@ void app_run(void) {
             if (!ovr_ssid[0]) {
                 persist_connected_wifi_channel();
             }
+            // The trial's decision before the VM fetch: a network on trial
+            // past its budget (joins across restarts that never got an
+            // answer, a restart in this very fetch among them) goes now,
+            // never kept by restarting before the heartbeat's first tick.
+            wifi_trial_tick();
             if (config_is_provisioned()) {
                 ESP_LOGI(TAG, "found device credentials in NVS, fetching leased VM");
                 bool connected = false;

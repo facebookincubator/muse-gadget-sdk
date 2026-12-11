@@ -1070,6 +1070,29 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);
         CHECK(wifi_mgr_heard_network_auth("duo", false) == WIFI_KNOWN_AUTH_OWE);
         CHECK(wifi_mgr_heard_network_auth("duo", true) == WIFI_KNOWN_AUTH_PSK);
+        // One listed as WPA3 alone whose refresh hears its WPA2 AP past the
+        // fresh list's cap (more, stronger networks): the list has the WPA2
+        // too, long after other scans pushed it out of what scans heard, so a
+        // password joins it WPA2 or better, not WPA3 alone.
+        s_nap = 0;
+        add_ap("mix", 40, -40, WIFI_AUTH_WPA3_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        s_nap = 0;
+        static char crowd[25 /* MAX_CACHED_SCANS */][16];
+        for (int k = 0; k < 25 /* MAX_CACHED_SCANS */; k++) {
+            snprintf(crowd[k], sizeof(crowd[k]), "crowd-%d", k);
+            add_ap(crowd[k], (uint8_t)(140 + k), (int8_t)(-20 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        add_ap("mix", 41, -89, WIFI_AUTH_WPA2_PSK, "longpassword");   // past the cap
+        CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
+        s_nap = 0;
+        static char flood[200][16];   // past what scans heard holds
+        for (int k = 0; k < 200; k++) {
+            snprintf(flood[k], sizeof(flood[k]), "flood-%d", k);
+            add_ap(flood[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 200 other networks heard since
+        CHECK(wifi_mgr_heard_network_auth("mix", true) == WIFI_KNOWN_AUTH_PSK);
         printf("PASS cached_kinds\n");
     } else if (!strcmp(which, "records_bound")) {
         // A count past what any driver holds (a coprocessor's word for it):

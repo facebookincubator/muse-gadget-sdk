@@ -916,6 +916,17 @@ class WifiTrialTest(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn("PASS wifi trial", ran.stdout)
 
+    def test_a_boot_decides_the_trial_before_its_vm_fetch(self) -> None:
+        # A network on trial past its joins (each boot's join stored as it
+        # returns) goes before the boot's VM fetch: a device that restarts in
+        # that fetch every boot never keeps it by never reaching a heartbeat.
+        app = APP.read_text()
+        run = function_source(app, "void app_run(void) {")
+        join = run.index('operation_gate_take(portMAX_DELAY, "boot Wi-Fi join")')
+        fetch = run.index('operation_gate_take(portMAX_DELAY, "boot VM connect")')
+        decided = run.find("wifi_trial_tick();", join)
+        self.assertTrue(join < decided < fetch, "the trial's decision between the boot's join and its VM fetch")
+
     def test_a_resetup_cut_short_puts_the_networks_back(self) -> None:
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
