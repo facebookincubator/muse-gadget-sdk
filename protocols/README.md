@@ -61,10 +61,12 @@ Gadgets add:
   `"none"`; absent means `"required"`, which is what every firmware without
   this change sends. `mgcommands: 1` says the device also serves the
   musegadgets service. ESP32 BLE-only builds and the Zephyr gadget send
-  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets `wifi: "optional"`;
-  other firmware omits both. ESP32 firmware with Wi-Fi also lists, in
-  `wifi_auth`, the kinds `provision_v2`'s `auth` takes (below); firmware
-  without the list ignores `auth`.
+  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets and boards on the
+  portable Link setup core built with its Wi-Fi step (`MGLS_ENABLE_WIFI`,
+  `xplat/mg_link_setup/INTEGRATION.md` section 10) `wifi: "optional"`;
+  other firmware omits both. Those Wi-Fi boards also list, in `wifi_auth`,
+  the kinds `provision_v2`'s `auth` takes (below); firmware without the list
+  ignores `auth`.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
   - `required`: required, as before. `password` may be the empty string:

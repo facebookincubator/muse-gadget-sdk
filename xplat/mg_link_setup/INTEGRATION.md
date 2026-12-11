@@ -409,8 +409,10 @@ For a gadget that also joins Wi-Fi itself: the network comes in the same
 `provision_v2`, as on the ESP32 Wi-Fi boards (`esp32/main/ble_server.c`,
 `app.c`; the flow is `protocols/README.md`, Gadget setup over Muse Link).
 Off by default; off, none of it is compiled and no struct carries its
-fields. Experimental: host-tested only (`tests/run.sh`), not yet run on a
-gadget or with the apps (section 11 lists what a device has to show).
+fields. A board that turns it on sends `device_info.wifi: "optional"` and
+lists the kinds it joins in `wifi_auth`, as the ESP32 Wi-Fi boards do
+(`protocols/README.md`). Host-tested (`tests/run.sh`); section 11 lists what
+a device has to show.
 
 | Config | Contract |
 |---|---|
