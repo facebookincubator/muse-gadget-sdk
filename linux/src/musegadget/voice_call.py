@@ -278,6 +278,7 @@ class VoiceCall:
         self._audible_frames = 0
         self._received_audio = False
         self._playing_until = 0.0
+        self._next_write = self._output_until = 0.0
         self._activity = time.monotonic()
         self._used = False
 
@@ -748,8 +749,10 @@ class VoiceCall:
 
     async def _drain_playback(self) -> None:
         self._remote_ended = True
-        # Keep final speech, but a stalled sink cannot postpone hangup forever.
-        deadline = time.monotonic() + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS
+        # Keep final speech, but a stalled sink cannot postpone hangup forever: a full queue,
+        # after what the output still holds from a catch-up.
+        deadline = (max(time.monotonic(), self._output_until)
+                    + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS)
         while ((self._playback or time.monotonic() < self._playing_until)
                and time.monotonic() < deadline):
             await asyncio.sleep(FRAME_SECONDS)
@@ -788,7 +791,7 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._received_audio = False
-        self._playing_until = 0
+        self._playing_until = self._output_until = 0
         error = None
         try:
             discarded = self._output.flush()
@@ -894,6 +897,7 @@ class VoiceCall:
     async def _play(self) -> None:
         while True:
             if not self._playback:
+                self._next_write = 0.0   # the next write starts the clock again
                 await asyncio.sleep(0.01)
                 continue
             pcm, audible, response_id = self._playback[0]
@@ -901,15 +905,27 @@ class VoiceCall:
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
             self._audible_frames -= int(audible)
-            if (self._on_event is not None and isinstance(pending, Integral)
-                    and not isinstance(pending, bool)):
+            reported = isinstance(pending, Integral) and not isinstance(pending, bool)
+            if self._on_event is not None and reported:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
+            now = time.monotonic()
+            held = pending / (SAMPLE_RATE * 2) if reported else None
+            # When the output finishes it: after what it says it holds, or else what it still
+            # holds from a catch-up.
+            self._output_until = now + held if reported else max(self._output_until, now) + duration
             if audible:
-                self._playing_until = time.monotonic() + duration + SETTLE_SECONDS
-                self._activity = time.monotonic()
-            await asyncio.sleep(duration)
+                self._playing_until = self._output_until + SETTLE_SECONDS
+                self._activity = now
+            # To a schedule while audio keeps coming, as VideoCall paces it: sleeps that wake late
+            # don't add up, and it falls at most 0.2 s behind, all a bounded output can catch up.
+            self._next_write = max((self._next_write or now) + duration, now - 0.2)
+            if reported:
+                # One that says what it holds catches up only while it holds at most one frame, so it
+                # never holds more than two, as when it got one frame per frame.
+                self._next_write = max(self._next_write, now + held - FRAME_SECONDS)
+            await asyncio.sleep(max(0.0, self._next_write - now))
 
     async def _watchdog(self) -> None:
         while True:
