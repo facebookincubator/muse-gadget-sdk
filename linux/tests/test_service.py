@@ -1224,12 +1224,16 @@ def test_a_pairing_made_while_the_owner_check_looks_doesn_t_pass_the_last_owner_
     assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
     real_load = config.load_json
 
-    def gone_then_new(name, *args, **kwargs):   # read as gone, and by the next look a new pairing is there
+    def gone_then_new(name, *args, **kwargs):   # read as gone ...
         if name == config.PAIRING_FILE:
-            config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "new owner"})
             return None
         return real_load(name, *args, **kwargs)
+
+    def made_meanwhile():   # ... and by the next look a new pairing is there
+        config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "new owner"})
+        return False
     monkeypatch.setattr(config, "load_json", gone_then_new)
+    monkeypatch.setattr(service_module, "_pairing_gone", made_meanwhile)
     done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
     assert not done["ok"] and not (files / "f").exists()
 
@@ -1367,7 +1371,7 @@ def test_a_revocation_whose_cleanup_fails_partway_still_ends_the_session_s_write
     def fails_partway(*args, **kwargs):   # an entry of the owner's state that can't be removed
         raise OSError(errno.EIO, os.strerror(errno.EIO))
     monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
-    monkeypatch.setattr(config, "reject", fails_partway)
+    monkeypatch.setattr(config, "forget_owner", fails_partway)
     with contextlib.suppress(OSError):
         asyncio.run(service._maybe_refresh(pairing, force=True))
     assert config.load_json(config.PAIRING_FILE) == pairing   # still on disk
@@ -1495,7 +1499,7 @@ def test_a_removed_pairing_whose_cleanup_fails_is_never_connected_with_again(tmp
         monkeypatch.setattr(service, "_sleep", sleep)
         monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
         monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
-        monkeypatch.setattr(config, "reject", read_only)
+        monkeypatch.setattr(config, "forget_owner", read_only)
         await service.run()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
@@ -1549,7 +1553,7 @@ def test_a_removed_pairing_stays_rejected_through_a_read_that_can_t_tell(tmp_pat
         monkeypatch.setattr(service, "_sleep", sleep)
         monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
         monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
-        monkeypatch.setattr(config, "reject", read_only)
+        monkeypatch.setattr(config, "forget_owner", read_only)
         await service.run()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
@@ -1701,7 +1705,7 @@ def test_a_revoked_pairing_left_on_disk_is_cleaned_up_again_without_the_token_wa
         monkeypatch.setattr(service, "_sleep", sleep)
         monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([], 401))
         monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
-        monkeypatch.setattr(config, "reject", read_only)
+        monkeypatch.setattr(config, "forget_owner", read_only)
         await service.run()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
@@ -1741,208 +1745,25 @@ def test_a_remote_unpair_is_cleaned_up_once(tmp_path, monkeypatch, caplog):
     assert "paired again meanwhile" not in caplog.text
 
 
-def _unpaired_once(monkeypatch, during=None):
-    """Run a fresh service whose one session hears the Muse remove the device;
-    ``during`` runs alongside on the event loop. The sessions it opened."""
-    sessions = []
-
-    class Session:
-        registered_at = None
-
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-        async def run(self, stop):
-            sessions.append(True)
-            self.kwargs["on_unpaired"]()
-            return Outcome.UNPAIRED
-
-    async def scenario():
-        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
-
-        async def sleep(delay):
-            service.stop()
-        monkeypatch.setattr(service, "_sleep", sleep)
-        side = asyncio.ensure_future(during()) if during else None
-        await service.run()
-        if side is not None:
-            side.cancel()
-
-    monkeypatch.setattr(service_module, "LinkSession", Session)
-    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
-                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
-    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
-    asyncio.run(asyncio.wait_for(scenario(), 30))
-    return sessions
-
-
-def test_a_stalled_removal_mark_leaves_the_event_loop_serving(tmp_path, monkeypatch):
+def test_a_remote_unpair_doesn_t_wait_on_the_event_loop_for_the_owner_lock(tmp_path, monkeypatch):
+    # A write's owner check holds the lock across a stalled pairing read.
     import threading
+    import time
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
     config.save_json(config.PAIRING_FILE, fresh_pairing())
-    real_save, stalled, ticks = config.save_json, threading.Event(), []
-
-    def stalling(name, *args, **kwargs):   # the state mount stalls on the mark's flush
-        if name == config.REJECTED_FILE:
-            stalled.set()
-            time.sleep(2)
-        return real_save(name, *args, **kwargs)
-    monkeypatch.setattr(config, "save_json", stalling)
-
-    async def ticker():
-        while True:
-            if stalled.is_set():
-                ticks.append(True)
-            await asyncio.sleep(0.05)
-    assert _unpaired_once(monkeypatch, ticker) == [True]
-    assert len(ticks) > 10   # the loop kept serving while the mark was written
-    assert config.load_json(config.PAIRING_FILE) is None   # and the removal went through before it stopped
-
-
-def test_a_removal_pending_at_shutdown_is_written_before_the_service_stops(tmp_path, monkeypatch):
-    # The owner lock is busy for a moment (a write's owner check) when the
-    # unpair is heard, and the service stops at once.
-    import threading
-
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    with config.owner_lock():
+    with config.owner_lock():   # its lock file, as pairing made it
         pass
-    held = threading.Event()
+    held, done = threading.Event(), threading.Event()
 
-    def busy():
+    def stalled_reader():
         with config.owner_lock(shared=True):
             held.set()
-            time.sleep(1)
-    holder = threading.Thread(target=busy)
-    holder.start()
+            done.wait(3)
+    reader = threading.Thread(target=stalled_reader)
+    reader.start()
     assert held.wait(10)
-    try:
-        assert _unpaired_once(monkeypatch) == [True]
-    finally:
-        holder.join(10)
-    assert config.load_json(config.PAIRING_FILE) is None   # written before it stopped
-    assert _start_once(monkeypatch) == []   # a fresh service has nothing to connect with
-
-
-def _start_once(monkeypatch):
-    """Run a fresh service until it first waits; the sessions it opened."""
-    sessions = []
-
-    class Session:
-        registered_at = None
-
-        def __init__(self, **kwargs):
-            sessions.append(True)
-
-        async def run(self, stop):
-            return Outcome.STOPPED
-
-    async def scenario():
-        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
-
-        async def sleep(delay):
-            service.stop()
-        monkeypatch.setattr(service, "_sleep", sleep)
-        await service.run()
-
-    monkeypatch.setattr(service_module, "LinkSession", Session)
-    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
-                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
-    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
-    asyncio.run(asyncio.wait_for(scenario(), 30))
-    return sessions
-
-
-@pytest.mark.parametrize("mark", ["unreadable", '{"x": 1}', '{"pairing": "ab', '{"pairing": ""}', b"\xff\xfe"])
-def test_a_removal_mark_that_can_t_be_read_keeps_the_pairing_unused_and_removes_nothing(tmp_path, monkeypatch,
-                                                                                        mark):
-    if mark == "unreadable" and os.geteuid() == 0:
-        pytest.skip("root reads any file")
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    config.save_json("owner-notes.json", {"kept": True})
-    path = tmp_path / "state" / config.REJECTED_FILE
-    if isinstance(mark, bytes):
-        path.write_bytes(mark)   # not UTF-8
-    else:
-        path.write_text("{}" if mark == "unreadable" else mark)
-    if mark == "unreadable":
-        path.chmod(0)
-    assert _start_once(monkeypatch) == []   # never connected with it
-    assert config.load_json(config.PAIRING_FILE) is not None and path.exists()   # nor anything removed
-    assert config.load_json("owner-notes.json") == {"kept": True}
-
-
-def test_a_removal_marked_while_a_new_pairing_is_saved_survives_a_restart(tmp_path, monkeypatch):
-    # The service connected with B the moment it was saved, and the Muse
-    # removed it before the pairing transaction ended.
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    b = fresh_pairing()
-    real_save = config.save_json
-
-    def saved_then_removed(name, data, *args, **kwargs):
-        real_save(name, data, *args, **kwargs)
-        if name == config.PAIRING_FILE:
-            config.mark_rejected(data)
-    monkeypatch.setattr(config, "save_json", saved_then_removed)
-    config.save_pairing(b)
-    monkeypatch.setattr(config, "save_json", real_save)
-    assert config.pairing_state() == (config.REJECTED, b)
-    assert _start_once(monkeypatch) == []   # a fresh service never connects with B
-
-
-def test_a_forced_pairing_over_a_removal_mark_that_can_t_be_read_is_used(tmp_path, monkeypatch):
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    (tmp_path / "state" / config.REJECTED_FILE).write_text('{"pairing": "ab')   # malformed
-    config.save_pairing({**fresh_pairing(), "access_token": "new"})
-    assert _start_once(monkeypatch) == [True]   # a fresh service connects with the new pairing
-    # A valid mark written while a pairing is saved is another file, and stays.
-    (tmp_path / "state" / config.REJECTED_FILE).write_text('{"pairing": "ab')
-    b, real_save = {**fresh_pairing(), "access_token": "b"}, config.save_json
-
-    def marked_meanwhile(name, data, *args, **kwargs):
-        real_save(name, data, *args, **kwargs)
-        if name == config.PAIRING_FILE:
-            config.mark_rejected(data)
-    monkeypatch.setattr(config, "save_json", marked_meanwhile)
-    config.save_pairing(b)
-    monkeypatch.setattr(config, "save_json", real_save)
-    assert config.pairing_state() == (config.REJECTED, b)
-
-
-def test_a_failed_look_for_an_absent_removal_mark_removes_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    config.save_json("owner-notes.json", {"kept": True})
-    real_read = Path.read_text
-
-    def eio(self, *args, **kwargs):
-        if self.name == config.REJECTED_FILE:
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_read(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", eio)
-    assert _start_once(monkeypatch) == []
-    assert config.load_json(config.PAIRING_FILE) is not None
-    assert config.load_json("owner-notes.json") == {"kept": True}
-
-
-def test_a_removal_in_a_state_directory_the_package_didn_t_make_leaves_the_user_s_file(tmp_path, monkeypatch):
-    custom = tmp_path / "custom"
-    custom.mkdir()
-    (custom / config.REJECTED_FILE).write_text("the user's own")
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(custom))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    sessions = []
 
     class Session:
         registered_at = None
@@ -1951,7 +1772,6 @@ def test_a_removal_in_a_state_directory_the_package_didn_t_make_leaves_the_user_
             self.kwargs = kwargs
 
         async def run(self, stop):
-            sessions.append(True)
             self.kwargs["on_unpaired"]()
             return Outcome.UNPAIRED
 
@@ -1960,16 +1780,20 @@ def test_a_removal_in_a_state_directory_the_package_didn_t_make_leaves_the_user_
 
         async def sleep(delay):
             service.stop()
+        monkeypatch.setattr(service_module, "LinkSession", Session)
         monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
         await service.run()
 
-    monkeypatch.setattr(service_module, "LinkSession", Session)
-    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
-                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
-    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
-    asyncio.run(asyncio.wait_for(scenario(), 30))
-    assert sessions == [True]
-    assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
+    started = time.monotonic()
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 30))
+        assert time.monotonic() - started < 2   # the reader lets go only after 3 s
+    finally:
+        done.set()
+        reader.join(10)
 
 
 def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp_path, monkeypatch):
@@ -2126,8 +1950,8 @@ def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
     old, new = {"access_token": "a", "refresh_token": "r"}, {"access_token": "b", "refresh_token": "s"}
     config.save_json(config.PAIRING_FILE, new)
     config.save_json("notes.json", {"x": 1})
-    assert not config.reject(old)
+    service_module.forget_owner_of(old)
     assert config.load_json(config.PAIRING_FILE) == new and config.load_json("notes.json")
-    assert config.reject(new)
+    service_module.forget_owner_of(new)
     assert config.load_json(config.PAIRING_FILE) is None and config.load_json("notes.json") is None
 

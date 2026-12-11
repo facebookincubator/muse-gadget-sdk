@@ -213,13 +213,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             and not args.wake_word):
         print("Wake-word options require --wake-word.", file=sys.stderr)
         return 2
-    state, pairing = config.pairing_state()
-    if state == config.REJECTED:
-        print("The Muse removed this device; run `musegadget pair` to set it up again.", file=sys.stderr)
-        return 1
-    if state == config.UNCLEAR:
-        print("Couldn't read the pairing or whether the Muse removed this device; try again.", file=sys.stderr)
-        return 1
+    pairing = config.load_json(config.PAIRING_FILE)
     if not pairing or not pairing.get("access_token"):
         print("Not paired; run `musegadget pair` first.", file=sys.stderr)
         return 1
@@ -233,9 +227,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     logging.getLogger("websockets").setLevel(logging.WARNING)
 
     async def invoke(audio, source):
-        current_state, current_pairing = config.pairing_state()
-        if (current_state not in (config.VALID, config.INVALID) or not current_pairing
-                or not current_pairing.get("access_token")):
+        current_pairing = config.load_json(config.PAIRING_FILE)
+        if not current_pairing or not current_pairing.get("access_token"):
             raise ConnectionError("paired device credentials are no longer available")
         # This call's pairing names the id its tokens are for (a pair --force
         # meanwhile may have replaced the one this command started with).
@@ -449,7 +442,7 @@ def _video_output(args: argparse.Namespace):
 
 def cmd_info(args: argparse.Namespace) -> int:
     ident = identity.load_or_create()
-    state, pairing = config.pairing_state()
+    pairing = config.load_json(config.PAIRING_FILE)
     try:
         token = config.sdk_token()
         sdk_token, hint = config.sdk_token_fingerprint(token), config.sdk_token_hint(token)
@@ -458,14 +451,10 @@ def cmd_info(args: argparse.Namespace) -> int:
     paired_with = (pairing or {}).get("sdk_token_hint")
     problem = None if pairing is None else config.pairing_problem(pairing)
     print(f"version:   {__version__}")
-    print(f"node id:   {ident.node_id}{'' if state == config.VALID else ' (when paired)'}")
+    print(f"node id:   {ident.node_id}{'' if pairing and problem is None else ' (when paired)'}")
     print(f"BLE name:  {ident.ble_name}")
     print(f"SDK token: {sdk_token}")
-    if state == config.REJECTED:
-        print("paired:    no. The Muse removed this device; run `musegadget pair` to set it up again.")
-    elif state == config.UNCLEAR:
-        print("paired:    can't tell; the pairing or its removal mark can't be read")
-    elif pairing is None:
+    if pairing is None:
         print("paired:    no")
     elif problem is not None:
         print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")

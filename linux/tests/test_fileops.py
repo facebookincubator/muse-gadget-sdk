@@ -1421,6 +1421,29 @@ def test_the_kelvin_sign_on_a_case_sensitive_normalizing_directory_is_still_k(tm
     assert result["complete"] and result[fileops.ALIASES] == [kelvin]
 
 
+def test_a_replacement_is_never_writable_by_others_before_it_is_published(tmp_path, monkeypatch, umask022):
+    # Replacing this account's own 0664 file in place: whatever opens the
+    # staging file before the rename can't write it, even if the rename fails
+    # and the chunk is sent again.
+    (tmp_path / "target").write_bytes(b"old")
+    os.chmod(tmp_path / "target", 0o664)
+    real_fchmod, real_replace, steps = os.fchmod, os.replace, []
+
+    def fchmod(fd, mode):
+        steps.append(mode)
+        return real_fchmod(fd, mode)
+
+    def replace(*args, **kwargs):
+        steps.append("published")
+        return real_replace(*args, **kwargs)
+    monkeypatch.setattr(fileops.os, "fchmod", fchmod)
+    monkeypatch.setattr(fileops.os, "replace", replace)
+    assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
+    before = steps[:steps.index("published")]
+    assert before and all(mode & 0o022 == 0 for mode in before)
+    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o664
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -1528,7 +1551,7 @@ def test_a_replaced_program_can_be_run_the_instant_it_lands(tmp_path, monkeypatc
     assert ran == [0] and stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
-def test_a_group_writable_target_is_replaced_with_its_mode_and_nothing_after(tmp_path, monkeypatch):
+def test_a_group_writable_target_gets_its_write_bits_only_once_replaced(tmp_path, monkeypatch, umask022):
     target = tmp_path / "shared.txt"
     target.write_bytes(b"old")
     target.chmod(0o664)
@@ -1547,7 +1570,7 @@ def test_a_group_writable_target_is_replaced_with_its_mode_and_nothing_after(tmp
     monkeypatch.setattr(fileops.os, "replace", replace)
     monkeypatch.setattr(fileops.os, "fchmod", fchmod)
     assert fileops.write(request_for(target, overwrite=True))["complete"]
-    assert published == [0o664] and not after
+    assert published == [0o644] and after == [0o664] and stat.S_IMODE(target.stat().st_mode) == 0o664
 
 
 def test_a_consumer_s_mode_after_an_overwrite_is_left_alone(tmp_path, monkeypatch):

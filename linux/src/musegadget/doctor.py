@@ -56,16 +56,6 @@ def check_pairing(directory: Path) -> CheckResult:
     if problem is not None:
         return {"name": "Pairing", "status": "FAIL", "detail": problem,
                 "hint": "Run sudo musegadget pair --force to pair again."}
-    state = config.pairing_state(directory)[0]
-    if state == config.GONE:   # removed meanwhile
-        return {"name": "Pairing", "status": "FAIL", "detail": "No saved pairing.",
-                "hint": "Run sudo musegadget pair, then add the device in the Muse app."}
-    if state == config.REJECTED:
-        return {"name": "Pairing", "status": "FAIL", "detail": "The Muse removed this device.",
-                "hint": "Run sudo musegadget pair to set it up again."}
-    if state != config.VALID:
-        return {"name": "Pairing", "status": "FAIL", "detail": "Cannot read whether the Muse removed this device.",
-                "hint": f"Check the state directory: {directory}."}
     return {"name": "Pairing", "status": "OK", "detail": "Device tokens are saved.",
             "hint": "This checks local structure, not whether Muse accepts the tokens."}
 

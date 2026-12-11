@@ -571,15 +571,17 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         # now. Made in the target itself, where others may hold a handle to
         # it, it takes it now only when replacing a file in a directory only
         # its owner can write (a rename, which fails only on errors that undo
-        # the chunk), so it lands readable and runnable; a target whose group
-        # or others may write gets all of it, since whoever that lets change
-        # the bytes first can change the published file anyway. Without
-        # overwrite (a link, refused when the name is taken), or in a sticky
-        # directory others write too (where the rename itself can be refused
-        # for another account's file), it keeps its owner's bits until it is
-        # published, so a write refused there was never readable by others.
+        # the chunk), so it lands readable and runnable; any group or other
+        # write bit comes only once it is published, so a chunk rolled back
+        # and sent again was never writable through a handle opened meanwhile.
+        # Without overwrite (a link, refused when the name is taken), or in a
+        # sticky directory others write too (where the rename itself can be
+        # refused for another account's file), it keeps its owner's bits until
+        # it is published, so a write refused there was never readable by
+        # others.
         sticky = os.fstat(parent).st_mode & 0o022
-        early = mode if record["dir"] or (request.get("overwrite", True) and not sticky) else mode & 0o700
+        early = (mode if record["dir"] else mode & ~0o022 if request.get("overwrite", True) and not sticky
+                 else mode & 0o700)
         os.fchmod(fd, early)
     except OSError as exc:
         _roll_back(directory, record, offset, exc, held)
