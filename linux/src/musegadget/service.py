@@ -404,6 +404,11 @@ class Service:
         except Exception as exc:
             log.warning("session failed: %s: %s", type(exc).__name__, exc)
             outcome = Outcome.CLOSED
+        except BaseException:   # cancelled: a removal already heard is still acted on
+            if heard:
+                self._rejected = pairing
+                forget_owner_of(pairing)
+            raise
         finally:
             self._current = None
             if reporter is not None:
@@ -467,8 +472,10 @@ class Service:
                 "access_token_saved_at": int(time.time()),
             }
             with config.owner_lock():
-                if config.load_json(config.PAIRING_FILE) != pairing:
-                    log.warning("pairing changed while its token rotated; not saving the rotated one")
+                state, current = _pairing_state()
+                if state == UNCLEAR or current != pairing:
+                    log.warning("pairing changed (or couldn't be read) while its token rotated; not saving the "
+                                "rotated one")
                     return None   # the loop reads the pairing there is now
                 config.save_json(config.PAIRING_FILE, rotated)
                 self._pairing_seen = rotated   # the same owner

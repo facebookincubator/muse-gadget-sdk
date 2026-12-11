@@ -230,11 +230,16 @@ class Executor:
         was admitted (by default ADMITTED, set for each session's commands)."""
         if generation is None:
             generation = ADMITTED.get()
+        if generation is None:   # a direct call: admitted now, so a close meanwhile still stops it
+            generation = self.generation
         try:
             if command == "system.run":
                 return self.system_run(params, timeout_ms)
             if command == "file.read":
-                return self.file_op("read", params)
+                result = self.file_op("read", params)
+                if isinstance(result, dict):
+                    result.pop(_NO_REPLY, None)   # the child's bookkeeping, not Muse's
+                return result
             if command == "file.write":
                 # Bounded, so writes queued behind one that hangs give their
                 # command slots back instead of holding every one.
@@ -450,12 +455,10 @@ class Executor:
                         gone.append(replaced)
                     if record is not None:
                         # ... under any spelling: the same name in the same directory
-                        # (a symlinked parent, say), as the child found them.
-                        target = (record.get("parent"), os.path.basename(params["path"]))
-                        for other in [k for k, u in self._uploads.items()
-                                      if (u.get("parent"), os.path.basename(u["path"])) == target]:
-                            # removed through this path: the same directory, as the child found it
-                            gone.append({**self._uploads.pop(other), "path": params["path"]})
+                        # (a symlinked parent, say), as the child found them; once
+                        # published, in any case too (a case-insensitive volume).
+                        gone += self._others(record, params["path"],
+                                             folded=bool(payload.get("complete") or published))
                         if payload.get("complete") is False:   # written in one chunk: nothing to keep
                             self._uploads[key] = {**record, "path": params["path"]}
                         while len(self._uploads) > _MAX_UPLOADS:
@@ -470,7 +473,24 @@ class Executor:
             # without a word, the removal makes sure. Refused before writing
             # (a wrong offset, bad data): it can be sent again.
             self._let_go(key, current, drop=left or not result.get("ok"))
+            if result.get("ok") or published:
+                with self._table:
+                    gone = self._others(current, params["path"], folded=True) \
+                        if self._generation == generation else []
+                self._drop_later(gone)
         return result
+
+    def _others(self, record: dict, path: str, folded: bool) -> list:
+        """Take out (under _table) the writes of the same name in the same
+        directory as ``record``'s, by the child's identity of it; ``folded``,
+        names that differ only in case too. Each is to be removed through
+        ``path``'s directory: that one, as the child found it (a removal
+        finds the files by the record's own names)."""
+        name = os.path.basename(path)
+        same = (lambda other: other.casefold() == name.casefold()) if folded else (lambda other: other == name)
+        keys = [k for k, u in self._uploads.items()
+                if u.get("parent") == record.get("parent") and same(os.path.basename(u["path"]))]
+        return [{**self._uploads.pop(k), "path": path} for k in keys]
 
     def _retire(self, key, generation: int, basename: str) -> None:
         """A final first chunk whose child said nothing may have published: an

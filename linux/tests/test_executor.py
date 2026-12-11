@@ -871,3 +871,45 @@ def test_a_name_left_behind_is_removed_even_when_the_mode_then_fails(ex, tmp_pat
     assert not ex.run("file.write", chunk(target, b"NEW", final=True, overwrite=False))["ok"]
     removed(ex)
     assert not leftovers(tmp_path) and target.stat().st_nlink == 1
+
+
+def test_a_publication_retires_a_write_of_the_name_in_another_case(ex, tmp_path):
+    # On a case-insensitive volume Report.txt and report.txt are one file:
+    # once the replacement is published, the older write can't finish over it.
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
+    late = ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))
+    assert not late["ok"] and (tmp_path / "report.txt").read_bytes() == b"NEW"
+    removed(ex)
+    assert not leftovers(tmp_path)
+
+
+def test_close_stops_a_direct_write_in_flight_from_starting(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    real_options = ex._child_options
+    reached, go = threading.Event(), threading.Event()
+
+    def held_options(*args, **kwargs):   # a one-chunk write, called directly, before its child starts
+        if threading.current_thread() is worker:
+            reached.set()
+            go.wait(10)
+        return real_options(*args, **kwargs)
+    monkeypatch.setattr(ex, "_child_options", held_options)
+    result = []
+    worker = threading.Thread(target=lambda: result.append(ex.run("file.write", chunk(target, final=True))))
+    worker.start()
+    assert reached.wait(10)
+    threading.Timer(0.2, go.set).start()
+    ex.close()
+    worker.join(10)
+    assert not result[0]["ok"] and not target.exists() and not leftovers(tmp_path)
+
+
+def test_a_read_whose_child_said_nothing_returns_no_internal_mark(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(executor.reaper, "run",
+                        lambda args, **kwargs: subprocess.CompletedProcess(args, 1, b"", b"died"))
+    result = ex.run("file.read", {"path": str(tmp_path / "f")})
+    assert not result["ok"] and not [k for k in result if k.startswith("_")]

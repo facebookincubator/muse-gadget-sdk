@@ -1590,6 +1590,58 @@ def test_a_shutdown_racing_a_heard_unpair_still_removes_the_pairing(tmp_path, mo
     assert config.load_json(config.PAIRING_FILE) is None
 
 
+def test_a_cancellation_after_a_heard_unpair_still_removes_the_pairing(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+
+    async def scenario():
+        heard = asyncio.Event()
+
+        class Session:
+            registered_at = None
+
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            async def run(self, stop):
+                self.kwargs["on_unpaired"]()   # link.unpaired decoded ...
+                heard.set()
+                await asyncio.sleep(30)        # ... while the socket closes
+                return Outcome.UNPAIRED
+
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        task = asyncio.ensure_future(service.run())
+        await asyncio.wait_for(heard.wait(), 10)
+        task.cancel()   # cancelled, not stopped
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert config.load_json(config.PAIRING_FILE) is None
+
+
+def test_a_pairing_that_can_t_be_read_after_a_refresh_keeps_the_service_running(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    pairing = config.load_json(config.PAIRING_FILE)
+    real_load = config.load_json
+
+    def denied(name, *args, **kwargs):
+        if name == config.PAIRING_FILE:
+            raise PermissionError(13, "Permission denied")
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(muse_api, "refresh_device_token",
+                        lambda *args: ({"access_token": "new", "refresh_token": "new"}, 200))
+    monkeypatch.setattr(config, "load_json", denied)
+    assert asyncio.run(service._maybe_refresh(pairing, force=True)) is None   # not saved; the loop reads again
+    monkeypatch.setattr(config, "load_json", real_load)
+    assert config.load_json(config.PAIRING_FILE) == pairing
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)
