@@ -260,6 +260,9 @@ static bool s_ble_started = false;
 static atomic_bool s_ota_pending_verify = ATOMIC_VAR_INIT(false);
 static uint32_t s_confirm_generation = 0;
 static uint32_t s_confirm_session_generation = 0;
+// The setup session a failed Wi-Fi join kept for a retry (setup_fail_for_session()), until a retry on it starts
+// (on_provision()): only that retry renews its provisioning window. Under the setup window lock.
+static uint32_t s_retry_session;
 // The setup confirmation's two timeouts (the press window, then the confirmed
 // session's idle limit) are one-shot esp_timers, not tasks that sleep them out:
 // that kept a 4 KB stack parked through every setup.
@@ -1527,6 +1530,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
             setup_window_lock_give();
             return;
         }
+        s_retry_session = session_generation;
         uint32_t generation = advance_confirm_generation_locked();
         setup_window_lock_give();
         start_confirm_timeout(CONFIRM_TO_RETRY, generation,
@@ -2777,13 +2781,19 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
 #endif
-    // Past every refusal, before anything is written, the attempt starts, with
-    // the whole provisioning window from now: a retry after a failed Wi-Fi
-    // join too, which would otherwise run on the failure's, nearly spent (the
-    // idle limit armed then would end it mid-join). A retry refused above
-    // renews nothing, so that limit still ends the session; one whose session
-    // is already gone leaves here, with nothing to put back.
-    if (!link_pairing_extend_provisioning_deadline(session_generation)) goto done;
+    // Past every refusal, before anything is written, a retry after a failed
+    // Wi-Fi join starts with the whole provisioning window from now, not the
+    // failure's, nearly spent (the idle limit armed then would end it
+    // mid-join). Only that retry: a first request got its window as it was
+    // queued, and another request on a session that already set up (a
+    // persistent Link's) keeps what's left of it. A retry refused above renews
+    // nothing, so that limit still ends the session; one whose session is
+    // already gone leaves here, with nothing to put back.
+    setup_window_lock_take();
+    bool retry = session_generation == s_retry_session;
+    if (retry) s_retry_session = 0;
+    setup_window_lock_give();
+    if (retry && !link_pairing_extend_provisioning_deadline(session_generation)) goto done;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // The old setup is kept aside until the commit, so a failure, an
     // abandoned session or a power loss before it leaves the device set up
@@ -4380,7 +4390,8 @@ static void confirm_timeout_task(void *arg) {
 
 // The confirmed session's idle limit ran out (generation, its timer's): true, with the session to end, if that's the
 // current timer and no provisioning request is in progress. An accepted provision_v2, a retry included, keeps the
-// session valid for its own window (link_pairing_mark_provisioning_active()), so the limit never ends one.
+// session valid for its own window (link_pairing_mark_provisioning_active(), and on_provision()'s renewal for a retry),
+// so the limit never ends one.
 static bool confirmed_idle_due(uint32_t generation, uint32_t *session_generation) {
     setup_window_lock_take();
     bool current = s_confirm_generation == generation;

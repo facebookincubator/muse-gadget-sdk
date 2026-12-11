@@ -796,7 +796,7 @@ static void refused_ends_session(void) {
 
 static void fire_confirm_timer(void) {
     assert(test_timer_armed);
-    test_now = test_timer_due + 1000;   // an esp_timer fires at its time or just after
+    if (test_now < test_timer_due + 1000) test_now = test_timer_due + 1000;   // at its time or just after, never earlier
     test_timer_armed = false;
     test_timer_cb(NULL);
 }
@@ -884,6 +884,32 @@ static void setup_retry_refused_at_gate(void) {
     }
 }
 
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A Link whose BLE stays up after setup (CONFIG_HOMEHUB_BLE_PERSISTENT) keeps the session that set it up: another
+// provision_v2 on it after the commit isn't a retry, and keeps what's left of the window (no new 2 minutes).
+static void setup_duplicate_after_commit(void) {
+    accept(true);
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt) && link_pairing_confirm_active_session(test_now));
+    int64_t queued = test_now;
+    uint32_t provisioning = link_pairing_mark_provisioning_active();
+    assert(provisioning && test_provision_starts(provisioning, NULL));
+    test_commits = 0;
+    test_commit_result = true;
+    assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker) && test_commits == 1);
+    test_now = queued + PAIRING_PROVISIONING_TIMEOUT_US - 20 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    assert(test_provision_starts(provisioning, NULL));
+    test_now = queued + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    assert(!link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
+}
+#endif
+
 // The other order: no retry in the 2 minutes after a failed Wi-Fi join ends the session with
 // pairing_confirm_timeout, the log saying no retry came, and a retry after it finds no session.
 static void setup_timeout_without_retry(void) {
@@ -905,6 +931,9 @@ int main(int argc, char **argv) {
             {"setup-retry-before-timeout", setup_retry_before_timeout},
             {"setup-retry-refused-at-gate", setup_retry_refused_at_gate},
             {"setup-timeout-without-retry", setup_timeout_without_retry},
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+            {"setup-duplicate-after-commit", setup_duplicate_after_commit},
+#endif
 #endif
         };
         for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

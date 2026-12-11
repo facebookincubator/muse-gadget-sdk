@@ -443,6 +443,10 @@ static bool standalone_boot(void) {
 @STANDALONE@
     return setup_complete;
 }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {
@@ -702,10 +706,12 @@ int main(void) {
     provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed+committed") && !stops);
     assert_first_setup("session gone");
-    /* Gone before it started: it leaves before the journal, with nothing written or reported. */
+    /* A retry after a failed Wi-Fi join whose session is gone before it starts: it leaves before the journal, with
+     * nothing written or reported. */
     set_up_first(LINK_WIFI_NONE);
+    s_retry_session = 10;
     session_valid = false;
-    assert(!provision_gate(10));
+    assert(!provision_gate(10) && s_retry_session == 0);
     assert(nevents == 0 && !journal_open);
     assert_first_setup("session gone first");
     session_valid = true;

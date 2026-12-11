@@ -191,6 +191,8 @@ static int s_ble_disconnects;
 static void ble_server_disconnect_client(void) { s_ble_disconnects++; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static void advance_confirm_generation_locked(void) {}
 static bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void)) {
     (void)generation; return commit();

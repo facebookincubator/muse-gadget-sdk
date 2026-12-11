@@ -124,7 +124,7 @@ static void ble_server_disconnect_pairing_session(uint32_t generation) {
     test_disconnects++;
     (void)link_pairing_reset_session(generation);
 }
-static uint32_t s_confirm_generation, s_confirm_session_generation;
+static uint32_t s_confirm_generation, s_confirm_session_generation, s_retry_session;
 """ + kinds + """
 static esp_timer_handle_t s_confirm_timer;
 static confirm_to_t s_confirm_to = CONFIRM_TO_NONE;
@@ -313,6 +313,10 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         # A retry the worker refuses (error_operation_in_progress, or a VM key this build can't check) starts nothing:
         # the 2 minutes still end the session.
         self.setup_scenario("setup-retry-refused-at-gate")
+
+    def test_a_request_after_the_commit_is_no_retry(self) -> None:
+        # A persistent Link's setup session after its commit: another provision_v2 keeps what's left of the window.
+        self.scenario("setup-duplicate-after-commit")
 
     def test_no_setup_retry_ends_the_session_saying_so(self) -> None:
         # No retry within the 2 minutes: pairing_confirm_timeout and a disconnect, the log naming the missing retry.

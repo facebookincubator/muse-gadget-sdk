@@ -152,6 +152,8 @@ static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
 }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static void ui_set_status(const char *s) { (void)s; }
 static void ui_set_wifi(const char *s) { (void)s; }
 void led_status_set_state(led_state_t s) { (void)s; }
