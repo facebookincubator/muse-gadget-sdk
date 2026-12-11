@@ -658,18 +658,24 @@ def test_a_continuation_whose_child_dies_without_a_word_leaves_nothing_behind(ex
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
-def test_a_continuation_whose_child_never_started_can_be_sent_again(ex, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [
+    BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable"),   # no process to be had
+    FileNotFoundError(errno.ENOENT, "No such file or directory"),        # the interpreter is gone (an upgrade)
+], ids=["EAGAIN", "ENOENT"])
+def test_a_continuation_whose_child_never_started_can_be_sent_again(ex, tmp_path, monkeypatch, failure):
+    from musegadget import reaper
+
     target = str(tmp_path / "f")
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
-    real = ex._file_op
+    real_execute = reaper.ReapingPopen._execute_child
     armed = [True]
 
-    def no_process(op, params, pass_fds=(), **kwargs):
-        if op == "write" and armed[0]:
+    def cannot_start(self, *args, **kwargs):
+        if armed[0]:
             armed[0] = False
-            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")   # fork failed
-        return real(op, params, pass_fds, **kwargs)
-    monkeypatch.setattr(ex, "_file_op", no_process)
+            raise failure
+        return real_execute(self, *args, **kwargs)
+    monkeypatch.setattr(reaper.ReapingPopen, "_execute_child", cannot_start)
     chunk = {"path": target, "data_b64": "aGk=", "offset": 2, "final": True}
     assert not ex.run("file.write", chunk)["ok"]
     assert ex.run("file.write", chunk)["ok"]   # the same chunk again
@@ -721,22 +727,33 @@ def test_a_release_racing_a_staging_left_final_chunk_disposes_of_the_write_once(
     assert upload not in ex._discards and len(closes) == 1
 
 
-def test_a_stale_write_waiting_to_start_its_child_starts_none(ex, tmp_path):
+def test_a_stale_write_waiting_to_start_its_child_starts_none(ex, tmp_path, monkeypatch):
     # Admitted for the last owner, it waits for the reaper's lock to start
     # its child; the owner changes meanwhile.
     from musegadget import reaper
 
     admitted = ex.generation
-    result = []
-    reaper._lock.acquire()
+    result, waiting = [], threading.Event()
+    real_lock = reaper._lock
+
+    class Watched:
+        def __enter__(self):
+            if threading.current_thread() is worker:
+                waiting.set()   # it reached the lock, past every other check
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+    monkeypatch.setattr(reaper, "_lock", Watched())
+    real_lock.acquire()
     try:
         worker = threading.Thread(target=lambda: result.append(ex.run(
             "file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True}, generation=admitted)))
         worker.start()
-        time.sleep(0.3)   # it is waiting for the lock now
+        assert waiting.wait(10)
         ex.release()
     finally:
-        reaper._lock.release()
+        real_lock.release()
     worker.join(10)
     assert not result[0]["ok"] and not (tmp_path / "f").exists()
 
@@ -752,6 +769,41 @@ def test_a_one_chunk_write_never_shows_its_staging_note(ex, tmp_path, monkeypatc
     monkeypatch.setattr(ex, "_file_op", left)
     done = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True})
     assert done["ok"] and fileops.STAGING_LEFT not in done["payload"]
+
+
+def test_a_write_s_name_doesn_t_depend_on_how_the_service_decodes_it(ex, tmp_path, monkeypatch):
+    # The service decodes file names in another encoding than its children
+    # (LC_ALL=Latin-1 for the service, LANG only for the child): the name
+    # handed back after the first chunk reads differently here.
+    real_handoff = executor._handoff
+
+    def latin1(message, fds, flags):
+        upload = real_handoff(message, fds, flags)
+        if upload is not None:
+            upload.tail = os.fsencode(upload.tail).decode("latin-1")
+        return upload
+    monkeypatch.setattr(executor, "_handoff", latin1)
+    target = str(tmp_path / "café")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["café"]
+    assert (tmp_path / "café").read_bytes() == b"hihi"
+
+
+def test_a_probe_the_service_couldn_t_remove_is_logged(ex, tmp_path, monkeypatch, caplog):
+    real_run = executor.reaper.run
+
+    def with_note(*args, **kwargs):   # the child reports a probe it couldn't remove
+        proc = real_run(*args, **kwargs)
+        data = json.loads(proc.stdout)
+        data[fileops.PROBES_LEFT] = 1
+        proc.stdout = json.dumps(data).encode()
+        return proc
+    monkeypatch.setattr(executor.reaper, "run", with_note)
+    with caplog.at_level("WARNING", logger="musegadget.executor"):
+        done = ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk=", "final": True})
+    assert done["ok"] and fileops.PROBES_LEFT not in done
+    assert "learn its group" in caplog.text
 
 
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):

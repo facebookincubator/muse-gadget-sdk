@@ -116,6 +116,11 @@ class SpawnRefused(RuntimeError):
     """A ReapingPopen's gate said no: no child was started."""
 
 
+class SpawnFailed(OSError):
+    """run() couldn't start the child at all (no process, no interpreter):
+    nothing of it ran."""
+
+
 class ReapingPopen(subprocess.Popen):
     """A Popen whose exit status may already have been reaped and stashed.
 
@@ -183,7 +188,11 @@ def run(*popenargs, timeout=None, check=False, input=None,
         if kwargs.get("stdin") is not None:
             raise ValueError("stdin and input arguments may not both be used.")
         kwargs["stdin"] = subprocess.PIPE
-    with ReapingPopen(*popenargs, gate=gate, **kwargs) as proc:
+    try:
+        proc = ReapingPopen(*popenargs, gate=gate, **kwargs)
+    except OSError as exc:
+        raise SpawnFailed(exc.errno, exc.strerror, exc.filename) from exc
+    with proc:
         try:
             stdout, stderr = proc.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:

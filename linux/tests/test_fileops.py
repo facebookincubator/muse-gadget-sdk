@@ -1483,6 +1483,33 @@ def test_running_out_of_descriptors_for_a_write_leaves_it_to_resume(tmp_path, se
     assert not leftovers(tmp_path)
 
 
+def _create_but_not_delete(monkeypatch):
+    # An ACL that lets this account make files in the target but not remove them.
+    real_unlink = os.unlink
+
+    def refused(path, *args, **kwargs):
+        if str(path).endswith(".probe"):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_unlink(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "unlink", refused)
+
+
+@pytest.mark.skipif(not hasattr(os, "O_TMPFILE"), reason="needs O_TMPFILE")
+def test_learning_the_group_leaves_nothing_where_files_can_t_be_removed(tmp_path, service, monkeypatch):
+    _create_but_not_delete(monkeypatch)
+    for i in range(3):
+        assert service.send(request_for(tmp_path / f"f{i}"))["complete"]
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".probe")]
+
+
+def test_a_named_probe_that_can_t_be_removed_is_reported(tmp_path, service, monkeypatch):
+    monkeypatch.delattr(fileops.os, "O_TMPFILE", raising=False)   # a file system without them
+    monkeypatch.setattr(fileops, "_probes_left", [])
+    _create_but_not_delete(monkeypatch)
+    assert service.send(request_for(tmp_path / "f"))["complete"]
+    assert len(fileops._probes_left) == 1
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

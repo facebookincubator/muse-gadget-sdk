@@ -68,6 +68,10 @@ UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file" (rea
 KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
 STAGING_LEFT = "_staging_left"   # in a published write's payload: its staging directory couldn't be removed
+PROBES_LEFT = "_probes_left"     # in a result: group probes that couldn't be removed (a count)
+
+# Group probes made by this process that couldn't be removed (main() reports them).
+_probes_left: list = []
 
 # A write's own directory in the target's, and its file there: short, fixed
 # names, whatever the target is called.
@@ -163,14 +167,29 @@ def _ours(info: os.stat_result) -> bool:
 def _probe_group(parent: int) -> int:
     """The group a file made in ``parent`` gets here (its setgid, a mount
     that gives files their directory's group, a fixed gid=): read from a
-    throwaway file made there, then removed."""
+    throwaway file made there. An unnamed one (O_TMPFILE) where the file
+    system has them, so nothing is left even where files can be made but not
+    removed; else a named one, then removed (one that can't be is reported)."""
+    tmpfile = getattr(os, "O_TMPFILE", 0)
+    if tmpfile:
+        try:
+            fd = os.open(".", tmpfile | os.O_WRONLY, 0o600, dir_fd=parent)
+        except OSError:
+            pass   # not on this file system (vfat, NFS): a named one, which says why if it fails too
+        else:
+            try:
+                return os.fstat(fd).st_gid
+            finally:
+                os.close(fd)
     name = f".musegadget-{secrets.token_hex(8)}.probe"
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         info = os.fstat(fd)
-        with contextlib.suppress(OSError):
+        try:
             if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == _identity(info):
                 os.unlink(name, dir_fd=parent)
+        except OSError:
+            _probes_left.append(name)
     finally:
         os.close(fd)
     return info.st_gid
@@ -605,7 +624,7 @@ def write(request: dict, upload: object = None, keep=None) -> dict:
     umask = os.umask(0)
     os.umask(umask)
     if offset:
-        return _continue(request, path, offset, data, upload, umask)
+        return _continue(request, path, tail, offset, data, upload, umask)
     if request.get("create_parents"):
         os.makedirs(head, exist_ok=True)
     # Every name below is looked up in this directory, whatever happens to
@@ -717,8 +736,11 @@ def _close(writer: list) -> None:
         os.close(fd)
 
 
-def _continue(request: dict, path: str, offset: int, data: bytes, upload: object, umask: int) -> dict:
-    parent, directory, fd, name, tail = _held(upload)
+def _continue(request: dict, path: str, tail: str, offset: int, data: bytes, upload: object, umask: int) -> dict:
+    # The target's name is the request's, read here as the first chunk read
+    # it, never the one handed back (whose bytes the service may decode in
+    # another encoding).
+    parent, directory, fd, name, _handed_tail = _held(upload)
     writer = [-1]
     try:
         if not _still_ours(directory, fd, name):
@@ -925,6 +947,8 @@ def main() -> int:
         result = {"ok": False, "error": str(exc), RETRY: True}
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
+    if _probes_left:
+        result[PROBES_LEFT] = len(_probes_left)
     json.dump(result, sys.stdout)
     return 0
 

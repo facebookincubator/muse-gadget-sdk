@@ -171,11 +171,9 @@ def _receive(channel: socket.socket, box: list) -> None:
 
 
 def _never_started(exc: BaseException) -> bool:
-    """Whether a failed chunk's child never started (no process or pipe to be
-    had, or its gate refused), so nothing was written."""
-    if isinstance(exc, reaper.SpawnRefused):
-        return True
-    return isinstance(exc, OSError) and exc.errno in (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
+    """Whether a failed chunk's child never started (it couldn't be made, or
+    its gate refused), so nothing was written."""
+    return isinstance(exc, (reaper.SpawnRefused, reaper.SpawnFailed))
 
 
 # Room for the staging name, "/" and any file name a file system allows.
@@ -753,9 +751,12 @@ class Executor:
             capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, gate=gate, **options,
         )
         try:
-            return json.loads(proc.stdout)
+            result = json.loads(proc.stdout)
         except json.JSONDecodeError:
             return error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed")
+        if isinstance(result, dict) and result.pop(fileops.PROBES_LEFT, None):
+            log.warning("a file the write made to learn its group couldn't be removed")
+        return result
 
 
 def _read_available(pipe, deadline: float) -> tuple[bytes, bool]:
