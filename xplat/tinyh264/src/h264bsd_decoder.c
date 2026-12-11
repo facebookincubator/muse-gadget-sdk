@@ -1230,6 +1230,20 @@ static picParamSet_t *CopyPps(const picParamSet_t *src)
     return d;
 }
 
+/* OPT: a kept copy is the same set when everything a restore stores back is:
+ * the activation comparison (h264bsdCompareSeqParamSets) leaves out the VUI's
+ * contents, and with them the DPB size and reordering its bitstream
+ * restriction sets. The parser zeroes a VUI before filling it (all u32). */
+static u32 SameSeqParamSet(seqParamSet_t *a, seqParamSet_t *b)
+{
+    if (a->seqParameterSetId != b->seqParameterSetId ||
+        h264bsdCompareSeqParamSets(a, b) != 0 ||
+        (a->vuiParameters == NULL) != (b->vuiParameters == NULL))
+        return HANTRO_FALSE;
+    return a->vuiParameters == NULL ||
+        memcmp(a->vuiParameters, b->vuiParameters, sizeof(vuiParameters_t)) == 0;
+}
+
 /* OPT: see h264bsd_decoder.h */
 u32 h264bsdKeepParamSets(storage_t *pStorage)
 {
@@ -1248,12 +1262,11 @@ u32 h264bsdKeepParamSets(storage_t *pStorage)
     pStorage->lockProfileIdc = sps->profileIdc;
     pStorage->keptSpsId = sps->seqParameterSetId;
     pStorage->keptPpsId = pps->picParameterSetId;
-    /* A copy of each set that changed since the last ones (an unchanged one
-     * stays), the old copy freed first: without memory for the new one there
-     * is none, so an earlier keyframe's set is neither guarded nor put back. */
-    if (pStorage->goodSps == NULL ||
-        pStorage->goodSps->seqParameterSetId != sps->seqParameterSetId ||
-        h264bsdCompareSeqParamSets(pStorage->goodSps, sps) != 0)
+    /* A copy of each set that changed since the last ones (an unchanged one,
+     * the same in everything a restore puts back, stays), the old copy freed
+     * first: without memory for the new one there is none, so an earlier
+     * keyframe's set is neither guarded nor put back. */
+    if (pStorage->goodSps == NULL || !SameSeqParamSet(pStorage->goodSps, sps))
     {
         FreeSps(&pStorage->goodSps);
         pStorage->goodSps = CopySps(sps);

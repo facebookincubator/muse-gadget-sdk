@@ -73,7 +73,8 @@ them on the 256-stream corpus of "Checking a change" below):
   refused in `h264bsdStoreSeqParamSet`; one that changes the kept one, SPS
   or PPS, only while `h264bsdAllowParamSetChange`, a keyframe's access
   unit), and put them back after an error. A set unchanged since the last
-  keyframe keeps its copy; without memory for a changed one's copy the size
+  keyframe (the same in everything a restore stores, VUI included) keeps its
+  copy; without memory for a changed one's copy the size
   and profile still lock and the keyframe's SPS and PPS ids are still the
   guarded ones (against the sets stored with them), and an earlier keyframe's
   copy is dropped, neither guarding nor put back. `h264bsdDecode` returns an

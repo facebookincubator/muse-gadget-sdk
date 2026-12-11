@@ -361,8 +361,6 @@ static void vp8_progress(void *ctx, const unsigned char *y, const unsigned char 
 }
 #endif
 
-/* The decoder itself: in PSRAM where there is some, like its own memory, and
- * within its reserve (tinyh264_alloc). */
 /* The decoder's own block, in PSRAM where there is some, like its memory. A
  * stream's H.264 decoder's within its reserve (tinyh264_alloc: main SRAM only
  * above its floor); one without a reserve (VP8's, an avatar's) from malloc()
