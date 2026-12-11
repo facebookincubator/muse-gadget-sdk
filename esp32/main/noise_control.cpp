@@ -61,6 +61,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
 #include "session_image_core.h"
@@ -1974,6 +1975,9 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
 }
 
 static char *build_register_json(void) {
+    // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
+    // device, so none goes out (the caller logs it).
+    if (!s_node_id[0]) return NULL;
     char wifi_ssid[sizeof(s_wifi_ssid)];
     copy_wifi_ssid(wifi_ssid, sizeof(wifi_ssid));
 
@@ -3599,6 +3603,11 @@ static session_result_t run_session(stack_monitor_t *stack) {
         s_register_rejected = false;
         s_heartbeat_registered = false;
         char *reg_json = build_register_json();
+        if (!reg_json && !s_node_id[0]) {
+            ESP_LOGE(TAG, "no node id to register with");
+            end_reason = "no node id";
+            goto cleanup;
+        }
         if (!reg_json) {
             ESP_LOGE(TAG, "could not build link.register: int=%u/%u dma=%u/%u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -4425,9 +4434,13 @@ static bool ble_session_begin(ble_link &link, uint32_t id) {
     s_register_acked = false;
     s_register_rejected = false;
     s_heartbeat_registered = false;
+    // The id the stored tokens are for, read again when the last read couldn't (a boot's included): the session
+    // registers once the store reads.
+    if (!s_node_id[0]) noise_ctrl_set_node_id(identity_paired_node_id());
     char *reg_json = build_register_json();
     if (!reg_json) {
-        ESP_LOGE(MG_SESSION_TAG, "device session: could not build link.register");
+        ESP_LOGE(MG_SESSION_TAG, "device session: %s", s_node_id[0] ? "could not build link.register"
+                                                                  : "no node id to register with");
         return false;
     }
     link.control_tx = {reg_json, strlen(reg_json), 0, false, link.session_generation};
@@ -5183,9 +5196,9 @@ extern "C" void noise_ctrl_set_power_save(bool on) {
 }
 
 extern "C" void noise_ctrl_set_node_id(const char *node_id) {
-    if (!node_id || !*node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
-    // Changes only when a setup commits (stores new credentials); a
-    // registration then follows.
+    if (!node_id || strncmp(s_node_id, node_id, sizeof(s_node_id)) == 0) return;
+    // Changes when a setup commits (stores new credentials), a registration then following, or to "" while the
+    // id the credentials are for can't be read (none registers).
     snprintf(s_node_id, sizeof(s_node_id), "%s", node_id);
 }
 
