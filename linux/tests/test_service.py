@@ -766,6 +766,14 @@ def _never_the_host_s_state(tmp_path_factory, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path_factory.mktemp("state")))
 
 
+def _stop_cleaner(service) -> None:
+    """A cleanup worker a test started outside run(): it finishes and stops."""
+    if service._cleaner is not None:
+        service._cleanups.put(None)
+        service._cleaner.join(10)
+        assert not service._cleaner.is_alive()
+
+
 def test_the_service_tests_never_read_the_host_s_state(tmp_path_factory):
     assert config.state_dir().is_relative_to(tmp_path_factory.getbasetemp())
 
@@ -1361,7 +1369,7 @@ def test_a_revocation_ends_the_session_s_writes_even_if_its_cleanup_couldn_t_rea
     monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
     monkeypatch.setattr(config, "load_json", unreadable)
     asyncio.run(service._maybe_refresh(pairing, force=True))
-    service._cleanups.join()   # its cleanup tried with the read failing
+    _stop_cleaner(service)   # its cleanup tried with the read failing
     monkeypatch.setattr(config, "load_json", real_load)   # reads recover; the pairing is still on disk
     assert config.load_json(config.PAIRING_FILE) == pairing
     done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
@@ -2344,8 +2352,7 @@ def test_a_cancel_during_the_executor_s_hook_after_a_401_still_marks_the_pairing
         return service
 
     service = asyncio.run(asyncio.wait_for(scenario(), 30))
-    if service._cleaner is not None:
-        service._cleanups.join()
+    _stop_cleaner(service)
     assert config.pairing_state() == (config.REJECTED, pairing)   # what a fresh start reads
 
 

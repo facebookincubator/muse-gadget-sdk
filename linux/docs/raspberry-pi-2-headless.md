@@ -126,18 +126,22 @@ sudo musegadget info                    # paired: yes
 
 ## Move the pairing to the Pi
 
-On the Pi, pull the state files (with the removal mark, `rejected.json`, if
-there is one) and restart the service:
+On the Pi, stop the service, pull the state files (with the removal mark,
+`rejected.json`, if there is one) into a fresh root-only directory, check them
+there, then install them and start the service:
 
 ```sh
+sudo systemctl stop musegadget
+tmp=$(sudo mktemp -d)
 ssh USER@PAIRING-HOST "sudo sh -c 'cd /var/lib/musegadget && exec tar -cf - identity.json pairing.json sdk_token \$(ls rejected.json 2>/dev/null)'" \
-  | sudo tar -C /var/lib/musegadget -xf - \
-  && sudo sh -c 'cd /var/lib/musegadget && test -s identity.json && test -s pairing.json && test -s sdk_token' \
-  && sudo systemctl restart musegadget
+  | sudo tar -C "$tmp" -xf - \
+  && sudo sh -c "cd '$tmp' && test -s identity.json && test -s pairing.json && test -s sdk_token && install -m 0600 ./*.json sdk_token /var/lib/musegadget/" \
+  && sudo systemctl start musegadget
+sudo rm -rf "$tmp"
 ```
 
-Run as root, the extract keeps `0600 root:root` inside a `0700` directory, and
-no archive is left behind. Both `ssh ... sudo tar` pipelines run sudo on the
+Run as root, the files stay `0600 root:root` inside `0700` directories, and
+no archive is left behind; a copy that fails or misses a file installs nothing. Both `ssh ... sudo tar` pipelines run sudo on the
 remote host without a terminal, so they need passwordless sudo there.
 
 A community script that does the same transfer with extra checks (token

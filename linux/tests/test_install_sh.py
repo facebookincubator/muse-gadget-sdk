@@ -474,6 +474,34 @@ def test_content_that_isn_t_a_pairing_is_paired_again_without_force(tmp_path):
     assert calls.read_text().split() == ["pair"]
 
 
+def test_an_older_package_s_pairing_without_a_node_id_is_paired_again_with_force(tmp_path):
+    # --from a wheel from before config.pairing_state(): main's rule.
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text(f"""#!{sys.executable}
+import sys, types
+from musegadget import config as current
+older = types.ModuleType("musegadget.config")
+older.pairing_problem = current.pairing_problem
+import musegadget
+musegadget.config = older
+sys.modules["musegadget.config"] = older
+args = sys.argv[1:]
+code = args[args.index("-c") + 1]
+sys.argv = ["-c", *args[args.index("-c") + 2:]]
+exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
+""")
+    (venv / "python").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1}')
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
+              'NO_PAIR=1; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "musegadget pair --force" in result.stdout + result.stderr
+
+
 def test_every_python_the_installer_runs_is_isolated():
     """Each Python the installer runs as root ignores the current directory
     and the environment (-I), so a module planted there never runs as root."""

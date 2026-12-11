@@ -1183,11 +1183,17 @@ pair() {
         # since is left alone; a record the service won't use (from before
         # pairings named their node id), 3: paired again with --force; one
         # that can't be read, or a check that can't run, 2: left to the service.
-        as_root "$VENV/bin/python" -I -c 'import sys
+        # An older package without pairing_state() goes by pairing_problem().
+        as_root "$VENV/bin/python" -I -c 'import json, sys
 from pathlib import Path
 try:
     from musegadget import config
+    if not hasattr(config, "pairing_state"):
+        saved = json.loads(Path(sys.argv[1], "pairing.json").read_text(encoding="utf-8"))
+        sys.exit(3 if config.pairing_problem(saved) is not None else 0)
     state, record = config.pairing_state(Path(sys.argv[1]))
+except ValueError:
+    sys.exit(3)
 except Exception:
     sys.exit(2)
 sys.exit(4 if state == config.INVALID and record is None else
