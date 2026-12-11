@@ -83,18 +83,28 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
-def _still(pairing: dict) -> bool:
-    """Whether the saved pairing is still this one. One that can't be read
-    counts as unchanged: nothing changes on a failed read, and it is read
-    again after the wait."""
+GONE, VALID, UNCLEAR = "gone", "valid", "unclear"
+
+
+def _pairing_state() -> tuple[str, dict | None]:
+    """The saved pairing, classified one way for every reader: (VALID, the
+    pairing); (GONE, None) when it is confirmed absent; (UNCLEAR, the record
+    or None) when it can't be told: a failed read, a partial write, a record
+    that isn't a pairing. An unclear read changes nothing."""
     try:
-        current = config.load_json(config.PAIRING_FILE)
-    except OSError as exc:
-        log.warning("couldn't read the pairing (%s); trying again", type(exc).__name__)
-        return True
-    if current is None and not _pairing_gone():   # there, but not read (an I/O error): unchanged
-        return True
-    return current == pairing
+        pairing = config.load_json(config.PAIRING_FILE)
+    except OSError:
+        return UNCLEAR, None
+    if pairing is None:
+        return (GONE, None) if _pairing_gone() else (UNCLEAR, None)
+    return (VALID, pairing) if config.pairing_problem(pairing) is None else (UNCLEAR, pairing)
+
+
+def _still(pairing: dict) -> bool:
+    """Whether the saved pairing is still this one; an unclear read counts as
+    unchanged, and it is read again after the wait."""
+    state, current = _pairing_state()
+    return state == UNCLEAR or current == pairing
 
 
 def _pairing_gone() -> bool:
@@ -191,29 +201,27 @@ class Service:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
-            try:
-                pairing = config.load_json(config.PAIRING_FILE)
-            except OSError as exc:   # can't tell now: nothing changes, and it is read again
-                log.warning("couldn't read the pairing (%s); trying again", type(exc).__name__)
-                await self._sleep(UNPAIRED_POLL_S)
-                continue
+            state, pairing = _pairing_state()
             # Another owner only when the pairing is gone or a valid one names
-            # another: a read that failed (an I/O error, a partial write) or
-            # a record that isn't a pairing changes nothing.
-            if pairing != self._pairing_seen and (
-                    (pairing is None and _pairing_gone())
-                    or (pairing is not None and config.pairing_problem(pairing) is None)):
+            # another: an unclear read changes nothing.
+            if state != UNCLEAR and pairing != self._pairing_seen:
                 if self._pairing_seen is not _UNSEEN:
                     # Paired after being unpaired too: a write an old command
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
             if self._rejected is not None:
-                if pairing == self._rejected:
-                    forget_owner_of(pairing)   # once more; until it goes, nothing connects with it
+                if state == GONE or (state == VALID and pairing != self._rejected):
+                    self._rejected = None
+                else:   # still the removed one, or can't tell: cleaned up again, never connected with
+                    if pairing == self._rejected:
+                        forget_owner_of(pairing)
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
-                self._rejected = None
+            if state == UNCLEAR and pairing is None:
+                log.warning("couldn't read the pairing; trying again")
+                await self._sleep(UNPAIRED_POLL_S)
+                continue
             if not pairing:
                 log.info("not paired; run `musegadget pair` to set up")
                 await self._sleep(UNPAIRED_POLL_S)
@@ -336,17 +344,16 @@ class Service:
             return True
         try:
             with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
-                pairing = config.load_json(config.PAIRING_FILE)
+                state, pairing = _pairing_state()
                 seen = self._pairing_seen
-                gone = pairing is None and _pairing_gone()
-        except OSError:   # held elsewhere, or unreadable: can't tell now, refused to be sent again
+        except OSError:   # held elsewhere: can't tell now, refused to be sent again
+            return False
+        if state == UNCLEAR:   # refused for now, the write kept
             return False
         if pairing == seen:
             return True
-        if gone or (pairing is not None and config.pairing_problem(pairing) is None):
-            self.executor.release(admitted)
-            return False
-        return False   # unreadable, or not a pairing: refused for now, the write kept
+        self.executor.release(admitted)   # gone, or another owner's
+        return False
 
     def _unpaired_hook(self, generation):
         """For a session admitted at ``generation``: once the Muse says it
@@ -372,6 +379,12 @@ class Service:
 
     async def _session(self, vm: dict, pairing: dict) -> tuple[Outcome, float]:
         generation = self._executor_generation()
+        release, heard = self._unpaired_hook(generation), []
+
+        def on_unpaired():
+            heard.append(True)
+            if release is not None:
+                release()
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=vm["vm_id"] or vm["vm_name"],
@@ -379,7 +392,7 @@ class Service:
             device=self.describe(),
             run_command=self._bound_run_command(generation),
             invoke_slots=self._invoke_slots,
-            on_unpaired=self._unpaired_hook(generation),
+            on_unpaired=on_unpaired,
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()
@@ -396,6 +409,8 @@ class Service:
             if reporter is not None:
                 reporter.cancel()
                 await asyncio.gather(reporter, return_exceptions=True)
+        if heard:   # even if a shutdown ended the session first: the removal is cleaned up
+            outcome = Outcome.UNPAIRED
         lasted = time.monotonic() - (session.registered_at or time.monotonic())
         log.info("session ended: %s after %.0fs", outcome.value, time.monotonic() - started)
         return outcome, lasted

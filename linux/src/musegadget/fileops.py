@@ -100,9 +100,10 @@ class NotWritten(FileOpError):
 class Published(FileOpError):
     """The write was published, then something after it failed."""
 
-    def __init__(self, message: str, record: dict):
+    def __init__(self, message: str, record: dict, left: bool = False):
         super().__init__(message)
         self.record = record
+        self.left = left   # its own name couldn't be removed either
 
 
 class _Unsure(Exception):
@@ -481,7 +482,8 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             if named == _identity(os.fstat(fd)):
                 os.fchmod(fd, mode)
         except OSError as exc:
-            raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record) from None
+            raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record, left) \
+                from None
     if record["dir"]:
         try:
             _rmdir(parent, record["dir"], record["sub"])
@@ -730,6 +732,8 @@ def main() -> int:
         result = {"ok": False, "error": str(exc), MAYBE: True, UPLOAD: exc.record}
     except Published as exc:
         result = {"ok": False, "error": str(exc), PUBLISHED: True, UPLOAD: exc.record}
+        if exc.left:
+            result[LEFT] = True
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
     json.dump(result, sys.stdout)

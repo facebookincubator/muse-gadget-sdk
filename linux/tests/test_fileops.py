@@ -1011,6 +1011,34 @@ def test_a_reserved_rename_that_took_effect_unseen_can_t_be_told(tmp_path, monke
     assert (tmp_path / "new").read_bytes() == b"contents"
 
 
+def test_the_child_reports_a_name_left_behind_with_a_failed_mode(tmp_path, monkeypatch, capsys, umask022):
+    import io
+
+    real_unlink, real_stat, real_link = os.unlink, os.stat, os.link
+    linked = []
+
+    def link(*args, **kwargs):
+        linked.append(True)
+        return real_link(*args, **kwargs)
+
+    def stuck(path, *args, dir_fd=None, **kwargs):
+        if linked and str(path).startswith(".musegadget-"):   # its own name won't go
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+
+    def eio_on_target(path, *args, **kwargs):   # nor can the target be looked at for its mode
+        if linked and path == "new":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", link)
+    monkeypatch.setattr(fileops.os, "unlink", stuck)
+    monkeypatch.setattr(fileops.os, "stat", eio_on_target)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"op": "write", **request_for(tmp_path / "new")})))
+    assert fileops.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result[fileops.PUBLISHED] and result[fileops.LEFT]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

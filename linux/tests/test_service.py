@@ -1514,6 +1514,82 @@ def test_a_pairing_there_but_not_read_counts_as_unchanged(tmp_path, monkeypatch)
     assert service_module._still(pairing)
 
 
+@pytest.mark.parametrize("unclear", ["unreadable", "partial", "not a pairing"])
+def test_a_removed_pairing_stays_rejected_through_a_read_that_can_t_tell(tmp_path, monkeypatch, unclear):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    path = config.state_dir() / config.PAIRING_FILE
+    real_load = config.load_json
+    sessions, sleeps = [], []
+
+    def read_only(*args, **kwargs):   # the state mount is read-only: the pairing can't go
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    def as_eio(name, *args, **kwargs):   # load_json reads an I/O error as nothing
+        return None if name == config.PAIRING_FILE else real_load(name, *args, **kwargs)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def session(vm, current):
+            sessions.append(current)
+            return Outcome.UNPAIRED, 0.0   # the Muse removed the device
+
+        async def sleep(delay):
+            sleeps.append(delay)
+            if len(sleeps) == 1:   # the next read can't tell
+                if unclear == "unreadable":
+                    monkeypatch.setattr(config, "load_json", as_eio)
+                else:
+                    path.write_text('{"access_token": "a"' if unclear == "partial" else '{"x": 1}')
+            elif len(sleeps) == 2:   # reads recover: the same removed pairing
+                monkeypatch.setattr(config, "load_json", real_load)
+                path.write_text(json.dumps(pairing))
+            elif len(sleeps) >= 3:
+                service.stop()
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        monkeypatch.setattr(config, "forget_owner", read_only)
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert len(sessions) == 1   # never connected with again
+
+
+def test_a_shutdown_racing_a_heard_unpair_still_removes_the_pairing(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            self.kwargs["on_unpaired"]()   # link.unpaired decoded ...
+            service.stop()                 # ... as the service is stopped
+            return Outcome.STOPPED
+
+    async def scenario():
+        nonlocal service
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    service = None
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert config.load_json(config.PAIRING_FILE) is None
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

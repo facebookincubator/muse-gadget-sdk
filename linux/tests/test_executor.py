@@ -834,3 +834,40 @@ def test_a_write_retired_after_its_directory_link_moved_is_removed_where_it_is(e
     assert ex.run("file.write", chunk(a / "f", b"NEW", final=True))["ok"]   # replaced where it is
     removed(ex)
     assert not leftovers(a) and (a / "f").read_bytes() == b"NEW"
+
+
+def test_an_unheard_replacement_retires_a_write_of_the_name_in_another_case(ex, tmp_path, monkeypatch):
+    # On a case-insensitive volume Report.txt and report.txt are one file.
+    import subprocess
+
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            raise subprocess.TimeoutExpired("write", 60)
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(tmp_path / "report.txt", b"NEW", final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    assert not ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
+
+
+def test_a_name_left_behind_is_removed_even_when_the_mode_then_fails(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    real = ex.file_op
+    left = fileops.LEFT
+
+    def left_then_mode_failed(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write":   # its own name's unlink failed, then its mode: as the child reports it
+            record = result["payload"].pop(fileops.UPLOAD)
+            os.link(target, tmp_path / record["name"])
+            return {"ok": False, "error": "published, but couldn't give it its mode (OSError)",
+                    fileops.PUBLISHED: True, fileops.UPLOAD: record, left: True}
+        return result
+    monkeypatch.setattr(ex, "file_op", left_then_mode_failed)
+    assert not ex.run("file.write", chunk(target, b"NEW", final=True, overwrite=False))["ok"]
+    removed(ex)
+    assert not leftovers(tmp_path) and target.stat().st_nlink == 1

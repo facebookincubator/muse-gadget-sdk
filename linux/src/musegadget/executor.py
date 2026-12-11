@@ -436,7 +436,7 @@ class Executor:
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
         payload = payload if isinstance(payload, dict) else {}
-        left = payload.pop(fileops.LEFT, False)   # published, but its own name is still there
+        left = payload.pop(fileops.LEFT, False) or result.pop(fileops.LEFT, False)   # published; its own name stays
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
             if params.get("final"):
@@ -480,8 +480,8 @@ class Executor:
         with self._table:
             if self._generation != generation:
                 return
-            old = [self._uploads.pop(k) for k, u in list(self._uploads.items())
-                   if k == key or os.path.basename(u["path"]) == basename]
+            old = [self._uploads.pop(k) for k, u in list(self._uploads.items())   # case-insensitive volumes too
+                   if k == key or os.path.basename(u["path"]).casefold() == basename.casefold()]
         self._drop_later(old)
 
     def _let_go(self, key, upload: dict, drop: bool = True) -> None:
