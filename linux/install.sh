@@ -141,6 +141,7 @@ Usage: install.sh [options]
   -h, --help        Show this help.
 
 On macOS it installs a LaunchDaemon the same way; --proxy is Linux only.
+Your Muse lists the device under this computer's hostname.
 EOF
 }
 
