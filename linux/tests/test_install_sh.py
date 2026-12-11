@@ -2444,10 +2444,11 @@ def in_a_terminal(script, answers):
             break
         output += data.decode(errors="replace").replace("\r\n", "\n")
     os.close(fd)   # hangs up on a script still waiting for a reply it won't get
-    if os.waitpid(pid, os.WNOHANG) == (0, 0):
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if not done:
         os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-    return subprocess.CompletedProcess(script, 0, output, output)
+        status = os.waitpid(pid, 0)[1]
+    return subprocess.CompletedProcess(script, os.waitstatus_to_exitcode(status), output, output)
 
 
 MAC_HOME = "Library/Application Support/musegadget"   # under HOME
@@ -2455,7 +2456,8 @@ MAC_TOKEN = "mgst_" + "A" * 42 + "w"
 # config's SDK token functions, over a file standing in for the Keychain item.
 KEYCHAIN = {"musegadget/config.py": """import os, re
 ITEM = os.path.join(os.environ["MARKS"], "item")
-open(os.path.join(os.environ["MARKS"], "state_dir"), "a").write(os.environ.get("MUSEGADGET_STATE_DIR", "-") + "\\n")
+open(os.path.join(os.environ["MARKS"], "settings"), "a").write(" ".join(
+    os.environ.get(name, "-") for name in ("MUSEGADGET_STATE_DIR", "MUSEGADGET_CUSTOM_SERVER_HOSTS")) + "\\n")
 def sdk_token():
     return open(ITEM).read().strip() if os.path.exists(ITEM) else None
 def save_sdk_token(token):
@@ -2475,7 +2477,8 @@ RUN_AGENT = """
 def test_a_mac_installs_in_the_users_own_account_as_a_launch_agent_with_no_sudo(tmp_path):
     wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
     result = run_mac(tmp_path, ["--yes", "--from", str(wheel)],
-                     before=f'echo {MAC_TOKEN} > "$MARKS/item"; export MUSEGADGET_STATE_DIR="$HOME/elsewhere"',
+                     before=f'echo {MAC_TOKEN} > "$MARKS/item"; export MUSEGADGET_STATE_DIR="$HOME/elsewhere" '
+                            'MUSEGADGET_CUSTOM_SERVER_HOSTS=1',
                      after=RUN_AGENT)
     home = tmp_path / "home"
     program, log = f"{home}/{MAC_HOME}/venv/bin/musegadget", f"{home}/Library/Logs/musegadget.log"
@@ -2489,8 +2492,8 @@ def test_a_mac_installs_in_the_users_own_account_as_a_launch_agent_with_no_sudo(
     # The identity is made once, before the agent and pairing could both make it.
     assert ran(result, "musegadget") == ["musegadget info", "musegadget pair", "musegadget info", "musegadget run"]
     assert "agent program ran" in result.stdout and ran(result, "sudo") == []
-    # The agent doesn't get this shell's MUSEGADGET_STATE_DIR, so what the installer runs doesn't either.
-    assert set(ran(result, "state_dir")) == {"-"}
+    # The agent doesn't get this shell's musegadget settings, so what the installer runs doesn't either.
+    assert set(ran(result, "settings")) == {"- -"}
 
 
 @needs_a_user
@@ -2510,6 +2513,16 @@ def test_a_mac_install_without_a_valid_token_after_three_tries_stops_before_pair
         ("Continue?", "y"), ("SDK token", ""), ("SDK token", "nope"), ("SDK token", "0513bfaa")])
     assert "not installed" in result.stdout and "no SDK token, so no pairing" in result.stdout
     assert "musegadget pair" not in ran(result, "musegadget") and not (tmp_path / "marks" / "item").exists()
+
+
+@needs_a_user
+def test_a_mac_install_keeps_the_saved_token_only_on_enter(tmp_path):
+    old = "mgst_" + "B" * 42 + "w"
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
+    result = run_mac(tmp_path, ["--from", str(wheel)], before=f'echo {old} > "$MARKS/item"', answers=[
+        ("Continue?", "y"), ("Enter to keep", "nope"), ("Enter to keep", "nope"), ("Enter to keep", "0513bfaa")])
+    assert "no SDK token, so no pairing" in result.stdout and "musegadget pair" not in ran(result, "musegadget")
+    assert (tmp_path / "marks" / "item").read_text().strip() == old
 
 
 @needs_a_user
@@ -2625,7 +2638,7 @@ ln -s /bin/true "$HOME/.local/bin/musegadget"   # someone else's, now
     assert not (home / "Library/Logs/musegadget.log").exists() and not (home / "T/musegadget").exists()
     assert os.readlink(home / ".local/bin/musegadget") == "/bin/true"   # theirs, left alone
     assert f"bootout gui/{os.getuid()}/musegadget" in ran(result, "launchctl")
-    assert "delete-generic-password -s musegadget -a sdk_token" in ran(result, "security")
+    assert "delete-generic-password -s musegadget -a sdk_token login.keychain" in ran(result, "security")
     assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil") and ran(result, "sudo") == []
 
 
@@ -2659,4 +2672,3 @@ set +e; (set -e; main --uninstall --purge); set -e""")
 def test_the_linux_installer_needs_no_home():
     result = subprocess.run(["env", "-u", "HOME", "bash", str(INSTALL_SH), "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "Usage:" in result.stdout, result.stderr
-

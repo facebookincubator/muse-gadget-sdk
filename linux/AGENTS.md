@@ -245,8 +245,8 @@ never has a command's parameters, output or error message.
   input, never on a command line or in a file. The installer asks for it with
   a hidden prompt. A `MUSEGADGET_STATE_DIR` other than the default keeps a
   file there, as on Linux. The installer's `as_root` drops this shell's
-  `MUSEGADGET_*` settings, as sudo does on Linux, since the agent doesn't
-  have them.
+  `MUSEGADGET_*` settings, as sudo does on Linux, since the agent doesn't have
+  them.
 - `macos_main` reuses the Linux steps that fit (`resolve_source`,
   `check_trust_store_before_downloads`, `check_trust_store`, `pair`, with
   `as_root` running commands as the user); the trust check reads keys without

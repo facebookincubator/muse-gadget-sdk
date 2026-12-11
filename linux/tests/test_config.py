@@ -293,8 +293,10 @@ def keychain(tmp_path, monkeypatch):
     security.write_text(f"""#!/bin/sh
 echo "$*" >> {argv}
 case "$1" in
-    find-generic-password) [ "$*" = "find-generic-password -s musegadget -a sdk_token -w" ] && cat {item} 2>/dev/null || exit 44 ;;
-    -i) read -r command && echo "${{command##* }}" > {item} ;;
+    find-generic-password) [ "$*" = "find-generic-password -s musegadget -a sdk_token -w login.keychain" ] &&
+        cat {item} 2>/dev/null || exit 44 ;;
+    -i) read -r command && echo "$command" | sed 's/mgst_[^ ]*/TOKEN/' >> {argv} && set -- $command && shift 7 &&
+        echo "$1" > {item} ;;
 esac
 """)
     security.chmod(0o755)
@@ -308,6 +310,7 @@ def test_on_a_mac_the_sdk_token_goes_into_the_login_keychain_by_its_input_alone(
     config.save_sdk_token(TOKEN)
     assert config.sdk_token() == TOKEN and item.read_text().strip() == TOKEN
     assert TOKEN not in argv.read_text()   # never on a command line
+    assert "add-generic-password -U -s musegadget -a sdk_token -w TOKEN login.keychain" in argv.read_text()
     assert [p.name for p in tmp_path.iterdir() if p.is_file() and TOKEN in p.read_text()] == ["item"]
 
 

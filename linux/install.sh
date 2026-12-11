@@ -1732,9 +1732,15 @@ macos_main() {
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
     [ -z "$RUN_AS" ] || die "on a Mac, Muse's commands run as you: --run-as isn't supported."
     [ -z "$SDK_TOKEN" ] || die "on a Mac, the installer asks for the SDK token and keeps it in your login Keychain: don't pass --sdk-token."
-    # Everything here runs as you, without this shell's musegadget settings (as sudo drops them on Linux): the
+    # Everything here runs as you, without this shell's MUSEGADGET_* settings (as sudo drops them on Linux): the
     # agent doesn't have them.
-    as_root() { env -u MUSEGADGET_STATE_DIR -u MUSEGADGET_SOCKET -u MUSEGADGET_SDK_TOKEN "$@"; }
+    as_root() {
+        local name unset=()
+        for name in $(compgen -e); do
+            if [[ $name == MUSEGADGET_* ]]; then unset+=(-u "$name"); fi
+        done
+        env ${unset[@]+"${unset[@]}"} "$@"
+    }
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
@@ -1745,7 +1751,7 @@ macos_main() {
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             # 44: there was none.
-            security delete-generic-password -s musegadget -a sdk_token >/dev/null 2>&1 || [ $? = 44 ] ||
+            security delete-generic-password -s musegadget -a sdk_token login.keychain >/dev/null 2>&1 || [ $? = 44 ] ||
                 warn "couldn't remove the SDK token from your login Keychain: delete its musegadget item in Keychain Access."
             rm -rf -- "$PREFIX"
             say "Removed the device identity, pairing and SDK token too. Remove the device in the Muse app as well."
@@ -1858,7 +1864,7 @@ for _ in range(3):
         sys.exit(0)
     except (OSError, ValueError) as exc:
         print(f"warning: {exc}.", file=sys.stderr)
-sys.exit(1)' "$hint" "$keep" || [ -n "$keep" ]
+sys.exit(1)' "$hint" "$keep"
 }
 
 # pip as the Linux installer runs uv (run_uv): from /, in the installer's work

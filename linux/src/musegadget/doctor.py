@@ -41,13 +41,13 @@ def check_pairing(directory: Path) -> CheckResult:
         saved: object = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"name": "Pairing", "status": "FAIL", "detail": "No saved pairing.",
-                "hint": "Run sudo musegadget pair, then add the device in the Muse app."}
+                "hint": f"Run {_MUSEGADGET} pair, then add the device in the Muse app."}
     except PermissionError:
         return {"name": "Pairing", "status": "FAIL", "detail": "Cannot read saved pairing.",
                 "hint": "Run sudo musegadget doctor to read the root-owned state directory."}
     except ValueError:
         return {"name": "Pairing", "status": "FAIL", "detail": "Saved pairing is not valid JSON.",
-                "hint": "Run sudo musegadget pair --force to pair again."}
+                "hint": f"Run {_MUSEGADGET} pair --force to pair again."}
     except OSError as exc:
         return {"name": "Pairing", "status": "FAIL",
                 "detail": f"Cannot read saved pairing (OS error {exc.errno}).",
@@ -55,9 +55,13 @@ def check_pairing(directory: Path) -> CheckResult:
     problem = config.pairing_problem(saved)
     if problem is not None:
         return {"name": "Pairing", "status": "FAIL", "detail": problem,
-                "hint": "Run sudo musegadget pair --force to pair again."}
+                "hint": f"Run {_MUSEGADGET} pair --force to pair again."}
     return {"name": "Pairing", "status": "OK", "detail": "Device tokens are saved.",
             "hint": "This checks local structure, not whether Muse accepts the tokens."}
+
+
+# A Mac runs it in the user's own account.
+_MUSEGADGET = "musegadget" if platform.system() == "Darwin" else "sudo musegadget"
 
 
 def check_sdk_token(directory: Path) -> CheckResult:

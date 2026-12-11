@@ -35,6 +35,7 @@ DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 # A Mac runs musegadget in the user's own account (install.sh's PREFIX), its SDK token in the login Keychain.
 MACOS_HOME = Path(os.path.expanduser("~/Library/Application Support/musegadget"))
 KEYCHAIN_SERVICE = "musegadget"
+KEYCHAIN = "login.keychain"   # the user's login keychain, whichever is the default
 SECURITY = "/usr/bin/security"
 if sys.platform == "darwin":
     # In the user's own temporary directory (_CS_DARWIN_USER_TEMP_DIR), whose path is short whatever the home's.
@@ -98,7 +99,7 @@ def sdk_token(directory: Path | None = None) -> str | None:
     if not token and sdk_token_in_keychain(directory):
         try:
             found = subprocess.run([SECURITY, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", SDK_TOKEN_FILE,
-                                    "-w"], capture_output=True, text=True, timeout=30)
+                                    "-w", KEYCHAIN], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return None
         token = found.stdout if found.returncode == 0 else ""
@@ -129,7 +130,7 @@ def save_sdk_token(token: str, directory: Path | None = None) -> None:
         # security reads the command, token and all, from its input.
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run([SECURITY, "-i"], input=f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a "
-                           f"{SDK_TOKEN_FILE} -w {token}\n", capture_output=True, text=True, timeout=30)
+                           f"{SDK_TOKEN_FILE} -w {token} {KEYCHAIN}\n", capture_output=True, text=True, timeout=30)
         if sdk_token(directory) != token:
             raise OSError("couldn't save the SDK token in the login Keychain")
         return

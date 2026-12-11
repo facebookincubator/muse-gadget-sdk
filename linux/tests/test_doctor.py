@@ -16,6 +16,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import platform
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -403,3 +404,9 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
     results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
     assert [result["status"] for result in results] == ["FAIL", "OK", "FAIL", "WARN", "OK", "OK"]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="a Mac's hint")
+def test_an_unpaired_mac_is_told_to_pair_without_sudo(tmp_path: Path) -> None:
+    assert doctor.check_pairing(tmp_path)["hint"].startswith("Run musegadget pair")
+
