@@ -233,15 +233,12 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, 
 def save_pairing(record: dict, directory: Path | None = None) -> None:
     """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
     unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner. A removed
-    pairing's mark goes only once the new pairing is saved."""
+    pairing's mark stays: it names only that pairing, and goes with the next owner sweep."""
     directory = directory or state_dir()
     with owner_lock(directory):
         if _owned(directory):
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
-        if _owned(directory):   # elsewhere the file isn't this package's
-            with contextlib.suppress(OSError):   # a stale mark names the old pairing, never this one
-                delete_json(REJECTED_FILE, directory)
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
@@ -276,7 +273,7 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
     None) for content that was read but isn't a JSON object (empty, partial); (UNCLEAR, the record or None)
     when it can't be told: a failed read, a mark that can't be read.
     Only REJECTED is reason to remove anything. The mark is read first: cleanup removes the pairing before
-    it, and a new pairing is saved before it goes, so a matching mark is never missed."""
+    it, so a matching mark is never missed."""
     directory = directory or state_dir()
     mark = _mark(directory)
     try:

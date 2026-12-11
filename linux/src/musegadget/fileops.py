@@ -510,7 +510,7 @@ def _aliases(tail: str, verdicts: dict, before: dict | None = None, folds: bool 
     """The names the filesystem takes for this write's: the same entry, or one
     that can't be told, under a name that folds to this one (a file moved onto
     another write's name isn't that write's); on a directory that keeps names
-    differing in case apart (``folds`` False), none that differs in ASCII case
+    differing in case apart (``folds`` False), none that differs in case
     alone. With ``before`` (the verdicts before publishing), one found
     different there stays different, one found the same stays the same, and
     only what couldn't be told then goes by ``verdicts``."""
@@ -520,7 +520,7 @@ def _aliases(tail: str, verdicts: dict, before: dict | None = None, folds: bool 
         for name in dict.fromkeys([*before, *verdicts]):
             if caseless(name) != caseless(tail) or before.get(name) is False:
                 continue
-            if folds is False and _ascii_fold(name) == _ascii_fold(tail):   # case alone: another entry here
+            if folds is False and name.casefold() == tail.casefold():   # case alone: another entry here
                 continue
             if before.get(name) is True or (name in verdicts and verdicts[name] is not False):
                 found.append(name)
@@ -638,18 +638,21 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
 
 
 def _mode(request: dict, parent: int, tail: str) -> int:
-    """Keep the permission bits of the file being replaced, such as 0600 or
-    0755, but not its setuid, setgid or sticky bits. A new file gets 0644,
-    less the umask; an error reading the replaced one's that may pass is
-    retried rather than widening its mode."""
+    """Keep the permission bits of this account's own file being replaced,
+    such as 0600 or 0755, but not its setuid, setgid or sticky bits; another
+    account's file caps the default with its bits, and anything else (a
+    symlink, a directory) gets the default. A new file gets 0644, less the
+    umask; an error reading the replaced one's that may pass is retried
+    rather than widening its mode."""
     umask = os.umask(0)
     os.umask(umask)
     mode = 0o644 & ~umask
     if request.get("overwrite", True):   # without overwrite, nothing is there to keep
         try:
             replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
-            if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid():   # only this account's own file's
-                mode = stat.S_IMODE(replaced.st_mode) & 0o777
+            if stat.S_ISREG(replaced.st_mode):   # this account's own keeps its bits; another's caps the default
+                bits = stat.S_IMODE(replaced.st_mode) & 0o777
+                mode = bits if replaced.st_uid == os.geteuid() else mode & bits
         except OSError as exc:
             if exc.errno in _MAY_PASS:
                 raise

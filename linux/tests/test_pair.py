@@ -268,22 +268,3 @@ def test_plain_pair_leaves_a_pairing_it_couldn_t_read_for_a_moment(state, monkey
     assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
     assert config.load_json(config.PAIRING_FILE) == pairing
     assert config.load_json("owner-notes.json") == {"kept": True}
-
-
-def test_setup_reports_success_when_a_stale_removal_mark_won_t_go(state, monkeypatch):
-    (state / config.OWNED_MARK_FILE).touch()
-    old = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
-    config.save_json(config.PAIRING_FILE, old)
-    config.mark_rejected(old)
-    real_delete = config.delete_json
-
-    def stuck(name, *args, **kwargs):
-        if name == config.REJECTED_FILE:
-            raise OSError(5, "Input/output error")
-        return real_delete(name, *args, **kwargs)
-    monkeypatch.setattr(config, "delete_json", stuck)
-    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status", lambda *args: ([{"vm_id": "vm"}], 200))
-    committed = []
-    pair_module._verify_and_save(_credentials("new"), lambda save: committed.append(save()) or True,
-                                 "gadget-abcdef")
-    assert committed == [True] and config.pairing_state()[0] == config.VALID

@@ -990,6 +990,17 @@ def test_hard_linked_case_variant_names_on_a_case_sensitive_directory_stay_two_w
     assert (tmp_path / "Report.txt").read_bytes() == b"old" and (tmp_path / "report.txt").read_bytes() == b"NEW!"
 
 
+def test_hard_linked_non_ascii_case_variants_on_a_case_sensitive_directory_stay_two_writes(ex, tmp_path):
+    _case_sensitive(tmp_path)
+    (tmp_path / "\u00e4.txt").write_bytes(b"there")
+    os.link(tmp_path / "\u00e4.txt", tmp_path / "\u00c4.txt")
+    assert ex.run("file.write", chunk(tmp_path / "\u00c4.txt", b"o"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "\u00e4.txt", b"NEW"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "\u00c4.txt", b"ld", offset=1, final=True))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "\u00e4.txt", b"!", offset=3, final=True))["ok"]
+    assert (tmp_path / "\u00c4.txt").read_bytes() == b"old" and (tmp_path / "\u00e4.txt").read_bytes() == b"NEW!"
+
+
 def test_every_other_write_is_asked_about_whatever_its_name(ex, tmp_path, monkeypatch):
     # The filesystem decides what it folds (here, a Unicode form): no name is left out.
     nfc, nfd = "CAF\u00c9", "Cafe\u0301"

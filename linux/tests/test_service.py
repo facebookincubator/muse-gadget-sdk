@@ -1898,6 +1898,25 @@ def test_a_removal_mark_that_can_t_be_read_keeps_the_pairing_unused_and_removes_
     assert config.load_json("owner-notes.json") == {"kept": True}
 
 
+def test_a_removal_marked_while_a_new_pairing_is_saved_survives_a_restart(tmp_path, monkeypatch):
+    # The service connected with B the moment it was saved, and the Muse
+    # removed it before the pairing transaction ended.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    b = fresh_pairing()
+    real_save = config.save_json
+
+    def saved_then_removed(name, data, *args, **kwargs):
+        real_save(name, data, *args, **kwargs)
+        if name == config.PAIRING_FILE:
+            config.mark_rejected(data)
+    monkeypatch.setattr(config, "save_json", saved_then_removed)
+    config.save_pairing(b)
+    monkeypatch.setattr(config, "save_json", real_save)
+    assert config.pairing_state() == (config.REJECTED, b)
+    assert _start_once(monkeypatch) == []   # a fresh service never connects with B
+
+
 def test_a_failed_look_for_an_absent_removal_mark_removes_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})

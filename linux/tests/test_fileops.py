@@ -1387,6 +1387,21 @@ def test_a_unicode_form_alias_on_a_case_sensitive_normalizing_directory_is_still
     assert result["complete"] and result[fileops.ALIASES] == [nfd]
 
 
+def test_an_overwrite_of_another_account_s_private_file_stays_private(tmp_path, monkeypatch, umask022):
+    (tmp_path / "target").write_bytes(b"root's")
+    os.chmod(tmp_path / "target", 0o600)
+    real_stat = os.stat
+
+    def roots(path, *args, **kwargs):   # installed by root
+        info = real_stat(path, *args, **kwargs)
+        if path == "target":
+            return os.stat_result((*info[:4], 0 if os.geteuid() else 1, *info[5:10]))
+        return info
+    monkeypatch.setattr(fileops.os, "stat", roots)
+    assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
+    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o600
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

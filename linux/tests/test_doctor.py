@@ -376,3 +376,11 @@ def test_a_pairing_the_muse_removed_isn_t_reported_as_saved(tmp_path: Path) -> N
     config.mark_rejected(pairing, tmp_path)
     result = doctor.check_pairing(tmp_path)
     assert result["status"] == "FAIL" and "removed" in result["detail"]
+
+
+def test_a_pairing_removed_between_doctor_s_reads_is_reported_as_none(tmp_path: Path, monkeypatch) -> None:
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-000001"}
+    config.save_json(config.PAIRING_FILE, pairing, tmp_path)
+    monkeypatch.setattr(config, "pairing_state", lambda directory=None: (config.GONE, None))   # gone meanwhile
+    result = doctor.check_pairing(tmp_path)
+    assert result["status"] == "FAIL" and result["detail"] == "No saved pairing."
