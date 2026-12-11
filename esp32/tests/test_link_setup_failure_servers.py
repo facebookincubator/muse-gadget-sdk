@@ -110,16 +110,23 @@ static void session_tokens_release(void) {
     assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
     releases++;
 }
-typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI } setup_reset_scope_t;
+typedef enum { SETUP_RESET_UNPAIR, SETUP_RESET_KEEP_DEVICE_KEY, SETUP_RESET_FAILED_SETUP } setup_reset_scope_t;
+static int s_queued;   /* a failed unpair queued again, writes held */
+static void queue_failed_reset(setup_reset_scope_t scope) { assert(scope == SETUP_RESET_UNPAIR); s_queued++; }
+static bool wipe_fails;   /* the erase fails part-way */
 static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
-    (void)scope;
+    /* A failed setup's clean-up keeps its network; one that leaves the gadget with no owner (its old setup not put
+     * back) is an unpair, the networks with it. */
+    assert(scope == (rollback_fails ? SETUP_RESET_UNPAIR : SETUP_RESET_FAILED_SETUP));
+    if (wipe_fails) return false;
     stored_api[0] = stored_noise[0] = '\0';
     wiped = true;
     join_failure = "";
     return true;
 }
 static bool owner_data_forget_making_room(const char *why, bool forget_wifi, bool locks_held) {
-    (void)why; (void)forget_wifi; (void)locks_held;
+    (void)why; (void)locks_held;
+    assert(forget_wifi);   /* only a gadget left with no owner gets here: its networks go */
     owner_wipes++;
     owner_wipe_before_erase = !wiped;
     return !wipe_unrecorded;
@@ -130,6 +137,9 @@ static bool forget_owner_live(bool keep_phone) { assert(wiped && !keep_phone); o
 static int restarts;
 static bool owner_data_restart_owed(void) { return owner_wipes > 0; }
 static void restart_after_setup_reset(void) { restarts++; }
+static bool s_unpair_took_part;   /* a fallback unpair whose record is stored, then failed */
+static bool config_owner_reset_recorded(void) { return s_unpair_took_part; }
+
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
@@ -162,7 +172,7 @@ static void new_setup_live(void) {
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
     s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = wipe_mark_erased_open = false;
     owes = 0;
-    owner_wipes = passcode_forgets = owner_links = restarts = 0;
+    owner_wipes = passcode_forgets = owner_links = restarts = s_queued = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
 }
@@ -217,6 +227,21 @@ int main(void) {
         rollback_fails = wipe_unrecorded = true;
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
+        assert(restarts == 0 && s_queued == 1);   /* writes held, the whole unpair queued for the app task */
+        /* ...and one whose unpair stored its record before a later step failed restarts (boot finishes it), while one
+         * with no record stored is queued again, never restarted. */
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_fails = s_unpair_took_part = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(restarts == 1 && !strcmp(sent_status, "error_storage"));
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_fails = true;
+        s_unpair_took_part = false;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(restarts == 0 && s_queued == 1);
+        wipe_fails = false;
 #endif
         /* A first setup: wiped, and the defaults in RAM; no journal, nothing owed (a setup never finished reverts
          * at boot by itself). */

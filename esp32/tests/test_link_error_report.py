@@ -163,6 +163,7 @@ def _function(source: str, signature: str) -> str:
 # result is set per case.
 RESET_FAKES = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #define CONFIG_HOMEHUB_ERROR_REPORT 1
@@ -170,15 +171,23 @@ RESET_FAKES = r"""
 #define ESP_LOGE(tag, ...) ((void)(tag))
 #define LED_STATE_ERROR 0
 #define pdPASS 1
-typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY } setup_reset_scope_t;
+typedef enum { SETUP_RESET_UNPAIR, SETUP_RESET_KEEP_DEVICE_KEY, SETUP_RESET_FAILED_SETUP } setup_reset_scope_t;
 typedef enum { WS_CONTROL_SET_VM, WS_CONTROL_RESET_VM, WS_CONTROL_UNPAIR } ws_control_action_t;
 typedef struct { ws_control_action_t action; char *url; bool setup_credentials_cleared; } ws_control_args_t;
 typedef struct cJSON cJSON;
 static const char *TAG = "test";
 static bool s_report, s_wipe_ok, s_links_ok, s_task_ok;
 static int s_restarts;
+/* A failed erase left its record stored (s_recorded: boot finishes it), or not (queued again). */
+static bool s_recorded;
+static bool config_owner_reset_recorded(void) { return s_recorded; }
+static atomic_bool s_unpair_pending;   /* a failed unpair handed to the app task */
+static void queue_failed_reset(setup_reset_scope_t scope) {
+    if (scope == SETUP_RESET_UNPAIR) atomic_store(&s_unpair_pending, true);
+}
 static void setup_stage_set(const char *s) { (void)s; }
-static bool owner_data_forget_making_room(const char *s, bool a, bool b) { (void)s; (void)a; (void)b; return true; }
+/* Every unpair forgets the Wi-Fi driver's and Muse's copies of the network too (forget_wifi). */
+static bool owner_data_forget_making_room(const char *s, bool forget_wifi, bool b) { (void)s; (void)b; assert(forget_wifi); return true; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
 static void ble_server_send_status(const char *s) { (void)s; }
@@ -229,15 +238,19 @@ class LinkErrorReportResetTest(unittest.TestCase):
         self.run_harness(["static bool reset_setup_with_gate_held("], r"""
 static bool kept(setup_reset_scope_t scope, bool wipe_ok, bool links_ok) {
     s_report = true; s_wipe_ok = wipe_ok; s_links_ok = links_ok;
-    (void)reset_setup_with_gate_held("test", scope);
+    (void)reset_setup_with_gate_held("test", scope, NULL);
     return s_report;
 }
 int main(void) {
-    assert(!kept(SETUP_RESET_FORGET_WIFI, true, true));      /* a factory reset */
-    assert(!kept(SETUP_RESET_KEEP_WIFI, true, true));        /* an unpair */
-    assert(!kept(SETUP_RESET_KEEP_WIFI, true, false));       /* an unpair whose bonds weren't erased */
+    assert(!kept(SETUP_RESET_UNPAIR, true, true));           /* a factory reset or an unpair */
+    assert(!kept(SETUP_RESET_UNPAIR, true, false));          /* an unpair whose bonds weren't erased */
     assert(!kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));  /* a refused token: its owner's data goes too */
-    assert(kept(SETUP_RESET_KEEP_WIFI, false, true));        /* nothing erased: still paired */
+    assert(kept(SETUP_RESET_UNPAIR, false, true));           /* nothing erased: still paired */
+    /* Its record stored, a later step failed: gone before the restart (boot finishes it). */
+    s_recorded = true;
+    assert(!kept(SETUP_RESET_UNPAIR, false, true));
+    assert(kept(SETUP_RESET_KEEP_DEVICE_KEY, false, true));  /* a refused token's: the same owner */
+    s_recorded = false;
     return 0;
 }
 """)
@@ -306,9 +319,17 @@ static bool kept(ws_control_action_t action, bool wipe_ok, bool links_ok, bool t
 int main(void) {
     assert(!kept(WS_CONTROL_UNPAIR, true, true, true));      /* device.unpair accepted */
     assert(!kept(WS_CONTROL_UNPAIR, true, false, true));     /* bonds not erased: an error, still unpaired */
+    assert(s_restarts == 1);   /* and restarted: writes are held until then, so it comes back ready to set up */
     assert(!kept(WS_CONTROL_UNPAIR, true, true, false));     /* no worker: restarts */
     assert(s_restarts == 1);
     assert(kept(WS_CONTROL_UNPAIR, false, true, true));      /* nothing erased: still paired */
+    assert(s_restarts == 0 && atomic_load(&s_unpair_pending));   /* the app task tries it again */
+    atomic_store(&s_unpair_pending, false);
+    /* Its record stored, a later step failed: gone before the restart (writes are held until it). */
+    s_recorded = true;
+    assert(!kept(WS_CONTROL_UNPAIR, false, true, true));
+    assert(s_restarts == 1 && !atomic_load(&s_unpair_pending));
+    s_recorded = false;
     assert(kept(WS_CONTROL_SET_VM, true, true, true));       /* not an unpair */
     return 0;
 }

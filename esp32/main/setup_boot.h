@@ -31,19 +31,19 @@ typedef enum {
     SETUP_BOOT_MARK_COMPLETE,
     /* Tokens without the marker on the first boot of a new OTA image: what a
      * setup-time OTA round of older firmware leaves behind. Not a finished
-     * setup: unpair (keeping Wi-Fi), so the phone pairs again on this image
-     * (with a device key when it has one) instead of the round running
-     * keyless. */
+     * setup: clear its tokens (the setup's Wi-Fi stays), so the phone pairs
+     * again on this image (with a device key when it has one) instead of the
+     * round running keyless. */
     SETUP_BOOT_CLEAR_OTA_ROUND,
     /* A gadget's token-only setup (Wi-Fi skipped) without the marker: cut
      * short. It goes whole, its Wi-Fi skip included
-     * (config_clear_unfinished_setup()). */
+     * (config_unpair()). */
     SETUP_BOOT_CLEAR_UNFINISHED,
     /* Tokens without Wi-Fi or the marker (or, on a gadget, without the
      * marker, which goes last there with the proof key, or with the staged
      * mark of a Wi-Fi setup that hadn't committed): a half-written pair.
-     * Clear the pairing. Saved Wi-Fi alone is an unpaired device (an unpair
-     * keeps it), not a partial pair. */
+     * Clear the pairing. Saved Wi-Fi alone (a network joined before pairing,
+     * or a setup's own) is not a partial pair. */
     SETUP_BOOT_CLEAR_PARTIAL,
     /* The marker with no device credentials: an unpair cut short after
      * erasing them (config_unpair() erases the marker last). Finish it. */
@@ -80,6 +80,9 @@ static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool pr
     if (!setup_complete && provisioned && ota_pending_verify && !wifi_skipped) {
         return SETUP_BOOT_CLEAR_OTA_ROUND;
     }
+    /* An unpair cut short is finished whatever supplies Wi-Fi: the networks
+     * the owner saved go with it, the dev override's own never stored. */
+    if (setup_complete && !provisioned && credentials_absent) return SETUP_BOOT_FINISH_UNPAIR;
     if (wifi_override) {
         return !setup_complete && provisioned ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_KEEP;
     }
@@ -90,7 +93,6 @@ static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool pr
          * a pair without it is a setup cut short, not a legacy pair. */
         return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;
     }
-    if (!provisioned && credentials_absent) return SETUP_BOOT_FINISH_UNPAIR;
     if (!have_wifi && wifi_without_pairing && !wifi_skipped) return SETUP_BOOT_CLEAR_NO_WIFI;
     return SETUP_BOOT_KEEP;
 }

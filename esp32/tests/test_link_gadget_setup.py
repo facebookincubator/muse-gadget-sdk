@@ -199,6 +199,7 @@ int main(void) {
 
 TOKEN_ONLY = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -210,6 +211,7 @@ TOKEN_ONLY = r"""
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
 #define CONFIG_MUSE_ENABLED @MUSE@   /* a first setup forgets what was set by hand, on every image (owner_change_forget()) */
 #define TAG "app"
+static atomic_uint s_setup_gen;   /* a commit bumps it: a reset asked for under an older pairing never erases this one */
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
@@ -271,8 +273,8 @@ static bool config_reprovision_rollback(void) {
     return true;
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
-/* Boot's cleanup of an unfinished setup: everything but the binding. */
-static bool config_clear_unfinished_setup(void) {
+/* An unpair (boot's cleanup of an unfinished setup too): everything, Wi-Fi included, but the binding. */
+static bool config_unpair(void) {
     char vm[128] = "";
     if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
     config_clear_setup();
@@ -334,7 +336,6 @@ static int updates_kept;
 /* A setup boot leaves for the next one, its tokens withheld meanwhile (config_store.h). */
 static bool withheld;
 static void config_withhold_credentials(void) { withheld = true; }
-static bool config_unpair(void) { assert(!"a BLE-only gadget's boot clears the whole setup"); return false; }
 static bool commit_fails;   /* an update to verify that can't be kept */
 static bool commit_pending_image_on_this_stack(const char *why) {
     (void)why;
@@ -401,9 +402,8 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {
 }
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
  * then the pairing's erase. */
-static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
-    (void)forget_wifi;
-    return owner_data_forget(why, forget_wifi) && erase_pairing();
+static bool boot_forget_owner(const char *why) {
+    return owner_data_forget(why, true) && config_unpair();
 }
 /* An owner change (owner_data.h): the gadget restarts before a new owner uses it. */
 static int restarts, restart_events;
@@ -495,8 +495,11 @@ int main(void) {
     /* Optional Wi-Fi: everything in one commit, auth_ok only after it. */
     mode = LINK_WIFI_OPTIONAL;
     reset();
+    unsigned gen = atomic_load(&s_setup_gen);
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
+    /* A new pairing: a reset asked for under the one before (a revoked token's unpair, a Forget) leaves it. */
+    assert(atomic_load(&s_setup_gen) != gen);
     assert(!strcmp(get("access_token"), "@ACCESS@") && !strcmp(get("refresh_token"), "refresh-token"));
     assert(!strcmp(get("mg_proof_k"), "@K@"));
     assert(config_wifi_skipped() && config_setup_complete() && !get("ssid"));
@@ -1540,7 +1543,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
-        unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why)"
         source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
                                                          re.MULTILINE).group(0)
                                 + "\n" + unusable + " {" + _function_body(app, unusable) + "}")

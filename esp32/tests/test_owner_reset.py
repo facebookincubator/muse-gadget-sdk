@@ -28,17 +28,22 @@ class OwnerResetTest(unittest.TestCase):
         start = run.index("    config_store_init();")
         end = run.index("    identity_init();") + len("    identity_init();")
         boot = run[start:end]
-        self.assertLess(boot.index("config_resume_owner_reset()"),
+        self.assertLess(boot.index("resume_owner_reset_at_boot()"),
                         boot.index("wifi_known_init()"))
         # Before a gadget's re-provisioning journal could restore what it erases.
-        self.assertLess(boot.index("config_resume_owner_reset()"),
+        self.assertLess(boot.index("resume_owner_reset_at_boot()"),
                         boot.index("recover_cut_resetup(&rolled_back)"))
+        # That step itself, as app.c has it (the Wi-Fi copies first, then the store's record).
+        head = "static bool resume_owner_reset_at_boot(void) {"
+        resume = app[app.index(head):]
+        resume = resume[:resume.index("\n}\n") + 3]
+        self.assertIn("config_resume_owner_reset_forgetting(owner_data_forget_wifi_copies)", resume)
         self.assertNotIn("abort()", boot)
         self.assertNotIn("esp_restart()", boot)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "owner_reset_boot.inc").write_text(
-                "static void boot_storage(void) {\n" + boot + "\n}\n")
+                resume + "static void boot_storage(void) {\n" + boot + "\n}\n")
             binary = tmp / "owner_reset"
             command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
                        "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",

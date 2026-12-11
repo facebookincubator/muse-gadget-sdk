@@ -63,11 +63,10 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
         clear = boot.index('bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
-        # The whole unfinished setup, never an owner reset: the device key stays for the next pairing. How it goes
-        # (an update to verify kept first, else left for the next boot): test_link_token_refusal.py's gadget profile.
-        self.assertIn("no_proof_key || config_wifi_skipped()", boot[clear:])
+        # Never an owner reset: the device key stays for the next pairing (config_unpair()). How it goes (an update to
+        # verify kept first, else left for the next boot): test_link_token_refusal.py's gadget profile.
         decide = fn(APP, "static unusable_setup_t unusable_setup_at_boot(")
-        self.assertIn("whole ? config_clear_unfinished_setup : config_unpair, whole", decide)
+        self.assertIn("boot_forget_owner(why)", decide)
         # The commit stores the key before the marker, which goes last (commit_setup).
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('config_set_str("mg_proof_k", hex)'), commit.index("config_mark_setup_complete()"))
@@ -118,9 +117,10 @@ class ALateRevocationNeverUnpairsANewerPair(unittest.TestCase):
         f = fn(APP, "static bool ensure_access_token_ready_with_gate_held(")
         rev = f[f.index("if (rc == VM_API_ERR_REVOKED) {"):]
         self.assertIn("bool same = refresh_token_unchanged_locked(refresh);", rev)
-        self.assertIn('if (same) handle_device_token_revoked_unlocked("device token refresh");', rev)
+        self.assertIn('handle_device_token_revoked_unlocked("device token refresh");', rev)
         self.assertLess(rev.index("session_tokens_lock_take();"), rev.index("bool same = "))
-        self.assertLess(rev.index("if (same) handle_device_token_revoked_unlocked"), rev.index("session_tokens_lock_give();"))
+        self.assertLess(rev.index("if (same) {"), rev.index("handle_device_token_revoked_unlocked("))
+        self.assertLess(rev.index("handle_device_token_revoked_unlocked("), rev.index("session_tokens_lock_give();"))
         self.assertIn("access_expires_from(tokens.expires_in_s, tokens.server_date_s), refresh);", f)
 
 
@@ -161,9 +161,9 @@ class ARelayedServerUnpairResetsTheGadget(unittest.TestCase):
         cb = cb[:cb.index("\n}\n")]
         self.assertIn('if (strcmp(status, "ws_unpaired") != 0) return;', cb)
         self.assertIn('xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL)', cb)
-        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", cb)   # keeps Wi-Fi
+        self.assertIn("atomic_store_explicit(&s_unpair_pending, true, memory_order_release);", cb)
         ble_only = app[app.index("noise_ctrl_set_status_cb(on_ble_session_status);"):]
-        self.assertIn('reset_setup_from_control("deferred unpair", SETUP_RESET_KEEP_WIFI);', ble_only[:4000])
+        self.assertIn("run_deferred_resets();", ble_only[:4000])   # the queued resets, as app_run runs them
         nc = (ROOT / "main" / "noise_control.cpp").read_text()
         self.assertIn('extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {\n    s_status_cb = on_status;', nc)
 
