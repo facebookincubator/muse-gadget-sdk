@@ -24,14 +24,3 @@ muse-simulator.ppm
 # Local gadget provisioning and original-device flash backups.
 .sdk-token
 /backups/
-
-# Cardputer v1.1 port: local builds, generated config and flash backups.
-# Never commit a build directory: its sdkconfig contains your SDK token.
-esp32/build/
-esp32/build-*/
-esp32/managed_components/
-esp32/dependencies.lock
-esp32/sdkconfig
-esp32/sdkconfig.old
-*backup*.bin
-backup-*.bin
