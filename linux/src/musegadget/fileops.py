@@ -66,6 +66,8 @@ NAME = "_name"       # the name a first chunk makes its file (and subdirectory) 
 PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
 LEFT = "_left"       # in a completed result: the write's own name couldn't be removed; the service removes it
 MAYBE = "_maybe"     # in a failed result: whether the file was published couldn't be told (UPLOAD says which)
+VARIANTS = "_variants"   # [directory identity, name] of the service's writes of the name in another case
+ALIASES = "_aliases"     # in a result: those of them the filesystem takes for this one
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
 
@@ -104,6 +106,7 @@ class Published(FileOpError):
         super().__init__(message)
         self.record = record
         self.left = left   # its own name couldn't be removed either
+        self.aliases: list = []
 
 
 class _Unsure(Exception):
@@ -372,8 +375,13 @@ def write(request: dict) -> dict:
             directory, record, fd = _start(parent, info, name if _is_name(name) else new_name())
         held = [fd]   # the writer, then (final chunk) a reader
         try:
-            return _write(request, path, tail, parent, directory, held, record, offset, data)
+            result = _write(request, path, tail, parent, directory, held, record, offset, data)
+            if request.get(VARIANTS):
+                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS])
+            return result
         except BaseException as exc:
+            if isinstance(exc, Published):
+                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS))
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 with contextlib.suppress(OSError):
                     _remove(parent, directory, record)
@@ -385,6 +393,27 @@ def write(request: dict) -> dict:
             os.close(directory)
     finally:
         os.close(parent)
+
+
+def _aliases(parent: int, info, tail: str, variants: object) -> list:
+    """Of ``variants`` (writes of the name in another case), the names the
+    filesystem takes for ``tail``: in this directory, and the same file as it
+    (a case-insensitive volume). None while ``tail`` isn't there to compare."""
+    if not isinstance(variants, list):
+        return []
+    try:
+        target = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
+    except OSError:
+        return []
+    found = []
+    for item in variants:
+        if not (isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
+                and isinstance(item[1], str) and item[1] not in ("", ".", "..") and "/" not in item[1]):
+            continue
+        with contextlib.suppress(OSError):
+            if _identity(os.stat(item[1], dir_fd=parent, follow_symlinks=False)) == target:
+                found.append(item[1])
+    return found
 
 
 def _write(request, path, tail, parent, directory, held, record, offset, data) -> dict:
@@ -734,6 +763,8 @@ def main() -> int:
         result = {"ok": False, "error": str(exc), PUBLISHED: True, UPLOAD: exc.record}
         if exc.left:
             result[LEFT] = True
+        if exc.aliases:
+            result[ALIASES] = exc.aliases
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
     json.dump(result, sys.stdout)

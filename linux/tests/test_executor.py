@@ -873,16 +873,67 @@ def test_a_name_left_behind_is_removed_even_when_the_mode_then_fails(ex, tmp_pat
     assert not leftovers(tmp_path) and target.stat().st_nlink == 1
 
 
-def test_a_publication_retires_a_write_of_the_name_in_another_case(ex, tmp_path):
-    # On a case-insensitive volume Report.txt and report.txt are one file:
-    # once the replacement is published, the older write can't finish over it.
+def test_names_in_another_case_stay_independent_on_a_case_sensitive_directory(ex, tmp_path):
     assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
     assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
     assert ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
+    assert (tmp_path / "report.txt").read_bytes() == b"NEW" and (tmp_path / "Report.txt").read_bytes() == b"old"
+
+
+def _as_case_insensitive(ex, monkeypatch, when):
+    """The child's answer on a case-insensitive volume: it finds Report.txt
+    to be the same file as report.txt (its lstat by identity), for the
+    chunks ``when`` picks; the variants the service asked about are kept."""
+    aliases, asked = fileops.ALIASES, []
+    real = ex.file_op
+
+    def answer(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and when(params):
+            asked.append([name for _, name in params.get(fileops.VARIANTS, [])])
+            if result.get("ok"):
+                result["payload"][aliases] = ["Report.txt"]
+        return result
+    monkeypatch.setattr(ex, "file_op", answer)
+    return asked
+
+
+def test_a_write_the_filesystem_takes_for_a_published_one_is_retired(ex, tmp_path, monkeypatch):
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    asked = _as_case_insensitive(ex, monkeypatch, lambda params: params.get("final"))
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"NEW", final=True))["ok"]
+    assert asked == [["Report.txt"]]
     late = ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))
     assert not late["ok"] and (tmp_path / "report.txt").read_bytes() == b"NEW"
-    removed(ex)
-    assert not leftovers(tmp_path)
+
+
+def test_a_restart_under_another_case_retires_the_old_write_where_it_can_be_told(ex, tmp_path, monkeypatch):
+    # The target is there to compare: as on main, the old write's late chunk is refused.
+    (tmp_path / "report.txt").write_bytes(b"there")
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    asked = _as_case_insensitive(ex, monkeypatch, lambda params: not params.get("offset"))
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"NEW"))["ok"]   # restarted
+    assert asked == [["Report.txt"]]
+    assert not ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
+
+
+def test_an_unheard_final_chunk_retires_writes_of_the_name_in_another_case(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final"):
+            raise subprocess.TimeoutExpired("write", 60)   # published, then killed before its reply
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    assert not ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
 
 
 def test_close_stops_a_direct_write_in_flight_from_starting(ex, tmp_path, monkeypatch):

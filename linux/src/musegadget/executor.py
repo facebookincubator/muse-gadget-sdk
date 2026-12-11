@@ -72,6 +72,7 @@ ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None
 _MAX_UPLOADS = 64
 _CLOSE_S = 60.0   # close() waits this long at most for the files to go
 _NO_REPLY = "_no_reply"   # in file_op's result: the child said nothing (it died, or was killed)
+_DEFINITE, _POSSIBLE, _NONE = "published", "possibly published", "not published"   # what a chunk published
 _WRITE_WAIT_S = 5.0   # a chunk waits this long at most for the write before it, then is refused to be sent again
 
 
@@ -398,6 +399,7 @@ class Executor:
             current = self._uploads.get(key)
             generation = self._generation
         request.pop(fileops.NAME, None)
+        request.pop(fileops.VARIANTS, None)
         if not first:
             if current is None:
                 return error(fileops.NO_WRITE)
@@ -409,6 +411,17 @@ class Executor:
                     return error("cleanup backlog; send the chunk again")
             # Its name is chosen here, so a first chunk that fails unseen can still be removed.
             request[fileops.NAME] = fileops.new_name()
+        final = bool(params.get("final"))
+        name = os.path.basename(params["path"]) if isinstance(params.get("path"), str) else ""
+        if first or final:
+            # Writes of the name in another case: the child says which of them
+            # the filesystem takes for this one (by identity), when it can.
+            with self._table:
+                variants = [[u.get("parent"), os.path.basename(u["path"])] for k, u in self._uploads.items()
+                            if k != key and os.path.basename(u["path"]) != name
+                            and os.path.basename(u["path"]).casefold() == name.casefold()]
+            if variants:
+                request[fileops.VARIANTS] = variants
         # Everything that can take time (the account's groups can come from a
         # directory service) before the last check, which the reaper asks
         # right before the child starts: an owner change meanwhile starts none.
@@ -425,84 +438,91 @@ class Executor:
         try:
             result = self.file_op("write", request, options, gate)
         except Exception as exc:
-            if not first and not _never_started(exc):
-                self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
-            elif first and not _never_started(exc):
-                self._drop_later([unknown])   # stopped before saying which file it made
-                if params.get("final"):
-                    self._retire(key, generation, os.path.basename(params["path"]))
+            if not _never_started(exc):   # stopped unheard
+                if first:
+                    self._drop_later([unknown])   # before saying which file it made
+                else:
+                    self._let_go(key, current)    # mid-chunk: its file can't be trusted
+                if final:
+                    self._settle(_POSSIBLE, key, generation, params["path"], None if first else current, [])
             raise
         if not isinstance(result, dict):
             return error("file operation failed")
         no_reply = result.pop(_NO_REPLY, False)
         retry = result.pop(fileops.RETRY, False)
-        published = result.pop(fileops.PUBLISHED, False)   # published, then an error after it
-        published = result.pop(fileops.MAYBE, False) or published   # or perhaps: retired over all the same
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
         payload = payload if isinstance(payload, dict) else {}
         left = payload.pop(fileops.LEFT, False) or result.pop(fileops.LEFT, False)   # published; its own name stays
+        aliases = payload.pop(fileops.ALIASES, None) or result.pop(fileops.ALIASES, None) or []
+        # The one decision on what the chunk published, which retirement follows.
+        if (result.get("ok") and payload.get("complete")) or result.pop(fileops.PUBLISHED, False):
+            outcome = _DEFINITE
+        elif result.pop(fileops.MAYBE, False) or (final and no_reply):
+            outcome = _POSSIBLE
+        else:
+            outcome = _NONE
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
-            if params.get("final"):
-                self._retire(key, generation, os.path.basename(params["path"]))
-        if first and (result.get("ok") or published):
+        if first and (result.get("ok") or outcome is not _NONE) and record is not None:
             gone = []
             with self._table:
                 if self._generation == generation:
                     replaced = self._uploads.pop(key, None)   # a new write takes over the path
                     if replaced is not None:
                         gone.append(replaced)
-                    if record is not None:
-                        # ... under any spelling: the same name in the same directory
-                        # (a symlinked parent, say), as the child found them; once
-                        # published, in any case too (a case-insensitive volume).
-                        gone += self._others(record, params["path"],
-                                             folded=bool(payload.get("complete") or published))
-                        if payload.get("complete") is False:   # written in one chunk: nothing to keep
-                            self._uploads[key] = {**record, "path": params["path"]}
-                        while len(self._uploads) > _MAX_UPLOADS:
-                            gone.append(self._uploads.pop(next(iter(self._uploads))))
-                elif record is not None and payload.get("complete") is False:
+                    if payload.get("complete") is False:   # written in one chunk: nothing to keep
+                        self._uploads[key] = {**record, "path": params["path"]}
+                elif payload.get("complete") is False:
                     gone.append({**record, "path": params["path"]})   # started before an owner change: nobody's
-            if left and record is not None:
+            if left:
                 gone.append({**record, "path": params["path"]})
             self._drop_later(gone)
-        elif not first and not retry and (params.get("final") or not result.get("ok")):
+            # ... and under any spelling of the same name in the same directory
+            # (a symlinked parent), or one the filesystem takes for it.
+            self._settle(outcome if outcome is not _NONE else _DEFINITE, key, generation, params["path"],
+                         record, aliases, keep=key if payload.get("complete") is False else None)
+            with self._table:
+                over = [self._uploads.pop(next(iter(self._uploads)))
+                        for _ in range(max(0, len(self._uploads) - _MAX_UPLOADS))]
+            self._drop_later(over)
+        elif first and outcome is _POSSIBLE:   # unheard, its file unknown
+            self._settle(_POSSIBLE, key, generation, params["path"], None, [])
+        elif not first and not retry and (final or not result.get("ok")):
             # Published, or over: the child removed its file, or, if it died
             # without a word, the removal makes sure. Refused before writing
             # (a wrong offset, bad data): it can be sent again.
             self._let_go(key, current, drop=left or not result.get("ok"))
-            if result.get("ok") or published:
-                with self._table:
-                    gone = self._others(current, params["path"], folded=True) \
-                        if self._generation == generation else []
-                self._drop_later(gone)
+            if outcome is not _NONE:
+                self._settle(outcome, key, generation, params["path"], current, aliases)
         return result
 
-    def _others(self, record: dict, path: str, folded: bool) -> list:
-        """Take out (under _table) the writes of the same name in the same
-        directory as ``record``'s, by the child's identity of it; ``folded``,
-        names that differ only in case too. Each is to be removed through
-        ``path``'s directory: that one, as the child found it (a removal
-        finds the files by the record's own names)."""
+    def _settle(self, outcome, key, generation: int, path: str, record: dict | None, aliases: list,
+                keep=None) -> None:
+        """Retire the writes a publication supersedes: definitely published,
+        those of the same name in the same directory (by the child's identity
+        of it) and those the child found the filesystem takes for it;
+        possibly published, not knowing what the filesystem took it for, the
+        same path's and those of the same name in any case, in the same
+        directory (in any one when even that is unknown). ``keep``: the key
+        of the write that is still going on."""
         name = os.path.basename(path)
-        same = (lambda other: other.casefold() == name.casefold()) if folded else (lambda other: other == name)
-        keys = [k for k, u in self._uploads.items()
-                if u.get("parent") == record.get("parent") and same(os.path.basename(u["path"]))]
-        return [{**self._uploads.pop(k), "path": path} for k in keys]
-
-    def _retire(self, key, generation: int, basename: str) -> None:
-        """A final first chunk whose child said nothing may have published: an
-        older write of the same path can't be let finish over it, nor, not
-        knowing the directory the child found, one of the same name under
-        another spelling (any directory: it starts again)."""
+        parent = record.get("parent") if record is not None else None
         with self._table:
             if self._generation != generation:
                 return
-            old = [self._uploads.pop(k) for k, u in list(self._uploads.items())   # case-insensitive volumes too
-                   if k == key or os.path.basename(u["path"]).casefold() == basename.casefold()]
-        self._drop_later(old)
+            if outcome is _DEFINITE:
+                names = {name, *aliases}
+                keys = [k for k, u in self._uploads.items()
+                        if u.get("parent") == parent and os.path.basename(u["path"]) in names]
+            else:
+                keys = [k for k, u in self._uploads.items()
+                        if k == key or (os.path.basename(u["path"]).casefold() == name.casefold()
+                                        and (record is None or u.get("parent") == parent))]
+            # Removed through this path's directory when it is theirs (as the child found it).
+            gone = [{**self._uploads.pop(k), **({"path": path} if record is not None else {})}
+                    for k in keys if k != keep]
+        self._drop_later(gone)
 
     def _let_go(self, key, upload: dict, drop: bool = True) -> None:
         with self._table:

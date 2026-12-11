@@ -1642,6 +1642,51 @@ def test_a_pairing_that_can_t_be_read_after_a_refresh_keeps_the_service_running(
     assert config.load_json(config.PAIRING_FILE) == pairing
 
 
+def test_a_cancellation_while_the_session_winds_down_still_removes_a_heard_unpair(tmp_path, monkeypatch):
+    # The session has ended (the unpair heard); its crash report is still
+    # being wound down when the service is cancelled.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+
+    async def scenario():
+        winding_down = asyncio.Event()
+
+        class Session:
+            registered_at = None
+
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            async def run(self, stop):
+                await asyncio.sleep(0.05)   # the crash report's task is under way
+                self.kwargs["on_unpaired"]()
+                return Outcome.UNPAIRED
+
+        async def report_crash(session, message):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                winding_down.set()
+                await asyncio.sleep(30)   # slow to wind down
+
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(service_module.error_report, "pending_message", lambda: {"event": "crash"})
+        monkeypatch.setattr(service, "_report_crash", report_crash)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        task = asyncio.ensure_future(service.run())
+        await asyncio.wait_for(winding_down.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert config.load_json(config.PAIRING_FILE) is None
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

@@ -404,13 +404,11 @@ class Service:
         except Exception as exc:
             log.warning("session failed: %s: %s", type(exc).__name__, exc)
             outcome = Outcome.CLOSED
-        except BaseException:   # cancelled: a removal already heard is still acted on
-            if heard:
-                self._rejected = pairing
-                forget_owner_of(pairing)
-            raise
         finally:
             self._current = None
+            if heard:   # first, before anything awaits (a cancellation): a removal heard is acted on
+                self._rejected = pairing
+                forget_owner_of(pairing)
             if reporter is not None:
                 reporter.cancel()
                 await asyncio.gather(reporter, return_exceptions=True)

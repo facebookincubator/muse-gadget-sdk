@@ -1039,6 +1039,18 @@ def test_the_child_reports_a_name_left_behind_with_a_failed_mode(tmp_path, monke
     assert result[fileops.PUBLISHED] and result[fileops.LEFT]
 
 
+def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_file(tmp_path, monkeypatch):
+    real_stat = os.stat
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+
+    def case_insensitive(path, *args, **kwargs):   # Report.txt is report.txt here
+        return real_stat("report.txt" if path == "Report.txt" else path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", case_insensitive)
+    result = fileops.write({**request_for(tmp_path / "report.txt"),
+                            fileops.VARIANTS: [[here, "Report.txt"], [here, "REPORT.TXT"], [[0, 0], "Report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
