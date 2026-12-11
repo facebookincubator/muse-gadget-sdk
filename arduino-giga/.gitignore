@@ -1,0 +1,16 @@
+# Local agent/editor settings: never part of a source release (they can
+# carry permission overrides such as bypassPermissions).
+.claude/
+.vscode/
+.idea/
+# Host build/test outputs and Python caches.
+__pycache__/
+*.pyc
+build/
+build-*/
+# Private material must never live in this tree; these patterns are a
+# second guard if someone copies it here by mistake.
+.private/
+*.sdk-token
+wifi_credentials*.json
+sdk_token*.txt

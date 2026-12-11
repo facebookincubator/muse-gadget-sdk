@@ -1,0 +1,63 @@
+--- a/src/utility/HCICordioTransport.cpp
++++ b/src/utility/HCICordioTransport.cpp
+@@ -316,18 +316,31 @@
+     #endif
+     if (_rxBuf.availableForStore() < len) {
+       // drop!
++      // Muse GIGA target: counted (numbers only), so a sketch can tell its
++      // polling kept up (mg_giga_hci_rx_drops(), HCICordioTransport.h).
++      _rxDrops++;
++      _rxDropBytes += len;
+       return;
+     }
+ 
+     for (int i = 0; i < len; i++) {
+       _rxBuf.store_char(data[i]);
+     }
++    int used = _rxBuf.available();
++    if (used > (int)_rxPeak) {
++      _rxPeak = (uint32_t)used;
++    }
+   }
+   bleEventFlags.set(0x01);
+ }
+ 
+ HCICordioTransportClass HCICordioTransport;
+ HCITransportInterface& HCITransport = HCICordioTransport;
++
++// Muse GIGA target: the receive ring's counters since boot.
++uint32_t mg_giga_hci_rx_drops() { return HCICordioTransport.rxDrops(); }
++uint32_t mg_giga_hci_rx_drop_bytes() { return HCICordioTransport.rxDropBytes(); }
++uint32_t mg_giga_hci_rx_peak() { return HCICordioTransport.rxPeak(); }
+ 
+ void HCICordioTransportClass::onDataReceived(uint8_t* data, uint8_t len)
+ {
+--- a/src/utility/HCICordioTransport.h
++++ b/src/utility/HCICordioTransport.h
+@@ -35,6 +35,11 @@
+ #define MG_GIGA_BLE_RX_RING 256
+ #endif
+ 
++// Muse GIGA target: the receive ring's counters (numbers only; HCICordioTransport.cpp).
++uint32_t mg_giga_hci_rx_drops();
++uint32_t mg_giga_hci_rx_drop_bytes();
++uint32_t mg_giga_hci_rx_peak();
++
+ class HCICordioTransportClass : public HCITransportInterface {
+ public:
+   HCICordioTransportClass();
+@@ -61,6 +66,14 @@
+ private:
+   bool _begun;
+   RingBufferN<MG_GIGA_BLE_RX_RING> _rxBuf;
++  // Muse GIGA target: chunks the ring had no room for, their bytes, and the
++  // most bytes it ever held.
++  volatile uint32_t _rxDrops = 0, _rxDropBytes = 0, _rxPeak = 0;
++
++public:
++  uint32_t rxDrops() const { return _rxDrops; }
++  uint32_t rxDropBytes() const { return _rxDropBytes; }
++  uint32_t rxPeak() const { return _rxPeak; }
+ };
+ 
+ #endif

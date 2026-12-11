@@ -1,0 +1,58 @@
+--- a/src/AdvancedADC.cpp
++++ b/src/AdvancedADC.cpp
+@@ -76,23 +76,43 @@
+     return NULL;
+ }
+ 
++// Zero a DMA buffer and write the zeros back to SRAM (D-cache clean), so
++// neither the cache nor the freed heap block keeps captured samples.
++static void secure_wipe(DMABuffer<Sample> *buf) {
++    if (buf && buf->data()) {
++        volatile uint8_t *p = (volatile uint8_t *) buf->data();
++        for (size_t i = 0; i < buf->bytes(); i++) {
++            p[i] = 0;
++        }
++        buf->flush();
++    }
++}
++
+ static void dac_descr_deinit(adc_descr_t *descr, bool dealloc_pool) {
+     if (descr) {
+         HAL_TIM_Base_Stop(&descr->tim);
+-        HAL_ADC_Stop_DMA(&descr->adc);
++        HAL_ADC_Stop_DMA(&descr->adc);           // aborts the stream: no more DMA writes
++        HAL_NVIC_DisableIRQ(descr->dma_irqn);    // and no completion callback (begin() re-enables)
++        HAL_NVIC_ClearPendingIRQ(descr->dma_irqn);
+ 
+         for (size_t i=0; i<AN_ARRAY_SIZE(descr->dmabuf); i++) {
+             if (descr->dmabuf[i]) {
++                secure_wipe(descr->dmabuf[i]);   // the two in-flight double buffers
+                 descr->dmabuf[i]->release();
+                 descr->dmabuf[i] = nullptr;
+             }
+         }
+ 
+         if (dealloc_pool) {
+             if (descr->pool) {
++                // Every queued buffer (ready-but-unread and free), with the
++                // pool's public API, before the destructor frees its memory.
++                DMABuffer<Sample> *buf;
++                while ((buf = descr->pool->alloc(DMA_BUFFER_READ)) != nullptr) { secure_wipe(buf); delete buf; }
++                while ((buf = descr->pool->alloc(DMA_BUFFER_WRITE)) != nullptr) { secure_wipe(buf); delete buf; }
+                 delete descr->pool;
+             }
+             descr->pool = nullptr;
+         }
+     }
+ }
+@@ -208,6 +228,10 @@
+     // Allocate the two DMA buffers used for double buffering.
+     descr->dmabuf[0] = descr->pool->alloc(DMA_BUFFER_WRITE);
+     descr->dmabuf[1] = descr->pool->alloc(DMA_BUFFER_WRITE);
++    if (!descr->dmabuf[0] || !descr->dmabuf[1]) {
++        dac_descr_deinit(descr, true);
++        return 0;
++    }
+ 
+     // Init and config DMA.
+     if (hal_dma_config(&descr->dma, descr->dma_irqn, DMA_PERIPH_TO_MEMORY) < 0) {
