@@ -111,12 +111,17 @@ targets `bootloader` (`0x0`) and `factory` (`0x20000`). Both
 only `0x00C000`, `0x013000` and `0x820000`, and Muse's over-the-air update is
 off on this board (`CONFIG_HOMEHUB_OTA_ENABLED` is unavailable). Before the
 first write, every `wg1200_dualboot.sh` command that writes reads the unit's
-partition table at `0x00C000` and stops unless it is the stock table above
+partition table at `0x00C000`, over the same esptool connection it then writes
+with (`tools/wg1200_unit.py`), and stops unless it is the stock table above
 (without `muse_nvs`) or the dual-boot one (`boot-muse`: only the dual-boot
 one): other ESP32-S3 boards share the WG1200's USB IDs. `install` also checks
 that the table it writes is the dual-boot one, and before esptool runs, that
 the image it writes (signed, if signing) fits `ota_1`'s 4 MB and the table its
-4 KB sector: either one longer would run into `nvs_key` or `esp_secure_cert`. With more than one board
+4 KB sector: either one longer would run into `nvs_key` or `esp_secure_cert`.
+It reads the unit's boot selector and `ota_1`'s image header too: unless
+`ota_1` already holds Muse, it may hold the stock firmware the unit runs, so
+`install` writes nothing without a backup of this unit taken with `backup`
+(below) that still matches it. With more than one board
 attached that could be the WG1200, pass its port or USB serial number
 (`tools/muse/board.sh flash wg1200 PORT`).
 
@@ -149,26 +154,52 @@ Activate ESP-IDF v6.0.3 and run commands from `esp32/`.
 
 ### 1. Back up critical partitions
 
-Before the first install, save a backup of the low flash, certificates and NVS
-outside version control:
+Before the first install, save a backup of the low flash, certificates, NVS
+and `ota_1` outside version control:
 
 ```sh
 tools/wg1200_dualboot.sh backup
 ```
 
-After checking the unit's partition table, this reads seven regions, one
+After checking the unit's partition table, this reads eight regions, one
 `esptool read_flash` call each, into a new directory named for the UTC time
 under `~/.local/share/muse-gadgets/wg1200-backups/`, readable by you alone
 (override with `BACKUP_DIR`; it can't be inside the checkout). It never
 replaces an earlier backup, and stops at the first read that fails, leaving
 that directory with a `.partial` suffix: `low_flash_0x0_to_0x16000.bin`,
 `partition-table.bin`, `esp_secure_cert.bin`, `nvs.bin`, `otadata.bin`,
-`phy_init.bin` and `nvs_key.bin`. The script has no restore command; to restore
-an individual partition (such as `partition-table.bin` or `otadata.bin`) from
-the same device's backup, write its file to the matching offset with
-`esptool write_flash`. Do not write `low_flash_0x0_to_0x16000.bin` back
-routinely on a Secure Boot V2 unit — it spans the signed bootloader and device
-identity partitions.
+`phy_init.bin`, `nvs_key.bin` and `ota_1.bin` (4 MB, so this read takes the
+longest), with the chip's MAC address in `mac.txt` and every file's SHA-256 in
+`SHA256SUMS`.
+
+The backup holds everything `install` writes. When `ota_1` doesn't hold Muse,
+`install` uses the newest backup made from this chip (its MAC address, saved
+in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
+`otadata` are the unit's now, and whose `ota_1.bin` has the same MD5 as the
+unit's `ota_1`; with none, it writes nothing. A unit that updated since its
+backup needs a new one; an `ota_1` without a valid app image header (erased
+or torn by an install or update that stopped) needs none. `install` takes only a whole Muse
+Gadget image built for the ESP32-S3 (its header, checksum and SHA-256), writes
+the table, then `ota_1`, then the boot selector, and fails rather than reconnect
+if the unit drops off mid-write; a write that fails leaves the unit in download
+mode, as esptool does. If it stops partway, run it again: after the
+table, the same backup still counts; once `ota_1` holds no valid WeatherXM
+image header, none is needed. If the unit runs WeatherXM from `ota_1` (its last update went there),
+`install` says so: Muse replaces that image, and `boot-weatherxm` then boots
+`ota_0` or `factory`.
+
+The script has no restore command. To undo an install, write that backup's
+`partition-table.bin`, `otadata.bin` and `ota_1.bin` back to `0x00C000`,
+`0x013000` and `0x820000` with `esptool write_flash`, all three together: a
+unit with only some of them written back can pass `install`'s backup check
+with a selector that isn't the backup's. That leaves Muse's
+`muse_nvs` (`0xF21000`, 64 KB: Wi-Fi, pairing, the SDK token) in flash; to
+remove them, erase it on the WG1200's port with
+`esptool -p PORT erase_region 0xF21000 0x10000` (on a unit with Secure Boot
+enabled, esptool refuses the erase unless given `--force`). To restore one
+partition, write its file to its offset from the same device's backup. Do not write
+`low_flash_0x0_to_0x16000.bin` back routinely on a Secure Boot V2 unit — it
+spans the signed bootloader and device identity partitions.
 
 ### 2. Build
 
@@ -191,6 +222,9 @@ tools/muse/board.sh build wg1200
 tools/muse/board.sh flash wg1200
 ```
 
+While `ota_1` holds the stock firmware, this writes nothing without the backup
+from step 1.
+
 If you did not compile `CONFIG_GADGET_SDK_TOKEN` into the local build, send
 your token over either USB serial port at 115200 baud:
 
@@ -212,6 +246,7 @@ Settings > Devices > Developer mode).
   tools/wg1200_dualboot.sh boot-weatherxm
   tools/wg1200_dualboot.sh boot-muse
   ```
+  `boot-muse` switches only when `ota_1` holds a whole Muse Gadget image.
 
 ### Boot check in QEMU
 

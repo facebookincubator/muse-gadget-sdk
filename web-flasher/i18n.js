@@ -48,6 +48,7 @@ export const STRINGS = Object.freeze({
     "install.note": "Keep this tab in front while installing. Updating keeps your pairing, Wi-Fi settings and token. Once the firmware is written, the page checks the version the gadget runs, sends your token and says Done; then you set the gadget up in the Muse app.",
     "install.dialogLanguage": "",
     "install.holdsPort": "Device settings below is connected to a gadget. Disconnect it there to install.",
+    "install.noManifest": "This page couldn't load the build for this board, so it can't install it. Reload the page to try again.",
     "install.written": "Written. Checking the version on the gadget…",
     "install.checking": "Checking the version on the gadget…",
     "install.noVersion": "The firmware is written, but the gadget didn't report its version, so this can't confirm the update. Unplug the gadget, plug it back in, then use Check version under “Already installed?”.",
@@ -159,6 +160,8 @@ export const STRINGS = Object.freeze({
     "status.device.last": "Last command",
 
     "flash.tooSmall": "This build needs {needed} MB of flash, but this board has {size} MB. Check you picked the right board; nothing was changed on it.",
+    "flash.noMinimum": "The installer doesn't know how much flash this build needs, so nothing was changed on the board. Reload the page and install again.",
+    "flash.notErased": "The installer couldn't check this board's flash before erasing it, so it erased and wrote nothing. Unplug the board, plug it back in and install again.",
 
     "footer.boot.before": "Board not showing up? Some boards need you to hold ",
     "footer.boot.after": " while plugging in USB.",
@@ -206,6 +209,7 @@ export const STRINGS = Object.freeze({
     "install.note": "インストール中はこのタブを前面に表示したままにしてください。更新してもペアリング情報、Wi-Fi設定、トークンは保持されます。ファームウェアの書き込みが終わると、このページが実機のバージョンを確認してトークンを送信し、「完了」と表示します。その後、Museアプリで実機をセットアップしてください。",
     "install.dialogLanguage": "インストーラーのウィンドウは英語で表示されます。",
     "install.holdsPort": "下の「デバイス設定」が実機に接続されています。インストールするには、そちらで切断してください。",
+    "install.noManifest": "このボードのビルドを読み込めなかったため、インストールできません。ページを再読み込みして、もう一度お試しください。",
     "install.written": "書き込みが終わりました。実機のバージョンを確認しています…",
     "install.checking": "実機のバージョンを確認しています…",
     "install.noVersion": "ファームウェアは書き込まれましたが、実機からバージョンの応答がなかったため、更新を確認できません。実機のUSBを抜き差ししてから、「インストール済みの場合」の「バージョンを確認」をお使いください。",
@@ -317,6 +321,8 @@ export const STRINGS = Object.freeze({
     "status.device.last": "直前のコマンド結果",
 
     "flash.tooSmall": "このビルドには {needed} MB のフラッシュメモリが必要ですが、このボードには {size} MB しかありません。正しいボードを選択したか確認してください。ボードの内容は変更されていません。",
+    "flash.noMinimum": "このビルドに必要なフラッシュメモリの容量が分からないため、ボードの内容は変更されていません。ページを再読み込みして、もう一度インストールしてください。",
+    "flash.notErased": "消去の前にこのボードのフラッシュメモリを確認できなかったため、消去も書き込みも行っていません。ボードのUSBを抜き差ししてから、もう一度インストールしてください。",
 
     "footer.boot.before": "ボードが表示されない場合：ボードによっては、",
     "footer.boot.after": " を押しながらUSBを接続する必要があります。",
