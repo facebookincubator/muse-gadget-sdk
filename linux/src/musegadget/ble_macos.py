@@ -68,11 +68,12 @@ class _Fatal(Exception):
 
 
 def _from_helper(link: socket.socket, app: Path) -> bool:
-    """Whether the process that connected is the helper app's own binary.
+    """Whether the process that last wrote to ``link`` runs the helper app's own binary.
 
-    Read from its audit token (LOCAL_PEERTOKEN), which names that very
-    process image: one that has exec'd since no longer matches, so no other
-    program can connect and then become the helper."""
+    The kernel reads the audit token (LOCAL_PEERTOKEN) of the socket's last
+    writer when asked, so this is asked again after every read: a program
+    that connects, keeps the socket in a child and execs the helper is
+    caught by the child's first write."""
     try:
         token = (ctypes.c_char * 32).from_buffer_copy(link.getsockopt(0, 6, 32))   # SOL_LOCAL, LOCAL_PEERTOKEN
         path = ctypes.create_string_buffer(4096)
@@ -224,15 +225,22 @@ class BleServer:
                 as_user + ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             )
-            link = self._accept(listener, opener, app if as_user else None)
+            helper = app if as_user else None
+            link = self._accept(listener, opener, helper)
         if link is None:
             return
         try:
             with link:
                 with self._lock:
                     self._link = link
-                if not self._stopped.is_set():
-                    for line in link.makefile("rb"):
+                pending = b""
+                while not self._stopped.is_set() and (data := link.recv(65536)):
+                    if helper and not _from_helper(link, helper):
+                        raise _Fatal("a program other than the Bluetooth helper wrote to its socket")
+                    *lines, pending = (pending + data).split(b"\n")
+                    if len(pending) > 65536:
+                        raise _Fatal("the Bluetooth helper sent an overlong line")
+                    for line in lines:
                         self._event(line.split())
         finally:
             with self._lock:

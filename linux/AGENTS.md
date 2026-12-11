@@ -250,9 +250,9 @@ never has a command's parameters, output or error message.
   (`launchctl asuser` and `sudo -u`), since macOS asks that account for
   Bluetooth for that app (bundle id `musegadget.ble`, which
   `install.sh --uninstall` resets). Its socket, which that account owns, is in
-  a root-owned directory under `/tmp`; root takes only a connection from the
-  helper's own binary (`_from_helper`, by audit token), and the helper serves
-  only a root socket. `sudo musegadget pair` must come from the account at
+  a root-owned directory under `/tmp`; after every read, root checks that the
+  helper's own binary wrote it (`_from_helper`: the kernel reads the last
+  writer's audit token), and the helper serves only a root socket. `sudo musegadget pair` must come from the account at
   the screen. The helper only moves bytes: setup and pairing stay in Python.
 - It advertises the name and the setup service only, taking turns every half
   second from one address: macOS puts a 128-bit service UUID in the

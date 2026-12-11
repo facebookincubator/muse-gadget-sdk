@@ -325,6 +325,16 @@ def test_a_failure_after_its_phone_left_hangs_up_on_no_one_else():
     assert h.transport.disconnects == []
 
 
+def test_what_a_phone_left_queued_never_reaches_the_next_phone():
+    h = Harness()   # its worker isn't running: the command stays queued
+    for packet in encode_chunks(json.dumps({"action": "get_device_info"}).encode(), 23):
+        h.controller.on_write(packet)
+    h.controller.on_disconnect()
+    h.controller.stop()
+    h.controller._run()   # returns at stop(): nothing left before it
+    assert h.transport.messages == []
+
+
 def test_disconnect_clears_the_session():
     h = Harness()
     h.pair()

@@ -151,6 +151,14 @@ class SetupController:
     def on_disconnect(self) -> None:
         log.info("BLE client disconnected; clearing pairing session")
         self._assembler.reset()
+        # Nothing the phone left behind reaches the next one.
+        while True:
+            try:
+                if self._inbox.get_nowait() is None:
+                    self._inbox.put(None)   # stop() still stops
+                    break
+            except queue.Empty:
+                break
         with self._state_lock:
             self._plaintext_blocked = False
         self._pairing.reset()

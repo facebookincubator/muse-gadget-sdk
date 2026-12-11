@@ -285,8 +285,8 @@ def as_root_at_the_screen(monkeypatch, console=501):
 def test_as_root_only_the_helper_itself_gets_in(device, monkeypatch):
     as_root_at_the_screen(monkeypatch)
     rogue = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    verdicts = iter([False, True])   # the first to connect isn't the helper's binary; the helper is
-    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts))
+    verdicts = iter([False])   # the first to connect isn't the helper's binary; the helper is, and writes
+    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts, True))
     start = Device._start
 
     def rogue_first(self, args):
@@ -326,6 +326,52 @@ def test_the_helper_is_told_from_other_programs_by_its_binary(tmp_path):
             helper.kill()
             other.kill()
     assert verdicts == {True, False}
+
+
+def test_as_root_a_write_from_another_program_ends_setup(device, monkeypatch, caplog):
+    as_root_at_the_screen(monkeypatch)
+    verdicts = iter([True, True])   # the helper connects and writes; then something else writes
+    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts, False))
+    d = device()
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        d.phone.say("state poweredOn")
+        time.sleep(0.2)
+        d.phone.say("subscribed 185")
+        d.thread.join(5)
+
+    assert not d.thread.is_alive() and d.phone.closed()
+    assert "other than the Bluetooth helper wrote" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audit tokens")
+def test_a_program_that_becomes_the_helper_is_caught_by_its_childs_write(tmp_path):
+    # /bin/sleep stands in for the helper's binary: the program connects, keeps the socket in a
+    # child and execs it, so the connection passes; the child's write is from another program.
+    app = tmp_path / "Muse Gadget.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / ble_macos.EXECUTABLE).symlink_to("/bin/sleep")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
+        path = os.path.join(tmp, "ble")
+        listener.bind(path)
+        listener.listen(1)
+        listener.settimeout(5)
+        code = ("import os, socket, sys, time\n"
+                "s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); os.set_inheritable(s.fileno(), True)\n"
+                "if os.fork() == 0:\n"
+                "    time.sleep(1); s.sendall(b'state poweredOn\\n'); time.sleep(2); os._exit(0)\n"
+                "os.execv('/bin/sleep', ['sleep', '3'])\n")
+        program = subprocess.Popen([sys.executable, "-c", code, path])
+        try:
+            time.sleep(0.5)   # it has exec'd by now
+            link = listener.accept()[0]
+            link.settimeout(5)
+            connected = ble_macos._from_helper(link, app)
+            link.recv(100)
+            wrote = ble_macos._from_helper(link, app)
+            link.close()
+        finally:
+            program.kill()
+    assert connected and not wrote
 
 
 def test_pairing_over_sudo_refuses_an_account_not_at_the_screen(monkeypatch, caplog):
