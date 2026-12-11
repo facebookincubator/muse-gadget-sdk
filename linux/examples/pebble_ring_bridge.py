@@ -24,10 +24,10 @@ Configuration (environment):
   PEBBLE_SESSION_ID   side chat to post into (required)
   PEBBLE_SECRET_FILE  file holding the shared secret (default /etc/pebble-bridge/secret)
   PEBBLE_PORT         port to listen on (default 8787)
-  MUSEGADGET          path to the musegadget command
+  MUSEGADGET          path to the musegadget command (default ~/.local/bin/musegadget)
 
-Standard library only; run it with the system Python as an account in the
-musegadget socket's group.
+Standard library only; run it with the system Python as the account musegadget
+runs as: its socket is that account's alone.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ def presented_token(headers, fields: dict) -> str:
 
 
 def send_user_msg(text: str) -> tuple[bool, str]:
-    command = [os.environ.get("MUSEGADGET", "/opt/musegadget/venv/bin/musegadget"),
+    command = [os.environ.get("MUSEGADGET", os.path.expanduser("~/.local/bin/musegadget")),
                "send-user-msg", "--session-id", os.environ["PEBBLE_SESSION_ID"], "-"]
     try:
         result = subprocess.run(command, input=text, text=True, capture_output=True,
@@ -108,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            length = -1
+        if length < 0:  # read(-1) would read to the end of the stream, before the token is checked
             return self._reply(400, {"ok": False, "error": "bad content length"})
         if length > MAX_BODY_BYTES:
             return self._reply(413, {"ok": False, "error": "body too large"})

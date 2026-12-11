@@ -31,7 +31,7 @@ import os
 import re
 import signal
 import socket
-import sys
+import struct
 import time
 from dataclasses import dataclass, field
 
@@ -92,6 +92,17 @@ def forget_owner_of(pairing: dict) -> None:
     while the session that heard it ran, whose new owner's state stays."""
     if not config.forget_owner(pairing=pairing):
         log.warning("paired again meanwhile: the new pairing and its state stay")
+
+
+def _peer_is_ours(writer) -> bool:
+    """Whether a local client runs as the service's account (or root): the socket is the account's alone once it is
+    made 0600, but a client of another account could connect in the moment before. Linux says (SO_PEERCRED);
+    elsewhere the socket's directory, the account's alone, does."""
+    sock, peercred = writer.get_extra_info("socket"), getattr(socket, "SO_PEERCRED", None)
+    if sock is None or peercred is None:
+        return True
+    _, uid, _ = struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, peercred, struct.calcsize("iII")))   # struct ucred
+    return uid in (0, os.geteuid())
 
 @dataclass
 class Backoff:
@@ -391,8 +402,8 @@ class Service:
         (``{"mime_type", "data_base64", "filename"}``, see
         ``LinkSession.send_image``) and ``"wait"`` (seconds) to hold the
         connection open for the Muse's answer, and gets one JSON line back
-        (with ``"reply"`` when it waited). Only root and the command
-        account's group can connect.
+        (with ``"reply"`` when it waited). Only the service's own account
+        can connect (with a root service, the command account's group).
 
         ``{"op": "subscribe_chat", "session_id": "..."}`` instead opens an
         NDJSON stream of ``type: ready``, ``type: chat_event`` (with ``event``)
@@ -403,19 +414,23 @@ class Service:
         name the user gave their Muse, read once per connection, or null
         until it is known.
         """
-        # On a Mac it runs as the user, in a directory of the user's alone.
-        path.parent.mkdir(mode=0o700 if sys.platform == "darwin" else 0o755, parents=True, exist_ok=True)
+        # It runs as the user, in a directory of the user's alone; root (the command guard example) lets the
+        # command account's group in.
+        path.parent.mkdir(mode=0o755 if os.geteuid() == 0 else 0o700, parents=True, exist_ok=True)
         if path.exists():
             path.unlink()
         server = await asyncio.start_unix_server(self._handle_local, str(path),
                                                  limit=MAX_LOCAL_REQUEST)
         if os.geteuid() == 0:
             os.chown(path, 0, self.executor.account.gid)
-        os.chmod(path, 0o660)
+        os.chmod(path, 0o660 if os.geteuid() == 0 else 0o600)
         log.info("accepting messages on %s", path)
         return server
 
     async def _handle_local(self, reader, writer) -> None:
+        if os.geteuid() != 0 and not _peer_is_ours(writer):   # connected before the socket was made 0600
+            writer.close()
+            return
         too_long = False
         try:
             try:
@@ -850,11 +865,17 @@ def run_service(identity: Identity, executor: Executor, sdk_token: str | None = 
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, service.stop)
-        server = await service.serve_local(config.socket_path())
+        try:
+            server = await service.serve_local(config.socket_path())
+        except OSError as exc:   # such as a path too long for a Unix socket, under a long home directory
+            log.warning("no local socket at %s (%s): send-user-msg and chat can't reach the service; %s names "
+                        "another path", config.socket_path(), exc, config.SOCKET_ENV)
+            server = None
         try:
             await service.run()
         finally:
-            server.close()
+            if server is not None:
+                server.close()
 
     reaper.start_child_reaper()
     with error_report.watch_run(__version__):

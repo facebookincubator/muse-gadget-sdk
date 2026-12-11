@@ -41,13 +41,13 @@ def check_pairing(directory: Path) -> CheckResult:
         saved: object = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"name": "Pairing", "status": "FAIL", "detail": "No saved pairing.",
-                "hint": f"Run {_MUSEGADGET} pair, then add the device in the Muse app."}
+                "hint": "Run musegadget pair, then add the device in the Muse app."}
     except PermissionError:
         return {"name": "Pairing", "status": "FAIL", "detail": "Cannot read saved pairing.",
-                "hint": "Run sudo musegadget doctor to read the root-owned state directory."}
+                "hint": "Run musegadget doctor as the account that installed musegadget."}
     except ValueError:
         return {"name": "Pairing", "status": "FAIL", "detail": "Saved pairing is not valid JSON.",
-                "hint": f"Run {_MUSEGADGET} pair --force to pair again."}
+                "hint": "Run musegadget pair --force to pair again."}
     except OSError as exc:
         return {"name": "Pairing", "status": "FAIL",
                 "detail": f"Cannot read saved pairing (OS error {exc.errno}).",
@@ -55,140 +55,69 @@ def check_pairing(directory: Path) -> CheckResult:
     problem = config.pairing_problem(saved)
     if problem is not None:
         return {"name": "Pairing", "status": "FAIL", "detail": problem,
-                "hint": f"Run {_MUSEGADGET} pair --force to pair again."}
+                "hint": "Run musegadget pair --force to pair again."}
     return {"name": "Pairing", "status": "OK", "detail": "Device tokens are saved.",
             "hint": "This checks local structure, not whether Muse accepts the tokens."}
 
 
-# A Mac runs it in the user's own account.
-_MUSEGADGET = "musegadget" if platform.system() == "Darwin" else "sudo musegadget"
+NO_TOKEN_HINT = ("Run bash install.sh in a terminal: it asks for a token from gadgets.muse.ai and keeps it in your "
+                 "credential store.")
 
 
 def check_sdk_token(directory: Path) -> CheckResult:
     """Reuse SDK token validation, checking file access before its optional-file reader."""
-    if not os.environ.get(config.SDK_TOKEN_ENV) and not config.sdk_token_in_keychain(directory):
+    if not os.environ.get(config.SDK_TOKEN_ENV) and config.sdk_token_store(directory) == "file":
         try:
             (directory / config.SDK_TOKEN_FILE).read_bytes()
         except FileNotFoundError:
-            return {"name": "SDK token", "status": "FAIL", "detail": "No SDK token file.",
-                    "hint": "Run bash install.sh --sdk-token TOKEN with a token from gadgets.muse.ai."}
+            return {"name": "SDK token", "status": "FAIL", "detail": "No SDK token yet.", "hint": NO_TOKEN_HINT}
         except PermissionError:
             return {"name": "SDK token", "status": "FAIL", "detail": "Cannot read SDK token file.",
-                    "hint": "Run sudo musegadget doctor to read the root-owned state directory."}
+                    "hint": "Run musegadget doctor as the account that installed musegadget."}
         except OSError as exc:
             return {"name": "SDK token", "status": "FAIL",
                     "detail": f"Cannot read SDK token file (OS error {exc.errno}).",
                     "hint": f"Check the state directory: {directory}."}
     try:
         token: str | None = config.sdk_token(directory)
+    except config.SdkTokenLocked as exc:
+        return {"name": "SDK token", "status": "WARN", "detail": f"{_sentence(str(exc))}.",
+                "hint": "Log in on this computer; musegadget waits for the keyring until then."}
     except ValueError:
-        return {"name": "SDK token", "status": "FAIL", "detail": "SDK token format is invalid.",
+        return {"name": "SDK token", "status": "FAIL", "detail": "SDK token is invalid or can't be read.",
                 "hint": "Copy a fresh token from gadgets.muse.ai; check MUSEGADGET_SDK_TOKEN too."}
     if token is None:
-        return {"name": "SDK token", "status": "FAIL", "detail": "SDK token is empty.",
-                "hint": "Run bash install.sh in a terminal: on a Mac it asks for the token and keeps it in your login "
-                        "Keychain." if config.sdk_token_in_keychain(directory) else
-                        "Run bash install.sh --sdk-token TOKEN with a token from gadgets.muse.ai."}
+        return {"name": "SDK token", "status": "FAIL", "detail": "No SDK token yet.", "hint": NO_TOKEN_HINT}
     return {"name": "SDK token", "status": "OK", "detail": "SDK token format is valid.",
             "hint": "This does not check expiry or revocation online."}
 
 
-# OpenRC keeps this file while it runs the system; the installer checks it too.
-OPENRC_SOFTLEVEL = Path("/run/openrc/softlevel")
-
-# dinit's control socket, present while the system instance runs; the
-# installer checks for it too.
-DINIT_SOCKET = Path("/run/dinitctl")
+# Present while systemd runs the system; the installer checks it too.
+SYSTEMD_RUNNING = Path("/run/systemd/system")
 
 
 def check_service() -> CheckResult:
-    """Inspect the installed service without starting or restarting it."""
-    if OPENRC_SOFTLEVEL.exists():
-        return check_openrc_service()
-    if DINIT_SOCKET.exists():
-        return check_dinit_service()
+    """Inspect the user's musegadget service (systemd --user) without starting or restarting it."""
+    hint: str = "Inspect systemctl --user status musegadget and journalctl --user -u musegadget -n 50."
     executable: str | None = shutil.which("systemctl")
-    if executable is None:
-        return {"name": "Service", "status": "FAIL", "detail": "systemctl is unavailable.",
-                "hint": "The standard installer requires Linux with systemd."}
+    if executable is None or not SYSTEMD_RUNNING.is_dir():
+        return {"name": "Service", "status": "WARN", "detail": "There is no systemd here to run the service.",
+                "hint": "Start musegadget run yourself, or at boot from cron: @reboot ~/.local/bin/musegadget run."}
     try:
         result: subprocess.CompletedProcess[str] = subprocess.run(
-            [executable, "--no-pager", "is-active", "musegadget.service"],
+            [executable, "--user", "--no-pager", "is-active", "musegadget.service"],
             capture_output=True, text=True, errors="replace", timeout=5, check=False,
         )
     except subprocess.TimeoutExpired:
-        return {"name": "Service", "status": "FAIL", "detail": "systemctl timed out after 5 seconds.",
-                "hint": "Inspect sudo systemctl status musegadget."}
+        return {"name": "Service", "status": "FAIL", "detail": "systemctl timed out after 5 seconds.", "hint": hint}
     except OSError as exc:
         return {"name": "Service", "status": "FAIL",
-                "detail": f"Could not run systemctl (OS error {exc.errno}).",
-                "hint": "Inspect sudo systemctl status musegadget."}
+                "detail": f"Could not run systemctl (OS error {exc.errno}).", "hint": hint}
     if result.returncode == 0 and result.stdout.strip() == "active":
         return {"name": "Service", "status": "OK", "detail": "musegadget.service is active.",
                 "hint": "An active process does not confirm a connected Muse session."}
     return {"name": "Service", "status": "FAIL",
-            "detail": f"musegadget.service is not active (systemctl exit {result.returncode}).",
-            "hint": "Inspect sudo systemctl status musegadget and sudo journalctl -u musegadget -n 50."}
-
-
-def check_openrc_service() -> CheckResult:
-    """Inspect the installed OpenRC service without starting or restarting it."""
-    executable: str | None = shutil.which("rc-service")
-    if executable is None:
-        return {"name": "Service", "status": "FAIL", "detail": "rc-service is unavailable.",
-                "hint": "Check the OpenRC installation."}
-    try:
-        result: subprocess.CompletedProcess[str] = subprocess.run(
-            [executable, "musegadget", "status"],
-            capture_output=True, text=True, errors="replace", timeout=5, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return {"name": "Service", "status": "FAIL", "detail": "rc-service timed out after 5 seconds.",
-                "hint": "Inspect sudo rc-service musegadget status."}
-    except OSError as exc:
-        return {"name": "Service", "status": "FAIL",
-                "detail": f"Could not run rc-service (OS error {exc.errno}).",
-                "hint": "Inspect sudo rc-service musegadget status."}
-    if result.returncode == 0:
-        return {"name": "Service", "status": "OK", "detail": "The musegadget service is started.",
-                "hint": "An active process does not confirm a connected Muse session."}
-    return {"name": "Service", "status": "FAIL",
-            "detail": f"The musegadget service is not started (rc-service exit {result.returncode}).",
-            "hint": "Inspect sudo rc-service musegadget status and sudo tail -n 50 /var/log/musegadget.log."}
-
-
-def check_dinit_service() -> CheckResult:
-    """Inspect the installed dinit service without starting or restarting it."""
-    executable: str | None = shutil.which("dinitctl")
-    if executable is None:
-        return {"name": "Service", "status": "FAIL", "detail": "dinitctl is unavailable.",
-                "hint": "Check the dinit installation."}
-    if not os.access(DINIT_SOCKET, os.W_OK):
-        # The system instance's socket is root's; an unprivileged doctor
-        # cannot ask it anything, which says nothing about the service.
-        return {"name": "Service", "status": "WARN",
-                "detail": "Cannot query the system dinit as this account.",
-                "hint": "Run musegadget doctor as root to check the service."}
-    # dinitctl status exits 0 for any loaded service, stopped or failed
-    # included; is-started exits 0 only while it is started.
-    try:
-        result: subprocess.CompletedProcess[str] = subprocess.run(
-            [executable, "is-started", "musegadget"],
-            capture_output=True, text=True, errors="replace", timeout=5, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return {"name": "Service", "status": "FAIL", "detail": "dinitctl timed out after 5 seconds.",
-                "hint": "Inspect doas dinitctl status musegadget."}
-    except OSError as exc:
-        return {"name": "Service", "status": "FAIL",
-                "detail": f"Could not run dinitctl (OS error {exc.errno}).",
-                "hint": "Inspect doas dinitctl status musegadget."}
-    if result.returncode == 0:
-        return {"name": "Service", "status": "OK", "detail": "The musegadget service is started.",
-                "hint": "An active process does not confirm a connected Muse session."}
-    return {"name": "Service", "status": "FAIL",
-            "detail": f"The musegadget service is not started (dinitctl exit {result.returncode}).",
-            "hint": "Inspect doas dinitctl status musegadget and doas tail -n 50 /var/log/musegadget.log."}
+            "detail": f"musegadget.service is not active (systemctl exit {result.returncode}).", "hint": hint}
 
 
 def check_bluetooth() -> CheckResult:
@@ -204,7 +133,7 @@ def check_bluetooth() -> CheckResult:
     except subprocess.TimeoutExpired:
         return {"name": "Bluetooth", "status": "WARN",
                 "detail": "bluetoothctl timed out after 5 seconds.",
-                "hint": "Check sudo systemctl status bluetooth before pairing."}
+                "hint": "Check systemctl status bluetooth before pairing."}
     except OSError as exc:
         return {"name": "Bluetooth", "status": "WARN",
                 "detail": f"Could not run bluetoothctl (OS error {exc.errno}).",

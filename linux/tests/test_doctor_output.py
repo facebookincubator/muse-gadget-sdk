@@ -24,10 +24,8 @@ from musegadget import doctor
     (doctor.check_bluetooth, b"Controller name: \xff\n\tPowered: yes\n"),
 ])
 def test_diagnostic_tolerates_undecodable_tool_output(monkeypatch, tmp_path, check, output):
-    # check_service's "active" answer is the systemd branch's; pin the init
-    # markers away so every host exercises it, as test_doctor.py's fixture does.
-    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", tmp_path / "no-openrc-softlevel")
-    monkeypatch.setattr(doctor, "DINIT_SOCKET", tmp_path / "no-dinit-socket")
+    # check_service asks systemd only where it runs; make every host one, as test_doctor.py's fixture does.
+    monkeypatch.setattr(doctor, "SYSTEMD_RUNNING", tmp_path)
     original = subprocess.run
 
     def local_output(args, **options):
