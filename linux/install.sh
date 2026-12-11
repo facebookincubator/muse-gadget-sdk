@@ -1750,7 +1750,8 @@ macos_main() {
         as_root mkdir -m 0700 "$UV_TMP/source"
         as_root ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME"
     fi
-    if ! { as_root "$SYSTEM_PYTHON" -I -m venv "$new" &&
+    # venv copies its scripts with the modes they have in the interpreter's own tree.
+    if ! { as_root "$SYSTEM_PYTHON" -I -m venv "$new" && as_root chmod -R go-w "$new" &&
         macos_pip "$new" --no-deps -- "${LOCAL_SOURCE:+$UV_TMP/source/$LOCAL_NAME}$SOURCE_URL" &&
         macos_pip "$new" --require-hashes --only-binary :all: \
             -r "$(data_dir "$new")/requirements.lock" -r "$(data_dir "$new")/requirements-macos.lock"; }; then
