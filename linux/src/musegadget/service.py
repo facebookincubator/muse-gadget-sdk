@@ -394,13 +394,14 @@ class Service:
         self._cleanups.put(pairing)
 
     def _cleaning(self) -> None:
-        pending = None   # a removal whose pairing couldn't be read: tried again, and once more at the end
+        pending = None   # a removal whose pairing couldn't be read: tried again, and until the deadline at the end
         while True:
             pairing = self._cleanups.get()
             try:
                 if pairing is None:
-                    if pending is not None:
-                        self._remove(pending)
+                    deadline = time.monotonic() + REMOVAL_WAIT_S
+                    while pending is not None and self._remove(pending) is None and time.monotonic() < deadline:
+                        time.sleep(0.1)
                     return
                 pending = pairing if self._remove(pairing) is None else None
             finally:

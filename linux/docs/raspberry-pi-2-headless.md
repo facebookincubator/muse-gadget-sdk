@@ -116,19 +116,21 @@ Add Device**, pick
 shown when asked for Wi-Fi. If the window closes, reopen it with
 `sudo musegadget pair`.
 
-Confirm, then stop the pairing machine so only one host holds the identity:
+Stop the pairing machine first, so only one host holds the identity and its
+service changes nothing more, then confirm:
 
 ```sh
-sudo musegadget info                    # paired: yes
 sudo systemctl disable --now musegadget
+sudo musegadget info                    # paired: yes
 ```
 
 ## Move the pairing to the Pi
 
-On the Pi, pull the three state files and restart the service:
+On the Pi, pull the state files (with the removal mark, `rejected.json`, if
+there is one) and restart the service:
 
 ```sh
-ssh USER@PAIRING-HOST 'sudo tar -C /var/lib/musegadget -cf - identity.json pairing.json sdk_token' \
+ssh USER@PAIRING-HOST 'sudo tar -C /var/lib/musegadget -cf - --ignore-failed-read identity.json pairing.json sdk_token rejected.json' \
   | sudo tar -C /var/lib/musegadget -xf -
 sudo systemctl restart musegadget
 ```

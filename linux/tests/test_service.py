@@ -2259,6 +2259,50 @@ def test_a_removal_left_to_shutdown_rides_out_a_transient_error_on_the_owner_loc
     assert failed and config.pairing_state() == (config.REJECTED, pairing)
 
 
+def test_a_running_cleanup_keeps_trying_an_unreadable_removal_until_the_shutdown_deadline(tmp_path, monkeypatch):
+    # The pairing can't be read at the removal, nor once more at shutdown;
+    # the next read, still within the deadline, can: it is written.
+    import threading
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    real_load, failures = config.load_json, []
+
+    def eio_twice(name, *args, **kwargs):
+        if (name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-cleanup"
+                and len(failures) < 2):
+            failures.append(True)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", eio_twice)
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            self.kwargs["on_unpaired"]()
+            stop.set()
+            return Outcome.STOPPED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        await service.run()
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    monkeypatch.setattr(config, "load_json", real_load)
+    assert len(failures) == 2 and config.pairing_state() == (config.REJECTED, pairing)   # a fresh start won't use it
+
+
 def test_a_late_removal_of_an_older_pairing_leaves_the_newer_one_s_mark(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
