@@ -186,9 +186,10 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 
 // The smallest buffers: the boards that cannot allocate the session with the
 // larger inbound buffers and the usual outbound buffers together (the
-// Cardputer ADV, the ESP32-C3 AI Passport, the AtomS3).
+// Cardputer ADV and v1.1, the ESP32-C3 AI Passport, the AtomS3).
 // Keep this reduction local to the profiles that need it.
 #if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \
                               CONFIG_MUSE_BOARD_AI_PASSPORT || \
                               CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
 #define CARDPUTER_CONTROL_SESSION 1
@@ -230,7 +231,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
-// The Cardputer ADV decrypts each inbound frame in place in rx_buf rather than
+// The Cardputers ADV and v1.1 decrypt each inbound frame in place in rx_buf rather than
 // into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
 // TLS and the display didn't fit ("session buffer alloc failed" after the
 // WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
@@ -238,7 +239,8 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // dispatched before the next read, and mbedtls's AES-GCM decrypts in place, as
 // it does TLS records. A frame that can't be decoded ends the session, so
 // nothing retries the payload it overwrote.
-#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
 #define INBOUND_IN_PLACE 1
 #else
 #define INBOUND_IN_PLACE 0
@@ -324,7 +326,7 @@ static void release_stack(void) {}
 extern "C" {
 #include "config_store.h"
 }
-// On the Cardputer ADV the session's buffers are taken once, from
+// On the Cardputer ADV and v1.1 the session's buffers are taken once, from
 // noise_ctrl_init() on a set-up board's boot while internal RAM is still
 // whole, and kept for every session. Taken per session, they failed once the heap had fragmented: with
 // 84 KB free and no block over 31 KB, there were no two 17 KB blocks for

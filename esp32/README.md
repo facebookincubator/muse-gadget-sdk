@@ -346,6 +346,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | Waveshare ESP32-C6-Touch-AMOLED-1.8, BLE only | UI, push-to-talk to the Muse app over BLE, no Wi-Fi | `tools/muse/board.sh build c6ble` |
 | Seeed SenseCAP Watcher | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
+| M5Stack Cardputer v1.1 (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -514,7 +515,7 @@ answer as captions (Voice PE and reSpeaker Lite replies show up in the Muse app)
 A talk press counts once it has been held 250 ms (the hold contract), timed
 from the press itself, on a lit screen or a dark one.
 From the key- or touch-down the mic records into a 400 ms pre-roll (360 ms on
-the Cardputer ADV and the AI Passport) with the red mic ring on, so the first
+the Cardputers ADV and v1.1 and the AI Passport) with the red mic ring on, so the first
 words are kept, and boards with a vibration motor buzz once the press counts.
 A shorter press is a tap: nothing is sent, and the screen hints "Hold to talk"
 (a tap on the home screen's hold region plays the happy animation instead).
