@@ -28,7 +28,7 @@ from contextlib import ExitStack
 from operator import mul
 from pathlib import Path
 
-from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
+from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, PLAYBACK_QUEUE_BYTES, SAMPLE_RATE
 
 
 class WavAudio:
@@ -313,7 +313,7 @@ class LiveAudio:
         if not self._output_stream.active:
             raise OSError("audio device stopped")
         with self._playback_lock:
-            if self._playback_bytes + len(pcm) > 8 * FRAME_BYTES:
+            if self._playback_bytes + len(pcm) > PLAYBACK_QUEUE_BYTES:
                 raise OSError("audio device playback queue full")
             self._playback.append(pcm)
             self._playback_bytes += len(pcm)

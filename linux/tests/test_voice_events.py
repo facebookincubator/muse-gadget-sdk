@@ -762,10 +762,12 @@ def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
 @pytest.mark.parametrize("period, frames, preload, reply, plays_all", [
     (0.04 / 0.9, 1, 0, 125, True),
     (0.24, 4, 0, 125, True),
+    (0.08, 1, 100, 20, True),
     (1e9, 1, 0, 125, False),
     (1e9, 1, 100, 24, False),
-], ids=["ten_percent_slow_device", "two_thirds_speed_four_frame_pulls", "stalled_device",
-        "stalled_full_output"])
+    (1e9, 1, 130, 24, False),
+], ids=["ten_percent_slow_device", "two_thirds_speed_four_frame_pulls", "half_speed_prefilled_output",
+        "stalled_device", "stalled_full_output", "stalled_overfull_output"])
 def test_remote_stop_after_a_reply_plays_it_unless_the_device_stalls(
         monkeypatch, period, frames, preload, reply, plays_all):
     output = DeviceOutput([1000.0], period, frames, preload=preload)
@@ -780,15 +782,16 @@ def test_remote_stop_after_a_reply_plays_it_unless_the_device_stalls(
             await call._drain_playback()
             return output.clock[0] - stopped
         try:
-            return await asyncio.wait_for(drain(), 20), len(call._playback)
+            return await asyncio.wait_for(drain(), 20), len(call._playback), output.queued
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    took, left = asyncio.run(scenario())
+    took, left, unplayed = asyncio.run(scenario())
     usual = voice.MAX_PLAYBACK_BYTES / (voice.SAMPLE_RATE * 2) + voice.SETTLE_SECONDS
     if plays_all:
         assert left == 0 and len(output.writes) == reply
+        assert unplayed == 0  # the device itself has played it all
     else:  # a sink that doesn't play can't hold the hangup past the usual drain
         assert took <= usual + 0.05
 

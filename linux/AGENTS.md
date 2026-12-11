@@ -281,16 +281,17 @@ never has a command's parameters, output or error message.
   within a quarter frame of its slot and its send ends before the next one, so
   slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
   it restarts, so it never bunches up. Playback catches up by at most one
-  frame after a late pass. When the output reports more than five frames
-  queued (a device that pulls four frames per callback stays fed, under
-  `LiveAudio`'s eight), it waits until the device has played the excess; a
-  flush ends that wait. The mic gate holds until what playback wrote has
-  played, at real time. At the end of a call the drain goes past the usual
-  5.2 s only while the output is still playing (seen playing within
-  `OUTPUT_STALL_SECONDS`), never past twice that. Live capture isn't paced: it
-  goes out as it arrives, so what `LiveAudio` buffered during a stall (at most
-  eight frames) goes back to back. Queued wake-word capture (`backlog_bytes`)
-  keeps its own catch-up pacing.
+  frame after a late pass. When the output reports more than
+  `MAX_OUTPUT_LEAD_BYTES` queued (five frames: a device that pulls four per
+  callback stays fed, under `LiveAudio`'s `PLAYBACK_QUEUE_BYTES`), it waits
+  until the device has played the excess; a flush ends that wait. The mic gate
+  holds until what playback wrote has played, at real time. At the end of a
+  call the drain goes past the usual 5.2 s only while the output is still
+  playing (seen playing within `OUTPUT_STALL_SECONDS`, or waiting out a lead
+  after a write that showed it playing), never past twice that. Live capture
+  isn't paced: it goes out as it arrives, so what `LiveAudio` buffered during
+  a stall (at most eight frames) goes back to back. Queued wake-word capture
+  (`backlog_bytes`) keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -611,7 +612,7 @@ run_command=...)` is one encrypted session with a Muse VM.
   count. One that plays at once returns None. Any other `write()` return
   value counts as None, any other `flush()` return value as nothing
   discarded by the output. A `write()` count always paces playback (it
-  waits while the output holds more than five frames) and holds the
+  waits while the output holds more than `MAX_OUTPUT_LEAD_BYTES`) and holds the
   half-duplex mic gate until the queued audio has played; without
   `on_event`, it feeds no events and `flush()`'s return value is
   ignored. If `flush()` raises, the event still reports

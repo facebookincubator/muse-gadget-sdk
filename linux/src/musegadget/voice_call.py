@@ -67,14 +67,16 @@ MAX_PLAYBACK_BYTES = SAMPLE_RATE * 2 * 5
 MAX_HELD_TEXT_BYTES = 64 * 1024
 MAX_HELD_ITEMS = 4096
 SETTLE_SECONDS = 0.2
-# How much a buffered output may hold before playback waits for it: enough for
-# a device that pulls four frames per callback, below LiveAudio's eight-frame
-# limit.
-MAX_OUTPUT_LEAD_BYTES = 5 * FRAME_BYTES
+# What LiveAudio queues for its sound device before write() refuses more.
+PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
+# How much a buffered output may hold before playback waits for it: five
+# frames, enough for a device that pulls four per callback, with room under
+# PLAYBACK_QUEUE_BYTES for a late pass.
+MAX_OUTPUT_LEAD_BYTES = PLAYBACK_QUEUE_BYTES - 3 * FRAME_BYTES
 # How long a buffered output may go without playing before the end-of-call
-# drain stops waiting for it: longer than LiveAudio's eight-frame queue, so a
-# device that pulls in bursts never looks stalled between pulls.
-OUTPUT_STALL_SECONDS = 0.5
+# drain stops waiting for it: twice what PLAYBACK_QUEUE_BYTES takes to play
+# (0.64 s), so a device that pulls in bursts never looks stalled between pulls.
+OUTPUT_STALL_SECONDS = 2 * PLAYBACK_QUEUE_BYTES / (SAMPLE_RATE * 2)
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -303,9 +305,10 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._written_until = 0.0  # when audio handed to the output ends, by the clock
-        self._held = 0  # what the output said it held after the last write
+        self._output_queued = 0  # what the output said it held after the last write
         self._played_at = 0.0  # when the output was last seen playing
         self._last_write = 0.0
+        self._wait_until = 0.0  # when playback's current wait for the output ends
         self._flushes = 0  # counts flushes, so a wait for the output can end on one
         self._activity = time.monotonic()
         self._used = False
@@ -797,9 +800,14 @@ class VoiceCall:
             if now >= cap:
                 return
             if now >= deadline:
-                # Seen playing lately while the call still has audio to write,
-                # or, once it has written it all, at its last write.
-                seen = now if self._playback else self._last_write
+                # While the call still has audio to write: seen playing lately,
+                # or playback is waiting for it to play what it held at a write
+                # that showed it playing. Once it has written it all: seen
+                # playing at its last write.
+                if self._playback:
+                    seen = now if now >= self._wait_until else self._played_at
+                else:
+                    seen = self._last_write
                 if seen - self._played_at > OUTPUT_STALL_SECONDS:
                     return
             await asyncio.sleep(FRAME_SECONDS)
@@ -840,7 +848,8 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0
         self._written_until = 0.0
-        self._held = 0
+        self._output_queued = 0
+        self._wait_until = 0.0
         self._flushes += 1
         error = None
         try:
@@ -974,13 +983,15 @@ class VoiceCall:
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
             now = self._last_write = time.monotonic()
+            excess = 0.0
             if counted:
                 # The output says how much it still holds, this frame included.
-                pending = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
-                self._written_until = now + pending / (SAMPLE_RATE * 2)
-                if pending < self._held + len(pcm):
+                if pending < self._output_queued + len(pcm):
                     self._played_at = now
-                self._held = pending
+                self._output_queued = pending
+                queued = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
+                self._written_until = now + queued / (SAMPLE_RATE * 2)
+                excess = max(0, queued - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
             else:
                 self._written_until = max(self._written_until, now) + duration
                 self._played_at = now
@@ -991,11 +1002,13 @@ class VoiceCall:
             # Pace against the clock: a pass that runs late catches up by at
             # most one frame rather than playing slower than real time.
             deadline = max(deadline + duration, time.monotonic())
-            if counted and pending > MAX_OUTPUT_LEAD_BYTES:
+            if excess:
                 # Nor ahead of a device that plays slower than the clock: wait
                 # until it has played what it holds beyond the lead.
-                excess = (pending - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
                 deadline = max(deadline, time.monotonic() + duration + excess)
+            # The end-of-call drain counts this wait as playing only after a
+            # write that showed the output playing.
+            self._wait_until = deadline if self._played_at == now else now
             # Always yield once; a flush ends the wait, since what it waits
             # for is gone.
             flushes = self._flushes
