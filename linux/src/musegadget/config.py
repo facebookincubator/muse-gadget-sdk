@@ -24,7 +24,6 @@ import os
 import re
 import secrets
 import shutil
-import stat
 from pathlib import Path
 
 STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
@@ -50,9 +49,10 @@ KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, ERROR_REPORT_FILE, OWNER_LOCK_FILE,
 # A new pairing, written beside the one it replaces until the earlier owner's files are gone (save_pairing()).
 _NEXT_PAIRING_FILE = ".pairing.next"
 # save_json()'s copy of a file before it takes the file's place: hidden, at most the name's first 32 characters,
-# then a random part, so it is short whatever the name.
+# then a random part, so it is short whatever the name. The pairing's files are written only under owner_lock(), so
+# theirs is NAME.tmp, which _drop_pairing_copies() finds without listing the directory.
 _COPY_NAME_CHARS = 32
-_COPY_SUFFIX = re.compile(r"\.[0-9a-f]{16}\.tmp")
+_LOCKED_FILES = (PAIRING_FILE, _NEXT_PAIRING_FILE)
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
@@ -159,11 +159,17 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     directory = directory or state_dir()
     _make_dir(directory)
     path = directory / name
-    # A copy of its own beside it (_copy_prefix), so writers at once never share one; a cut in between leaves it.
+    # A copy beside it, its own unless it is one of _LOCKED_FILES, so writers at once never share one; a cut in
+    # between leaves it there.
     while True:
-        tmp = path.parent / f"{_copy_prefix(path.name)}{secrets.token_hex(8)}.tmp"
+        if name in _LOCKED_FILES:
+            tmp = _tmp_path(path)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+        else:
+            tmp = path.parent / f".{path.name[:_COPY_NAME_CHARS]}.{secrets.token_hex(8)}.tmp"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(tmp, flags, 0o600)
             break
         except FileExistsError:
             continue
@@ -179,26 +185,19 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
         raise
 
 
-def _copy_prefix(name: str) -> str:
-    return f".{name[:_COPY_NAME_CHARS]}."
+def _tmp_path(path: Path) -> Path:
+    """Where save_json() writes one of _LOCKED_FILES before it takes the file's place: a cut in between leaves it."""
+    return path.with_suffix(path.suffix + ".tmp")
 
 
 def _drop_pairing_copies(directory: Path) -> None:
     """The copies of a pairing a cut left mid-write (save_json()), the new pairing's and the saved one's: in a
-    directory this package didn't make, which no sweep empties, they'd keep the tokens. Only regular files named
-    as save_json() names them (or NAME.tmp, an earlier version's), never anything else there. A directory it
-    can't list raises: it can't tell no copy is left."""
-    with os.scandir(directory) as entries:
-        names = [entry.name for entry in entries]
+    directory this package didn't make, which no sweep empties, they'd keep the tokens."""
     for name in (_NEXT_PAIRING_FILE, PAIRING_FILE):
-        prefix = _copy_prefix(name)
-        copies = [n for n in names if n.startswith(prefix) and _COPY_SUFFIX.fullmatch("." + n[len(prefix):])]
-        for copy in [directory / (name + ".tmp"), *(directory / n for n in copies)]:
-            try:
-                if stat.S_ISREG(copy.lstat().st_mode):
-                    copy.unlink()
-            except FileNotFoundError:
-                pass
+        try:
+            _tmp_path(directory / name).unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _make_dir(directory: Path) -> None:

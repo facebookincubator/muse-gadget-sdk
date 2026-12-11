@@ -180,7 +180,7 @@ class Service:
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
-                    if config.pairing_is(config.pairing_owner(pairing)):   # else replaced meanwhile: read it now
+                    if config.load_json(config.PAIRING_FILE) == pairing:   # else changed meanwhile: read it now
                         await self._sleep(TOKEN_RETRY_S)
                 elif token_rejected:
                     # Allow one immediate retry with the first refreshed token.

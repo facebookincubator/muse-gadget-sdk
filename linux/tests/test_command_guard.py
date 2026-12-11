@@ -1252,7 +1252,8 @@ def test_a_command_run_through_another_is_blocked_as_itself(home, shell):
 
 @pytest.mark.parametrize("shell", ["FOO=1 ls", "PATH=. ls", "LD_PRELOAD=x.so ls", "env ls",
                                    "nice cat notes.txt", "nohup cat notes.txt", "time ls",
-                                   "eval uptime", "sh -c uptime", "watch uptime"])
+                                   "eval uptime", "sh -c uptime", "watch uptime", "sh notes.txt",
+                                   "bash notes.txt"])
 def test_something_before_the_command_is_never_allowed(home, shell):
     permissive = policy_module.Policy.from_dict({"default_shell_action": "allow"}, home=str(home))
     strict = policy_module.Policy.from_dict({"default_shell_action": "block"}, home=str(home))

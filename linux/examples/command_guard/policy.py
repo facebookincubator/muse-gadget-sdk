@@ -651,6 +651,16 @@ def _options(words: list, i: int, valued) -> tuple:
     return options, i
 
 
+def _delegates(words: list) -> bool:
+    """Whether a sub-command runs another command: something before it, a
+    script or nested command it hands on, or a shell, whatever it reads its
+    commands from (a -c body, a file, its input)."""
+    runs, scripts = _runs(words)
+    own = runs[0]
+    return (len(own) < len(words) or len(runs) > 1 or bool(scripts)
+            or os.path.basename(own[0]) in _SHELLS + ("eval", "su", "runuser"))
+
+
 def _firsts(words: list, depth: int = 0) -> list:
     """The names of the commands a sub-command runs, its scripts' included
     (``eval sh`` runs ``sh``)."""
@@ -810,8 +820,7 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
     words = command.split()
     if not words:
         return RuleDecision(policy.default_shell_action, "empty command", by_default=True)
-    runs, scripts = _runs(words)
-    if len(runs[0]) < len(words) or len(runs) > 1 or scripts:
+    if _delegates(words):
         return _prefixed(policy, words[0])
     name, args = words[0], words[1:]
     if name in _TREE_COMMANDS:
@@ -918,8 +927,7 @@ def _segments(policy: Policy, command: str, cwd: str):
             continue
         decision = _segment_rules(policy, words, cwd)
         kind = _name_kind(policy, words[0])
-        runs, scripts = _runs(words)
-        if decision is None and (len(runs[0]) < len(words) or len(runs) > 1 or scripts):
+        if decision is None and _delegates(words):
             decision = _prefixed(policy, words[0])
         elif decision is None and kind == "unlisted":
             decision = _not_listed(policy, words[0])

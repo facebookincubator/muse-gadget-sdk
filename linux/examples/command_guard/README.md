@@ -108,9 +108,10 @@ the command a sub-command actually runs, from one resolver (`policy._runs`):
 past assignments (`FOO=1`), the shell's reserved words (`if`, `{`, `!`) and
 commands that run another (`env`, `nice`, `nohup`, `timeout`, `xargs`,
 ...), and into `sh -c`, `eval`, `env -S` and `find -exec`, 8 levels deep at
-most (deeper is confirmed). A command run through another is never allowed.
-A command the rules miss is still never allowed. The command length is
-**capped before any matching runs**.
+most (deeper is confirmed). A command run through another, or a shell
+(whatever it reads its commands from), is never allowed. A command the rules
+miss is still never allowed. The command length is **capped before any
+matching runs**.
 
 `GuardedService` runs Layer 1 as the account its executor runs commands as
 (`service.AccountEvaluator`: a child process running Python isolated, on the

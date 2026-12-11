@@ -1070,9 +1070,10 @@ def test_a_pairing_replaced_while_the_old_one_s_lookup_fails_connects_without_wa
     asyncio.run(scenario())
 
 
-def test_a_pairing_replaced_while_the_old_one_s_token_refreshes_connects_without_waiting(tmp_path, monkeypatch):
-    # The old pairing's lookup answers 401, and `pair --force` lands during the refresh that follows: the service
-    # reads the new pairing at once instead of waiting to retry the old one.
+@pytest.mark.parametrize("meanwhile", ["paired again", "its tokens rotated"])
+def test_a_pairing_changed_while_its_token_refreshes_is_read_without_waiting(tmp_path, monkeypatch, meanwhile):
+    # The pairing's lookup answers 401, and another process saves a pairing during the refresh that follows (`pair
+    # --force`, or the same owner's rotation): the service reads it at once instead of waiting to retry.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     sessions = []
 
@@ -1093,7 +1094,12 @@ def test_a_pairing_replaced_while_the_old_one_s_token_refreshes_connects_without
         return [{"vm_id": "vm", "is_default": True, "vm_auth_token": f"bearer-for-{access}", "vm_name": "vm"}], 200
 
     def refresh(*args, **kwargs):
-        config.save_pairing(_owner_record(2))   # meanwhile, in another process
+        if meanwhile == "paired again":   # in another process
+            config.save_pairing(_owner_record(2))
+        else:
+            rotated = {**config.load_json(config.PAIRING_FILE), "access_token": "synthetic-2", "refresh_token": "r2"}
+            with config.owner_lock():
+                config.save_json(config.PAIRING_FILE, rotated)
         return None, None
 
     monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
