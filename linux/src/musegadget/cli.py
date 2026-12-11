@@ -217,11 +217,11 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
     if state == config.REJECTED:
         print("The Muse removed this device; run `musegadget pair` to set it up again.", file=sys.stderr)
         return 1
+    if state == config.UNCLEAR:
+        print("Couldn't read the pairing or whether the Muse removed this device; try again.", file=sys.stderr)
+        return 1
     if not pairing or not pairing.get("access_token"):
         print("Not paired; run `musegadget pair` first.", file=sys.stderr)
-        return 1
-    if state == config.UNCLEAR and config.pairing_problem(pairing) is None:
-        print("Couldn't read whether the Muse removed this device; try again.", file=sys.stderr)
         return 1
     ident = identity.load_or_create()
     if ident.paired is None:
@@ -234,8 +234,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
 
     async def invoke(audio, source):
         current_state, current_pairing = config.pairing_state()
-        if (current_state == config.REJECTED or not current_pairing or not current_pairing.get("access_token")
-                or (current_state == config.UNCLEAR and config.pairing_problem(current_pairing) is None)):
+        if current_state not in (config.VALID, config.INVALID) or not current_pairing.get("access_token"):
             raise ConnectionError("paired device credentials are no longer available")
         # This call's pairing names the id its tokens are for (a pair --force
         # meanwhile may have replaced the one this command started with).
@@ -463,7 +462,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"SDK token: {sdk_token}")
     if state == config.REJECTED:
         print("paired:    no. The Muse removed this device; run `musegadget pair` to set it up again.")
-    elif state == config.UNCLEAR and (pairing is None or problem is None):
+    elif state == config.UNCLEAR:
         print("paired:    can't tell; the pairing or its removal mark can't be read")
     elif pairing is None:
         print("paired:    no")

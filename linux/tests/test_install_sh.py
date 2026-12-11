@@ -413,6 +413,7 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
     assert "Already paired" in pair('{' + tokens + ', "node_id": "gadget-abcdef"}')
     assert "musegadget pair --force" in pair('{' + tokens + '}')   # made before pairings named their node id
     assert "musegadget pair --force" in pair('{')
+    assert "musegadget pair --force" in pair('[]')   # not a record
     (state / ".musegadget-state").touch()   # a state directory of the package's ...
     good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
     (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))

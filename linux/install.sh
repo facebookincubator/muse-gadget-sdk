@@ -1179,9 +1179,9 @@ pair() {
     if as_root test -s "$STATE_DIR/pairing.json"; then
         # One the service won't use (config.pairing_state(): one the Muse
         # removed, one from before pairings named their node id, a partial
-        # write) is paired again: 3. Any other failure (a check that can't
-        # run, a pairing or removal mark that can't be read) leaves it to the
-        # service.
+        # write, a record that isn't one) is paired again: 3. Any other
+        # failure (a check that can't run, a pairing or removal mark that
+        # can't be read) leaves it to the service.
         as_root "$VENV/bin/python" -I -c 'import json, sys
 from pathlib import Path
 try:
@@ -1192,13 +1192,13 @@ except Exception:
     sys.exit(2)
 if state == config.VALID:
     sys.exit(0)
-if state == config.REJECTED or (saved is not None and config.pairing_problem(saved) is not None):
+if state in (config.REJECTED, config.INVALID):
     sys.exit(3)
 try:
-    json.loads(text)
+    record = json.loads(text)
 except ValueError:
     sys.exit(3)
-sys.exit(2)' "$STATE_DIR" 2>/dev/null || checked=$?
+sys.exit(2 if isinstance(record, dict) else 3)' "$STATE_DIR" 2>/dev/null || checked=$?
         if [ "$checked" = 0 ]; then
             say "Already paired; the service will reconnect to your Muse."
             return

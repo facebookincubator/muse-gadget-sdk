@@ -230,3 +230,10 @@ def test_a_forced_pairing_isn_t_stopped_by_a_removal_mark_that_isn_t_text(state,
     (state / config.REJECTED_FILE).write_bytes(b"\xff\xfe")
     monkeypatch.setattr(pair_module, "SetupController", CompletingController)
     assert pair(on_open=lambda window: None, force=True, timeout_s=120) == PairResult(PairOutcome.PAIRED)
+
+
+@pytest.mark.parametrize("saved", ["", '{"access_token": "a"', "[]"])
+def test_a_pairing_file_that_holds_no_record_doesn_t_keep_setup_from_opening(state, monkeypatch, saved):
+    (state / config.PAIRING_FILE).write_text(saved)   # empty, a partial write, not a record
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.PAIRED)

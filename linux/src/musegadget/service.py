@@ -83,7 +83,8 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
-GONE, VALID, UNCLEAR, REJECTED = config.GONE, config.VALID, config.UNCLEAR, config.REJECTED
+GONE, VALID, INVALID, UNCLEAR, REJECTED = (config.GONE, config.VALID, config.INVALID, config.UNCLEAR,
+                                           config.REJECTED)
 
 
 def _still(pairing: dict) -> bool:
@@ -197,7 +198,7 @@ class Service:
                         forget_owner_of(pairing)
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
-            if state == UNCLEAR and (pairing is None or config.pairing_problem(pairing) is None):
+            if state == UNCLEAR:
                 log.warning("couldn't read the pairing or its removal mark; trying again")
                 await self._sleep(UNPAIRED_POLL_S)
                 continue
@@ -328,7 +329,7 @@ class Service:
                 seen = self._pairing_seen
         except OSError:   # held elsewhere: can't tell now, refused to be sent again
             return False
-        if state == UNCLEAR:   # refused for now, the write kept
+        if state in (UNCLEAR, INVALID):   # refused for now, the write kept
             return False
         if state == VALID and pairing == seen:
             return True

@@ -244,3 +244,25 @@ def test_a_new_pairing_leaves_a_user_s_rejected_json_in_a_directory_the_package_
     config.save_pairing(_a_pairing())
     assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
 
+
+def test_a_state_directory_whose_ownership_can_t_be_told_takes_nothing_as_certain(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+    mark = tmp_path / "state" / config.OWNED_MARK_FILE
+    real_stat = os.stat
+
+    def eio(path, *args, **kwargs):
+        if str(path) == str(mark):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(config.os, "stat", eio)
+    assert config.pairing_state() == (config.UNCLEAR, pairing)   # not taken as valid
+    with pytest.raises(OSError):
+        config.mark_rejected(pairing)
+    with pytest.raises(OSError):
+        config.forget_owner(pairing=pairing)
+    monkeypatch.setattr(config.os, "stat", real_stat)
+    assert config.pairing_state() == (config.REJECTED, pairing)
+

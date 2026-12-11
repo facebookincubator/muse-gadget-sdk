@@ -170,12 +170,19 @@ def _make_dir(directory: Path) -> None:
 
 
 def _owned(directory: Path) -> bool:
-    """Whether unpairing may sweep the directory: the default one, or one this package made."""
+    """Whether unpairing may sweep the directory: the default one, or one this package made. OSError when
+    that can't be told."""
     try:
         default = directory.resolve() == DEFAULT_STATE_DIR.resolve()
     except OSError:
         default = False
-    return default or (directory / OWNED_MARK_FILE).exists()
+    if default:
+        return True
+    try:   # any error but "not there" is raised: whether it is can't be told
+        os.stat(directory / OWNED_MARK_FILE)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -253,7 +260,7 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
                 pass
 
 
-GONE, VALID, UNCLEAR, REJECTED = "gone", "valid", "unclear", "rejected"
+GONE, VALID, INVALID, UNCLEAR, REJECTED = "gone", "valid", "invalid", "unclear", "rejected"
 
 
 def pairing_fingerprint(pairing: dict) -> str:
@@ -263,9 +270,10 @@ def pairing_fingerprint(pairing: dict) -> str:
 
 def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
     """The saved pairing as every reader takes it: (VALID, the pairing); (GONE, None) when it is confirmed
-    absent; (REJECTED, the pairing) when the Muse removed or revoked it and its cleanup hasn't gone through
-    (its mark matches); (UNCLEAR, the record or None) when it can't be told: a failed read, a partial write, a
-    record that isn't a pairing, a mark that can't be read. Only REJECTED is reason to remove anything."""
+    absent; (REJECTED, the record) when the Muse removed or revoked it and its cleanup hasn't gone through
+    (its mark matches); (INVALID, the record) for one the service doesn't use (pairing_problem()); (UNCLEAR,
+    the record or None) when it can't be told: a failed read, a partial write, a mark that can't be read.
+    Only REJECTED is reason to remove anything."""
     directory = directory or state_dir()
     try:
         pairing = load_json(PAIRING_FILE, directory)
@@ -279,16 +287,21 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
         except OSError:
             pass
         return UNCLEAR, None
-    if pairing_problem(pairing) is not None:
-        return UNCLEAR, pairing
     rejected = _rejected(pairing, directory)
-    return {True: REJECTED, False: VALID, None: UNCLEAR}[rejected], pairing
+    if rejected is None:
+        return UNCLEAR, pairing
+    if rejected:
+        return REJECTED, pairing
+    return (VALID if pairing_problem(pairing) is None else INVALID), pairing
 
 
 def _rejected(pairing: dict, directory: Path) -> bool | None:
     """Whether the mark names this pairing; None when the mark can't be read."""
-    if not _owned(directory):   # the mark is kept only where this package keeps its state
-        return False
+    try:
+        if not _owned(directory):   # the mark is kept only where this package keeps its state
+            return False
+    except OSError:
+        return None
     try:
         mark = json.loads((directory / REJECTED_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:

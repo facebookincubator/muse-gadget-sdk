@@ -15,7 +15,10 @@
 import asyncio
 import json
 import logging
+import os
 import wave
+
+import pytest
 
 from musegadget import cli, config, identity, muse_api
 from musegadget.link_client import LinkSession
@@ -97,6 +100,25 @@ def test_cli_refuses_a_pairing_the_muse_removed(tmp_path, monkeypatch, capsys):
     assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
                      "--out-wav", str(tmp_path / "out.wav")]) == 1
     assert "The Muse removed this device" in capsys.readouterr().err
+    assert not fetched
+
+
+def test_cli_refuses_an_access_only_pairing_whose_removal_mark_can_t_be_read(tmp_path, monkeypatch, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-000001"})
+    mark = tmp_path / "state" / config.REJECTED_FILE
+    mark.write_text("{}")
+    mark.chmod(0)
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) == 1
+    assert "Couldn't read" in capsys.readouterr().err
     assert not fetched
 
 

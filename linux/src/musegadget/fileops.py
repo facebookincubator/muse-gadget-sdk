@@ -234,7 +234,14 @@ def _start(parent: int, info, name: str) -> tuple:
             raise FileOpError(f"the target directory is shared and its default ACL couldn't be read "
                               f"({type(exc).__name__})") from None
         os.mkdir(name, 0o700, dir_fd=parent)
-        directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError:   # can't be opened (a default ACL without read for its owner): removed if ours
+            with contextlib.suppress(OSError):
+                found = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISDIR(found.st_mode) and found.st_uid == os.geteuid():
+                    _rmdir(parent, name, _identity(found))
+            raise
         made, sub = os.fstat(directory), name
         setgid = info.st_mode & stat.S_ISGID
         group = info.st_gid if setgid else os.getegid()
@@ -392,17 +399,18 @@ def write(request: dict) -> dict:
         # Before publishing too, against what is at the name now: a consumer
         # may take the published file before it is compared.
         folds = _folds(directory, record) if variants else None
-        before = _verdicts(parent, info, tail, variants, None) if variants and request.get("final") else None
+        before = _verdicts(parent, info, tail, variants, None, folds) if variants and request.get("final") else None
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
             if variants:
                 published = held[-1] if result.get("complete") else None
-                result[ALIASES] = _aliases(tail, _verdicts(parent, info, tail, variants, published),
+                result[ALIASES] = _aliases(tail, _verdicts(parent, info, tail, variants, published, folds),
                                            before if published is not None else None, folds)
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1]), before, folds)
+                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1], folds), before,
+                                       folds)
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 if not _remove(parent, directory, record) and isinstance(exc, Exception):
                     exc.left_record = record   # for the service to remove
@@ -437,14 +445,16 @@ def caseless(name: str) -> str:
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
-def _verdicts(parent: int, info, tail: str, variants: object, published: int | None) -> dict:
+def _verdicts(parent: int, info, tail: str, variants: object, published: int | None,
+              folds: bool | None = None) -> dict:
     """Of ``variants`` (the service's other writes in progress), in this
     directory, whether each name is the same entry as this write's: compared
     with the published file itself (``published``, its descriptor) or, before
     publishing, with what is at ``tail``. True: that inode; False: different;
     None: can't tell. Nothing at ``tail`` while a name exists is different (a
-    lookup that folds names would have found it); nothing at either leaves the
-    name out. Never raises."""
+    lookup that folds names would have found it); nothing at either can't be
+    told on a directory that folds case (``folds``), and leaves the name out
+    elsewhere. Never raises."""
     try:
         if not isinstance(variants, list):
             return {}
@@ -475,6 +485,8 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
             if target is False:
                 if other is not False:
                     verdicts[name] = False
+                elif folds:
+                    verdicts[name] = None
             elif other is False:
                 verdicts[name] = False
             elif target is None:

@@ -1256,6 +1256,36 @@ def test_a_mount_that_forces_directories_open_keeps_no_directory_per_refused_wri
     assert not leftovers(drop)
 
 
+def test_two_starts_for_a_new_name_on_a_folding_directory_are_one_write(tmp_path, monkeypatch):
+    # Nothing at Report.txt or report.txt yet, on a directory that folds case:
+    # the start under the other case takes the older write's place.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    result = fileops.write({**request_for(tmp_path / "report.txt", final=False),
+                            fileops.VARIANTS: [[here, "Report.txt"]]})
+    assert result[fileops.ALIASES] == ["Report.txt"]
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: None)   # the probe couldn't tell: as before
+    result = fileops.write({**request_for(tmp_path / "other.txt", final=False),
+                            fileops.VARIANTS: [[here, "OTHER.txt"]]})
+    assert result[fileops.ALIASES] == []
+
+
+def test_a_staging_directory_its_owner_can_t_open_isn_t_left_behind(tmp_path, monkeypatch):
+    # A default ACL that gives the owner write and search but not read.
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    drop = shared(tmp_path / "drop")
+    real_mkdir = os.mkdir
+
+    def unreadable(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        os.chmod(name, 0o300, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", unreadable)
+    with pytest.raises(PermissionError):
+        fileops.write(request_for(drop / "new"))
+    assert not leftovers(drop)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
