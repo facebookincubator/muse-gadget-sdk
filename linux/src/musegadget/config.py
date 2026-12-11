@@ -24,12 +24,18 @@ import os
 import re
 import secrets
 import shutil
+import sys
 from pathlib import Path
 
 STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
 SOCKET_ENV = "MUSEGADGET_SOCKET"
 DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
 DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
+if sys.platform == "darwin":
+    # A Mac runs musegadget as the account that installed it (a LaunchAgent), from one folder of its own.
+    MACOS_DIR = Path.home() / "Library" / "Application Support" / "musegadget"
+    DEFAULT_SOCKET = MACOS_DIR / "musegadget.sock"
+    DEFAULT_STATE_DIR = MACOS_DIR / "state"
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"

@@ -59,8 +59,8 @@ class SilentController(CompletingController):
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
-    monkeypatch.setitem(sys.modules, "musegadget.ble_server",
-                        types.SimpleNamespace(BleServer=FakeBleServer))
+    for transport in ("musegadget.ble_server", "musegadget.ble_macos"):
+        monkeypatch.setitem(sys.modules, transport, types.SimpleNamespace(BleServer=FakeBleServer))
     monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 0)
     (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
     return tmp_path
