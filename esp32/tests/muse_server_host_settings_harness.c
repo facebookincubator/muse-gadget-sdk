@@ -72,6 +72,15 @@ int main(void) {
     };
     const size_t n = sizeof(refused) / sizeof(refused[0]);
 
+    // Before muse_settings_init() (or in a boot that never runs it: SAFE), a VM switch's questions find no token or VM
+    // of Muse's own, and its notice changes nothing: the lock isn't there to take.
+    char vm[MUSE_VM_MAX + 1] = "x";
+    muse_settings_set_listener(changed);
+    muse_settings_hatch_vm(vm);
+    assert(!s_lock && !vm[0] && muse_settings_hatch_token_len() == 0);
+    muse_settings_device_vm_changed();
+    assert(!accounts && !notices);
+
     assert(muse_settings_init() == ESP_OK);
     expect_host(DEFAULT_HOST);
     muse_settings_set_listener(changed);

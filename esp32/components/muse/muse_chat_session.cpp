@@ -3180,8 +3180,37 @@ static bool call_busy(void)
 #endif
 }
 
+/* The settings the session ran on changed (muse_hatch_chat_forget()): its turn, connection and VM go. */
+static void forget_settings(void)
+{
+    muse_options_clear();
+    if (s_turn.phase != P_IDLE) {
+        turn_fail("SETTINGS CHANGED");
+    }
+    disconnect("settings changed");
+    pending_clear();
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns
+     * it took are before the floor this sets. */
+    muse_review_forget();
+#endif
+    forget_vm();
+    s_auto_next_us = 0;
+    s_auto_backoff_us = AUTO_RETRY_MIN_US;
+}
+
+/* A forget asked for and not yet done: kept here as well as queued, so one whose CMD_FORGET a full queue dropped still
+ * runs before the next command or connection. */
+static std::atomic<bool> s_forget_owed{false};
+
+static void forget_if_owed(void)
+{
+    if (s_forget_owed.exchange(false)) forget_settings();
+}
+
 static void handle(const cmd_t &cmd)
 {
+    forget_if_owed();   /* before anything that could use the last settings */
     switch (cmd.type) {
     case CMD_CONNECT:
         if (s_turn.phase == P_IDLE && !call_busy()) {
@@ -3190,21 +3219,7 @@ static void handle(const cmd_t &cmd)
         }
         break;
     case CMD_FORGET:
-        muse_options_clear();
-        if (s_turn.phase != P_IDLE) {
-            turn_fail("SETTINGS CHANGED");
-        }
-        disconnect("settings changed");
-        pending_clear();
-#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
-        /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns
-         * it took are before the floor this sets. */
-        muse_review_forget();
-#endif
-        forget_vm();
-        s_auto_next_us = 0;
-        s_auto_backoff_us = AUTO_RETRY_MIN_US;
-        break;
+        break;   /* forget_if_owed(), above */
     case CMD_BEGIN:
         if (cmd.gen == s_gen.load()) {
             turn_begin(cmd.gen);
@@ -3345,6 +3360,7 @@ static void hatch_task(void *arg)
     (void)arg;
     for (;;) {
         cmd_t cmd;
+        forget_if_owed();   /* one whose CMD_FORGET was dropped, before this pass connects or polls a call */
         /* Resting, the socket's keepalive (PING_US) needs no quicker polls.
          * Resting unconnected, Wi-Fi may nap (muse_wifi_nap): wait for a
          * turn or for waking (CMD_WAKE) instead of watching it. A call
@@ -3521,7 +3537,8 @@ extern "C" void muse_hatch_chat_connect(void)
 
 extern "C" void muse_hatch_chat_forget(void)
 {
-    post(CMD_FORGET, 0);
+    s_forget_owed.store(true);
+    post(CMD_FORGET, 0);   /* wakes the task; dropped, the next pass or command does it (forget_if_owed()) */
 }
 
 extern "C" bool muse_hatch_ready(void)

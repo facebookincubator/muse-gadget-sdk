@@ -153,8 +153,10 @@ void muse_settings_set_photo_notes(bool on);
 
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1]);
 void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
+/* None before muse_settings_init(), or in a boot that never runs it (SAFE). */
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
+/* 0 before muse_settings_init(), or in a boot that never runs it (SAFE). */
 size_t muse_settings_hatch_token_len(void);
 /* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
  * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
@@ -208,7 +210,7 @@ void muse_settings_forget_owner(void);
 void muse_account_forget(void);
 /* The device's own VM, the one Muse uses with no token of its own, is another one now (device.set_vm,
  * device.reset_vm: main/app.c): another Muse to send to, as a hand-set VM change makes it (MUSE_SETTING_ACCOUNT,
- * then MUSE_SETTING_HATCH). */
+ * then MUSE_SETTING_HATCH). Nothing before muse_settings_init(): Muse holds nothing of any VM yet. */
 void muse_settings_device_vm_changed(void);
 void muse_settings_set_text_size(int size);
 void muse_settings_set_wifi_on(bool on);

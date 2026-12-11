@@ -432,7 +432,8 @@ void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1])
 
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1])
 {
-    LOCKED(strlcpy(out, s.vm, MUSE_VM_MAX + 1));
+    out[0] = '\0';   /* none before muse_settings_init(), or in a boot that never runs it (SAFE) */
+    if (s_lock) LOCKED(strlcpy(out, s.vm, MUSE_VM_MAX + 1));
 }
 
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1])
@@ -442,8 +443,8 @@ void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1])
 
 size_t muse_settings_hatch_token_len(void)
 {
-    size_t n;
-    LOCKED(n = strlen(s.token));
+    size_t n = 0;   /* none before muse_settings_init(), or in a boot that never runs it (SAFE) */
+    if (s_lock) LOCKED(n = strlen(s.token));
     return n;
 }
 
@@ -679,7 +680,9 @@ void muse_settings_set_hatch_vm(const char *vm)
 
 void muse_settings_device_vm_changed(void)
 {
-    /* What Muse holds of the last VM goes, then its session asks for the VM again. */
+    /* What Muse holds of the last VM goes, then its session asks for the VM again. Before muse_settings_init() (or
+     * in a boot that never runs it: SAFE) Muse holds nothing of any VM. */
+    if (!s_lock) return;
     notify(MUSE_SETTING_ACCOUNT);
     notify(MUSE_SETTING_HATCH);
 }

@@ -5444,7 +5444,6 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     return true;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5453,7 +5452,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;

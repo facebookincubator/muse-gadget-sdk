@@ -2211,38 +2211,39 @@ static void load_unbound_vm_choice(char *picked_url, size_t url_cap,
     if (!config_get_str("setup_vm", setup_vm_id, id_cap)) setup_vm_id[0] = '\0';
 }
 
-#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
-// Link's choice went from (picked_before, setup_before) to the one stored now (device.set_vm, device.reset_vm). What
-// ran for the last VM follows only a real move, never a refused or unchanged choice: an app it ran stops, and Muse's
-// voice and chat on the device's account (no token of their own) move when the VM they ask for (hatch_vm_task()) is
-// another one now, dropping what they held of the last, as a hand-set VM change does. A list that couldn't be fetched
-// can't tell: a move.
-static void vm_choice_moved(const vm_info_t *vms, int count, const char *picked_before, const char *setup_before) {
+// The VM Link's stored choice gives in vms (vm_select_unbound()); "" when it can't tell (no list).
+static void link_vm_chosen(const vm_info_t *vms, int count, char *out, size_t cap) {
     char picked[256], setup_vm[DEVICE_KEY_VM_ID_MAX + 1];
     load_unbound_vm_choice(picked, sizeof(picked), setup_vm, sizeof(setup_vm));
-    bool known = count > 0;
-    (void)known;
+    const vm_info_t *chosen = vm_select_unbound(vms, count, picked, setup_vm);
+    const char *token = NULL;
+    if (!chosen || !vm_connect_params(chosen, out, cap, &token)) out[0] = '\0';
+}
+
+// The VM Link's session is on, or would resume (noise_ctrl_copy_vm_id()), else the one its stored choice gives.
+static void link_vm_now(const vm_info_t *vms, int count, char *out, size_t cap) {
+    if (!noise_ctrl_copy_vm_id(out, cap)) link_vm_chosen(vms, count, out, cap);
+}
+
+// Link moves from the VM link_before names to the one link_after names (device.set_vm, device.reset_vm; "": it can't
+// tell, a move). What ran for the last VM follows only a real move, never a refused or unchanged choice: an app it ran
+// stops, and Muse's voice and chat on the device's account (no token of their own) move with Link unless the VM they ask
+// for by their own setting is listed (hatch_vm_task()), dropping what they held of the last, as a hand-set VM change
+// does.
+static void vm_choice_moved(const vm_info_t *vms, int count, const char *link_before, const char *link_after) {
+    if (link_before[0] && link_after[0] && !strcmp(link_before, link_after)) return;
 #if CONFIG_MUSE_WASM_APPS
-    if (!known
-        || vm_select_unbound(vms, count, picked_before, setup_before) != vm_select_unbound(vms, count, picked, setup_vm)) {
-        muse_apps_vm_changed();   // an app the last VM ran doesn't act on the next one
-    }
+    muse_apps_vm_changed();   // an app the last VM ran doesn't act on the next one
 #endif
 #if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE
-    if (!muse_settings_hatch_token_len()) {
-        char want[MUSE_VM_MAX + 1];
-        muse_settings_hatch_vm(want);
-        if (!known || vm_select_asked(vms, count, want, picked_before, setup_before)
-                          != vm_select_asked(vms, count, want, picked, setup_vm)) {
-            muse_settings_device_vm_changed();
-        }
-    }
-#endif
+    char want[MUSE_VM_MAX + 1];
+    muse_settings_hatch_vm(want);
+    if (!muse_settings_hatch_token_len() && !vm_find_bound(vms, count, want)) muse_settings_device_vm_changed();
+#else
     (void)vms;
-    (void)picked_before;
-    (void)setup_before;
-}
+    (void)count;
 #endif
+}
 
 // A keyed device connects only to the VM its key is bound to. PRESENT fills
 // bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
@@ -3224,7 +3225,8 @@ static void set_vm_with_gate_held(const char *url) {
     // anything changes: the session on the VM in use stays, and no choice it could never connect to is kept.
     char target_id[128];
     const char *target_token = NULL;
-    if (!target || !vm_connect_params(target, target_id, sizeof(target_id), &target_token)) {
+    // A URL longer than the choice's own read takes (load_unbound_vm_choice()) would be kept but never read back.
+    if (!target || strlen(url) >= 256 || !vm_connect_params(target, target_id, sizeof(target_id), &target_token)) {
         ESP_LOGE(TAG, "VM not found or not usable: %s", url);
         vm_list_free(vms, count);
         ble_server_send_status("vm_failed");
@@ -3232,10 +3234,18 @@ static void set_vm_with_gate_held(const char *url) {
         led_status_set_state(LED_STATE_ERROR);
         goto done;
     }
-    char picked_before[256], setup_vm[DEVICE_KEY_VM_ID_MAX + 1];
-    load_unbound_vm_choice(picked_before, sizeof(picked_before), setup_vm, sizeof(setup_vm));
-    config_set_str("vm_url", url);
-    vm_choice_moved(vms, count, picked_before, setup_vm);
+    char link_before[128];
+    link_vm_now(vms, count, link_before, sizeof(link_before));
+    // Not kept: nothing changes, the session on the VM in use included.
+    if (!config_set_str("vm_url", url)) {
+        ESP_LOGE(TAG, "the VM chosen couldn't be kept: %s", url);
+        vm_list_free(vms, count);
+        ble_server_send_status("vm_failed");
+        ui_set_status("vm_failed");
+        led_status_set_state(LED_STATE_ERROR);
+        goto done;
+    }
+    vm_choice_moved(vms, count, link_before, target_id);
     // The last VM's session goes with nothing kept to resume after a nap (noise_ctrl_reconnect()): the next
     // session is the one chosen here.
     forget_vm_session();
@@ -3749,14 +3759,16 @@ static void reset_default_vm_with_gate_held(void) {
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
-    // The choice before, and the account's VMs to tell whether the default is another one (vm_choice_moved()).
-    char picked_before[256], setup_before[DEVICE_KEY_VM_ID_MAX + 1];
-    load_unbound_vm_choice(picked_before, sizeof(picked_before), setup_before, sizeof(setup_before));
+    // The account's VMs, to name the default Link goes to and the VM Muse asks for (vm_choice_moved()); with none
+    // fetched it can't tell.
     vm_info_t vms[VM_API_MAX_VMS];
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    char link_before[128], link_after[128];
+    link_vm_now(vms, count, link_before, sizeof(link_before));
     config_erase_key("vm_url");
     config_erase_key("setup_vm");   // back to the account's default VM
-    vm_choice_moved(vms, count, picked_before, setup_before);
+    link_vm_chosen(vms, count, link_after, sizeof(link_after));
+    vm_choice_moved(vms, count, link_before, link_after);
     if (count > 0) vm_list_free(vms, count);
     forget_vm_session();            // and nothing of the last one's session resumed after a nap
     if (connect_preferred_vm_with_gate_held(0)) {
