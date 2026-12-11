@@ -843,6 +843,14 @@ install_musegadget() {
     run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
+    # A package from before config.pairing_state() can't read the removal mark
+    # a newer one left: refused before anything is replaced.
+    if as_root test -e "$STATE_DIR/rejected.json" && ! as_root "$new/bin/python" -I -c 'import sys
+from musegadget import config
+sys.exit(0 if hasattr(config, "pairing_state") else 1)' 2>/dev/null; then
+        as_root rm -rf -- "$new"
+        die "this package can't read the removal mark a newer version left; install the matching package."
+    fi
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
@@ -1138,23 +1146,9 @@ prompt_sdk_token() {
     fi
 }
 
-# An older package (no config.pairing_state()) can't read a removal mark:
-# with one saved, its service is stopped and disabled, never run on the
-# removed pairing (not even at the next boot).
-older_package_with_removal_mark() {
-    as_root test -e "$STATE_DIR/rejected.json" || return 1
-    ! as_root "$VENV/bin/python" -I -c 'import sys
-from musegadget import config
-sys.exit(0 if hasattr(config, "pairing_state") else 1)' 2>/dev/null
-}
-
 install_service() {
-    local text hold=0
+    local text
     say "Installing the musegadget service"
-    if older_package_with_removal_mark; then
-        hold=1
-        warn "the Muse removed the saved pairing, and this package can't tell; the service is stopped and disabled. Run 'sudo musegadget pair --force', or install the matching package, then run this installer again."
-    fi
     if dinit_running; then
         # Rendered first: a template that can't be read never replaces the installed description.
         text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.dinit")" || die "couldn't read the dinit service template."
@@ -1167,11 +1161,6 @@ install_service() {
             write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
         fi
         dinit_reload musegadget || die "couldn't reload the musegadget service in dinit."
-        if [ "$hold" = 1 ]; then
-            as_root dinitctl stop musegadget || true
-            as_root dinitctl disable musegadget || true
-            return
-        fi
         as_root dinitctl enable musegadget || true
         as_root dinitctl restart musegadget || as_root dinitctl start musegadget
         return
@@ -1180,11 +1169,6 @@ install_service() {
         # Rendered first: a template that can't be read never replaces the installed script.
         text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc")" || die "couldn't read the OpenRC script template."
         printf '%s\n' "$text" | write_root_file 0755 "$OPENRC_UNIT"
-        if [ "$hold" = 1 ]; then
-            as_root rc-service musegadget stop || true
-            as_root rc-update del musegadget default || true
-            return
-        fi
         as_root rc-update add musegadget default || true
         as_root rc-service musegadget restart || as_root rc-service musegadget start
         return
@@ -1193,10 +1177,6 @@ install_service() {
     printf '%s\n' "$text" | write_root_file 0644 "$UNIT"
     if systemd_running; then
         as_root systemctl daemon-reload
-        if [ "$hold" = 1 ]; then
-            as_root systemctl disable --now musegadget.service >/dev/null 2>&1 || true
-            return
-        fi
         as_root systemctl enable --now musegadget.service >/dev/null 2>&1
         as_root systemctl restart musegadget.service
     fi
@@ -1212,14 +1192,12 @@ pair() {
         # pairings named their node id), 3: paired again with --force; one
         # that can't be read, or a check that can't run, 2: left to the service.
         # An older package without pairing_state() goes by pairing_problem(),
-        # as main did, and leaves a removed pairing (with its mark) to the user: 5.
+        # as main did (install_musegadget refuses one while a removal mark is saved).
         as_root "$VENV/bin/python" -I -c 'import json, sys
 from pathlib import Path
 try:
     from musegadget import config
     if not hasattr(config, "pairing_state"):
-        if Path(sys.argv[1], "rejected.json").exists():
-            sys.exit(5)
         text = Path(sys.argv[1], "pairing.json").read_text(encoding="utf-8")
         try:
             saved = json.loads(text)
@@ -1234,10 +1212,6 @@ sys.exit(4 if state == config.INVALID and record is None else
             "$STATE_DIR" 2>/dev/null || checked=$?
         if [ "$checked" = 0 ]; then
             say "Already paired; the service will reconnect to your Muse."
-            return
-        fi
-        if [ "$checked" = 5 ]; then
-            warn "the Muse removed the saved pairing, and this package can't tell; run 'sudo musegadget pair --force', or install the matching package."
             return
         fi
         if [ "$checked" = 3 ]; then

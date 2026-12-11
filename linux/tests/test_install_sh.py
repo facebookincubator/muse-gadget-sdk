@@ -495,25 +495,36 @@ exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
     return venv
 
 
-def test_an_older_package_isn_t_started_on_a_pairing_the_muse_removed(tmp_path):
-    _older_package_venv(tmp_path)
+def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path):
+    # Refused before anything is replaced: the installed venv and the
+    # service stay as they are.
+    older = _older_package_venv(tmp_path) / "python"
+    venv = tmp_path / "installed"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "current").write_text("the installed package")
     state = tmp_path / "state"
     state.mkdir()
     (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
                                         '"node_id": "gadget-abcdef"}')
     (state / "rejected.json").write_text('{"pairing": "' + "0" * 64 + '"}')
-    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
-    result = run_proxy(tmp_path, f"""
-DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" VENV="{tmp_path / "venv"}"
-systemd_running() {{ true; }}
-systemctl() {{ echo "$*" >>"{tmp_path}/systemctl"; }}
-RUN_AS=bob; install_service; NO_PAIR=1; pair
-""")
-    assert result.returncode == 0, result.stderr
-    calls = (tmp_path / "systemctl").read_text().splitlines() if (tmp_path / "systemctl").exists() else []
-    assert "disable --now musegadget.service" in calls, calls   # an enabled service doesn't come back at boot
-    assert not any(c.startswith(("start", "restart", "enable")) for c in calls), calls
-    assert "pair --force" in result.stdout + result.stderr
+    calls = tmp_path / "calls"
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+PREFIX="{tmp_path}" VENV="{venv}" STATE_DIR="{state}" SOURCE=older.whl SYSTEM_PYTHON=python3
+run_uv() {{ if [ "$1" = venv ]; then mkdir -p "${{@: -1}}/bin" && cp "{older}" "${{@: -1}}/bin/python"; fi; }}
+data_dir() {{ echo "{tmp_path}"; }}
+systemctl() {{ echo "systemctl $*" >>"{calls}"; }}
+rc-service() {{ echo "rc-service $*" >>"{calls}"; }}
+dinitctl() {{ echo "dinitctl $*" >>"{calls}"; }}
+install_musegadget
+echo "carried on"
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "install the matching package" in result.stderr
+    assert (venv / "bin" / "current").read_text() == "the installed package" and not calls.exists()
+    assert not list(tmp_path.glob(".venv.*"))
 
 
 def test_an_older_package_s_pairing_without_a_node_id_is_paired_again_with_force(tmp_path):
