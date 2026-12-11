@@ -627,24 +627,6 @@ def test_close_waits_for_a_first_chunk_in_flight_and_removes_what_it_made(ex, tm
     worker.join(10)
 
 
-def test_a_replacement_published_before_its_error_still_retires_the_old_write(ex, tmp_path, monkeypatch):
-    target = tmp_path / "f"
-    assert ex.run("file.write", chunk(target, b"o"))["ok"]   # an older write, unfinished
-    real = ex.file_op
-
-    def published_then_error(op, params, *args, **kwargs):
-        result = real(op, params, *args, **kwargs)
-        if op == "write" and params.get("final") and not params.get("offset"):
-            record = result["payload"].pop(fileops.UPLOAD)
-            return {"ok": False, "error": "published, but couldn't give it its mode (OSError)",
-                    fileops.PUBLISHED: True, fileops.UPLOAD: record}   # as the child reports it
-        return result
-    monkeypatch.setattr(ex, "file_op", published_then_error)
-    assert not ex.run("file.write", chunk(target, b"NEW", final=True))["ok"]
-    late = ex.run("file.write", chunk(target, b"ld", offset=1, final=True))
-    assert not late["ok"] and target.read_bytes() == b"NEW"
-
-
 def test_a_one_chunk_replacement_that_died_unheard_retires_the_old_write(ex, tmp_path, monkeypatch):
     import subprocess
 
@@ -853,25 +835,6 @@ def test_an_unheard_replacement_retires_a_write_of_the_name_in_another_case(ex, 
     assert not ex.run("file.write", chunk(tmp_path / "report.txt", b"NEW", final=True))["ok"]
     monkeypatch.setattr(ex, "file_op", real)
     assert not ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
-
-
-def test_a_name_left_behind_is_removed_even_when_the_mode_then_fails(ex, tmp_path, monkeypatch):
-    target = tmp_path / "f"
-    real = ex.file_op
-    left = fileops.LEFT
-
-    def left_then_mode_failed(op, params, *args, **kwargs):
-        result = real(op, params, *args, **kwargs)
-        if op == "write":   # its own name's unlink failed, then its mode: as the child reports it
-            record = result["payload"].pop(fileops.UPLOAD)
-            os.link(target, tmp_path / record["name"])
-            return {"ok": False, "error": "published, but couldn't give it its mode (OSError)",
-                    fileops.PUBLISHED: True, fileops.UPLOAD: record, left: True}
-        return result
-    monkeypatch.setattr(ex, "file_op", left_then_mode_failed)
-    assert not ex.run("file.write", chunk(target, b"NEW", final=True, overwrite=False))["ok"]
-    removed(ex)
-    assert not leftovers(tmp_path) and target.stat().st_nlink == 1
 
 
 def _case_sensitive(directory):

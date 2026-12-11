@@ -450,7 +450,7 @@ class Executor:
         left = payload.pop(fileops.LEFT, False) or result.pop(fileops.LEFT, False)   # published; its own name stays
         aliases = payload.pop(fileops.ALIASES, None) or result.pop(fileops.ALIASES, None) or []
         # The one decision on what the chunk published, which retirement follows.
-        if (result.get("ok") and payload.get("complete")) or result.pop(fileops.PUBLISHED, False):
+        if result.get("ok") and payload.get("complete"):
             outcome = _DEFINITE
         elif result.pop(fileops.MAYBE, False) or (final and no_reply):
             outcome = _POSSIBLE

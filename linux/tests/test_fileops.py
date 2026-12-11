@@ -593,29 +593,6 @@ def umask022():
     os.umask(old)
 
 
-def _mode_fails_after_link(monkeypatch):
-    real_fchmod, real_link = os.fchmod, os.link
-    linked = []
-
-    def link(*args, **kwargs):
-        linked.append(True)
-        return real_link(*args, **kwargs)
-
-    def eio(fd, mode):   # the last mode, once published
-        if linked:
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_fchmod(fd, mode)
-    monkeypatch.setattr(fileops.os, "link", link)
-    monkeypatch.setattr(fileops.os, "fchmod", eio)
-    return linked
-
-
-def test_an_error_setting_the_last_mode_is_reported(tmp_path, monkeypatch, umask022):
-    _mode_fails_after_link(monkeypatch)
-    with pytest.raises(fileops.FileOpError, match="published, but couldn't give it its mode"):
-        fileops.write(request_for(tmp_path / "new"))
-
-
 def test_a_writer_close_error_on_a_chunk_leaves_it_to_send_again(tmp_path, service, monkeypatch):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -751,7 +728,7 @@ def test_a_link_a_consumer_moved_before_its_late_error_can_t_be_told(tmp_path, m
     umask = os.umask(0)
     os.umask(umask)
     taken = tmp_path / "taken"
-    assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o600 & ~umask
+    assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o644 & ~umask
 
 
 def test_a_backup_link_doesn_t_make_a_failed_link_a_publication(tmp_path, monkeypatch):
@@ -765,13 +742,6 @@ def test_a_backup_link_doesn_t_make_a_failed_link_a_publication(tmp_path, monkey
     with pytest.raises(fileops.FileOpError, match="couldn't tell"):
         fileops.write(request_for(target))
     assert not target.exists()
-
-
-def test_an_error_after_publication_says_the_file_was_published(tmp_path, monkeypatch, umask022):
-    _mode_fails_after_link(monkeypatch)
-    with pytest.raises(fileops.Published) as raised:
-        fileops.write(request_for(tmp_path / "new"))
-    assert raised.value.record["name"].startswith(".musegadget-")
 
 
 def test_a_target_directory_switched_for_a_moment_lets_the_write_go_on(tmp_path, service):
@@ -888,27 +858,6 @@ def test_a_rename_timeout_that_changed_nothing_leaves_the_write_to_go_on(tmp_pat
     assert target.read_bytes() == b"contentscontents"
 
 
-def test_an_overwrite_in_a_sticky_shared_directory_stays_private_until_it_lands(tmp_path, monkeypatch):
-    drop = tmp_path / "tmp"
-    drop.mkdir()
-    drop.chmod(0o1777)   # /tmp-style: anyone writes, only owners replace
-    target = drop / "tool"
-    target.write_bytes(b"old")
-    target.chmod(0o755)
-    real_replace, seen = os.replace, []
-
-    def refused(src, dst, *args, src_dir_fd=None, **kwargs):   # sticky rules: another account's file
-        seen.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd).st_mode))
-        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
-    monkeypatch.setattr(fileops.os, "replace", refused)
-    with pytest.raises(OSError):
-        fileops.write(request_for(target, overwrite=True))
-    assert seen and not seen[0] & 0o077   # never readable by others
-    monkeypatch.setattr(fileops.os, "replace", real_replace)
-    assert fileops.write(request_for(target, overwrite=True))["complete"]
-    assert stat.S_IMODE(target.stat().st_mode) == 0o755 and not leftovers(drop)
-
-
 def test_the_child_reports_a_publication_it_can_t_tell_with_the_write_s_record(tmp_path, monkeypatch, capsys):
     import io
 
@@ -1002,23 +951,6 @@ def test_a_reserved_rename_that_took_effect_unseen_can_t_be_told(tmp_path, monke
     assert (tmp_path / "new").read_bytes() == b"contents"
 
 
-def test_the_child_reports_a_name_left_behind_with_a_failed_mode(tmp_path, monkeypatch, capsys, umask022):
-    import io
-
-    real_unlink = os.unlink
-    linked = _mode_fails_after_link(monkeypatch)   # nor can it be given its mode
-
-    def stuck(path, *args, dir_fd=None, **kwargs):
-        if linked and str(path).startswith(".musegadget-"):   # its own name won't go
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
-    monkeypatch.setattr(fileops.os, "unlink", stuck)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"op": "write", **request_for(tmp_path / "new")})))
-    assert fileops.main() == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result[fileops.PUBLISHED] and result[fileops.LEFT]
-
-
 def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_file(tmp_path, monkeypatch):
     monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
     real_stat = os.stat
@@ -1108,23 +1040,6 @@ def test_an_alias_check_that_fails_leaves_the_publication_as_it_is(tmp_path, mon
     monkeypatch.setattr(fileops, "caseless", broken)
     result = fileops.write({**request_for(tmp_path / "new"), fileops.VARIANTS: [[here, "New"]]})
     assert result["complete"] and (tmp_path / "new").read_bytes() == b"contents"
-
-
-def test_a_consumer_s_mode_right_after_a_sticky_rename_is_kept(tmp_path, monkeypatch, umask022):
-    drop = tmp_path / "tmp"
-    drop.mkdir()
-    drop.chmod(0o1777)
-    target = drop / "out"
-    target.write_bytes(b"old")
-    target.chmod(0o644)
-    real_replace = os.replace
-
-    def replaced_then_consumer(*args, **kwargs):
-        real_replace(*args, **kwargs)
-        target.chmod(0o640)   # in place, at once
-    monkeypatch.setattr(fileops.os, "replace", replaced_then_consumer)
-    assert fileops.write(request_for(target, overwrite=True))["complete"]
-    assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
 def test_a_published_file_moved_onto_another_write_s_name_isn_t_that_write(tmp_path, monkeypatch):
@@ -1421,27 +1336,75 @@ def test_the_kelvin_sign_on_a_case_sensitive_normalizing_directory_is_still_k(tm
     assert result["complete"] and result[fileops.ALIASES] == [kelvin]
 
 
-def test_a_replacement_is_never_writable_by_others_before_it_is_published(tmp_path, monkeypatch, umask022):
-    # Replacing this account's own 0664 file in place: whatever opens the
-    # staging file before the rename can't write it, even if the rename fails
-    # and the chunk is sent again.
-    (tmp_path / "target").write_bytes(b"old")
-    os.chmod(tmp_path / "target", 0o664)
-    real_fchmod, real_replace, steps = os.fchmod, os.replace, []
+def test_a_staging_file_is_owner_only_until_the_final_chunk(tmp_path, service, umask022):
+    target = tmp_path / "target"
+    target.write_bytes(b"old")
+    target.chmod(0o664)
+    service.send(request_for(target, data=b"first", final=False, overwrite=True))
+    staged = [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+    assert len(staged) == 1 and stat.S_IMODE(staged[0].stat().st_mode) == 0o600
 
-    def fchmod(fd, mode):
-        steps.append(mode)
-        return real_fchmod(fd, mode)
+
+def test_a_consumer_s_chmod_right_after_an_overwrite_is_never_widened_back(tmp_path, monkeypatch, umask022):
+    # The consumer makes the file private the moment it lands (after any look
+    # the service takes at it): nothing changes its mode after that.
+    target = tmp_path / "target"
+    target.write_bytes(b"old")
+    target.chmod(0o664)
+    real_replace, real_fstat, real_fchmod = os.replace, os.fstat, os.fchmod
+    published, consumed, after = [], [], []
 
     def replace(*args, **kwargs):
-        steps.append("published")
-        return real_replace(*args, **kwargs)
-    monkeypatch.setattr(fileops.os, "fchmod", fchmod)
+        real_replace(*args, **kwargs)
+        published.append(True)
+
+    def fstat(fd):
+        info = real_fstat(fd)
+        if published and stat.S_ISREG(info.st_mode) and not consumed:
+            target.chmod(0o600)
+            consumed.append(True)
+        return info
+
+    def fchmod(fd, mode):
+        if published:
+            after.append(mode)
+        return real_fchmod(fd, mode)
     monkeypatch.setattr(fileops.os, "replace", replace)
-    assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
-    before = steps[:steps.index("published")]
-    assert before and all(mode & 0o022 == 0 for mode in before)
-    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o664
+    monkeypatch.setattr(fileops.os, "fstat", fstat)
+    monkeypatch.setattr(fileops.os, "fchmod", fchmod)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    if not consumed:
+        target.chmod(0o600)
+    assert not after and stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_an_owned_private_fifo_at_the_name_caps_the_replacement_s_mode(tmp_path, umask022):
+    target = tmp_path / "pipe"
+    os.mkfifo(target, 0o600)
+    os.chmod(target, 0o600)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert stat.S_ISREG(target.lstat().st_mode) and stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_a_start_refused_whose_file_won_t_go_hands_it_to_the_service(tmp_path, monkeypatch, capsys):
+    import io
+
+    real_fchmod, real_unlink = os.fchmod, os.unlink
+
+    def mount_sets_its_own(fd, mode):   # vfat fmask=0111: the file stays writable by others
+        return real_fchmod(fd, 0o666)
+
+    def stuck(path, *args, dir_fd=None, **kwargs):
+        if str(path).startswith(".musegadget-"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "fchmod", mount_sets_its_own)
+    monkeypatch.setattr(fileops.os, "unlink", stuck)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"op": "write", **request_for(tmp_path / "new")})))
+    assert fileops.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and result[fileops.LEFT]
+    assert [result[fileops.UPLOAD]["name"]] == leftovers(tmp_path)
 
 
 def test_a_mode_that_can_t_be_read_never_widens_a_private_file(tmp_path, monkeypatch, umask022):
@@ -1450,9 +1413,9 @@ def test_a_mode_that_can_t_be_read_never_widens_a_private_file(tmp_path, monkeyp
     target.chmod(0o600)
     real_stat = os.stat
 
-    def remote_error(path, *args, **kwargs):   # a one-off error from a network file system
+    def remote_error(path, *args, **kwargs):   # a one-off protocol error from a network file system
         if path == "secret":
-            raise OSError(errno.EREMOTEIO, os.strerror(errno.EREMOTEIO))
+            raise OSError(errno.EPROTO, os.strerror(errno.EPROTO))
         return real_stat(path, *args, **kwargs)
     monkeypatch.setattr(fileops.os, "stat", remote_error)
     with pytest.raises(fileops.NotWritten):
@@ -1570,7 +1533,7 @@ def test_a_replaced_program_can_be_run_the_instant_it_lands(tmp_path, monkeypatc
     assert ran == [0] and stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
-def test_a_group_writable_target_gets_its_write_bits_only_once_replaced(tmp_path, monkeypatch, umask022):
+def test_a_group_writable_target_is_replaced_with_its_mode_and_nothing_after(tmp_path, monkeypatch, umask022):
     target = tmp_path / "shared.txt"
     target.write_bytes(b"old")
     target.chmod(0o664)
@@ -1589,7 +1552,7 @@ def test_a_group_writable_target_gets_its_write_bits_only_once_replaced(tmp_path
     monkeypatch.setattr(fileops.os, "replace", replace)
     monkeypatch.setattr(fileops.os, "fchmod", fchmod)
     assert fileops.write(request_for(target, overwrite=True))["complete"]
-    assert published == [0o644] and after == [0o664] and stat.S_IMODE(target.stat().st_mode) == 0o664
+    assert published == [0o664] and not after and stat.S_IMODE(target.stat().st_mode) == 0o664
 
 
 def test_a_consumer_s_mode_after_an_overwrite_is_left_alone(tmp_path, monkeypatch):
@@ -1606,23 +1569,45 @@ def test_a_consumer_s_mode_after_an_overwrite_is_left_alone(tmp_path, monkeypatc
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
-def test_without_overwrite_the_file_is_its_owner_s_until_linked(tmp_path, monkeypatch):
-    # In the target itself, where others may hold a handle to it: a write
-    # refused for an existing file was never readable by anyone else.
-    victim = tmp_path / "secret"
-    victim.write_bytes(b"victim")
-    victim.chmod(0o600)
-    real_link = os.link
-    modes = []
+@pytest.mark.parametrize("refusal", ["link onto an existing file", "rename refused in a sticky directory"])
+def test_a_refused_publication_leaves_the_staging_file_owner_only(tmp_path, monkeypatch, umask022, refusal):
+    # It takes its mode right before it is published, as main did; refused,
+    # it is owner-only again (here its removal fails too, so it can be seen).
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    real_unlink, real_link, published_as = os.unlink, os.link, []
 
-    def link(src, dst, *args, src_dir_fd=None, **kwargs):
-        modes.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_mode))
-        return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
-    monkeypatch.setattr(fileops.os, "link", link)
-    with pytest.raises(fileops.FileOpError, match="exists"):
-        fileops.write(request_for(victim))
-    assert modes and not modes[0] & 0o077
-    assert victim.read_bytes() == b"victim" and not leftovers(tmp_path)
+    def mode_of(src, src_dir_fd):
+        published_as.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_mode))
+    if refusal.startswith("link"):
+        (drop / "out").write_bytes(b"theirs")
+        request = request_for(drop / "out")
+
+        def link(src, dst, *args, src_dir_fd=None, **kwargs):
+            mode_of(src, src_dir_fd)
+            return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
+        monkeypatch.setattr(fileops.os, "link", link)
+    else:
+        drop.chmod(0o1777)
+        (drop / "out").write_bytes(b"old")
+        (drop / "out").chmod(0o644)
+        request = request_for(drop / "out", overwrite=True)
+
+        def refused(src, dst, *args, src_dir_fd=None, **kwargs):   # sticky rules: another account's file
+            mode_of(src, src_dir_fd)
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+        monkeypatch.setattr(fileops.os, "replace", refused)
+
+    def stuck(path, *args, dir_fd=None, **kwargs):
+        if str(path).startswith(".musegadget-"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "unlink", stuck)
+    with pytest.raises((fileops.FileOpError, OSError)):
+        fileops.write(request)
+    staged = leftovers(drop)
+    assert published_as == [0o644]   # its mode before the link or rename, as on main
+    assert len(staged) == 1 and stat.S_IMODE((drop / staged[0]).stat().st_mode) == 0o600
 
 
 def test_without_overwrite_a_file_a_consumer_moved_keeps_its_mode(tmp_path, monkeypatch):
@@ -1637,19 +1622,6 @@ def test_without_overwrite_a_file_a_consumer_moved_keeps_its_mode(tmp_path, monk
     monkeypatch.setattr(fileops.os, "link", consumed)
     assert fileops.write(request_for(target))["complete"]
     assert stat.S_IMODE(archive.stat().st_mode) == 0o640
-
-
-def test_without_overwrite_a_file_moved_before_its_mode_still_gets_it(tmp_path, monkeypatch, umask022):
-    target = tmp_path / "out"
-    archive = tmp_path / "taken"
-    real_link = os.link
-
-    def consumed(*args, **kwargs):   # a consumer takes it at once, mode untouched
-        real_link(*args, **kwargs)
-        os.rename(target, archive)
-    monkeypatch.setattr(fileops.os, "link", consumed)
-    assert fileops.write(request_for(target))["complete"]
-    assert stat.S_IMODE(archive.stat().st_mode) == 0o644
 
 
 def test_a_write_s_file_opened_to_other_accounts_is_given_up(tmp_path, service):

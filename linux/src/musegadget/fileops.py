@@ -65,7 +65,6 @@ import unicodedata
 MAX_CHUNK_BYTES = 64 * 1024
 UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"dir", "name", "file", "sub"}
 NAME = "_name"       # the name a first chunk makes its file (and subdirectory) under, chosen by the service
-PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
 LEFT = "_left"       # in a completed result: the write's own name couldn't be removed; the service removes it
 MAYBE = "_maybe"     # in a failed result: whether the file was published couldn't be told (UPLOAD says which)
 VARIANTS = "_variants"   # [directory identity, name] of the service's other writes in progress
@@ -101,25 +100,16 @@ class NotWritten(FileOpError):
     """Nothing changed: the same chunk can be sent again."""
 
 
-class Published(FileOpError):
-    """The write was published, then something after it failed."""
-
-    def __init__(self, message: str, record: dict, left: bool = False):
-        super().__init__(message)
-        self.record = record
-        self.left = left   # its own name couldn't be removed either
-        self.aliases: list = []
-
-
 class _Unsure(Exception):
     """Whether the write's file was published couldn't be looked at."""
 
 
-class MaybePublished(Published):
+class MaybePublished(FileOpError):
     """Whether the write was published can't be told: final, nothing rolled back."""
 
     def __init__(self, record: dict):
-        super().__init__("couldn't tell whether the file was published; nothing was rolled back", record)
+        super().__init__("couldn't tell whether the file was published; nothing was rolled back")
+        self.record = record
 
 
 class _Unpublished(Exception):
@@ -260,7 +250,7 @@ def _start(parent: int, info, name: str) -> tuple:
                     _rmdir(parent, name, _identity(made))
             raise FileOpError("the target directory is shared and no private directory could be made there "
                               "for the write (its group, mode or default ACL wasn't the expected one)")
-    fd = -1
+    fd, record = -1, None
     try:
         fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         os.fchmod(fd, 0o600)
@@ -272,15 +262,22 @@ def _start(parent: int, info, name: str) -> tuple:
             # others change the file, or a file that took another group.
             raise FileOpError("the target's file system would let other accounts change the file while it is "
                               "written, or give it another group")
-    except BaseException:
+    except BaseException as exc:
+        removed = True
         if fd >= 0:
-            with contextlib.suppress(OSError):
+            try:
                 if _same(directory, name, fd):
                     os.unlink(name, dir_fd=directory)
+            except OSError:
+                removed = False
             os.close(fd)
         if sub:
-            with contextlib.suppress(OSError):
+            try:
                 _rmdir(parent, sub, _identity(os.fstat(directory)))
+            except OSError:
+                removed = False
+        if not removed and record is not None and isinstance(exc, Exception):
+            exc.left_record = record   # for the service to remove
         os.close(directory)
         raise
     return directory, record, fd
@@ -411,9 +408,6 @@ def write(request: dict) -> dict:
                                            before if published is not None else None, folds)
             return result
         except BaseException as exc:
-            if isinstance(exc, Published):
-                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1], folds), before,
-                                       folds)
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 if not _remove(parent, directory, record) and isinstance(exc, Exception):
                     exc.left_record = record   # for the service to remove
@@ -567,22 +561,10 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         if expected and str(expected).lower() != digest.hexdigest():
             raise FileOpError("sha256 mismatch; write discarded")
         mode = _mode(request, parent, tail)
-        # Out of everyone's reach in its own subdirectory, it takes its mode
-        # now. Made in the target itself, where others may hold a handle to
-        # it, it takes it now only when replacing a file in a directory only
-        # its owner can write (a rename, which fails only on errors that undo
-        # the chunk), so it lands readable and runnable; any group or other
-        # write bit comes only once it is published, so a chunk rolled back
-        # and sent again was never writable through a handle opened meanwhile.
-        # Without overwrite (a link, refused when the name is taken), or in a
-        # sticky directory others write too (where the rename itself can be
-        # refused for another account's file), it keeps its owner's bits until
-        # it is published, so a write refused there was never readable by
-        # others.
-        sticky = os.fstat(parent).st_mode & 0o022
-        early = (mode if record["dir"] else mode & ~0o022 if request.get("overwrite", True) and not sticky
-                 else mode & 0o700)
-        os.fchmod(fd, early)
+        # Owner-only while it is written, it takes its mode right before it
+        # is published, as main did; a refused or failed publication puts it
+        # back to owner-only.
+        os.fchmod(fd, mode)
     except OSError as exc:
         _roll_back(directory, record, offset, exc, held)
     try:
@@ -618,15 +600,6 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             pass
         except OSError:
             left = True
-    if mode != early:
-        # Only while its mode is still the one set here, wherever the file is
-        # now: a consumer may have moved it, or set its own (left alone).
-        try:
-            if stat.S_IMODE(os.fstat(fd).st_mode) == early:
-                os.fchmod(fd, mode)
-        except OSError as exc:
-            raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record, left) \
-                from None
     if record["dir"]:
         try:
             _rmdir(parent, record["dir"], record["sub"])
@@ -642,9 +615,10 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
 
 def _mode(request: dict, parent: int, tail: str) -> int:
     """Keep the permission bits of this account's own file being replaced,
-    such as 0600 or 0755, but not its setuid, setgid or sticky bits; another
-    account's file, or a symlink's regular target, caps the default with its
-    bits (one that can't be looked at, owner-only); a directory is refused. A
+    such as 0600 or 0755, but not its setuid, setgid or sticky bits; anything
+    else at the name (another account's file, a FIFO, a device) or a symlink's
+    regular target caps the default with its bits (a target that can't be
+    looked at, owner-only); a directory is refused. A
     new file gets 0644, less the umask, but only where nothing is at the
     name: any other error looking at it rolls the chunk back to be sent
     again, rather than widening its mode."""
@@ -656,10 +630,10 @@ def _mode(request: dict, parent: int, tail: str) -> int:
             replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
             if stat.S_ISDIR(replaced.st_mode):   # refused before the file takes any mode
                 raise FileOpError("the path is a directory")
-            if stat.S_ISREG(replaced.st_mode):   # this account's own keeps its bits; another's caps the default
+            if not stat.S_ISLNK(replaced.st_mode):   # this account's own file keeps its bits; anything else caps
                 bits = stat.S_IMODE(replaced.st_mode) & 0o777
-                mode = bits if replaced.st_uid == os.geteuid() else mode & bits
-            elif stat.S_ISLNK(replaced.st_mode):   # replaced itself; a regular target caps the default
+                mode = bits if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid() else mode & bits
+            else:   # replaced itself; a regular target caps the default
                 try:
                     target = os.stat(tail, dir_fd=parent)
                 except (FileNotFoundError, NotADirectoryError):   # dangling: nothing to keep
@@ -890,12 +864,6 @@ def main() -> int:
             result[RETRY] = True
         elif isinstance(exc, MaybePublished):
             result.update({MAYBE: True, UPLOAD: exc.record})
-        elif isinstance(exc, Published):
-            result.update({PUBLISHED: True, UPLOAD: exc.record})
-            if exc.left:
-                result[LEFT] = True
-            if exc.aliases:
-                result[ALIASES] = exc.aliases
         left = getattr(exc, "left_record", None)
         if left is not None:   # it couldn't be removed: the service does
             result.update({UPLOAD: left, LEFT: True})
