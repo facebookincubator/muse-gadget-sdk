@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import itertools
 import json
 import logging
 import os
@@ -144,15 +145,35 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
              policy_path or policy_module.default_policy_path()]
     problems = []
     for root in roots:
-        paths = [root]
-        if os.path.isdir(root) and root in (here, package):
-            for top, dirs, files in os.walk(root):
-                paths += [os.path.join(top, name) for name in dirs + files]
-        for path in paths:
-            if _changeable_by(path, account.uid, groups):
-                problems.append(path)
+        tree = _tree(root) if os.path.isdir(root) and root in (here, package) else ()
+        for path in itertools.chain([root], tree):
+            if path is None or _changeable_by(path, account.uid, groups):
+                problems.append(path or root)
                 break
     return problems
+
+
+def _tree(root: str):
+    """Every path below ``root`` as an import can reach it: a linked
+    directory is entered too, each real directory once. None for a
+    directory that can't be listed."""
+    seen, todo = set(), [root]
+    while todo:
+        top = todo.pop()
+        real = os.path.realpath(top)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            names = sorted(os.listdir(top))
+        except OSError:
+            yield None
+            return
+        for name in names:
+            path = os.path.join(top, name)
+            yield path
+            if os.path.isdir(path):
+                todo.append(path)
 
 
 def _changeable_by(path: str, uid: int, groups: set) -> bool:
@@ -162,28 +183,33 @@ def _changeable_by(path: str, uid: int, groups: set) -> bool:
     one is (a sticky one protects the entries that aren't the account's).
     Where a name on the way doesn't exist: whether it could make it there."""
     entries = _entries(path)
-    return entries is None or any(_chain_changeable(entry, uid, groups) for entry in entries)
+    return entries is None or any(_chain_changeable(entry, uid, groups, leaf)
+                                  for entry, leaf in entries)
 
 
 def _entries(path: str):
-    """What the kernel reaches opening ``path``, each where it really is:
-    every link on the way (its own entry), then the file, or, where a name
-    doesn't exist, the directory it would be made in. Every directory it
-    looks a name up in is above one of these. None when it can't be
-    followed (a link loop, a name under a file, an error)."""
+    """What the kernel reaches opening ``path``, each where it really is, as
+    ``(entry, leaf)``: every link on the way (its own entry), every directory
+    it enters and leaves again with ``..`` (only its entry counts, not what
+    it holds: leaf False), then the file, or, where a name doesn't exist,
+    the directory it would be made in. Every other directory it looks a
+    name up in is above one of these. None when it can't be followed (a
+    link loop, a name under a file, an error)."""
     todo = [name for name in reversed(policy_module._absolute(path).split("/"))
             if name not in ("", ".")]
-    here, links, hops = "/", [], 0
+    here, entries, hops = "/", [], 0
     while todo:
         name = todo.pop()
         if name == "..":
+            if here != "/":
+                entries.append((here, False))
             here = os.path.dirname(here)
             continue
         entry = os.path.join(here, name)
         try:
             info = os.lstat(entry)
         except FileNotFoundError:
-            return links + [here]
+            return entries + [(here, True)]
         except OSError:
             return None
         if not stat.S_ISLNK(info.st_mode):
@@ -196,11 +222,11 @@ def _entries(path: str):
             target = os.readlink(entry)
         except OSError:
             return None
-        links.append(entry)
+        entries.append((entry, True))
         if target.startswith("/"):
             here = "/"
         todo += [name for name in reversed(target.split("/")) if name not in ("", ".")]
-    return links + [here]
+    return entries + [(here, True)]
 
 
 def _python() -> str:
@@ -215,9 +241,8 @@ def _install_message(problems: list, account: Account) -> str:
             f"install.sh installs musegadget under /opt/musegadget).")
 
 
-def _chain_changeable(path: str, uid: int, groups: set) -> bool:
+def _chain_changeable(path: str, uid: int, groups: set, leaf: bool = True) -> bool:
     path = "/" + os.path.normpath(path).lstrip("/")   # "//x" is "/x"
-    leaf = True
     while True:
         try:
             info = os.lstat(path)

@@ -728,6 +728,45 @@ def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_pa
     assert str(kept / "python") in install_problems(other)
 
 
+def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypatch):
+    from musegadget.executor import Account
+
+    from command_guard import service as service_module
+
+    tree = tmp_path / "examples" / "command_guard"
+    tree.mkdir(parents=True)
+    monkeypatch.setattr(service_module, "__file__", str(tree / "service.py"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    module = elsewhere / "helpers.py"
+    module.write_text("")
+    module.chmod(0o666)   # the account could rewrite it
+    (tree / "helpers").symlink_to(elsewhere)
+    (elsewhere / "back").symlink_to(tree)   # a loop ends
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
+
+
+def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(tmp_path):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "policy.json").write_text("{}")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / "slot").mkdir()
+    staging.chmod(0o777)   # the account could swap "slot" for a link
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    through = str(staging / "slot" / ".." / ".." / "kept" / "policy.json")
+    assert through in install_problems(other, through)
+    # A sticky directory keeps the entries that aren't the account's.
+    staging.chmod(0o1777)
+    assert through not in install_problems(other, through)
+
+
 def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path, monkeypatch):
     # A .pth file in the account's user site-packages runs in every Python it
     # starts, unless isolated; a file.write could put one there.
