@@ -1443,6 +1443,10 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // journal goes: a power cut before on_provision() puts it back (done:)
     // still reverts it at boot.
     if (resetup && s_setup_wifi_out) s_setup_wifi_owed_now = wifi_known_trial_owe_revert();
+    // Its mark to forget the last owner's clips (commit_setup()) goes first
+    // too: the setup never committed, and a power cut after the rollback
+    // closes the journal would leave the mark for boot to act on.
+    if (resetup) (void)config_erase_key("mg_q_forget");
     bool restored = resetup && config_reprovision_rollback();
     // An owner change marked before a commit that then failed (commit_setup): the owner who keeps the gadget is
     // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it.
@@ -5122,15 +5126,33 @@ static bool put_back_cut_resetup_wifi(bool cut_short) {
 // before the journal is closed, so a power cut in between never leaves the
 // network kept; until its Wi-Fi is put back or owed, the journal stays open
 // (readers take the setup kept aside, as after a rollback that failed) for
-// the next boot to do it all again. A journal that can't be read is left
-// alone, setup and Wi-Fi (a recovery reading it a moment later could close it
-// before its Wi-Fi was owed), and decides nothing of the Wi-Fi this boot.
-// *rolled_back: a journal was (or may be) open; true if the old setup is back.
+// the next boot to do it all again. A journal that can't be read is taken
+// for an open one where that's safe: its trial's revert owed before the
+// recovery (which reads it again) can close it, then the recovery every boot
+// runs; one that finds it closed (the setup had committed) takes that revert
+// back, and its trial runs on. A trial whose revert can't be owed then leaves
+// the journal alone, deciding nothing of the Wi-Fi this boot. *rolled_back: a
+// journal was (or may still be) open; true if the old setup is back.
 static bool recover_cut_resetup(bool *rolled_back) {
     config_journal_t journal = config_reprovision_state();
-    *rolled_back = journal != CONFIG_JOURNAL_CLOSED;   // one it can't read counts as open
+    *rolled_back = journal != CONFIG_JOURNAL_CLOSED;
     if (journal == CONFIG_JOURNAL_UNKNOWN) {
-        s_trial_undecided = true;
+        char trial[WIFI_KNOWN_SSID_MAX + 1];
+        bool owed_before = wifi_known_trial_revert_owed();
+        bool owed = wifi_known_trial_owe_revert();
+        if (!owed && wifi_known_trial_ssid(trial, sizeof(trial))) {
+            s_trial_undecided = true;
+            return false;
+        }
+        config_recover_t recovered = config_reprovision_recover();
+        if (recovered == CONFIG_RECOVER_RESTORED) {
+            (void)put_back_cut_resetup_wifi(true);   // owed already: a revert that doesn't hold stays so
+            return true;
+        }
+        if (recovered == CONFIG_RECOVER_NONE) {
+            *rolled_back = false;
+            if (owed && !owed_before) (void)wifi_known_trial_owe_clear();
+        }   // else still open (the old setup kept aside): its revert stays owed
         return false;
     }
     if (!put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)) return false;

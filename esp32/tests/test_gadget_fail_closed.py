@@ -277,7 +277,11 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         # The journal read once (a failed read again), one it can't read counts as open.
         rc = fn(APP, "static bool recover_cut_resetup(bool *rolled_back) {")
         self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
-        self.assertLess(rc.index("put_back_cut_resetup_wifi("), rc.index("config_reprovision_recover()"))
+        # The cut-short setup's Wi-Fi revert is owed before any recovery can close the journal: an unread one's
+        # (owed, then recovered), and an open one's (put back or owed, then recovered).
+        self.assertLess(rc.index("wifi_known_trial_owe_revert()"), rc.index("config_reprovision_recover()"))
+        self.assertLess(rc.rindex("put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)"),
+                        rc.rindex("config_reprovision_recover()"))
         self.assertIn("if (owner_wipe && !rolled_back) {", run)
         # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
         # left by a setup that never committed, with recovery pending, never erases the current owner's.

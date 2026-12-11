@@ -797,16 +797,22 @@ bool wifi_known_trial_revert(void) {
 }
 static bool g_owe_fails;   /* the owed marker can't be written */
 static bool owe(void) { if (g_running && !g_owe_fails) g_owed = true; return g_running && !g_owe_fails; }
+bool wifi_known_trial_owe_clear(void) { g_owed = false; return true; }
 /* The re-provisioning journal (config_store.h), and the boot's recovery of it:
  * restored if one was open (the old setup back, the journal closed). */
 typedef enum { CONFIG_JOURNAL_CLOSED, CONFIG_JOURNAL_OPEN, CONFIG_JOURNAL_UNKNOWN } config_journal_t;
 typedef enum { CONFIG_RECOVER_NONE, CONFIG_RECOVER_RESTORED, CONFIG_RECOVER_FAILED } config_recover_t;
 static config_journal_t g_journal;
 static int g_recovers;
+/* What the recovery's own read of a journal boot couldn't read finds. */
+static config_recover_t g_unknown_is = CONFIG_RECOVER_FAILED;
 static config_journal_t config_reprovision_state(void) { return g_journal; }
 static config_recover_t config_reprovision_recover(void) {
     g_recovers++;
-    if (g_journal == CONFIG_JOURNAL_UNKNOWN) return CONFIG_RECOVER_FAILED;
+    if (g_journal == CONFIG_JOURNAL_UNKNOWN) {
+        if (g_unknown_is != CONFIG_RECOVER_FAILED) g_journal = CONFIG_JOURNAL_CLOSED;
+        return g_unknown_is;
+    }
     if (g_journal == CONFIG_JOURNAL_CLOSED) return CONFIG_RECOVER_NONE;
     g_journal = CONFIG_JOURNAL_CLOSED;
     return CONFIG_RECOVER_RESTORED;
@@ -874,15 +880,48 @@ int main(void) {
     g_journal = CONFIG_JOURNAL_OPEN;
     EXPECT(!recover_cut_resetup(&rolled_back) && g_recovers == 0 && s_trial_revert_due,
            "a marker not written this boot: the journal stays open");
-    // A journal that can't be read: left alone (no recovery that, reading it
-    // a moment later, could close it before its Wi-Fi was owed), and nothing
-    // of the Wi-Fi decided (no revert, none owed), nor will Muse keep the
-    // network this boot.
+    // A journal boot can't read: its trial's revert owed before the recovery
+    // (reading it again) can close it, so a power cut after never leaves the
+    // network kept. The recovery finding it open: the old setup back and its
+    // network with it.
     again();
     g_journal = CONFIG_JOURNAL_UNKNOWN;
-    EXPECT(!recover_cut_resetup(&rolled_back) && rolled_back, "unknown: counts as open, nothing restored");
-    EXPECT(g_recovers == 0, "unknown: the journal left alone");
-    EXPECT(g_reverts == 0 && !g_owed && g_running && s_trial_undecided, "unknown: nothing of the Wi-Fi decided");
+    g_unknown_is = CONFIG_RECOVER_RESTORED;
+    EXPECT(recover_cut_resetup(&rolled_back) && rolled_back && g_recovers == 1, "unknown, open: the old setup back");
+    EXPECT(g_reverts == 1 && !g_running, "unknown, open: back to the networks from before");
+    // Finding it closed (the setup had committed): the trial runs on, the
+    // revert taken back, and the setup counts as committed (rolled_back
+    // false: an owner change's cleanup and the last owner's clips go).
+    again();
+    g_journal = CONFIG_JOURNAL_UNKNOWN;
+    g_unknown_is = CONFIG_RECOVER_NONE;
+    EXPECT(!recover_cut_resetup(&rolled_back) && !rolled_back && g_recovers == 1, "unknown, closed: nothing restored");
+    EXPECT(g_reverts == 0 && g_running && !g_owed && !s_trial_undecided, "unknown, closed: the trial runs on");
+    // ...one owed before stays owed.
+    again();
+    g_owed = true;
+    g_journal = CONFIG_JOURNAL_UNKNOWN;
+    EXPECT(!recover_cut_resetup(&rolled_back) && g_owed, "unknown, closed: a revert owed before stays");
+    // Still unread or not put back: the old setup stays the one kept aside,
+    // and the revert stays owed.
+    again();
+    g_journal = CONFIG_JOURNAL_UNKNOWN;
+    g_unknown_is = CONFIG_RECOVER_FAILED;
+    EXPECT(!recover_cut_resetup(&rolled_back) && rolled_back && g_recovers == 1, "unknown, failed: open still");
+    EXPECT(g_owed && g_running && g_reverts == 0, "unknown, failed: the revert owed");
+    // A trial whose revert can't be owed: the journal left alone, nothing of
+    // the Wi-Fi decided this boot.
+    again();
+    g_owe_fails = true;
+    g_journal = CONFIG_JOURNAL_UNKNOWN;
+    EXPECT(!recover_cut_resetup(&rolled_back) && rolled_back && g_recovers == 0, "unknown, not owed: left alone");
+    EXPECT(g_reverts == 0 && g_running && s_trial_undecided, "unknown, not owed: nothing decided");
+    // No trial: nothing to owe, recovered as ever.
+    again();
+    g_running = false;
+    g_journal = CONFIG_JOURNAL_UNKNOWN;
+    g_unknown_is = CONFIG_RECOVER_RESTORED;
+    EXPECT(recover_cut_resetup(&rolled_back) && g_recovers == 1, "unknown, no trial: recovered");
     puts("PASS cut resetup");
     return 0;
 }

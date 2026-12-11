@@ -73,7 +73,12 @@ static bool config_get_str(const char *key, char *out, size_t cap) {
     snprintf(out, cap, "%s", v);
     return v[0] != '\0';
 }
-static bool config_erase_key(const char *key) { (void)key; return true; }
+/* The setup's mark to forget the last owner's clips: erased while its journal was still open. */
+static bool clips_mark_erased_open;
+static bool config_erase_key(const char *key) {
+    if (!strcmp(key, "mg_q_forget") && journal_open) clips_mark_erased_open = true;
+    return true;
+}
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's mark, erased by a failed setup */
 /* A network the setup saved on trial (app.c's s_setup_wifi_out): its revert owed by the failure, with the journal
  * still open. */
@@ -154,7 +159,7 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
-    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = false;
+    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = false;
     owes = 0;
     owner_wipes = passcode_forgets = owner_links = restarts = 0;
     join_failure = "wrong_password";
@@ -177,6 +182,9 @@ int main(void) {
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
         assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0 && restarts == 0);   /* the owner keeps it */
         assert(owes == 0);   /* no network saved on trial: nothing owed */
+        /* Its mark to forget the last owner's clips goes before the journal does: a power cut after the rollback
+         * never leaves it for boot to erase the clips of the owner who keeps the gadget. */
+        assert(clips_mark_erased_open);
         /* One that saved its network on trial owes its revert first, the journal still open: a power cut before
          * the network is put back still reverts it at boot. */
         new_setup_live();

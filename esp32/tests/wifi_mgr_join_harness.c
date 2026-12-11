@@ -1118,6 +1118,21 @@ int main(int argc, char **argv) {
         add_ap("cafe", 51, -90, WIFI_AUTH_WPA2_PSK, "longpassword");
         CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
         CHECK(cached_auth("cafe") == WIFI_AUTH_WPA2_PSK);
+        // One first listed by a refresh that hears only its WPA3 AP, its WPA2
+        // AP heard by a scan before: the list takes it in with both, so a
+        // password still joins it WPA2 or better long after.
+        s_nap = 0;
+        add_ap("duet", 60, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);   // Settings' picker, say
+        s_nap = 0;
+        add_ap("duet", 61, -40, WIFI_AUTH_WPA3_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        s_nap = 0;
+        for (int k = 0; k < 200; k++) {
+            add_ap(flood[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 200 other networks heard since
+        CHECK(wifi_mgr_heard_network_auth("duet", true) == WIFI_KNOWN_AUTH_PSK);
         printf("PASS cached_kinds\n");
     } else if (!strcmp(which, "records_bound")) {
         // A count past what any driver holds (a coprocessor's word for it):

@@ -1407,6 +1407,14 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         }
         portEXIT_CRITICAL(&s_bssid_lock);
     }
+    // The networks it lists carry what scans heard of them before too: a list
+    // that takes one in for the first time (a refresh's merge) never has less
+    // of it than what scans heard, which may make room for others later.
+    for (int j = 0; j < n; j++) {
+        for (int i = 0; i < n_heard; i++) {
+            if (strcmp(out[j].ssid, heard[i].ssid) == 0) out[j].kinds |= heard[i].kinds;
+        }
+    }
     if (!target_ssid) heard_into_cache(heard, n_heard);
     for (int pass = 0; pass < 3; pass++) {
         for (int i = 0; i < n_heard; i++) {
