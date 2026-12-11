@@ -101,6 +101,9 @@ size_t muse_settings_hatch_token_len(void) {
 
 // Link's VM is another one now (app.c): the voice session asks for it again. No notes are kept here.
 void muse_settings_device_vm_changed(void) {
+#if CONFIG_MUSE_REALTIME_VOICE
+    muse_voice_call_account_changed();   // a call's end-call never goes to the next VM
+#endif
     muse_hatch_config_changed();
 }
 

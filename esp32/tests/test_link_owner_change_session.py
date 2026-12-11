@@ -277,6 +277,10 @@ static const vm_info_t *vm_select_unbound(const vm_info_t *vms, int n, const cha
     for (int i = 0; picked_url && *picked_url && i < n; i++) if (!strcmp(vms[i].vm_url, picked_url)) return &vms[i];
     return &vms[0];
 }
+static const vm_info_t *vm_find_bound(const vm_info_t *vms, int n, const char *id) {   /* by id: the name here */
+    for (int i = 0; vms && id && *id && i < n; i++) if (!strcmp(vms[i].vm_name, id)) return &vms[i];
+    return NULL;
+}
 /* The VM Link's session is on (noise_control.cpp): the running session's, "" with none. */
 static bool noise_ctrl_copy_vm_id(char *out, size_t cap) {
     if (!noise_ctrl_is_running()) return false;
@@ -436,9 +440,8 @@ int main(void) {
         }
     }
 #if CONFIG_MUSE_ENABLED
-    /* Muse asking for a VM of its own choosing (Settings), with no token of its own, looks its VM up again whenever
-     * Link moves (it may have fallen back to Link's while its own wasn't listed); a token of Muse's own: Muse never
-     * follows the device's VM. */
+    /* Muse asking for a listed VM of its own choosing (Settings), with no token of its own, stays there when Link
+     * moves; a token of Muse's own: Muse never follows the device's VM. */
     s_apps_stops = s_muse_moves = 0;
     s_muse_want = "vm-b";
     set_vm_with_gate_held("wss://vm-b/");
@@ -448,7 +451,7 @@ int main(void) {
     nstarts = 0;
     set_vm_with_gate_held("wss://vm-b/");
     s_muse_token_len = 0;
-    if (s_apps_stops != 3 || s_muse_moves != 2) {
+    if (s_apps_stops != 3 || s_muse_moves != 0) {
         fprintf(stderr, "device VM change, Muse on its own VM or token: %d app stops, %d Muse moves\n",
                 s_apps_stops, s_muse_moves);
         return 1;
@@ -599,7 +602,8 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                           "static const vm_info_t *link_vm_chosen(const vm_info_t *vms, int count, char *out, "
                           "size_t cap)",
                           "static void link_vm_now(const vm_info_t *vms, int count, char *out, size_t cap)",
-                          "static void vm_choice_moved(const char *link_before, const char *link_after)")))
+                          "static void vm_choice_moved(const vm_info_t *vms, int count, const char *link_before, "
+                          "const char *link_after)")))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
         session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))

@@ -3195,9 +3195,6 @@ static void handle(const cmd_t &cmd)
             turn_fail("SETTINGS CHANGED");
         }
         disconnect("settings changed");
-#if CONFIG_MUSE_REALTIME_VOICE
-        muse_voice_call_settings_changed();   /* a call's end-call goes to the settings it ran on, or nowhere */
-#endif
         pending_clear();
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
         /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns

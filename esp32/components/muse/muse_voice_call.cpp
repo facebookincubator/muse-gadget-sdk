@@ -196,12 +196,15 @@ static bool s_end_final;             /* Muse confirmed this call's end-call, or 
 /* The one pending cleanup: an earlier call's end-call, exactly as first built. */
 struct cleanup_t {
     bool active;
+    unsigned account;   /* s_account when its call began */
     char call_id[MUSE_VC_CALL_ID_MAX];
     char body[MUSE_VC_END_CALL_MAX];
     uint8_t tries;
     int64_t since_us, next_us;
 };
 EXT_RAM_BSS_ATTR static cleanup_t s_cleanup;
+static std::atomic<unsigned> s_account{0};   /* muse_voice_call_account_changed() */
+static unsigned s_call_account;              /* s_account when the call began */
 static int64_t s_cleanup_id, s_cleanup_at;   /* its end-call stream in flight, and when it went */
 EXT_RAM_BSS_ATTR static char s_cleanup_ans[END_BODY_MAX];
 static size_t s_cleanup_len;
@@ -511,6 +514,7 @@ static void cleanup_keep(int64_t now)
     }
     cleanup_t c = {};
     c.active = true;
+    c.account = s_call_account;
     strlcpy(c.call_id, s_call.call_id, sizeof(c.call_id));
     if (s_end_was_sent) {
         strlcpy(c.body, s_end_sent, sizeof(c.body));
@@ -545,6 +549,10 @@ static void cleanup_send(int64_t now)
     }
     if (s_cleanup.tries >= CLEANUP_TRIES) {
         cleanup_drop("not confirmed ended; giving up");
+        return;
+    }
+    if (s_cleanup.account != s_account.load()) {
+        cleanup_drop("the account, server or VM changed: not sent to the next one");
         return;
     }
     s_cleanup_len = 0;
@@ -1292,6 +1300,7 @@ static bool begin_call(uint32_t gen)
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+    s_call_account = s_account.load();
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);
     muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);
     muse_vc_uplink_init(&s_up);
@@ -1564,12 +1573,9 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
     }
 }
 
-void muse_voice_call_settings_changed(void)
+extern "C" void muse_voice_call_account_changed(void)
 {
-    if (!s_inited) {
-        return;
-    }
-    cleanup_drop("settings changed; not sent to the next server or VM");
+    s_account.fetch_add(1);
 }
 
 void muse_voice_call_disconnected(void)

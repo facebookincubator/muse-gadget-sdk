@@ -60,9 +60,6 @@ void muse_voice_call_data(int64_t id, const uint8_t *data, size_t len);
 void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
-/* The server, VM or account changed (CMD_FORGET, after disconnect()): an end-call kept for the next connection
- * belongs to the last one, so it goes unsent. */
-void muse_voice_call_settings_changed(void);
 
 #ifdef __cplusplus
 }

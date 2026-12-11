@@ -2232,16 +2232,21 @@ static void link_vm_now(const vm_info_t *vms, int count, char *out, size_t cap) 
 
 // Link moves from the VM link_before names to the one link_after names (device.set_vm, device.reset_vm; "": it can't
 // tell, a move). What ran for the last VM follows only a real move, never a refused or unchanged choice: an app it ran
-// stops, and Muse's voice and chat on the device's account (no token of their own) drop what they held of the last and
-// look their VM up again (hatch_vm_task()), as a hand-set VM change makes them: even one asking for its own VM may
-// have fallen back to Link's.
-static void vm_choice_moved(const char *link_before, const char *link_after) {
+// stops, and Muse's voice and chat on the device's account (no token of their own) move with Link, dropping what they
+// held of the last as a hand-set VM change does, unless the VM they ask for by their own setting is listed in vms
+// (hatch_vm_task()): that Muse stays where it is.
+static void vm_choice_moved(const vm_info_t *vms, int count, const char *link_before, const char *link_after) {
     if (link_before[0] && link_after[0] && !strcmp(link_before, link_after)) return;
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_vm_changed();   // an app the last VM ran doesn't act on the next one
 #endif
 #if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE
-    if (!muse_settings_hatch_token_len()) muse_settings_device_vm_changed();
+    char want[MUSE_VM_MAX + 1];
+    muse_settings_hatch_vm(want);
+    if (!muse_settings_hatch_token_len() && !vm_find_bound(vms, count, want)) muse_settings_device_vm_changed();
+#else
+    (void)vms;
+    (void)count;
 #endif
 }
 
@@ -3246,7 +3251,7 @@ static void set_vm_with_gate_held(const char *url) {
         led_status_set_state(LED_STATE_ERROR);
         goto done;
     }
-    vm_choice_moved(link_before, target_id);
+    vm_choice_moved(vms, count, link_before, target_id);
     // The last VM's session goes with nothing kept to resume after a nap (noise_ctrl_reconnect()): the next
     // session is the one chosen here.
     forget_vm_session();
@@ -3770,7 +3775,7 @@ static void reset_default_vm_with_gate_held(void) {
     bool cleared = config_erase_key("vm_url");
     cleared = config_erase_key("setup_vm") && cleared;
     const vm_info_t *target = link_vm_chosen(vms, count, link_after, sizeof(link_after));
-    vm_choice_moved(link_before, link_after);
+    vm_choice_moved(vms, count, link_before, link_after);
     forget_vm_session();            // and nothing of the last one's session resumed after a nap
     bool connected;
     if (target) {

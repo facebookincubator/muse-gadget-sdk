@@ -766,8 +766,11 @@ the saved voice notes and the latest reply too, before the new one can be read
 `device.reset_vm` leave nothing of the last VM's session to resume after a nap,
 and when they move Link to another VM than the one its session is on (never
 when refused, unchanged or not kept) a running app stops and Muse's voice and
-chat on the device's account move with it the same way (`vm_choice_moved()`,
+chat on the device's account move with it the same way, unless they ask for a
+listed VM of their own (`vm_choice_moved()`,
 `muse_settings_device_vm_changed()`, a no-op before Muse starts, as in SAFE);
+a call's end-call kept for the next connection never goes to another account
+or VM (`muse_voice_call_account_changed()`);
 they ask for a VM by the id rule control uses (`vm_select_asked()`).
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
