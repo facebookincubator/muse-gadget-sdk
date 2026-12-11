@@ -211,8 +211,12 @@ bool config_credentials_withheld(void);
  * owner's reset still does. */
 typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
 config_setup_t config_setup_state(void);
+/* While held, the store itself refuses what would decide the setup: no pairing erase (config_clear_pairing(), and
+ * so every unpair and unfinished-setup clear), no owner reset record, no setup marker, no token pair. Only the
+ * owner's own reset lifts the hold first (config_release_setup_hold()). */
 void config_hold_setup(void);
 bool config_setup_held(void);
+void config_release_setup_hold(void);
 /* config_setup_state() is CONFIG_SETUP_DONE. */
 bool config_setup_complete(void);
 /* config_setup_state() is CONFIG_SETUP_UNSET: what only an unset device does asks this. */

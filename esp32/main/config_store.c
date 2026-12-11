@@ -305,6 +305,7 @@ static uint64_t parse_token_expires(const char *s) {
 
 bool config_set_token_pair(const char *access_token, const char *refresh_token, uint64_t access_expires_at) {
     if (!access_token || !*access_token || !refresh_token || !*refresh_token) return false;
+    if (atomic_load(&s_setup_held)) return false;   // held: a pair stored now would make the withheld one readable
     if (config_reprovision_open()) return false;
     // A legacy update journal still there (its erase failed) would be applied over this pair at the next read:
     // gone first, or nothing is written.
@@ -511,6 +512,7 @@ bool config_erase_face(void) {
 static bool copy_key(const char *from, const char *to);
 
 bool config_clear_pairing(void) {
+    if (atomic_load(&s_setup_held)) return false;   // held (config_hold_setup()): nothing goes until it's decided
     // The endpoints, then the re-provisioning journal's marker, before the
     // rest: boot must never restore what this erases, and while the marker
     // stays so do the copies it makes count (a reader takes them as the
@@ -687,6 +689,7 @@ bool config_make_room_for_reset(bool forget_wifi) {
 }
 
 static bool begin_owner_reset(owner_reset_t requested) {
+    if (atomic_load(&s_setup_held)) return false;   // held: no reset recorded until it's decided
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t previous = read_owner_reset();
     if (previous == OWNER_RESET_ERROR) return false;
@@ -988,6 +991,10 @@ bool config_setup_held(void) {
     return atomic_load(&s_setup_held);
 }
 
+void config_release_setup_hold(void) {
+    atomic_store(&s_setup_held, false);
+}
+
 bool config_setup_complete(void) {
     return config_setup_state() == CONFIG_SETUP_DONE;
 }
@@ -1010,6 +1017,7 @@ bool config_set_up_or_unreadable(void) {
 }
 
 bool config_mark_setup_complete(void) {
+    if (atomic_load(&s_setup_held)) return false;
     return config_set_str(SETUP_COMPLETE_KEY, "1");
 }
 

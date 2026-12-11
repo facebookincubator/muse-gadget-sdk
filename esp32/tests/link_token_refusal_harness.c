@@ -585,7 +585,8 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope);
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
                                    uint32_t session_generation) {
     (void)stage; (void)reason;
-    CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI), "a failed setup's clean-up");
+    /* A held setup's store refuses the wipe (config_hold_setup()): nothing goes, and the failure says so. */
+    CHECK(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI) != config_setup_held(), "a failed setup's clean-up");
     ble_server_send_pairing_status(status, session_generation);
 }
 // A power cut once the setup's tokens are stored: the next session check never returns.
@@ -1672,9 +1673,10 @@ static void an_unreadable_marker_decides_nothing(void) {
         unreadable_reads("setup_complete", 0);
         handle_device_token_revoked_unlocked("test");
         defer_unpair_after_revocation();
+        if (!staged) app_tick();   // its deferred unpair: refused on a held setup, a revocation's never lifts it
         unreadable_reads(NULL, 0);
-        CHECK(nvs_used() == revoked_keys && s_owner_wipes == 0 && config_setup_held()
-              && !atomic_load(&s_token_revoked_reset_pending), "a revocation on an unreadable marker (staged %d)", staged);
+        CHECK(nvs_used() == revoked_keys && s_owner_wipes == 0 && s_restarts == 0 && config_setup_held(),
+              "a revocation on an unreadable marker (staged %d)", staged);
         if (staged) CHECK(has("hand_token"), "a staged setup's revocation took what predates it");
     }
 #if !GADGET_PROOF   /* a gadget sets up through its own token-only path (test_link_gadget_setup.py) */
@@ -1685,7 +1687,8 @@ static void an_unreadable_marker_decides_nothing(void) {
     int staged_keys = nvs_used();
     held_boot(0);
     CHECK(nvs_used() == staged_keys && has(SETUP_STAGED_KEY) && !has("setup_complete") && s_restarts == 0
-          && s_owner_wipes == 0 && config_setup_held(), "a held boot finished a cut-short commit");
+          && s_owner_wipes == 0 && s_first_setup_forgets == 0 && config_setup_held(),
+          "a held boot finished a cut-short commit (its owner change, bonds and all)");
     reset_counters();
     boot();
     CHECK(has("setup_complete") && !has(SETUP_STAGED_KEY), "the next boot didn't finish the cut-short commit");
@@ -1864,6 +1867,42 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token") && !has(SETUP_STAGED_KEY),
           "revoked staged token: setup stored");
     CHECK(has("hand_token") && has("pick") && s_owner_wipes == 0, "revoked staged token: what was set by hand went");
+    // The same, its marker unreadable from the revocation on (read once before it): one reading decides (staged:
+    // only what it staged goes), and a marker that can't be read for the setup's failure wipes nothing and records
+    // no reset; the next boot decides.
+    for (int from_start = 0; from_start < 2; from_start++) {
+        unset_device_with_a_hand_set_account();
+        nvs_put("pick", "2");
+        s_fetch_rc = VM_API_ERR_AUTH;
+        s_refresh_rc = VM_API_ERR_REVOKED;
+        s_read_fails = "setup_complete";
+        s_read_ok_first = from_start ? 1 : 0;   // the provisioning gate's reading goes through
+        s_read_fails_if_there = false;
+        if (!from_start) {
+            // Revocation's own reading goes through, its second wouldn't (HEAD reads once).
+            s_read_fails = NULL;
+            CHECK(config_set_str("access_token", "staged-a") && config_set_str(SETUP_STAGED_KEY, "1"), "fixture");
+            s_read_fails = "setup_complete";
+            s_read_ok_first = 1;
+            handle_device_token_revoked_unlocked("test");
+            s_read_fails = NULL;
+            s_read_ok_first = 0;
+            // (Its staged pair's erase reads the marker itself and erases nothing it can't read: kept for the boot.)
+            CHECK(has("hand_token") && has("pick") && s_owner_wipes == 0, "a revocation read the marker twice");
+            s_fetch_rc = s_refresh_rc = 0;
+            continue;
+        }
+        provision(NULL);
+        s_read_fails = NULL;
+        s_read_ok_first = 0;
+        s_fetch_rc = s_refresh_rc = 0;
+        CHECK(s_auth_oks == 0 && !has("setup_complete") && has("hand_token") && has("pick") && s_owner_wipes == 0
+              && !has("owner_reset") && config_setup_held(), "a held setup's failure wiped or recorded a reset");
+        reset_counters();
+        boot();   // it reads now: the staged setup goes, what was set by hand stays
+        CHECK(!has("access_token") && !has(SETUP_STAGED_KEY) && has("hand_token") && has("pick"),
+              "the next boot didn't drop the staged setup");
+    }
 
     // NVS full partway (at the setup's endpoints, its tokens stored): the failure's clean-up makes room for its
     // records with what the setup stored, never the face set by hand on a gadget nobody set up.
@@ -2025,6 +2064,21 @@ static void a_setup_with_no_proof_key(void) {
     reset_counters();
     boot();
     CHECK(!has("access_token") && !has("ssid") && !has("wifi_others"), "the next boot didn't take it whole");
+#if WIFI_WITHOUT_PAIRING
+    // No network and a proof key whose lookup fails: the unpair's scope (the whole setup, or the tokens with Wi-Fi
+    // kept) can't be told, so nothing goes; the next boot, reading it, takes the whole setup.
+    paired_device();
+    CHECK(config_erase_key("mg_proof_k") && config_erase_key("ssid"), "fixture");
+    reset_counters();
+    s_read_fails = "mg_proof_k";
+    boot();
+    s_read_fails = NULL;
+    CHECK(has("access_token") && has("setup_complete") && has("wifi_others") && s_owner_wipes == 0,
+          "no network, proof key unreadable: unpaired on a guess");
+    reset_counters();
+    boot();
+    CHECK(!has("access_token") && !has("setup_complete") && !has("wifi_others"), "the next boot didn't take it whole");
+#endif
     // One whose proof key can't be read keeps its setup: a read error never clears an owner's.
     paired_device();
     reset_counters();

@@ -278,7 +278,9 @@ static bool config_reprovision_rollback(void) {
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
 /* Boot's cleanup of an unfinished setup: everything but the binding. */
+static bool setup_held;   /* config_store.c's hold: its store refuses the clear (config_hold_setup()) */
 static bool config_clear_unfinished_setup(void) {
+    if (setup_held) return false;
     char vm[128] = "";
     if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
     config_clear_setup();
@@ -622,7 +624,7 @@ int main(void) {
         int keys = count();
         marker_unknown = true;
         assert(!standalone_boot() && count() == keys && owner_wipes == 0 && withheld && setup_held);
-        assert(setup_changes == 1);   /* the musegadgets service reads it again: held, set up there too */
+        assert(setup_changes >= 1);   /* the musegadgets service reads it again: held, set up there too */
         marker_unknown = setup_held = withheld = false;
         assert(standalone_boot() == whole && count() == (whole ? keys : 0));
     }

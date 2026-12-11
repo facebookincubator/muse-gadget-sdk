@@ -61,7 +61,8 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", APP)
         boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
-        boot.index('bool proof_key_gone = GADGET_PROOF && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
+        boot.index('config_key_lookup_t proof_entry = GADGET_PROOF ? config_key_lookup("mg_proof_k") : CONFIG_KEY_FOUND;')
+        boot.index("bool proof_key_gone = proof_entry == CONFIG_KEY_NOT_FOUND;")   # a read error never clears
         clear = boot.index("bool no_proof_key = setup_complete && proof_key_gone;")
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
         # The whole unfinished setup, never an owner reset: the device key stays for the next pairing. How it goes
@@ -248,6 +249,10 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(safe.index("boot_finish_late(setup_complete);"), safe.index("start_ble_setup_server_if_needed();"))
         # SAFE reads the setup marker as every boot does: one it can't read holds the setup (test_link_token_refusal.py).
         self.assertIn("bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;", safe)
+        # A hold refreshes the musegadgets service's view, which mg_glue_start() read before the boot did (a Wi-Fi
+        # gadget's app_run() has no other refresh on a held boot).
+        reading = fn(APP, "static config_setup_t boot_setup_reading(void) {")
+        self.assertLess(reading.index("config_hold_setup();"), reading.index("mg_glue_setup_changed();"))
         # A Wi-Fi gadget's re-setup restarts once auth_ok is out too, as a token-only one does (owner_data.h).
         provision = fn(APP, "static void on_provision(")
         wifi_commit = provision[provision.index('stop_setup_ble("provision");'):]

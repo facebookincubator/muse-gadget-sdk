@@ -178,6 +178,7 @@ static const char *TAG = "test";
 static bool s_report, s_wipe_ok, s_links_ok, s_task_ok;
 static int s_restarts;
 static void setup_stage_set(const char *s) { (void)s; }
+static void config_release_setup_hold(void) {}   /* config_store.c's: no hold here */
 static bool owner_data_forget_making_room(const char *s, bool a, bool b) { (void)s; (void)a; (void)b; return true; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }

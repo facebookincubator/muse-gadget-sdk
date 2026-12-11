@@ -639,7 +639,10 @@ one that can't be read is neither. A boot that reads it unknown holds the
 setup (`config_hold_setup()`) until the restart: everything kept, its tokens
 withheld; no setup window or setup advertising, no hello or provisioning
 taken (`error_pairing_unavailable`, `error_storage`), no talk-key confirm,
-no Wi-Fi trial verdict or trial cleanup, no revocation unpair; a marker that
+no Wi-Fi trial verdict or trial cleanup; and the store itself refuses what
+would decide it (pairing erase, owner reset record, marker, token pair, a
+recorded owner wipe), so no path erases on it but the owner's own reset,
+which lifts the hold first; a marker that
 reads back as anything but "1" counts as unknown, and so does a token-only
 scope a boot can't read; a gadget's BLE comes up as when set up, so the boot
 guard finds it reachable. The owner's reset still works (one that can't
