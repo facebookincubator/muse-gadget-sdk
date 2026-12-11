@@ -44,9 +44,10 @@
  *   speaker's word-select and the mic's PDM clock, so the two can
  *   never be enabled at once. The board therefore switches audio
  *   mode on the talk press/release (see audio_mode_rx/tx below):
- *   recording runs with the speaker channel disabled, playback with
- *   the mic channel disabled. This is the highest-risk part of this
- *   port; it was hardware-verified on 11 Dec 2026 (voice notes work).
+ *   recording runs with the speaker channel disabled and GPIO43
+ *   carrying the mic's clock, playback with the mic channel disabled
+ *   and GPIO43 carrying the speaker's word select (M5Unified sets up
+ *   the I2S driver again each time it hands the pin over).
  * No IMU, no 3.5 mm jack, no EXT bus (all ADV-only). Battery ADC on
  *   GPIO10 exists on the hardware but, as on the ADV port, battery
  *   telemetry is not implemented (read_power is NULL).
@@ -64,11 +65,13 @@
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "soc/gpio_sig_map.h"
 
 #include "muse_audio.h"
 #include "muse_board.h"
@@ -119,12 +122,24 @@ static i2s_chan_handle_t s_tx, s_mic_rx;
 static bool s_tx_on, s_rx_on;
 static SemaphoreHandle_t s_audio_mux;
 
+/* GPIO43's output through the GPIO matrix: the mic's PDM clock (I2S0's RX
+ * word select) or the speaker's word select (I2S1's TX). Enabling a channel
+ * doesn't route its pins, setting one up does, so without this the PDM
+ * channel, set up last, would keep the pin and the speaker get no word
+ * select. */
+static void route_ws(bool mic)
+{
+    esp_rom_gpio_connect_out_signal(I2S_WS, mic ? I2S0I_WS_OUT_IDX : I2S1O_WS_OUT_IDX, false, false);
+}
+_Static_assert(MIC_I2S == I2S_NUM_0 && SPK_I2S == I2S_NUM_1, "route_ws() names I2S0's RX and I2S1's TX signals");
+
 static void audio_mode_rx(void)
 {
     if (s_tx_on) {
         i2s_channel_disable(s_tx);
         s_tx_on = false;
     }
+    route_ws(true);
     if (!s_rx_on) {
         if (i2s_channel_enable(s_mic_rx) == ESP_OK) s_rx_on = true;
     }
@@ -136,6 +151,7 @@ static void audio_mode_tx(void)
         i2s_channel_disable(s_mic_rx);
         s_rx_on = false;
     }
+    route_ws(false);
     if (!s_tx_on) {
         if (i2s_channel_enable(s_tx) == ESP_OK) s_tx_on = true;
     }
@@ -363,6 +379,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &tx_cfg), TAG, "speaker I2S");
     ESP_RETURN_ON_ERROR(i2s_channel_init_pdm_rx_mode(s_mic_rx, &rx_cfg), TAG, "microphone PDM");
+    route_ws(false);   /* the PDM setup took GPIO43: the speaker holds it between talks */
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "speaker I2S enable");
     s_tx_on = true;
     s_rx_on = false;
