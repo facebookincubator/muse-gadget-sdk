@@ -421,27 +421,29 @@ def test_a_removal_with_no_room_for_its_mark_still_syncs_the_pairing_s_removal(t
     assert events == ["pairing removed", "directory synced"] and not (state / config.PAIRING_FILE).exists()
 
 
-def test_a_default_state_directory_that_can_t_be_compared_reads_as_can_t_tell(tmp_path, monkeypatch):
-    # The default directory, reached through a symlink, without the package's
-    # ownership file: a resolve() that fails once never skips a matching mark.
+def test_the_default_state_directory_is_told_by_identity(tmp_path, monkeypatch):
+    # Reached through another path (a bind mount, simulated: a spelling that
+    # doesn't resolve to it), it is still the default, and keeps the mark; a
+    # failed look at it (EIO) reads as can't tell, never a valid pairing.
     real = tmp_path / "real"
     real.mkdir(mode=0o700)
-    (tmp_path / "link").symlink_to(real)
-    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", tmp_path / "link")
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "link"))
+    (tmp_path / "alias").symlink_to(real)
+    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", real)
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "alias"))
+    monkeypatch.setattr(Path, "resolve", lambda self, *args, **kwargs: self)   # the alias's spelling stays
     pairing = _a_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    config.mark_rejected(pairing)
+    (real / config.OWNED_MARK_FILE).unlink(missing_ok=True)   # the installer made it: no ownership file
+    config.mark_rejected(pairing, real)
     assert config.pairing_state() == (config.REJECTED, pairing)
-    real_resolve, failed = Path.resolve, []
+    real_stat = config.os.stat
 
-    def resolve_fails_once(self, *args, **kwargs):
-        if not failed:
-            failed.append(True)
+    def eio(path, *args, **kwargs):
+        if str(path) == str(real):
             raise OSError(5, "Input/output error")
-        return real_resolve(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "resolve", resolve_fails_once)
-    assert config.pairing_state()[0] == config.UNCLEAR and failed
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(config.os, "stat", eio)
+    assert config.pairing_state()[0] == config.UNCLEAR
 
 
 def test_a_removal_heard_twice_is_done_the_second_time(tmp_path, monkeypatch):

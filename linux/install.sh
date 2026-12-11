@@ -1139,7 +1139,8 @@ prompt_sdk_token() {
 }
 
 # An older package (no config.pairing_state()) can't read a removal mark:
-# with one saved, its service isn't started on the removed pairing.
+# with one saved, its service is stopped and disabled, never run on the
+# removed pairing (not even at the next boot).
 older_package_with_removal_mark() {
     as_root test -e "$STATE_DIR/rejected.json" || return 1
     ! as_root "$VENV/bin/python" -I -c 'import sys
@@ -1152,7 +1153,7 @@ install_service() {
     say "Installing the musegadget service"
     if older_package_with_removal_mark; then
         hold=1
-        warn "the Muse removed the saved pairing, and this package can't tell; not starting the service. Run 'sudo musegadget pair --force', or install the matching package."
+        warn "the Muse removed the saved pairing, and this package can't tell; the service is stopped and disabled. Run 'sudo musegadget pair --force', or install the matching package, then run this installer again."
     fi
     if dinit_running; then
         # Rendered first: a template that can't be read never replaces the installed description.
@@ -1166,7 +1167,11 @@ install_service() {
             write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
         fi
         dinit_reload musegadget || die "couldn't reload the musegadget service in dinit."
-        [ "$hold" = 1 ] && return
+        if [ "$hold" = 1 ]; then
+            as_root dinitctl stop musegadget || true
+            as_root dinitctl disable musegadget || true
+            return
+        fi
         as_root dinitctl enable musegadget || true
         as_root dinitctl restart musegadget || as_root dinitctl start musegadget
         return
@@ -1175,7 +1180,11 @@ install_service() {
         # Rendered first: a template that can't be read never replaces the installed script.
         text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc")" || die "couldn't read the OpenRC script template."
         printf '%s\n' "$text" | write_root_file 0755 "$OPENRC_UNIT"
-        [ "$hold" = 1 ] && return
+        if [ "$hold" = 1 ]; then
+            as_root rc-service musegadget stop || true
+            as_root rc-update del musegadget default || true
+            return
+        fi
         as_root rc-update add musegadget default || true
         as_root rc-service musegadget restart || as_root rc-service musegadget start
         return
@@ -1184,7 +1193,10 @@ install_service() {
     printf '%s\n' "$text" | write_root_file 0644 "$UNIT"
     if systemd_running; then
         as_root systemctl daemon-reload
-        [ "$hold" = 1 ] && return
+        if [ "$hold" = 1 ]; then
+            as_root systemctl disable --now musegadget.service >/dev/null 2>&1 || true
+            return
+        fi
         as_root systemctl enable --now musegadget.service >/dev/null 2>&1
         as_root systemctl restart musegadget.service
     fi

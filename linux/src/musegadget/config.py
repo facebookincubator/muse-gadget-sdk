@@ -170,9 +170,17 @@ def _make_dir(directory: Path) -> None:
 
 
 def _owned(directory: Path) -> bool:
-    """Whether unpairing may sweep the directory: the default one, or one this package made. OSError when
-    that can't be told."""
-    if directory.resolve() == DEFAULT_STATE_DIR.resolve():   # an error comparing them is raised: can't be told
+    """Whether unpairing may sweep the directory: the default one (by identity, through any path to it), or
+    one this package made. OSError when that can't be told."""
+    try:
+        here = os.stat(directory)
+    except FileNotFoundError:   # not made yet: the default by name; any other isn't the package's yet
+        return Path(directory) == DEFAULT_STATE_DIR
+    try:
+        default = os.stat(DEFAULT_STATE_DIR)
+    except FileNotFoundError:
+        default = None
+    if default is not None and (here.st_dev, here.st_ino) == (default.st_dev, default.st_ino):
         return True
     try:   # any error but "not there" is raised: whether it is can't be told
         os.stat(directory / OWNED_MARK_FILE)

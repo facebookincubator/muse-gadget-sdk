@@ -263,9 +263,9 @@ class Service:
             if outcome is Outcome.STOPPED:
                 return
             if outcome is Outcome.UNPAIRED:
-                await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
-                if self._rejected is not pairing:   # not cleaned up already, as the session ended
-                    self._reject(pairing)
+                if self._rejected is not pairing:   # not queued already, as the session ended; first, so a
+                    self._reject(pairing)           # cancel during the executor's hook can't skip it
+                await self._owner_changed()   # at once, whatever the cleanup on disk manages
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S

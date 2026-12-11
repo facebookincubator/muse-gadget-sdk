@@ -2357,6 +2357,55 @@ def test_a_cancel_during_the_executor_s_hook_after_a_401_still_marks_the_pairing
     assert config.pairing_state() == (config.REJECTED, pairing)   # what a fresh start reads
 
 
+def test_a_cancel_during_the_executor_s_hook_after_an_outcome_only_removal_still_marks_the_pairing(tmp_path,
+                                                                                                     monkeypatch):
+    # A serve() of the gadget's own ends with UNPAIRED (no callback heard).
+    import threading
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    closing, release = threading.Event(), threading.Event()
+
+    class Gadget:   # close() only
+        def close(self):
+            closing.set()
+            release.wait(20)
+
+        def specs(self, *args, **kwargs):
+            return {}
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            pass
+
+    class Own(Service):
+        async def serve(self, session, vm, stop):
+            return Outcome.UNPAIRED
+
+    async def scenario():
+        service = Own(identity=Identity("02:00:00:00:00:01"), executor=Gadget())
+        task = asyncio.create_task(service.run())
+        await asyncio.to_thread(closing.wait, 10)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return service
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    service = asyncio.run(asyncio.wait_for(scenario(), 30))
+    _stop_cleaner(service)
+    assert config.pairing_state() == (config.REJECTED, pairing)
+
+
 def test_a_removal_heard_while_the_executor_s_release_raises_is_still_marked(tmp_path, monkeypatch):
     import contextlib
 
@@ -2744,4 +2793,3 @@ def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
     assert config.load_json(config.PAIRING_FILE) == new and config.load_json("notes.json")
     assert config.reject(new)
     assert config.load_json(config.PAIRING_FILE) is None and config.load_json("notes.json") is None
-

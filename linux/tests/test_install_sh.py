@@ -510,8 +510,9 @@ systemctl() {{ echo "$*" >>"{tmp_path}/systemctl"; }}
 RUN_AS=bob; install_service; NO_PAIR=1; pair
 """)
     assert result.returncode == 0, result.stderr
-    calls = (tmp_path / "systemctl").read_text().split("\n") if (tmp_path / "systemctl").exists() else []
-    assert not any("start" in c or "restart" in c or "--now" in c for c in calls), calls
+    calls = (tmp_path / "systemctl").read_text().splitlines() if (tmp_path / "systemctl").exists() else []
+    assert "disable --now musegadget.service" in calls, calls   # an enabled service doesn't come back at boot
+    assert not any(c.startswith(("start", "restart", "enable")) for c in calls), calls
     assert "pair --force" in result.stdout + result.stderr
 
 
