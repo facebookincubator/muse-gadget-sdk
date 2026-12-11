@@ -480,6 +480,17 @@ static uint32_t flag_setter(const void *fn)
     return 0;
 }
 
+/* Whether removing every style a selector matches (lv_obj_remove_style with
+ * no style: LVGL's remove_style_core takes the part and state as given, ANY
+ * matching all) takes off the screen's own look, its main part's in the
+ * default state. Its parts' styles, or a state's, may go. */
+static bool removes_root_look(lv_style_selector_t sel)
+{
+    lv_part_t part = lv_obj_style_get_selector_part(sel);
+    lv_state_t state = lv_obj_style_get_selector_state(sel);
+    return (part == LV_PART_MAIN || part == LV_PART_ANY) && (state == LV_STATE_DEFAULT || state == LV_STATE_ANY);
+}
+
 /* Whether a call disables the object it names: LVGL sends a disabled object
  * no presses. */
 static bool disables(const void *fn, const muse_lvgl_arg_t *a)
@@ -518,7 +529,9 @@ static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_
     if (f->fn == (void *)lv_roller_set_options) {
         c.copies = a[2].u == LV_ROLLER_MODE_INFINITE ? muse_apps_text_roller_pages(o, text) : 1;
     }
-    if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
+    if (adds && text && f->fn == (void *)lv_textarea_add_char) {
+        c.n = muse_apps_text_char_takes(o, text, &c.chars);   /* its bytes as one insert, or none */
+    } else if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
         c.n = muse_apps_text_takes(o, text, &c.chars, &c.last, false);   /* what LVGL takes of it (0: none) */
     } else if (f->fn == (void *)lv_textarea_set_text && text) {
         muse_apps_text_area_set(o, text, &c);
@@ -829,7 +842,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
         fail(inst, f, "the app's screen takes its touches and keeps its events");
         return;
     }
-    if (f->fn == (void *)lv_obj_remove_style && o == root && !a[1].p) {
+    if (f->fn == (void *)lv_obj_remove_style && o == root && !a[1].p && removes_root_look((lv_style_selector_t)a[2].u)) {
         fail(inst, f, "the app's screen keeps the look the gadget gave it (remove the app's own styles)");
         return;
     }

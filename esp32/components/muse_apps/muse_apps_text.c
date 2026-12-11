@@ -314,6 +314,22 @@ size_t muse_apps_text_takes(lv_obj_t *o, const char *add, size_t *chars, size_t 
     return took;
 }
 
+size_t muse_apps_text_char_takes(lv_obj_t *o, const char *c, size_t *chars)
+{
+    const lv_textarea_t *ta = (const lv_textarea_t *)o;
+    const char *text = textarea_text(o);
+    size_t len = strlen(c);
+    int first = char_len((const unsigned char *)c);
+    *chars = 0;
+    if (!len || (ta->one_line && len == 1 && (c[0] == '\n' || c[0] == '\r')) ||
+        (ta->max_length && muse_apps_text_chars(text ? text : "") >= ta->max_length) ||
+        !accepted(ta, c, first ? (size_t)first : 1)) {
+        return 0;
+    }
+    *chars = muse_apps_text_chars(c);
+    return len;
+}
+
 void muse_apps_text_area_set(lv_obj_t *o, const char *text, muse_apps_text_call_t *c)
 {
     size_t n = muse_apps_text_takes(o, text, &c->chars, NULL, true);
@@ -386,13 +402,14 @@ static size_t text_most(lv_obj_t *o, size_t held, const muse_apps_text_call_t *c
             return held - LV_MIN(gone, held) + c->n + muse_apps_text_chars(label ? label : "") * (LV_MAX(c->n, 1) - 1) + 1;
         }
         if (ta->pwd_mode && password_text) {   /* LVGL keeps all it's given, and shows what fits */
-            size_t chars = ta->max_length ? LV_MIN(c->chars, ta->max_length) : c->chars;
+            size_t chars = c->chars;   /* as the call takes them (a max length counted already) */
             if (!c->adds) {
                 return held + c->n + chars * bullet + 1;
             }
             /* What's added shows as itself until LVGL hides it: all of it when
-             * LVGL inserts it whole; when it adds a character at a time, each
-             * masks those before it, so a bullet each and the last one as it is. */
+             * LVGL inserts it whole (lv_textarea_add_char's bytes too); when it
+             * adds a character at a time, each masks those before it, so a
+             * bullet each and the last one as it is. */
             size_t shown = c->last && chars ? (chars - 1) * bullet + c->last : c->n;
             return held + c->n + LV_MAX(shown, chars * bullet);
         }

@@ -877,6 +877,12 @@ int main(void)
      * touches on it and keeps its events from the gadget's screen. */
     call("lv_obj_remove_style", 3, ROOT, 0, 0);
     expect_trap("keeps the look the gadget gave it");
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_PART_ANY | LV_STATE_ANY);
+    expect_trap("keeps the look the gadget gave it");
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_PART_SCROLLBAR);   /* its scrollbar's styles, or a state's: fine */
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_STATE_PRESSED);
+    expect_ok();
+    assert(lv_obj_get_style_bg_opa(muse_apps_ui_root(), 0) == LV_OPA_COVER);
     call("lv_obj_fade_in", 3, ROOT, 100, 0);
     expect_trap("stays where the gadget put it");
     call("lv_obj_set_style_opa", 3, ROOT, 0, 0);
@@ -2082,6 +2088,24 @@ int main(void)
         s_budget = SIZE_MAX;
         call("lv_obj_delete", 1, pm2);
         call("lv_obj_delete", 1, pl2);
+        assert(s_charged == base);
+
+        /* lv_textarea_add_char inserts all of its bytes when their first character is accepted: two
+         * characters packed into one call need room for both, past a max length of 1 too, as LVGL keeps them. */
+        int32_t pk = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_max_length", 2, pk, 1);
+        call("lv_textarea_set_text", 2, pk, put_str(47200, ""));   /* charged what it holds now */
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_char", 2, pk, 'a' | ('b' << 8));
+        expect_trap("past the app's memory budget");
+        s_budget = s_charged + 2;
+        call("lv_textarea_add_char", 2, pk, 'a' | ('b' << 8));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(pk)), "ab") && s_charged <= s_budget);
+        call("lv_textarea_add_char", 2, pk, 'c');   /* full: nothing taken, nothing needed */
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pk);
         assert(s_charged == base);
 
         /* A cleared dropdown's first option is set alone: it needs room for itself. */

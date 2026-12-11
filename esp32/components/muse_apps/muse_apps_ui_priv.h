@@ -186,6 +186,11 @@ void muse_apps_text_settle(lv_obj_t *textarea, uint32_t *held);
  * time, 0 when it inserts the text whole), and how many times an infinite
  * roller would keep options. */
 size_t muse_apps_text_takes(lv_obj_t *textarea, const char *add, size_t *chars, size_t *last, bool replaces);
+/* What lv_textarea_add_char takes of c (its up to four bytes, *chars the
+ * characters in them): LVGL checks the first character (its max length,
+ * accepted characters, a one-line text area's line break) and inserts all
+ * of c's bytes, or none. */
+size_t muse_apps_text_char_takes(lv_obj_t *textarea, const char *c, size_t *chars);
 /* A text area's new text (lv_textarea_set_text, ui_set_text's P_TEXT) as a
  * call brings it: the characters LVGL shows, within its max length and
  * accepted characters, and the bytes it keeps (all of text too in password

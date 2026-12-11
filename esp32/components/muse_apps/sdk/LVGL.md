@@ -81,9 +81,9 @@ A call the gadget doesn't serve fails at link time, naming it.
   (opacity, background opacity, blend mode), round its corners, translate or
   transform it is refused, whether it sets the screen's own style, gives it
   a shared style or sets one it has (`ui_*` calls return `ERR_UNSUPPORTED`),
-  and so is one that removes all its styles or its theme, shrinks where it
-  takes touches, stops it taking them or bubbles its events to the gadget's
-  screen. Setting it as it is (`LV_OPA_COVER`, a translate of 0,
+  and so is one that removes all its own styles (its parts' or a state's may
+  go) or its theme, shrinks where it takes touches, stops it taking them or
+  bubbles its events to the gadget's screen. Setting it as it is (`LV_OPA_COVER`, a translate of 0,
   `LV_SCALE_NONE`) or styling its parts (its scrollbar) is fine. Whatever
   else the app does to it (colours, states, styles) goes back when the app
   stops.
