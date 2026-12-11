@@ -1704,6 +1704,9 @@ uninstall() {
 # --run-as. The Xcode Command Line Tools bring SYSTEM_PYTHON, git and the
 # compiler for the Bluetooth helper; pip, under the same trust store check
 # and CA bundle as uv, takes uv's place.
+# Whether /usr/local/bin/musegadget is the SDK's own link.
+sdk_link() { [ "$(as_root readlink /usr/local/bin/musegadget 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
+
 macos_main() {
     local new old attempt
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
@@ -1714,9 +1717,7 @@ macos_main() {
         as_root rm -f -- "$MACOS_DAEMON"
         as_root rm -rf -- "$PREFIX"
         # Only the SDK's own link: another program may have the name now.
-        if [ "$(as_root readlink /usr/local/bin/musegadget 2>/dev/null)" = "$VENV/bin/musegadget" ]; then
-            as_root rm -f /usr/local/bin/musegadget
-        fi
+        if sdk_link; then as_root rm -f /usr/local/bin/musegadget; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             as_root rm -rf -- "$STATE_DIR" "$MACOS_LOG"
@@ -1734,6 +1735,9 @@ macos_main() {
         die "that SDK token is not valid; copy it again from gadgets.muse.ai."
     fi
     choose_account
+    if [ -e /usr/local/bin/musegadget ] || [ -L /usr/local/bin/musegadget ]; then
+        sdk_link || die "/usr/local/bin/musegadget is another program's; move it away, then run this installer again."
+    fi
     prepare_prefix
     check_trust_store_before_downloads
 
@@ -1765,7 +1769,7 @@ macos_main() {
 os.symlink(sys.argv[1], sys.argv[3])
 os.replace(sys.argv[3], sys.argv[2])' "${new##*/}" "$VENV" "$new.link"
     as_root mkdir -p /usr/local/bin
-    as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
+    as_root ln -sfn "$VENV/bin/musegadget" /usr/local/bin/musegadget
     check_prefix
     save_sdk_token
 

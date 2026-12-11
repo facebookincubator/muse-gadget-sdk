@@ -2353,14 +2353,6 @@ def toy_musegadget(tmp_path, log):
     return wheel
 
 
-# Without the test runner's own module path, which the installed command would read.
-MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-
-
-# Without the test runner's own module path, which the installed command would read.
-MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-
-
 def run_mac(env, tmp_path, args, *, before="", after="", launchctl='echo "$*" >> /mnt/marks/launchctl'):
     """Runs install.sh's main() on a Mac, as root in the namespace, with an
     empty /mnt (holding the prefix, state and LaunchDaemons) and
@@ -2509,6 +2501,17 @@ def test_a_mac_install_refuses_what_linux_refuses_before_downloading(env, tmp_pa
                      after=f"[ -e {MAC_PREFIX} ] && echo 'prefix made'")
     assert "not installed" in result.stdout and "prefix made" not in result.stdout
     assert "--from takes a local linux/ checkout" in result.stderr
+
+
+@needs_namespace
+def test_a_mac_install_leaves_another_programs_musegadget_command_alone(env, tmp_path):
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
+                     before="printf '#!/bin/sh\\necho theirs\\n' > /usr/local/bin/musegadget",
+                     after=f"""[ "$(/bin/sh /usr/local/bin/musegadget)" = theirs ] && echo "theirs kept"
+ls -d {MAC_PREFIX}/venv-* 2>/dev/null || echo 'nothing installed'""")
+    assert "not installed" in result.stdout and "another program's" in result.stderr
+    assert "theirs kept" in result.stdout and "nothing installed" in result.stdout
 
 
 @needs_namespace
