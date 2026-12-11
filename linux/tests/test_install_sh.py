@@ -51,7 +51,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
-from musegadget import tls
+from musegadget import ble_macos, tls
 
 INSTALL_SH = Path(__file__).resolve().parents[1] / "install.sh"
 TARGET = "x86_64-unknown-linux-gnu"
@@ -2383,7 +2383,7 @@ unset PYTHONPATH
 source "{INSTALL_SH}"
 show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 SYSTEM_PYTHON={python} PREFIX={MAC_PREFIX} VENV={MAC_PREFIX}/venv NO_CA_DIR={MAC_PREFIX}/no-ca-dir STATE_DIR=/mnt/state
-MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle
+MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle MACOS_RUN_DIR=/mnt/run-musegadget
 {before}
 # As the installer runs: errexit stays on inside main (a && after it would turn it off).
 set +e
@@ -2397,7 +2397,7 @@ for f in /mnt/marks/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
     return subprocess.run(NAMESPACE + ["bash", "-c", script], capture_output=True, text=True, timeout=300)
 
 
-MAC_PREFIX = "/mnt/opt/musegadget"
+MAC_PREFIX = "/mnt/Library/musegadget"
 DAEMON = "/mnt/LaunchDaemons/musegadget.plist"
 # Prints the LaunchDaemon, then runs its program as launchd would (without "run": the toy notes it).
 RUN_DAEMON = f"""
@@ -2512,6 +2512,47 @@ def test_a_mac_install_leaves_another_programs_musegadget_command_alone(env, tmp
 ls -d {MAC_PREFIX}/venv-* 2>/dev/null || echo 'nothing installed'""")
     assert "not installed" in result.stdout and "another program's" in result.stderr
     assert "theirs kept" in result.stdout and "nothing installed" in result.stdout
+
+
+def as_a_mac(tmp_path, steps):
+    """Runs install.sh's ``steps`` as on a Mac, where as_root only notes each root command (returned) and finds
+    only /opt, which belongs to another account, as on corp Macs."""
+    log = tmp_path / "as-root"
+    script = f"""uname() {{ echo Darwin; }}
+source "{INSTALL_SH}"
+as_root() {{ echo "$*" >> {shlex.quote(str(log))}; case "$*" in "test -e /opt") return 0 ;; test*) return 1 ;; esac; }}
+root_only_dir() {{ [ "$1" != /opt ]; }}
+tccutil() {{ :; }}
+{steps}"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    return result, log.read_text().splitlines() if log.exists() else []
+
+
+def test_a_mac_whose_opt_belongs_to_another_account_installs_into_a_root_only_prefix(tmp_path):
+    result, as_root = as_a_mac(tmp_path, 'prepare_prefix && echo prepared')
+    assert "prepared" in result.stdout, result.stderr
+    made = [line.split()[-1] for line in as_root if line.startswith("install -d ")]
+    # The Bluetooth helper is built in the prefix the installer made root's.
+    assert str(ble_macos.APP_DIR) in made and not any(path.startswith("/opt") for path in made)
+
+
+def test_removing_musegadget_from_a_mac_removes_its_prefix_and_socket_directory(tmp_path):
+    result, as_root = as_a_mac(tmp_path, "main --uninstall")
+    assert result.returncode == 0, result.stderr
+    assert f"rm -rf -- {ble_macos.APP_DIR} /var/run/musegadget" in as_root
+
+
+@needs_namespace
+def test_a_mac_install_refuses_a_prefix_parent_another_account_owns_and_says_why(env, tmp_path):
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    parent = os.path.dirname(MAC_PREFIX)
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
+                     before=f"install -d -o {OTHER_UID} -g {OTHER_UID} -m 0755 {parent}",
+                     after=f"[ -e {MAC_PREFIX} ] && echo 'prefix made'")
+    assert "not installed" in result.stdout and "prefix made" not in result.stdout
+    assert re.search(rf"{parent} is a directory owned by (\S+ \()?{OTHER_UID}\)?, group .*, mode 755, but it must be "
+                     r"a directory that only root can change: root runs what is installed under it", result.stderr), \
+        result.stderr
 
 
 @needs_namespace

@@ -428,7 +428,7 @@ def test_a_program_that_writes_then_becomes_the_helper_is_refused(tmp_path):
 def test_pairing_over_sudo_refuses_an_account_not_at_the_screen(monkeypatch, caplog):
     as_root_at_the_screen(monkeypatch)
     monkeypatch.setenv("SUDO_UID", "502")
-    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/opt/musegadget/Muse Gadget.app"))
+    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/Library/musegadget/Muse Gadget.app"))
     opened = []
     monkeypatch.setattr(ble_macos.subprocess, "Popen", lambda *a, **k: opened.append(a))
     server = ble_macos.BleServer("MuseGadgetABCDEF", on_write=lambda packet: None, on_disconnect=lambda: None)
@@ -459,7 +459,7 @@ def test_root_opens_the_helper_as_the_account_at_the_screen(device, monkeypatch)
 
 
 def test_with_nobody_at_the_screen_pairing_says_to_log_in(monkeypatch, caplog):
-    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/opt/musegadget/Muse Gadget.app"))
+    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/Library/musegadget/Muse Gadget.app"))
     monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
     monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: types.SimpleNamespace(st_uid=0))
     opened = []

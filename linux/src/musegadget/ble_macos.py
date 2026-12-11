@@ -51,7 +51,7 @@ from musegadget.ble_framing import CHUNK_STAGGER_S, DEFAULT_ATT_MTU
 log = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).parent / "data" / "ble_helper.swift"
-APP_DIR = Path("/opt/musegadget")   # install.sh's PREFIX, which only root can change
+APP_DIR = Path("/Library/musegadget")   # install.sh's PREFIX on a Mac, which only root can change
 APP_NAME = "Muse Gadget"
 BUNDLE_ID = "musegadget.ble"
 EXECUTABLE = "musegadget-ble"

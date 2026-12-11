@@ -21,7 +21,7 @@
 #   bash install.sh --uninstall [--purge]
 #
 # Installs system packages (bringing ca-certificates up to date), a pinned and
-# checksum-verified uv, and musegadget into /opt/musegadget;
+# checksum-verified uv, and musegadget into /opt/musegadget (/Library/musegadget on a Mac);
 # sets BlueZ's GATT MTU for the Android app; installs and starts the
 # musegadget service; then opens Bluetooth pairing for the Muse app.
 # On macOS it installs the same way, as a LaunchDaemon: see macos_main.
@@ -30,10 +30,13 @@ set -euo pipefail
 
 UV_VERSION="0.9.9"
 PREFIX="/opt/musegadget"
+# A Mac's /opt can belong to another account (corp Macs, Homebrew); /Library is root's on every Mac.
+if [ "$(uname -s 2>/dev/null)" = Darwin ]; then PREFIX="/Library/musegadget"; fi
 VENV="$PREFIX/venv"
 UNIT="/etc/systemd/system/musegadget.service"
 MACOS_DAEMON="/Library/LaunchDaemons/musegadget.plist"
 MACOS_LOG="/var/log/musegadget.log"
+MACOS_RUN_DIR="/var/run/musegadget"   # the service socket's directory (config.DEFAULT_SOCKET)
 MACOS_CA_BUNDLE="/etc/ssl/cert.pem"
 STATE_DIR="/var/lib/musegadget"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
@@ -985,6 +988,20 @@ st = os.lstat(sys.argv[1])
 sys.exit(not (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022))' "$1" </dev/null 2>/dev/null
 }
 
+# What a path is, its owner and its mode, for an error.
+describe_path() {
+    as_root "$SYSTEM_PYTHON" -I -c 'import grp, os, pwd, stat, sys
+st = os.lstat(sys.argv[1])
+def name(lookup, number):
+    try:
+        return "%s (%d)" % (lookup(number)[0], number)
+    except KeyError:
+        return str(number)
+kind = "a directory" if stat.S_ISDIR(st.st_mode) else "a symbolic link" if stat.S_ISLNK(st.st_mode) else "a file"
+print("%s owned by %s, group %s, mode %o" % (kind, name(pwd.getpwuid, st.st_uid), name(grp.getgrgid, st.st_gid),
+                                             stat.S_IMODE(st.st_mode)))' "$1" </dev/null 2>/dev/null
+}
+
 # Prints the first path under $1 that an account other than root could change.
 # uv makes the venv's .lock writable by everyone on purpose; it only holds a
 # lock, and nothing runs or reads it.
@@ -997,7 +1014,7 @@ prepare_prefix() {
     for dir in "$(dirname "$PREFIX")" "$PREFIX" "$PREFIX/bin"; do
         if as_root test -e "$dir" || as_root test -L "$dir"; then
             root_only_dir "$dir" ||
-                die "$dir must be a directory that only root can change. Fix its owner and mode, or remove $PREFIX with 'bash install.sh --uninstall', then run this installer again."
+                die "$dir is $(describe_path "$dir"), but it must be a directory that only root can change: root runs what is installed under it. Fix its owner and mode, or remove $PREFIX with 'bash install.sh --uninstall', then run this installer again."
         else
             as_root install -d -o 0 -g 0 -m 0755 "$dir"
         fi
@@ -1716,7 +1733,7 @@ macos_main() {
         say "Removing musegadget"
         as_root launchctl bootout system/musegadget 2>/dev/null || true
         as_root rm -f -- "$MACOS_DAEMON"
-        as_root rm -rf -- "$PREFIX"
+        as_root rm -rf -- "$PREFIX" "$MACOS_RUN_DIR"
         # Only the SDK's own link: another program may have the name now.
         if sdk_link; then as_root rm -f /usr/local/bin/musegadget; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true

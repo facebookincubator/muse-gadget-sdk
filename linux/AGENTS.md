@@ -231,7 +231,8 @@ never has a command's parameters, output or error message.
 ## macOS
 
 - It runs as on Linux: `install.sh` (`macos_main`) installs as root into
-  `/opt/musegadget` with the state in `/var/lib/musegadget`, and a
+  `/Library/musegadget` (`PREFIX`: a Mac's `/opt` can belong to another
+  account, as on corp Macs) with the state in `/var/lib/musegadget`, and a
   LaunchDaemon, `/Library/LaunchDaemons/musegadget.plist`, runs
   `musegadget run --run-as USER` (log `/var/log/musegadget.log`). The local
   socket is `/var/run/musegadget/musegadget.sock` (macOS has no `/run`), owned
@@ -245,7 +246,7 @@ never has a command's parameters, output or error message.
   cryptography). The venv isn't relocatable, so each install builds its own
   (`venv-XXXXXX`) and `venv` links to it once it works.
 - `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
-  into `/opt/musegadget/Muse Gadget.app`, ad hoc signed, and rebuilds it when
+  into `/Library/musegadget/Muse Gadget.app`, ad hoc signed, and rebuilds it when
   the source changes. Root opens it as the account logged in at the screen
   (`launchctl asuser` and `sudo -u`), since macOS asks that account for
   Bluetooth for that app (bundle id `musegadget.ble`, which

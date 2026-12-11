@@ -97,7 +97,8 @@ calls send their media directly, not through the proxy.
 ## On a Mac
 
 The same installer sets up a Mac, the same way: it asks for your password
-for sudo, and musegadget runs as root, in `/opt/musegadget`, with its state in
+for sudo, and musegadget runs as root, in `/Library/musegadget` (a Mac's `/opt`
+can belong to another account), with its state in
 `/var/lib/musegadget`, while Muse's commands run as your account (or
 `--run-as`). It needs macOS 12 or later and the Xcode Command Line Tools
 (`xcode-select --install`), which bring the Python and git it uses:
