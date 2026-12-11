@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -317,4 +318,9 @@ def test_on_a_mac_the_environment_still_comes_first_and_a_bad_keychain_token_is_
         config.sdk_token()
     monkeypatch.setenv(config.SDK_TOKEN_ENV, TOKEN)
     assert config.sdk_token() == TOKEN
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS paths")
+def test_on_a_mac_the_service_socket_fits_a_unix_socket_address_whatever_the_home():
+    assert len(os.fsencode(config.DEFAULT_SOCKET)) < 104 and not str(config.DEFAULT_SOCKET).startswith(str(Path.home()))
 

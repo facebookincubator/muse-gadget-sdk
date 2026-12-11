@@ -532,7 +532,9 @@ A few other ways to build on it:
   It's saved in `/var/lib/musegadget/sdk_token`, readable only by root. Muse
   records a device's token only when it pairs, so pair again afterwards with
   `sudo musegadget pair --force`. Do the same if you revoke the token the device
-  paired with: it can't reach Muse until it pairs with a new one.
+  paired with: it can't reach Muse until it pairs with a new one. On a Mac,
+  run `bash install.sh` again: it asks for the new token (Enter keeps the one
+  in your Keychain), then `musegadget pair --force`.
 
 ## Add your own commands
 

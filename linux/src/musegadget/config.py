@@ -33,11 +33,12 @@ SOCKET_ENV = "MUSEGADGET_SOCKET"
 DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
 DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 # A Mac runs musegadget in the user's own account (install.sh's PREFIX), its SDK token in the login Keychain.
-MACOS_HOME = Path.home() / "Library" / "Application Support" / "musegadget"
+MACOS_HOME = Path(os.path.expanduser("~/Library/Application Support/musegadget"))
 KEYCHAIN_SERVICE = "musegadget"
 SECURITY = "/usr/bin/security"
 if sys.platform == "darwin":
-    DEFAULT_SOCKET = MACOS_HOME / "run" / "musegadget.sock"
+    # In the user's own temporary directory (_CS_DARWIN_USER_TEMP_DIR), whose path is short whatever the home's.
+    DEFAULT_SOCKET = Path(os.confstr(65537)) / "musegadget" / "musegadget.sock"
     DEFAULT_STATE_DIR = MACOS_HOME / "state"
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
@@ -126,13 +127,14 @@ def save_sdk_token(token: str, directory: Path | None = None) -> None:
         raise ValueError("the SDK token is not valid; copy it again from gadgets.muse.ai")
     if sdk_token_in_keychain(directory):
         # security reads the command, token and all, from its input.
-        subprocess.run([SECURITY, "-i"], input=f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a {SDK_TOKEN_FILE} "
-                       f"-w {token}\n", capture_output=True, text=True, timeout=30)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run([SECURITY, "-i"], input=f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a "
+                           f"{SDK_TOKEN_FILE} -w {token}\n", capture_output=True, text=True, timeout=30)
         if sdk_token(directory) != token:
             raise OSError("couldn't save the SDK token in the login Keychain")
         return
     directory = directory or state_dir()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make_dir(directory)
     new = directory / f".{SDK_TOKEN_FILE}.{secrets.token_hex(4)}"
     with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
         f.write(token + "\n")

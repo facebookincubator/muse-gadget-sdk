@@ -232,8 +232,9 @@ never has a command's parameters, output or error message.
 
 - It runs in the user's own account, with no sudo: `install.sh` (`macos_main`)
   installs into `~/Library/Application Support/musegadget`
-  (`config.MACOS_HOME`), state in `state` there and the local socket in `run`,
-  and a LaunchAgent, `~/Library/LaunchAgents/musegadget.plist`, runs
+  (`config.MACOS_HOME`), state in `state` there and the local socket in the
+  user's temporary directory (`getconf DARWIN_USER_TEMP_DIR`, short whatever
+  the home's path), and a LaunchAgent, `~/Library/LaunchAgents/musegadget.plist`, runs
   `musegadget run` in `gui/UID` while the user is logged in (log
   `~/Library/Logs/musegadget.log`). Muse's commands run as the user, so they
   can read the device's credentials: the owner's choice (a stolen device
@@ -243,7 +244,9 @@ never has a command's parameters, output or error message.
   `config.save_sdk_token()`, through `/usr/bin/security`: written through its
   input, never on a command line or in a file. The installer asks for it with
   a hidden prompt. A `MUSEGADGET_STATE_DIR` other than the default keeps a
-  file there, as on Linux.
+  file there, as on Linux. The installer's `as_root` drops this shell's
+  `MUSEGADGET_*` settings, as sudo does on Linux, since the agent doesn't
+  have them.
 - `macos_main` reuses the Linux steps that fit (`resolve_source`,
   `check_trust_store_before_downloads`, `check_trust_store`, `pair`, with
   `as_root` running commands as the user); the trust check reads keys without

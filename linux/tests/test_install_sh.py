@@ -36,6 +36,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -1646,6 +1647,31 @@ def test_proxy_is_saved_for_the_service_in_a_root_only_file(tmp_path):
     assert "p%40ss" not in result.stdout + result.stderr
 
 
+def prompt_for_token(tmp_path, answers, saved=False):
+    state = tmp_path / "state"
+    state.mkdir()
+    if saved:
+        (state / "sdk_token").write_text("mgst_" + "B" * 42 + "w\n")
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; SDK_TOKEN=""; NO_PAIR=0; '
+              'ASSUME_YES=0; prompt_sdk_token; echo "kept: ${SDK_TOKEN:-the saved one}"')
+    return in_a_terminal(script, [("SDK token", answer) for answer in answers]).stdout
+
+
+def test_an_sdk_token_that_isnt_one_is_asked_for_again(tmp_path):
+    token = "mgst_" + "A" * 42 + "w"
+    output = prompt_for_token(tmp_path, ["0513bfaa8a79ab50542a5850a0e88c0a0b3c9a69", token])
+    assert output.count("not valid") == 1 and f"kept: {token}" in output
+
+
+def test_three_answers_without_a_valid_sdk_token_stop_the_install(tmp_path):
+    output = prompt_for_token(tmp_path, ["", "nope", "0513bfaa"])
+    assert output.count("not valid") == 3 and "no SDK token, so no pairing" in output and "kept:" not in output
+
+
+def test_enter_keeps_the_saved_sdk_token(tmp_path):
+    assert "kept: the saved one" in prompt_for_token(tmp_path, [""], saved=True)
+
+
 def test_a_rerun_replaces_the_saved_proxy_and_sdk_token(tmp_path):
     # Each file is written to a new file beside it, readable only by its owner
     # until it's complete, then renamed over the old one: no /dev/stdin copy
@@ -2327,9 +2353,10 @@ def test_every_init_starts_musegadget_after_bluez():
 
 # --- macOS ---------------------------------------------------------------------
 
-def toy_musegadget(tmp_path, log):
-    """A wheel named musegadget whose command notes how it was run, in ``log``, with the files the installer reads."""
-    files = {
+def toy_musegadget(tmp_path, log, extra=None):
+    """A wheel named musegadget whose command notes how it was run, in ``log``, with the files the installer reads
+    (and ``extra`` ones)."""
+    files = {**(extra or {}),
         "musegadget/__init__.py": "",
         "musegadget/cli.py": f"import sys\ndef main():\n    open({str(log)!r}, 'a').write(' '.join(['musegadget'] + sys.argv[1:]) + '\\n')\n",
         "musegadget/tls.py": "def trust_store_problem():\n    return None\ndef trust_store_warning():\n    return None\n",
@@ -2352,18 +2379,19 @@ def toy_musegadget(tmp_path, log):
     return wheel
 
 
-def run_mac(tmp_path, args, *, before="", after="", launchctl='echo "$*" >> "$MARKS/launchctl"'):
+def run_mac(tmp_path, args, *, before="", after="", launchctl='echo "$*" >> "$MARKS/launchctl"', answers=()):
     """Runs install.sh's main() as a Mac's user does, with HOME in tmp_path and no network: uname says
     Darwin, launchctl and tccutil note how they ran in $MARKS, security keeps one Keychain item there, and
     sudo notes it was asked and fails. This test's Python, with a clean trust store of its own, is the
     system Python; it makes real venvs, and pip installs ``--from`` into them. ``after`` runs once main
-    returns."""
+    returns. With ``answers``, (prompt, reply) pairs, it runs in a terminal and gives each reply once its prompt
+    shows."""
     home, marks, bin_dir = tmp_path / "home", tmp_path / "marks", tmp_path / "bin"
     for directory in (home, marks, bin_dir):
         directory.mkdir(exist_ok=True)
     for name, body in (("uname", "echo Darwin"), ("xcode-select", "echo /Library/Developer/CommandLineTools"),
                        ("launchctl", launchctl), ("tccutil", 'echo "$*" >> "$MARKS/tccutil"'),
-                       ("sudo", 'echo "$*" >> "$MARKS/sudo"; exit 1'),
+                       ("sudo", 'echo "$*" >> "$MARKS/sudo"; exit 1'), ("getconf", 'echo "$HOME/T/"'),
                        ("security", 'echo "$*" >> "$MARKS/security"\ncase "$1" in\n'
                                     '  delete-generic-password) rm -f "$MARKS/item" ;;\n'
                                     '  find-generic-password) [ -f "$MARKS/item" ] ;;\nesac')):
@@ -2391,10 +2419,50 @@ set -e
 )
 for f in "$MARKS"/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
 """
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300)
+    if not answers:
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300)
+    return in_a_terminal(script, answers)
+
+
+def in_a_terminal(script, answers):
+    """Runs the bash script in a terminal, giving each (prompt, reply) answer's reply once its prompt shows; the
+    output, stdout and stderr together, is both the result's stdout and its stderr."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("bash", ["bash", "-c", script])
+    output, pending, deadline = "", list(answers), time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if pending and pending[0][0] in output.rsplit("\n", 1)[-1]:
+            os.write(fd, pending.pop(0)[1].encode() + b"\n")
+        if not select.select([fd], [], [], 1)[0]:
+            continue
+        try:
+            data = os.read(fd, 65536)
+        except OSError:   # the terminal closed: the script is done
+            break
+        if not data:
+            break
+        output += data.decode(errors="replace").replace("\r\n", "\n")
+    os.close(fd)   # hangs up on a script still waiting for a reply it won't get
+    if os.waitpid(pid, os.WNOHANG) == (0, 0):
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    return subprocess.CompletedProcess(script, 0, output, output)
 
 
 MAC_HOME = "Library/Application Support/musegadget"   # under HOME
+MAC_TOKEN = "mgst_" + "A" * 42 + "w"
+# config's SDK token functions, over a file standing in for the Keychain item.
+KEYCHAIN = {"musegadget/config.py": """import os, re
+ITEM = os.path.join(os.environ["MARKS"], "item")
+open(os.path.join(os.environ["MARKS"], "state_dir"), "a").write(os.environ.get("MUSEGADGET_STATE_DIR", "-") + "\\n")
+def sdk_token():
+    return open(ITEM).read().strip() if os.path.exists(ITEM) else None
+def save_sdk_token(token):
+    if not re.fullmatch(r"mgst_[A-Za-z0-9_-]{43}", token):
+        raise ValueError("the SDK token is not valid")
+    open(ITEM, "w").write(token)
+"""}
 needs_a_user = pytest.mark.skipif(os.geteuid() == 0, reason="a Mac installs in a user's own account")
 # Runs the LaunchAgent's program as launchd would (without "run": the toy notes it).
 RUN_AGENT = """
@@ -2405,8 +2473,10 @@ RUN_AGENT = """
 
 @needs_a_user
 def test_a_mac_installs_in_the_users_own_account_as_a_launch_agent_with_no_sudo(tmp_path):
-    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
-    result = run_mac(tmp_path, ["--yes", "--from", str(wheel)], after=RUN_AGENT)
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
+    result = run_mac(tmp_path, ["--yes", "--from", str(wheel)],
+                     before=f'echo {MAC_TOKEN} > "$MARKS/item"; export MUSEGADGET_STATE_DIR="$HOME/elsewhere"',
+                     after=RUN_AGENT)
     home = tmp_path / "home"
     program, log = f"{home}/{MAC_HOME}/venv/bin/musegadget", f"{home}/Library/Logs/musegadget.log"
 
@@ -2419,6 +2489,35 @@ def test_a_mac_installs_in_the_users_own_account_as_a_launch_agent_with_no_sudo(
     # The identity is made once, before the agent and pairing could both make it.
     assert ran(result, "musegadget") == ["musegadget info", "musegadget pair", "musegadget info", "musegadget run"]
     assert "agent program ran" in result.stdout and ran(result, "sudo") == []
+    # The agent doesn't get this shell's MUSEGADGET_STATE_DIR, so what the installer runs doesn't either.
+    assert set(ran(result, "state_dir")) == {"-"}
+
+
+@needs_a_user
+def test_a_mac_install_asks_again_for_a_token_that_isnt_one_and_keeps_the_one_that_is(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
+    result = run_mac(tmp_path, ["--from", str(wheel)], answers=[
+        ("Continue?", "y"), ("SDK token", "0513bfaa8a79ab50542a5850a0e88c0a0b3c9a69"), ("SDK token", MAC_TOKEN)])
+    assert "installed" in result.stdout.splitlines(), result.stdout
+    assert result.stdout.count("not valid") == 1 and MAC_TOKEN not in result.stdout.split("\nran:")[0]
+    assert (tmp_path / "marks" / "item").read_text() == MAC_TOKEN and "musegadget pair" in ran(result, "musegadget")
+
+
+@needs_a_user
+def test_a_mac_install_without_a_valid_token_after_three_tries_stops_before_pairing(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
+    result = run_mac(tmp_path, ["--from", str(wheel)], answers=[
+        ("Continue?", "y"), ("SDK token", ""), ("SDK token", "nope"), ("SDK token", "0513bfaa")])
+    assert "not installed" in result.stdout and "no SDK token, so no pairing" in result.stdout
+    assert "musegadget pair" not in ran(result, "musegadget") and not (tmp_path / "marks" / "item").exists()
+
+
+@needs_a_user
+def test_a_mac_install_asks_before_muse_gets_the_account(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget", KEYCHAIN)
+    result = run_mac(tmp_path, ["--from", str(wheel)], answers=[("Continue?", "n")])
+    assert "run any command on this Mac as you" in result.stdout and "not installed" in result.stdout
+    assert not list((tmp_path / "home" / MAC_HOME).glob("venv*"))
 
 
 @needs_a_user
@@ -2512,7 +2611,7 @@ def test_removing_musegadget_from_a_mac_keeps_the_device_and_purge_forgets_it_wi
     wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
     home, prefix = tmp_path / "home", tmp_path / "home" / MAC_HOME
     result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], after=f"""
-mkdir -p "$HOME/{MAC_HOME}/state" "$HOME/{MAC_HOME}/run" && echo {{}} > "$HOME/{MAC_HOME}/state/identity.json"
+mkdir -p "$HOME/{MAC_HOME}/state" "$HOME/T/musegadget" && echo {{}} > "$HOME/{MAC_HOME}/state/identity.json"
 touch "$MARKS/item"   # the SDK token in the Keychain
 set +e; (set -e; main --uninstall); [ $? = 0 ] && echo "uninstalled"
 ls -A "$HOME/{MAC_HOME}" | tr '\\n' ' ' | sed 's/^/left: /'; echo
@@ -2523,7 +2622,7 @@ ln -s /bin/true "$HOME/.local/bin/musegadget"   # someone else's, now
     assert "uninstalled" in result.stdout and "left: state " in result.stdout and "token kept" in result.stdout
     assert "purged" in result.stdout and not prefix.exists() and not (tmp_path / "marks/item").exists()
     assert not (home / "Library/LaunchAgents/musegadget.plist").exists()
-    assert not (home / "Library/Logs/musegadget.log").exists()
+    assert not (home / "Library/Logs/musegadget.log").exists() and not (home / "T/musegadget").exists()
     assert os.readlink(home / ".local/bin/musegadget") == "/bin/true"   # theirs, left alone
     assert f"bootout gui/{os.getuid()}/musegadget" in ran(result, "launchctl")
     assert "delete-generic-password -s musegadget -a sdk_token" in ran(result, "security")
@@ -2545,3 +2644,19 @@ def test_a_mac_finds_a_compromised_key_before_it_has_cryptography(tmp_path, name
     result = check_before_downloads(tmp_path, python=python, family="macos", prelude="launchctl() { :; }; ")
     assert result.returncode == 78, result.stderr
     assert f"still trusts {name}. Update macOS, then run this installer again." in result.stderr
+
+
+@needs_a_user
+def test_a_mac_purge_says_so_when_the_keychain_keeps_the_token(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], after="""
+printf '#!/bin/sh\\nexit 51\\n' > "$MARKS/../bin/security"   # a locked Keychain
+set +e; (set -e; main --uninstall --purge); set -e""")
+    assert "couldn't remove the SDK token from your login Keychain" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="on a Mac the installer works in HOME")
+def test_the_linux_installer_needs_no_home():
+    result = subprocess.run(["env", "-u", "HOME", "bash", str(INSTALL_SH), "--help"], capture_output=True, text=True)
+    assert result.returncode == 0 and "Usage:" in result.stdout, result.stderr
+

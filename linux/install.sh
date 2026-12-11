@@ -36,12 +36,12 @@ MUSEGADGET_CMD="sudo musegadget"
 if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
     PREFIX="$HOME/Library/Application Support/musegadget" STATE_DIR="$HOME/Library/Application Support/musegadget/state"
     MUSEGADGET_CMD=musegadget
+    MACOS_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
+    MACOS_LOG="$HOME/Library/Logs/musegadget.log"
+    MACOS_BIN="$HOME/.local/bin/musegadget"
 fi
 VENV="$PREFIX/venv"
 UNIT="/etc/systemd/system/musegadget.service"
-MACOS_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
-MACOS_LOG="$HOME/Library/Logs/musegadget.log"
-MACOS_BIN="$HOME/.local/bin/musegadget"
 MACOS_CA_BUNDLE="/etc/ssl/cert.pem"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
@@ -1530,17 +1530,24 @@ save_sdk_token() {
     printf '%s\n' "$SDK_TOKEN" | write_root_file 0600 "$STATE_DIR/sdk_token"
 }
 
+# Three tries, as on a Mac (macos_sdk_token): the Muse app pairs no gadget without a token.
 prompt_sdk_token() {
+    local keep=""
     if [ -n "$SDK_TOKEN" ] || [ "$NO_PAIR" = 1 ] || [ "$ASSUME_YES" = 1 ]; then
         return 0
     fi
     [ -r /dev/tty ] || return 0
-    printf 'Muse SDK token (mgst_...; input hidden, Enter to keep/skip): ' >/dev/tty
-    IFS= read -r -s SDK_TOKEN </dev/tty || SDK_TOKEN=""
-    printf '\n' >/dev/tty
-    if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
-        die "that SDK token is not valid; copy it again from gadgets.muse.ai."
-    fi
+    if as_root test -s "$STATE_DIR/sdk_token"; then keep=1; fi
+    for _ in 1 2 3; do
+        printf 'Muse SDK token (mgst_...; input hidden%s): ' "${keep:+, Enter to keep}" >/dev/tty
+        IFS= read -r -s SDK_TOKEN </dev/tty || SDK_TOKEN=""
+        printf '\n' >/dev/tty
+        if [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]] || { [ -z "$SDK_TOKEN" ] && [ -n "$keep" ]; }; then
+            return 0
+        fi
+        warn "the SDK token is not valid; copy it again from gadgets.muse.ai."
+    done
+    die "no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."
 }
 
 install_service() {
@@ -1719,21 +1726,27 @@ uninstall() {
 sdk_link() { [ "$(readlink "$MACOS_BIN" 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
 
 macos_main() {
-    local new old attempt agent
+    local new old attempt agent run_dir token
     agent="gui/$(id -u)/musegadget"
     [ "$(id -u)" -ne 0 ] || die "on a Mac, run this installer as yourself, without sudo."
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
     [ -z "$RUN_AS" ] || die "on a Mac, Muse's commands run as you: --run-as isn't supported."
     [ -z "$SDK_TOKEN" ] || die "on a Mac, the installer asks for the SDK token and keeps it in your login Keychain: don't pass --sdk-token."
-    as_root() { "$@"; }   # everything here runs as you
+    # Everything here runs as you, without this shell's musegadget settings (as sudo drops them on Linux): the
+    # agent doesn't have them.
+    as_root() { env -u MUSEGADGET_STATE_DIR -u MUSEGADGET_SOCKET -u MUSEGADGET_SDK_TOKEN "$@"; }
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
         rm -f -- "$MACOS_AGENT" "$MACOS_LOG"
+        run_dir="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"   # config.DEFAULT_SOCKET's
+        if [ -n "$run_dir" ]; then rm -rf -- "${run_dir%/}/musegadget"; fi
         if sdk_link; then rm -f -- "$MACOS_BIN"; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
-            security delete-generic-password -s musegadget -a sdk_token >/dev/null 2>&1 || true
+            # 44: there was none.
+            security delete-generic-password -s musegadget -a sdk_token >/dev/null 2>&1 || [ $? = 44 ] ||
+                warn "couldn't remove the SDK token from your login Keychain: delete its musegadget item in Keychain Access."
             rm -rf -- "$PREFIX"
             say "Removed the device identity, pairing and SDK token too. Remove the device in the Muse app as well."
         else
@@ -1745,6 +1758,8 @@ macos_main() {
     xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
     DISTRO_FAMILY=macos CA_BUNDLES=("$MACOS_CA_BUNDLE")
     resolve_source
+    say "Your Muse will be able to run any command on this Mac as you, with your permissions, including reading the device's own credentials."
+    ask "Continue?" || die "cancelled."
     if [ -e "$MACOS_BIN" ] || [ -L "$MACOS_BIN" ]; then
         sdk_link || die "$MACOS_BIN is another program's; move it away, then run this installer again."
     fi
@@ -1780,7 +1795,8 @@ os.symlink(sys.argv[1], sys.argv[3])
 os.replace(sys.argv[3], sys.argv[2])' "${new##*/}" "$VENV" "$new.link"
     mkdir -p -- "${MACOS_BIN%/*}"
     ln -sfn "$VENV/bin/musegadget" "$MACOS_BIN"
-    macos_sdk_token
+    token=1
+    macos_sdk_token || token=""
 
     say "Starting the musegadget LaunchAgent"
     mkdir -p -- "${MACOS_AGENT%/*}" "${MACOS_LOG%/*}"
@@ -1793,7 +1809,7 @@ with open(agent + ".new", "wb") as f:
 os.replace(agent + ".new", agent)
 PLIST
     # The identity, made now: the agent and pairing would otherwise both make it at once.
-    "$VENV/bin/musegadget" info >/dev/null
+    as_root "$VENV/bin/musegadget" info >/dev/null
     launchctl bootout "$agent" 2>/dev/null || true
     # launchd can still be letting go of the old one for a moment.
     for attempt in 1 2 3 4 5; do
@@ -1805,9 +1821,12 @@ PLIST
     for old in "$PREFIX"/venv-*; do
         if [ "$old" != "$new" ]; then rm -rf -- "$old"; fi
     done
+    # The Muse app pairs no gadget without one.
+    [ -n "$token" ] || [ "$NO_PAIR" = 1 ] ||
+        die "no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."
     pair
     echo
-    "$VENV/bin/musegadget" info
+    as_root "$VENV/bin/musegadget" info
     cat <<EOF
 
 Service:   launchctl print $agent
@@ -1819,19 +1838,27 @@ EOF
 
 # The SDK token, into your login Keychain: typed at a hidden prompt, it goes
 # there through config.save_sdk_token(), never on a command line or in a file.
+# Fails when there is still none there.
 macos_sdk_token() {
-    if "$VENV/bin/python" -I -c 'from musegadget import config; exit(not config.sdk_token())' 2>/dev/null; then
-        say "Using the SDK token in your login Keychain."
-    elif [ "$ASSUME_YES" != 1 ] && { : </dev/tty; } 2>/dev/null; then
-        "$VENV/bin/python" -I -c 'import getpass, sys
-from musegadget import config
-try:
-    config.save_sdk_token(getpass.getpass("Muse SDK token from gadgets.muse.ai (mgst_...; input hidden): ").strip())
-except (OSError, ValueError) as exc:
-    sys.exit(f"error: {exc}")' || warn "no SDK token saved; run this installer again to add it."
-    else
-        say "No SDK token yet: get one at gadgets.muse.ai and run this installer again in a terminal."
+    local keep="" hint=""
+    if as_root "$VENV/bin/python" -I -c 'from musegadget import config; exit(not config.sdk_token())' 2>/dev/null; then
+        keep=1 hint=", Enter to keep"
     fi
+    if [ "$ASSUME_YES" = 1 ] || ! { : </dev/tty; } 2>/dev/null; then
+        [ -n "$keep" ]
+        return
+    fi
+    as_root "$VENV/bin/python" -I -c 'import getpass, sys
+from musegadget import config
+for _ in range(3):
+    token = getpass.getpass("Muse SDK token (mgst_...; input hidden%s): " % sys.argv[1]).strip()
+    try:
+        if token or not sys.argv[2]:
+            config.save_sdk_token(token)
+        sys.exit(0)
+    except (OSError, ValueError) as exc:
+        print(f"warning: {exc}.", file=sys.stderr)
+sys.exit(1)' "$hint" "$keep" || [ -n "$keep" ]
 }
 
 # pip as the Linux installer runs uv (run_uv): from /, in the installer's work
