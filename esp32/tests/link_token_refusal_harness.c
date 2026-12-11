@@ -105,9 +105,14 @@ static int nvs_used(void) {
     for (int i = 0; i < MAX_KEYS; i++) n += s_nvs[i].used;
     return n;
 }
+static const char *s_full_at_key;   /* NVS turns full at this key's write: it and every write after it need room freed */
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
     (void)h;
     if (s_nvs_fail_key && strcmp(key, s_nvs_fail_key) == 0) return ESP_FAIL;
+    if (s_full_at_key && strcmp(key, s_full_at_key) == 0) {
+        s_full_at_key = NULL;
+        s_nvs_room = nvs_used();
+    }
     if (s_nvs_room && nvs_used() >= s_nvs_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;   /* a write needs an entry */
     nvs_put(key, value);
     return ESP_OK;
@@ -408,23 +413,37 @@ static bool s_late_after_disconnect;
 static bool owner_data_forget_late(bool bonds) { s_late_after_disconnect = bonds && s_disconnects > 0; return true; }
 static bool owner_data_short_of_room(void) { return s_wipe_full || (s_wipe_needs_room && has("refresh_token")); }
 // Any forget this run: a restart before a new owner (owner_data.h).
-static bool owner_data_restart_owed(void) { return s_owner_wipes > 0; }
+static bool s_forget_closes_files, s_files_closed;   /* a first setup's wipe closed the avatar's files (owner_data.c) */
+static bool owner_data_restart_owed(void) { return s_owner_wipes > 0 || s_files_closed; }
 // A late part a power cut stopped once the pairing had gone (owner_data_late_owed()).
 static bool s_late_owed;
 static bool owner_data_late_owed(void) { return s_late_owed; }
+// What a component wrote back after the forget, before the cut, swept by the boot that finishes it.
+static int s_early_sweeps;
+static bool s_early_sweep_fails;
+static bool owner_data_sweep_early(void) { s_early_sweeps++; return !s_early_sweep_fails; }
+static __attribute__((unused)) void owner_data_sweep_before_answer(void) {}
 // A first Link setup forgets what was set by hand before it, on every image (owner_change_forget in app.c, its own
 // test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key. On the Wi-Fi
-// build, once the setup's Wi-Fi is saved and before its tokens are, and no owner before it owes a restart.
+// build, at the commit: its credentials staged and its VM checked, before its marker; no owner before it owes a
+// restart.
 static int s_first_setup_forgets;
+static bool s_in_provision;   // on_provision runs (its VM check comes before the commit on a build that checks one)
 static bool s_owner_forget_fails;
+static jmp_buf s_power_cut;
+static bool s_cut_after_forget;   // a power cut once what was set by hand is gone, before the setup marker
 static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     (void)why;
     CHECK(keep_phone && !owned, "a first setup dropped the setting-up phone's bond, or took it for an owner's");
-    CHECK(has("ssid") && !has("access_token") && !has("refresh_token"), "forgot before the Wi-Fi or after the tokens");
+    CHECK(has("ssid") && has("access_token") && has(SETUP_STAGED_KEY) && !has("setup_complete"),
+          "forgot before the setup was staged, or after its commit");
+    CHECK(!s_in_provision || PAIR_THEN_RESTART || s_fetches > 0, "forgot before the VM check");
     s_first_setup_forgets++;
     if (s_owner_forget_fails) return false;
+    if (s_forget_closes_files) s_files_closed = true;
     int i = nvs_find("hand_token");
     if (i >= 0) s_nvs[i].used = false;
+    if (s_cut_after_forget) longjmp(s_power_cut, 1);
     return true;
 }
 
@@ -522,7 +541,6 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     ble_server_send_pairing_status(status, session_generation);
 }
 // A power cut once the setup's tokens are stored: the next session check never returns.
-static jmp_buf s_power_cut;
 static bool s_cut_after_tokens;
 static bool require_provisioning_pairing_session(uint32_t session_generation) {
     (void)session_generation;
@@ -692,8 +710,10 @@ static void revoked_refresh_unpairs_but_keeps_wifi(void) {
 
     // Re-pairing needs only the app: Wi-Fi is already there.
     s_ble_connected = true;
+    CHECK(config_mark_setup_staged(), "re-pair staged, as on_provision stages it");
     CHECK(accept_pairing_credentials("access-new", "refresh-new", "user2"), "re-pair");
     CHECK(complete_setup_and_stop_ble("provision", 7), "complete");
+    CHECK(!has(SETUP_STAGED_KEY), "the staged mark outlived the commit");
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"),
           "re-pair did not take");
     expect_wifi_kept("re-pair after revocation");
@@ -1388,9 +1408,17 @@ static void reboot_handles_each_state(void) {
     // unpaired and finishes it. One still set up (a reset that failed) keeps its owner's lock.
     reset_counters();
     s_passcode_forgets = 0;
+    s_early_sweeps = 0;
     s_late_owed = true;
     boot();
     CHECK(!s_boot_setup_complete && s_passcode_forgets == 1, "an unpaired boot left the last owner's lock");
+    CHECK(s_early_sweeps == 1, "an unpaired boot left what was written back before the cut");
+    // That sweep failing: the late part stays owed (its mark retires with it), so the next boot tries both again.
+    s_passcode_forgets = 0;
+    s_early_sweep_fails = true;
+    boot_finish_late(false);
+    s_early_sweep_fails = false;
+    CHECK(s_passcode_forgets == 0, "a failed early sweep let the late part retire its mark");
     paired_device();
     s_passcode_forgets = 0;
     boot();
@@ -1459,10 +1487,11 @@ static void reboot_handles_each_state(void) {
 }
 
 // A first Wi-Fi setup forgets the Muse account set by hand, on every image (a
-// Link image's left for a later Muse one, which would prefer it), before it
-// stores its tokens, so a cut before its commit (promoted to set up at boot)
-// never keeps that account beside it; a setup that stops before them (an
-// update round) keeps it. auth_ok goes out only once the commit holds.
+// Link image's left for a later Muse one, which would prefer it), at its
+// commit: what it stores before is staged, so a cut before the commit drops
+// it at boot and keeps that account, never the two side by side; a setup that
+// stops (an update round, a VM check that fails) keeps it. auth_ok goes out
+// only once the commit holds.
 static void unset_device_with_a_hand_set_account(void) {
     memset(s_nvs, 0, sizeof(s_nvs));
     nvs_put("hand_token", "theirs");
@@ -1478,8 +1507,10 @@ static void unset_device_with_a_hand_set_account(void) {
 }
 
 static void provision(const char *ota_url) {
+    s_in_provision = true;
     on_provision("home", "wifi-secret", WIFI_KNOWN_AUTH_PSK, "access-new", "refresh-new", "user2", ota_url, false,
                  NULL, "https://api.example", "noise.example", NULL, NULL, "", 7);
+    s_in_provision = false;
 }
 
 static void first_setup_never_keeps_a_hand_set_account(void) {
@@ -1499,18 +1530,159 @@ static void first_setup_never_keeps_a_hand_set_account(void) {
     CHECK(!s_boot_setup_complete, "update: boot took a setup the update never finished");
     CHECK(has("hand_token") && s_first_setup_forgets == 0, "update: a setup that stopped forgot the hand-set account");
 
-    // Power lost once the tokens are stored, before the commit.
+    // Power lost once the tokens are stored, before the commit: staged, so boot drops them and keeps what was set by
+    // hand (the face picked by hand too), never promoting them to a pair from older firmware beside it.
     unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");   // mg_face's pick, set by hand
     s_cut_after_tokens = true;
     if (!setjmp(s_power_cut)) {
         provision(NULL);
         CHECK(false, "no cut");
     }
     s_cut_after_tokens = false;
+    s_in_provision = false;
     CHECK(!has("setup_complete") && s_auth_oks == 0, "cut: setup committed");
     boot();
-    CHECK(s_boot_setup_complete, "cut: the stored setup not taken at boot");
-    CHECK(!has("hand_token"), "cut: boot kept the hand-set account");
+    CHECK(!s_boot_setup_complete && !has("access_token") && !has(SETUP_STAGED_KEY), "cut: boot took a staged setup");
+    CHECK(has("hand_token") && s_first_setup_forgets == 0, "cut: the hand-set account went with no setup");
+    CHECK(has("pick"), "cut: the face picked by hand went with no setup");
+
+    // The same cut, its staged mark unreadable at the next boot: neither taken nor dropped (it may be a pair from
+    // older firmware), and its tokens unused until a boot reads the mark: nothing connects with them, and their
+    // endpoints stay for that boot.
+    unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");
+    s_cut_after_tokens = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_tokens = false;
+    s_in_provision = false;
+    s_read_fails = SETUP_STAGED_KEY;
+    boot();
+    s_read_fails = NULL;
+    CHECK(!s_boot_setup_complete && has("access_token") && has("noise_host"),
+          "unreadable mark: a staged setup taken or dropped, or its endpoints lost");
+    CHECK(!s_boot_provisioned && !config_is_provisioned() && config_set_up_or_unreadable(),
+          "unreadable mark: its tokens read as usable");
+    reset_counters();
+    app_tick();
+    CHECK(s_fetches == 0 && s_refreshes == 0 && s_connects == 0, "unreadable mark: a session on staged tokens");
+    boot();
+    CHECK(!s_boot_setup_complete && !has("access_token") && !has(SETUP_STAGED_KEY),
+          "the mark read: boot took a staged setup");
+    CHECK(has("hand_token") && has("pick") && s_first_setup_forgets == 0, "the mark read: what was set by hand went");
+
+    // Power lost once the commit began, after what was set by hand went and before the setup marker: the boot
+    // finishes the setup, never dropping it with what was set by hand already gone.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_forget = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_forget = false;
+    s_in_provision = false;
+    CHECK(!has("setup_complete") && !has("hand_token") && has("access_token"), "commit cut: fixture");
+    boot();
+    CHECK(s_boot_setup_complete && s_boot_provisioned && has("setup_complete") && has("access_token")
+          && !has(SETUP_STAGED_KEY), "commit cut: boot dropped a setup whose commit began");
+    CHECK(s_restarts == 0, "commit cut: a restart nothing owed");
+    // Its wipe closing the avatar's files until a restart (an avatar build): the boot that finishes it restarts, as
+    // the setup's own restart would have, before anyone uses the gadget.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_forget = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_forget = false;
+    s_in_provision = false;
+    s_files_closed = false;   // RAM: gone with the cut
+    s_forget_closes_files = true;
+    boot();
+    s_forget_closes_files = s_files_closed = false;
+    CHECK(has("setup_complete") && !has(SETUP_STAGED_KEY) && s_restarts == 1,
+          "commit cut: the boot that finished it left the avatar's files closed");
+    // Its erase failing at that boot: neither finished nor dropped, and its tokens unused; the next boot finishes it.
+    unset_device_with_a_hand_set_account();
+    s_cut_after_forget = true;
+    if (!setjmp(s_power_cut)) {
+        provision(NULL);
+        CHECK(false, "no cut");
+    }
+    s_cut_after_forget = false;
+    s_in_provision = false;
+    s_owner_forget_fails = true;
+    boot();
+    s_owner_forget_fails = false;
+    CHECK(!s_boot_setup_complete && has("access_token") && has(SETUP_STAGED_KEY),
+          "commit cut, erase failing: the setup dropped");
+    CHECK(!s_boot_provisioned && !config_is_provisioned(), "commit cut, erase failing: its tokens used");
+    boot();
+    CHECK(s_boot_setup_complete && has("setup_complete") && !has(SETUP_STAGED_KEY),
+          "commit cut: the next boot didn't finish it");
+
+#if !PAIR_THEN_RESTART
+    // The VM check fails (no VM it can use, Muse refusing the tokens, a captive portal): nothing was set up, so nothing
+    // set by hand goes.
+    unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");
+    s_fetch_vm_count = 0;   // the account lists no VM it can use
+    provision(NULL);
+    s_fetch_vm_count = 1;
+    CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token"), "VM refused: setup stored");
+    CHECK(has("hand_token") && s_first_setup_forgets == 0, "VM refused: the hand-set account went");
+    CHECK(has("pick"), "VM refused: the face picked by hand went");
+
+    // A pair from older firmware (tokens and Wi-Fi, no marker) whose staged mark can't be read: neither promoted (it
+    // may be staged) nor cleared (it may be that pair); the next boot that reads the mark takes it. Such a pair has no
+    // stored node id, so it's a Home Link build's to keep (a community build unpairs it once it's taken).
+    memset(s_nvs, 0, sizeof(s_nvs));
+    nvs_put("access_token", "access-old");
+    nvs_put("refresh_token", "refresh-old");
+    nvs_put("ssid", "home");
+    nvs_put("password", "wifi-secret");
+    nvs_put("api_url_v2", "https://api.example");
+    nvs_put("noise_host", "noise.example");
+    s_unstored_usable = true;
+    s_read_fails = SETUP_STAGED_KEY;
+    boot();
+    s_read_fails = NULL;
+    CHECK(!s_boot_setup_complete && has("access_token") && !has("setup_complete"),
+          "an unreadable staged mark promoted or cleared a pair");
+    CHECK(!s_boot_provisioned && !config_is_provisioned(), "a pair an unreadable staged mark left undecided was used");
+    CHECK(has("api_url_v2") && has("noise_host"), "a pair an unreadable staged mark left undecided lost its endpoints");
+    boot();
+    s_unstored_usable = false;
+    CHECK(s_boot_setup_complete && has("access_token"), "a pair from older firmware not taken once the mark reads");
+    CHECK(s_boot_provisioned && !strcmp(s_noise_host, "noise.example"),
+          "a pair from older firmware taken without its endpoints");
+
+    // Muse calls the staged token dead (a 401 on its refresh): still nobody set up, so nothing set by hand goes, and
+    // no owner wipe runs for it.
+    unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");
+    s_fetch_rc = VM_API_ERR_AUTH;
+    s_refresh_rc = VM_API_ERR_REVOKED;
+    provision(NULL);
+    s_fetch_rc = s_refresh_rc = 0;
+    CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token") && !has(SETUP_STAGED_KEY),
+          "revoked staged token: setup stored");
+    CHECK(has("hand_token") && has("pick") && s_owner_wipes == 0, "revoked staged token: what was set by hand went");
+
+    // NVS full partway (at the setup's endpoints, its tokens stored): the failure's clean-up makes room for its
+    // records with what the setup stored, never the face set by hand on a gadget nobody set up.
+    unset_device_with_a_hand_set_account();
+    nvs_put("pick", "2");
+    s_full_at_key = "noise_host";
+    provision(NULL);
+    s_full_at_key = NULL;
+    s_nvs_room = 0;
+    CHECK(s_auth_oks == 0 && !has("setup_complete") && !has("access_token"), "NVS full: setup stored");
+    CHECK(has("hand_token") && has("pick"), "NVS full: the failed setup's clean-up took what was set by hand");
+#endif
 
     // The hand-set account can't be erased: the setup fails before storing its tokens, its Wi-Fi put back.
     unset_device_with_a_hand_set_account();

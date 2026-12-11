@@ -151,6 +151,7 @@ static void wifi_mgr_disconnect(void) { wifi_up = false; }
 static bool config_is_provisioned(void) { return stored_access[0] != '\0'; }
 static bool connect_preferred_vm_with_gate_held(uint32_t session_generation) {
     (void)session_generation;
+    if (!wifi_up) return false;
     if (!strcmp(stored_access, "access-a")) return noise_ctrl_connect("vm-a", "vm-a-token", s_ui_wifi);
     if (!strcmp(stored_access, "access-b")) return noise_ctrl_connect("vm-b", "vm-b-token", s_ui_wifi);
     return false;
@@ -213,8 +214,43 @@ static void session_tokens_release(void) {}
 static void ble_server_send_pairing_status(const char *s, uint32_t g) { (void)s; (void)g; }
 static void stop_setup_ble(const char *why) { (void)why; }
 static bool owner_data_restart_owed(void) { return false; }
+static void owner_data_sweep_before_answer(void) {}
 static void vTaskDelay(int ticks) { (void)ticks; }
 static void restart_after_setup_reset(void) {}
+
+/* device.set_vm and device.reset_vm (app.c): the account's VMs, as fetch_vms lists them. */
+#define LED_STATE_VM_SWITCHING 3
+#define LED_STATE_VM_OK 4
+#define VM_API_MAX_VMS 4
+typedef struct { const char *vm_name, *vm_url; } vm_info_t;
+static void ble_server_send_status(const char *s) { (void)s; }
+static char s_vm_url[64];   /* the VM device.set_vm chose, as kept */
+static bool config_set_str(const char *key, const char *value) {
+    if (!strcmp(key, "vm_url")) snprintf(s_vm_url, sizeof(s_vm_url), "%s", value);
+    return true;
+}
+static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
+    (void)max;
+    vms[0] = (vm_info_t){"vm-a", "wss://vm-a/"};
+    vms[1] = (vm_info_t){"vm-b", "wss://vm-b/"};
+    vms[2] = (vm_info_t){"vm-bare", "wss://vm-bare/"};   /* listed, with no id this device can use */
+    return 3;
+}
+/* vm_connect.h: an entry that can't supply both an id and its token is refused. */
+static bool vm_connect_params(const vm_info_t *vm, char *id, size_t cap, const char **token) {
+    if (!strcmp(vm->vm_name, "vm-bare")) return false;
+    snprintf(id, cap, "%s", vm->vm_name);
+    *token = "vm-token";
+    return true;
+}
+static const vm_info_t *vm_find_by_url(const vm_info_t *vms, int n, const char *url) {
+    for (int i = 0; i < n; i++) if (!strcmp(vms[i].vm_url, url)) return &vms[i];
+    return NULL;
+}
+static void vm_list_free(vm_info_t *vms, int n) { (void)vms; (void)n; }
+static bool connect_vm_target(const vm_info_t *vm) {
+    return wifi_up && noise_ctrl_connect(vm->vm_name, "vm-token", s_ui_wifi);
+}
 
 @TRANSPORTS@
 
@@ -239,6 +275,14 @@ static void wifi_commit(bool reprovisioning, uint32_t session_generation) {
 @WIFI_COMMIT@
     (void)wifi_before;
     (void)joined;
+}
+
+static void set_vm_with_gate_held(const char *url) {
+@SETVM@
+}
+
+static void reset_default_vm_with_gate_held(void) {
+@RESETVM@
 }
 
 #if CONFIG_MUSE_ENABLED
@@ -290,6 +334,18 @@ static void expect_b(const char *when) {
 }
 
 int main(void) {
+    /* device.set_vm to a listed VM this device can't use: refused before anything changes, so the session on the VM
+     * in use stays and the choice isn't kept. */
+    set_up("access-a");
+    s_vm_url[0] = '\0';
+    set_vm_with_gate_held("wss://vm-bare/");
+    if (!noise_ctrl_is_running() || !strstr(noise_running_session(), "vm-a") || s_vm_url[0]) {
+        fprintf(stderr, "device.set_vm to an unusable VM: the session is '%s', the choice kept '%s'\n",
+                noise_running_session(), s_vm_url);
+        return 1;
+    }
+    noise_ctrl_disconnect();
+
 #if CONFIG_MUSE_ENABLED
     /* Napped with account A's session; a token-only re-setup hands over account B's tokens; Wi-Fi comes back. */
     set_up("access-a");
@@ -319,6 +375,24 @@ int main(void) {
     re_setup("access-b");
     heartbeat();
     expect_b("unpaired while napped, then set up by another account");
+
+    /* A VM chosen (device.set_vm), or the account's default again (device.reset_vm), while napped: the nap's
+     * resume never brings the last VM's session back over it. */
+    for (int reset = 0; reset <= 1; reset++) {
+        noise_ctrl_disconnect();
+        set_up("access-a");
+        assert(app_wifi_nap() && s_muse_resume_vm);
+        if (reset) {
+            reset_default_vm_with_gate_held();
+        } else {
+            set_vm_with_gate_held("wss://vm-b/");
+        }
+        if (s_muse_resume_vm || noise_ctrl_reconnect(s_ui_wifi)) {
+            fprintf(stderr, "%s while napped: the last VM's session could still be resumed\n",
+                    reset ? "device.reset_vm" : "device.set_vm");
+            return 1;
+        }
+    }
 #else
     /* Link without Muse: account A's session up; a token-only re-setup hands over B's tokens. */
     set_up("access-a");
@@ -370,6 +444,8 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                   .replace("@CLEAN@", _function_body(app, "static void setup_disconnect_to_clean(void) {"))
                   .replace("@TOKEN_ONLY@", _function_body(app, "static bool provision_token_only_with_gate_held("))
                   .replace("@KEEP@", _function_body(app, "static void muse_keep_vm_session(void) {"))
+                  .replace("@SETVM@", _function_body(app, "static void set_vm_with_gate_held(const char *url) {"))
+                  .replace("@RESETVM@", _function_body(app, "static void reset_default_vm_with_gate_held(void) {"))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
         session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))

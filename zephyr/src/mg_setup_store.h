@@ -180,4 +180,15 @@ bool mg_setup_store_clips_due(void);
 /* Clears both marks (the record keeps its set). 0, or the first error. */
 int mg_setup_store_clips_gone(void);
 
+/*
+ * What the last owner left beside the set (their settings) must go when a
+ * re-setup changes the owner. The re-setup's commit record carries the mark,
+ * so a failed or abandoned re-setup erases none of it, and a power loss or a
+ * failed erase after the commit leaves it owed: the setup erases it right
+ * after the commit, boot first if it's still owed (mg_setup_owner_resume()).
+ * owner_gone clears the mark (the record keeps its set): 0, or the error.
+ */
+bool mg_setup_store_owner_due(void);
+int mg_setup_store_owner_gone(void);
+
 #endif

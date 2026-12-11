@@ -40,7 +40,8 @@ typedef enum {
      * (config_clear_unfinished_setup()). */
     SETUP_BOOT_CLEAR_UNFINISHED,
     /* Tokens without Wi-Fi or the marker (or, on a gadget, without the
-     * marker, which goes last there with the proof key): a half-written pair.
+     * marker, which goes last there with the proof key, or with the staged
+     * mark of a Wi-Fi setup that hadn't committed): a half-written pair.
      * Clear the pairing. Saved Wi-Fi alone is an unpaired device (an unpair
      * keeps it), not a partial pair. */
     SETUP_BOOT_CLEAR_PARTIAL,
@@ -58,14 +59,21 @@ typedef enum {
  * Wi-Fi before (or without) pairing. `ota_pending_verify`: the running image
  * is a freshly installed OTA image that has not been validated yet.
  * `wifi_skipped`: a gadget's token-only setup recorded that it skips Wi-Fi.
- * `gadget_proof`: a gadget whose setup ends with its token proof key. */
+ * `gadget_proof`: a gadget whose setup ends with its token proof key.
+ * `setup_staged`: a Wi-Fi setup staged its credentials (config_store.h
+ * SETUP_STAGED_KEY), or the mark can't be read. */
 static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool provisioned,
                                                     bool have_wifi, bool credentials_absent,
                                                     bool wifi_override,
                                                     bool wifi_without_pairing,
                                                     bool ota_pending_verify,
                                                     bool wifi_skipped,
-                                                    bool gadget_proof) {
+                                                    bool gadget_proof,
+                                                    bool setup_staged) {
+    /* A Wi-Fi setup that hadn't committed (its VM check, its owner wipe and
+     * the marker still ahead): what it stored goes, and what was set by hand
+     * before it stays. Never promoted, whatever else is there. */
+    if (!setup_complete && setup_staged) return SETUP_BOOT_CLEAR_PARTIAL;
     /* A setup that runs on this image commits the image before it stores
      * tokens (app.c), so tokens without the marker here came from the
      * previous image. A token-only setup never runs an OTA round. */
