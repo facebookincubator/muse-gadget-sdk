@@ -873,7 +873,17 @@ def test_a_name_left_behind_is_removed_even_when_the_mode_then_fails(ex, tmp_pat
     assert not leftovers(tmp_path) and target.stat().st_nlink == 1
 
 
+def _case_sensitive(directory):
+    (directory / "probe").write_bytes(b"")
+    try:
+        if (directory / "PROBE").exists():
+            pytest.skip("the test directory ignores case")
+    finally:
+        (directory / "probe").unlink()
+
+
 def test_names_in_another_case_stay_independent_on_a_case_sensitive_directory(ex, tmp_path):
+    _case_sensitive(tmp_path)
     assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
     assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
     assert ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
@@ -964,3 +974,34 @@ def test_a_read_whose_child_said_nothing_returns_no_internal_mark(ex, tmp_path, 
                         lambda args, **kwargs: subprocess.CompletedProcess(args, 1, b"", b"died"))
     result = ex.run("file.read", {"path": str(tmp_path / "f")})
     assert not result["ok"] and not [k for k in result if k.startswith("_")]
+
+
+def test_hard_linked_names_in_another_case_stay_independent_writes(ex, tmp_path):
+    # Two entries, one inode: not one name the filesystem folds.
+    _case_sensitive(tmp_path)
+    (tmp_path / "report.txt").write_bytes(b"there")
+    os.link(tmp_path / "report.txt", tmp_path / "Report.txt")
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
+    assert (tmp_path / "Report.txt").read_bytes() == b"old" and (tmp_path / "report.txt").read_bytes() == b"NEW"
+
+
+def test_every_other_write_is_asked_about_whatever_its_name(ex, tmp_path, monkeypatch):
+    # The filesystem decides what it folds (here, a Unicode form): no name is left out.
+    nfc, nfd = "CAF\u00c9", "Cafe\u0301"
+    assert ex.run("file.write", chunk(tmp_path / nfc, b"o"))["ok"]
+    aliases, asked = fileops.ALIASES, []
+    real = ex.file_op
+
+    def answer(op, params, *args, **kwargs):   # as the child answers on a casefold directory
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final"):
+            asked.append([name for _, name in params.get(fileops.VARIANTS, [])])
+            result["payload"][aliases] = [nfc]
+        return result
+    monkeypatch.setattr(ex, "file_op", answer)
+    assert ex.run("file.write", chunk(tmp_path / nfd, b"NEW", final=True))["ok"]
+    assert asked == [[nfc]]
+    assert not ex.run("file.write", chunk(tmp_path / nfc, b"ld", offset=1, final=True))["ok"]

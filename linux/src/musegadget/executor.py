@@ -412,14 +412,12 @@ class Executor:
             # Its name is chosen here, so a first chunk that fails unseen can still be removed.
             request[fileops.NAME] = fileops.new_name()
         final = bool(params.get("final"))
-        name = os.path.basename(params["path"]) if isinstance(params.get("path"), str) else ""
         if first or final:
-            # Writes of the name in another case: the child says which of them
-            # the filesystem takes for this one (by identity), when it can.
+            # The other writes in progress: the child says which of them the
+            # filesystem takes for this one (by identity, in its directory).
             with self._table:
                 variants = [[u.get("parent"), os.path.basename(u["path"])] for k, u in self._uploads.items()
-                            if k != key and os.path.basename(u["path"]) != name
-                            and os.path.basename(u["path"]).casefold() == name.casefold()]
+                            if k != key]
             if variants:
                 request[fileops.VARIANTS] = variants
         # Everything that can take time (the account's groups can come from a
@@ -517,7 +515,7 @@ class Executor:
                         if u.get("parent") == parent and os.path.basename(u["path"]) in names]
             else:
                 keys = [k for k, u in self._uploads.items()
-                        if k == key or (os.path.basename(u["path"]).casefold() == name.casefold()
+                        if k == key or (fileops.caseless(os.path.basename(u["path"])) == fileops.caseless(name)
                                         and (record is None or u.get("parent") == parent))]
             # Removed through this path's directory when it is theirs (as the child found it).
             gone = [{**self._uploads.pop(k), **({"path": path} if record is not None else {})}

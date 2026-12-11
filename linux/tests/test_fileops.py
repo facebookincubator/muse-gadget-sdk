@@ -1051,6 +1051,32 @@ def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_f
     assert result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
 
 
+def test_the_child_names_a_write_under_another_unicode_form_on_a_folding_directory(tmp_path, monkeypatch):
+    real_stat = os.stat
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    nfc, nfd = "CAF\u00c9", "Cafe\u0301"
+
+    def folding(path, *args, **kwargs):   # an ext4 casefold directory: CAFÉ is Café here
+        return real_stat(nfd if path == nfc else path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", folding)
+    result = fileops.write({**request_for(tmp_path / nfd), fileops.VARIANTS: [[here, nfc]]})
+    assert result[fileops.ALIASES] == [nfc]
+
+
+def test_a_lookup_that_can_t_tell_counts_when_publishing_under_the_same_name_in_any_case(tmp_path, monkeypatch):
+    real_stat = os.stat
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+
+    def eio(path, *args, **kwargs):
+        if path in ("Report.txt", "other.txt"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", eio)
+    result = fileops.write({**request_for(tmp_path / "report.txt"),
+                            fileops.VARIANTS: [[here, "Report.txt"], [here, "other.txt"]]})
+    assert result[fileops.ALIASES] == ["Report.txt"]
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

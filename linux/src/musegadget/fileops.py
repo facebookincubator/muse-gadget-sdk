@@ -59,6 +59,7 @@ import os
 import secrets
 import stat
 import sys
+import unicodedata
 
 MAX_CHUNK_BYTES = 64 * 1024
 UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"dir", "name", "file", "sub"}
@@ -66,7 +67,7 @@ NAME = "_name"       # the name a first chunk makes its file (and subdirectory) 
 PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
 LEFT = "_left"       # in a completed result: the write's own name couldn't be removed; the service removes it
 MAYBE = "_maybe"     # in a failed result: whether the file was published couldn't be told (UPLOAD says which)
-VARIANTS = "_variants"   # [directory identity, name] of the service's writes of the name in another case
+VARIANTS = "_variants"   # [directory identity, name] of the service's other writes in progress
 ALIASES = "_aliases"     # in a result: those of them the filesystem takes for this one
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
@@ -377,11 +378,11 @@ def write(request: dict) -> dict:
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
             if request.get(VARIANTS):
-                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS])
+                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS], bool(result.get("complete")))
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS))
+                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS), True)
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 with contextlib.suppress(OSError):
                     _remove(parent, directory, record)
@@ -395,24 +396,50 @@ def write(request: dict) -> dict:
         os.close(parent)
 
 
-def _aliases(parent: int, info, tail: str, variants: object) -> list:
-    """Of ``variants`` (writes of the name in another case), the names the
-    filesystem takes for ``tail``: in this directory, and the same file as it
-    (a case-insensitive volume). None while ``tail`` isn't there to compare."""
+def caseless(name: str) -> str:
+    """A name as compared ignoring case, by Unicode's canonical rule."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _aliases(parent: int, info, tail: str, variants: object, publishing: bool) -> list:
+    """Of ``variants`` (the service's other writes in progress), the names the
+    filesystem takes for ``tail``: in this directory, the same entry, whatever
+    it folds (case, Unicode forms, short names). An equal inode is the same
+    entry only while it has one link (two links may be two names). What can't
+    be told counts when publishing, if the names match ignoring case, and
+    never at a start; nothing at the name yet can't be compared."""
     if not isinstance(variants, list):
         return []
-    try:
-        target = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
-    except OSError:
+    names = [item[1] for item in variants
+             if isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
+             and isinstance(item[1], str) and item[1] not in ("", ".", "..", tail) and "/" not in item[1]]
+    if not names:
         return []
+    try:
+        target = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        if not publishing:
+            return []
+        target = None
+    except OSError:
+        target = None
     found = []
-    for item in variants:
-        if not (isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
-                and isinstance(item[1], str) and item[1] not in ("", ".", "..") and "/" not in item[1]):
-            continue
-        with contextlib.suppress(OSError):
-            if _identity(os.stat(item[1], dir_fd=parent, follow_symlinks=False)) == target:
-                found.append(item[1])
+    for name in names:
+        same = None   # can't tell
+        if target is not None:
+            try:
+                other = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                same = False
+            except OSError:
+                pass
+            else:
+                if _identity(other) != _identity(target):
+                    same = False
+                elif target.st_nlink == 1:
+                    same = True
+        if same or (same is None and publishing and caseless(name) == caseless(tail)):
+            found.append(name)
     return found
 
 

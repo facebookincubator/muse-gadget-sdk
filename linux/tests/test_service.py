@@ -1687,6 +1687,31 @@ def test_a_cancellation_while_the_session_winds_down_still_removes_a_heard_unpai
     assert config.load_json(config.PAIRING_FILE) is None
 
 
+def test_a_revoked_pairing_left_on_disk_is_cleaned_up_again_without_the_token_wait(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    sleeps = []
+
+    def read_only(*args, **kwargs):
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            sleeps.append(delay)
+            service.stop()
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([], 401))
+        monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
+        monkeypatch.setattr(config, "forget_owner", read_only)
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert sleeps == [service_module.UNPAIRED_POLL_S]
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

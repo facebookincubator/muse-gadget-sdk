@@ -237,7 +237,7 @@ class Service:
             self._warn_if_sdk_token_changed(pairing)
             refreshed = await self._maybe_refresh(pairing)
             if refreshed is None:
-                if _still(pairing):   # unchanged: try again later
+                if _still(pairing) and self._rejected is None:   # unchanged: try again later
                     await self._sleep(TOKEN_RETRY_S)
                 continue
             pairing = refreshed
@@ -249,7 +249,7 @@ class Service:
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
-                    if _still(pairing):   # unchanged: try again later
+                    if _still(pairing) and self._rejected is None:   # unchanged: try again later
                         await self._sleep(TOKEN_RETRY_S)
                     # Revoked (the pairing is gone): straight back to the top,
                     # where the last owner's writes are let go of at once,
