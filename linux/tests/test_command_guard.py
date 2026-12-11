@@ -461,6 +461,18 @@ def test_a_guarded_service_checks_as_its_executor_s_account(guard, monkeypatch):
     assert guard.evaluate is None   # the guard itself is left as it was
 
 
+def test_a_service_that_can_t_switch_to_its_executor_s_account_is_refused(guard, monkeypatch):
+    from musegadget.executor import Account, Executor
+
+    monkeypatch.setattr(os, "geteuid", lambda: 4242)   # not root, and not that account
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, guard.home)
+    with pytest.raises(ValueError, match="can't switch to it"):
+        GuardedService(identity=object(), executor=Executor(other), guard=guard)
+    me = Account("guard-test-self", 4242, 4242, guard.home)
+    guard.evaluate = policy_module.evaluate   # no install check: only the identity rule
+    GuardedService(identity=object(), executor=Executor(me), guard=guard)
+
+
 def test_a_guard_built_for_another_home_is_refused(guard, tmp_path):
     with pytest.raises(ValueError, match="built for the home"):
         _service(guard, home=str(tmp_path / "elsewhere"))
@@ -638,9 +650,10 @@ def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appea
 _NOBODY = 2 ** 31 - 7   # an account that owns nothing here and is in no group of ours
 
 
-def _guarded_as_nobody(guard):
+def _guarded_as_nobody(guard, monkeypatch):
     from musegadget.executor import Account, Executor
 
+    monkeypatch.setattr(os, "geteuid", lambda: 0)   # a root service, which can switch to it
     account = Account("nobody-guard-test", _NOBODY, _NOBODY, guard.home)
     return GuardedService(identity=object(), executor=Executor(account), guard=guard)
 
@@ -665,7 +678,7 @@ def test_a_policy_named_through_an_entry_the_account_can_replace_won_t_start(tmp
         configured = kept / "via" / "policy.json"
     monkeypatch.setenv("MUSEGADGET_GUARD_POLICY", str(configured))
     with pytest.raises(ValueError, match="can be changed by") as refused:
-        _guarded_as_nobody(build_guard(home=str(home)))
+        _guarded_as_nobody(build_guard(home=str(home)), monkeypatch)
     assert str(configured) in str(refused.value)
     # The file it leads to, named as it is, is one the account can't change.
     from musegadget.executor import Account

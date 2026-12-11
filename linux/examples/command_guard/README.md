@@ -109,10 +109,11 @@ paths. A command they miss is still never allowed. The command length is
 (`service.AccountEvaluator`: a child process running Python isolated, on the
 policy code the service read when it started), so the guard follows paths
 with that account's permissions: it sees what the command would see, and its
-answers say nothing about files that account can't reach. The service won't
-start when that account could change the guard's code, the musegadget
-package, the Python running them or the policy file: one `file.write` would
-undo the guard. For the Python and the policy file, that means the name as
+answers say nothing about files that account can't reach. The service runs
+as root (it switches to that account) or as that account itself; as any other
+account it won't start. Nor will it start when that account could change the
+guard's code, the musegadget package, the Python running them or the policy
+file: one `file.write` would undo the guard. For the Python and the policy file, that means the name as
 given, each link on the way, the file they lead to and every directory above
 them. Install them where it can't write, as `install.sh` installs
 musegadget under `/opt/musegadget`. The check sees the file

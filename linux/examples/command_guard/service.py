@@ -88,6 +88,12 @@ class GuardedService(Service):
             if os.path.normpath(home) != os.path.normpath(account.home):
                 raise ValueError(f"the guard was built for the home {home}, but commands run "
                                  f"as {account.name}, whose home is {account.home}")
+        # Commands, and the guard's checks, run as that account only when
+        # this process can switch to it (as root) or already is it.
+        if os.geteuid() not in (0, account.uid):
+            raise ValueError(f"commands would run as {account.name}, but this service runs as "
+                             f"uid {os.geteuid()} and can't switch to it: run it as root or as "
+                             f"{account.name}")
         # Layer 1 follows paths as this service's command account, unless
         # the caller gave the guard an evaluator of its own (and with it, the
         # responsibility for what that account can change).
