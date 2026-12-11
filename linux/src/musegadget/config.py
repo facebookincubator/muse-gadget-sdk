@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,8 +32,13 @@ STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
 SOCKET_ENV = "MUSEGADGET_SOCKET"
 DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
 DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
+# A Mac runs musegadget in the user's own account (install.sh's PREFIX), its SDK token in the login Keychain.
+MACOS_HOME = Path.home() / "Library" / "Application Support" / "musegadget"
+KEYCHAIN_SERVICE = "musegadget"
+SECURITY = "/usr/bin/security"
 if sys.platform == "darwin":
-    DEFAULT_SOCKET = Path("/var/run/musegadget/musegadget.sock")   # macOS has no /run
+    DEFAULT_SOCKET = MACOS_HOME / "run" / "musegadget.sock"
+    DEFAULT_STATE_DIR = MACOS_HOME / "state"
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
@@ -83,12 +89,19 @@ def commands_dir() -> Path:
 
 
 def sdk_token(directory: Path | None = None) -> str | None:
-    """The SDK token from $MUSEGADGET_SDK_TOKEN or the state dir, if any.
+    """The SDK token from $MUSEGADGET_SDK_TOKEN, else the login Keychain on macOS or the state dir, if any.
 
     Raises ValueError for a token that gadgets.muse.ai could not have issued.
     """
     token = os.environ.get(SDK_TOKEN_ENV)
-    if not token:
+    if not token and sdk_token_in_keychain(directory):
+        try:
+            found = subprocess.run([SECURITY, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", SDK_TOKEN_FILE,
+                                    "-w"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        token = found.stdout if found.returncode == 0 else ""
+    elif not token:
         try:
             token = ((directory or state_dir()) / SDK_TOKEN_FILE).read_text(encoding="utf-8")
         except OSError:
@@ -99,6 +112,31 @@ def sdk_token(directory: Path | None = None) -> str | None:
     if not _SDK_TOKEN.fullmatch(token):
         raise ValueError("the SDK token is not valid; copy it again from gadgets.muse.ai")
     return token
+
+
+def sdk_token_in_keychain(directory: Path | None = None) -> bool:
+    """Whether the SDK token is in the login Keychain: a Mac's own install's (the default state directory)."""
+    return sys.platform == "darwin" and (directory or state_dir()) == DEFAULT_STATE_DIR
+
+
+def save_sdk_token(token: str, directory: Path | None = None) -> None:
+    """Keeps a valid SDK token where sdk_token() reads it: the login Keychain on macOS, else a file only its
+    owner can read. It's never on a command line, which other programs can see."""
+    if not _SDK_TOKEN.fullmatch(token):
+        raise ValueError("the SDK token is not valid; copy it again from gadgets.muse.ai")
+    if sdk_token_in_keychain(directory):
+        # security reads the command, token and all, from its input.
+        subprocess.run([SECURITY, "-i"], input=f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a {SDK_TOKEN_FILE} "
+                       f"-w {token}\n", capture_output=True, text=True, timeout=30)
+        if sdk_token(directory) != token:
+            raise OSError("couldn't save the SDK token in the login Keychain")
+        return
+    directory = directory or state_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    new = directory / f".{SDK_TOKEN_FILE}.{secrets.token_hex(4)}"
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    os.replace(new, directory / SDK_TOKEN_FILE)
 
 
 def sdk_token_hint(token: str | None) -> str:

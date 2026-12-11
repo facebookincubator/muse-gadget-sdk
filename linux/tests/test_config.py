@@ -280,3 +280,41 @@ def test_a_pairing_a_cut_left_mid_write_goes_from_a_directory_this_package_didnt
     assert not any(name.endswith(".tmp") for name in left), left
     assert (tmp_path / "project.json").exists()
 
+
+@pytest.fixture
+def keychain(tmp_path, monkeypatch):
+    """A Mac's own install, with security a stand-in that keeps one item and notes each command line."""
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    monkeypatch.delenv(config.STATE_DIR_ENV, raising=False)
+    monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
+    item, argv = tmp_path / "item", tmp_path / "argv"
+    security = tmp_path / "security"
+    security.write_text(f"""#!/bin/sh
+echo "$*" >> {argv}
+case "$1" in
+    find-generic-password) [ "$*" = "find-generic-password -s musegadget -a sdk_token -w" ] && cat {item} 2>/dev/null || exit 44 ;;
+    -i) read -r command && echo "${{command##* }}" > {item} ;;
+esac
+""")
+    security.chmod(0o755)
+    monkeypatch.setattr(config, "SECURITY", str(security))
+    return item, argv
+
+
+def test_on_a_mac_the_sdk_token_goes_into_the_login_keychain_by_its_input_alone(keychain, tmp_path):
+    item, argv = keychain
+    assert config.sdk_token() is None
+    config.save_sdk_token(TOKEN)
+    assert config.sdk_token() == TOKEN and item.read_text().strip() == TOKEN
+    assert TOKEN not in argv.read_text()   # never on a command line
+    assert [p.name for p in tmp_path.iterdir() if p.is_file() and TOKEN in p.read_text()] == ["item"]
+
+
+def test_on_a_mac_the_environment_still_comes_first_and_a_bad_keychain_token_is_refused(keychain, monkeypatch):
+    item, argv = keychain
+    item.write_text("mgst_short\n")
+    with pytest.raises(ValueError):
+        config.sdk_token()
+    monkeypatch.setenv(config.SDK_TOKEN_ENV, TOKEN)
+    assert config.sdk_token() == TOKEN
+

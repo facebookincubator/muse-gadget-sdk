@@ -96,25 +96,27 @@ calls send their media directly, not through the proxy.
 
 ## On a Mac
 
-The same installer sets up a Mac, the same way: it asks for your password
-for sudo, and musegadget runs as root, in `/Library/musegadget` (a Mac's `/opt`
-can belong to another account), with its state in
-`/var/lib/musegadget`, while Muse's commands run as your account (or
-`--run-as`). It needs macOS 12 or later and the Xcode Command Line Tools
-(`xcode-select --install`), which bring the Python and git it uses:
+The same installer sets up a Mac, in your own account and with no sudo:
+musegadget goes into `~/Library/Application Support/musegadget`, with its state
+in `state` there, and the SDK token goes into your login Keychain (the
+installer asks for it, hidden). It needs macOS 12 or later and the Xcode
+Command Line Tools (`xcode-select --install`), which bring the Python and git
+it uses:
 
 ```sh
-bash install.sh --sdk-token mgst_…
+bash install.sh
 ```
 
-The service is a LaunchDaemon (`sudo launchctl print system/musegadget`), so
-it starts with the Mac; its log is `/var/log/musegadget.log`.
+The service is a LaunchAgent (`launchctl print gui/$(id -u)/musegadget`), so
+it runs while you're logged in; its log is `~/Library/Logs/musegadget.log`.
+The command is `~/.local/bin/musegadget`. Muse's commands run as you, so they
+can read the device's own credentials too (its Keychain item and state);
+removing the device in the Muse app revokes its token.
 
-Pairing (`sudo musegadget pair`) builds a small helper app, Muse Gadget, from
-the package's source, signed for your Mac alone, and opens it as whoever is
-logged in at the screen. macOS asks that account once to let it use Bluetooth
-(System Settings > Privacy & Security > Bluetooth), and again after an update
-changes the helper. What's different from Linux:
+Pairing (`musegadget pair`) builds a small helper app, Muse Gadget, from the
+package's source, signed for your Mac alone, and opens it. macOS asks once to
+let it use Bluetooth (System Settings > Privacy & Security > Bluetooth), and
+again after an update changes the helper. What's different from Linux:
 
 - The Mac advertises its setup name and service but no paired flag: macOS
   doesn't let apps add manufacturer data, and the Muse app reads a missing
@@ -124,8 +126,7 @@ changes the helper. What's different from Linux:
 - The phone may show the Mac's own name for it outside the Muse app. If the
   app can't find the setup service, turn the phone's Bluetooth off and on:
   iOS keeps an old copy of a device's services.
-- Pairing needs someone logged in at the Mac's screen.
-- `--proxy` is for Linux only.
+- `--run-as`, `--sdk-token` and `--proxy` are for Linux only.
 
 ## Set it up with Muse
 

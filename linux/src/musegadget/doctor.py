@@ -62,7 +62,7 @@ def check_pairing(directory: Path) -> CheckResult:
 
 def check_sdk_token(directory: Path) -> CheckResult:
     """Reuse SDK token validation, checking file access before its optional-file reader."""
-    if not os.environ.get(config.SDK_TOKEN_ENV):
+    if not os.environ.get(config.SDK_TOKEN_ENV) and not config.sdk_token_in_keychain(directory):
         try:
             (directory / config.SDK_TOKEN_FILE).read_bytes()
         except FileNotFoundError:
@@ -82,7 +82,9 @@ def check_sdk_token(directory: Path) -> CheckResult:
                 "hint": "Copy a fresh token from gadgets.muse.ai; check MUSEGADGET_SDK_TOKEN too."}
     if token is None:
         return {"name": "SDK token", "status": "FAIL", "detail": "SDK token is empty.",
-                "hint": "Run bash install.sh --sdk-token TOKEN with a token from gadgets.muse.ai."}
+                "hint": "Run bash install.sh in a terminal: on a Mac it asks for the token and keeps it in your login "
+                        "Keychain." if config.sdk_token_in_keychain(directory) else
+                        "Run bash install.sh --sdk-token TOKEN with a token from gadgets.muse.ai."}
     return {"name": "SDK token", "status": "OK", "detail": "SDK token format is valid.",
             "hint": "This does not check expiry or revocation online."}
 
@@ -213,25 +215,22 @@ def check_bluetooth() -> CheckResult:
             "hint": "Check bluetoothctl show and rfkill list before pairing; existing sessions use the network."}
 
 
-# The LaunchDaemon install.sh sets up on macOS.
-LAUNCH_DAEMON = "system/musegadget"
-
-
-def check_launch_daemon() -> CheckResult:
-    """Inspect the macOS LaunchDaemon without starting or restarting it."""
-    hint: str = f"Inspect sudo launchctl print {LAUNCH_DAEMON} and sudo tail -n 50 /var/log/musegadget.log."
+def check_launch_agent() -> CheckResult:
+    """Inspect the user's macOS LaunchAgent, which install.sh sets up, without starting or restarting it."""
+    agent: str = f"gui/{os.getuid()}/musegadget"
+    hint: str = f"Inspect launchctl print {agent} and tail -n 50 ~/Library/Logs/musegadget.log."
     try:
         result: subprocess.CompletedProcess[str] = subprocess.run(
-            ["launchctl", "print", LAUNCH_DAEMON], capture_output=True, text=True, errors="replace", timeout=5,
+            ["launchctl", "print", agent], capture_output=True, text=True, errors="replace", timeout=5,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return {"name": "Service", "status": "FAIL", "detail": "Could not run launchctl.", "hint": hint}
     if result.returncode == 0 and any(line.strip() == "state = running" for line in result.stdout.splitlines()):
-        return {"name": "Service", "status": "OK", "detail": "The musegadget LaunchDaemon is running.",
+        return {"name": "Service", "status": "OK", "detail": "The musegadget LaunchAgent is running.",
                 "hint": "A running process does not confirm a connected Muse session."}
     return {"name": "Service", "status": "FAIL",
-            "detail": f"The musegadget LaunchDaemon is not running (launchctl exit {result.returncode}).",
+            "detail": f"The musegadget LaunchAgent is not running (launchctl exit {result.returncode}).",
             "hint": hint}
 
 
@@ -308,7 +307,7 @@ def run_checks() -> tuple[CheckResult, ...]:
                  "hint": "Run musegadget doctor on the gadget itself."},)
     directory: Path = config.state_dir()
     if system == "Darwin":
-        return (check_pairing(directory), check_sdk_token(directory), check_launch_daemon(),
+        return (check_pairing(directory), check_sdk_token(directory), check_launch_agent(),
                 check_developer_tools(), check_network(), check_trust_store())
     return (check_pairing(directory), check_sdk_token(directory), check_service(),
             check_bluetooth(), check_network(), check_trust_store())

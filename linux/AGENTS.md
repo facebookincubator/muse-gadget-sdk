@@ -230,33 +230,34 @@ never has a command's parameters, output or error message.
 
 ## macOS
 
-- It runs as on Linux: `install.sh` (`macos_main`) installs as root into
-  `/Library/musegadget` (`PREFIX`: a Mac's `/opt` can belong to another
-  account, as on corp Macs) with the state in `/var/lib/musegadget`, and a
-  LaunchDaemon, `/Library/LaunchDaemons/musegadget.plist`, runs
-  `musegadget run --run-as USER` (log `/var/log/musegadget.log`). The local
-  socket is `/var/run/musegadget/musegadget.sock` (macOS has no `/run`), owned
-  by the run-as account and group wheel: a Mac's accounts all share their
-  primary group, staff.
-- `macos_main` reuses the Linux steps (`choose_account`, `prepare_prefix`,
-  `check_trust_store_before_downloads`, `check_prefix`, `save_sdk_token`,
-  `pair`); the trust check reads keys without cryptography, which the system
-  Python lacks. pip takes uv's place (`macos_pip`, run as `run_uv` runs uv),
-  with dependencies hash-pinned (`requirements-macos.lock` adds
-  cryptography). The venv isn't relocatable, so each install builds its own
-  (`venv-XXXXXX`) and `venv` links to it once it works.
+- It runs in the user's own account, with no sudo: `install.sh` (`macos_main`)
+  installs into `~/Library/Application Support/musegadget`
+  (`config.MACOS_HOME`), state in `state` there and the local socket in `run`,
+  and a LaunchAgent, `~/Library/LaunchAgents/musegadget.plist`, runs
+  `musegadget run` in `gui/UID` while the user is logged in (log
+  `~/Library/Logs/musegadget.log`). Muse's commands run as the user, so they
+  can read the device's credentials: the owner's choice (a stolen device
+  token is revoked by removing the device in the app).
+- The SDK token is in the login Keychain (service `musegadget`, account
+  `sdk_token`), read and written only by `config.sdk_token()` and
+  `config.save_sdk_token()`, through `/usr/bin/security`: written through its
+  input, never on a command line or in a file. The installer asks for it with
+  a hidden prompt. A `MUSEGADGET_STATE_DIR` other than the default keeps a
+  file there, as on Linux.
+- `macos_main` reuses the Linux steps that fit (`resolve_source`,
+  `check_trust_store_before_downloads`, `check_trust_store`, `pair`, with
+  `as_root` running commands as the user); the trust check reads keys without
+  cryptography, which the system Python lacks. pip takes uv's place
+  (`macos_pip`, run as `run_uv` runs uv), with dependencies hash-pinned
+  (`requirements-macos.lock` adds cryptography). The venv isn't relocatable,
+  so each install builds its own (`venv-XXXXXX`) and `venv` links to it once
+  it works. pip's command wrapper copes with the space in the path.
 - `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
-  into `/Library/musegadget/Muse Gadget.app`, ad hoc signed, and rebuilds it when
-  the source changes. Root opens it as the account logged in at the screen
-  (`launchctl asuser` and `sudo -u`), since macOS asks that account for
-  Bluetooth for that app (bundle id `musegadget.ble`, which
-  `install.sh --uninstall` resets). Its socket, which that account owns, is in
-  a root-owned directory under `/tmp`; root takes the connection only from the
-  helper's own process (`_helper_token`: the kernel reads the last writer's
-  audit token when asked, so the helper writes nothing before root's "go"),
-  and every read after must come from that same process. The helper serves
-  only a root socket. `sudo musegadget pair` must come from the account at
-  the screen. The helper only moves bytes: setup and pairing stay in Python.
+  into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
+  changes. Pairing opens it through LaunchServices (`open`), so macOS asks
+  about Bluetooth for that app (bundle id `musegadget.ble`, which
+  `install.sh --uninstall` resets). Its socket is in a directory only the user
+  can enter. The helper only moves bytes: setup and pairing stay in Python.
 - It advertises the name, the setup service and Generic Access only, taking
   turns every half second from one address: macOS puts a 128-bit service UUID
   in the advertisement and the name only in the scan response, which an iPhone

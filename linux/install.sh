@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Install the Linux Device SDK (on Linux, or as a LaunchDaemon on macOS).
+# Install the Linux Device SDK (on Linux, or in your own account on macOS).
 #
 #   curl -fsSL <url>/install.sh | bash
 #   bash install.sh [--from SOURCE] [--run-as USER] [--sdk-token TOKEN] [--yes] [--no-pair]
@@ -21,24 +21,28 @@
 #   bash install.sh --uninstall [--purge]
 #
 # Installs system packages (bringing ca-certificates up to date), a pinned and
-# checksum-verified uv, and musegadget into /opt/musegadget (/Library/musegadget on a Mac);
+# checksum-verified uv, and musegadget into /opt/musegadget;
 # sets BlueZ's GATT MTU for the Android app; installs and starts the
 # musegadget service; then opens Bluetooth pairing for the Muse app.
-# On macOS it installs the same way, as a LaunchDaemon: see macos_main.
+# On macOS it installs in your own account, with no sudo: see macos_main.
 
 set -euo pipefail
 
 UV_VERSION="0.9.9"
 PREFIX="/opt/musegadget"
-# A Mac's /opt can belong to another account (corp Macs, Homebrew); /Library is root's on every Mac.
-if [ "$(uname -s 2>/dev/null)" = Darwin ]; then PREFIX="/Library/musegadget"; fi
+STATE_DIR="/var/lib/musegadget"
+MUSEGADGET_CMD="sudo musegadget"
+# A Mac runs it in your own account (config.MACOS_HOME), the SDK token in your login Keychain.
+if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+    PREFIX="$HOME/Library/Application Support/musegadget" STATE_DIR="$HOME/Library/Application Support/musegadget/state"
+    MUSEGADGET_CMD=musegadget
+fi
 VENV="$PREFIX/venv"
 UNIT="/etc/systemd/system/musegadget.service"
-MACOS_DAEMON="/Library/LaunchDaemons/musegadget.plist"
-MACOS_LOG="/var/log/musegadget.log"
-MACOS_RUN_DIR="/var/run/musegadget"   # the service socket's directory (config.DEFAULT_SOCKET)
+MACOS_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
+MACOS_LOG="$HOME/Library/Logs/musegadget.log"
+MACOS_BIN="$HOME/.local/bin/musegadget"
 MACOS_CA_BUNDLE="/etc/ssl/cert.pem"
-STATE_DIR="/var/lib/musegadget"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
@@ -113,7 +117,7 @@ refuse_trust_store() {
         as_root dinitctl stop musegadget >/dev/null 2>&1 || true
     fi
     if [ "${DISTRO_FAMILY:-}" = macos ]; then
-        as_root launchctl bootout system/musegadget >/dev/null 2>&1 || true
+        launchctl bootout "gui/$(id -u)/musegadget" >/dev/null 2>&1 || true
     fi
     die_trust_store "$1 $(trust_store_fix "${2:-}")"
 }
@@ -143,7 +147,9 @@ Usage: install.sh [options]
                     in $STATE_DIR unless --purge is also given.
   -h, --help        Show this help.
 
-On macOS it installs a LaunchDaemon the same way; --proxy is Linux only.
+On macOS it installs in your own account, with no sudo, as a LaunchAgent: the
+SDK token goes into your login Keychain (it asks for it), and Muse's commands
+run as you. --run-as, --sdk-token and --proxy are Linux only.
 Your Muse lists the device under this computer's hostname.
 EOF
 }
@@ -988,25 +994,11 @@ st = os.lstat(sys.argv[1])
 sys.exit(not (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022))' "$1" </dev/null 2>/dev/null
 }
 
-# What a path is, its owner and its mode, for an error.
-describe_path() {
-    as_root "$SYSTEM_PYTHON" -I -c 'import grp, os, pwd, stat, sys
-st = os.lstat(sys.argv[1])
-def name(lookup, number):
-    try:
-        return "%s (%d)" % (lookup(number)[0], number)
-    except KeyError:
-        return str(number)
-kind = "a directory" if stat.S_ISDIR(st.st_mode) else "a symbolic link" if stat.S_ISLNK(st.st_mode) else "a file"
-print("%s owned by %s, group %s, mode %o" % (kind, name(pwd.getpwuid, st.st_uid), name(grp.getgrgid, st.st_gid),
-                                             stat.S_IMODE(st.st_mode)))' "$1" </dev/null 2>/dev/null
-}
-
 # Prints the first path under $1 that an account other than root could change.
 # uv makes the venv's .lock writable by everyone on purpose; it only holds a
 # lock, and nothing runs or reads it.
 first_unsafe_path() {
-    as_root find "$1" ! -type l ! -path "$VENV/.lock" \( ! -uid 0 -o -perm -020 -o -perm -002 \) -print -quit
+    as_root find "$1" ! -type l ! -path "$VENV/.lock" \( ! -uid 0 -o -perm /022 \) -print -quit
 }
 
 prepare_prefix() {
@@ -1014,7 +1006,7 @@ prepare_prefix() {
     for dir in "$(dirname "$PREFIX")" "$PREFIX" "$PREFIX/bin"; do
         if as_root test -e "$dir" || as_root test -L "$dir"; then
             root_only_dir "$dir" ||
-                die "$dir is $(describe_path "$dir"), but it must be a directory that only root can change: root runs what is installed under it. Fix its owner and mode, or remove $PREFIX with 'bash install.sh --uninstall', then run this installer again."
+                die "$dir must be a directory that only root can change. Fix its owner and mode, or remove $PREFIX with 'bash install.sh --uninstall', then run this installer again."
         else
             as_root install -d -o 0 -g 0 -m 0755 "$dir"
         fi
@@ -1611,14 +1603,14 @@ sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pai
             return
         fi
         if [ "$checked" != 3 ]; then
-            warn "couldn't check the saved pairing; 'sudo musegadget info' shows whether it's used."
+            warn "couldn't check the saved pairing; '$MUSEGADGET_CMD info' shows whether it's used."
             return
         fi
         say "The saved pairing can't be used; pair again."
         force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
+        say "Skipping pairing. Run '$MUSEGADGET_CMD pair${force:+ --force}' when you're ready."
         return
     fi
     cat <<EOF
@@ -1631,7 +1623,7 @@ Pair with your Muse:
 EOF
     if [ "${DISTRO_FAMILY:-}" = macos ]; then echo "If macOS asks, allow Muse Gadget to use Bluetooth."; fi
     as_root "$VENV/bin/musegadget" pair ${force:+--force} \
-        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
+        || warn "not paired. Run '$MUSEGADGET_CMD pair${force:+ --force}' to try again."
 }
 
 summary() {
@@ -1717,120 +1709,139 @@ uninstall() {
 
 # --- macOS -------------------------------------------------------------------
 
-# A Mac runs musegadget as Linux does: root runs it from $PREFIX, as a
-# LaunchDaemon, with its state in $STATE_DIR, and Muse's commands run as
-# --run-as. The Xcode Command Line Tools bring SYSTEM_PYTHON, git and the
-# compiler for the Bluetooth helper; pip, under the same trust store check
-# and CA bundle as uv, takes uv's place.
-# Whether /usr/local/bin/musegadget is the SDK's own link.
-sdk_link() { [ "$(as_root readlink /usr/local/bin/musegadget 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
+# A Mac runs musegadget in your own account, with no sudo: a LaunchAgent runs
+# it from $PREFIX while you're logged in, its state is in $STATE_DIR, its SDK
+# token in your login Keychain (config.save_sdk_token()), and Muse's commands
+# run as you. The Xcode Command Line Tools bring SYSTEM_PYTHON, git and the
+# compiler for the Bluetooth helper; pip, under the same trust store check and
+# CA bundle as uv, takes uv's place.
+# Whether $MACOS_BIN is the SDK's own link.
+sdk_link() { [ "$(readlink "$MACOS_BIN" 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
 
 macos_main() {
-    local new old attempt
+    local new old attempt agent
+    agent="gui/$(id -u)/musegadget"
+    [ "$(id -u)" -ne 0 ] || die "on a Mac, run this installer as yourself, without sudo."
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
-    as_root true || die "this installer needs sudo."
+    [ -z "$RUN_AS" ] || die "on a Mac, Muse's commands run as you: --run-as isn't supported."
+    [ -z "$SDK_TOKEN" ] || die "on a Mac, the installer asks for the SDK token and keeps it in your login Keychain: don't pass --sdk-token."
+    as_root() { "$@"; }   # everything here runs as you
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
-        as_root launchctl bootout system/musegadget 2>/dev/null || true
-        as_root rm -f -- "$MACOS_DAEMON"
-        as_root rm -rf -- "$PREFIX" "$MACOS_RUN_DIR"
-        # Only the SDK's own link: another program may have the name now.
-        if sdk_link; then as_root rm -f /usr/local/bin/musegadget; fi
+        launchctl bootout "$agent" 2>/dev/null || true
+        rm -f -- "$MACOS_AGENT" "$MACOS_LOG"
+        if sdk_link; then rm -f -- "$MACOS_BIN"; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
-            as_root rm -rf -- "$STATE_DIR" "$MACOS_LOG"
-            say "Removed the device identity and pairing too. Remove the device in the Muse app as well."
+            security delete-generic-password -s musegadget -a sdk_token >/dev/null 2>&1 || true
+            rm -rf -- "$PREFIX"
+            say "Removed the device identity, pairing and SDK token too. Remove the device in the Muse app as well."
         else
-            say "Kept the device identity and pairing in $STATE_DIR (use --purge to remove them)."
+            if [ -d "$PREFIX" ]; then find "$PREFIX" -mindepth 1 -maxdepth 1 ! -name state -exec rm -rf -- {} +; fi
+            say "Kept the device identity and pairing in $STATE_DIR, and the SDK token in your Keychain (use --purge to remove them)."
         fi
         return
     fi
     xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
     DISTRO_FAMILY=macos CA_BUNDLES=("$MACOS_CA_BUNDLE")
     resolve_source
-    prompt_sdk_token
-    if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
-        die "that SDK token is not valid; copy it again from gadgets.muse.ai."
+    if [ -e "$MACOS_BIN" ] || [ -L "$MACOS_BIN" ]; then
+        sdk_link || die "$MACOS_BIN is another program's; move it away, then run this installer again."
     fi
-    choose_account
-    if [ -e /usr/local/bin/musegadget ] || [ -L /usr/local/bin/musegadget ]; then
-        sdk_link || die "/usr/local/bin/musegadget is another program's; move it away, then run this installer again."
-    fi
-    prepare_prefix
+    mkdir -p -- "$PREFIX"
+    rm -rf -- "$PREFIX"/.uv.* "$NO_CA_DIR"
+    mkdir -- "$NO_CA_DIR"
     check_trust_store_before_downloads
 
     # Each install builds its own venv where it will run (pip writes that
     # path into the musegadget command); $VENV links to it once it works, so
     # a failed or interrupted install leaves the earlier one running.
     say "Installing musegadget from ${LOCAL_SOURCE:-$SOURCE}"
-    new="$(as_root mktemp -d "$PREFIX/venv-XXXXXX")"
-    as_root chmod 0755 "$new"
-    UV_TMP="$(as_root mktemp -d "$PREFIX/.uv.XXXXXX")"
+    new="$(mktemp -d "$PREFIX/venv-XXXXXX")"
+    UV_TMP="$(mktemp -d "$PREFIX/.uv.XXXXXX")"
     trap remove_uv_tmp EXIT
     if [ -n "$LOCAL_SOURCE" ]; then
         # As for uv: pip gets a link, with a name it can't misread.
-        as_root mkdir -m 0700 "$UV_TMP/source"
-        as_root ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME"
+        mkdir -m 0700 "$UV_TMP/source"
+        ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME"
     fi
-    # venv copies its scripts with the modes they have in the interpreter's own tree.
-    if ! { as_root "$SYSTEM_PYTHON" -I -m venv "$new" && as_root chmod -R go-w "$new" &&
+    if ! { "$SYSTEM_PYTHON" -I -m venv "$new" &&
         macos_pip "$new" --no-deps -- "${LOCAL_SOURCE:+$UV_TMP/source/$LOCAL_NAME}$SOURCE_URL" &&
         macos_pip "$new" --require-hashes --only-binary :all: \
             -r "$(data_dir "$new")/requirements.lock" -r "$(data_dir "$new")/requirements-macos.lock"; }; then
-        as_root rm -rf -- "$new"
+        rm -rf -- "$new"
         die "couldn't install musegadget from $SOURCE."
     fi
     remove_uv_tmp
     VENV="$new" check_trust_store
     # Through a link named for this venv: one an interrupted install leaves goes with the old venvs.
-    as_root "$SYSTEM_PYTHON" -I -c 'import os, sys
+    "$SYSTEM_PYTHON" -I -c 'import os, sys
 os.symlink(sys.argv[1], sys.argv[3])
 os.replace(sys.argv[3], sys.argv[2])' "${new##*/}" "$VENV" "$new.link"
-    as_root mkdir -p /usr/local/bin
-    as_root ln -sfn "$VENV/bin/musegadget" /usr/local/bin/musegadget
-    check_prefix
-    save_sdk_token
+    mkdir -p -- "${MACOS_BIN%/*}"
+    ln -sfn "$VENV/bin/musegadget" "$MACOS_BIN"
+    macos_sdk_token
 
-    say "Starting the musegadget LaunchDaemon"
-    "$SYSTEM_PYTHON" -I - "$VENV/bin/musegadget" "$RUN_AS" "$MACOS_LOG" <<'PLIST' | write_root_file 0644 "$MACOS_DAEMON"
-import plistlib, sys
-program, account, log = sys.argv[1:]
-sys.stdout.buffer.write(plistlib.dumps({
-    "Label": "musegadget", "ProgramArguments": [program, "run", "--run-as", account],
-    "RunAtLoad": True, "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}))
+    say "Starting the musegadget LaunchAgent"
+    mkdir -p -- "${MACOS_AGENT%/*}" "${MACOS_LOG%/*}"
+    "$SYSTEM_PYTHON" -I - "$VENV/bin/musegadget" "$MACOS_LOG" "$MACOS_AGENT" <<'PLIST'
+import os, plistlib, sys
+program, log, agent = sys.argv[1:]
+with open(agent + ".new", "wb") as f:
+    plistlib.dump({"Label": "musegadget", "ProgramArguments": [program, "run"], "RunAtLoad": True,
+                   "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}, f)
+os.replace(agent + ".new", agent)
 PLIST
-    # The identity, made now: the daemon and pairing would otherwise both make it at once.
-    as_root "$VENV/bin/musegadget" info >/dev/null
-    as_root launchctl bootout system/musegadget 2>/dev/null || true
+    # The identity, made now: the agent and pairing would otherwise both make it at once.
+    "$VENV/bin/musegadget" info >/dev/null
+    launchctl bootout "$agent" 2>/dev/null || true
     # launchd can still be letting go of the old one for a moment.
     for attempt in 1 2 3 4 5; do
-        if as_root launchctl bootstrap system "$MACOS_DAEMON" 2>/dev/null; then break; fi
-        [ "$attempt" -lt 5 ] || die "couldn't start the musegadget LaunchDaemon."
+        if launchctl bootstrap "gui/$(id -u)" "$MACOS_AGENT" 2>/dev/null; then break; fi
+        [ "$attempt" -lt 5 ] || die "couldn't start the musegadget LaunchAgent."
         sleep 1
     done
     # Only now, with nothing running from them.
     for old in "$PREFIX"/venv-*; do
-        if [ "$old" != "$new" ]; then as_root rm -rf -- "$old"; fi
+        if [ "$old" != "$new" ]; then rm -rf -- "$old"; fi
     done
     pair
     echo
-    as_root "$VENV/bin/musegadget" info
+    "$VENV/bin/musegadget" info
     cat <<EOF
 
-Service:   sudo launchctl print system/musegadget
-Logs:      sudo tail -f $MACOS_LOG
+Service:   launchctl print $agent
+Logs:      tail -f ~/Library/Logs/musegadget.log
+Command:   $MACOS_BIN (add ~/.local/bin to your PATH to type just musegadget)
 Remove:    bash install.sh --uninstall
 EOF
 }
 
-# pip as root's uv runs (run_uv): from /, in the installer's work directory,
-# with none of the caller's environment, PyPI as its index, and only the CA
-# bundle check_trust_store_before_downloads checked, for pip and for git.
+# The SDK token, into your login Keychain: typed at a hidden prompt, it goes
+# there through config.save_sdk_token(), never on a command line or in a file.
+macos_sdk_token() {
+    if "$VENV/bin/python" -I -c 'from musegadget import config; exit(not config.sdk_token())' 2>/dev/null; then
+        say "Using the SDK token in your login Keychain."
+    elif [ "$ASSUME_YES" != 1 ] && { : </dev/tty; } 2>/dev/null; then
+        "$VENV/bin/python" -I -c 'import getpass, sys
+from musegadget import config
+try:
+    config.save_sdk_token(getpass.getpass("Muse SDK token from gadgets.muse.ai (mgst_...; input hidden): ").strip())
+except (OSError, ValueError) as exc:
+    sys.exit(f"error: {exc}")' || warn "no SDK token saved; run this installer again to add it."
+    else
+        say "No SDK token yet: get one at gadgets.muse.ai and run this installer again in a terminal."
+    fi
+}
+
+# pip as the Linux installer runs uv (run_uv): from /, in the installer's work
+# directory, with none of the caller's environment, PyPI as its index, and only
+# the CA bundle check_trust_store_before_downloads checked, for pip and for git.
 # $1 is the venv.
 macos_pip() (
     cd /
-    as_root env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${UV_TMP:?pip has no work directory}" TMPDIR="$UV_TMP" \
-        PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL=https://pypi.org/simple PIP_NO_CACHE_DIR=1 PIP_ROOT_USER_ACTION=ignore \
+    env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${UV_TMP:?pip has no work directory}" TMPDIR="$UV_TMP" \
+        PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL=https://pypi.org/simple PIP_NO_CACHE_DIR=1 \
         PIP_CERT="${CA_FILE:?the trust store is not checked}" SSL_CERT_FILE="$CA_FILE" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
         "$1/bin/python" -I -m pip install --quiet --disable-pip-version-check "${@:2}"

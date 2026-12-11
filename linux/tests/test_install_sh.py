@@ -28,7 +28,6 @@ import base64
 import datetime
 import hashlib
 import io
-import json
 import os
 import plistlib
 import pty
@@ -51,7 +50,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
-from musegadget import ble_macos, tls
+from musegadget import tls
 
 INSTALL_SH = Path(__file__).resolve().parents[1] / "install.sh"
 TARGET = "x86_64-unknown-linux-gnu"
@@ -2353,19 +2352,23 @@ def toy_musegadget(tmp_path, log):
     return wheel
 
 
-def run_mac(env, tmp_path, args, *, before="", after="", launchctl='echo "$*" >> /mnt/marks/launchctl'):
-    """Runs install.sh's main() on a Mac, as root in the namespace, with an
-    empty /mnt (holding the prefix, state and LaunchDaemons) and
-    /usr/local/bin, and no network. /opt stays as it is: this test's Python
-    may live there. That Python, with a clean trust store of its own, is the
-    system Python; it makes real venvs, and pip installs ``--from`` into
-    them. launchctl, tccutil and the toy musegadget note how they ran in
-    /mnt/marks; ``after`` runs once main returns."""
-    work = env["work"]
+def run_mac(tmp_path, args, *, before="", after="", launchctl='echo "$*" >> "$MARKS/launchctl"'):
+    """Runs install.sh's main() as a Mac's user does, with HOME in tmp_path and no network: uname says
+    Darwin, launchctl and tccutil note how they ran in $MARKS, security keeps one Keychain item there, and
+    sudo notes it was asked and fails. This test's Python, with a clean trust store of its own, is the
+    system Python; it makes real venvs, and pip installs ``--from`` into them. ``after`` runs once main
+    returns."""
+    home, marks, bin_dir = tmp_path / "home", tmp_path / "marks", tmp_path / "bin"
+    for directory in (home, marks, bin_dir):
+        directory.mkdir(exist_ok=True)
     for name, body in (("uname", "echo Darwin"), ("xcode-select", "echo /Library/Developer/CommandLineTools"),
-                       ("launchctl", launchctl), ("tccutil", 'echo "$*" >> /mnt/marks/tccutil')):
-        (work / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
-        (work / "bin" / name).chmod(0o755)
+                       ("launchctl", launchctl), ("tccutil", 'echo "$*" >> "$MARKS/tccutil"'),
+                       ("sudo", 'echo "$*" >> "$MARKS/sudo"; exit 1'),
+                       ("security", 'echo "$*" >> "$MARKS/security"\ncase "$1" in\n'
+                                    '  delete-generic-password) rm -f "$MARKS/item" ;;\n'
+                                    '  find-generic-password) [ -f "$MARKS/item" ] ;;\nesac')):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
     python = tmp_path / "python3"
     python.write_text(
         f"#!/bin/sh\nexport SSL_CERT_FILE={shlex.quote(str(bundle(tmp_path, 'cert.pem', self_signed_ca('Mac'))))}\n"
@@ -2373,17 +2376,11 @@ def run_mac(env, tmp_path, args, *, before="", after="", launchctl='echo "$*" >>
     python.chmod(0o755)
     script = f"""
 set -u
-mount -t tmpfs -o mode=1777 tmpfs /mnt
-mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
-install -d -m 1777 /mnt/marks
-install -d /mnt/LaunchDaemons
+export HOME={shlex.quote(str(home))} MARKS={shlex.quote(str(marks))} PATH={shlex.quote(str(bin_dir))}:"$PATH"
 (
-export PATH="{work}/bin:$PATH" TMPDIR="{work}/tmp"
 unset PYTHONPATH
 source "{INSTALL_SH}"
-show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
-SYSTEM_PYTHON={python} PREFIX={MAC_PREFIX} VENV={MAC_PREFIX}/venv NO_CA_DIR={MAC_PREFIX}/no-ca-dir STATE_DIR=/mnt/state
-MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle MACOS_RUN_DIR=/mnt/run-musegadget
+SYSTEM_PYTHON={python} MACOS_CA_BUNDLE={tmp_path}/no-such-bundle
 {before}
 # As the installer runs: errexit stays on inside main (a && after it would turn it off).
 set +e
@@ -2392,87 +2389,85 @@ set +e
 set -e
 {after}
 )
-for f in /mnt/marks/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
+for f in "$MARKS"/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
 """
-    return subprocess.run(NAMESPACE + ["bash", "-c", script], capture_output=True, text=True, timeout=300)
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300)
 
 
-MAC_PREFIX = "/mnt/Library/musegadget"
-DAEMON = "/mnt/LaunchDaemons/musegadget.plist"
-# Prints the LaunchDaemon, then runs its program as launchd would (without "run": the toy notes it).
-RUN_DAEMON = f"""
-python3 -c 'import json, plistlib, sys; print("daemon", json.dumps(plistlib.load(open(sys.argv[1], "rb"))))' {DAEMON}
-"$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"][0])' {DAEMON})" run \
-    && echo "daemon program ran"
-show {DAEMON} /mnt/state/sdk_token {MAC_PREFIX}/venv /usr/local/bin/musegadget
+MAC_HOME = "Library/Application Support/musegadget"   # under HOME
+needs_a_user = pytest.mark.skipif(os.geteuid() == 0, reason="a Mac installs in a user's own account")
+# Runs the LaunchAgent's program as launchd would (without "run": the toy notes it).
+RUN_AGENT = """
+"$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"][0])' \
+    "$HOME/Library/LaunchAgents/musegadget.plist")" run && echo "agent program ran"
 """
 
 
-def daemon_of(result):
-    line = next(line for line in result.stdout.splitlines() if line.startswith("daemon {"))
-    return json.loads(line.split(" ", 1)[1])
-
-
-@needs_namespace
-def test_a_mac_gets_a_root_launch_daemon_that_runs_commands_as_the_chosen_account(env, tmp_path):
-    token = "mgst_" + "A" * 42 + "w"
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--run-as", "nobody", "--from", str(wheel), "--sdk-token", token],
-                     after=RUN_DAEMON)
+@needs_a_user
+def test_a_mac_installs_in_the_users_own_account_as_a_launch_agent_with_no_sudo(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--from", str(wheel)], after=RUN_AGENT)
+    home = tmp_path / "home"
+    program, log = f"{home}/{MAC_HOME}/venv/bin/musegadget", f"{home}/Library/Logs/musegadget.log"
 
     assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
-    assert daemon_of(result)["ProgramArguments"] == [f"{MAC_PREFIX}/venv/bin/musegadget", "run", "--run-as", "nobody"]
-    assert daemon_of(result)["KeepAlive"] and daemon_of(result)["RunAtLoad"]
-    assert stat_of(result.stdout, DAEMON)["uid"] == "0" and stat_of(result.stdout, DAEMON)["mode"] == "644"
-    token_file = stat_of(result.stdout, "/mnt/state/sdk_token")
-    assert token_file["uid"] == "0" and token_file["mode"] == "600"
-    assert stat_of(result.stdout, f"{MAC_PREFIX}/venv")["type"] == "symbolic link"
-    assert stat_of(result.stdout, "/usr/local/bin/musegadget")["type"] == "symbolic link"
-    assert f"bootstrap system {DAEMON}" in ran(result, "launchctl")
-    # The identity is made once, before the daemon and pairing could both make it.
+    with open(home / "Library/LaunchAgents/musegadget.plist", "rb") as f:
+        assert plistlib.load(f) == {"Label": "musegadget", "ProgramArguments": [program, "run"], "RunAtLoad": True,
+                                    "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}
+    assert f"bootstrap gui/{os.getuid()} {home}/Library/LaunchAgents/musegadget.plist" in ran(result, "launchctl")
+    assert os.readlink(home / ".local/bin/musegadget") == program
+    # The identity is made once, before the agent and pairing could both make it.
     assert ran(result, "musegadget") == ["musegadget info", "musegadget pair", "musegadget info", "musegadget run"]
-    assert "daemon program ran" in result.stdout
+    assert "agent program ran" in result.stdout and ran(result, "sudo") == []
 
 
-@needs_namespace
-def test_a_mac_reinstall_waits_for_launchd_to_let_go_of_the_old_daemon(env, tmp_path):
+@needs_a_user
+def test_a_mac_is_never_handed_the_sdk_token_on_a_command_line(tmp_path):
+    token = "mgst_" + "A" * 42 + "w"
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--sdk-token", token, "--from", str(wheel)])
+    assert "not installed" in result.stdout and "don't pass --sdk-token" in result.stderr
+    assert not (tmp_path / "home" / MAC_HOME).exists()
+
+
+@needs_a_user
+def test_a_mac_reinstall_waits_for_launchd_to_let_go_of_the_old_agent(tmp_path):
     # The first bootstrap fails as launchd does while it still holds the job it was told to boot out.
-    launchctl = ('echo "$*" >> /mnt/marks/launchctl\n'
-                 'if [ "$1" = bootstrap ] && [ ! -e /mnt/once ]; then touch /mnt/once; exit 5; fi')
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
-                     launchctl=launchctl)
+    launchctl = ('echo "$*" >> "$MARKS/launchctl"\n'
+                 'if [ "$1" = bootstrap ] && [ ! -e "$MARKS/.once" ]; then touch "$MARKS/.once"; exit 5; fi')
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], launchctl=launchctl)
     assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
     assert [call.split()[0] for call in ran(result, "launchctl")] == ["bootout", "bootstrap", "bootstrap"]
 
 
-@needs_namespace
-def test_root_pip_on_a_mac_takes_nothing_from_the_callers_environment(env, tmp_path):
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
-                     before="export PIP_TARGET=/mnt/pip-target PIP_INDEX_URL=http://127.0.0.1:9/simple",
-                     after="[ -e /mnt/pip-target ] && echo 'pip took the caller environment'")
+@needs_a_user
+def test_pip_on_a_mac_takes_nothing_from_the_callers_environment(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)],
+                     before='export PIP_TARGET="$HOME/pip-target" PIP_INDEX_URL=http://127.0.0.1:9/simple',
+                     after='[ -e "$HOME/pip-target" ] && echo "pip took the caller environment"')
     assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
     assert "pip took the caller environment" not in result.stdout
 
 
-@needs_namespace
-def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(env, tmp_path):
+@needs_a_user
+def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(tmp_path):
     broken = tmp_path / "broken" / "musegadget-0.1.0-py3-none-any.whl"
     broken.parent.mkdir()
     broken.write_bytes(b"not a wheel")
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
-set +e; (set -e; main --yes --no-pair --run-as nobody --from {shlex.quote(str(broken))}); [ $? = 0 ] || echo "broken not installed"; set -e
-echo "venvs: $(ls -d {MAC_PREFIX}/venv-* | wc -l)"
-{RUN_DAEMON}""")
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], after=f"""
+set +e; (set -e; main --yes --no-pair --from {shlex.quote(str(broken))}); [ $? = 0 ] || echo "broken not installed"; set -e
+echo "venvs: $(ls -d "$HOME/{MAC_HOME}"/venv-* | wc -l | tr -d ' ')"
+{RUN_AGENT}""")
 
     assert "installed" in result.stdout.splitlines() and "broken not installed" in result.stdout
-    assert "venvs: 1" in result.stdout and "daemon program ran" in result.stdout
+    assert "venvs: 1" in result.stdout and "agent program ran" in result.stdout
 
 
-@needs_namespace
-def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(env, tmp_path):
+@needs_a_user
+def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(tmp_path):
     # pip reads "lab/sdk[x]" as lab/sdk with the extra x. Its sibling lab/sdk must not be what gets built.
     backend = ("import os, shutil\n"
                "def build_wheel(directory, *args, **kwargs):\n"
@@ -2482,94 +2477,57 @@ def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_pat
     for folder in (named, sibling):
         folder.mkdir(parents=True)
         (folder / "pyproject.toml").write_text(project)
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
     shutil.copy(wheel, named)
     (named / "backend.py").write_text(backend.format(
         "shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), {0!r}), directory); return {0!r}"
         .format(wheel.name)))
     (sibling / "backend.py").write_text(backend.format(
-        "open('/mnt/marks/sibling', 'w').close(); raise SystemExit('built the sibling')"))
+        f"open({str(tmp_path / 'marks' / 'sibling')!r}, 'w').close(); raise SystemExit('built the sibling')"))
 
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(named)])
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(named)])
     assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
     assert not ran(result, "sibling") and ran(result, "musegadget") == ["musegadget info"] * 2
 
 
-@needs_namespace
-def test_a_mac_install_refuses_what_linux_refuses_before_downloading(env, tmp_path):
-    result = run_mac(env, tmp_path, ["--yes", "--run-as", "nobody", "--from", "musegadget==0.1.0"],
-                     after=f"[ -e {MAC_PREFIX} ] && echo 'prefix made'")
-    assert "not installed" in result.stdout and "prefix made" not in result.stdout
+@needs_a_user
+def test_a_mac_install_refuses_what_linux_refuses_before_downloading(tmp_path):
+    result = run_mac(tmp_path, ["--yes", "--from", "musegadget==0.1.0"])
+    assert "not installed" in result.stdout and not (tmp_path / "home" / MAC_HOME).exists()
     assert "--from takes a local linux/ checkout" in result.stderr
 
 
-@needs_namespace
-def test_a_mac_install_leaves_another_programs_musegadget_command_alone(env, tmp_path):
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
-                     before="printf '#!/bin/sh\\necho theirs\\n' > /usr/local/bin/musegadget",
-                     after=f"""[ "$(/bin/sh /usr/local/bin/musegadget)" = theirs ] && echo "theirs kept"
-ls -d {MAC_PREFIX}/venv-* 2>/dev/null || echo 'nothing installed'""")
+@needs_a_user
+def test_a_mac_install_leaves_another_programs_musegadget_command_alone(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)],
+                     before='mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\\necho theirs\\n" > "$HOME/.local/bin/musegadget"')
     assert "not installed" in result.stdout and "another program's" in result.stderr
-    assert "theirs kept" in result.stdout and "nothing installed" in result.stdout
+    assert (tmp_path / "home/.local/bin/musegadget").read_text() == "#!/bin/sh\necho theirs\n"
+    assert not list((tmp_path / "home" / MAC_HOME).glob("venv*"))
 
 
-def as_a_mac(tmp_path, steps):
-    """Runs install.sh's ``steps`` as on a Mac, where as_root only notes each root command (returned) and finds
-    only /opt, which belongs to another account, as on corp Macs."""
-    log = tmp_path / "as-root"
-    script = f"""uname() {{ echo Darwin; }}
-source "{INSTALL_SH}"
-as_root() {{ echo "$*" >> {shlex.quote(str(log))}; case "$*" in "test -e /opt") return 0 ;; test*) return 1 ;; esac; }}
-root_only_dir() {{ [ "$1" != /opt ]; }}
-tccutil() {{ :; }}
-{steps}"""
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
-    return result, log.read_text().splitlines() if log.exists() else []
+@needs_a_user
+def test_removing_musegadget_from_a_mac_keeps_the_device_and_purge_forgets_it_with_no_sudo(tmp_path):
+    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
+    home, prefix = tmp_path / "home", tmp_path / "home" / MAC_HOME
+    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], after=f"""
+mkdir -p "$HOME/{MAC_HOME}/state" "$HOME/{MAC_HOME}/run" && echo {{}} > "$HOME/{MAC_HOME}/state/identity.json"
+touch "$MARKS/item"   # the SDK token in the Keychain
+set +e; (set -e; main --uninstall); [ $? = 0 ] && echo "uninstalled"
+ls -A "$HOME/{MAC_HOME}" | tr '\\n' ' ' | sed 's/^/left: /'; echo
+[ -e "$MARKS/item" ] && echo "token kept"
+ln -s /bin/true "$HOME/.local/bin/musegadget"   # someone else's, now
+(set -e; main --uninstall --purge); [ $? = 0 ] && echo "purged"; set -e""")
 
-
-def test_a_mac_whose_opt_belongs_to_another_account_installs_into_a_root_only_prefix(tmp_path):
-    result, as_root = as_a_mac(tmp_path, 'prepare_prefix && echo prepared')
-    assert "prepared" in result.stdout, result.stderr
-    made = [line.split()[-1] for line in as_root if line.startswith("install -d ")]
-    # The Bluetooth helper is built in the prefix the installer made root's.
-    assert str(ble_macos.APP_DIR) in made and not any(path.startswith("/opt") for path in made)
-
-
-def test_removing_musegadget_from_a_mac_removes_its_prefix_and_socket_directory(tmp_path):
-    result, as_root = as_a_mac(tmp_path, "main --uninstall")
-    assert result.returncode == 0, result.stderr
-    assert f"rm -rf -- {ble_macos.APP_DIR} /var/run/musegadget" in as_root
-
-
-@needs_namespace
-def test_a_mac_install_refuses_a_prefix_parent_another_account_owns_and_says_why(env, tmp_path):
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    parent = os.path.dirname(MAC_PREFIX)
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
-                     before=f"install -d -o {OTHER_UID} -g {OTHER_UID} -m 0755 {parent}",
-                     after=f"[ -e {MAC_PREFIX} ] && echo 'prefix made'")
-    assert "not installed" in result.stdout and "prefix made" not in result.stdout
-    assert re.search(rf"{parent} is a directory owned by (\S+ \()?{OTHER_UID}\)?, group .*, mode 755, but it must be "
-                     r"a directory that only root can change: root runs what is installed under it", result.stderr), \
-        result.stderr
-
-
-@needs_namespace
-def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(env, tmp_path):
-    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
-    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
-install -d -m 0700 /mnt/state
-ln -sfn /bin/true /usr/local/bin/musegadget   # someone else's, now
-set +e; (set -e; main --uninstall); [ $? = 0 ] && [ -d /mnt/state ] && echo "state kept"; set -e
-[ "$(readlink /usr/local/bin/musegadget)" = /bin/true ] && echo "theirs kept" && rm /usr/local/bin/musegadget
-for path in {MAC_PREFIX} /usr/local/bin/musegadget {DAEMON}; do [ -e "$path" ] && echo "left $path"; done || true
-set +e; (set -e; main --uninstall --purge); [ $? = 0 ] && [ ! -e /mnt/state ] && echo "state gone"; set -e
-""")
-    assert "bootout system/musegadget" in ran(result, "launchctl")
-    assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil")
-    assert "state kept" in result.stdout and "state gone" in result.stdout and "theirs kept" in result.stdout
-    assert "left " not in result.stdout
+    assert "uninstalled" in result.stdout and "left: state " in result.stdout and "token kept" in result.stdout
+    assert "purged" in result.stdout and not prefix.exists() and not (tmp_path / "marks/item").exists()
+    assert not (home / "Library/LaunchAgents/musegadget.plist").exists()
+    assert not (home / "Library/Logs/musegadget.log").exists()
+    assert os.readlink(home / ".local/bin/musegadget") == "/bin/true"   # theirs, left alone
+    assert f"bootout gui/{os.getuid()}/musegadget" in ran(result, "launchctl")
+    assert "delete-generic-password -s musegadget -a sdk_token" in ran(result, "security")
+    assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil") and ran(result, "sudo") == []
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's Python has no cryptography until musegadget brings it")

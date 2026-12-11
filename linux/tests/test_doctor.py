@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Literal
@@ -255,16 +256,16 @@ def test_bluetooth_execution_errors_are_reported(
 @pytest.mark.parametrize("code,output,status", [(0, "\tstate = running\n", "OK"),
                                               (0, "\tstate = not running\n", "FAIL"),
                                               (113, "", "FAIL")])
-def test_mac_service_is_the_launch_daemon(
+def test_mac_service_is_the_users_launch_agent(
     monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
 ) -> None:
     run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, output, "secret"))
     monkeypatch.setattr(doctor.subprocess, "run", run)
-    result: doctor.CheckResult = doctor.check_launch_daemon()
+    result: doctor.CheckResult = doctor.check_launch_agent()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
     assert run.call_args.args[0][:2] == ["launchctl", "print"]
-    assert run.call_args.args[0][2] == "system/musegadget"
+    assert run.call_args.args[0][2] == f"gui/{os.getuid()}/musegadget"
 
 
 def test_a_mac_without_the_command_line_tools_is_warned_it_cant_pair(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -274,7 +275,7 @@ def test_a_mac_without_the_command_line_tools_is_warned_it_cant_pair(monkeypatch
     assert "xcode-select --install" in result["hint"]
 
 
-def test_doctor_on_a_mac_checks_the_launch_daemon_and_build_tools(
+def test_doctor_on_a_mac_checks_the_launch_agent_and_build_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Darwin"))

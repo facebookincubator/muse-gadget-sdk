@@ -400,15 +400,14 @@ class Service:
         name the user gave their Muse, read once per connection, or null
         until it is known.
         """
-        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        # On a Mac it runs as the user, in a directory of the user's alone.
+        path.parent.mkdir(mode=0o700 if sys.platform == "darwin" else 0o755, parents=True, exist_ok=True)
         if path.exists():
             path.unlink()
         server = await asyncio.start_unix_server(self._handle_local, str(path),
                                                  limit=MAX_LOCAL_REQUEST)
         if os.geteuid() == 0:
-            # A Mac's accounts share one primary group (staff), so there it's the account's, with group wheel.
-            account = self.executor.account
-            os.chown(path, *((account.uid, 0) if sys.platform == "darwin" else (0, account.gid)))
+            os.chown(path, 0, self.executor.account.gid)
         os.chmod(path, 0o660)
         log.info("accepting messages on %s", path)
         return server

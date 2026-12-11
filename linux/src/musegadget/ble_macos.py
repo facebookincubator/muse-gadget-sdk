@@ -17,10 +17,10 @@
 The macOS counterpart of ``ble_server.py``, with the same interface. macOS
 gives Bluetooth to an app, so the radio side is a small one,
 ``data/ble_helper.swift``: built on first use with the Xcode Command Line
-Tools and opened through LaunchServices as the account at the screen, which
-makes it the app macOS asks about ("Muse Gadget" would like to use
-Bluetooth) however pairing was started. It talks to this process, which
-runs as root as on Linux, over a Unix socket in a directory of its own.
+Tools and opened through LaunchServices, which makes it the app macOS asks
+about ("Muse Gadget" would like to use Bluetooth) however pairing was
+started. It talks to this process, which runs in the same account, over a
+Unix socket in a directory only that account can enter.
 
 What CoreBluetooth does differently: the advertisement has only the name and
 the setup service (no manufacturer data, which the apps read as an unpaired
@@ -31,12 +31,10 @@ phone, so ``disconnect`` resets the setup session instead.
 from __future__ import annotations
 
 import base64
-import ctypes
 import hashlib
 import logging
 import os
 import plistlib
-import select
 import shutil
 import socket
 import subprocess
@@ -46,18 +44,18 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from musegadget import config
 from musegadget.ble_framing import CHUNK_STAGGER_S, DEFAULT_ATT_MTU
 
 log = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).parent / "data" / "ble_helper.swift"
-APP_DIR = Path("/Library/musegadget")   # install.sh's PREFIX on a Mac, which only root can change
+APP_DIR = config.MACOS_HOME   # install.sh's PREFIX on a Mac
 APP_NAME = "Muse Gadget"
 BUNDLE_ID = "musegadget.ble"
 EXECUTABLE = "musegadget-ble"
 # For LaunchServices to start the helper; the Bluetooth prompt comes after it connects.
 START_TIMEOUT_S = 30
-MAX_REFUSED = 8   # connections from other programs before setup gives up
 REFUSED = {
     "unauthorized": "macOS doesn't let Muse Gadget use Bluetooth. Allow it in System Settings > "
                     "Privacy & Security > Bluetooth, then pair again",
@@ -67,35 +65,6 @@ REFUSED = {
 
 class _Fatal(Exception):
     pass
-
-
-def _peer(link: socket.socket) -> bytes:
-    """The audit token of the process that last wrote to ``link``, read when asked."""
-    try:
-        return link.getsockopt(0, 6, 32)   # SOL_LOCAL, LOCAL_PEERTOKEN
-    except OSError:
-        return b""
-
-
-def _helper_token(link: socket.socket, app: Path) -> bytes | None:
-    """The audit token of the helper app's own process, if that is what connected.
-
-    The kernel reads the token from the socket's last writer when asked, so a
-    program could write and then exec the helper: the helper writes nothing
-    before root's "go", and anything sent earlier means someone else. Every
-    read after must come from this very process (its pid and pid version), so
-    a child the program kept the socket in, or another exec, is caught."""
-    token = _peer(link)
-    try:
-        path = ctypes.create_string_buffer(4096)
-        size = ctypes.CDLL(None).proc_pidpath_audittoken(
-            ctypes.byref((ctypes.c_char * 32).from_buffer_copy(token)), path, ctypes.c_uint32(len(path)))
-    except (AttributeError, ValueError):
-        return None
-    # The kernel's path is already resolved: compared as it is, never resolved again, so the
-    # caller can't swap a directory of its own for a link while the check runs.
-    helper = size > 0 and os.fsdecode(path.value) == os.path.realpath(app / "Contents" / "MacOS" / EXECUTABLE)
-    return token if helper and not select.select([link], [], [], 0)[0] else None
 
 
 def helper_app() -> Path:
@@ -109,15 +78,6 @@ def helper_app() -> Path:
     except (OSError, plistlib.InvalidFileException):
         pass
     log.info("building the Bluetooth helper app")
-    # The account at the screen opens it, so it's readable whatever umask root has.
-    umask = os.umask(0o022)
-    try:
-        return _build(app, version)
-    finally:
-        os.umask(umask)
-
-
-def _build(app: Path, version: str) -> Path:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=APP_DIR) as tmp:
         built = Path(tmp) / app.name
@@ -139,7 +99,7 @@ def _build(app: Path, version: str) -> Path:
             # Ad hoc, for this Mac; the hardened runtime keeps other code out of the app macOS lets use Bluetooth.
             ["codesign", "--force", "--sign", "-", "--options", "runtime", str(built)],
         ):
-            # Its caches stay in tmp, not in the home folder sudo kept.
+            # Its caches stay in tmp.
             result = subprocess.run(command, capture_output=True, text=True, errors="replace",
                                     env={**os.environ, "HOME": tmp, "TMPDIR": tmp})
             if result.returncode:
@@ -215,31 +175,17 @@ class BleServer:
 
     def _serve(self) -> None:
         app = helper_app()
-        # macOS asks the account at the screen about Bluetooth, so root opens the helper as it.
-        user = os.stat("/dev/console").st_uid if os.geteuid() == 0 else None
-        if user == 0:
-            raise _Fatal("log in to this Mac's desktop, then pair again: macOS asks the account there "
-                         "to allow Bluetooth")
-        if user and os.environ.get("SUDO_UID", str(user)) != str(user):
-            raise _Fatal("pair from the account logged in at this Mac's screen: the helper runs as it")
-        as_user = ["launchctl", "asuser", str(user), "sudo", "-u", f"#{user}"] if user else []
-        with tempfile.TemporaryDirectory(prefix="musegadget-", dir="/tmp") as tmp, \
+        # The default temporary directory is this account's alone, and so is the one made in it.
+        with tempfile.TemporaryDirectory(prefix="musegadget-") as tmp, \
                 socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             path = os.path.join(tmp, "ble")
             listener.bind(path)
-            if as_user:
-                # The directory stays root's (0711 lets the account reach the socket it alone owns).
-                os.chown(path, user, -1, follow_symlinks=False)
-                os.chmod(path, 0o600)
-                os.chmod(tmp, 0o711)
-            listener.listen(8)   # room for the helper behind anything else that connects first
+            listener.listen(1)
             listener.settimeout(1)
             log.info("starting Bluetooth; if macOS asks, allow %s to use it", APP_NAME)
-            opener = subprocess.Popen(
-                as_user + ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            )
-            link, token = self._accept(listener, opener, app if as_user else None)
+            opener = subprocess.Popen(["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            link = self._accept(listener, opener)
         if link is None:
             return
         try:
@@ -248,8 +194,6 @@ class BleServer:
                     self._link = link
                 pending = b""
                 while not self._stopped.is_set() and (data := link.recv(65536)):
-                    if token and _peer(link) != token:
-                        raise _Fatal("a program other than the Bluetooth helper wrote to its socket")
                     *lines, pending = (pending + data).split(b"\n")
                     if len(pending) > 65536:
                         raise _Fatal("the Bluetooth helper sent an overlong line")
@@ -264,30 +208,17 @@ class BleServer:
             except subprocess.TimeoutExpired:
                 pass
 
-    def _accept(self, listener: socket.socket, opener: subprocess.Popen,
-                helper: Path | None) -> tuple[socket.socket | None, bytes | None]:
-        # As root, only the helper itself: another of the account's programs could otherwise speak for it.
+    def _accept(self, listener: socket.socket, opener: subprocess.Popen) -> socket.socket | None:
         deadline = time.monotonic() + START_TIMEOUT_S
-        refused = 0
         while not self._stopped.is_set():
-            if opener.poll() is not None:
-                raise _Fatal(f"the Bluetooth helper didn't start (open exit {opener.returncode})")
-            if refused >= MAX_REFUSED:
-                raise _Fatal("other programs keep connecting to the Bluetooth helper's socket")
-            if time.monotonic() > deadline:
-                raise _Fatal("the Bluetooth helper didn't start in time")
             try:
-                link = listener.accept()[0]
+                return listener.accept()[0]
             except socket.timeout:
-                continue
-            token = _helper_token(link, helper) if helper else None
-            if helper is None or token:
-                link.sendall(b"go\n")
-                return link, token
-            log.warning("refused a connection from a program other than the Bluetooth helper")
-            link.close()
-            refused += 1
-        return None, None
+                if opener.poll() is not None:
+                    raise _Fatal(f"the Bluetooth helper didn't start (open exit {opener.returncode})")
+                if time.monotonic() > deadline:
+                    raise _Fatal("the Bluetooth helper didn't start in time")
+        return None
 
     def _reset(self, session: int | None = None) -> None:
         with self._session_lock:
