@@ -52,8 +52,8 @@ def pol():
 
 @pytest.fixture
 def root_service(monkeypatch):
-    # The install check judges the command account as a root service would,
-    # which switches to it; tests that check another account need that.
+    # The install check is for a root service, which switches to the
+    # command account; tests of it pretend to be one.
     monkeypatch.setattr(os, "geteuid", lambda: 0)
 
 
@@ -490,10 +490,26 @@ def test_a_guard_built_for_another_home_is_refused(guard, tmp_path):
         _service(mixed)
 
 
-def test_a_guarded_service_built_in_code_checks_the_install(guard):
+def test_a_guarded_service_built_in_code_checks_the_install(guard, root_service):
     # From this checkout, which the command account (the test's own) owns.
     with pytest.raises(ValueError, match="can be changed by"):
         _service(guard, evaluate=None)
+
+
+def test_a_service_not_run_as_root_skips_the_install_check_and_says_so(guard, monkeypatch,
+                                                                       caplog):
+    from musegadget.executor import Account, Executor
+
+    # Not root, so it runs as the command account itself, which could change
+    # the guard's files anyway: the check would protect nothing.
+    monkeypatch.setattr(os, "geteuid", lambda: 4242)
+    monkeypatch.setattr("command_guard.service.install_problems",
+                        lambda account, path=None: pytest.fail("install check made"))
+    me = Account("guard-test-self", 4242, 4242, guard.home)
+    with caplog.at_level("WARNING", logger="command_guard"):
+        service = GuardedService(identity=object(), executor=Executor(me), guard=guard)
+    assert service._evaluate is not None
+    assert "install check needs a root service" in caplog.text
 
 
 def test_the_install_check_follows_the_interpreter_as_launched(tmp_path, monkeypatch, root_service):
@@ -768,25 +784,6 @@ def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypat
     assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
 
 
-def test_a_service_not_run_as_root_is_judged_with_its_own_groups(tmp_path, monkeypatch):
-    from musegadget.executor import Account
-
-    from command_guard.service import install_problems
-
-    kept = tmp_path / "kept"
-    kept.mkdir()
-    policy = kept / "policy.json"
-    policy.write_text("{}")
-    policy.chmod(0o664)
-    # Not root, so commands run as this process, with a group (one a
-    # service unit adds, say) that the account's own entry doesn't list.
-    monkeypatch.setattr(os, "geteuid", lambda: _NOBODY)
-    monkeypatch.setattr(os, "getegid", lambda: _NOBODY)
-    monkeypatch.setattr(os, "getgroups", lambda: [policy.stat().st_gid])
-    nobody = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
-    assert str(policy) in install_problems(nobody, str(policy))
-
-
 def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(tmp_path,
                                                                                  root_service):
     from musegadget.executor import Account
@@ -986,8 +983,8 @@ def test_check_fails_closed_when_ledger_raises(tmp_path, monkeypatch):
 # -- Condition 1: GuardedService.run_command (the integration seam) ------------
 
 def _service(guard, home=None, evaluate=policy_module.evaluate):
-    # This checkout is the test account's own, so the service's default
-    # evaluator would refuse it (install_problems): the tests give one.
+    # This checkout is the test account's own, so a root service's install
+    # check would refuse it (install_problems): the tests give an evaluator.
     from musegadget.executor import Account, Executor
 
     account = Account.current()

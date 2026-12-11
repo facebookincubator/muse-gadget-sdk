@@ -99,9 +99,14 @@ class GuardedService(Service):
         # responsibility for what that account can change).
         self._evaluate = None
         if self.guard.evaluate is None:
-            problems = install_problems(account, self.guard.policy.path or None)
-            if problems:
-                raise ValueError(_install_message(problems, account))
+            if os.geteuid() == 0:
+                problems = install_problems(account, self.guard.policy.path or None)
+                if problems:
+                    raise ValueError(_install_message(problems, account))
+            else:
+                log.warning("not running as root, so commands run as %s, who can change the "
+                            "guard's own files: the install check needs a root service",
+                            account.name)
             self._evaluate = AccountEvaluator(account)
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
@@ -139,13 +144,9 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     """What the command account could change that the guard runs or reads:
     its code, the musegadget package, the Python running it, its policy.
     A guard whose code the guarded account can rewrite (one file.write away)
-    guards nothing, so the service won't start on one."""
-    # Judged as whoever commands run as: the account, which a root service
-    # switches to, or else this process itself, with its own groups.
-    if os.geteuid() == 0:
-        uid, groups = account.uid, set(os.getgrouplist(account.name, account.gid))
-    else:
-        uid, groups = os.geteuid(), set(os.getgroups()) | {os.getegid()}
+    guards nothing, so a root service won't start on one. (A service that
+    isn't root runs as that account, which can change all of it anyway.)"""
+    uid, groups = account.uid, set(os.getgrouplist(account.name, account.gid))
     here = os.path.dirname(os.path.abspath(__file__))
     package = os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))
     # The interpreter as launched (with each link it goes through; the
@@ -375,7 +376,7 @@ def main(argv: list | None = None) -> int:
         guard = build_guard(home=account.home)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Can't load the guard's policy: {exc}")
-    problems = install_problems(account, guard.policy.path or None)
+    problems = install_problems(account, guard.policy.path or None) if os.geteuid() == 0 else []
     if problems:
         raise SystemExit(_install_message(problems, account))
     log.info("musegadget %s (command guard enabled): commands run as %s",

@@ -111,14 +111,16 @@ policy code the service read when it started), so the guard follows paths
 with that account's permissions: it sees what the command would see, and its
 answers say nothing about files that account can't reach. The service runs
 as root (it switches to that account) or as that account itself; as any other
-account it won't start. Nor will it start when that account could change the
-guard's code, the musegadget package, the Python running them or the policy
-file: one `file.write` would undo the guard. For the Python and the policy file, that means the name as
-given, each link on the way, the file they lead to and every directory above
-them. Install them where it can't write, as `install.sh` installs
-musegadget under `/opt/musegadget`. The check sees the file
-system as it is when the command arrives: a file another local account
-moves into place before the command runs is not seen.
+account it won't start. As root, it also won't start when that account could
+change the guard's code, the musegadget package, the Python running them or
+the policy file: one `file.write` would undo the guard. For the Python and the
+policy file, that means the name as given, each link on the way, the file they
+lead to and every directory above them. Install them where it can't write, as
+`install.sh` installs musegadget under `/opt/musegadget`. Run as that account
+itself, the service skips this check and logs a warning: the account could
+change those files anyway. The guard sees the file system as it is when the
+command arrives: a file another local account moves into place before the
+command runs is not seen.
 
 **Layer 2 — scope (`scope.py`).** Content shields ask "is this command
 dangerous?". A scope check asks "the user asked for X; is this call more
