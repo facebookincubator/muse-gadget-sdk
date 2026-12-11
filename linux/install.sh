@@ -13,53 +13,57 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Install the Linux Device SDK (on Linux, or in your own account on macOS).
+# Install the Linux Device SDK in your own account, on Linux or macOS.
 #
 #   curl -fsSL <url>/install.sh | bash
-#   bash install.sh [--from SOURCE] [--run-as USER] [--sdk-token TOKEN] [--yes] [--no-pair]
+#   bash install.sh [--from SOURCE] [--yes] [--no-pair] [--start-at-boot]
 #                   [--proxy URL [--no-proxy HOSTS]]
 #   bash install.sh --uninstall [--purge]
 #
-# Installs system packages (bringing ca-certificates up to date), a pinned and
-# checksum-verified uv, and musegadget into /opt/musegadget;
-# sets BlueZ's GATT MTU for the Android app; installs and starts the
-# musegadget service; then opens Bluetooth pairing for the Muse app.
-# On macOS it installs in your own account, with no sudo: see macos_main.
+# On Linux it installs the system packages and BlueZ settings musegadget needs,
+# with sudo only for what's missing; a pinned and checksum-verified uv, and
+# musegadget, into ~/.local/share/musegadget; your SDK token into your
+# credential store; and a systemd user service, which runs musegadget as you.
+# Then it opens Bluetooth pairing for the Muse app. An earlier install that ran
+# musegadget as root moves into your account (migrate_root_install), still
+# paired. On macOS it installs in your own account too: see macos_main.
 
 set -euo pipefail
 
 UV_VERSION="0.9.9"
-PREFIX="/opt/musegadget"
-STATE_DIR="/var/lib/musegadget"
-MUSEGADGET_CMD="sudo musegadget"
-# A Mac runs it in your own account (config.MACOS_HOME), the SDK token in your login Keychain.
-if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
-    PREFIX="$HOME/Library/Application Support/musegadget" STATE_DIR="$HOME/Library/Application Support/musegadget/state"
-    MUSEGADGET_CMD=musegadget
-    MACOS_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
-    MACOS_LOG="$HOME/Library/Logs/musegadget.log"
-    MACOS_BIN="$HOME/.local/bin/musegadget"
-fi
+# musegadget runs in your own account (config.LINUX_HOME, config.MACOS_HOME);
+# main stops without a HOME, which --help doesn't need.
+PREFIX="${HOME-}/.local/share/musegadget"
+if [ "$(uname -s 2>/dev/null)" = Darwin ]; then PREFIX="${HOME-}/Library/Application Support/musegadget"; fi
+STATE_DIR="$PREFIX/state"
 VENV="$PREFIX/venv"
-UNIT="/etc/systemd/system/musegadget.service"
+BIN="${HOME-}/.local/bin/musegadget"
+UNIT="${HOME-}/.config/systemd/user/musegadget.service"
+# The service's proxy: a drop-in naming an env file only you can read.
+PROXY_DIR="$UNIT.d"
+PROXY_DROPIN="$PROXY_DIR/proxy.conf"
+PROXY_ENV="$PROXY_DIR/proxy.env"
+LINGER_DIR=/var/lib/systemd/linger   # a file for each user started at boot (loginctl enable-linger)
+MACOS_AGENT="${HOME-}/Library/LaunchAgents/musegadget.plist"
+MACOS_LOG="${HOME-}/Library/Logs/musegadget.log"
 MACOS_CA_BUNDLE="/etc/ssl/cert.pem"
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
-DOAS_CONF="/etc/doas.conf"
-OPENRC_UNIT="/etc/init.d/musegadget"
-DINIT_UNIT="/etc/dinit.d/musegadget"
-# On dinit there are no drop-ins either: the service description reads this
-# env file, which the installer keeps (empty while there is no proxy).
-PROXY_DINIT_ENV="/etc/musegadget/proxy.env"
-PROXY_DIR="/etc/systemd/system/musegadget.service.d"
-PROXY_DROPIN="$PROXY_DIR/proxy.conf"
-PROXY_ENV="$PROXY_DIR/proxy.env"
-# On OpenRC there are no drop-ins: the service's own conf.d file, which
-# openrc-run sources before starting it, holds the proxy instead.
-PROXY_CONFD="/etc/conf.d/musegadget"
+# An earlier install, which ran musegadget as root (migrate_root_install): its
+# program, state and command, its service on each init, and the proxy each kept.
+ROOT_PREFIX="/opt/musegadget"
+ROOT_STATE_DIR="/var/lib/musegadget"
+ROOT_RUN_DIR="/run/musegadget"
+ROOT_MOVED_TO_NOTE="/var/lib/musegadget.moved-to"   # the account a move under way hands its device to
+ROOT_RUN_AS_NOTE="/var/lib/musegadget.run-as"   # a plain --uninstall kept its state: and its command account
+ROOT_BIN="/usr/local/bin/musegadget"
+ROOT_UNITS=(/etc/systemd/system/musegadget.service /etc/init.d/musegadget /etc/dinit.d/musegadget)
+ROOT_PROXY_DIR="/etc/systemd/system/musegadget.service.d"
+ROOT_PROXY_CONFD="/etc/conf.d/musegadget"
+ROOT_PROXY_DINIT_ENV="/etc/musegadget/proxy.env"
 DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
 APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
 ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
@@ -108,14 +112,9 @@ die_trust_store() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 78; }
 # shouldn't connect.
 refuse_trust_store() {
     if systemd_running && [ -e "$UNIT" ]; then
-        as_root systemctl stop musegadget.service >/dev/null 2>&1 || true
+        systemctl --user stop musegadget.service >/dev/null 2>&1 || true
     fi
-    if openrc_running && [ -e "$OPENRC_UNIT" ]; then
-        as_root rc-service musegadget stop >/dev/null 2>&1 || true
-    fi
-    if dinit_running && [ -e "$DINIT_UNIT" ]; then
-        as_root dinitctl stop musegadget >/dev/null 2>&1 || true
-    fi
+    if root_install; then stop_root_service; fi
     if [ "${DISTRO_FAMILY:-}" = macos ]; then
         launchctl bootout "gui/$(id -u)/musegadget" >/dev/null 2>&1 || true
     fi
@@ -128,15 +127,13 @@ Usage: install.sh [options]
 
   --from SOURCE     Install musegadget from SOURCE: a local linux/ checkout, a
                     wheel file, or a URL (git+https://, https://, file:///),
-                    alone or as NAME @ URL. Nothing else: uv runs as root, so
-                    it never parses a caller's path. Default: $DEFAULT_SOURCE
-  --run-as USER     Account whose permissions your Muse's commands run with.
-                    Default: the account running this installer.
-  --sdk-token TOKEN Your mgst_ SDK token from gadgets.muse.ai. If omitted, an
-                    interactive install prompts securely. Saved, readable
-                    only by root, in $STATE_DIR/sdk_token.
-  --yes             Don't ask for confirmation.
+                    alone or as NAME @ URL. Nothing else, so uv never misreads
+                    a path. Default: $DEFAULT_SOURCE
+  --yes             Don't ask for confirmation, or for the SDK token: set
+                    MUSEGADGET_SDK_TOKEN to give it.
   --no-pair         Install without opening Bluetooth pairing.
+  --start-at-boot   Start musegadget at boot, before anyone logs in, without
+                    asking (Linux).
   --proxy URL       Reach the internet through this HTTP proxy, given as
                     http://[user:password@]host:port. This installer uses it,
                     and the service keeps using it; later runs reuse it.
@@ -144,13 +141,18 @@ Usage: install.sh [options]
   --no-proxy HOSTS  With --proxy: hosts to reach directly, comma-separated,
                     as in no_proxy.
   --uninstall       Remove musegadget. Keeps the device identity and pairing
-                    in $STATE_DIR unless --purge is also given.
+                    in $STATE_DIR, and the SDK token, unless --purge is also
+                    given.
   -h, --help        Show this help.
 
-On macOS it installs in your own account, with no sudo, as a LaunchAgent: the
-SDK token goes into your login Keychain (it asks for it), and Muse's commands
-run as you. --run-as, --sdk-token and --proxy are Linux only.
-Your Muse lists the device under this computer's hostname.
+musegadget runs in your own account, and Muse's commands run as you, so they
+can read the device's own credentials. The installer asks for your SDK token
+from gadgets.muse.ai (or takes it from MUSEGADGET_SDK_TOKEN) and keeps it in
+your login Keychain on a Mac; on Linux in your login keyring or systemd-creds,
+else in a file only you can read. On Linux it asks for sudo only to install
+system packages and settings that are missing, and runs musegadget as a systemd
+user service: while you're logged in, or from boot if you choose. --proxy is
+Linux only. Your Muse lists the device under this computer's hostname.
 EOF
 }
 
@@ -165,9 +167,18 @@ ask() {
     case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
-# How root commands are run when the installer is not root: sudo, or doas
-# on Chimera, which does not ship sudo. Preset ELEVATE to choose; the tests
-# do, and so does a caller who has both.
+# A question whose answer is no unless you say yes; --yes doesn't say it.
+ask_no() {
+    local answer
+    if [ "$ASSUME_YES" = 1 ] || ! { : </dev/tty; } 2>/dev/null; then return 1; fi
+    printf '%s [y/N] ' "$1" >/dev/tty
+    read -r answer </dev/tty || return 1
+    case "$answer" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# How the few root commands run (system packages and settings, an earlier
+# root install's removal): sudo, or doas on Chimera, which does not ship sudo.
+# Preset ELEVATE to choose; the tests do, and so does a caller who has both.
 ELEVATE=""
 pick_elevate() {
     if [ -n "$ELEVATE" ]; then return; fi
@@ -177,52 +188,42 @@ pick_elevate() {
 }
 
 # sudo drops the caller's environment, so with a proxy every root command
-# gets it explicitly: the package manager, curl, uv, git and musegadget pair.
-# It goes through the environment, not the command line, which other accounts
-# can read (ps, sudo's log) and the URL can hold a password. doas has no
-# --preserve-env, and the command line is the only other way through, so a
-# proxied install under doas is refused rather than leaked.
-# Run as root already, root commands still don't get the caller's temporary
-# directory, which another account may own: sudo and doas drop it too, and
-# apt's maintainer scripts and update-ca-certificates make files there.
-as_root() {
-    if [ "$(id -u)" -ne 0 ]; then
-        pick_elevate
-        if [ -n "${PROXY:-}" ] && [ "$ELEVATE" = doas ]; then
-            die "a proxy cannot be handed to root commands through doas. Run this installer as root, or install sudo, to use --proxy here."
-        fi
-    fi
-    if [ -z "${PROXY:-}" ]; then
-        if [ "$(id -u)" -eq 0 ]; then env -u TMPDIR -u TMP -u TEMP "$@"; else "$ELEVATE" "$@"; fi
-        return
-    fi
-    # Run as root, the installer still hands the proxy to what it runs.
-    (
-        keep=http_proxy,https_proxy
-        export http_proxy="$PROXY" https_proxy="$PROXY"
-        if [ -n "${NO_PROXY_HOSTS:-}" ]; then export no_proxy="$NO_PROXY_HOSTS"; keep+=,no_proxy; fi
-        if [ "$(id -u)" -eq 0 ]; then env -u TMPDIR -u TMP -u TEMP "$@"; else sudo --preserve-env="$keep" "$@"; fi
-    )
+# gets it explicitly: the package manager needs it. It goes through the
+# environment, not the command line, which other accounts can read (ps, sudo's
+# log) and the URL can hold a password. doas has no --preserve-env, and the
+# command line is the only other way through, so a proxied root command under
+# doas is refused rather than leaked.
+as_root() {   # with the usual umask, not the installer's own (main's 077)
+    pick_elevate
+    if [ -z "${PROXY:-}" ]; then (umask 022; "$ELEVATE" "$@"); return; fi
+    [ "$ELEVATE" != doas ] ||
+        die "a proxy cannot be handed to root commands through doas. Install sudo to use --proxy here."
+    use_proxy
+    (umask 022; sudo --preserve-env="http_proxy,https_proxy${NO_PROXY_HOSTS:+,no_proxy}" "$@")
 }
 
-# Writes its input to the root-owned file $2 with mode $1, replacing any file
-# there (uutils' install, Ubuntu 26.04's coreutils, can't copy /dev/stdin over
-# an existing file): first into a new file beside it that only root can read,
-# then renamed over it. The input may be a secret: it never reaches a command
-# line or a file another account can read, and only tee reads it. A directory
-# or a symbolic link there (a masked systemd unit links to /dev/null) is left
-# alone and stops the installer. A subshell, so its cleanup trap never replaces
-# the caller's.
-write_root_file() (
+# The proxy for the installer's own downloads and pairing, which run as you
+# (as_root hands it to root's commands).
+use_proxy() {
+    [ -n "$PROXY" ] || return 0
+    export http_proxy="$PROXY" https_proxy="$PROXY"
+    if [ -n "$NO_PROXY_HOSTS" ]; then export no_proxy="$NO_PROXY_HOSTS"; fi
+}
+
+# Writes its input to the file $2 with mode $1, replacing any file there: into
+# a new file beside it, then renamed over it, so a file another program reads
+# is never half written. The input may be a secret; it never reaches a command
+# line. A directory or a symbolic link there (a masked systemd unit links to
+# /dev/null) is left alone and stops the installer. A subshell, so its cleanup
+# trap never replaces the caller's.
+write_file() (
     mode="$1" dest="$2" tmp=""
-    trap 'if [ -n "$tmp" ]; then as_root rm -f -- "$tmp" </dev/null; fi' EXIT
-    if as_root test -d "$dest" </dev/null || as_root test -L "$dest" </dev/null; then
+    trap 'if [ -n "$tmp" ]; then rm -f -- "$tmp"; fi' EXIT
+    if [ -d "$dest" ] || [ -L "$dest" ]; then
         die "couldn't write $dest: it is a directory or a symbolic link. Move it away and rerun."
     fi
-    tmp="$(as_root mktemp "${dest%/*}/.${dest##*/}.XXXXXX" </dev/null)" || die "couldn't write $dest."
-    { as_root tee -- "$tmp" >/dev/null && as_root chown 0:0 "$tmp" </dev/null &&
-        as_root chmod "$mode" "$tmp" </dev/null && as_root mv -f -- "$tmp" "$dest" </dev/null; } ||
-        die "couldn't write $dest."
+    if ! mkdir -p -- "${dest%/*}" || ! tmp="$(mktemp "${dest%/*}/.${dest##*/}.XXXXXX")"; then die "couldn't write $dest."; fi
+    { cat >"$tmp" && chmod "$mode" "$tmp" && mv -f -- "$tmp" "$dest"; } || die "couldn't write $dest."
     tmp=""
 )
 
@@ -240,8 +241,7 @@ dinit_reload() {
 # --- Proxy -------------------------------------------------------------------
 
 # Values go into systemd's EnvironmentFile= and onto command lines unquoted,
-# and single-quoted into OpenRC's conf.d file, so refuse anything that would
-# need quoting there.
+# so refuse anything that would need quoting there.
 plain_value() {
     [ -n "$1" ] || return 1
     case "$1" in *[[:space:]]*) return 1 ;; esac
@@ -265,30 +265,32 @@ valid_proxy() {
 # The proxy URL without credentials, for messages.
 proxy_shown() { local rest="${1#http://}"; printf 'http://%s' "${rest##*@}"; }
 
-# A later run without --proxy keeps using the saved proxy.
+# A later run without --proxy keeps using the saved proxy: yours, else the one
+# the root install it moves kept for its service (MIGRATE), which only root
+# can read: in the systemd unit's env file, the OpenRC conf.d file the
+# installer wrote (its first line says so), or the dinit env file.
+PROXY_CONFD_HEADER="# Written by the musegadget installer (--proxy)."
 load_saved_proxy() {
-    local saved line env_file="$PROXY_ENV"
-    if openrc_running; then env_file="$PROXY_CONFD"; fi
-    if dinit_running; then env_file="$PROXY_DINIT_ENV"; fi
-    if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ] || ! as_root test -f "$env_file"; then
-        return 0
+    local saved line env_file="$PROXY_ENV" reader=(cat)
+    if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then return 0; fi
+    if [ ! -f "$env_file" ] && [ "${MIGRATE:-0}" = 1 ]; then
+        reader=(as_root cat) env_file="$ROOT_PROXY_DIR/proxy.env"
+        if openrc_running; then env_file="$ROOT_PROXY_CONFD"; fi
+        if dinit_running; then env_file="$ROOT_PROXY_DINIT_ENV"; fi
+        [ -e "$env_file" ] || return 0
     fi
-    # The dinit env file stays, empty, while there is no proxy.
-    if [ "$env_file" = "$PROXY_DINIT_ENV" ] && ! as_root test -s "$env_file"; then
-        return 0
+    [ -f "$env_file" ] || return 0
+    saved="$("${reader[@]}" -- "$env_file")" || die "couldn't read the saved proxy in $env_file."
+    if [ "$env_file" = "$ROOT_PROXY_CONFD" ] && [ "${saved%%$'\n'*}" != "$PROXY_CONFD_HEADER" ]; then
+        return 0    # the admin's own conf.d file
     fi
-    # On OpenRC, only the installer's own conf.d file holds a saved proxy.
-    if [ "$env_file" = "$PROXY_CONFD" ] && ! proxy_confd_ours; then
-        return 0
-    fi
-    saved="$(as_root cat -- "$env_file")" || die "couldn't read the saved proxy in $env_file."
     while IFS= read -r line; do
         case "$line" in
             https_proxy=*) PROXY="${line#https_proxy=}" ;;
             no_proxy=*) NO_PROXY_HOSTS="${line#no_proxy=}" ;;
         esac
     done <<<"$saved"
-    if [ "$env_file" = "$PROXY_CONFD" ]; then
+    if [ "$env_file" = "$ROOT_PROXY_CONFD" ]; then
         # The OpenRC file single-quotes its values for the shell that sources it.
         PROXY="${PROXY#\'}"; PROXY="${PROXY%\'}"
         NO_PROXY_HOSTS="${NO_PROXY_HOSTS#\'}"; NO_PROXY_HOSTS="${NO_PROXY_HOSTS%\'}"
@@ -296,84 +298,34 @@ load_saved_proxy() {
             die "the saved no_proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
         fi
     fi
+    [ -n "$PROXY" ] || return 0     # the dinit env file stays, empty, without a proxy
     valid_proxy "$PROXY" ||
         die "the saved proxy in $env_file is not valid. Rerun with --proxy URL, or --proxy none."
     say "Using the saved proxy $(proxy_shown "$PROXY")"
 }
 
-# The OpenRC proxy file is the service's conf.d file; it is the installer's
-# own only while it is a plain file whose first line is the installer's header.
-PROXY_CONFD_HEADER="# Written by the musegadget installer (--proxy)."
-proxy_confd_ours() {
-    as_root test -f "$PROXY_CONFD" && ! as_root test -L "$PROXY_CONFD" &&
-        [ "$(as_root head -n 1 -- "$PROXY_CONFD" 2>/dev/null)" = "$PROXY_CONFD_HEADER" ]
-}
-
-# --proxy on OpenRC never replaces a conf.d file of the admin's own.
-check_proxy_confd() {
-    if [ -n "$PROXY" ] && openrc_running &&
-        { as_root test -e "$PROXY_CONFD" || as_root test -L "$PROXY_CONFD"; } && ! proxy_confd_ours; then
-        die "$PROXY_CONFD wasn't written by this installer, so --proxy won't replace it. Move it away and rerun."
-    fi
-}
-
 remove_proxy() {
-    as_root rm -f -- "$PROXY_DROPIN" "$PROXY_ENV"
-    as_root rmdir -- "$PROXY_DIR" 2>/dev/null || true
-    if proxy_confd_ours; then
-        as_root rm -f -- "$PROXY_CONFD"
-    fi
-    # The dinit service description names its env file, so empty it rather
-    # than remove it; a missing env file would stop the service loading.
-    if dinit_running; then
-        write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null 2>/dev/null || true
-    fi
+    rm -f -- "$PROXY_DROPIN" "$PROXY_ENV"
+    rmdir -- "$PROXY_DIR" 2>/dev/null || true
 }
 
 # The service reads the proxy from a drop-in, so reinstalling the unit keeps
-# it. The URL can hold a password, and Environment= values are readable by
-# every account (systemctl show), so the drop-in points at a root-only
-# EnvironmentFile instead.
+# it. The URL can hold a password, so the drop-in names an env file only you
+# can read rather than holding it.
 save_proxy() {
     if [ "$REMOVE_PROXY" = 1 ]; then
-        if as_root test -e "$PROXY_ENV" || as_root test -e "$PROXY_DROPIN" || proxy_confd_ours ||
-            as_root test -s "$PROXY_DINIT_ENV"; then
+        if [ -e "$PROXY_ENV" ] || [ -e "$PROXY_DROPIN" ]; then
             remove_proxy
             say "Removed the saved proxy; musegadget connects directly."
         fi
         return 0
     fi
     [ -n "$PROXY" ] || return 0
-    if openrc_running; then
-        check_proxy_confd
-        # openrc-run sources the service's conf.d file before starting it,
-        # and the service script exports what it finds there. The file is
-        # root-only: the URL can hold a password. It is shell, so the values
-        # are single-quoted: a password with & or ; must stay data.
-        { printf '%s\n' "$PROXY_CONFD_HEADER"
-          printf "https_proxy='%s'\n" "$PROXY"
-          if [ -n "$NO_PROXY_HOSTS" ]; then printf "no_proxy='%s'\n" "$NO_PROXY_HOSTS"; fi
-        } | write_root_file 0600 "$PROXY_CONFD"
-        say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_CONFD)"
-        return 0
-    fi
-    if dinit_running; then
-        # The service description reads this env file. Root-only, as the
-        # systemd env file is: the URL can hold a password. The values are
-        # unquoted there, which plain_value has already made safe.
-        as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
-        { printf 'https_proxy=%s\n' "$PROXY"
-          if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-        } | write_root_file 0600 "$PROXY_DINIT_ENV"
-        say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DINIT_ENV)"
-        return 0
-    fi
-    as_root install -d -o 0 -g 0 -m 0755 "$PROXY_DIR"
     { printf 'https_proxy=%s\n' "$PROXY"
       if [ -n "$NO_PROXY_HOSTS" ]; then printf 'no_proxy=%s\n' "$NO_PROXY_HOSTS"; fi
-    } | write_root_file 0600 "$PROXY_ENV"
-    printf '# Written by the musegadget installer (--proxy).\n[Service]\nEnvironmentFile=%s\n' "$PROXY_ENV" |
-        write_root_file 0644 "$PROXY_DROPIN"
+    } | write_file 0600 "$PROXY_ENV"
+    # % doubled: systemd reads specifiers there.
+    printf '%s\n[Service]\nEnvironmentFile=%s\n' "$PROXY_CONFD_HEADER" "${PROXY_ENV//%/%%}" | write_file 0644 "$PROXY_DROPIN"
     say "The service will use the proxy $(proxy_shown "$PROXY") ($PROXY_DROPIN)"
 }
 
@@ -453,41 +405,24 @@ check_system() {
         ARCH="$(dpkg --print-architecture)"
         case "$ARCH" in armhf|arm64|amd64) ;; *) die "unsupported architecture: $ARCH" ;; esac
     fi
-    if ! systemd_running && ! openrc_running && ! dinit_running; then
-        warn "no supported init is running; the service will be installed but not started."
+    if ! systemd_running; then
+        warn "systemd isn't running here, so musegadget won't be a service: the installer ends by saying how to start it."
     fi
     if [ -z "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
         warn "no Bluetooth adapter found. You can install, but pairing with the Muse app needs Bluetooth LE."
     fi
 }
 
-choose_account() {
-    if [ -z "$RUN_AS" ]; then
-        if [ "$(id -u)" -ne 0 ]; then RUN_AS="$(id -un)"; else RUN_AS="${SUDO_USER:-}"; fi
+# Muse's commands run as you: say what that means, administrator rights
+# included, and ask.
+confirm_access() {
+    local admin=""
+    # By its groups: asking sudo itself is logged, even mailed, as an incident for an account that isn't allowed.
+    if id -nG | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin'; then
+        admin=" You're an administrator (sudo), so it will be able to do anything on this machine."
     fi
-    if [ -z "$RUN_AS" ] || [ "$RUN_AS" = root ]; then
-        die "choose the account your Muse's commands run as with --run-as USER (running them as root is not supported)."
-    fi
-    id "$RUN_AS" >/dev/null 2>&1 || die "account '$RUN_AS' does not exist."
-
-    local admin="" doas_conf
-    pick_elevate
-    if [ "$ELEVATE" = doas ]; then
-        # doas has no list mode; its config names who may elevate, by
-        # account or by :wheel, and Chimera's stock config permits wheel.
-        # The config may be readable only by root.
-        doas_conf="$(as_root cat -- "$DOAS_CONF" </dev/null 2>/dev/null || true)"
-        if grep -qE '^[[:space:]]*permit[[:space:]]' <<<"$doas_conf" &&
-            { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' <<<"$doas_conf" ||
-              { id -nG "$RUN_AS" | tr ' ' '\n' | grep -qx wheel &&
-                grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' <<<"$doas_conf"; }; }; then
-            admin=" This account has administrator (doas) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
-        fi
-    elif as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
-        admin=" This account has administrator (sudo) rights, so your Muse will be able to do anything on this machine, including reading the device's own credentials."
-    fi
-    say "Your Muse will be able to run any command on this machine as '$RUN_AS', with that account's permissions.$admin"
-    ask "Continue?" || die "cancelled. Rerun with --run-as to choose a different account."
+    say "Your Muse will be able to run any command on this $([ "${DISTRO_FAMILY:-}" = macos ] && echo Mac || echo machine) as you ('$(id -un)'), with your permissions, including reading this device's own credentials.$admin"
+    ask "Continue?" || die "cancelled. Run this installer as the account Muse's commands should run as."
 }
 
 # --- Install -----------------------------------------------------------------
@@ -523,7 +458,8 @@ install_packages() {
         if [ "$DISTRO_FAMILY" = gentoo ]; then missing+=(dev-vcs/git); else missing+=(git); fi
     fi
     if [ "${#missing[@]}" -eq 0 ]; then return; fi
-    say "Installing system packages: ${missing[*]}"
+    pick_elevate
+    say "musegadget needs these system packages: ${missing[*]}. Installing them needs $ELEVATE."
     if [ "$DISTRO_FAMILY" = fedora ]; then
         as_root dnf install -y "${missing[@]}"
     elif [ "$DISTRO_FAMILY" = arch ]; then
@@ -550,9 +486,7 @@ url_needs_git() {
 }
 
 APT_UPDATED=0
-# apt-get install, after an apt-get update the first time in a run
-# (update_ca_certificates runs its own before it, for the ca-certificates
-# upgrade alone).
+# apt-get install, after an apt-get update the first time in a run.
 apt_install() {
     if [ "$APT_UPDATED" = 0 ]; then
         as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -566,7 +500,7 @@ apt_install() {
 # separately, as python3-distutils, which Raspberry Pi OS Lite leaves out.
 # True if the system Python needs it and can't import it, as uv decides.
 python_lacks_distutils() {
-    as_root "$SYSTEM_PYTHON" -I - >/dev/null 2>&1 <<'EOF'
+    "$SYSTEM_PYTHON" -I - >/dev/null 2>&1 <<'EOF'
 import sys, sysconfig
 if getattr(sysconfig, "_PIP_USE_SYSCONFIG", sys.version_info >= (3, 10)):
     sys.exit(1)
@@ -586,39 +520,9 @@ EOF
 # install here must not skip that check.
 install_distutils() {
     if [ "$DISTRO_FAMILY" = debian ] && python_lacks_distutils; then
-        say "Installing system packages: python3-distutils"
+        pick_elevate
+        say "uv needs python3-distutils for this Python. Installing it needs $ELEVATE."
         apt_install python3-distutils
-    fi
-}
-
-# musegadget uses the system trust store, and ca-certificates updates are how
-# distros stop trusting root CAs, so bring that one package up to date.
-update_ca_certificates() {
-    local updated=0
-    if [ "$DISTRO_FAMILY" = fedora ]; then
-        as_root dnf upgrade -y -q ca-certificates >/dev/null 2>&1 && updated=1
-    elif [ "$DISTRO_FAMILY" = debian ]; then
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 &&
-            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --only-upgrade \
-                ca-certificates >/dev/null 2>&1 && updated=1
-    elif [ "$DISTRO_FAMILY" = suse ]; then
-        # The root CAs themselves are in ca-certificates-mozilla on SUSE.
-        as_root zypper --non-interactive update ca-certificates ca-certificates-mozilla \
-            >/dev/null 2>&1 && updated=1
-    elif [ "$DISTRO_FAMILY" = gentoo ]; then
-        as_root emerge --update --oneshot app-misc/ca-certificates >/dev/null 2>&1 && updated=1
-    elif [ "$DISTRO_FAMILY" = chimera ]; then
-        as_root apk update >/dev/null 2>&1 &&
-            as_root apk upgrade --no-cache ca-certificates >/dev/null 2>&1 && updated=1
-    else
-        # Upgrading one package without the rest is a partial upgrade on Arch.
-        say "ca-certificates: left to pacman -Syu, which keeps it current on Arch."
-        return
-    fi
-    if [ "$updated" = 1 ]; then
-        say "ca-certificates is up to date."
-    else
-        warn "couldn't update ca-certificates; continuing with the installed version."
     fi
 }
 
@@ -630,13 +534,11 @@ update_ca_certificates() {
 # store and the conf selects a compromised root it has, the check's message
 # gives the exact commands, worked out only then (a Debian 12 store passes).
 guided_fix() {
-    local elevate=""
-    if [ "$DISTRO_FAMILY" != debian ] || ! as_root test -f "$CA_CERTIFICATES_CONF" </dev/null ||
-        as_root test -L "$CA_CERTIFICATES_CONF" </dev/null; then
+    if [ "$DISTRO_FAMILY" != debian ] || [ ! -f "$CA_CERTIFICATES_CONF" ] || [ -L "$CA_CERTIFICATES_CONF" ]; then
         return 1    # sed -i would replace a symbolic link with a file
     fi
-    if [ "$(id -u)" -ne 0 ]; then pick_elevate; elevate="$ELEVATE "; fi
-    compromised_conf_lines "$elevate" 2>/dev/null
+    pick_elevate
+    compromised_conf_lines "$ELEVATE " 2>/dev/null
 }
 
 # Prints the commands that stop trusting the compromised roots the lines of
@@ -652,7 +554,7 @@ guided_fix() {
 # beside other roots).
 compromised_conf_lines() {
     # The same Python, and the same OpenSSL CA directory, as the check's.
-    as_root env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - "$1" \
+    env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - "$1" \
         "$CA_CERTIFICATES_CONF" "$CA_CERTIFICATES_DIR" "${CA_BUNDLES[0]}" "$CA_CERTIFICATES_LOCAL_DIR" \
         "$CA_CERTIFICATES_LINK_DIR" "${COMPROMISED_ROOTS[@]}" <<'EOF'
 import base64, hashlib, os, re, shlex, ssl, sys, warnings
@@ -858,7 +760,7 @@ trust_store_fix() {
 # also stops an earlier install's service; one with the bundle doesn't.
 check_trust_store_before_downloads() {
     local out status=0
-    out="$(as_root env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - \
+    out="$(env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$SYSTEM_PYTHON" -I - \
         "$PREFIX/ca-bundle.crt" "${COMPROMISED_ROOTS[@]}" -- "${CA_BUNDLES[@]}" <<'EOF'
 import base64, hashlib, os, re, ssl, sys, tempfile, warnings
 
@@ -950,7 +852,7 @@ for directory in listed.split(os.pathsep) if listed else [paths.capath] if paths
 if not files:
     stop(3, "found no CA file or CA directory")
 check(files, 3, 5)
-# The CA bundle for downloads, copied where only root can change it.
+# The CA bundle for downloads, copied for them alone.
 bundle = next((path for path in args[args.index("--") + 1:] + [paths.cafile]
                if path and os.path.isfile(path)), None)
 if bundle is None:
@@ -982,45 +884,59 @@ EOF
     esac
 }
 
-# Root runs what is under $PREFIX, so no other account may be able to change
-# any of it.
-
-# True if $1 is a real directory (not a symlink), owned by root and not
-# writable by group or others. Asked of Python, which the installer requires
-# anyway: stat's options differ between GNU, BSD (Chimera) and macOS.
-root_only_dir() {
-    as_root "$SYSTEM_PYTHON" -I -c 'import os, stat, sys
-st = os.lstat(sys.argv[1])
-sys.exit(not (stat.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022))' "$1" </dev/null 2>/dev/null
-}
-
-# Prints the first path under $1 that an account other than root could change.
-# uv makes the venv's .lock writable by everyone on purpose; it only holds a
-# lock, and nothing runs or reads it.
-first_unsafe_path() {
-    as_root find "$1" ! -type l ! -path "$VENV/.lock" \( ! -uid 0 -o -perm /022 \) -print -quit
-}
-
+# Your own directory for musegadget, without what a run stopped part way left.
+# It, and every directory from your home down to it, its bin, run and state
+# directories, the unit and the command link, is yours or root's, not a link,
+# and no one else can change it:
+# another account that could rename one could swap in what runs as you.
 prepare_prefix() {
-    local dir
-    for dir in "$(dirname "$PREFIX")" "$PREFIX" "$PREFIX/bin"; do
-        if as_root test -e "$dir" || as_root test -L "$dir"; then
-            root_only_dir "$dir" ||
-                die "$dir must be a directory that only root can change. Fix its owner and mode, or remove $PREFIX with 'bash install.sh --uninstall', then run this installer again."
-        else
-            as_root install -d -o 0 -g 0 -m 0755 "$dir"
-        fi
-    done
-    # Left by an earlier run that was stopped part way.
-    as_root rm -rf -- "$PREFIX"/.uv.* "$PREFIX"/.venv.* "$PREFIX"/.ca-bundle.* "$NO_CA_DIR"
-    as_root install -d -o 0 -g 0 -m 0755 "$NO_CA_DIR"
-}
+    local unit_dir="${UNIT%/*}" dropins="$PROXY_DIR"
+    if [ "${DISTRO_FAMILY:-}" = macos ]; then unit_dir="" dropins=""; fi   # a LaunchAgent, not a systemd unit
+    mkdir -p -- "$PREFIX" || die "couldn't make $PREFIX."
+    "$SYSTEM_PYTHON" -I - "$HOME" "$PREFIX" "$PREFIX/bin" "$PREFIX/run" "$STATE_DIR" "${BIN%/*}" "$unit_dir" "$dropins" \
+        <<'EOF' || exit 1
+import grp, os, pwd, stat, sys
+home, *paths = sys.argv[1:]
 
-# Fails if anything under $PREFIX is writable by another account.
-check_prefix() {
-    local unsafe
-    unsafe="$(first_unsafe_path "$PREFIX")"
-    [ -z "$unsafe" ] || die "$unsafe can be changed by an account other than root. Run 'bash install.sh --uninstall', then this installer again."
+def private_group(gid):   # a user private group: yours by name, with no one else in it or having it as theirs
+    try:
+        me, group = pwd.getpwuid(os.getuid()), grp.getgrgid(gid)
+        return (gid == me.pw_gid and group.gr_name == me.pw_name and set(group.gr_mem) <= {me.pw_name}
+                and not any(p.pw_gid == gid and p.pw_uid != me.pw_uid for p in pwd.getpwall()))
+    except KeyError:
+        return False
+
+seen = set()
+for path in paths:
+    while path.startswith(home + "/") or path == home:
+        if path not in seen and os.path.lexists(path):
+            seen.add(path)
+            st = os.lstat(path)
+            access = default = False
+            try:   # with an access ACL, the group bits are its mask: others may write through it
+                access = bool(os.getxattr(path, "system.posix_acl_access", follow_symlinks=False))
+            except (AttributeError, OSError):
+                pass
+            try:   # a default ACL gives what's made in it to whomever it names
+                default = bool(os.getxattr(path, "system.posix_acl_default", follow_symlinks=False))
+            except (AttributeError, OSError):
+                pass
+            writable = default or st.st_mode & 0o002 or (st.st_mode & 0o020 and (access or not private_group(st.st_gid)))
+            if stat.S_ISLNK(st.st_mode) or st.st_uid not in (0, os.getuid()) or writable:
+                sys.exit(f"\033[31merror:\033[0m another account could change {path}: make it a directory of yours "
+                         "that only you can write (chmod go-w; no ACLs: setfacl -b), then run this installer again.")
+        if path == home:
+            break
+        path = os.path.dirname(path)
+for leaf in (os.listdir(paths[-1]) if os.path.isdir(paths[-1]) else []):   # the unit's drop-ins, which systemd reads
+    path = os.path.join(paths[-1], leaf)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or st.st_uid not in (0, os.getuid()) or st.st_mode & 0o022:
+        sys.exit(f"\033[31merror:\033[0m another account could change {path}: remove it, or make it a file of yours "
+                 "that only you can write, then run this installer again.")
+EOF
+    rm -rf -- "$PREFIX"/.uv.* "$PREFIX"/.venv.* "$PREFIX"/.ca-bundle.* "$NO_CA_DIR"
+    mkdir -- "$NO_CA_DIR"
 }
 
 uv_target() {
@@ -1072,77 +988,79 @@ uv_release() {
     esac
 }
 
-sha256_of() { as_root sha256sum -- "$1" | awk '{print $1}'; }
+sha256_of() { sha256sum -- "$1" | awk '{print $1}'; }
 
-remove_uv_tmp() { if [ -n "${UV_TMP:-}" ]; then as_root rm -rf -- "$UV_TMP"; UV_TMP=""; fi; }
+remove_uv_tmp() { if [ -n "${UV_TMP:-}" ]; then rm -rf -- "$UV_TMP"; UV_TMP=""; fi; }
 
-# Installs the pinned uv as a new root-owned file. An existing uv is never
-# run: it is copied into a directory only root can read, and the copy is kept
+# Installs the pinned uv. An existing uv is never run: a copy of it is kept
 # only if it is exactly the pinned binary. Otherwise uv comes from its GitHub
 # release, checked before it is unpacked.
 install_uv() {
     local target bin="$PREFIX/bin/uv"
     target="$(uv_target)"
     uv_release "$target"
-    # Not under $TMPDIR, which another account may own.
-    UV_TMP="$(as_root mktemp -d "$PREFIX/.uv.XXXXXX")"
+    mkdir -p -- "$PREFIX/bin"
+    UV_TMP="$(mktemp -d "$PREFIX/.uv.XXXXXX")"
     trap remove_uv_tmp EXIT
-    if as_root test -f "$bin" && ! as_root test -L "$bin"; then
-        as_root cp -- "$bin" "$UV_TMP/uv" || true
+    if [ -f "$bin" ] && [ ! -L "$bin" ]; then
+        cp -- "$bin" "$UV_TMP/uv" || true
     fi
-    # uvx came with the old installer; nothing here uses it.
-    as_root rm -rf -- "$bin" "$PREFIX/bin/uvx"
-    if ! as_root test -f "$UV_TMP/uv" || [ "$(sha256_of "$UV_TMP/uv")" != "$UV_BINARY_SHA256" ]; then
+    rm -rf -- "$bin"
+    if [ ! -f "$UV_TMP/uv" ] || [ "$(sha256_of "$UV_TMP/uv")" != "$UV_BINARY_SHA256" ]; then
         say "Installing uv $UV_VERSION"
-        as_root rm -f -- "$UV_TMP/uv"
-        as_root curl -q -fsSL --proto '=https' --tlsv1.2 --cacert "${CA_FILE:?the trust store is not checked}" \
+        rm -f -- "$UV_TMP/uv"
+        curl -q -fsSL --proto '=https' --tlsv1.2 --cacert "${CA_FILE:?the trust store is not checked}" \
             --capath "$NO_CA_DIR" -o "$UV_TMP/uv.tar.gz" \
             "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$target.tar.gz" ||
             die "couldn't download uv $UV_VERSION."
         [ "$(sha256_of "$UV_TMP/uv.tar.gz")" = "$UV_ARCHIVE_SHA256" ] ||
             die "the uv $UV_VERSION download doesn't match its checksum."
-        as_root tar -xzf "$UV_TMP/uv.tar.gz" -C "$UV_TMP" --no-same-owner --no-same-permissions \
+        tar -xzf "$UV_TMP/uv.tar.gz" -C "$UV_TMP" --no-same-owner --no-same-permissions \
             --strip-components 1 "uv-$target/uv"
         [ "$(sha256_of "$UV_TMP/uv")" = "$UV_BINARY_SHA256" ] ||
             die "uv $UV_VERSION doesn't match its checksum."
     fi
-    as_root install -o 0 -g 0 -m 0755 "$UV_TMP/uv" "$bin"
+    install -m 0755 "$UV_TMP/uv" "$bin"
     remove_uv_tmp
 }
 
+# BlueZ, which pairing needs, where a distro leaves it off; only then, with
+# sudo.
 enable_bluez() {
-    if dinit_running; then
-        say "Enabling the BlueZ service"
-        as_root dinitctl enable bluetoothd || true
-        as_root dinitctl start bluetoothd || true
-    elif [ "$DISTRO_FAMILY" = gentoo ] && openrc_running; then
-        say "Enabling the BlueZ service"
-        as_root rc-update add bluetooth default || true
-        if ! rc-service bluetooth status >/dev/null 2>&1; then
-            as_root rc-service bluetooth start
-        fi
+    if dinit_running || { [ "$DISTRO_FAMILY" = gentoo ] && openrc_running; }; then
+        if pgrep -x bluetoothd >/dev/null 2>&1; then return; fi
     elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ] ||
            [ "$DISTRO_FAMILY" = gentoo ]; } && systemd_running; then
-        say "Enabling the BlueZ service"
+        if systemctl is-enabled --quiet bluetooth.service 2>/dev/null &&
+            systemctl is-active --quiet bluetooth.service 2>/dev/null; then return; fi
+    else
+        return
+    fi
+    pick_elevate
+    say "Pairing needs the BlueZ service, which is off. Enabling it needs $ELEVATE."
+    if dinit_running; then
+        as_root dinitctl enable bluetoothd || true
+        as_root dinitctl start bluetoothd || true
+    elif openrc_running; then
+        as_root rc-update add bluetooth default || true
+        as_root rc-service bluetooth start || true
+    else
         as_root systemctl enable --now bluetooth.service
     fi
 }
 
-# Root's uv ignores uv.toml and pyproject.toml settings, which another account
-# could have written in or above the current directory, and copies files
-# rather than linking them to its cache. It, and the git it runs, use only
-# CA_FILE for CA certificates, rather than uv's own root CAs or git's CA
-# settings. Root's own settings that turn off verification are overridden
-# where they can be (git 2.31 and later reads GIT_CONFIG_COUNT).
-# Runs in /, which only root can change, with a new cache, temporary and home
-# directory in UV_TMP: before Python 3.10, uv reads the interpreter's install
-# paths through distutils, which also reads a setup.cfg in the current
-# directory and ~/.pydistutils.cfg (git reads ~/.gitconfig), and a cache would
-# keep what it read. uv imports the code it runs that interpreter with from
-# there, so not under $TMPDIR either.
+# uv ignores uv.toml and pyproject.toml settings in or above the current
+# directory, and copies files rather than linking them to its cache. It, and
+# the git it runs, use only CA_FILE for CA certificates, rather than uv's own
+# root CAs or git's CA settings, and settings that turn off verification are
+# overridden where they can be (git 2.31 and later reads GIT_CONFIG_COUNT).
+# Runs in / with a new cache, temporary and home directory in UV_TMP: before
+# Python 3.10, uv reads the interpreter's install paths through distutils,
+# which also reads a setup.cfg in the current directory and ~/.pydistutils.cfg
+# (git reads ~/.gitconfig), and a cache would keep what it read.
 run_uv() (
     cd /
-    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy \
+    env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u UV_INSECURE_HOST UV_NO_CONFIG=1 UV_LINK_MODE=copy \
         SSL_CERT_FILE="${CA_FILE:?the trust store is not checked}" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
         TMPDIR="${UV_TMP:?uv has no work directory}" UV_CACHE_DIR="$UV_TMP/cache" HOME="$UV_TMP" \
@@ -1154,8 +1072,8 @@ data_dir() {
 }
 
 # uv reads --from through its requirement grammar, which trims spaces,
-# expands ${VARIABLES} and normalizes paths, and root's uv runs in / with its
-# own HOME (run_uv). So uv is given only what it can't misread: a URL as it
+# expands ${VARIABLES} and normalizes paths, and it runs in / with its own
+# HOME (run_uv). So uv is given only what it can't misread: a URL as it
 # is, alone or as NAME @ URL, as before; and for a local checkout or wheel
 # file, a link under UV_TMP with a safe name, to its physical path
 # (LOCAL_SOURCE, LOCAL_NAME; see install_musegadget). Anything else is
@@ -1178,11 +1096,11 @@ resolve_source() {
     fi
     # A directory of that very name, spaces and all, as before; otherwise
     # what uv would read, without them.
-    if as_root test -d "$SOURCE" </dev/null; then
+    if [ -d "$SOURCE" ]; then
         text="$SOURCE" LOCAL_NAME=src
-    elif as_root test -d "$text" </dev/null; then
+    elif [ -d "$text" ]; then
         LOCAL_NAME=src
-    elif as_root test -f "$text" </dev/null; then
+    elif [ -f "$text" ]; then
         LOCAL_NAME="${text##*/}"
         [[ "$LOCAL_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*\.whl$ ]] ||
             die "--from: $LOCAL_NAME is not a wheel's file name (letters, digits and ._+- only, ending in .whl)."
@@ -1200,7 +1118,7 @@ resolve_source() {
 }
 
 refuse_source() {
-    die "--from takes a local linux/ checkout, a wheel file, or a URL (git+https://, https://, file:///), alone or as NAME @ URL; not $(printf '%q' "$SOURCE"). uv runs as root here, so it never parses a caller's path."
+    die "--from takes a local linux/ checkout, a wheel file, or a URL (git+https://, https://, file:///), alone or as NAME @ URL; not $(printf '%q' "$SOURCE"). uv would read a path its own way, so it never gets one as given."
 }
 
 # Whether uv reads $1 as a URL: a scheme it knows, then a colon. A file: URL
@@ -1224,23 +1142,22 @@ is_url() {
 }
 
 install_musegadget() {
-    # A new venv each time, so nothing left in an earlier one runs as root.
-    # It's built beside the old one, which keeps working if this fails.
-    # The system interpreter is required: dbus and gi come from apt and are
-    # built for it.
+    # A new venv each time, built beside the old one, which keeps working if
+    # this fails. The system interpreter is required: dbus and gi come from
+    # the distro and are built for it.
     local new
     say "Creating $VENV"
-    new="$(as_root mktemp -d "$PREFIX/.venv.XXXXXX")"
-    as_root chmod 0755 "$new"
-    UV_TMP="$(as_root mktemp -d "$PREFIX/.uv.XXXXXX")"
+    new="$(mktemp -d "$PREFIX/.venv.XXXXXX")"
+    chmod 0755 "$new"
+    UV_TMP="$(mktemp -d "$PREFIX/.uv.XXXXXX")"
     trap remove_uv_tmp EXIT
     run_uv venv --quiet --relocatable --allow-existing --python "$SYSTEM_PYTHON" \
         --system-site-packages "$new"
     say "Installing musegadget from ${LOCAL_SOURCE:-$SOURCE}"
     if [ -n "$LOCAL_SOURCE" ]; then
         # The kernel, not uv, reads the caller's path: uv gets the link.
-        as_root mkdir -m 0700 "$UV_TMP/source" </dev/null
-        as_root ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME" </dev/null
+        mkdir -m 0700 "$UV_TMP/source"
+        ln -s -- "$LOCAL_SOURCE" "$UV_TMP/source/$LOCAL_NAME"
         run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$UV_TMP/source/$LOCAL_NAME"
     else
         run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
@@ -1248,9 +1165,10 @@ install_musegadget() {
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
     remove_uv_tmp
-    as_root rm -rf -- "$VENV"
-    as_root mv -T -- "$new" "$VENV"
-    as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
+    rm -rf -- "$VENV"
+    mv -T -- "$new" "$VENV"
+    mkdir -p -- "${BIN%/*}"
+    ln -sfn "$VENV/bin/musegadget" "$BIN"
     DATA_DIR="$(data_dir "$VENV")"
 }
 
@@ -1259,10 +1177,10 @@ install_musegadget() {
 # A retired root CA only gets a warning.
 check_trust_store() {
     local out problem
-    # As the service runs it: as root, without this shell's SSL_CERT_* settings
-    # (and, with -I, without importing from the current directory).
+    # As the service runs it: without this shell's SSL_CERT_* settings (and,
+    # with -I, without importing from the current directory).
     # Prints the problem, then the warning, one line each (empty for none).
-    out="$(as_root env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$VENV/bin/python" -I \
+    out="$(env -u SSL_CERT_FILE -u SSL_CERT_DIR -u SSL_CERT_URI "$VENV/bin/python" -I \
         -c 'from musegadget import tls; print(tls.trust_store_problem() or ""); print(tls.trust_store_warning() or "")')" ||
         die "couldn't check the system trust store."
     problem="${out%%$'\n'*}"
@@ -1284,13 +1202,30 @@ warn_retired_roots() {  # $1 = tls.trust_store_warning(), or empty
     fi
 }
 
+# Runs the Python edit $2 of a system file as you first, to see whether the
+# file needs it ("check"), and only then, saying why ($1), with sudo
+# ("write"). EDITED is what it printed: changed, unchanged or skipped.
+system_edit() {
+    local why="$1" script="$2"
+    shift 2
+    if ! EDITED="$("$SYSTEM_PYTHON" -I -c "$script" check "$@" 2>/dev/null)"; then   # only root can read it
+        pick_elevate
+        say "$why Checking it needs $ELEVATE."
+        EDITED="$(as_root "$SYSTEM_PYTHON" -I -c "$script" check "$@")" || die "couldn't read $1."
+    fi
+    if [ "$EDITED" = changed ]; then
+        pick_elevate
+        say "$why Changing it needs $ELEVATE."
+        EDITED="$(as_root "$SYSTEM_PYTHON" -I -c "$script" write "$@")" || die "couldn't change $1."
+    fi
+}
+
 configure_bluez() {
     # The Muse Android app writes (MTU - 3)-byte packets and fails above 512,
     # so keep the negotiated MTU at 256, as the ESP32 firmware does.
-    local result
-    result="$(as_root python3 -I - "$BLUEZ_CONF" <<'EOF'
+    system_edit "The Muse Android app needs BlueZ's ExchangeMTU = 256 in $BLUEZ_CONF." "$(cat <<'EOF'
 import re, shutil, sys
-path = sys.argv[1]
+mode, path = sys.argv[1:3]
 try:
     text = open(path).read()
 except FileNotFoundError:
@@ -1307,6 +1242,8 @@ elif re.search(r"^\[GATT\]\s*$", text, re.M):
     text = re.sub(r"^\[GATT\]\s*$", "[GATT]\n" + line, text, count=1, flags=re.M)
 else:
     text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line + "\n"
+if mode == "check":
+    print("changed"); sys.exit()
 if text != "":
     try:
         shutil.copy2(path, path + ".pre-musegadget")
@@ -1315,8 +1252,8 @@ if text != "":
 open(path, "w").write(text)
 print("changed")
 EOF
-)"
-    if [ "$result" = changed ]; then
+)" "$BLUEZ_CONF"
+    if [ "$EDITED" = changed ]; then
         say "Set BlueZ ExchangeMTU = 256 (backup: $BLUEZ_CONF.pre-musegadget)"
         if systemd_running; then
             as_root systemctl restart bluetooth
@@ -1332,6 +1269,7 @@ EOF
 # BlueZ's battery plugin reads a connecting phone's battery level. iPhones
 # answer that only over a bonded link, so BlueZ then asks the phone to bond,
 # which this device refuses, and iOS pairing can drop. Gadgets never bond.
+BATTERY_WHY="BlueZ's battery plugin asks iPhones to bond, which can drop pairing; turning it off"
 disable_bluez_battery() {
     if dinit_running; then
         disable_bluez_battery_dinit
@@ -1342,11 +1280,11 @@ disable_bluez_battery() {
         return
     fi
     systemd_running || return 0
-    local unit_text result
+    local unit_text
     unit_text="$(systemctl cat bluetooth.service 2>/dev/null || true)"
-    result="$(as_root python3 -I - "$BLUEZ_DROPIN" "$unit_text" <<'EOF'
+    system_edit "$BATTERY_WHY in $BLUEZ_DROPIN." "$(cat <<'EOF'
 import os, re, sys
-path, unit_text = sys.argv[1], sys.argv[2]
+mode, path, unit_text = sys.argv[1:4]
 # The last non-empty ExecStart= across the unit and its drop-ins is the one
 # systemd runs. Leave anything quoted alone rather than risk rewriting it.
 lines = re.findall(r"^ExecStart=(.*)$", unit_text, re.M)
@@ -1368,14 +1306,16 @@ for i, arg in enumerate(args):
         break
 else:
     args.append("--noplugin=battery")
+if mode == "check":
+    print("changed"); sys.exit()
 os.makedirs(os.path.dirname(path), exist_ok=True)
 with open(path, "w") as f:
     f.write("# Written by the musegadget installer: never ask phones to bond.\n"
             "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n")
 print("changed")
 EOF
-)"
-    case "$result" in
+)" "$BLUEZ_DROPIN" "$unit_text"
+    case "$EDITED" in
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DROPIN)"
             as_root systemctl daemon-reload
@@ -1388,10 +1328,9 @@ EOF
 # OpenRC has no service drop-ins: bluetoothd's arguments come from
 # BLUETOOTH_OPTS in /etc/conf.d/bluetooth, which the init script passes on.
 disable_bluez_battery_openrc() {
-    local result
-    result="$(as_root python3 -I - "$BLUEZ_CONFD" <<'EOF'
+    system_edit "$BATTERY_WHY in $BLUEZ_CONFD." "$(cat <<'EOF'
 import re, shutil, sys
-path = sys.argv[1]
+mode, path = sys.argv[1:3]
 try:
     text = open(path).read()
 except FileNotFoundError:
@@ -1429,6 +1368,8 @@ for i, line in reversed(list(enumerate(lines))):
     break
 else:
     lines.append('BLUETOOTH_OPTS="--noplugin=battery"')
+if mode == "check":
+    print("changed"); sys.exit()
 try:
     shutil.copy2(path, path + ".pre-musegadget")
 except FileNotFoundError:
@@ -1436,8 +1377,8 @@ except FileNotFoundError:
 open(path, "w").write("\n".join(lines) + "\n")
 print("changed")
 EOF
-)"
-    case "$result" in
+)" "$BLUEZ_CONFD"
+    case "$EDITED" in
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_CONFD)"
             as_root rc-service bluetooth restart
@@ -1452,10 +1393,9 @@ EOF
 # way the systemd arm rewrites its unit, and nothing else touched. An
 # /etc/dinit.d/bluetoothd of the admin's own is kept at .pre-musegadget.
 disable_bluez_battery_dinit() {
-    local result
-    result="$(as_root python3 -I - "$BLUEZ_DINIT" "$BLUEZ_DINIT_SYSTEM" <<'EOF'
+    system_edit "$BATTERY_WHY in $BLUEZ_DINIT." "$(cat <<'EOF'
 import os, re, shutil, sys
-path, system_path = sys.argv[1], sys.argv[2]
+mode, path, system_path = sys.argv[1:4]
 header = "# Written by the musegadget installer: never ask phones to bond."
 try:
     text = open(path).read()
@@ -1496,6 +1436,8 @@ for i, line in enumerate(lines):
     break
 else:
     print("skipped"); sys.exit()
+if mode == "check":
+    print("changed"); sys.exit()
 if local_text:
     # A description the admin wrote was the effective one; keep the
     # original beside the override for the uninstall to restore. (No
@@ -1507,8 +1449,8 @@ with open(path, "w") as f:
     f.write(header + "\n" + "\n".join(lines) + "\n")
 print("changed")
 EOF
-)"
-    case "$result" in
+)" "$BLUEZ_DINIT" "$BLUEZ_DINIT_SYSTEM"
+    case "$EDITED" in
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DINIT)"
             dinit_reload bluetoothd || die "couldn't reload the bluetoothd service in dinit."
@@ -1518,82 +1460,386 @@ EOF
     esac
 }
 
-save_sdk_token() {
-    if [ -z "$SDK_TOKEN" ]; then
-        if ! as_root test -s "$STATE_DIR/sdk_token"; then
-            say "No SDK token yet. Get one at gadgets.muse.ai and rerun with --sdk-token; gadgets without one will stop pairing."
-        fi
-        return 0
-    fi
-    say "Saving your SDK token"
-    as_root install -d -m 0700 "$STATE_DIR"
-    printf '%s\n' "$SDK_TOKEN" | write_root_file 0600 "$STATE_DIR/sdk_token"
+# The SDK token, into your credential store (config.save_sdk_token(), which
+# also checks it): from MUSEGADGET_SDK_TOKEN, else asked for at a hidden prompt,
+# three times at most (Enter keeps a valid one saved already), never on a
+# command line or in a file another program reads. A saved one moves to the
+# best store there is now (a root install's too: migrate_root_install). Fails
+# with no valid token for a pairing to come, and the install then stops before
+# pairing (NO_TOKEN), which the Muse app refuses without one; --no-pair, or a
+# device paired already, carries on.
+NO_TOKEN="no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."
+store_sdk_token() {
+    local prompt=0 status=0
+    if [ "$ASSUME_YES" != 1 ] && [ "$NO_PAIR" != 1 ] && { : </dev/tty; } 2>/dev/null; then prompt=1; fi
+    MUSEGADGET_SDK_TOKEN="${SDK_TOKEN_GIVEN:-${MUSEGADGET_SDK_TOKEN:-}}" "$VENV/bin/python" -I - "$prompt" "$NO_PAIR" <<'EOF' || status=$?
+import getpass, os, pwd, sys
+from musegadget import config
+token, saved, locked = os.environ.pop(config.SDK_TOKEN_ENV, "").strip(), "", False
+try:
+    saved = config.sdk_token() or ""
+except config.SdkTokenLocked:   # saved, in a keyring locked now: Enter keeps it there
+    locked = True
+except ValueError:  # one saved that can't be read or used: asked for again
+    pass
+KEPT_LOCKED = "Your SDK token stays in your login keyring, which is locked now."
+try:
+    if sys.argv[1] == "1" and not token:
+        for _ in range(3):
+            answer = getpass.getpass(f"Muse SDK token (mgst_...; input hidden{', Enter to keep' if saved or locked else ''}): ")
+            if locked and not answer.strip():
+                print(KEPT_LOCKED)
+                sys.exit(0)
+            try:
+                store = config.save_sdk_token(answer.strip() or saved)
+                break
+            except ValueError as exc:
+                print(f"\033[33mwarning:\033[0m {exc}.", file=sys.stderr)
+        else:
+            if saved or locked:   # three replacements that weren't tokens: the saved one isn't kept silently
+                sys.exit(3)
+            store = None
+    elif token or saved:
+        store = config.save_sdk_token(token or saved)
+    elif locked:
+        print(KEPT_LOCKED)
+        sys.exit(0)
+    else:
+        store = None
+    if store is None:
+        # None was ever saved: without --no-pair, or a device paired already, a pairing would open now, which
+        # needs a token: 3.
+        if sys.argv[2] != "1" and config.pairing_problem(config.load_json(config.PAIRING_FILE) or {}) is not None:
+            sys.exit(3)
+        print("No SDK token yet: get one at gadgets.muse.ai, then run this installer again to pair.")
+        sys.exit(0)
+except (OSError, ValueError) as exc:   # ValueError: MUSEGADGET_SDK_TOKEN isn't valid
+    sys.exit(f"\033[31merror:\033[0m {exc}.")
+print({"keychain": "Your SDK token is in your login Keychain.",
+       "secret-service": "Your SDK token is in your login keyring.",
+       "systemd-creds": "Your SDK token is kept encrypted for you by systemd-creds."}.get(store)
+      or f"Note: {config.NO_STORE}.")
+if store == "secret-service" and (config.LINGER_DIR / pwd.getpwuid(os.getuid()).pw_name).exists():
+    print("After a reboot, musegadget waits until you log in, which unlocks the keyring.")
+EOF
+    case "$status" in
+        0) ;;
+        3) return 1 ;;
+        *) exit 1 ;;
+    esac
 }
 
-# Three tries, as on a Mac (macos_sdk_token): the Muse app pairs no gadget without a token.
-prompt_sdk_token() {
-    local keep=""
-    if [ -n "$SDK_TOKEN" ] || [ "$NO_PAIR" = 1 ] || [ "$ASSUME_YES" = 1 ]; then
-        return 0
-    fi
-    [ -r /dev/tty ] || return 0
-    if as_root test -s "$STATE_DIR/sdk_token"; then keep=1; fi
-    for _ in 1 2 3; do
-        printf 'Muse SDK token (mgst_...; input hidden%s): ' "${keep:+, Enter to keep}" >/dev/tty
-        IFS= read -r -s SDK_TOKEN </dev/tty || SDK_TOKEN=""
-        printf '\n' >/dev/tty
-        if [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]] || { [ -z "$SDK_TOKEN" ] && [ -n "$keep" ]; }; then
-            return 0
-        fi
-        warn "the SDK token is not valid; copy it again from gadgets.muse.ai."
-    done
-    die "no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."
-}
-
+# The systemd user service, which runs musegadget as you while you're logged
+# in, or from boot (start_at_boot). Without systemd there's none: summary says
+# how to start musegadget instead.
 install_service() {
-    local text
-    say "Installing the musegadget service"
-    if dinit_running; then
-        # Rendered first: a template that can't be read never replaces the installed description.
-        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.dinit")" || die "couldn't read the dinit service template."
-        printf '%s\n' "$text" | write_root_file 0644 "$DINIT_UNIT"
-        # The description names this env file; it must exist (possibly
-        # empty) before the service can load, with the proxy save_proxy
-        # wrote, if any.
-        if ! as_root test -e "$PROXY_DINIT_ENV"; then
-            as_root install -d -o 0 -g 0 -m 0755 "$(dirname "$PROXY_DINIT_ENV")"
-            write_root_file 0600 "$PROXY_DINIT_ENV" </dev/null
+    local text program="$VENV/bin/musegadget"
+    systemd_running || return 0
+    say "Installing the musegadget service (systemd --user)"
+    case "$program" in
+        *'"'*|*\\*|*$'\n'*) die "a systemd unit can't name $program: move your home directory to a path without quotes, backslashes or new lines." ;;
+    esac
+    text="$(cat -- "$DATA_DIR/musegadget.service")" || die "couldn't read the service template."
+    [ "${text#*@PROGRAM@}" != "$text" ] || die "the service template names no program."
+    program="${program//%/%%}" program="${program//\$/\$\$}"
+    printf '%s%s%s\n' "${text%%@PROGRAM@*}" "$program" "${text#*@PROGRAM@}" | write_file 0644 "$UNIT"
+    systemctl --user daemon-reload ||
+        die "couldn't reach your systemd user manager. Log in as $(id -un) (over SSH or at the console, not with su or sudo) and run this installer again."
+    systemctl --user enable --now musegadget.service >/dev/null 2>&1
+    systemctl --user restart musegadget.service
+}
+
+# The unit goes where your systemd user manager looks for your own units (its
+# UnitPath, which follows its XDG_CONFIG_HOME), its proxy beside it.
+locate_unit() {
+    local dir
+    # The first in the home; else the first of the user's own elsewhere (XDG directories outside the home).
+    dir="$(systemctl --user show -p UnitPath --value 2>/dev/null | tr ' ' '\n' |
+        awk -v home="$HOME/" 'index($0, home) == 1 && /\/systemd\/user$/ { print; exit }')" || true
+    if [ -z "$dir" ]; then
+        dir="$(systemctl --user show -p UnitPath --value 2>/dev/null | tr ' ' '\n' | grep '/systemd/user$' |
+            while IFS= read -r candidate; do
+                if [ -d "$candidate" ] && [ -O "$candidate" ]; then echo "$candidate"; break; fi
+            done)" || true
+    fi
+    UNIT="${dir:-$HOME/.config/systemd/user}/musegadget.service"
+    PROXY_DIR="$UNIT.d" PROXY_DROPIN="$UNIT.d/proxy.conf" PROXY_ENV="$UNIT.d/proxy.env"
+    case "$UNIT" in   # systemd reads a wildcard in EnvironmentFile=
+        *[*?[]*) die "systemd would read $UNIT as a pattern: move your home directory to a path without * ? or [." ;;
+    esac
+}
+
+# Lingering starts your systemd user manager, and with it musegadget, at boot
+# rather than at your first login, and keeps it after your last logout. polkit
+# lets you turn it on for yourself; where polkit isn't there (or says no),
+# logind refuses, and it takes sudo.
+start_at_boot() {
+    systemd_running || return 0
+    if [ -e "$LINGER_DIR/$(id -un)" ]; then
+        say "musegadget starts at boot (lingering is on for $(id -un))."
+        return
+    fi
+    if [ "$START_AT_BOOT" != 1 ]; then
+        say "Without starting at boot, musegadget runs only while you're logged in: ending your last session, an SSH one too, stops it."
+        ask_no "Start automatically at boot?" || return 0
+    fi
+    if ! loginctl --no-ask-password enable-linger "$(id -un)" 2>/dev/null; then
+        pick_elevate
+        say "logind won't let you start at boot by yourself here (no polkit, or it says no), so turning it on needs $ELEVATE."
+        as_root loginctl enable-linger "$(id -un)"
+    fi
+    say "musegadget will start at boot."
+}
+
+# Whether an earlier install ran musegadget as root: its service or its venv is
+# there, or the note a plain --uninstall of it left with the state it kept, or
+# the note of an unfinished move (a state directory alone, with files of
+# someone else's after a move, is not one).
+root_install() {
+    local path
+    for path in "${ROOT_UNITS[@]}" "$ROOT_PREFIX/venv" "$STATE_DIR/$MOVING" "$ROOT_RUN_AS_NOTE"; do
+        if [ -e "$path" ]; then return 0; fi
+    done
+    return 1
+}
+MOVING=.moving-root-install   # in your state directory while a move is unfinished
+
+# The account the root install ran Muse's commands as (MUSEGADGET_RUN_AS in its
+# service, which anyone can read), if it says.
+# The settings of the root install's service that a per-user musegadget run
+# wouldn't keep: a command other than musegadget run (the command guard example,
+# say), or drop-ins beside the installer's proxy files.
+root_customised() {
+    local command="" dropins
+    if systemd_running && [ -e "${ROOT_UNITS[0]}" ]; then   # what systemd runs, drop-ins included
+        command="$(systemctl show -p ExecStart --value musegadget.service 2>/dev/null)" || true
+        case "$command" in
+            ""|*"argv[]=$ROOT_PREFIX/venv/bin/musegadget run ;"*) ;;
+            *) echo "it runs a command of its own"; return ;;
+        esac
+        case " $(systemctl show -p Environment --value musegadget.service 2>/dev/null) " in
+            *" MUSEGADGET_STATE_DIR="*|*" MUSEGADGET_SOCKET="*) echo "it keeps its state somewhere of its own"; return ;;
+        esac
+        # Settings in a file of its own (not the proxy's): where it keeps its state can't be told.
+        if systemctl show -p EnvironmentFiles --value musegadget.service 2>/dev/null | cut -d' ' -f1 |
+            grep -v -xF -e "$ROOT_PROXY_DIR/proxy.env" -e '' >/dev/null; then
+            echo "it reads settings of its own from a file"; return
         fi
-        dinit_reload musegadget || die "couldn't reload the musegadget service in dinit."
-        as_root dinitctl enable musegadget || true
-        as_root dinitctl restart musegadget || as_root dinitctl start musegadget
+    fi
+    if [ -e "${ROOT_UNITS[1]}" ] || [ -e "${ROOT_UNITS[2]}" ]; then echo "it's an OpenRC or dinit service"; return; fi
+    if grep -qsE 'command_guard|--run-as|MUSEGADGET_STATE_DIR' "${ROOT_UNITS[0]}"; then
+        echo "it runs a command of its own"; return
+    fi
+    dropins="$(find "$ROOT_PROXY_DIR" -mindepth 1 -maxdepth 1 ! -name proxy.conf ! -name proxy.env 2>/dev/null |
+        tr '\n' ' ')" || true
+    if [ -n "$dropins" ]; then echo "its service has settings of yours ($dropins)"; fi
+}
+
+root_account() {
+    local account=""
+    if [ -s "$ROOT_RUN_AS_NOTE" ]; then head -n 1 -- "$ROOT_RUN_AS_NOTE"; return; fi
+    if systemd_running && [ -e "${ROOT_UNITS[0]}" ]; then   # what systemd uses, drop-ins included
+        account="$(systemctl show -p Environment --value musegadget.service 2>/dev/null | tr ' ' '\n' |
+            sed -n 's/^MUSEGADGET_RUN_AS=//p' | tail -n 1)" || true
+    fi
+    if [ -z "$account" ]; then
+        account="$({ grep -ho 'MUSEGADGET_RUN_AS="\{0,1\}[^" ]*' "${ROOT_UNITS[@]}" 2>/dev/null || true; } | head -n 1 |
+            sed 's/.*=//; s/"//g')"
+    fi
+    printf '%s\n' "$account"
+}
+
+# Asks before moving a root install into your account (MIGRATE).
+confirm_migration() {
+    MIGRATE=0
+    root_install || return 0
+    local account custom moved_to
+    pick_elevate
+    say "An earlier install runs musegadget as root. This one moves it into your account, still paired: it stops the root service, copies the device's identity and pairing into $STATE_DIR and its SDK token into your credential store, then removes the service, $ROOT_PREFIX and $ROOT_STATE_DIR. That needs $ELEVATE."
+    moved_to="$(head -n 1 -- "$ROOT_MOVED_TO_NOTE" 2>/dev/null || true)"
+    if [ -n "$moved_to" ] && [ "$moved_to" != "$(id -un)" ]; then
+        die "the earlier install's device is being moved to '$moved_to': run this installer as $moved_to to finish that."
+    fi
+    custom="$(root_customised)"
+    case "$custom" in
+        *"command of its own"*|*"of its own"*) die "the earlier install's service: $custom (the command guard, say), which a per-user musegadget wouldn't keep: move it yourself, or remove it, then run this installer again." ;;
+        *OpenRC*) die "the earlier install's service is an OpenRC or dinit one: run bash install.sh --uninstall first (it keeps the device), then run this installer again to move the device into your account." ;;
+        ?*) [ "$ASSUME_YES" != 1 ] ||
+                die "the earlier install's $custom, which the per-user service won't have: run this installer without --yes to move it anyway."
+            say "The earlier install's $custom, which the per-user service won't have." ;;
+    esac
+    account="$(root_account)"
+    if [ -n "$account" ] && [ "$account" != "$(id -un)" ]; then
+        [ "$ASSUME_YES" != 1 ] ||
+            die "the earlier install ran Muse's commands as '$account': run this installer as $account to keep that (the move needs $ELEVATE once there), or without --yes to move them to you."
+        say "It ran Muse's commands as '$account'; from now on they run as you ('$(id -un)')."
+    fi
+    ask "Move it?" || die "cancelled; the earlier install is as it was."
+    MIGRATE=1
+}
+
+# Moves the root install into your account (MIGRATE): stops its service first,
+# so two services never rotate the same device token; copies its identity and
+# pairing, which only root can read, into new files in your state directory,
+# each checked against the original before it takes its name (one of yours that
+# differs stops the move), and its SDK token into your credential store.
+# retire_root_install removes it later.
+migrate_root_install() {
+    local name new listing
+    [ "$MIGRATE" = 1 ] || return 0
+    say "Moving the root install into your account"
+    as_root true || die "couldn't use $ELEVATE; the earlier install is as it was."
+    stop_root_service
+    if running_from root; then
+        die "the earlier musegadget service is still running; stop it, then run this installer again."
+    fi
+    if [ "$(cat -- "$STATE_DIR/$MOVING" 2>/dev/null)" = copied ]; then
+        # Copied by an earlier run, whose service may have rotated the tokens since: not copied again.
+        MOVED=(identity.json pairing.json sdk_token)
         return
     fi
-    if openrc_running; then
-        # Rendered first: a template that can't be read never replaces the installed script.
-        text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.openrc")" || die "couldn't read the OpenRC script template."
-        printf '%s\n' "$text" | write_root_file 0755 "$OPENRC_UNIT"
-        as_root rc-update add musegadget default || true
-        as_root rc-service musegadget restart || as_root rc-service musegadget start
-        return
+    # What's there, read once: a sudo that fails stops the move, rather than passing for files that aren't.
+    listing=""
+    if [ -e "$ROOT_STATE_DIR" ]; then
+        listing="$(as_root ls -A -- "$ROOT_STATE_DIR")" ||
+            die "couldn't read $ROOT_STATE_DIR; the root install is stopped, and this installer can move it when run again."
     fi
-    text="$(sed "s/@RUN_AS@/$RUN_AS/" "$DATA_DIR/musegadget.service")" || die "couldn't read the service template."
-    printf '%s\n' "$text" | write_root_file 0644 "$UNIT"
-    if systemd_running; then
-        as_root systemctl daemon-reload
-        as_root systemctl enable --now musegadget.service >/dev/null 2>&1
-        as_root systemctl restart musegadget.service
+    MOVED=()
+    mkdir -p -- "$STATE_DIR" && chmod 0700 -- "$STATE_DIR" && : >"$STATE_DIR/$MOVING"
+    for name in identity.json pairing.json; do
+        grep -qxF -- "$name" <<<"$listing" || continue
+        new="$(mktemp "$STATE_DIR/.$name.XXXXXX")" || die "couldn't write in $STATE_DIR."
+        if ! as_root cat -- "$ROOT_STATE_DIR/$name" >"$new" || ! as_root cat -- "$ROOT_STATE_DIR/$name" | cmp -s - "$new"; then
+            rm -f -- "$new"
+            die "couldn't copy $name; the root install is stopped, and this installer can move it when run again."
+        fi
+        if [ -e "$STATE_DIR/$name" ] && ! cmp -s -- "$new" "$STATE_DIR/$name"; then
+            rm -f -- "$new"
+            die "$STATE_DIR/$name isn't the root install's $name: move one of them away, then run this installer again."
+        fi
+        mv -f -- "$new" "$STATE_DIR/$name"
+        MOVED+=("$name")
+    done
+    if grep -qxF sdk_token <<<"$listing"; then
+        as_root cat -- "$ROOT_STATE_DIR/sdk_token" | "$VENV/bin/python" -I -c 'import os, sys
+from musegadget import config
+os.environ.pop(config.SDK_TOKEN_ENV, None)
+token = sys.stdin.read().strip()
+config.save_sdk_token(token)
+sys.exit(config.sdk_token() != token)' ||
+            die "couldn't move the SDK token; the root install is stopped, and this installer can move it when run again."
+        MOVED+=(sdk_token)
     fi
+    echo copied >"$STATE_DIR/$MOVING"
+    # Beside the old install, for anyone to read: no other account moves the same device while this move finishes.
+    printf '%s\n' "$(id -un)" | as_root tee -- "$ROOT_MOVED_TO_NOTE" >/dev/null
+    as_root chmod 0644 -- "$ROOT_MOVED_TO_NOTE"
+}
+
+# Removes the moved root install, once the new service is in place: until
+# then it's there, stopped, for this installer to move when run again.
+retire_root_install() {
+    [ "$MIGRATE" = 1 ] || return 0
+    remove_root_install moved
+    rm -f -- "$STATE_DIR/$MOVING"
+    say "Moved: musegadget runs as you now, still paired."
+}
+
+# Whether the service $1 (systemd, OpenRC or dinit) is the one the root
+# installer wrote (its command lines), not an administrator's of the same name.
+installer_unit() {
+    case "$1" in
+        "${ROOT_UNITS[1]}") grep -qxF "command=\"$ROOT_PREFIX/venv/bin/musegadget\"" "$1" && grep -qxF 'command_args="run"' "$1" ;;
+        "${ROOT_UNITS[2]}") grep -qE "^command = /usr/bin/env PYTHONUNBUFFERED=1 MUSEGADGET_RUN_AS=[^ ]+ $ROOT_PREFIX/venv/bin/musegadget run\$" "$1" ;;
+        *) local command=""
+           if systemd_running; then   # what systemd runs, drop-ins included
+               command="$(systemctl show -p ExecStart --value musegadget.service 2>/dev/null)" || true
+               case "$command" in ""|*"argv[]=$ROOT_PREFIX/venv/bin/musegadget run ;"*) ;; *) return 1 ;; esac
+           fi
+           grep -qxF "ExecStart=$ROOT_PREFIX/venv/bin/musegadget run" "$1" ;;
+    esac
+}
+
+stop_root_service() {
+    if systemd_running && [ -e "${ROOT_UNITS[0]}" ] && installer_unit "${ROOT_UNITS[0]}"; then
+        as_root systemctl disable --now musegadget.service >/dev/null 2>&1 || true
+    fi
+    if [ -e "${ROOT_UNITS[1]}" ] && ! installer_unit "${ROOT_UNITS[1]}"; then
+        :   # an administrator's: left alone
+    elif openrc_running && [ -e "${ROOT_UNITS[1]}" ]; then
+        as_root rc-service musegadget stop >/dev/null 2>&1 || true
+        as_root rc-update delete musegadget default >/dev/null 2>&1 || true
+    fi
+    if dinit_running && [ -e "${ROOT_UNITS[2]}" ] && installer_unit "${ROOT_UNITS[2]}"; then
+        as_root dinitctl stop musegadget >/dev/null 2>&1 || true
+        as_root dinitctl disable musegadget >/dev/null 2>&1 || true
+    fi
+}
+
+# Removes the root install, stopped: its services, program, command and
+# service proxy, and the files of musegadget's in its state, so a file the
+# installer never wrote (an old command guard ledger) stays.
+remove_root_install() {
+    local name unit account keep_prefix="" remove=("$ROOT_RUN_DIR")
+    if [ "${1:-}" = keep-state ]; then   # the account its commands ran as, for the install that moves its state
+        account="$(root_account)"   # anyone may read it, as the service it comes from
+        printf '%s\n' "$account" | as_root tee -- "$ROOT_RUN_AS_NOTE" >/dev/null
+        as_root chmod 0644 -- "$ROOT_RUN_AS_NOTE"
+    else
+        remove+=("$ROOT_RUN_AS_NOTE" "$ROOT_MOVED_TO_NOTE")
+    fi
+    for unit in "${ROOT_UNITS[@]}"; do
+        if [ ! -e "$unit" ]; then continue; fi
+        if installer_unit "$unit"; then remove+=("$unit"); continue; fi
+        say "Left $unit: it isn't the installer's service."
+        if grep -qF -- "$ROOT_PREFIX/" "$unit" ||
+            { systemd_running && systemctl show -p ExecStart --value musegadget.service 2>/dev/null | grep -qF -- "$ROOT_PREFIX/"; }; then
+            keep_prefix=1   # it runs from there: kept for it
+            say "Left $ROOT_PREFIX: $unit runs from it."
+        fi
+    done
+    if [ -z "$keep_prefix" ]; then remove+=("$ROOT_PREFIX"); fi
+    stop_root_service
+    if running_from root; then
+        die "the earlier musegadget service is still running; stop it, then run this installer again."
+    fi
+    # Its saved proxy stays with the state it keeps, for the install that moves it.
+    if [ "${1:-}" != keep-state ]; then remove+=("$ROOT_PROXY_DIR"/{proxy.conf,proxy.env} "$ROOT_PROXY_DINIT_ENV"); fi
+    # Of its state, only files of musegadget's: with "moved", what moved (MOVED);
+    # with "keep-state", none.
+    case "${1:-}" in
+        keep-state) ;;
+        moved) for name in ${MOVED[@]+"${MOVED[@]}"} .pairing.next error_report.json; do
+                   remove+=("$ROOT_STATE_DIR/$name" "$ROOT_STATE_DIR/$name.tmp")
+               done
+               remove+=("$ROOT_STATE_DIR/.owner.lock" "$ROOT_STATE_DIR/.musegadget-state") ;;
+        *) for name in identity.json pairing.json .pairing.next sdk_token error_report.json; do
+               remove+=("$ROOT_STATE_DIR/$name" "$ROOT_STATE_DIR/$name.tmp")
+           done
+           remove+=("$ROOT_STATE_DIR/.owner.lock" "$ROOT_STATE_DIR/.musegadget-state") ;;
+    esac
+    # Only the installer's own command link and OpenRC conf.d file.
+    if [ "$(readlink "$ROOT_BIN" 2>/dev/null)" = "$ROOT_PREFIX/venv/bin/musegadget" ]; then remove+=("$ROOT_BIN"); fi
+    if [ "${1:-}" != keep-state ] && [ -e "$ROOT_PROXY_CONFD" ] &&
+        [ "$(as_root head -n 1 -- "$ROOT_PROXY_CONFD" 2>/dev/null)" = "$PROXY_CONFD_HEADER" ]; then
+        remove+=("$ROOT_PROXY_CONFD")
+    fi
+    as_root rm -rf -- "${remove[@]}"
+    as_root rmdir -- "$ROOT_PROXY_DIR" 2>/dev/null || true
+    if [ "${1:-}" != keep-state ] && [ -e "$ROOT_STATE_DIR" ] && ! as_root rmdir -- "$ROOT_STATE_DIR" 2>/dev/null; then
+        say "Left $ROOT_STATE_DIR: it holds files this installer didn't write."
+    fi
+    if systemd_running; then as_root systemctl daemon-reload; fi
 }
 
 pair() {
     local force='' checked=0
-    if as_root test -s "$STATE_DIR/pairing.json"; then
+    if [ -s "$STATE_DIR/pairing.json" ]; then
         # One the service won't use (config.pairing_problem(), such as one
         # from before pairings named their node id) is paired again: 3. Any
         # other failure (a check that can't run or that fails) leaves it to
         # the service.
-        as_root "$VENV/bin/python" -I -c 'import json, sys
+        "$VENV/bin/python" -I -c 'import json, sys
 try:
     from musegadget import config
     with open(sys.argv[1], encoding="utf-8") as f:
@@ -1606,18 +1852,18 @@ except ValueError:
     sys.exit(3)
 sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pairing.json" 2>/dev/null || checked=$?
         if [ "$checked" = 0 ]; then
-            say "Already paired; the service will reconnect to your Muse."
+            say "Already paired; musegadget reconnects to your Muse whenever it runs."
             return
         fi
         if [ "$checked" != 3 ]; then
-            warn "couldn't check the saved pairing; '$MUSEGADGET_CMD info' shows whether it's used."
+            warn "couldn't check the saved pairing; 'musegadget info' shows whether it's used."
             return
         fi
         say "The saved pairing can't be used; pair again."
         force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run '$MUSEGADGET_CMD pair${force:+ --force}' when you're ready."
+        say "Skipping pairing. Run 'musegadget pair${force:+ --force}' when you're ready."
         return
     fi
     cat <<EOF
@@ -1629,89 +1875,153 @@ Pair with your Muse:
 
 EOF
     if [ "${DISTRO_FAMILY:-}" = macos ]; then echo "If macOS asks, allow Muse Gadget to use Bluetooth."; fi
-    as_root "$VENV/bin/musegadget" pair ${force:+--force} \
-        || warn "not paired. Run '$MUSEGADGET_CMD pair${force:+ --force}' to try again."
+    "$VENV/bin/musegadget" pair ${force:+--force} || warn "not paired. Run 'musegadget pair${force:+ --force}' to try again."
 }
 
 summary() {
     echo
-    as_root "$VENV/bin/musegadget" info
-    if dinit_running; then
+    "$VENV/bin/musegadget" info
+    if systemd_running; then
         cat <<EOF
 
-Service:   doas dinitctl status musegadget
-Logs:      doas tail -f /var/log/musegadget.log
-Remove:    bash install.sh --uninstall
-EOF
-        return
-    fi
-    if openrc_running; then
-        cat <<EOF
-
-Service:   sudo rc-service musegadget status
-Logs:      sudo tail -f /var/log/musegadget.log
+Service:   systemctl --user status musegadget
+Logs:      journalctl --user -u musegadget -f
+Command:   $BIN (add ~/.local/bin to your PATH to type just musegadget)
 Remove:    bash install.sh --uninstall
 EOF
         return
     fi
     cat <<EOF
 
-Service:   sudo systemctl status musegadget
-Logs:      sudo journalctl -u musegadget -f
+Start:     $BIN run${PROXY:+ (with https_proxy and no_proxy set, as in $PROXY_ENV)}
+At boot:   add this line with crontab -e: @reboot $BIN run${PROXY:+ (after https_proxy= and no_proxy= lines, as in $PROXY_ENV)}
 Remove:    bash install.sh --uninstall
 EOF
 }
 
+# Whether $BIN is the SDK's own link.
+sdk_link() { [ "$(readlink "$BIN" 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
+
+# $BIN may be another program's: then it stays, and so does the installer.
+check_bin() {
+    if [ -e "$BIN" ] || [ -L "$BIN" ]; then
+        sdk_link || die "$BIN is another program's; move it away, then run this installer again."
+    fi
+}
+
 # --- Uninstall ---------------------------------------------------------------
 
+# Your install goes with no sudo. The system settings stay (it says how to undo
+# them), and so does lingering, which other services of yours may use. An
+# earlier root install still here goes too, with sudo.
+# Whether the user unit, if there, is the one this installer writes (its
+# template's Description), not a service of the user's own of that name.
+our_unit() { [ ! -e "$UNIT" ] || grep -qxF "Description=Muse Home Link (Linux Device SDK)" "$UNIT"; }
+
 uninstall() {
+    local legacy=""
+    if root_install; then legacy=1; fi   # judged now, with your state still there
     say "Removing musegadget"
-    if systemd_running && [ -f "$UNIT" ]; then
-        as_root systemctl disable --now musegadget.service >/dev/null 2>&1 || true
+    if ! our_unit; then
+        say "Left $UNIT: it isn't the installer's service."
+        UNIT="$PREFIX/.no-unit"
     fi
-    if openrc_running && [ -f "$OPENRC_UNIT" ]; then
-        as_root rc-service musegadget stop >/dev/null 2>&1 || true
-        as_root rc-update delete musegadget default >/dev/null 2>&1 || true
+    if systemd_running && [ -e "$UNIT" ]; then
+        systemctl --user disable --now musegadget.service >/dev/null 2>&1 || true
     fi
-    if dinit_running && [ -f "$DINIT_UNIT" ]; then
-        as_root dinitctl stop musegadget >/dev/null 2>&1 || true
-        as_root dinitctl disable musegadget >/dev/null 2>&1 || true
+    if running_from you; then
+        die "musegadget is still running; stop it (systemctl --user stop musegadget, or the process you started), then run this again."
     fi
-    as_root rm -f "$UNIT" "$OPENRC_UNIT" "$DINIT_UNIT" /usr/local/bin/musegadget
-    remove_proxy
-    as_root rm -f "$PROXY_DINIT_ENV"
-    if systemd_running; then as_root systemctl daemon-reload; fi
-    as_root rm -rf "$PREFIX"
+    rm -f -- "$UNIT"
+    if [ "$UNIT" != "$PREFIX/.no-unit" ]; then remove_proxy; fi   # a service of yours keeps its drop-ins
+    if systemd_running; then systemctl --user daemon-reload >/dev/null 2>&1 || true; fi
+    if sdk_link; then rm -f -- "$BIN"; fi
     if [ "$PURGE" = 1 ]; then
-        as_root rm -rf "$STATE_DIR"
-        say "Removed the device identity and pairing too. Remove the device in the Muse app as well."
+        local kept="" notes
+        if { [ -e "$STATE_DIR/sdk_token.keyring" ] || [ -e "$STATE_DIR/sdk_token.keyring-old" ]; } && ! forget_keyring_token; then
+            kept=1
+            notes="$(mktemp -d)" && cp -p -- "$STATE_DIR"/sdk_token.keyring* "$notes"/   # each with its keyring's name
+        fi
+        rm -rf -- "$PREFIX"
+        if [ -n "$kept" ]; then   # noted, so the next --purge tries again
+            mkdir -p -- "$PREFIX" && mkdir -m 0700 -- "$STATE_DIR" && mv -- "$notes"/* "$STATE_DIR"/ && rmdir -- "$notes"
+            warn "couldn't remove the SDK token from your login keyring (is it locked?): run this again once it's unlocked, or remove its \"Muse gadget SDK token\" item yourself."
+            say "Removed the device identity and pairing. Remove the device in the Muse app as well."
+        else
+            say "Removed the device identity and pairing, and the SDK token kept for it. Remove the device in the Muse app as well."
+        fi
     else
-        say "Kept the device identity and pairing in $STATE_DIR (use --purge to remove them)."
+        if [ -d "$PREFIX" ]; then find "$PREFIX" -mindepth 1 -maxdepth 1 ! -name state -exec rm -rf -- {} +; fi
+        say "Kept the device identity and pairing in $STATE_DIR, and the SDK token (use --purge to remove them)."
     fi
-    if [ -f "$BLUEZ_DROPIN" ]; then
-        as_root rm -f "$BLUEZ_DROPIN"
-        if systemd_running; then
-            as_root systemctl daemon-reload
-            as_root systemctl restart bluetooth
+    if [ -e "$LINGER_DIR/$(id -un)" ]; then
+        say "Starting at boot stays on for your other user services; 'loginctl disable-linger' turns it off."
+    fi
+    if ! systemd_running; then say "Remove the @reboot line for musegadget from your crontab (crontab -e) if you added one."; fi
+    if [ -e "$BLUEZ_DROPIN" ] || [ -e "$BLUEZ_CONF.pre-musegadget" ] || [ -e "$BLUEZ_CONFD.pre-musegadget" ] ||
+        grep -qs '^# Written by the musegadget installer' "$BLUEZ_DINIT"; then
+        say "BlueZ keeps the settings the installer made for the Muse app: its battery plugin off ($BLUEZ_DROPIN, $BLUEZ_CONFD or $BLUEZ_DINIT) and ExchangeMTU = 256 (the original is $BLUEZ_CONF.pre-musegadget). Undo them with sudo if nothing else needs them."
+    fi
+    if [ -n "$legacy" ]; then
+        pick_elevate
+        say "An earlier install that ran musegadget as root is still here; removing it needs $ELEVATE."
+        remove_root_install "$([ "$PURGE" = 1 ] || echo keep-state)"
+        if [ "$PURGE" != 1 ] && [ -e "$ROOT_STATE_DIR" ]; then
+            say "Kept its identity and pairing in $ROOT_STATE_DIR (use --purge to remove them)."
         fi
-        say "Turned BlueZ's battery plugin back on."
     fi
-    if [ -f "$BLUEZ_CONF.pre-musegadget" ]; then
-        say "BlueZ settings were left as they are; the original is at $BLUEZ_CONF.pre-musegadget."
+}
+
+# Whether a musegadget run of the venv $1 runs, however it was started (its
+# command, python with it, options before run).
+# Whether a musegadget run runs: with "you", any of your own, however it was
+# started (its command, python -m, options before run); with "root", any of
+# root's, or anything of the old venv's (the command guard example), as root
+# sees it. A pgrep that can't look stops the installer.
+running_from() {
+    local status=0
+    if [ "$1" = root ]; then
+        # The status pgrep printed: none means sudo itself didn't run it.
+        # shellcheck disable=SC2016  # $1 is the inner sh's
+        status="$(as_root sh -c 'pgrep -u 0 -f "musegadget( -[^ ]+)* run( |\$)|$1/venv/bin/" >/dev/null 2>&1; echo "$?"' \
+            sh "$ROOT_PREFIX" 2>/dev/null)" || status=""
+        [ -n "$status" ] || status=elevation
+    else
+        pgrep -u "$(id -u)" -f "musegadget( -[^ ]+)* run( |\$)" >/dev/null 2>&1 || status=$?
     fi
-    if [ -f "$BLUEZ_CONFD.pre-musegadget" ]; then
-        say "BLUETOOTH_OPTS in $BLUEZ_CONFD was left as it is; the original is at $BLUEZ_CONFD.pre-musegadget."
+    case "$status" in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) die "couldn't check whether musegadget still runs (pgrep: $status)." ;;
+    esac
+}
+
+# The SDK token's Secret Service item (config.delete_sdk_token()), with this
+# venv's musegadget, or, once a plain uninstall took that, the system Python's
+# python3-dbus.
+forget_keyring_token() {
+    local name marks=()
+    for name in sdk_token.keyring sdk_token.keyring-old; do
+        if [ -s "$STATE_DIR/$name" ]; then mapfile -t -O "${#marks[@]}" marks <"$STATE_DIR/$name"   # a collection a line
+        elif [ -e "$STATE_DIR/$name" ]; then marks+=(""); fi   # the default
+    done
+    if [ -d "$VENV" ]; then
+        "$VENV/bin/python" -I -c 'from musegadget import config; config.delete_sdk_token()'
+        return
     fi
-    if [ -f "$BLUEZ_DINIT" ] && grep -q '^# Written by the musegadget installer' "$BLUEZ_DINIT"; then
-        as_root rm -f "$BLUEZ_DINIT"
-        if [ -f "$BLUEZ_DINIT.pre-musegadget" ]; then
-            as_root mv "$BLUEZ_DINIT.pre-musegadget" "$BLUEZ_DINIT"
-        fi
-        if dinit_running; then
-            { dinit_reload bluetoothd && as_root dinitctl restart bluetoothd; } >/dev/null 2>&1 || true
-        fi
-        say "Turned BlueZ's battery plugin back on."
-    fi
+    "$SYSTEM_PYTHON" -I -c 'import dbus, dbus.bus, os, sys
+bus = dbus.bus.BusConnection("unix:path=%s/bus" % (os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()))   # config.USER_BUS
+secrets = "org.freedesktop.secrets"
+service = dbus.Interface(bus.get_object(secrets, "/org/freedesktop/secrets"), "org.freedesktop.Secret.Service")
+failed = False
+for marked in sys.argv[1:] or [""]:   # each marked collection, or the default
+    collection = (marked or service.ReadAlias("default")) + "/"
+    unlocked, locked = ([i for i in found if i.startswith(collection)]
+                        for found in service.SearchItems({"service": "musegadget", "account": "sdk_token"}))   # config.SECRET_ATTRIBUTES
+    for item in unlocked:
+        failed |= dbus.Interface(bus.get_object(secrets, item), "org.freedesktop.Secret.Item").Delete() != "/"
+    failed |= bool(locked)
+sys.exit(1 if failed else 0)' "${marks[@]}" 2>/dev/null
 }
 
 # --- macOS -------------------------------------------------------------------
@@ -1722,32 +2032,19 @@ uninstall() {
 # run as you. The Xcode Command Line Tools bring SYSTEM_PYTHON, git and the
 # compiler for the Bluetooth helper; pip, under the same trust store check and
 # CA bundle as uv, takes uv's place.
-# Whether $MACOS_BIN is the SDK's own link.
-sdk_link() { [ "$(readlink "$MACOS_BIN" 2>/dev/null)" = "$VENV/bin/musegadget" ]; }
 
 macos_main() {
-    local new old attempt agent run_dir token
+    local new old attempt agent run_dir
     agent="gui/$(id -u)/musegadget"
     [ "$(id -u)" -ne 0 ] || die "on a Mac, run this installer as yourself, without sudo."
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
-    [ -z "$RUN_AS" ] || die "on a Mac, Muse's commands run as you: --run-as isn't supported."
-    [ -z "$SDK_TOKEN" ] || die "on a Mac, the installer asks for the SDK token and keeps it in your login Keychain: don't pass --sdk-token."
-    # Everything here runs as you, without this shell's MUSEGADGET_* settings (as sudo drops them on Linux): the
-    # agent doesn't have them.
-    as_root() {
-        local name unset=()
-        for name in $(compgen -e); do
-            if [[ $name == MUSEGADGET_* ]]; then unset+=(-u "$name"); fi
-        done
-        env ${unset[@]+"${unset[@]}"} "$@"
-    }
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
         rm -f -- "$MACOS_AGENT" "$MACOS_LOG"
         run_dir="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"   # config.DEFAULT_SOCKET's
         if [ -n "$run_dir" ]; then rm -rf -- "${run_dir%/}/musegadget"; fi
-        if sdk_link; then rm -f -- "$MACOS_BIN"; fi
+        if sdk_link; then rm -f -- "$BIN"; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             # 44: there was none.
@@ -1764,14 +2061,9 @@ macos_main() {
     xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
     DISTRO_FAMILY=macos CA_BUNDLES=("$MACOS_CA_BUNDLE")
     resolve_source
-    say "Your Muse will be able to run any command on this Mac as you, with your permissions, including reading the device's own credentials."
-    ask "Continue?" || die "cancelled."
-    if [ -e "$MACOS_BIN" ] || [ -L "$MACOS_BIN" ]; then
-        sdk_link || die "$MACOS_BIN is another program's; move it away, then run this installer again."
-    fi
-    mkdir -p -- "$PREFIX"
-    rm -rf -- "$PREFIX"/.uv.* "$NO_CA_DIR"
-    mkdir -- "$NO_CA_DIR"
+    confirm_access
+    check_bin
+    prepare_prefix
     check_trust_store_before_downloads
 
     # Each install builds its own venv where it will run (pip writes that
@@ -1799,10 +2091,9 @@ macos_main() {
     "$SYSTEM_PYTHON" -I -c 'import os, sys
 os.symlink(sys.argv[1], sys.argv[3])
 os.replace(sys.argv[3], sys.argv[2])' "${new##*/}" "$VENV" "$new.link"
-    mkdir -p -- "${MACOS_BIN%/*}"
-    ln -sfn "$VENV/bin/musegadget" "$MACOS_BIN"
-    token=1
-    macos_sdk_token || token=""
+    mkdir -p -- "${BIN%/*}"
+    ln -sfn "$VENV/bin/musegadget" "$BIN"
+    store_sdk_token || HAVE_TOKEN=""
 
     say "Starting the musegadget LaunchAgent"
     mkdir -p -- "${MACOS_AGENT%/*}" "${MACOS_LOG%/*}"
@@ -1815,7 +2106,7 @@ with open(agent + ".new", "wb") as f:
 os.replace(agent + ".new", agent)
 PLIST
     # The identity, made now: the agent and pairing would otherwise both make it at once.
-    as_root "$VENV/bin/musegadget" info >/dev/null
+    "$VENV/bin/musegadget" info >/dev/null
     launchctl bootout "$agent" 2>/dev/null || true
     # launchd can still be letting go of the old one for a moment.
     for attempt in 1 2 3 4 5; do
@@ -1827,44 +2118,17 @@ PLIST
     for old in "$PREFIX"/venv-*; do
         if [ "$old" != "$new" ]; then rm -rf -- "$old"; fi
     done
-    # The Muse app pairs no gadget without one.
-    [ -n "$token" ] || [ "$NO_PAIR" = 1 ] ||
-        die "no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."
+    [ -n "$HAVE_TOKEN" ] || die "$NO_TOKEN"
     pair
     echo
-    as_root "$VENV/bin/musegadget" info
+    "$VENV/bin/musegadget" info
     cat <<EOF
 
 Service:   launchctl print $agent
 Logs:      tail -f ~/Library/Logs/musegadget.log
-Command:   $MACOS_BIN (add ~/.local/bin to your PATH to type just musegadget)
+Command:   $BIN (add ~/.local/bin to your PATH to type just musegadget)
 Remove:    bash install.sh --uninstall
 EOF
-}
-
-# The SDK token, into your login Keychain: typed at a hidden prompt, it goes
-# there through config.save_sdk_token(), never on a command line or in a file.
-# Fails when there is still none there.
-macos_sdk_token() {
-    local keep="" hint=""
-    if as_root "$VENV/bin/python" -I -c 'from musegadget import config; exit(not config.sdk_token())' 2>/dev/null; then
-        keep=1 hint=", Enter to keep"
-    fi
-    if [ "$ASSUME_YES" = 1 ] || ! { : </dev/tty; } 2>/dev/null; then
-        [ -n "$keep" ]
-        return
-    fi
-    as_root "$VENV/bin/python" -I -c 'import getpass, sys
-from musegadget import config
-for _ in range(3):
-    token = getpass.getpass("Muse SDK token (mgst_...; input hidden%s): " % sys.argv[1]).strip()
-    try:
-        if token or not sys.argv[2]:
-            config.save_sdk_token(token)
-        sys.exit(0)
-    except (OSError, ValueError) as exc:
-        print(f"warning: {exc}.", file=sys.stderr)
-sys.exit(1)' "$hint" "$keep"
 }
 
 # pip as the Linux installer runs uv (run_uv): from /, in the installer's work
@@ -1881,23 +2145,25 @@ macos_pip() (
 )
 
 main() {
-    SOURCE="$DEFAULT_SOURCE" RUN_AS="" SDK_TOKEN="" ASSUME_YES=0 NO_PAIR=0 UNINSTALL=0 PURGE=0 UV_TMP=""
+    local name
+    SOURCE="$DEFAULT_SOURCE" ASSUME_YES=0 NO_PAIR=0 START_AT_BOOT=0 UNINSTALL=0 PURGE=0 UV_TMP=""
     PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
     # Nothing the installer creates should be writable by group or others.
     umask 022
     while [ $# -gt 0 ]; do
         case "$1" in
             --from) SOURCE="${2:?--from needs a value}"; shift 2 ;;
-            --run-as) RUN_AS="${2:?--run-as needs a value}"; shift 2 ;;
-            --sdk-token) SDK_TOKEN="${2:?--sdk-token needs a value}"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             --no-pair) NO_PAIR=1; shift ;;
+            --start-at-boot) START_AT_BOOT=1; shift ;;
             --uninstall) UNINSTALL=1; shift ;;
             --purge) PURGE=1; shift ;;
             --proxy) PROXY="${2:?--proxy needs a value}"; shift 2 ;;
             --no-proxy) NO_PROXY_HOSTS="${2:?--no-proxy needs a value}"; shift 2 ;;
+            --run-as) die "musegadget runs as the account that installs it: run this installer as that account, without --run-as." ;;
+            --sdk-token|--sdk-token=*) die "--sdk-token would put the token on a command line: run the installer in a terminal, which asks for it, or set MUSEGADGET_SDK_TOKEN." ;;
             -h|--help) usage; exit 0 ;;
-            *) usage >&2; die "unknown option: $1" ;;
+            *) usage >&2; die "unknown option: ${1%%=*}" ;;   # never a value, which can be a secret
         esac
     done
     if [ "$PROXY" = none ]; then
@@ -1912,39 +2178,59 @@ main() {
     if [ -n "$NO_PROXY_HOSTS" ] && ! plain_value "$NO_PROXY_HOSTS"; then
         die "--no-proxy needs a comma-separated host list without spaces or quotes."
     fi
+    # The token goes only to the step that stores it; every other MUSEGADGET_*
+    # setting (state, socket, servers) is the service's, which doesn't have
+    # this shell's.
+    SDK_TOKEN_GIVEN="${MUSEGADGET_SDK_TOKEN:-}" HAVE_TOKEN=1
+    for name in $(compgen -e); do
+        if [[ $name == MUSEGADGET_* ]]; then unset "$name"; fi
+    done
+    [ -n "${HOME:-}" ] || die "HOME isn't set: run this installer in your own login."
+    umask 077   # what it makes in your home is yours alone, but for what it opens up itself (the unit)
+    # config._SDK_TOKEN's form, checked before anything changes.
+    if [ -n "$SDK_TOKEN_GIVEN" ] && ! [[ "$SDK_TOKEN_GIVEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
+        die "the SDK token in MUSEGADGET_SDK_TOKEN is not valid; copy it again from gadgets.muse.ai."
+    fi
     if [ "$(uname -s)" = Darwin ]; then macos_main; return; fi
-    if [ "$(id -u)" -ne 0 ]; then
-        pick_elevate
-        if ! command -v sudo >/dev/null && ! command -v doas >/dev/null; then
-            die "run this as root, or install sudo or doas."
-        fi
-        as_root true || die "this installer needs $ELEVATE."
-    fi
+    [ "$(id -u)" -ne 0 ] ||
+        die "run this installer as the account musegadget will run as, without sudo: it asks for sudo itself for the system settings it needs."
+    if systemd_running; then locate_unit; fi
     if [ "$UNINSTALL" = 1 ]; then uninstall; return; fi
-    resolve_source
-    load_saved_proxy
-    check_proxy_confd
-
-    check_system
-    prompt_sdk_token
-    if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
-        die "that SDK token is not valid; copy it again from gadgets.muse.ai."
+    if systemd_running && ! systemctl --user show-environment >/dev/null 2>&1; then
+        die "couldn't reach your systemd user manager. Log in as $(id -un) (over SSH or at the console, not with su or sudo) and run this installer again."
     fi
-    choose_account
+    if systemd_running && ! our_unit; then
+        die "$UNIT is a service of your own, not musegadget's: move it away, then run this installer again."
+    fi
+    if [ -e "$ROOT_STATE_DIR" ] && ! root_install && [ ! -e "$STATE_DIR/identity.json" ]; then
+        # Kept by an older installer's plain --uninstall, or files of someone else's after a move: asked, not taken.
+        say "$ROOT_STATE_DIR is there: if it holds the device of an earlier install that ran as root, run sudo touch $ROOT_RUN_AS_NOTE, then this installer again, and it moves that device into your account."
+    fi
+    resolve_source
+    check_system
+    check_bin
+    confirm_access
+    confirm_migration
+    load_saved_proxy
+    use_proxy
+    start_at_boot
     install_packages
-    update_ca_certificates
     enable_bluez
     prepare_prefix
     check_trust_store_before_downloads
     install_distutils
     install_uv
     install_musegadget
-    check_prefix
     check_trust_store
     configure_bluez
-    save_sdk_token
     save_proxy
+    migrate_root_install
+    store_sdk_token || HAVE_TOKEN=""
+    # The identity, made now: the service and pairing would otherwise both make it at once.
+    "$VENV/bin/musegadget" info >/dev/null
     install_service
+    retire_root_install
+    [ -n "$HAVE_TOKEN" ] || die "$NO_TOKEN"
     pair
     summary
 }

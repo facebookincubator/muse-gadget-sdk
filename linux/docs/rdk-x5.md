@@ -26,9 +26,8 @@ profile or an offline model deployment.
 
 - A working network connection, DNS and system clock.
 - Bluetooth LE and the SDK's distro-provided BlueZ/D-Bus dependencies.
-- The Linux account you want Muse commands to run as. The reported image uses
-  `sunrise`; select it with the installer's `--run-as USER` option
-  (`--run-as sunrise` for that image).
+- The Linux account you want Muse commands to run as: run the installer as
+  that account. The reported image uses `sunrise`.
 
 The SDK handles pairing and device commands. Installing it alone does not
 provide a graphical avatar interface or a speech synthesis service.

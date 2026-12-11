@@ -95,7 +95,7 @@ def test_completed_setup_reports_paired(state, monkeypatch, capsys):
     assert output.out == ("Setup open for 2 minutes. In the Muse app, add a device\n"
                           f"and choose {NAME}.\nPaired.\n")
     assert output.err == ("No SDK token yet. Get one at gadgets.muse.ai and run "
-                          "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.\n")
+                          "`bash install.sh` in a terminal, which asks for it; gadgets without one will stop pairing.\n")
 
 
 def test_a_setup_window_that_closes_unpaired_says_so(state, monkeypatch, capsys):

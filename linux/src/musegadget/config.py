@@ -21,6 +21,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -30,17 +31,35 @@ from pathlib import Path
 
 STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
 SOCKET_ENV = "MUSEGADGET_SOCKET"
-DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
-DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
-# A Mac runs musegadget in the user's own account (install.sh's PREFIX), its SDK token in the login Keychain.
+# musegadget runs in the user's own account (install.sh's PREFIX), its SDK token in a credential store
+# (save_sdk_token()).
 MACOS_HOME = Path(os.path.expanduser("~/Library/Application Support/musegadget"))
-KEYCHAIN_SERVICE = "musegadget"
-KEYCHAIN = "login.keychain"   # the user's login keychain, whichever is the default
-SECURITY = "/usr/bin/security"
+LINUX_HOME = Path(os.path.expanduser("~/.local/share/musegadget"))
+DEFAULT_SOCKET = LINUX_HOME / "run" / "musegadget.sock"
+DEFAULT_STATE_DIR = LINUX_HOME / "state"
 if sys.platform == "darwin":
     # In the user's own temporary directory (_CS_DARWIN_USER_TEMP_DIR), whose path is short whatever the home's.
     DEFAULT_SOCKET = Path(os.confstr(65537)) / "musegadget" / "musegadget.sock"
     DEFAULT_STATE_DIR = MACOS_HOME / "state"
+KEYCHAIN_SERVICE = "musegadget"
+KEYCHAIN = "login.keychain"   # the user's login keychain, whichever is the default
+SECURITY = "/usr/bin/security"
+# On Linux: the SDK token's Secret Service item has the Keychain's names, and this file, which holds no secret, says
+# it's there; systemd-creds keeps it encrypted in CREDS_FILE.
+SECRETS, SECRET = "org.freedesktop.secrets", "org.freedesktop.Secret"
+SECRET_ATTRIBUTES = {"service": KEYCHAIN_SERVICE, "account": "sdk_token"}
+KEYRING_MARK_FILE = "sdk_token.keyring"
+# A keyring copy left behind when the token moved to another store with the keyring locked: removed when it can be.
+KEYRING_OLD_FILE = "sdk_token.keyring-old"
+# The user's own bus, in their runtime directory, which the systemd user manager's services share with their login
+# sessions: the keyring a service can reach.
+USER_BUS = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "bus"
+CREDS_FILE = "sdk_token.cred"
+SYSTEMD_CREDS = "systemd-creds"
+LINGER_DIR = Path("/var/lib/systemd/linger")   # holds a file for each user started at boot (loginctl enable-linger)
+NO_STORE = ("the SDK token is in a file only you can read: there's no credential store here (a Secret Service "
+            "keyring, or systemd-creds 256 or later)")
+KEYRING_LOCKED = "the SDK token is in your login keyring, which unlocks when you log in on this computer"
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
@@ -56,7 +75,9 @@ OWNED_MARK_FILE = ".musegadget-state"
 # it: an administrator's audit record of the commands Muse ran, kept on purpose across owners (archive or remove it
 # when the device changes hands). Everything else there is the owner's and goes (forget_owner()), so a file added
 # later goes too.
-KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, ERROR_REPORT_FILE, OWNER_LOCK_FILE, OWNED_MARK_FILE, "guard-ledger.jsonl")
+KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, KEYRING_MARK_FILE, KEYRING_OLD_FILE, CREDS_FILE, ERROR_REPORT_FILE,
+              OWNER_LOCK_FILE, OWNED_MARK_FILE, "guard-ledger.jsonl",
+              ".moving-root-install")   # the installer's note of a move from a root install, the device's
 # A new pairing, written beside the one it replaces until the earlier owner's files are gone (save_pairing()).
 _NEXT_PAIRING_FILE = ".pairing.next"
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
@@ -90,20 +111,30 @@ def commands_dir() -> Path:
     return Path(os.environ.get(COMMANDS_DIR_ENV) or DEFAULT_COMMANDS_DIR)
 
 
-def sdk_token(directory: Path | None = None) -> str | None:
-    """The SDK token from $MUSEGADGET_SDK_TOKEN, else the login Keychain on macOS or the state dir, if any.
+class SdkTokenLocked(ValueError):
+    """The SDK token is in the login keyring, which is locked (or not running yet) until the user logs in."""
 
-    Raises ValueError for a token that gadgets.muse.ai could not have issued.
+
+def sdk_token(directory: Path | None = None) -> str | None:
+    """The SDK token from $MUSEGADGET_SDK_TOKEN, else from where save_sdk_token() put it (sdk_token_store()), if any.
+
+    Raises ValueError for a token that gadgets.muse.ai could not have issued or that can't be read, and SdkTokenLocked
+    while the login keyring that holds it is locked.
     """
     token = os.environ.get(SDK_TOKEN_ENV)
-    if not token and sdk_token_in_keychain(directory):
+    store = "" if token else sdk_token_store(directory)
+    if store == "keychain":
         try:
             found = subprocess.run([SECURITY, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", SDK_TOKEN_FILE,
                                     "-w", KEYCHAIN], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return None
         token = found.stdout if found.returncode == 0 else ""
-    elif not token:
+    elif store == "secret-service":
+        token = _keyring_token(_marked(directory or state_dir(), KEYRING_MARK_FILE))
+    elif store == "systemd-creds":
+        token = _creds("decrypt", str((directory or state_dir()) / CREDS_FILE), "-")
+    elif store == "file":
         try:
             token = ((directory or state_dir()) / SDK_TOKEN_FILE).read_text(encoding="utf-8")
         except OSError:
@@ -116,35 +147,263 @@ def sdk_token(directory: Path | None = None) -> str | None:
     return token
 
 
-def sdk_token_in_keychain(directory: Path | None = None) -> bool:
-    """Whether the SDK token is in the login Keychain: a Mac's own install's (the default state directory)."""
-    return sys.platform == "darwin" and (directory or state_dir()) == DEFAULT_STATE_DIR
+def sdk_token_store(directory: Path | None = None) -> str:
+    """Where sdk_token() reads the token: "keychain" (a Mac's login Keychain), "secret-service" or "systemd-creds"
+    (Linux), else "file", in the state directory. Only the default state directory, the installer's, has a store."""
+    directory = directory or state_dir()
+    if directory != DEFAULT_STATE_DIR:
+        return "file"
+    if sys.platform == "darwin":
+        return "keychain"
+    if (directory / CREDS_FILE).exists():
+        return "systemd-creds"
+    return "secret-service" if (directory / KEYRING_MARK_FILE).exists() else "file"
 
 
-def save_sdk_token(token: str, directory: Path | None = None) -> None:
-    """Keeps a valid SDK token where sdk_token() reads it: the login Keychain on macOS, else a file only its
-    owner can read. It's never on a command line, which other programs can see."""
+def save_sdk_token(token: str, directory: Path | None = None) -> str:
+    """Keeps a valid SDK token where sdk_token() reads it, never on a command line, which other programs can see, and
+    says where (sdk_token_store()), having taken it out of every other place.
+
+    A Mac uses the login Keychain. Linux uses the session's Secret Service keyring (a desktop login has one), else
+    systemd-creds --user (systemd 256 and later), else a file only its owner can read (NO_STORE); systemd-creds comes
+    first for a user started at boot, whose login keyring stays locked until they log in, and a locked keyring is
+    passed over. Another state directory than the default keeps the file."""
     if not _SDK_TOKEN.fullmatch(token):
         raise ValueError("the SDK token is not valid; copy it again from gadgets.muse.ai")
-    if sdk_token_in_keychain(directory):
+    directory = directory or state_dir()
+    store = sdk_token_store(directory)
+    if store == "keychain":
         # security reads the command, token and all, from its input.
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run([SECURITY, "-i"], input=f"add-generic-password -U -s {KEYCHAIN_SERVICE} -a "
                            f"{SDK_TOKEN_FILE} -w {token} {KEYCHAIN}\n", capture_output=True, text=True, timeout=30)
         if sdk_token(directory) != token:
             raise OSError("couldn't save the SDK token in the login Keychain")
-        return
-    directory = directory or state_dir()
+        return store
+    if directory == DEFAULT_STATE_DIR:
+        creds = _creds_ready()
+        lingers = (LINGER_DIR / pwd.getpwuid(os.getuid()).pw_name).exists()
+        store = ("systemd-creds" if creds and lingers else "secret-service" if _keyring_ready() else
+                 "systemd-creds" if creds else "file")
     _make_dir(directory)
     new = directory / f".{SDK_TOKEN_FILE}.{secrets.token_hex(4)}"
-    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        f.write(token + "\n")
-    os.replace(new, directory / SDK_TOKEN_FILE)
+    try:
+        if store == "systemd-creds" and not _creds_save(token, new, directory):   # it can't, after all: the next
+            store = "secret-service" if _keyring_ready() else "file"
+        if store == "secret-service":
+            try:
+                collection = _keyring_save(token)
+                previous = _marked(directory, KEYRING_MARK_FILE)
+                if previous and previous != collection:   # a copy in the keyring that was the default: noted, to go
+                    _note_old(directory, previous)
+                with open(os.open(directory / KEYRING_MARK_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                          encoding="utf-8") as f:
+                    f.write(collection + "\n")   # the collection it's in: the default may change
+            except OSError:   # the keyring asked to confirm, or didn't keep it: the next store, noting a copy there
+                (directory / KEYRING_OLD_FILE).touch(mode=0o600)
+                store = "systemd-creds" if _creds_ready() and _creds_save(token, new, directory) else "file"
+        if store == "file":
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+                f.write(token + "\n")
+            os.replace(new, directory / SDK_TOKEN_FILE)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            new.unlink()
+    try:
+        delete_sdk_token(directory, keep=store)
+    except OSError:   # a keyring copy it can't reach now: noted, so a later save or purge removes it
+        if store != "secret-service" and (directory / KEYRING_MARK_FILE).exists():   # in the keyring: the token's own
+            _note_old(directory, _marked(directory, KEYRING_MARK_FILE) or "")
+            (directory / KEYRING_MARK_FILE).unlink()
+    return store
+
+
+def delete_sdk_token(directory: Path | None = None, keep: str = "") -> None:
+    """Forgets the SDK token on Linux, wherever save_sdk_token() may have put it but `keep`: its file, its
+    systemd-creds file, and its Secret Service item, with the file that marks it or an older copy (OSError if the
+    keyring can't)."""
+    directory = directory or state_dir()
+    for store, name in (("file", SDK_TOKEN_FILE), ("systemd-creds", CREDS_FILE)):
+        if keep != store:
+            with contextlib.suppress(FileNotFoundError):
+                (directory / name).unlink()
+    # The keyring item is the account's, the default state directory's: a copy of that directory elsewhere only
+    # drops its marks.
+    ours = directory == DEFAULT_STATE_DIR
+    if keep != "secret-service" and (directory / KEYRING_MARK_FILE).exists():
+        if ours:
+            _keyring_delete(_marked(directory, KEYRING_MARK_FILE))
+        (directory / KEYRING_MARK_FILE).unlink()
+    if (directory / KEYRING_OLD_FILE).exists():   # copies left in keyrings, one collection a line
+        current = _marked(directory, KEYRING_MARK_FILE) if keep == "secret-service" else None
+        left = []
+        for old in _old_collections(directory):
+            if not ours or (keep == "secret-service" and (not old or old == current)):
+                continue   # the kept token's own collection, or the account's item that isn't this directory's
+            try:
+                _keyring_delete(old or None)
+            except OSError:
+                left.append(old)
+        if left:   # each kept for a later save or purge
+            (directory / KEYRING_OLD_FILE).write_text("".join(f"{old}\n" for old in left), encoding="utf-8")
+            raise OSError("couldn't remove an old copy of the SDK token from your login keyring")
+        (directory / KEYRING_OLD_FILE).unlink()
+
+
+def _old_collections(directory: Path) -> list[str]:
+    """The keyring collections KEYRING_OLD_FILE notes copies in ("" for the default then), one a line."""
+    try:
+        lines = (directory / KEYRING_OLD_FILE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    return list(dict.fromkeys(line.strip() for line in lines)) or [""]
+
+
+def _note_old(directory: Path, collection: str) -> None:
+    """Notes a copy of the token left in `collection`, beside those noted already."""
+    olds = [old for old in _old_collections(directory) if old != collection] + [collection]
+    with open(os.open(directory / KEYRING_OLD_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+              encoding="utf-8") as f:
+        f.write("".join(f"{old}\n" for old in olds))
+
+
+def _marked(directory: Path, name: str) -> str | None:
+    """The keyring collection a mark names (where the token was saved), or None for the default."""
+    try:
+        return (directory / name).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def _keyring(session: bool = False):
+    """The Secret Service on the user's own bus (USER_BUS) and, with `session`, a session of it that hands secrets
+    over as they are (the bus is the user's own), closed after. Raises dbus.DBusException without a session bus or keyring, ImportError without
+    python3-dbus."""
+    import dbus   # python3-dbus, which Bluetooth setup needs too
+    import dbus.bus
+    bus = dbus.bus.BusConnection(f"unix:path={USER_BUS}")   # the bus the service has, whatever this process's is
+    try:
+        service = dbus.Interface(bus.get_object(SECRETS, "/org/freedesktop/secrets"), SECRET + ".Service")
+        path = service.OpenSession("plain", dbus.String("", variant_level=1))[1] if session else None
+        try:
+            yield dbus, bus, service, path
+        finally:
+            if path:
+                with contextlib.suppress(Exception):
+                    dbus.Interface(bus.get_object(SECRETS, path), SECRET + ".Session").Close()
+    finally:
+        bus.close()
+
+
+def _keyring_ready() -> bool:
+    """Whether the session has a Secret Service with an unlocked default keyring, as a desktop login does, on the
+    user's own bus, which the service will share (one locked, as over SSH with no one logged in at the desktop, or on
+    a session's own bus, without systemd, is passed over)."""
+    if not USER_BUS.exists():
+        return False
+    try:
+        with _keyring() as (dbus, bus, service, _):
+            default = service.ReadAlias("default")
+            return default != "/" and not dbus.Interface(bus.get_object(SECRETS, default),
+                                                         "org.freedesktop.DBus.Properties").Get(
+                SECRET + ".Collection", "Locked")
+    except Exception:   # no session bus, keyring or python3-dbus
+        return False
+
+
+def _keyring_token(collection: str | None = None) -> str:
+    """The token in the keyring, which it reads without asking to unlock it: a service has no one to ask. Locked, or
+    out of reach (a keyring that starts at login), raises SdkTokenLocked, saying which."""
+    try:
+        with _keyring(session=True) as (_, _, service, session):
+            # The collection it was saved in (the default then), not another's.
+            default = (collection or service.ReadAlias("default")) + "/"
+            unlocked, locked = ([item for item in found if item.startswith(default)]
+                                for found in service.SearchItems(SECRET_ATTRIBUTES))
+            if unlocked:
+                return bytes(service.GetSecrets(unlocked[:1], session)[unlocked[0]][2]).decode()
+    except Exception as exc:
+        raise SdkTokenLocked(f"can't reach your login keyring ({type(exc).__name__}), which holds the SDK token; "
+                             "it should start when you log in on this computer") from exc
+    if locked:
+        raise SdkTokenLocked(KEYRING_LOCKED)
+    return ""
+
+
+def _keyring_save(token: str) -> str:
+    """Saves the token in the default collection and says which that is."""
+    try:
+        with _keyring(session=True) as (dbus, bus, service, session):
+            path = str(service.ReadAlias("default"))
+            collection = dbus.Interface(bus.get_object(SECRETS, path), SECRET + ".Collection")
+            _, prompt = collection.CreateItem(
+                {SECRET + ".Item.Label": "Muse gadget SDK token",
+                 SECRET + ".Item.Attributes": dbus.Dictionary(SECRET_ATTRIBUTES, signature="ss")},
+                dbus.Struct((session, dbus.ByteArray(b""), dbus.ByteArray(token.encode()), "text/plain"),
+                            signature="oayays"), True)
+    except Exception as exc:   # the keyring refused or went away
+        raise OSError("couldn't save the SDK token in your login keyring") from exc
+    if prompt != "/":   # the keyring asks to be unlocked first
+        raise OSError("your login keyring is locked: log in on this computer's desktop, which unlocks it, then run "
+                      "this again")
+    try:
+        saved = _keyring_token(path)
+    except ValueError:
+        saved = ""
+    if saved != token:
+        raise OSError("couldn't save the SDK token in your login keyring")
+    return path
+
+
+def _keyring_delete(collection: str | None = None) -> None:
+    try:
+        with _keyring() as (dbus, bus, service, _):
+            default = (collection or service.ReadAlias("default")) + "/"   # the collection it was saved in
+            unlocked, locked = ([item for item in found if item.startswith(default)]
+                                for found in service.SearchItems(SECRET_ATTRIBUTES))
+            prompts = [dbus.Interface(bus.get_object(SECRETS, item), SECRET + ".Item").Delete() for item in unlocked]
+    except Exception as exc:
+        raise OSError("couldn't remove the SDK token from your login keyring") from exc
+    if locked or any(prompt != "/" for prompt in prompts):   # it asks to unlock or to confirm first
+        raise OSError("your login keyring asked first: unlock it, then run this again")
+
+
+def _creds_save(token: str, new: Path, directory: Path) -> bool:
+    """Whether systemd-creds kept the token, encrypted, in the state directory (CREDS_FILE)."""
+    try:
+        _creds("encrypt", "-", str(new), token=token)
+    except ValueError:
+        return False
+    os.replace(new, directory / CREDS_FILE)
+    return True
+
+
+def _creds_ready() -> bool:
+    """Whether systemd-creds can keep a user's credentials: --user came in systemd 256."""
+    try:
+        found = re.match(r"systemd (\d+)", subprocess.run([SYSTEMD_CREDS, "--version"], capture_output=True,
+                                                         text=True, timeout=30).stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(found) and int(found.group(1)) >= 256
+
+
+def _creds(*args: str, token: str | None = None) -> str:
+    """systemd-creds --user, with the token on its input or its output, never on its command line."""
+    try:
+        done = subprocess.run([SYSTEMD_CREDS, "--user", "--name=sdk_token", *args], input=token,
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"couldn't run systemd-creds ({type(exc).__name__})") from exc
+    if done.returncode:
+        raise ValueError(f"systemd-creds couldn't {args[0]} the SDK token")
+    return done.stdout
 
 
 def sdk_token_hint(token: str | None) -> str:
     """The part of an SDK token gadgets.muse.ai shows, or "none" without a token.
-    Kept in the root-only pairing file to tell which token pairing used; never
+    Kept in the pairing file, which only its owner can read, to tell which token pairing used; never
     printed or logged (sdk_token_fingerprint is what output shows)."""
     return token[:12] if token else "none"
 
@@ -232,8 +491,12 @@ def _make_dir(directory: Path) -> None:
 
 def _owned(directory: Path) -> bool:
     """Whether unpairing may sweep the directory: the default one, or one this package made."""
-    try:
-        default = directory.resolve() == DEFAULT_STATE_DIR.resolve()
+    try:   # through a link (it, or a directory below the home on its way) it's no default: the target is elsewhere
+        home = Path(os.path.expanduser("~"))
+        on_its_way = [directory, *directory.parents]
+        below_home = on_its_way[:on_its_way.index(home)] if home in on_its_way else [directory]
+        default = (not any(p.is_symlink() for p in below_home)
+                   and directory.resolve() == DEFAULT_STATE_DIR.resolve())
     except OSError:
         default = False
     return default or (directory / OWNED_MARK_FILE).exists()

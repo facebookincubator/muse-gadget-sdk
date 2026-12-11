@@ -27,10 +27,11 @@ the guard's ledger is locked accordingly (see ``ledger.py``).
 
 Run it exactly like ``musegadget run``, but through this example:
 
-    sudo PYTHONPATH=linux/examples \\
+    cd / && sudo PYTHONPATH=/opt/musegadget-guard/examples \\
+    MUSEGADGET_STATE_DIR=/var/lib/musegadget-guard/state MUSEGADGET_SOCKET=/run/musegadget-guard/musegadget.sock \\
     MUSEGADGET_GUARD_POLICY=/path/policy.json \\
     MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget-guard/ledger.jsonl \\
-    /opt/musegadget/venv/bin/python -m command_guard.service run --run-as pi
+    /opt/musegadget-guard/venv/bin/python -m command_guard.service run --run-as pi
 
 or from your own code:
 
@@ -249,8 +250,8 @@ def _python() -> str:
 
 def _install_message(problems: list, account: Account) -> str:
     return (f"{', '.join(problems)} can be changed by {account.name}, whose commands the guard "
-            f"checks. Install the guard and its policy where {account.name} can't write (as "
-            f"install.sh installs musegadget under /opt/musegadget).")
+            f"checks. Install the guard and its policy where {account.name} can't write (a venv only "
+            f"root can change, not install.sh's per-user install).")
 
 
 def _chain_changeable(path: str, uid: int, groups: set, leaf: bool = True) -> bool:
