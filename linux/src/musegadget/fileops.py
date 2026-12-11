@@ -62,6 +62,7 @@ import sys
 
 MAX_CHUNK_BYTES = 64 * 1024
 UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"dir", "name", "file", "sub"}
+NAME = "_name"       # the name a first chunk makes its file (and subdirectory) under, chosen by the service
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
 
@@ -117,15 +118,41 @@ def _is(directory: int, name: str, fd: int) -> bool:
         return False
 
 
-def _default_acl(directory: int):
+def new_name() -> str:
+    return _PREFIX + secrets.token_hex(8)
+
+
+def _is_name(name: object) -> bool:
+    return isinstance(name, str) and len(name) == len(_PREFIX) + 16 and name.startswith(_PREFIX) \
+        and all(c in "0123456789abcdef" for c in name[len(_PREFIX):])
+
+
+def _default_acl(directory):
     """A directory's default ACL (bytes), or None without one. Any error but
     "none" or "not supported here" is raised: the caller refuses."""
+    getxattr = getattr(os, "getxattr", None)
+    if getxattr is None:   # no extended attributes on this system (macOS): no ACLs to inherit
+        return None
     try:
-        return os.getxattr(directory, _DEFAULT_ACL)
+        return getxattr(directory, _DEFAULT_ACL)
     except OSError as exc:
         if exc.errno == errno.ENODATA or exc.errno in _NO_XATTRS:
             return None
         raise
+
+
+def _parent_acl(parent: int):
+    """The target directory's default ACL, read through its held handle, so
+    a directory others may write and search but not read (a drop box) is
+    read too."""
+    try:
+        return _default_acl(f"/proc/self/fd/{parent}")
+    except FileNotFoundError:   # no /proc: by opening it
+        here = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            return _default_acl(here)
+        finally:
+            os.close(here)
 
 
 def _rmdir(parent: int, name: str, identity: list) -> None:
@@ -164,24 +191,24 @@ def read(request: dict) -> dict:
     }
 
 
-def _start(parent: int, info) -> tuple:
+def _start(parent: int, info, name: str) -> tuple:
     """Make the write's file: (its directory, its record, the file)."""
-    name = _PREFIX + secrets.token_hex(8)
     sub, group = "", None
     if _private(info):
         directory = os.dup(parent)
     else:
+        try:
+            inherited = _parent_acl(parent)
+        except OSError as exc:
+            raise FileOpError(f"the target directory is shared and its default ACL couldn't be read "
+                              f"({type(exc).__name__})") from None
         os.mkdir(name, 0o700, dir_fd=parent)
         directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         made, sub = os.fstat(directory), name
         setgid = info.st_mode & stat.S_ISGID
         group = info.st_gid if setgid else os.getegid()
         try:
-            here = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
-            try:
-                same_acl = _default_acl(here) == _default_acl(directory)
-            finally:
-                os.close(here)
+            same_acl = _default_acl(directory) == inherited
         except OSError:
             same_acl = False
         if (made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) != 0o700 | setgid or made.st_gid != group
@@ -299,7 +326,8 @@ def write(request: dict) -> dict:
             record = request.get(UPLOAD)
             directory, fd = _reopen(parent, info, record)
         else:
-            directory, record, fd = _start(parent, info)
+            name = request.get(NAME)
+            directory, record, fd = _start(parent, info, name if _is_name(name) else new_name())
         held = [fd]   # the writer, then (final chunk) a reader
         try:
             return _write(request, path, tail, parent, directory, held, record, offset, data)
@@ -376,14 +404,15 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         if not published:
             _roll_back(directory, record, offset, exc.cause, held)
     except BaseException:
-        if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
-            with contextlib.suppress(OSError):
-                os.fchmod(fd, 0o600)
-            raise
+        # Published despite the error (a link or rename that took effect and
+        # then reported a timeout, a lost reply after the rename that fills a
+        # reservation): finished as any other.
         if not _is(parent, tail, fd):
+            if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
+                with contextlib.suppress(OSError):
+                    os.fchmod(fd, 0o600)
+                raise
             raise FileOpError("publication couldn't be confirmed") from None
-        # Published despite the error (a lost reply after the rename that
-        # fills a reservation, without hard links): finished as any other.
     if not request.get("overwrite", True):
         with contextlib.suppress(OSError):   # the link left the write's own name too
             os.unlink(record["name"], dir_fd=directory)
@@ -530,11 +559,42 @@ def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_li
         return None
 
 
+def _drop_unknown(parent: int, info, name: object) -> dict:
+    """A first chunk that failed before its file was known (a timeout): its
+    name, the service's own random choice, is enough to find it. Removed if it
+    is this account's regular file (in its own subdirectory, if shared)."""
+    if not _is_name(name):
+        return {}
+    uid = os.geteuid()
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        if _private(info):
+            made = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if made.st_uid == uid and stat.S_ISREG(made.st_mode):
+                os.unlink(name, dir_fd=parent)
+            return {}
+        directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            held = os.fstat(directory)
+            if held.st_uid != uid or held.st_mode & 0o777 != 0o700:
+                return {}
+            with contextlib.suppress(FileNotFoundError):
+                made = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if made.st_uid == uid and stat.S_ISREG(made.st_mode):
+                    os.unlink(name, dir_fd=directory)
+            _rmdir(parent, name, _identity(held))
+        finally:
+            os.close(directory)
+    return {}
+
+
 def drop(request: dict) -> dict:
     """Remove the file of a write the service lets go of, if it still is it."""
     head = os.path.dirname(_require_absolute(request.get("path")))
     parent = os.open(head, _O_PATH | os.O_DIRECTORY)
     try:
+        record = request.get(UPLOAD)
+        if isinstance(record, dict) and record.get("file") is None:
+            return _drop_unknown(parent, os.fstat(parent), record.get("name"))
         try:
             directory, fd = _reopen(parent, os.fstat(parent), request.get(UPLOAD))
         except NotWritten:

@@ -381,26 +381,34 @@ class Executor:
                 return error("the device's owner changed; start the write again at offset 0")
             current = self._uploads.get(key)
             generation = self._generation
+        request.pop(fileops.NAME, None)
         if not first:
             if current is None:
                 return error(fileops.NO_WRITE)
             request[fileops.UPLOAD] = current
+        else:   # its name is chosen here, so a first chunk that fails unseen can still be removed
+            request[fileops.NAME] = fileops.new_name()
         # Everything that can take time (the account's groups can come from a
         # directory service) before the last check, which the reaper asks
         # right before the child starts: an owner change meanwhile starts none.
         options = self._child_options()
         gate = None if admitted is None else (lambda: self.generation == admitted)
+        unknown = {"dir": "", "name": request.get(fileops.NAME), "file": None, "path": params.get("path")}
         try:
             result = self.file_op("write", request, options, gate)
         except Exception as exc:
             if not first and not _never_started(exc):
                 self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
+            elif first and not _never_started(exc):
+                self._drop_later([unknown])   # stopped before saying which file it made
             raise
         if not isinstance(result, dict):
             return error("file operation failed")
         retry = result.pop(fileops.RETRY, False)
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else None
+        if first and not result.get("ok") and record is None and not retry:
+            self._drop_later([unknown])   # it may have died before cleaning up after itself
         if first and result.get("ok"):
             gone = []
             with self._table:
@@ -449,22 +457,11 @@ class Executor:
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress and remove their files; with
         ``wait``, until they are removed (_CLOSE_S at most)."""
-        self.release()
+        self.release()   # their removals go to the worker
         if not wait:
             return
-        deadline = time.monotonic() + _CLOSE_S
-        while time.monotonic() < deadline:   # those the worker hasn't taken: here, in the time left
-            try:
-                upload = self._drops.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                self._drop(upload, max(0.1, deadline - time.monotonic()))
-            finally:
-                self._drops.task_done()
-        with self._drops.all_tasks_done:   # and the one it has
-            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks,
-                                                timeout=max(0.0, deadline - time.monotonic()))
+        with self._drops.all_tasks_done:
+            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks, timeout=_CLOSE_S)
 
     def _drop_later(self, uploads: list) -> None:
         """Queue writes let go of for the worker, which removes their files off
@@ -497,9 +494,9 @@ class Executor:
             finally:
                 self._drops.task_done()
 
-    def _drop(self, upload: dict, timeout: float = 60) -> None:
+    def _drop(self, upload: dict) -> None:
         try:
-            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload}, timeout=timeout)
+            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload})
         except Exception as exc:  # noqa: BLE001 - cleanup must not end the worker
             log.warning("couldn't remove an unfinished write (%s)", type(exc).__name__)
             return

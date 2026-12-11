@@ -691,6 +691,33 @@ def test_a_first_chunk_that_fails_right_after_making_its_file_leaves_nothing(tmp
     assert not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("code", [errno.ETIMEDOUT, errno.EINTR], ids=errno.errorcode.get)
+def test_a_link_that_took_effect_and_then_reported_an_error_completes(tmp_path, monkeypatch, code):
+    real_link = os.link
+
+    def linked_then_error(*args, **kwargs):
+        real_link(*args, **kwargs)
+        raise OSError(code, os.strerror(code))
+    monkeypatch.setattr(fileops.os, "link", linked_then_error)
+    target = tmp_path / "new"
+    assert fileops.write(request_for(target))["complete"]
+    umask = os.umask(0)
+    os.umask(umask)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644 & ~umask and not leftovers(tmp_path)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+def test_a_drop_box_others_can_write_but_not_read_takes_writes(tmp_path, service):
+    drop = shared(tmp_path / "drop", 0o333)   # write and search only, as a drop box
+    try:
+        target = drop / "new"
+        assert service.send(request_for(target, final=False))["complete"] is False
+        assert service.send(request_for(target, offset=8))["complete"]
+    finally:
+        drop.chmod(0o755)
+    assert target.read_bytes() == b"contentscontents" and not leftovers(drop)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

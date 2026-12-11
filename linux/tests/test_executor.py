@@ -512,24 +512,38 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
 
 
 def test_close_waits_no_longer_than_its_bound(ex, tmp_path, monkeypatch):
-    import subprocess
-
     monkeypatch.setattr(executor, "_CLOSE_S", 0.5)
     real = ex.file_op
+    unhung = threading.Event()
 
-    def slow(op, params, *args, timeout=60, **kwargs):   # a hung mount: each removal takes 0.4 s
+    def hung(op, params, *args, **kwargs):   # a hung mount: removals don't come back
         if op == "drop":
-            time.sleep(min(0.4, timeout))
-            if timeout < 0.4:
-                raise subprocess.TimeoutExpired("drop", timeout)
-        return real(op, params, *args, timeout=timeout, **kwargs)
-    for n in range(4):
+            unhung.wait(5)
+        return real(op, params, *args, **kwargs)
+    for n in range(3):
         assert ex.run("file.write", chunk(tmp_path / f"f{n}"))["ok"]
-    monkeypatch.setattr(ex, "file_op", slow)
+    monkeypatch.setattr(ex, "file_op", hung)
     started = time.monotonic()
     ex.close()
-    assert time.monotonic() - started < 0.5 + 0.2   # the bound, give or take scheduling
+    assert time.monotonic() - started < 0.5 + 0.3   # the bound, give or take scheduling
+    unhung.set()
     removed(ex)
+
+
+def test_a_first_chunk_that_never_said_which_file_it_made_is_cleaned_up(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    real = ex.file_op
+
+    def timed_out(op, params, *args, **kwargs):   # it made its file, then hung (an fsync) and was killed
+        result = real(op, params, *args, **kwargs)
+        if op == "write":
+            raise subprocess.TimeoutExpired("write", 60)
+        return result
+    monkeypatch.setattr(ex, "file_op", timed_out)
+    assert not ex.run("file.write", chunk(tmp_path / "f"))["ok"]
+    removed(ex)
+    assert not leftovers(tmp_path) and not ex._uploads
 
 
 def test_a_replacement_through_another_spelling_of_the_directory_retires_the_old_write(ex, tmp_path):

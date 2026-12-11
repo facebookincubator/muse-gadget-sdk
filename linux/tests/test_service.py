@@ -918,7 +918,7 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
     account = Account.current()
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
     assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
-    seen = []
+    seen, held_while_running = [], []
 
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
@@ -934,6 +934,7 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
             # Paired again during the session: the loop reads the new pairing
             # after this delay, and the next delay comes after its session.
             seen.append(sorted(p.name for p in files.iterdir()))
+            held_while_running.append(dict(executor._uploads))   # before the service stops
             if then != "paired_again" or len(seen) == 2:
                 service.stop()
 
@@ -946,9 +947,9 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
     asyncio.run(scenario())
     held = [name for name in seen[-1] if name.startswith(".musegadget-")]
     if then == "reconnect":
-        assert held   # the same owner: the write goes on
+        assert held and held_while_running[-1]   # the same owner: the write goes on
     else:
-        assert not executor._uploads   # at once
+        assert not held_while_running[-1]   # at once, while the service still runs
         deadline = time.monotonic() + 10   # its directory goes in the background
         while [p for p in files.iterdir() if p.name.startswith(".musegadget-")] and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -964,12 +965,13 @@ def test_a_write_started_while_unpaired_isn_t_handed_to_the_next_owner(tmp_path,
     files.mkdir()
     account = Account.current()
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
-    sleeps = []
+    sleeps, held_in_session = [], []
 
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
 
         async def session(vm, current):
+            held_in_session.append(dict(executor._uploads))   # the new owner's session, still running
             service.stop()
             return Outcome.STOPPED, 0.0
 
@@ -985,7 +987,7 @@ def test_a_write_started_while_unpaired_isn_t_handed_to_the_next_owner(tmp_path,
         await service.run()
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
-    assert sleeps and not executor._uploads   # nothing of it goes to the new owner
+    assert sleeps and held_in_session == [{}]   # nothing of it goes to the new owner
     deadline = time.monotonic() + 10
     while [p for p in files.iterdir() if p.name.startswith(".musegadget-")] and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -1147,6 +1149,41 @@ def test_the_service_lets_go_of_writes_in_progress_when_it_stops(tmp_path, monke
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
     assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def _paired_service(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    service = _plain_service(executor)
+    service._pairing_seen = pairing   # as the loop read it
+    return service, executor, files
+
+
+def test_a_local_unpair_ends_the_session_s_writes_at_once(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)   # the live session's
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    config.forget_owner()   # `musegadget unpair`, while the session stays open
+    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    assert not done["ok"] and not (files / "f").exists() and not executor._uploads
+
+
+def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    with config.owner_lock():   # as _maybe_refresh rotates it: the same owner
+        rotated = {**config.load_json(config.PAIRING_FILE), "access_token": "rotated"}
+        config.save_json(config.PAIRING_FILE, rotated)
+        service._pairing_seen = rotated
+    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"] and (files / "f").read_bytes() == b"hihi"
 
 
 def test_a_cleanup_that_can_t_start_keeps_the_service_running(tmp_path, monkeypatch, caplog):

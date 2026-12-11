@@ -281,12 +281,35 @@ class Service:
         running after the owner changed, however long an override keeps it
         before it reaches the executor, writes nothing of the next owner's."""
         def run(name: str, params: dict, timeout_ms: int | None = None) -> dict:
+            if name == "file.write":
+                self._fence_owner()
             token = ADMITTED.set(generation)
             try:
                 return self.run_command(name, params, timeout_ms)
             finally:
                 ADMITTED.reset(token)
         return run
+
+    def _fence_owner(self) -> None:
+        """Before a write: if the pairing is gone (a local unpair) or another
+        one replaced it since the loop last looked, the last owner's writes go
+        now, not at the next reconnect, and this write with them. Read under
+        the owner lock, so a token rotation (the same owner) is never taken
+        for a change."""
+        if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
+            return
+        try:
+            with config.owner_lock():
+                pairing = config.load_json(config.PAIRING_FILE)
+                seen = self._pairing_seen
+        except OSError:   # can't tell now: the loop looks again before the next session
+            return
+        if pairing == seen:
+            return
+        if (pairing is None and _pairing_gone()) or (pairing is not None and config.pairing_problem(pairing) is None):
+            release = getattr(self.executor, "release", None)
+            if callable(release):
+                release()
 
     def _executor_generation(self):
         generation = getattr(self.executor, "generation", None)
