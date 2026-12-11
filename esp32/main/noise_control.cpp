@@ -3464,9 +3464,11 @@ static bool dispatch_inbound_frame(const DecodedServiceFrame &frame, identity_fe
             copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
             ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
                      (int)frame.reset.code, reason);
+            // The reason is the server's text: shown in device.health,
+            // never saved to NVS with the connectivity history.
             char why[TUNNEL_FAILURE_MAX];
             snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
-                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                     (int)frame.reset.code, reason[0] ? LINK_EVENTS_RAM_ONLY ": " : "", reason);
             noise_tunnel_on_server_drop(why);
         } else {
             ESP_LOGW(TAG, "server reset stream %lld",

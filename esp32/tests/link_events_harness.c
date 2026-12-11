@@ -22,8 +22,12 @@
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "link_events.h"
+#include "noise_device_key_time.h"
+#include "nvs.h"
 
 #define CHECK(cond, ...)                                              \
     do {                                                              \
@@ -38,7 +42,13 @@
 static int64_t g_now_us;
 static bool g_fail_psram;
 static size_t g_dma_free = 30000;
-static int g_lock_depth;
+// One depth per mutex, so nesting the store lock over the ring lock is fine
+// but taking either twice is caught.
+static int g_lock_depth[2];
+static int g_locks_made;
+static uint64_t g_unix_now;  // 0: wall clock not trusted
+static size_t g_stack_free = 8192;
+static shutdown_handler_t g_shutdown;
 
 int64_t esp_timer_get_time(void) { return g_now_us; }
 
@@ -56,18 +66,191 @@ size_t heap_caps_get_largest_free_block(int caps) {
     return 4096;
 }
 
-SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (SemaphoreHandle_t)&g_lock_depth; }
+SemaphoreHandle_t xSemaphoreCreateMutex(void) {
+    CHECK(g_locks_made < 2, "unexpected mutex");
+    return (SemaphoreHandle_t)&g_lock_depth[g_locks_made++];
+}
+void vSemaphoreDelete(SemaphoreHandle_t s) { (void)s; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks) {
-    (void)s; (void)ticks;
-    CHECK(g_lock_depth == 0, "lock is not reentrant");
-    g_lock_depth++;
+    (void)ticks;
+    int *depth = (int *)s;
+    CHECK(*depth == 0, "lock is not reentrant");
+    if (depth == &g_lock_depth[1]) CHECK(g_lock_depth[0] == 0, "store lock taken under ring lock");
+    (*depth)++;
     return pdTRUE;
 }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s) {
-    (void)s;
-    CHECK(g_lock_depth == 1, "unbalanced give");
-    g_lock_depth--;
+    int *depth = (int *)s;
+    CHECK(*depth == 1, "unbalanced give");
+    (*depth)--;
     return pdTRUE;
+}
+
+noise_device_key_time_status_t noise_device_key_time_trusted_now(uint64_t *now_unix_s) {
+    if (!g_unix_now) return NOISE_DEVICE_KEY_TIME_NOT_SYNCED;
+    *now_unix_s = g_unix_now;
+    return NOISE_DEVICE_KEY_TIME_TRUSTED;
+}
+
+StackType_t *xTaskGetStackStart(TaskHandle_t task) {
+    CHECK(task == NULL, "expected the calling task");
+    return (StackType_t *)((uintptr_t)__builtin_frame_address(0) - g_stack_free);
+}
+
+esp_err_t esp_register_shutdown_handler(shutdown_handler_t handler) {
+    CHECK(!g_shutdown, "shutdown handler registered twice");
+    g_shutdown = handler;
+    return ESP_OK;
+}
+
+// ---- Fake NVS: the "link_events" namespace only, saved to a file between
+// runs so each run of this binary is one boot. ----
+
+#define NVS_MAX_KEYS 48
+#define NVS_TOTAL_ENTRIES 756  // six 4 KiB pages
+#define NVS_PAGE_ENTRIES 126
+
+typedef struct {
+    char key[16];
+    size_t len;
+    unsigned char data[256];
+} nvs_item_t;
+
+static nvs_item_t g_nvs[NVS_MAX_KEYS];
+static size_t g_nvs_count;
+static size_t g_nvs_other_used = 120;  // credentials and the like
+static int g_nvs_commits;
+static int g_nvs_rw_opens;
+static bool g_nvs_erase_fails, g_nvs_commit_fails;
+// A power cut after this many more writes: later ones never reach flash
+// (-1: none).
+static int g_nvs_writes_left = -1;
+
+static nvs_item_t *nvs_find(const char *key) {
+    for (size_t i = 0; i < g_nvs_count; i++) {
+        if (strcmp(g_nvs[i].key, key) == 0) return &g_nvs[i];
+    }
+    return NULL;
+}
+
+static esp_err_t nvs_put(const char *key, const void *value, size_t len) {
+    CHECK(strlen(key) < 16, "NVS key too long: %s", key);
+    if (g_nvs_writes_left == 0) return ESP_FAIL;
+    if (g_nvs_writes_left > 0) g_nvs_writes_left--;
+    CHECK(len <= sizeof(g_nvs[0].data), "value too long for %s", key);
+    nvs_item_t *item = nvs_find(key);
+    if (!item) {
+        CHECK(g_nvs_count < NVS_MAX_KEYS, "fake NVS full");
+        item = &g_nvs[g_nvs_count++];
+        snprintf(item->key, sizeof(item->key), "%s", key);
+    }
+    memcpy(item->data, value, len);
+    item->len = len;
+    return ESP_OK;
+}
+
+esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t mode, nvs_handle_t *out) {
+    CHECK(strcmp(namespace_name, "link_events") == 0, "namespace %s", namespace_name);
+    if (mode == NVS_READONLY && g_nvs_count == 0) return ESP_ERR_NVS_NOT_FOUND;
+    if (mode == NVS_READWRITE) g_nvs_rw_opens++;
+    *out = 7;
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t h) { CHECK(h == 7, "bad handle"); }
+esp_err_t nvs_commit(nvs_handle_t h) {
+    (void)h;
+    g_nvs_commits++;
+    return g_nvs_commit_fails ? ESP_FAIL : ESP_OK;
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len) {
+    (void)h;
+    nvs_item_t *item = nvs_find(key);
+    if (!item) return ESP_ERR_NVS_NOT_FOUND;
+    if (item->len > *len) return ESP_ERR_NVS_INVALID_LENGTH;
+    memcpy(out, item->data, item->len);
+    *len = item->len;
+    return ESP_OK;
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *value, size_t len) {
+    (void)h;
+    return nvs_put(key, value, len);
+}
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) {
+    size_t len = 1;
+    return nvs_get_blob(h, key, out, &len);
+}
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
+    (void)h;
+    return nvs_put(key, &value, 1);
+}
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out) {
+    size_t len = 4;
+    return nvs_get_blob(h, key, out, &len);
+}
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) {
+    (void)h;
+    return nvs_put(key, &value, 4);
+}
+esp_err_t nvs_erase_all(nvs_handle_t h) {
+    (void)h;
+    if (g_nvs_erase_fails) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    g_nvs_count = 0;
+    return ESP_OK;
+}
+esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats) {
+    CHECK(part_name == NULL, "expected the default partition");
+    size_t used = g_nvs_other_used + g_nvs_count * 5;
+    stats->used_entries = used;
+    stats->total_entries = NVS_TOTAL_ENTRIES;
+    stats->free_entries = used < NVS_TOTAL_ENTRIES ? NVS_TOTAL_ENTRIES - used : 0;
+    stats->available_entries = stats->free_entries >= NVS_PAGE_ENTRIES
+                               ? stats->free_entries - NVS_PAGE_ENTRIES : 0;
+    stats->namespace_count = 2;
+    return ESP_OK;
+}
+
+static void nvs_load(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char key[16];
+    size_t len;
+    while (fscanf(f, "%15s %zu", key, &len) == 2) {
+        unsigned char data[256];
+        CHECK(len <= sizeof(data), "bad NVS file");
+        for (size_t i = 0; i < len; i++) {
+            unsigned byte;
+            CHECK(fscanf(f, "%2x", &byte) == 1, "bad NVS file");
+            data[i] = (unsigned char)byte;
+        }
+        nvs_put(key, data, len);
+    }
+    fclose(f);
+}
+
+static void nvs_save(const char *path) {
+    FILE *f = fopen(path, "w");
+    CHECK(f, "cannot write %s", path);
+    for (size_t i = 0; i < g_nvs_count; i++) {
+        fprintf(f, "%s %zu ", g_nvs[i].key, g_nvs[i].len);
+        for (size_t j = 0; j < g_nvs[i].len; j++) fprintf(f, "%02x", g_nvs[i].data[j]);
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
+// The detail text a saved slot holds (after the 24-byte header).
+static const char *slot_detail(const char *key) {
+    nvs_item_t *item = nvs_find(key);
+    return item && item->len > 24 ? (const char *)item->data + 24 : NULL;
+}
+
+// A saved slot's sequence number.
+static uint32_t slot_seq(const char *key) {
+    nvs_item_t *item = nvs_find(key);
+    CHECK(item && item->len > 24, "no %s", key);
+    uint32_t seq;
+    memcpy(&seq, item->data + 4, sizeof(seq));
+    return seq;
 }
 
 static cJSON *events_json_max(size_t max) {
@@ -97,7 +280,7 @@ static const char *at(const cJSON *array, int index) {
     return NULL;
 }
 
-int main(void) {
+static void run_ring(void) {
     // Without PSRAM: recording is a no-op and health still gets an empty array.
     g_fail_psram = true;
     CHECK(!link_events_init(), "init must fail without PSRAM");
@@ -163,8 +346,443 @@ int main(void) {
     CHECK(strstr(at(events, LINK_EVENTS_HEALTH_MAX - 1), newest),
           "newest wrong: %s", at(events, LINK_EVENTS_HEALTH_MAX - 1));
     cJSON_Delete(root);
-    CHECK(g_lock_depth == 0, "lock leaked");
+    CHECK(g_lock_depth[0] == 0 && g_lock_depth[1] == 0, "lock leaked");
+}
 
+#define DMA " (dma_free=30000 dma_largest=4096)"
+#define SEC 1000000LL
+#define DAY (24 * 60 * 60 * SEC)
+
+static void expect_events(const char *const *want, int n) {
+    cJSON *root = events_json();
+    cJSON *events = cJSON_GetObjectItem(root, "events");
+    CHECK(count(events) == n, "expected %d events, got %d", n, count(events));
+    for (int i = 0; i < n; i++) {
+        CHECK(strcmp(at(events, i), want[i]) == 0, "event %d: got \"%s\", want \"%s\"",
+              i, at(events, i), want[i]);
+    }
+    cJSON_Delete(root);
+}
+
+static void check_slot(const char *key, const char *detail) {
+    const char *got = slot_detail(key);
+    CHECK(got && strcmp(got, detail) == 0, "%s holds \"%s\", want \"%s\"", key,
+          got ? got : "(none)", detail);
+}
+
+static void tick_at(int64_t now_us, bool online) {
+    g_now_us = now_us;
+    link_events_persist_tick(online);
+}
+
+// Boot 1 on a blank NVS: nothing is written while online or briefly
+// offline. Five minutes offline saves everything so far, later events wait
+// for the minute or for a restart.
+static void run_boot1(const char *path) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    CHECK(g_shutdown, "no restart hook");
+    tick_at(10 * SEC, true);
+    g_now_us = 100 * SEC;
+    link_events_record(LINK_EVENT_SESSION_DOWN, "keepalive timeout");
+    tick_at(100 * SEC, false);
+    g_now_us = 250 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "esp-idf reason=201 rssi=-80");
+    tick_at(399 * SEC, false);
+    g_shutdown();  // not offline long enough yet
+    CHECK(g_nvs_count == 0 && g_nvs_commits == 0, "wrote before 5 minutes offline");
+
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    check_slot("e01", "keepalive timeout");
+    check_slot("e02", "esp-idf reason=201 rssi=-80");
+    CHECK(slot_seq("e00") == 0 && slot_seq("e02") == 2, "seq %u..%u", slot_seq("e00"),
+          slot_seq("e02"));
+    CHECK(!nvs_find("next"), "a cursor outside the slots");
+
+    g_now_us = 430 * SEC;
+    link_events_record(LINK_EVENT_WIFI_UP, "got IP after 180s without Wi-Fi");
+    tick_at(440 * SEC, false);
+    CHECK(!slot_detail("e03"), "saved again within the minute");
+    g_now_us = 450 * SEC;
+    g_unix_now = 1800000000;
+    g_shutdown();
+    check_slot("e03", "got IP after 180s without Wi-Fi");
+    CHECK(slot_seq("e03") == 3, "seq %u", slot_seq("e03"));
+
+    const char *want[] = {
+        "449s ago boot: reset=power_on" DMA,
+        "350s ago session_down: keepalive timeout" DMA,
+        "200s ago wifi_down: esp-idf reason=201 rssi=-80" DMA,
+        "20s ago wifi_up: got IP after 180s without Wi-Fi" DMA,
+    };
+    expect_events(want, 4);
+
+    // Nothing new: no write.
+    int commits = g_nvs_commits;
+    tick_at(600 * SEC, false);
+    g_shutdown();
+    CHECK(g_nvs_commits == commits, "wrote with nothing to save");
+    nvs_save(path);
+}
+
+// Boot 2: boot 1's events come back ahead of this boot's, without a write;
+// unreadable slots are skipped. A day online erases the saved copy but not
+// the events in RAM, which the next outage saves again.
+static void run_boot2(const char *path) {
+    nvs_load(path);
+    nvs_put("e10", "junk", 4);
+    nvs_item_t *first = nvs_find("e00");
+    CHECK(first, "no e00");
+    unsigned char future[256];
+    memcpy(future, first->data, first->len);
+    future[0] = 9;  // a version this firmware doesn't know
+    nvs_put("e11", future, first->len);
+    size_t keys = g_nvs_count;
+
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 2 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=brownout");
+    link_events_restore();
+    CHECK(g_nvs_count == keys && g_nvs_commits == 0, "restore wrote to NVS");
+
+    const char *untrusted[] = {
+        "earlier boot +1s boot: reset=power_on" DMA,
+        "earlier boot +100s session_down: keepalive timeout" DMA,
+        "earlier boot +250s wifi_down: esp-idf reason=201 rssi=-80" DMA,
+        "earlier boot +430s wifi_up: got IP after 180s without Wi-Fi" DMA,
+        "0s ago boot: reset=brownout" DMA,
+    };
+    expect_events(untrusted, 5);
+
+    // Boot 1 knew the time only for the event it saved at its restart.
+    g_unix_now = 1800000100;
+    const char *trusted[] = {
+        "earlier boot +1s boot: reset=power_on" DMA,
+        "earlier boot +100s session_down: keepalive timeout" DMA,
+        "earlier boot +250s wifi_down: esp-idf reason=201 rssi=-80" DMA,
+        "120s ago (earlier boot) wifi_up: got IP after 180s without Wi-Fi" DMA,
+        "0s ago boot: reset=brownout" DMA,
+    };
+    expect_events(trusted, 5);
+    g_unix_now = 0;
+
+    tick_at(10 * SEC, true);
+    tick_at(10 * SEC + DAY - SEC, true);
+    CHECK(g_nvs_count == keys, "erased before a day online");
+    tick_at(10 * SEC + DAY, true);
+    CHECK(g_nvs_count == 0, "%zu keys left after a day online", g_nvs_count);
+    const char *after_a_day[] = {
+        "earlier boot +1s boot: reset=power_on" DMA,
+        "earlier boot +100s session_down: keepalive timeout" DMA,
+        "earlier boot +250s wifi_down: esp-idf reason=201 rssi=-80" DMA,
+        "earlier boot +430s wifi_up: got IP after 180s without Wi-Fi" DMA,
+        "86408s ago boot: reset=brownout" DMA,
+    };
+    expect_events(after_a_day, 5);
+
+    tick_at(20 * SEC + DAY, false);
+    tick_at(20 * SEC + DAY + 300 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    check_slot("e03", "got IP after 180s without Wi-Fi");
+    check_slot("e04", "reset=brownout");
+    CHECK(slot_seq("e00") == 4 && slot_seq("e04") == 8, "seq %u..%u", slot_seq("e00"),
+          slot_seq("e04"));
+    nvs_save(path);
+}
+
+// Boot 3: two earlier boots, then an owner change forgets them all, also
+// what this boot recorded before it, and the restart that follows saves
+// nothing.
+static void run_boot3(const char *path) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=software planned=setup");
+    link_events_restore();
+    g_unix_now = 1800000000 + 2 * DAY / SEC;
+    const char *want[] = {
+        "earlier boot +1s boot: reset=power_on" DMA,
+        "earlier boot +100s session_down: keepalive timeout" DMA,
+        "earlier boot +250s wifi_down: esp-idf reason=201 rssi=-80" DMA,
+        // Re-saved by boot 2 with the wall clock boot 1 recorded.
+        "172820s ago (earlier boot) wifi_up: got IP after 180s without Wi-Fi" DMA,
+        "earlier boot +2s boot: reset=brownout" DMA,
+        "0s ago boot: reset=software planned=setup" DMA,
+    };
+    expect_events(want, 6);
+
+    // Offline long enough to save: this boot's event goes to NVS.
+    tick_at(2 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e05", "reset=software planned=setup");
+
+    g_now_us = 410 * SEC;
+    link_events_record(LINK_EVENT_SESSION_DOWN, "the last owner's");
+    CHECK(link_events_forget_owner(), "forget failed");
+    CHECK(g_nvs_count == 0, "%zu keys left after forgetting", g_nvs_count);
+    // Out of RAM too: only this boot's events stay, for device.health until
+    // the restart.
+    const char *after[] = {
+        "409s ago boot: reset=software planned=setup" DMA,
+        "0s ago session_down: the last owner's" DMA,
+    };
+    expect_events(after, 2);
+    g_shutdown();
+    tick_at(470 * SEC, false);
+    tick_at(2000 * SEC, false);
+    g_shutdown();
+    CHECK(g_nvs_count == 0, "saved after forgetting");
+    nvs_save(path);
+}
+
+// Boot 4: nothing left, and a healthy boot writes nothing.
+static void run_boot4(const char *path) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    const char *want[] = {"0s ago boot: reset=power_on" DMA};
+    expect_events(want, 1);
+    tick_at(30 * SEC, true);
+    tick_at(30 * SEC + 2 * DAY, true);
+    g_shutdown();
+    CHECK(g_nvs_count == 0 && g_nvs_commits == 0, "a healthy boot wrote to NVS");
+}
+
+// Only the newest LINK_EVENTS_PERSIST_MAX are kept; a save is skipped when
+// NVS is short of room or the restarting task is short of stack, and a brief
+// reconnect restarts the five minutes.
+static void run_limits(const char *path) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    for (int i = 0; i < 20; i++) {
+        g_now_us = (i + 1) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    tick_at(300 * SEC, false);
+    check_slot("e00", "n=4");
+    check_slot("e15", "n=19");
+    CHECK(slot_seq("e15") == 15, "seq %u", slot_seq("e15"));
+
+    for (int i = 20; i < 25; i++) {
+        g_now_us = (281 + i) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    g_nvs_other_used = NVS_TOTAL_ENTRIES - NVS_PAGE_ENTRIES - 100 - g_nvs_count * 5;
+    tick_at(400 * SEC, false);
+    check_slot("e00", "n=4");
+
+    g_nvs_other_used = 120;
+    g_stack_free = 1024;
+    g_shutdown();
+    check_slot("e00", "n=4");
+
+    g_stack_free = 8192;
+    g_shutdown();
+    check_slot("e00", "n=20");
+    check_slot("e04", "n=24");
+    check_slot("e05", "n=9");
+    CHECK(slot_seq("e00") == 16 && slot_seq("e04") == 20, "seq %u..%u", slot_seq("e00"),
+          slot_seq("e04"));
+
+    tick_at(500 * SEC, true);
+    tick_at(510 * SEC, false);
+    g_now_us = 515 * SEC;
+    link_events_record(LINK_EVENT_WIFI_UP, "n=25");
+    tick_at(809 * SEC, false);
+    check_slot("e05", "n=9");
+    nvs_save(path);
+}
+
+// The wrapped slots come back oldest first.
+static void run_limits_reload(const char *path) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=panic");
+    link_events_restore();
+    cJSON *root = events_json();
+    cJSON *events = cJSON_GetObjectItem(root, "events");
+    CHECK(count(events) == LINK_EVENTS_PERSIST_MAX + 1, "got %d", count(events));
+    CHECK(strcmp(at(events, 0), "earlier boot +10s wifi_up: n=9" DMA) == 0, "oldest: %s",
+          at(events, 0));
+    CHECK(strcmp(at(events, LINK_EVENTS_PERSIST_MAX - 1),
+                 "earlier boot +305s wifi_up: n=24" DMA) == 0,
+          "newest saved: %s", at(events, LINK_EVENTS_PERSIST_MAX - 1));
+    CHECK(strcmp(at(events, LINK_EVENTS_PERSIST_MAX), "0s ago boot: reset=panic" DMA) == 0,
+          "this boot: %s", at(events, LINK_EVENTS_PERSIST_MAX));
+    cJSON_Delete(root);
+}
+
+// Saves n=0..15 while offline, then n=16..18 with a power cut after `writes`
+// of their three slot writes.
+static void run_cut(const char *path, int writes) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    for (int i = 0; i < 16; i++) {
+        g_now_us = (i + 1) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    tick_at(300 * SEC, false);
+    check_slot("e15", "n=15");
+    for (int i = 16; i < 19; i++) {
+        g_now_us = (i + 300) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    g_nvs_writes_left = writes;
+    tick_at(360 * SEC, false);
+    nvs_save(path);
+}
+
+// Whatever the cut left reads back oldest first: the newest `writes` of
+// n=16..18 after the 16 - writes newest of n=0..15. The next save goes in the
+// slot after the newest.
+static void run_cut_reload(const char *path, int writes) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    cJSON *root = events_json();
+    cJSON *events = cJSON_GetObjectItem(root, "events");
+    CHECK(count(events) == LINK_EVENTS_PERSIST_MAX, "got %d", count(events));
+    for (int i = 0; i < LINK_EVENTS_PERSIST_MAX; i++) {
+        int n = writes + i;
+        char want[128];
+        snprintf(want, sizeof(want), "earlier boot +%ds wifi_up: n=%d" DMA, n < 16 ? n + 1 : n + 300, n);
+        CHECK(strcmp(at(events, i), want) == 0, "after a cut at %d, event %d: %s", writes, i,
+              at(events, i));
+    }
+    cJSON_Delete(root);
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    tick_at(300 * SEC, false);
+    char key[4] = {'e', '0', (char)('0' + writes), '\0'};
+    check_slot(key, "reset=power_on");
+    CHECK(slot_seq(key) == 16u + (unsigned)writes, "seq %u", slot_seq(key));
+}
+
+// A session that ends and comes back between two ticks starts the day online
+// again; so does one the ticks see.
+static void run_blip(void) {
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(300 * SEC, false);
+    CHECK(g_nvs_count == 1, "not saved offline");
+    g_now_us = 400 * SEC;
+    link_events_record(LINK_EVENT_SESSION_UP, "established");
+    tick_at(405 * SEC, true);
+    g_now_us = 1000 * SEC;
+    link_events_record(LINK_EVENT_SESSION_DOWN, "server closed connection");
+    g_now_us = 1002 * SEC;
+    link_events_record(LINK_EVENT_SESSION_UP, "established");
+    tick_at(1005 * SEC, true);
+    tick_at(400 * SEC + DAY, true);
+    CHECK(g_nvs_count == 1, "erased a day after the first session_up, through a short outage");
+    tick_at(1002 * SEC + DAY - SEC, true);
+    CHECK(g_nvs_count == 1, "erased before a day online");
+    tick_at(1002 * SEC + DAY, true);
+    CHECK(g_nvs_count == 0, "not erased a day after the outage");
+}
+
+// The server's text after the RAM-only mark shows in device.health but is never
+// saved, also where an event quotes it.
+static void run_ram_only(void) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    g_now_us = 10 * SEC;
+    link_events_record(LINK_EVENT_TUNNEL_DOWN, "%s",
+                       "server reset stream, code=3" LINK_EVENTS_RAM_ONLY ": replaced by 10.0.0.7");
+    link_events_record(LINK_EVENT_TUNNEL_UP, "back after 0s: 1 reopens, last fail: %s",
+                       "server reset stream, code=3" LINK_EVENTS_RAM_ONLY ": replaced by 10.0.0.7");
+    const char *want[] = {
+        "0s ago tunnel_down: server reset stream, code=3: replaced by 10.0.0.7" DMA,
+        "0s ago tunnel_up: back after 0s: 1 reopens, last fail: server reset stream, code=3: replaced by 10.0.0.7" DMA,
+    };
+    expect_events(want, 2);
+    tick_at(10 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "server reset stream, code=3");
+    check_slot("e01", "back after 0s: 1 reopens, last fail: server reset stream, code=3");
+}
+
+// A failed erase is reported, saves nothing until a later tick's erase goes
+// through, and a namespace never written isn't created to be erased.
+static void run_forget_failures(void) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    CHECK(link_events_forget_owner() && g_nvs_rw_opens == 0, "a blank namespace was opened to write");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+
+    g_nvs_erase_fails = true;
+    CHECK(!link_events_forget_owner(), "a failed erase reported as done");
+    g_now_us = 500 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "after the forget");
+    tick_at(1000 * SEC, false);
+    CHECK(g_nvs_count == 1 && !slot_detail("e01"), "saved while the erase is owed");
+    g_nvs_erase_fails = false;
+    g_nvs_commit_fails = true;
+    tick_at(1005 * SEC, false);
+    CHECK(!slot_detail("e01"), "saved after an erase whose commit failed");
+    g_nvs_commit_fails = false;
+    tick_at(1010 * SEC, false);
+    CHECK(g_nvs_count == 0, "%zu keys after the erase", g_nvs_count);
+    tick_at(1060 * SEC, false);
+    CHECK(g_nvs_count == 1, "%zu keys after the next save", g_nvs_count);
+    check_slot("e00", "after the forget");   // events after the forget save once it's done
+
+    g_nvs_commit_fails = true;
+    CHECK(!link_events_forget_owner(), "a failed commit reported as done");
+    g_nvs_commit_fails = false;
+}
+
+// Without PSRAM nothing is saved, but an earlier boot's copy is erased.
+static void run_forget_no_psram(const char *path) {
+    nvs_load(path);
+    CHECK(g_nvs_count > 0, "nothing saved to forget");
+    g_fail_psram = true;
+    CHECK(!link_events_init(), "init must fail without PSRAM");
+    link_events_restore();
+    g_nvs_erase_fails = true;
+    CHECK(!link_events_forget_owner(), "a failed erase reported as done");
+    g_nvs_erase_fails = false;
+    CHECK(link_events_forget_owner() && g_nvs_count == 0, "%zu keys left", g_nvs_count);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1) {
+        run_ring();
+    } else {
+        CHECK(argc >= 2 && argc <= 4, "usage: %s [MODE [NVS_FILE [WRITES]]]", argv[0]);
+        const char *mode = argv[1];
+        const char *path = argc > 2 ? argv[2] : NULL;
+        int writes = argc > 3 ? atoi(argv[3]) : 0;
+        if (strcmp(mode, "blip") == 0) run_blip();
+        else if (strcmp(mode, "ram_only") == 0) run_ram_only();
+        else if (strcmp(mode, "forget_failures") == 0) run_forget_failures();
+        else if (!path) CHECK(false, "%s needs an NVS file", mode);
+        else if (strcmp(mode, "forget_no_psram") == 0) run_forget_no_psram(path);
+        else if (strcmp(mode, "cut") == 0) run_cut(path, writes);
+        else if (strcmp(mode, "cut_reload") == 0) run_cut_reload(path, writes);
+        else if (strcmp(mode, "boot1") == 0) run_boot1(path);
+        else if (strcmp(mode, "boot2") == 0) run_boot2(path);
+        else if (strcmp(mode, "boot3") == 0) run_boot3(path);
+        else if (strcmp(mode, "boot4") == 0) run_boot4(path);
+        else if (strcmp(mode, "limits") == 0) run_limits(path);
+        else if (strcmp(mode, "limits_reload") == 0) run_limits_reload(path);
+        else CHECK(false, "unknown mode %s", mode);
+    }
+    CHECK(g_lock_depth[0] == 0 && g_lock_depth[1] == 0, "lock leaked");
     puts("link_events harness OK");
     return 0;
 }

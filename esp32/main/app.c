@@ -94,6 +94,7 @@
 #include "bug_report.h"
 #include "diagnostic_log.h"
 #include "error_report.h"
+#include "link_events.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
 #endif
@@ -1155,7 +1156,7 @@ static bool resume_owner_reset_at_boot(void) {
 // in RAM: Muse's hand-set server, VM and token, its session with them, the voice notes saved to send later and the
 // latest reply (muse_account_forget()), the clock's offset, and the BLE gadget's HID keymap and settings. The VM
 // session and what's kept to resume it go with the setup they ran on (forget_vm_session()). A failed setup's own
-// clean-up leaves all this. False: the bonded phones weren't erased.
+// clean-up leaves all this. False: the bonded phones or the saved connectivity history weren't erased.
 static bool forget_owner_live(bool keep_phone) {
     bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
     if (!bonds) bonds = ble_server_forget_bonds();
@@ -1164,6 +1165,9 @@ static bool forget_owner_live(bool keep_phone) {
     // never reaches the next one's VM. The old owner's control session has ended or ends with this change.
     error_report_discard();
 #endif
+    // So is the connectivity history saved while offline (NVS, and what an earlier boot saved, in RAM): device.health
+    // would show it to the next owner. Nothing this boot recorded so far is saved after this.
+    bool history = link_events_forget_owner();
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
     muse_account_forget();
@@ -1172,7 +1176,7 @@ static bool forget_owner_live(bool keep_phone) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_glue_owner_forget();
 #endif
-    return bonds;
+    return bonds && history;
 }
 
 static bool clear_setup_credentials(setup_reset_scope_t scope) {
@@ -3622,6 +3626,7 @@ static bool reset_setup_with_gate_held(const char *source,
 #if CONFIG_HOMEHUB_ERROR_REPORT
             if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
 #endif
+            (void)link_events_forget_owner();   // nor saved again by the restart (forget_owner_live() at boot)
         } else {
             queue_failed_reset(scope);
         }
@@ -3755,6 +3760,8 @@ static void boot_finish_late(bool setup_complete) {
         ESP_LOGE(TAG, "what was written back after the last owner's forget wasn't all erased: the next boot tries again");
         return;
     }
+    // The connectivity history among it, which this boot restored before the sweep: out of RAM too.
+    (void)link_events_forget_owner();
     if (!passcode_forget("an owner change cut short")) {
         ESP_LOGE(TAG, "the last owner's passcode, face or settings weren't all erased: the next boot tries again");
     }
@@ -4324,6 +4331,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
 #if CONFIG_HOMEHUB_ERROR_REPORT
                 error_report_discard();
 #endif
+                (void)link_events_forget_owner();   // nor the connectivity history saved again by the restart
                 restart_after_setup_reset();
             } else {
                 queue_failed_reset(SETUP_RESET_UNPAIR);
@@ -6630,6 +6638,7 @@ void app_run(void) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     muse_boot_mark("nvs");
+    link_events_restore();
     owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
     wifi_known_init();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -7340,6 +7349,7 @@ void app_run(void) {
 #if CONFIG_HOMEHUB_BLE_PERSISTENT
         ble_basic_notify_status();
 #endif
+        link_events_persist_tick(noise_ctrl_is_connected());
         stack_monitor_record(&stack);
 #if CONFIG_MUSE_ENABLED
         muse_heartbeat_pause();
