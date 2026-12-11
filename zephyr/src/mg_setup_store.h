@@ -124,6 +124,12 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 				     size_t refresh_len, const uint8_t k[MG_SETUP_K_LEN],
 				     const struct mg_setup_device_key *dk);
 
+/* Whether mg_setup_store_commit_device_key() takes these credentials: 0, or
+ * the -EINVAL / -EMSGSIZE it would refuse them with, nothing read or written.
+ * Setup asks before anything of the last owner's goes. */
+int mg_setup_store_check(const char *access, size_t access_len, const char *refresh,
+			 size_t refresh_len, const struct mg_setup_device_key *dk);
+
 /*
  * Replaces the token pair of a complete setup in one commit (above); K, the
  * device key and its VM binding stay. 0 once the new pair is durable; otherwise the old

@@ -141,7 +141,11 @@ static bool config_get_str(const char *key, char *value, size_t cap) {
     return stored[index][0] != '\0';
 }
 static bool config_setup_complete(void) { checked_setup = true; return complete; }
-static bool config_is_provisioned(void) { return provisioned; }
+/* Tokens a boot leaves the gadget unset with go unused until the next boot (config_store.h). */
+static bool withheld;
+static void config_withhold_credentials(void) { withheld = true; }
+static bool config_credentials_withheld(void) { return withheld; }
+static bool config_is_provisioned(void) { return provisioned && !withheld; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
 static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_wifi_skipped(void) { return skipped; }
@@ -173,11 +177,7 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_own
 static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
     return owner_data_forget(why, forget_wifi) && erase_pairing();
 }
-/* A setup boot can't use as stored, tokens withheld while it's left for the next boot (app.c, behaviour run by
- * test_link_token_refusal.py). */
-static bool withheld;
-static void config_withhold_credentials(void) { withheld = true; }
-static bool config_credentials_withheld(void) { return withheld; }
+/* A setup boot can't use as stored (app.c, behaviour run by test_link_token_refusal.py). */
 @UNUSABLE@
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
@@ -189,9 +189,15 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
 }
 #define CONFIG_KEY_NOT_FOUND 0
 #define CONFIG_KEY_FOUND 1
+#define CONFIG_KEY_LOOKUP_ERROR 2
+typedef int config_key_lookup_t;
+#define SETUP_STAGED_KEY "setup_staged"
+#define SETUP_STAGED_COMMITTING "commit"
+/* A Wi-Fi setup's commit a boot finishes (app.c, run by test_link_token_refusal.py): no staged mark here. */
+static bool finish_staged_commit(const char *why) { (void)why; return false; }
 #define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
 static int config_key_lookup(const char *key) {
-    (void)key;
+    if (!strcmp(key, SETUP_STAGED_KEY)) return CONFIG_KEY_NOT_FOUND;   /* a Wi-Fi setup's staged mark: none here */
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
 static void forget_vm_session(void) { disconnects++; }
@@ -248,6 +254,7 @@ static bool apply_endpoints(const char *api_url, const char *noise_host) {
     return apply_endpoints_v2(NULL, api_url, noise_host);
 }
 static void boot_endpoints(void) {
+    withheld = false;   /* each boot decides for itself (config_resume_owner_reset()) */
     booting = true;
     @BOOT@
     booting = false;

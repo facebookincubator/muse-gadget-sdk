@@ -738,10 +738,12 @@ reads. Freed flash (erased NVS entries, those LittleFS blocks) stays until
 reused: an owner change doesn't encrypt or scrub it. A first Link setup forgets
 all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
-phone's bond: on a gadget before its setup marker, on the Wi-Fi build just before
-the setup stores its device key and tokens, so a setup that stops at its Wi-Fi
-or an update round keeps them, and one that fails after that has forgotten them
-(set the hand-set account again by phone setup or the console). With no pairing
+phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
+stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
+credentials, never taking them for a pair from older firmware,
+`main/setup_boot.h`) and checks the VM where the board checks one, so a setup
+that fails anywhere before its commit (a captive portal, refused tokens, an
+update round, a power cut) keeps what was set by hand. With no pairing
 to erase first, its late part goes at once, and with no owner before it, it
 restarts only if it closed the avatar's files
 (`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
@@ -749,12 +751,19 @@ restarts only if it closed the avatar's files
 owner change drops beside the records goes in one place on every path
 (`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
 the bonded phones, Muse's hand-set account and session, the voice notes saved to
-send later, the latest reply, the clock's offset and the BLE gadget's HID keymap
-and settings; the VM session and
+send later, the latest reply, the clock's offset, the BLE gadget's HID keymap
+and settings, and a crash report waiting to be sent (retained RAM, which the
+restart keeps); the VM session and
 what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
-Another hand-set token (Settings, phone setup) or none drops the saved voice
-notes and the latest reply too, before the new token can be read
-(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`). Settings' "Forget paired
+Another hand-set token, server or VM (Settings, phone setup) or no token drops
+the saved voice notes and the latest reply too, before the new one can be read
+(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`); `device.set_vm` and
+`device.reset_vm` leave nothing of the last VM's session to resume after a nap.
+A re-setup sweeps what was written back before its `auth_ok`, not at its
+restart, so what the new owner's phone writes meanwhile stays
+(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+power cut stopped sweeps what was written back before the cut
+(`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
 (`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only

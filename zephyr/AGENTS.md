@@ -583,7 +583,14 @@ statuses, `link_pairing.c` session, `app.c` phases):
   the commit, and the device session ends. The earlier owner's offline clips
   go too (Offline clips and updates share slot1, below). A session provisions once: another
   `provision_v2` on it gets `error_pairing_confirm_required`. A confirmed
-  session's `unpair` erases the setup.
+  session's `unpair` erases the setup. Every unpair and reset, and another
+  owner's re-setup (before its commit), also erases what the owner left
+  beside it: every key under `mg/` but the setup's own and the power-off
+  state (the settings, the phone's clock offset, the last crash's
+  breadcrumb, and any key added later), listed until none is left and the
+  known ones looked up by name, with their live copies
+  (`mg_app_owner_forget()`). One that can't go fails the unpair or the
+  re-setup, so the gadget never changes hands with them left.
 - **Reset**: on a cold boot (power-on, the reset pin; never a wake from
   System OFF, so a talk from off can't do it),
   hold the button `CONFIG_MG_RESET_HOLD_MS` (5 s) until the LED flickers

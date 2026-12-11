@@ -234,6 +234,7 @@ def main():
         failed += flash_hex_check()
         failed += signing_key_check()
         failed += image_id_check()
+        failed += owner_keys_check()
         sys.exit(1 if failed else 0)
 
 
@@ -404,6 +405,25 @@ def signing_key_check():
     print(f"signing_key: {'ok' if not bad else 'FAILED'} ({len(cases)} cases"
           f"{': ' + '; '.join(bad) if bad else ''})")
     return 1 if bad else 0
+
+
+def owner_keys_check():
+    """mg_setup.c's forget_owner_settings(): a settings listing can end early, so every key the firmware writes
+    under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
+    store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
+    here, never left to a listing alone."""
+    import re
+    setup = (SRC / "mg_setup.c").read_text()
+    known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
+    written = set()
+    for path in sorted(ZEPHYR.rglob("*.[ch]")):
+        if HERE.parent in path.parents:
+            continue   # the tests' own keys
+        written |= set(re.findall(r'"(mg/[A-Za-z0-9_]+)', path.read_text(errors="replace")))
+    missing = sorted(k for k in written - known if k not in ("mg/setup", "mg/off"))
+    print("owner_keys: ok" if not missing and known
+          else f"owner_keys: FAILED (written but not in forget_owner_settings()'s known[]: {', '.join(missing)})")
+    return 0 if not missing and known else 1
 
 
 def image_id_check():

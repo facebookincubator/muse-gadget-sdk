@@ -229,9 +229,14 @@ class LinkSession:
         invoke_slots: asyncio.Semaphore | None = None,
         app_id: str | None = None,
         register_device: bool = True,
+        owner_guard: Callable[[], bool] | None = None,
     ) -> None:
         self._url = noise_url(noise_host, vm_id, app_id)
         self._register_device = register_device
+        # Whether the pairing this session runs with is still the saved one (Service): asked under the send lock right
+        # before anything is encrypted, and before a command Muse sent starts. False: nothing more goes on this
+        # session and no command of its runs, even one that waited for the lock or a slot while the pairing changed.
+        self._owner_guard = owner_guard
         self._transport_ready = asyncio.Event()
         self._token = vm_auth_token
         self._device = device
@@ -768,6 +773,8 @@ class LinkSession:
         async with self._send_lock:
             if self._closed:
                 raise ConnectionError("session closed")
+            if self._owner_guard is not None and not self._owner_guard():
+                raise ConnectionError("this session's pairing is gone; nothing more is sent on it")   # no nonce used
             if check is not None:
                 check()  # No nonce consumed: a stale stream need not fail the session.
             try:
@@ -890,6 +897,10 @@ class LinkSession:
             await self.send({"method": "link.result", "id": invoke_id, **result})
             return
         await self._invokes.acquire()
+        if self._owner_guard is not None and not self._owner_guard():
+            self._invokes.release()
+            log.info("%s not run: this session's pairing is gone", shown)
+            return
         started = time.monotonic()
         try:
             worker = asyncio.get_running_loop().run_in_executor(

@@ -18,11 +18,13 @@
 #include "mg_session.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
 #if defined(CONFIG_MG_AUTOMATION) || defined(CONFIG_MG_BENCH_MODE)
 #include <zephyr/sys/printk.h>
 #endif
@@ -122,9 +124,89 @@ static void forget_clips(const char *why)
 #endif
 }
 
+/* What the owner left under mg/ beside the setup (the gadget's settings, the phone's clock offset, the last crash's
+ * breadcrumb): every key there but the setup's own store (erased by it) and the unit's power-off state, so a key
+ * added later goes with the owner too. */
+#define OWNER_NAMES_MAX 8
+
+struct owner_names {
+	char name[OWNER_NAMES_MAX][SETTINGS_MAX_NAME_LEN + 1];
+	int n;
+	bool more;
+};
+
+static bool kept_name(const char *name, const char *top)
+{
+	size_t n = strlen(top);
+
+	return strncmp(name, top, n) == 0 && (name[n] == '\0' || name[n] == '/');
+}
+
+static int owner_name_cb(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg, void *param)
+{
+	ARG_UNUSED(len);
+	ARG_UNUSED(read_cb);
+	ARG_UNUSED(cb_arg);
+	struct owner_names *k = param;
+
+	if (!name || kept_name(name, "setup") || kept_name(name, "off")) {
+		return 0;
+	}
+	if (k->n == OWNER_NAMES_MAX) {
+		k->more = true;
+		return 0;
+	}
+	snprintf(k->name[k->n++], sizeof(k->name[0]), "mg/%s", name);
+	return 0;
+}
+
+/* Erased, listed again until a listing finds none, then the ones this app writes looked up by name (a listing can end
+ * early, mg_setup_store.c listed_whole(); the host suite's owner_keys_check holds known[] to every mg/ key the
+ * firmware writes), then the live copies reset (mg_app_owner_forget()) before anything could save them again.
+ * Non-zero: one wasn't erased, or might not have been. */
+static int forget_owner_settings(void)
+{
+	static const char *const known[] = {"mg/cfg", "mg/clk", "mg/crash"};
+	static struct owner_names k; /* the setup's own work queue only */
+	int err = 0;
+	int pass = 0;
+
+	for (; pass < 16 && !err; pass++) {
+		memset(&k, 0, sizeof(k));
+		err = settings_load_subtree_direct("mg", owner_name_cb, &k);
+		if (err || k.n == 0) {
+			break;
+		}
+		for (int i = 0; i < k.n; i++) {
+			int e = settings_delete(k.name[i]);
+
+			if (e && !err) {
+				err = e;
+			}
+		}
+	}
+	if (!err && pass == 16) {
+		err = -EAGAIN; /* still listing more: not all gone */
+	}
+	for (size_t i = 0; !err && i < ARRAY_SIZE(known); i++) {
+		ssize_t n = settings_get_val_len(known[i]);
+
+		if (n != 0) {
+			err = n < 0 ? (int)n : -EIO; /* there, or a lookup that failed */
+		}
+	}
+	mg_app_owner_forget();
+	if (err) {
+		LOG_ERR("the last owner's settings not all erased (%d)", err);
+	}
+	return err;
+}
+
 /* Forget: the clips' mark first, so they go even after a power loss; with
  * no mark stored the setup stays. On every build with a clip store on the
- * board: one without the queue leaves the erase to the next image with it. */
+ * board: one without the queue leaves the erase to the next image with it.
+ * Then what the owner left beside the setup, before the setup itself, so a
+ * cut leaves the gadget set up for the next unpair to finish. */
 static int erase_setup(void)
 {
 #if defined(CONFIG_MG_CLIP_STORE)
@@ -135,6 +217,11 @@ static int erase_setup(void)
 		return err;
 	}
 #endif
+	int owner = forget_owner_settings();
+
+	if (owner) {
+		return owner;
+	}
 	return mg_setup_store_erase();
 }
 
@@ -1068,6 +1155,23 @@ static void handle_provision(const struct mg_json_obj *o)
 		(unsigned int)rt->str_len, have_dk ? ", device key" : "");
 	if (at->str_len > MG_SETUP_TOKEN_MAX || rt->str_len > MG_SETUP_TOKEN_MAX) {
 		LOG_ERR("token longer than %d bytes", MG_SETUP_TOKEN_MAX);
+		mg_psa_wipe(dk, sizeof(dk));
+		mg_psa_wipe(kid, sizeof(kid));
+		provision_failed("error_storage", gen);
+		return;
+	}
+	/* Credentials the store won't take fail the setup before anything of the
+	 * last owner's goes: the owner who keeps the gadget keeps it whole. */
+	if (mg_setup_store_check(at->str, at->str_len, rt->str, rt->str_len, have_dk ? &key : NULL)) {
+		mg_psa_wipe(dk, sizeof(dk));
+		mg_psa_wipe(kid, sizeof(kid));
+		provision_failed("error_storage", gen);
+		return;
+	}
+	/* Another owner: what the last one left beside the setup goes first, so
+	 * no cut after the commit leaves it for the new one; one that can't go
+	 * fails the setup (the old owner keeps the gadget, without it). */
+	if (again && forget_owner_settings()) {
 		mg_psa_wipe(dk, sizeof(dk));
 		mg_psa_wipe(kid, sizeof(kid));
 		provision_failed("error_storage", gen);

@@ -584,13 +584,9 @@ static bool key_ok(const struct mg_setup_device_key *dk)
 			      (dk->vm_id == NULL || dk->vm_id_len <= MG_SETUP_VM_ID_MAX));
 }
 
-int mg_setup_store_commit_device_key(const char *access, size_t access_len, const char *refresh,
-				     size_t refresh_len, const uint8_t k[MG_SETUP_K_LEN],
-				     const struct mg_setup_device_key *dk)
+int mg_setup_store_check(const char *access, size_t access_len, const char *refresh,
+			 size_t refresh_len, const struct mg_setup_device_key *dk)
 {
-	bool again;
-	int err;
-
 	if (!tokens_ok(access_len, refresh_len) || !key_ok(dk)) {
 		return -EINVAL;
 	}
@@ -598,6 +594,19 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 		LOG_ERR("setup refused: the credentials document would pass %u B",
 			(unsigned int)MG_SESSION_MAX_CREDENTIALS);
 		return -EMSGSIZE;
+	}
+	return 0;
+}
+
+int mg_setup_store_commit_device_key(const char *access, size_t access_len, const char *refresh,
+				     size_t refresh_len, const uint8_t k[MG_SETUP_K_LEN],
+				     const struct mg_setup_device_key *dk)
+{
+	bool again;
+	int err = mg_setup_store_check(access, access_len, refresh, refresh_len, dk);
+
+	if (err) {
+		return err;
 	}
 	/* The last load couldn't read the record: it may name a set this
 	 * commit would erase. Load again; still unreadable, commit nothing. */

@@ -1,0 +1,68 @@
+{
+  "description": "Which fetch_vms entry a device without a device key connects to, and the VM id the session names. The id is vm_id, else the first host label of vm_url (wss://<id>.<domain>/, letters, digits and dashes only); a VM's name is never an id. The VM setup named (preferred) wins if listed by that id, else the account's default, else the first. ESP32 (esp32/main/vm_connect.h) and Linux (linux/src/musegadget/service.py select_vm, muse_api.vm_session_id) both check against these cases.",
+  "cases": [
+    {
+      "name": "a listed VM without vm_id, its name unlike its URL",
+      "vms": [
+        {"vm_id": "default", "vm_name": "Primary", "vm_url": "wss://default.example/", "is_default": true},
+        {"vm_id": "", "vm_name": "Kitchen", "vm_url": "wss://vm-two.example/", "is_default": false}
+      ],
+      "preferred": "vm-two",
+      "expect": {"vm_name": "Kitchen", "session_id": "vm-two"}
+    },
+    {
+      "name": "a VM's name is not its id",
+      "vms": [
+        {"vm_id": "default", "vm_name": "Primary", "vm_url": "wss://default.example/", "is_default": true},
+        {"vm_id": "", "vm_name": "Kitchen", "vm_url": "wss://vm-two.example/", "is_default": false}
+      ],
+      "preferred": "Kitchen",
+      "expect": {"vm_name": "Primary", "session_id": "default"}
+    },
+    {
+      "name": "vm_id wins over the URL's label",
+      "vms": [
+        {"vm_id": "a1", "vm_name": "Office", "vm_url": "wss://office.example/", "is_default": false},
+        {"vm_id": "b2", "vm_name": "Home", "vm_url": "wss://a1.example/", "is_default": true}
+      ],
+      "preferred": "a1",
+      "expect": {"vm_name": "Office", "session_id": "a1"}
+    },
+    {
+      "name": "one setup named that is no longer listed: the default",
+      "vms": [
+        {"vm_id": "", "vm_name": "One", "vm_url": "wss://one.example/", "is_default": false},
+        {"vm_id": "", "vm_name": "Two", "vm_url": "wss://two.example/", "is_default": true}
+      ],
+      "preferred": "gone",
+      "expect": {"vm_name": "Two", "session_id": "two"}
+    },
+    {
+      "name": "none named and no default: the first",
+      "vms": [
+        {"vm_id": "", "vm_name": "One", "vm_url": "wss://one.example/", "is_default": false},
+        {"vm_id": "", "vm_name": "Two", "vm_url": "wss://two.example/", "is_default": false}
+      ],
+      "preferred": "",
+      "expect": {"vm_name": "One", "session_id": "one"}
+    },
+    {
+      "name": "a URL with no id to take: never chosen by one, and no session",
+      "vms": [
+        {"vm_id": "", "vm_name": "Bare", "vm_url": "wss://localhost/", "is_default": true},
+        {"vm_id": "", "vm_name": "Other", "vm_url": "wss://other.example/", "is_default": false}
+      ],
+      "preferred": "localhost",
+      "expect": {"vm_name": "Bare", "session_id": null}
+    },
+    {
+      "name": "a label with characters a hostname can't have: no id",
+      "vms": [
+        {"vm_id": "", "vm_name": "Odd", "vm_url": "wss://vm_one.example/", "is_default": false},
+        {"vm_id": "", "vm_name": "Fine", "vm_url": "wss://fine.example/", "is_default": true}
+      ],
+      "preferred": "vm_one",
+      "expect": {"vm_name": "Fine", "session_id": "fine"}
+    }
+  ]
+}

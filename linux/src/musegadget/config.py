@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 from pathlib import Path
 
@@ -38,11 +39,15 @@ OWNER_LOCK_FILE = ".owner.lock"
 # Written when this package makes the state directory: unpairing sweeps only a directory that's the default one or
 # carries it, never one MUSEGADGET_STATE_DIR points at that holds other things.
 OWNED_MARK_FILE = ".musegadget-state"
-# What unpairing keeps in the state directory: the device's identity, its maker's SDK token, the run record
-# error_report.py keeps while the service runs, the lock that orders pairing and unpairing (owner_lock()), and the
-# command guard example's ledger where its earlier versions kept it (an upgraded device keeps its chain). Everything
-# else there is the owner's and goes (forget_owner()), so a file added later goes too.
+# What unpairing keeps in the state directory: the device's identity, its maker's SDK token, the file of the run
+# record error_report.py keeps while the service runs (what's in it goes with the owner), the lock that
+# orders pairing and unpairing (owner_lock()), and the command guard example's ledger where its earlier versions kept
+# it: an administrator's audit record of the commands Muse ran, kept on purpose across owners (archive or remove it
+# when the device changes hands). Everything else there is the owner's and goes (forget_owner()), so a file added
+# later goes too.
 KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, ERROR_REPORT_FILE, OWNER_LOCK_FILE, OWNED_MARK_FILE, "guard-ledger.jsonl")
+# A new pairing, written beside the one it replaces until the earlier owner's files are gone (save_pairing()).
+_NEXT_PAIRING_FILE = ".pairing.next"
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
@@ -149,13 +154,28 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     directory = directory or state_dir()
     _make_dir(directory)
     path = directory / name
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = _tmp_path(path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def _tmp_path(path: Path) -> Path:
+    """Where save_json() writes a file before it takes the file's place: a cut in between leaves it there."""
+    return path.with_suffix(path.suffix + ".tmp")
+
+
+def _drop_pairing_copies(directory: Path) -> None:
+    """The copies of a pairing a cut left mid-write (save_json()), the new pairing's and the saved one's: in a
+    directory this package didn't make, which no sweep empties, they'd keep the tokens."""
+    for name in (_NEXT_PAIRING_FILE, PAIRING_FILE):
+        try:
+            _tmp_path(directory / name).unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _make_dir(directory: Path) -> None:
@@ -204,27 +224,93 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) 
         if _owned(directory):
             _forget_owner_locked(directory)
         else:
+            _drop_pending_report(directory)
+            delete_json(_NEXT_PAIRING_FILE, directory)   # a new pairing a cut stopped writing
+            _drop_pairing_copies(directory)
             delete_json(PAIRING_FILE, directory)
     return True
 
 
+def pairing_owner(pairing: object) -> object:
+    """What names a pairing's owner whatever its tokens: the id save_pairing() gave it, or, for one saved before
+    pairings had ids, its refresh token (only the service rotates that, between sessions). None: not paired."""
+    if not isinstance(pairing, dict):
+        return None
+    return pairing.get("pairing_id") or pairing.get("refresh_token") or ""
+
+
 def save_pairing(record: dict, directory: Path | None = None) -> None:
     """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
-    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner."""
+    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner.
+
+    The new pairing is written first beside the old one, so a write that fails leaves the old pairing and its files;
+    then the earlier owner's files go, then it takes the old one's place in one step (a step that fails drops both
+    pairings, as an unpair would, rather than leave the old one without its files). Cut short after the files went,
+    the device is still paired to the old owner, with nothing of theirs left; the next pairing or unpair replaces or
+    drops what was written. A running service sees the change (pairing_owner()) and moves to it."""
     directory = directory or state_dir()
+    record = {**record, "pairing_id": secrets.token_hex(16)}
     with owner_lock(directory):
-        if _owned(directory):
-            _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
-        save_json(PAIRING_FILE, record, directory)
+        save_json(_NEXT_PAIRING_FILE, record, directory)
+        owned = _owned(directory)
+        if owned:
+            _forget_owner_locked(directory, keep_pairing=True)
+        else:
+            _drop_pending_report(directory)
+            _drop_pairing_copies(directory)   # the earlier owner's
+        try:
+            os.replace(directory / _NEXT_PAIRING_FILE, directory / PAIRING_FILE)
+        except OSError:
+            # Not put in place: the new pairing goes, and, with the earlier owner's files gone, so does their pairing,
+            # as an unpair leaves the device, rather than stay without them.
+            with contextlib.suppress(OSError):
+                delete_json(_NEXT_PAIRING_FILE, directory)
+            if owned:
+                with contextlib.suppress(OSError):
+                    delete_json(PAIRING_FILE, directory)
+            raise
+
+
+def _drop_pending_report(directory: Path) -> None:
+    """A crash report waiting to be sent, and what the run record holds of the last owner's time (a stopped or crashed
+    service's record, whose next start would make a report of it; a running one's fault and count), are the last
+    owner's: none reaches the next one. A service still running starts its record afresh, so a crash after the change
+    is the new owner's to hear of. Under owner_lock(), as error_report.py's run start is."""
+    report = load_json(ERROR_REPORT_FILE, directory)
+    if not isinstance(report, dict):
+        # One there that can't be read now (or isn't a record) can't be told from a report waiting: it goes, never
+        # read later for the next owner.
+        if (directory / ERROR_REPORT_FILE).exists():
+            delete_json(ERROR_REPORT_FILE, directory)
+        return
+    changed = report.pop("pending", None) is not None
+    run = report.get("run")
+    if run is not None:
+        from . import error_report   # it imports this module
+        if isinstance(run, dict) and error_report.run_alive(run):
+            fresh = {k: run[k] for k in ("boot_id", "pid", "version") if k in run}
+            fresh["count"] = 0
+            changed = changed or fresh != run
+            report["run"] = fresh
+        else:
+            del report["run"]
+            changed = True
+    if not changed:
+        return
+    if report:
+        save_json(ERROR_REPORT_FILE, report, directory)
+    else:
+        delete_json(ERROR_REPORT_FILE, directory)
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
+    _drop_pending_report(directory)
     try:
         entries = sorted(directory.iterdir(), key=lambda p: p.name == PAIRING_FILE)
     except FileNotFoundError:
         return
     for path in entries:
-        if path.name in KEEP_FILES or (keep_pairing and path.name == PAIRING_FILE):
+        if path.name in KEEP_FILES or (keep_pairing and path.name in (PAIRING_FILE, _NEXT_PAIRING_FILE)):
             continue
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)

@@ -160,11 +160,17 @@ unpairing, `pairing.json` holds the device tokens, and `error_report.json`
 exists only while the service runs or a crash report waits to be sent.
 Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
 token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
-token, that run record and the pairing lock), so a file added later goes with
-the owner too; the pairing goes last. Pairing, token rotation and unpairing hold
+token, the run record's file, and the pairing lock; a crash report waiting in
+it, or the record a stopped service left, goes with the owner), so a file
+added later goes with the owner too; the pairing goes last.
+A running service follows the saved pairing (`config.pairing_owner()`): once
+it's removed or replaced from another process, local messages stop going to
+the old owner's session at once, the session ends and the service reads the
+pairing there is now. A token rotation keeps the owner. Pairing, token rotation and unpairing hold
 `config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
 a new pairing, first or forced, starts from those files alone
-(`config.save_pairing()`). Only the default state directory, or one this package
+(`config.save_pairing()`, which writes the new pairing before anything of the
+old owner's goes, so a failed write keeps both). Only the default state directory, or one this package
 made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
@@ -221,7 +227,10 @@ never has a command's parameters, output or error message.
 ## Talking to the Muse
 
 - Connect to `wss://<noise_host>/v1/noise?vm_id=<vm_id>` with the per-VM bearer
-  from `fetch_vms` in an `Authorization` header. A 401 or 403 on the upgrade
+  from `fetch_vms` in an `Authorization` header. A VM listed without `vm_id`
+  is named by its URL's first host label (`muse_api.vm_session_id()`), as on
+  the ESP32, and chosen by that id when setup named it; its name never is
+  (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
 - `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
@@ -420,8 +429,9 @@ listed here. Everything else is internal and can change.
   it calls the `Executor`. Return `{"ok": True, "payload": {...}}` on success
   or `{"ok": False, "error": "..."}` on failure.
 - `async serve(session, vm, stop)` runs each new `LinkSession` and returns its
-  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is the
-  service's `asyncio.Event`. The default awaits `session.run(stop)`.
+  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is an
+  `asyncio.Event` set when the service stops or the pairing is removed or
+  replaced. The default awaits `session.run(stop)`.
   An override must run the session, finish when it ends or `stop` is set,
   and clean up its background tasks before returning the outcome. `Service`
   logs exceptions from `serve()` and reconnects with backoff. Cancellation
@@ -470,6 +480,12 @@ run_command=...)` is one encrypted session with a Muse VM.
   `stop` is set or the link ends. It returns an `Outcome`.
 - `run_command(name, params, timeout_ms)` is the synchronous callback, with
   the same threading and result contract as `Service.run_command`.
+- `owner_guard`, optional, is called under the send lock right before
+  anything is encrypted, and before a command Muse sent starts; when it
+  returns false the send raises `ConnectionError` and nothing goes, and the
+  command doesn't run. `Service` passes its pairing check, so nothing reaches
+  the Muse of a pairing that was removed or replaced, and none of its
+  commands runs, not even one that was waiting for the lock or a slot.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session

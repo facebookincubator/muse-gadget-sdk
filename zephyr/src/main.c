@@ -84,6 +84,13 @@ int mg_app_battery_mv(void)
 	return b->measured ? b->mv : -ENODEV;
 }
 
+void mg_app_owner_forget(void)
+{
+	mg_settings_reset();
+	mg_clock_load();
+	mg_health_forget_crash();
+}
+
 int mg_app_usb_present(void)
 {
 #if defined(CONFIG_MG_POWER_OFF)

@@ -110,10 +110,14 @@ config_key_lookup_t config_read_node_id(char *out, size_t size);
 bool config_get_proof_key_hex(char *out, size_t size);
 
 // Pairing convenience: removes tokens (and the token proof key), vm_url,
-// username, account-specific endpoint overrides.
+// username, account-specific endpoint overrides, and, on a set-up gadget,
+// the avatar face (an unset one's was set by hand, and stays).
 // WiFi credentials, the device key and its VM binding, and any device-level
 // keys are preserved: a refused refresh token is an unauthenticated server
-// signal and must not erase the device key.
+// signal and must not erase the device key. A Wi-Fi setup staged and never
+// committed (SETUP_STAGED_KEY without the setup marker) is the exception: its
+// binding goes. False, with nothing erased, when the setup marker (or, unset,
+// the staged mark) can't be read.
 bool config_clear_pairing(void);
 
 /* NVS too full for an owner reset's records (its intent here, the owner data
@@ -187,12 +191,13 @@ config_device_key_state_t config_get_device_key_text(char *key_b64, size_t key_c
                                                      char *vm_kind, size_t vm_kind_cap);
 
 bool config_is_provisioned(void);
-/* Tokens in NVS a boot left the gadget unset with (a setup it couldn't clear
- * yet because an update still to be verified couldn't be kept, app.c): until a
- * setup stores its own pair, config_is_provisioned() and
- * config_get_token_pair() read none (the setup's marker stays, so
- * config_set_up_or_unreadable() still reads set up). Until the restart; the
- * next boot decides again. */
+/* Tokens in NVS a boot left the gadget unset with (a Wi-Fi setup's staged ones
+ * it couldn't drop, or whose mark it couldn't read, a pair it couldn't mark set
+ * up, or a setup it couldn't clear yet because an update still to be verified
+ * couldn't be kept, app.c): until a setup stores its own pair,
+ * config_is_provisioned() and config_get_token_pair() read none and
+ * config_set_up_or_unreadable() reads set up. Until the restart; the next boot
+ * decides again. */
 void config_withhold_credentials(void);
 bool config_credentials_withheld(void);
 bool config_setup_complete(void);
@@ -208,6 +213,16 @@ bool config_clear_setup_complete(void);
 // keeps a setup without Wi-Fi credentials.
 bool config_wifi_skipped(void);
 bool config_mark_wifi_skipped(void);
+/* A Wi-Fi setup's credentials stored before its VM check and owner wipe (app.c on_provision): until the setup marker,
+ * boot drops them (setup_boot.h), never taking them for a pair from older firmware. Goes with the pairing. */
+#define SETUP_STAGED_KEY "setup_staged"
+bool config_mark_setup_staged(void);
+/* True when the mark is there or can't be read: a boot never promotes a pair it can't rule out as staged. */
+bool config_setup_staged_or_unreadable(void);
+/* The mark's value once the setup's commit has begun (app.c commit_setup()): what was set by hand goes from there, so
+ * a boot that finds it finishes the setup rather than drop it. */
+#define SETUP_STAGED_COMMITTING "commit"
+bool config_mark_setup_committing(void);
 
 // Re-provisioning a set-up gadget (protocols/README.md, Gadget setup v2): its
 // provisioning overwrites Link's setup keys (the tokens, the proof key, the
