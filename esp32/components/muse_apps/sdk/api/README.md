@@ -53,8 +53,9 @@ gadget is at a diagonal then, the first pose it settles in now sends one
 
 1.4 added `UI_ANIM_FAILED`: an animation whose step can't be set (past the
 memory budget, say) stops there and sends it, without `ui_on`, instead of
-`UI_ANIM_DONE`. Apps of every version get it. The error lists now name every
-error each `ui_` function returns.
+`UI_ANIM_DONE`. Apps written for earlier versions still get `UI_ANIM_DONE` (if
+they asked) where it stopped. The error lists now name every error each `ui_`
+function returns.
 
 ## Changing the API
 

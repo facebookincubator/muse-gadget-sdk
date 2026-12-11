@@ -76,6 +76,8 @@ bool muse_apps_manifest_info(const uint8_t *bytes, size_t len, char *name, size_
 const char *muse_apps_name(void);
 /* The manifest lists this permission ("chat.read", "chat.send", "files.home"). */
 bool muse_apps_permitted(const char *perm);
+/* The API 1.x the running app's manifest asks for: what it knows of (0 without a manifest). */
+int muse_apps_api_minor(void);
 /* The manifest names this device in requires or uses. */
 bool muse_apps_device_allowed(const char *name);
 

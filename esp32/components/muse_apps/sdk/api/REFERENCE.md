@@ -62,7 +62,7 @@ The same on every gadget that runs apps.
 
 | Event | a | b | |
 |---|---|---|---|
-| `EV_UI` | handle | UI_ bit | Something happened to an object the app asked about with ui_on, or an image load finished. |
+| `EV_UI` | handle | UI_ bit | Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. |
 | `EV_BUTTON` | BUTTON_ | BTN_ | A button. |
 | `EV_KNOB` | steps |  | The knob turned: positive clockwise. |
 | `EV_TOUCH_DOWN` | x | y | A touch began on the root, or on an object that isn't clickable. |
@@ -621,7 +621,7 @@ Animating a property to a value.
 int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 ```
 
-Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A new animation of the same property replaces the old one.
+Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A step an easing takes past an end the property stops at holds at that end. A new animation of the same property replaces the old one.
 
 - `prop`: A property that isn't text.
 - `easing`: An EASE_ plus ANIM_ flags.

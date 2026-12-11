@@ -959,7 +959,7 @@ static int32_t roller_set(slot_t *s, const char *options, size_t len, bool infin
         return GADGET_ERR_NO_MEMORY;
     }
     char *copy = NULL;
-    if (options[len]) {   /* an infinite roller's first page, which LVGL takes on its own */
+    if (options[len]) {   /* an infinite roller's first page: LVGL reads options to their NUL */
         copy = muse_apps_alloc(len + 1);
         if (!copy) {
             text_end(&t);   /* back to what it holds */
@@ -1811,14 +1811,24 @@ static void anim_exec(lv_anim_t *a, int32_t v)
     } else {
         value = r->from + (int32_t)(((int64_t)r->to - r->from) * v / ANIM_STEPS);
     }
-    int32_t err = set_prop(&s_ui->slots[r->slot], r->prop, value);
+    slot_t *s = &s_ui->slots[r->slot];
+    int32_t err = set_prop(s, r->prop, value);
+    int32_t lo = LV_MIN(r->from, r->to), hi = LV_MAX(r->from, r->to);
+    if (err && !r->color && (value < lo || value > hi)) {
+        value = value < lo ? lo : hi;   /* an easing's overshoot past an end the property stops at: held there */
+        err = set_prop(s, r->prop, value);
+    }
     if (err) {   /* stopped where it is, said so rather than done */
         uint16_t idx = r->slot, prop = r->prop;
         lv_anim_delete(r, NULL);
         r->used = false;
         muse_apps_log("ui_animate: object %d's property %d stopped at %d: error %d", (int)handle_of(idx), prop,
                       (int)value, (int)err);
-        muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_FAILED);
+        if (muse_apps_api_minor() >= 4) {
+            muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_FAILED);
+        } else if (s->events & GADGET_UI_ANIM_DONE) {   /* an app written before 1.4 knows only this */
+            muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_DONE);
+        }
     }
 }
 

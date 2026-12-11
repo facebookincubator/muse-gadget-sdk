@@ -131,7 +131,7 @@
     }
   ],
   "events": [
-    ["UI", 1, "handle", "UI_ bit", "Something happened to an object the app asked about with ui_on, or an image load finished."],
+    ["UI", 1, "handle", "UI_ bit", "Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short."],
     ["BUTTON", 2, "BUTTON_", "BTN_", "A button."],
     ["KNOB", 3, "steps", "", "The knob turned: positive clockwise."],
     ["TOUCH_DOWN", 4, "x", "y", "A touch began on the root, or on an object that isn't clickable."],
@@ -738,7 +738,7 @@
       ],
       "ret": ["result", ""],
       "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED", "NO_MEMORY"],
-      "doc": "Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A new animation of the same property replaces the old one."
+      "doc": "Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A step an easing takes past an end the property stops at holds at that end. A new animation of the same property replaces the old one."
     },
     {
       "name": "ui_animate_stop",
@@ -1138,7 +1138,7 @@
         ["ANIM_DONE", 1024, "An animation on the object finished."],
         ["LOADED", 2048, "ui_image_load finished. Sent without ui_on."],
         ["LOAD_FAILED", 4096, "ui_image_load failed; the log says why. Sent without ui_on."],
-        ["ANIM_FAILED", 8192, "An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on."]
+        ["ANIM_FAILED", 8192, "An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later (earlier ones get UI_ANIM_DONE, if they asked)."]
       ]
     },
     {

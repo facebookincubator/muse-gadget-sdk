@@ -48,6 +48,8 @@ muse_link_state_t muse_link_state(void) { return (muse_link_state_t)0; }
 
 void muse_apps_ui_lock(void) {}
 void muse_apps_log(const char *fmt, ...) { (void)fmt; }
+static int s_api_minor = 4;   /* the API the app's manifest asks for */
+int muse_apps_api_minor(void) { return s_api_minor; }
 /* What the module posted to the app last, and how many times. */
 static int s_post_type, s_post_a, s_post_b, s_posts;
 bool muse_apps_post(int type, int a, int b)
@@ -685,6 +687,18 @@ int main(void)
     s_posts = 0;
     run_lvgl(300);
     assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && lv_image_get_scale(muse_apps_ui_obj(zoom)) == 256);
+    /* An easing past an end the property stops at holds there: done, at the end asked for. */
+    assert(gadget_ui_animate(NULL, zoom, GADGET_P_IMAGE_SCALE, 1, 200, GADGET_EASE_OVERSHOOT) == 0);
+    s_posts = 0;
+    run_lvgl(400);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 1);
+    int32_t shrink = make(GADGET_W_OBJ);
+    assert(gadget_ui_on(NULL, shrink, GADGET_UI_ANIM_DONE) == 0);
+    assert(gadget_ui_animate(NULL, shrink, GADGET_P_TRANSFORM_SCALE, 0, 200, GADGET_EASE_OVERSHOOT) == 0);
+    s_posts = 0;
+    run_lvgl(400);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, shrink, GADGET_P_TRANSFORM_SCALE) == 0);
+    assert(gadget_ui_delete(NULL, shrink) == 0);
     lv_image_set_scale(muse_apps_ui_obj(zoom), 60000);
     assert(gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 10000);
     assert(gadget_ui_delete(NULL, zoom) == 0);
@@ -698,6 +712,12 @@ int main(void)
     run_lvgl(300);
     assert(s_posts == 1 && s_post_type == GADGET_EV_UI && s_post_a == tbl && s_post_b == GADGET_UI_ANIM_FAILED);
     assert(gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 1 && s_charged <= s_budget);
+    s_api_minor = 3;   /* an app written before 1.4 gets the done it knows, where it stopped */
+    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 40, 100, GADGET_EASE_LINEAR) == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_a == tbl && s_post_b == GADGET_UI_ANIM_DONE);
+    s_api_minor = 4;
     s_budget = SIZE_MAX;
     assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 3, 100, GADGET_EASE_LINEAR) == 0);
     s_posts = 0;

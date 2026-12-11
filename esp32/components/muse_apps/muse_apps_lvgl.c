@@ -452,9 +452,9 @@ static bool grows_too_far(lv_obj_t *o, const char *add, uint32_t c)
     const char *now = grow_text(o);
     char ch[5] = {0};
     memcpy(ch, &c, 4);
-    size_t n, chars, last;
+    size_t n, chars;
     if (lv_obj_has_class(o, &lv_textarea_class)) {
-        n = add ? muse_apps_text_takes(o, add, &chars, &last, false) : muse_apps_text_char_takes(o, ch, &chars);
+        n = add ? muse_apps_text_takes(o, add, &chars, NULL, false) : muse_apps_text_char_takes(o, ch, &chars);
     } else {
         n = strlen(add ? add : ch) + (lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o));
     }

@@ -76,7 +76,7 @@
 
 /* ---- Events: on_event(type, a, b) ---- */
 
-#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, or an image load finished. */
+#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. */
 #define EV_BUTTON 2  /* a: BUTTON_, b: BTN_. A button. */
 #define EV_KNOB 3  /* a: steps. The knob turned: positive clockwise. */
 #define EV_TOUCH_DOWN 4  /* a: x, b: y. A touch began on the root, or on an object that isn't clickable. */
@@ -217,7 +217,7 @@
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
-#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on. */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later (earlier ones get UI_ANIM_DONE, if they asked). */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
@@ -1014,8 +1014,9 @@ GADGET_IMPORT(ui_style_add) int32_t ui_style_add(int32_t obj, int32_t style, int
 /*
  * Animates a property from its value now to to. UI_ANIM_DONE follows, if asked
  * for with ui_on; if a step can't be set (past the memory budget, say), the
- * animation stops there and UI_ANIM_FAILED follows instead. A new animation of
- * the same property replaces the old one. prop: A property that isn't text.
+ * animation stops there and UI_ANIM_FAILED follows instead. A step an easing
+ * takes past an end the property stops at holds at that end. A new animation
+ * of the same property replaces the old one. prop: A property that isn't text.
  * easing: An EASE_ plus ANIM_ flags.
  */
 GADGET_IMPORT(ui_animate) int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
