@@ -425,3 +425,19 @@ def test_the_helper_app_asks_for_bluetooth_and_is_kept_until_its_source_changes(
     monkeypatch.setattr(ble_macos, "SOURCE", changed)
     ble_macos.helper_app()
     assert binary.stat().st_mtime_ns != built
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"),
+                    reason="builds with the Xcode Command Line Tools")
+def test_the_account_at_the_screen_can_open_the_helper_whatever_umask_root_has(tmp_path, monkeypatch):
+    monkeypatch.setattr(ble_macos, "APP_DIR", tmp_path)
+    umask = os.umask(0o077)
+    try:
+        app = ble_macos.helper_app()
+    finally:
+        os.umask(umask)
+
+    binary = app / "Contents" / "MacOS" / ble_macos.EXECUTABLE
+    for path in (app, app / "Contents", binary.parent, binary):
+        assert path.stat().st_mode & 0o005 == 0o005, path   # others may read and enter or run it
+    assert (app / "Contents" / "Info.plist").stat().st_mode & 0o004

@@ -94,6 +94,15 @@ def helper_app() -> Path:
     except (OSError, plistlib.InvalidFileException):
         pass
     log.info("building the Bluetooth helper app")
+    # The account at the screen opens it, so it's readable whatever umask root has.
+    umask = os.umask(0o022)
+    try:
+        return _build(app, version)
+    finally:
+        os.umask(umask)
+
+
+def _build(app: Path, version: str) -> Path:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=APP_DIR) as tmp:
         built = Path(tmp) / app.name

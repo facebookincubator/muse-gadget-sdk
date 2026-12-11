@@ -1711,8 +1711,12 @@ macos_main() {
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         as_root launchctl bootout system/musegadget 2>/dev/null || true
-        as_root rm -rf -- "$MACOS_DAEMON" "$PREFIX"
-        if as_root test -L /usr/local/bin/musegadget; then as_root rm -f /usr/local/bin/musegadget; fi
+        as_root rm -f -- "$MACOS_DAEMON"
+        as_root rm -rf -- "$PREFIX"
+        # Only the SDK's own link: another program may have the name now.
+        if [ "$(as_root readlink /usr/local/bin/musegadget 2>/dev/null)" = "$VENV/bin/musegadget" ]; then
+            as_root rm -f /usr/local/bin/musegadget
+        fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             as_root rm -rf -- "$STATE_DIR" "$MACOS_LOG"
