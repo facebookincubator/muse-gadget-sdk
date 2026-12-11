@@ -96,6 +96,7 @@
 #include "error_report.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
+#include "muse_settings.h"   // the voice session's stand-ins (voice_muse_chat.c)
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
 #include "sensecap_sensors.h"
@@ -2210,6 +2211,39 @@ static void load_unbound_vm_choice(char *picked_url, size_t url_cap,
     if (!config_get_str("setup_vm", setup_vm_id, id_cap)) setup_vm_id[0] = '\0';
 }
 
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+// Link's choice went from (picked_before, setup_before) to the one stored now (device.set_vm, device.reset_vm). What
+// ran for the last VM follows only a real move, never a refused or unchanged choice: an app it ran stops, and Muse's
+// voice and chat on the device's account (no token of their own) move when the VM they ask for (hatch_vm_task()) is
+// another one now, dropping what they held of the last, as a hand-set VM change does. A list that couldn't be fetched
+// can't tell: a move.
+static void vm_choice_moved(const vm_info_t *vms, int count, const char *picked_before, const char *setup_before) {
+    char picked[256], setup_vm[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked, sizeof(picked), setup_vm, sizeof(setup_vm));
+    bool known = count > 0;
+    (void)known;
+#if CONFIG_MUSE_WASM_APPS
+    if (!known
+        || vm_select_unbound(vms, count, picked_before, setup_before) != vm_select_unbound(vms, count, picked, setup_vm)) {
+        muse_apps_vm_changed();   // an app the last VM ran doesn't act on the next one
+    }
+#endif
+#if CONFIG_MUSE_ENABLED || CONFIG_HOMEHUB_VOICE
+    if (!muse_settings_hatch_token_len()) {
+        char want[MUSE_VM_MAX + 1];
+        muse_settings_hatch_vm(want);
+        if (!known || vm_select_asked(vms, count, want, picked_before, setup_before)
+                          != vm_select_asked(vms, count, want, picked, setup_vm)) {
+            muse_settings_device_vm_changed();
+        }
+    }
+#endif
+    (void)vms;
+    (void)picked_before;
+    (void)setup_before;
+}
+#endif
+
 // A keyed device connects only to the VM its key is bound to. PRESENT fills
 // bound_vm_id. UNUSABLE means keyed without a usable binding: connect nowhere
 // rather than fall back to the keyless path.
@@ -3174,9 +3208,6 @@ static void on_wifi_scan(void) {
 }
 
 static void set_vm_with_gate_held(const char *url) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_vm_changed();  // an app the last VM ran doesn't act on the next one
-#endif
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
@@ -3201,7 +3232,10 @@ static void set_vm_with_gate_held(const char *url) {
         led_status_set_state(LED_STATE_ERROR);
         goto done;
     }
+    char picked_before[256], setup_vm[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked_before, sizeof(picked_before), setup_vm, sizeof(setup_vm));
     config_set_str("vm_url", url);
+    vm_choice_moved(vms, count, picked_before, setup_vm);
     // The last VM's session goes with nothing kept to resume after a nap (noise_ctrl_reconnect()): the next
     // session is the one chosen here.
     forget_vm_session();
@@ -3712,15 +3746,19 @@ static bool reset_setup_from_control(const char *source,
 }
 
 static void reset_default_vm_with_gate_held(void) {
-#if CONFIG_MUSE_WASM_APPS
-    muse_apps_vm_changed();
-#endif
-    config_erase_key("vm_url");
-    config_erase_key("setup_vm");   // back to the account's default VM
-    forget_vm_session();            // and nothing of the last one's session resumed after a nap
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
+    // The choice before, and the account's VMs to tell whether the default is another one (vm_choice_moved()).
+    char picked_before[256], setup_before[DEVICE_KEY_VM_ID_MAX + 1];
+    load_unbound_vm_choice(picked_before, sizeof(picked_before), setup_before, sizeof(setup_before));
+    vm_info_t vms[VM_API_MAX_VMS];
+    int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    config_erase_key("vm_url");
+    config_erase_key("setup_vm");   // back to the account's default VM
+    vm_choice_moved(vms, count, picked_before, setup_before);
+    if (count > 0) vm_list_free(vms, count);
+    forget_vm_session();            // and nothing of the last one's session resumed after a nap
     if (connect_preferred_vm_with_gate_held(0)) {
         ble_server_send_status("vm_ok");
         ui_set_status("vm_ok");
@@ -5388,17 +5426,6 @@ static void load_muse_device_auth(config_device_key_state_t binding,
     auth->mode = MUSE_DEVICE_AUTH_UNUSABLE;
 }
 
-static const vm_info_t *find_vm_by_id(const vm_info_t *vms, int count, const char *want) {
-    for (int i = 0; i < count; i++) {
-        char id[128];
-        if (vms[i].vm_id && strcmp(vms[i].vm_id, want) == 0) return &vms[i];
-        if (vm_derive_id(vms[i].vm_url, id, sizeof(id)) && strcmp(id, want) == 0) {
-            return &vms[i];
-        }
-    }
-    return NULL;
-}
-
 // Reads and (on token refresh) writes NVS, so its stack is in internal RAM
 // (the caller's may be in PSRAM) unless code and rodata run from PSRAM and the
 // board puts setup task stacks there (helper_task.h): with live calls on, the
@@ -5426,16 +5453,11 @@ static void hatch_vm_task(void *arg) {
                     target = NULL;
                 }
             } else {
-                if (req->want_vm && req->want_vm[0]) {
-                    target = find_vm_by_id(vms, count, req->want_vm);
-                }
-                if (!target) {
-                    // The VM Link connects to (connect_preferred_vm_with_gate_held()).
-                    char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
-                    load_unbound_vm_choice(picked_url, sizeof(picked_url),
-                                           setup_vm_id, sizeof(setup_vm_id));
-                    target = vm_select_unbound(vms, count, picked_url, setup_vm_id);
-                }
+                // The VM asked for, by the id rule every choice uses, else the one Link connects to
+                // (connect_preferred_vm_with_gate_held()).
+                char picked_url[256], setup_vm_id[DEVICE_KEY_VM_ID_MAX + 1];
+                load_unbound_vm_choice(picked_url, sizeof(picked_url), setup_vm_id, sizeof(setup_vm_id));
+                target = vm_select_asked(vms, count, req->want_vm, picked_url, setup_vm_id);
             }
             const char *token = NULL;
             // The host with the token, under the gate that provisioning holds

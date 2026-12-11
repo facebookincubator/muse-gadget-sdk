@@ -50,10 +50,12 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t wait) { (void)wait; assert(h == (void *)1); return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h == (void *)1); return pdTRUE; }
 static int accounts;   /* another server: another account, under any token (MUSE_SETTING_ACCOUNT) */
+static muse_setting_t last;   /* the latest notification */
 static void changed(muse_setting_t what) {
     assert(what == MUSE_SETTING_HATCH || what == MUSE_SETTING_ACCOUNT);
     if (what == MUSE_SETTING_ACCOUNT) accounts++;
     else notices++;
+    last = what;
 }
 
 static void expect_host(const char *want) {
@@ -97,6 +99,12 @@ int main(void) {
     snprintf(saved, sizeof(saved), "%s", "hatch.metaaivm.com");
     assert(muse_settings_init() == ESP_OK);
     expect_host("hatch.metaaivm.com");
+    // The device's own VM is another one (device.set_vm): Muse with no token of its own drops what it held of the
+    // last (another account to it) and asks for the VM again, as a hand-set VM change does.
+    int accounts_before = accounts;
+    unsigned notices_before = notices;
+    muse_settings_device_vm_changed();
+    assert(accounts == accounts_before + 1 && notices == notices_before + 1 && last == MUSE_SETTING_HATCH);
     puts("muse server host setting: refused writes, saved values and defaults passed");
     return 0;
 }

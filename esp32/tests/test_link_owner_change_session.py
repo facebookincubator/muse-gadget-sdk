@@ -194,7 +194,11 @@ static void gadget_commit_clear(void) {}
 static bool config_reprovision_open(void) { return resetup; }
 static void setup_stage_set(const char *s) { (void)s; }
 static bool save_setup_endpoints(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; return true; }
-static bool config_erase_key(const char *key) { (void)key; return true; }
+static char s_vm_url[64];   /* the VM device.set_vm chose, as kept */
+static bool config_erase_key(const char *key) {
+    if (!strcmp(key, "vm_url")) s_vm_url[0] = '\0';
+    return true;
+}
 static bool save_setup_vm(const char *preferred_vm_id) { (void)preferred_vm_id; return true; }
 static void auth_lock_take(void) {}
 static void auth_lock_give(void) {}
@@ -224,13 +228,14 @@ static void restart_after_setup_reset(void) {}
 #define VM_API_MAX_VMS 4
 typedef struct { const char *vm_name, *vm_url; } vm_info_t;
 static void ble_server_send_status(const char *s) { (void)s; }
-static char s_vm_url[64];   /* the VM device.set_vm chose, as kept */
 static bool config_set_str(const char *key, const char *value) {
     if (!strcmp(key, "vm_url")) snprintf(s_vm_url, sizeof(s_vm_url), "%s", value);
     return true;
 }
+static bool s_fetch_fails;
 static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
     (void)max;
+    if (s_fetch_fails) return 0;
     vms[0] = (vm_info_t){"vm-a", "wss://vm-a/"};
     vms[1] = (vm_info_t){"vm-b", "wss://vm-b/"};
     vms[2] = (vm_info_t){"vm-bare", "wss://vm-bare/"};   /* listed, with no id this device can use */
@@ -248,6 +253,39 @@ static const vm_info_t *vm_find_by_url(const vm_info_t *vms, int n, const char *
     return NULL;
 }
 static void vm_list_free(vm_info_t *vms, int n) { (void)vms; (void)n; }
+/* Link's choice (vm_connect.h, its own vectors: test_vm_select_vectors.py): the VM picked by URL, else the account's
+ * default, vm-a; a session asking for a VM by id (Muse's voice and chat) takes that one, else Link's. */
+#define DEVICE_KEY_VM_ID_MAX 63
+static void load_unbound_vm_choice(char *picked_url, size_t url_cap, char *setup_vm_id, size_t id_cap) {
+    snprintf(picked_url, url_cap, "%s", s_vm_url);
+    if (id_cap) setup_vm_id[0] = '\0';
+}
+static const vm_info_t *vm_select_unbound(const vm_info_t *vms, int n, const char *picked_url, const char *setup) {
+    (void)setup;
+    for (int i = 0; picked_url && *picked_url && i < n; i++) if (!strcmp(vms[i].vm_url, picked_url)) return &vms[i];
+    return &vms[0];
+}
+static const vm_info_t *vm_select_asked(const vm_info_t *vms, int n, const char *want, const char *picked_url,
+                                        const char *setup) {
+    for (int i = 0; want && *want && i < n; i++) if (!strcmp(vms[i].vm_name, want)) return &vms[i];
+    return vm_select_unbound(vms, n, picked_url, setup);
+}
+/* What ran for the last VM: the running app (muse_apps.c), and Muse's voice and chat on the device's account
+ * (muse_settings.c: its notes and reply, then its session's VM, as a hand-set VM change). */
+static int s_apps_stops, s_muse_moves;
+static void muse_apps_vm_changed(void) { s_apps_stops++; }
+#define MUSE_VM_MAX 63
+static const char *s_muse_want = "";   /* the VM Muse's own setting asks for */
+static size_t s_muse_token_len;        /* a token of Muse's own */
+static __attribute__((unused)) size_t muse_settings_hatch_token_len(void) { return s_muse_token_len; }
+static __attribute__((unused)) void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) {
+    snprintf(out, MUSE_VM_MAX + 1, "%s", s_muse_want);
+}
+static __attribute__((unused)) void muse_settings_device_vm_changed(void) { s_muse_moves++; }
+
+static void vm_choice_moved(const vm_info_t *vms, int count, const char *picked_before, const char *setup_before) {
+@MOVED@
+}
 static bool connect_vm_target(const vm_info_t *vm) {
     return wifi_up && noise_ctrl_connect(vm->vm_name, "vm-token", s_ui_wifi);
 }
@@ -345,6 +383,53 @@ int main(void) {
         return 1;
     }
     noise_ctrl_disconnect();
+
+    /* What ran for the last VM follows only a real move. A refused choice (above), or the VM already in use, stops
+     * no app and leaves Muse's voice and chat where they are; another VM stops the app and moves them, once; so does
+     * device.reset_vm back to the account's default, and one that can't fetch the list to tell. */
+    struct { const char *what; int stops, moves; } want[] = {
+        {"refused", 0, 0}, {"the VM in use", 0, 0}, {"another VM", 1, 1}, {"that VM again", 1, 1},
+        {"reset to the default", 2, 2}, {"reset while on it", 2, 2}, {"reset, no list", 3, 3},
+    };
+    set_up("access-a");
+    s_vm_url[0] = '\0';
+    for (int step = 0; step < 7; step++) {
+        nstarts = 0;   /* the sessions themselves: the scenarios below */
+        if (step == 1) set_vm_with_gate_held("wss://vm-a/");
+        if (step == 2 || step == 3) set_vm_with_gate_held("wss://vm-b/");
+        if (step == 4 || step == 5) reset_default_vm_with_gate_held();
+        if (step == 6) {
+            s_fetch_fails = true;
+            reset_default_vm_with_gate_held();
+            s_fetch_fails = false;
+        }
+        if (s_apps_stops != want[step].stops || s_muse_moves != want[step].moves * CONFIG_MUSE_ENABLED) {
+            fprintf(stderr, "device VM change, %s: %d app stops, %d Muse moves\n", want[step].what, s_apps_stops,
+                    s_muse_moves);
+            return 1;
+        }
+    }
+#if CONFIG_MUSE_ENABLED
+    /* Muse asking for a VM of its own choosing (Settings), with no token of its own: Link moving to it moves the app
+     * but not Muse, which was there; a token of Muse's own: Muse never follows the device's VM. */
+    s_apps_stops = s_muse_moves = 0;
+    s_muse_want = "vm-b";
+    set_vm_with_gate_held("wss://vm-b/");
+    reset_default_vm_with_gate_held();
+    s_muse_want = "";
+    s_muse_token_len = 5;
+    nstarts = 0;
+    set_vm_with_gate_held("wss://vm-b/");
+    s_muse_token_len = 0;
+    if (s_apps_stops != 3 || s_muse_moves != 0) {
+        fprintf(stderr, "device VM change, Muse on its own VM or token: %d app stops, %d Muse moves\n",
+                s_apps_stops, s_muse_moves);
+        return 1;
+    }
+    reset_default_vm_with_gate_held();
+#endif
+    noise_ctrl_disconnect();
+    nstarts = 0;
 
 #if CONFIG_MUSE_ENABLED
     /* Napped with account A's session; a token-only re-setup hands over account B's tokens; Wi-Fi comes back. */
@@ -446,6 +531,7 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
                   .replace("@KEEP@", _function_body(app, "static void muse_keep_vm_session(void) {"))
                   .replace("@SETVM@", _function_body(app, "static void set_vm_with_gate_held(const char *url) {"))
                   .replace("@RESETVM@", _function_body(app, "static void reset_default_vm_with_gate_held(void) {"))
+                  .replace("@MOVED@", _function_body(app, "static void vm_choice_moved("))
                   .replace("@NAP@", _function_body(app, "bool app_wifi_nap(void) {")))
         session = NOISE.replace("@NOISE@", _between(noise, "// The cached VM token, wiped before it's freed.",
                                                     'extern "C" bool noise_ctrl_is_connected(void)'))
@@ -458,7 +544,8 @@ class LinkOwnerChangeSessionTest(unittest.TestCase):
             warn = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter"]
             steps = (
                 [*self.cxx, "-std=c++17", *warn, "-c", str(d / "noise.cpp"), "-o", str(d / "noise.o")],
-                [*self.cc, "-std=c11", *warn, f"-DCONFIG_MUSE_ENABLED={int(muse)}", *incs,
+                [*self.cc, "-std=c11", *warn, f"-DCONFIG_MUSE_ENABLED={int(muse)}", "-DCONFIG_MUSE_WASM_APPS=1",
+                 "-DCONFIG_HOMEHUB_VOICE=0", *incs,
                  "-c", str(d / "app.c"), "-o", str(d / "app.o")],
                 [*self.cxx, str(d / "app.o"), str(d / "noise.o"), "-o", str(d / "harness")],
             )

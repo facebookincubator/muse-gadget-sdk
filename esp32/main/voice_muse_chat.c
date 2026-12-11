@@ -32,6 +32,7 @@
 #include "muse_server_hosts.h"
 #include "wifi_mgr.h"
 
+#include "muse_chat.h"
 #include "muse_link.h"
 #include "muse_settings.h"
 #include "muse_state.h"
@@ -96,6 +97,11 @@ void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) {
 
 size_t muse_settings_hatch_token_len(void) {
     return 0;
+}
+
+// Link's VM is another one now (app.c): the voice session asks for it again. No notes are kept here.
+void muse_settings_device_vm_changed(void) {
+    muse_hatch_config_changed();
 }
 
 // No screen to show replies on: anything played goes to the speaker.

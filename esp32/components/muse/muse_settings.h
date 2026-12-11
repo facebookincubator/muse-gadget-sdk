@@ -206,6 +206,10 @@ void muse_settings_forget_owner(void);
  * reply) goes, before another account is used: at MUSE_SETTING_ACCOUNT and at an owner change (main/app.c). Works
  * before Muse starts. */
 void muse_account_forget(void);
+/* The device's own VM, the one Muse uses with no token of its own, is another one now (device.set_vm,
+ * device.reset_vm: main/app.c): another Muse to send to, as a hand-set VM change makes it (MUSE_SETTING_ACCOUNT,
+ * then MUSE_SETTING_HATCH). */
+void muse_settings_device_vm_changed(void);
 void muse_settings_set_text_size(int size);
 void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);

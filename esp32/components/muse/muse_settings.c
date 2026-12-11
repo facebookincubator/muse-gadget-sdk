@@ -677,6 +677,13 @@ void muse_settings_set_hatch_vm(const char *vm)
     notify(MUSE_SETTING_HATCH);
 }
 
+void muse_settings_device_vm_changed(void)
+{
+    /* What Muse holds of the last VM goes, then its session asks for the VM again. */
+    notify(MUSE_SETTING_ACCOUNT);
+    notify(MUSE_SETTING_HATCH);
+}
+
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
 {
     esp_err_t err = ESP_OK;

@@ -763,7 +763,11 @@ what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
 Another hand-set token, server or VM (Settings, phone setup) or no token drops
 the saved voice notes and the latest reply too, before the new one can be read
 (`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`); `device.set_vm` and
-`device.reset_vm` leave nothing of the last VM's session to resume after a nap.
+`device.reset_vm` leave nothing of the last VM's session to resume after a nap,
+and when they move the device to another VM (never when refused or unchanged)
+a running app stops and Muse's voice and chat on the device's account move
+with it the same way (`vm_choice_moved()`, `muse_settings_device_vm_changed()`);
+they ask for a VM by the id rule control uses (`vm_select_asked()`).
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
 (`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a

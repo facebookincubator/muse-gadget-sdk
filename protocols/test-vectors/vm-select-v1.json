@@ -1,5 +1,5 @@
 {
-  "description": "Which fetch_vms entry a device without a device key connects to, and the VM id the session names. The id is vm_id, else the first host label of vm_url (wss://<id>.<domain>/, letters, digits and dashes only); a VM's name is never an id. The VM setup named (preferred) wins if listed by that id, else the account's default, else the first. ESP32 (esp32/main/vm_connect.h) and Linux (linux/src/musegadget/service.py select_vm, muse_api.vm_session_id) both check against these cases.",
+  "description": "Which fetch_vms entry a device without a device key connects to, and the VM id the session names. The id is vm_id, else the first host label of vm_url (wss://<id>.<domain>/, letters, digits and dashes only); a VM's name is never an id. The VM setup named (preferred) wins if listed by that id, else the account's default, else the first. A session that asks for a VM by id (preferred here) takes it by the same rule (ESP32 Muse voice and chat, vm_select_asked). ESP32 (esp32/main/vm_connect.h) and Linux (linux/src/musegadget/service.py select_vm, muse_api.vm_session_id) both check against these cases.",
   "cases": [
     {
       "name": "a listed VM without vm_id, its name unlike its URL",
@@ -27,6 +27,15 @@
       ],
       "preferred": "a1",
       "expect": {"vm_name": "Office", "session_id": "a1"}
+    },
+    {
+      "name": "vm_id wins over another entry's URL label listed before it",
+      "vms": [
+        {"vm_id": "blue", "vm_name": "Blue", "vm_url": "wss://green.example/", "is_default": true},
+        {"vm_id": "green", "vm_name": "Green", "vm_url": "wss://v2.example/", "is_default": false}
+      ],
+      "preferred": "green",
+      "expect": {"vm_name": "Green", "session_id": "green"}
     },
     {
       "name": "one setup named that is no longer listed: the default",
