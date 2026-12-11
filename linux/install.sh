@@ -1713,23 +1713,23 @@ macos_main() {
     say "Installing musegadget from $SOURCE into $venv"
     mkdir -p "$MACOS_DIR"
     rm -rf "$venv.new"
-    "$SYSTEM_PYTHON" -m venv "$venv.new" || die "couldn't create a virtual environment with $SYSTEM_PYTHON."
-    "$venv.new/bin/python" -m pip install --quiet --disable-pip-version-check "$SOURCE" ||
+    "$SYSTEM_PYTHON" -I -m venv "$venv.new" || die "couldn't create a virtual environment with $SYSTEM_PYTHON."
+    "$venv.new/bin/python" -I -m pip install --quiet --disable-pip-version-check "$SOURCE" ||
         die "couldn't install musegadget from $SOURCE."
     rm -rf "$venv"
     mv "$venv.new" "$venv"
-    problem="$("$venv/bin/python" -c 'from musegadget import tls; print(tls.trust_store_problem() or "")')" ||
+    problem="$("$venv/bin/python" -I -c 'from musegadget import tls; print(tls.trust_store_problem() or "")')" ||
         die "couldn't check the system trust store."
     [ -z "$problem" ] || die_trust_store "musegadget won't connect: $problem."
     if [ -n "$SDK_TOKEN" ]; then
         say "Saving your SDK token"
-        mkdir -p -m 0700 "$MACOS_DIR/state"
+        mkdir -p "$MACOS_DIR/state" && chmod 0700 "$MACOS_DIR/state"
         (umask 077 && printf '%s\n' "$SDK_TOKEN" >"$MACOS_DIR/state/sdk_token")
     fi
 
     say "Starting the musegadget LaunchAgent"
     mkdir -p "${LAUNCH_AGENT%/*}" "${log%/*}"
-    "$venv/bin/python" - "$LAUNCH_AGENT" "$venv/bin/musegadget" "$log" <<'PLIST' || die "couldn't write $LAUNCH_AGENT."
+    "$venv/bin/python" -I - "$LAUNCH_AGENT" "$venv/bin/musegadget" "$log" <<'PLIST' || die "couldn't write $LAUNCH_AGENT."
 import plistlib, sys
 agent, program, log = sys.argv[1:]
 with open(agent, "wb") as f:

@@ -2336,14 +2336,14 @@ def run_mac(tmp_path, args):
     home.mkdir(exist_ok=True)
     log = tmp_path / "log"
     (tmp_path / "venv-python").write_text(
-        f'#!/bin/sh\nif [ "$1" = -m ]; then echo "python $*" >>"{log}"; exit 0; fi\n'
+        f'#!/bin/sh\n[ "$1" = -I ] && shift\nif [ "$1" = -m ]; then echo "python $*" >>"{log}"; exit 0; fi\n'
         f'PYTHONPATH="{INSTALL_SH.parent / "src"}" exec "{sys.executable}" "$@"\n')
     (tmp_path / "venv-musegadget").write_text(f'#!/bin/sh\necho "musegadget $*" >>"{log}"\n')
     system_python = tmp_path / "python3"
     system_python.write_text(
-        f'#!/bin/sh\n[ "$1 $2" = "-m venv" ] || exit 1\nmkdir -p "$3/bin"\n'
-        f'cp "{tmp_path}/venv-python" "$3/bin/python"\ncp "{tmp_path}/venv-musegadget" "$3/bin/musegadget"\n'
-        'chmod +x "$3/bin/python" "$3/bin/musegadget"\n')
+        f'#!/bin/sh\n[ "$1 $2 $3" = "-I -m venv" ] || exit 1\nmkdir -p "$4/bin"\n'
+        f'cp "{tmp_path}/venv-python" "$4/bin/python"\ncp "{tmp_path}/venv-musegadget" "$4/bin/musegadget"\n'
+        'chmod +x "$4/bin/python" "$4/bin/musegadget"\n')
     system_python.chmod(0o755)
     script = f"""
 source "{INSTALL_SH}"

@@ -52,8 +52,8 @@ SOURCE = Path(__file__).parent / "data" / "ble_helper.swift"
 APP_NAME = "Muse Gadget"
 BUNDLE_ID = "musegadget.ble"
 EXECUTABLE = "musegadget-ble"
-# Long enough to build the app and to answer macOS's Bluetooth prompt.
-START_TIMEOUT_S = 120
+# For LaunchServices to start the helper; the Bluetooth prompt comes after it connects.
+START_TIMEOUT_S = 30
 REFUSED = {
     "unauthorized": "macOS doesn't let Muse Gadget use Bluetooth. Allow it in System Settings > "
                     "Privacy & Security > Bluetooth, then pair again",
@@ -122,6 +122,7 @@ class BleServer:
         self._mtu = DEFAULT_ATT_MTU
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
+        self._session_lock = threading.Lock()   # writes and resets reach setup one at a time, as on GLib's thread
         self._link: socket.socket | None = None
         self._stopped = threading.Event()
 
@@ -140,7 +141,7 @@ class BleServer:
     def disconnect(self, delay: float) -> None:
         # CoreBluetooth can't drop a central: reset the session as a disconnect
         # would. The app hangs up after the error status it got first.
-        timer = threading.Timer(delay, self._on_disconnect)
+        timer = threading.Timer(delay, self._reset)
         timer.daemon = True
         timer.start()
 
@@ -209,6 +210,10 @@ class BleServer:
                     raise _Fatal("the Bluetooth helper didn't start in time")
         return None
 
+    def _reset(self) -> None:
+        with self._session_lock:
+            self._on_disconnect()
+
     def _send(self, line: bytes) -> None:
         with self._lock:
             link = self._link
@@ -224,7 +229,8 @@ class BleServer:
         kind = words[0].decode(errors="replace") if words else ""
         value = words[1].decode(errors="replace") if len(words) > 1 else ""
         if kind == "write":
-            self._on_write(base64.b64decode(value))
+            with self._session_lock:
+                self._on_write(base64.b64decode(value))
         elif kind == "subscribed":
             with self._lock:
                 self._mtu = int(value)
@@ -233,7 +239,7 @@ class BleServer:
             with self._lock:
                 self._mtu = DEFAULT_ATT_MTU
             log.info("client unsubscribed")
-            self._on_disconnect()
+            self._reset()
         elif kind == "advertising":
             log.info("advertising as %s", self._local_name)
         elif kind == "state" and value in REFUSED:
