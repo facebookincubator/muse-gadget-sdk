@@ -759,6 +759,18 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
     assert delays[-1] == service_module.BACKOFF_MAX_S
 
 
+@pytest.fixture(autouse=True)
+def _never_the_host_s_state(tmp_path_factory, monkeypatch):
+    """No service test reads the state of the machine that runs it (an
+    installed gadget's root-only directory reads as can't tell)."""
+    if not os.environ.get(config.STATE_DIR_ENV):
+        monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path_factory.mktemp("state")))
+
+
+def test_the_service_tests_never_read_the_host_s_state():
+    assert config.state_dir() != config.DEFAULT_STATE_DIR
+
+
 @pytest.mark.parametrize("stored, used", [
     ({"node_id": "gadget-000001"}, "gadget-000001"),
     ({"node_id": "homelink-000001"}, "homelink-000001"),   # a stored id is never renamed
@@ -829,7 +841,7 @@ def test_the_service_registers_with_the_pairings_node_id(monkeypatch, stored, us
         probe = Probe(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
         await probe.run()
 
-    asyncio.run(scenario())
+    asyncio.run(asyncio.wait_for(scenario(), 30))
     assert seen == [(used, used)]
 
 
@@ -863,7 +875,7 @@ def test_the_service_connects_to_the_vm_setup_named(monkeypatch, preferred, chos
     async def scenario():
         await Probe(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current())).run()
 
-    asyncio.run(scenario())
+    asyncio.run(asyncio.wait_for(scenario(), 30))
     assert seen == [chosen]
 
 

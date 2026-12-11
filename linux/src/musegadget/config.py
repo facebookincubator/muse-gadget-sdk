@@ -340,6 +340,8 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
     for path in entries:
         if path.name in KEEP_FILES or (keep_pairing and path.name in (PAIRING_FILE, REJECTED_FILE)):
             continue
+        if path.name == REJECTED_FILE:   # the pairing's removal lasts through a power loss before the mark goes
+            _sync_dir(directory)
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
         else:
@@ -414,7 +416,23 @@ def mark_rejected(pairing: dict, directory: Path | None = None) -> bool:
     if not _owned(directory):
         return False
     save_json(REJECTED_FILE, {"pairing": pairing_fingerprint(pairing)}, directory)
+    _sync_dir(directory)   # the mark is there for good before any of the owner's state goes
     return True
+
+
+def _sync_dir(directory: Path) -> None:
+    """Make a rename or removal in ``directory`` last through a power loss, where the file system lets a
+    directory be synced (best-effort)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def delete_json(name: str, directory: Path | None = None) -> None:

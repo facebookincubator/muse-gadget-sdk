@@ -131,8 +131,8 @@ there is one) and restart the service:
 
 ```sh
 ssh USER@PAIRING-HOST "sudo sh -c 'cd /var/lib/musegadget && exec tar -cf - identity.json pairing.json sdk_token \$(ls rejected.json 2>/dev/null)'" \
-  | sudo tar -C /var/lib/musegadget -xf -
-sudo systemctl restart musegadget
+  | sudo tar -C /var/lib/musegadget -xf - \
+  && sudo test -s /var/lib/musegadget/pairing.json && sudo systemctl restart musegadget
 ```
 
 Run as root, the extract keeps `0600 root:root` inside a `0700` directory, and

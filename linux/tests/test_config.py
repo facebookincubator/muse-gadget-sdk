@@ -352,3 +352,38 @@ def test_forget_owner_without_blocking_raises_while_the_lock_is_held_elsewhere(t
     finally:
         release.set()
         keeper.join(10)
+
+
+def test_a_removal_lasts_through_a_power_loss_in_order(tmp_path, monkeypatch):
+    # The mark's rename is synced before the pairing goes, and the pairing's
+    # removal before the mark goes.
+    import stat as stat_module
+
+    state = tmp_path / "state"
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(state))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    (state / config.OWNED_MARK_FILE).touch()
+    events = []
+    real_replace, real_fsync, real_unlink = os.replace, os.fsync, Path.unlink
+
+    def replace(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        if str(dst).endswith(config.REJECTED_FILE):
+            events.append("mark renamed")
+
+    def fsync(fd):
+        if stat_module.S_ISDIR(os.fstat(fd).st_mode):
+            events.append("directory synced")
+        return real_fsync(fd)
+
+    def unlink(self, *args, **kwargs):
+        if self.name in (config.PAIRING_FILE, config.REJECTED_FILE):
+            events.append(f"{self.name} removed")
+        return real_unlink(self, *args, **kwargs)
+    monkeypatch.setattr(config.os, "replace", replace)
+    monkeypatch.setattr(config.os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert config.reject(pairing)
+    assert events == ["mark renamed", "directory synced", f"{config.PAIRING_FILE} removed", "directory synced",
+                      f"{config.REJECTED_FILE} removed"]
