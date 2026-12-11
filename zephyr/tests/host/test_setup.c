@@ -776,6 +776,31 @@ static void handshake_again(void)
 	handshake();
 }
 
+/* A first setup: a crash breadcrumb from before it (an unset run's, or one an
+ * unpair on older firmware left) never reaches the new owner's VM: it goes
+ * before the commit, its live copy too; not erased, nothing is stored. */
+static void test_first_setup_drops_crash(void)
+{
+	const struct proof_vec *pv = &proof_vecs[2];
+
+	printf("  a first setup drops a crash breadcrumb from before it\n");
+	fresh();
+	CHECK(settings_save_one("mg/crash", "x", 1) == 0 && settings_save_one("mg/cfg", "c", 1) == 0);
+	handshake();
+	host_settings_fail_delete(1);
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(!mg_setup_store_complete() && host_settings_len("mg/crash") == 1);
+	int forgets = host_crash_forgets;
+
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(mg_setup_store_complete() && host_settings_len("mg/crash") < 0 && host_crash_forgets == forgets + 1);
+	CHECK(host_settings_len("mg/cfg") == 1); /* what was set before it stays */
+	boot();
+	CHECK(mg_setup_store_complete() && host_settings_len("mg/crash") < 0);
+}
+
 /* The re-setup prompt's rate: a hello on the prompt's own connection while
  * it is up takes it over (no refusal, the light stays) and the one press
  * confirms the newest hello; with no prompt up a hello shows it at once; a
@@ -971,20 +996,50 @@ static void test_reprovision(void)
 	connect();
 	handshake();
 	/* Committed, the last owner's settings' erase fails (a listing that ends
-	 * early leaves mg/cfg): the new owner has the gadget, and the erase stays
-	 * owed in the commit record until the next boot finishes it. */
+	 * early leaves mg/cfg): no auth_ok, as for a storage failure, so the new
+	 * owner never saves anything a later sweep would take; the erase stays
+	 * owed in the commit record, and the next boot finishes it before
+	 * anything starts. */
 	CHECK(settings_save_one("mg/cfg", "c", 1) == 0 && settings_save_one("mg/clk", "k", 1) == 0);
 	host_settings_list_only(0);
 	provision("access-three", "refresh-3");
-	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(status_is(app_recv_enc(), "error_storage"));
 	host_settings_list_only(-1);
 	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") == 1);
+	host_advance(600);
+	mg_setup_disconnected();
 	boot();
 	CHECK(host_settings_len("mg/cfg") < 0 && host_settings_len("mg/clk") < 0 && !mg_setup_store_owner_due());
 	CHECK(holds_k_for("access-three") && host_settings_len("mg/setup/at") == 12 &&
 	      host_settings_len("mg/setup/at1") < 0 && host_settings_count() == 4);
 	CHECK(mg_setup_store_complete() && holds_k_for("access-three"));
 	CHECK(live_proof("access-two") == 0 && live_proof("access-three") == 1);
+	/* The clearing of the owed mark itself failing: owed too, so no
+	 * auth_ok. */
+	connect();
+	handshake();
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
+	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(holds_k_for("access-three") && mg_setup_store_owner_due() && host_settings_len("mg/cfg") < 0);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(!mg_setup_store_owner_due() && host_settings_count() == 4);
+	/* Once the erase holds: auth_ok, and what the new owner saves from then
+	 * on stays across a reboot. */
+	connect();
+	handshake();
+	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	CHECK(host_settings_len("mg/cfg") < 0 && !mg_setup_store_owner_due());
+	CHECK(settings_save_one("mg/cfg", "new", 3) == 0);
+	mg_setup_disconnected();
+	boot();
+	CHECK(host_settings_len("mg/cfg") == 3 && holds_k_for("access-three"));
+	CHECK(settings_delete("mg/cfg") == 0 && host_settings_count() == 4);
 
 	/* Abandoned before the commit: the old setup stays. */
 	connect();
@@ -2357,7 +2412,7 @@ HOST_MAIN(setup_all, test_provision
 	  )
 #else
 HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
-	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
+	  test_reprovision, test_first_setup_drops_crash, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
 #if defined(CONFIG_MG_VM_SESSION)
 	  test_reprovision_ends_session,
 #endif

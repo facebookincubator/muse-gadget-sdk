@@ -57,6 +57,8 @@ FUNCTIONS = (
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
     "static bool owner_data_forget_making_room(",
+    "static bool owner_unpair_erase(",
+    "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
@@ -134,6 +136,9 @@ class LinkTokenRefusalTest(unittest.TestCase):
         ).group(0)
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE
+        ).group(0)
+        defines += "\n" + re.search(
+            r"^typedef enum \{[^}]*\} confirm_to_t;$", app, re.MULTILINE
         ).group(0)
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))

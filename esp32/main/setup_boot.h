@@ -46,7 +46,11 @@ typedef enum {
      * keeps it), not a partial pair. */
     SETUP_BOOT_CLEAR_PARTIAL,
     /* The marker with no device credentials: an unpair cut short after
-     * erasing them (config_unpair() erases the marker last). Finish it. */
+     * erasing them (config_unpair() erases the marker last). Or the marker
+     * with a Wi-Fi setup's staged mark (not its commit's): that setup ran over
+     * a last owner's setup whose unpair hadn't finished, and was cut before
+     * its commit (app.c finishes that unpair before staging, so only older
+     * firmware leaves this). Finish the unpair, the staged pair with it. */
     SETUP_BOOT_FINISH_UNPAIR,
     /* Muse forgot its network after pairing, and pairing is refused once
      * setup is done: start over. */
@@ -60,8 +64,9 @@ typedef enum {
  * is a freshly installed OTA image that has not been validated yet.
  * `wifi_skipped`: a gadget's token-only setup recorded that it skips Wi-Fi.
  * `gadget_proof`: a gadget whose setup ends with its token proof key.
- * `setup_staged`: a Wi-Fi setup staged its credentials (config_store.h
- * SETUP_STAGED_KEY), or the mark can't be read. */
+ * `setup_staged`: a Wi-Fi setup staged its credentials and hadn't begun its
+ * commit (config_store.h SETUP_STAGED_KEY); without the marker, also a mark
+ * that can't be read. */
 static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool provisioned,
                                                     bool have_wifi, bool credentials_absent,
                                                     bool wifi_override,
@@ -71,9 +76,11 @@ static inline setup_boot_action_t setup_boot_action(bool setup_complete, bool pr
                                                     bool gadget_proof,
                                                     bool setup_staged) {
     /* A Wi-Fi setup that hadn't committed (its VM check, its owner wipe and
-     * the marker still ahead): what it stored goes, and what was set by hand
-     * before it stays. Never promoted, whatever else is there. */
-    if (!setup_complete && setup_staged) return SETUP_BOOT_CLEAR_PARTIAL;
+     * the marker still ahead): what it stored goes, never promoted, whatever
+     * else is there. With no marker, what was set by hand before it stays.
+     * Beside the marker, the last owner's setup it went over is unpaired as
+     * an unpair does it, their data with it. */
+    if (setup_staged) return setup_complete ? SETUP_BOOT_FINISH_UNPAIR : SETUP_BOOT_CLEAR_PARTIAL;
     /* A setup that runs on this image commits the image before it stores
      * tokens (app.c), so tokens without the marker here came from the
      * previous image. A token-only setup never runs an OTA round. */
