@@ -3335,16 +3335,42 @@ For app authoring and the guide to send Muse, see
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much
-  larger than the screen) gets an allocation smaller than its header says.
-  The build compiles a copy with the sizes in 64 bits that refuses shapes the
+  larger than the screen) gets an allocation smaller than its header says. The
+  build compiles a copy with the sizes in 64 bits that refuses shapes the
   header can't hold, strides shorter than a row, odd RGB565A8 strides (its
   alpha plane's rows are half the stride) and sizes past 2 GB,
-  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
-  the simulator through its own CMakeLists); configure stops unless LVGL is
-  9.6.0, each edit matches once and the result has the pinned sha256. **On an
-  LVGL version bump**, check whether the release has the fix (then drop the
-  file) or re-derive the edits and the hash (`tests/test_lvgl_draw_buf_fix.py`
-  runs them on `tests/vectors/lvgl/draw_buf_9.6.0.c`).
+  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`, the
+  simulator through its own CMakeLists). A buffer over the caller's memory
+  gets the same checks: `lv_draw_buf_init()` asks for the colour rows (as LVGL
+  sizes canvas and display buffers), `lv_draw_buf_from_image()` for the whole
+  image (an indexed palette, an RGB565A8 alpha plane). So give an RGB565A8
+  canvas a buffer from `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()`
+  (`lv_canvas_set_buffer()` records only the colour rows, and such a canvas
+  isn't drawn). Two LVGL callers that gave `lv_draw_buf_init()` more than the
+  header holds and reshaped it after get fixed copies too, so they work as
+  before: `lv_snapshot_take_to_buf()` (`src/draw/snapshot/lv_snapshot.c`,
+  which passed a buffer's size as a stride) and the display's buffers
+  (`src/display/lv_display.c`: described only as wide and high as their stride
+  and size hold, the stride kept, since each use reshapes them; so partial
+  buffers of any size or stride, and buffers laid out for the display turned a
+  quarter, work as before), and a display keeps its buffers when it's handed
+  ones it can't take, or a full-screen one LVGL can't draw either way round.
+  `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it would
+  leave behind. Configure stops unless LVGL is 9.6.0, each edit matches once
+  and each fixed copy has its pinned sha256. **On an LVGL version bump**, check
+  whether the release has the fix (then drop the file) or re-derive the edits
+  and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
+  `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
+- Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
+  `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
+  stops a build with LVGL's sources at the top of, or one directory below, a
+  component of any other name, alone or beside it (a tree at a registered
+  component's top is that component's alone), one whose `lvgl__lvgl` holds
+  them a directory down rather than at its top, and, once every target
+  exists, one where any other target compiles an `lv_init.c` or a source under
+  `lvgl__lvgl`'s `src/` (`tests/test_lvgl_component.py`; listed headers, utility
+  targets and the tree's demos don't count). A prebuilt LVGL, or a source
+  added through a generator expression, isn't seen.
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass
