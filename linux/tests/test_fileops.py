@@ -910,6 +910,24 @@ def test_an_overwrite_in_a_sticky_shared_directory_stays_private_until_it_lands(
     assert stat.S_IMODE(target.stat().st_mode) == 0o755 and not leftovers(drop)
 
 
+def test_the_child_reports_a_publication_it_can_t_tell_with_the_write_s_record(tmp_path, monkeypatch, capsys):
+    import io
+
+    real_replace = os.replace
+
+    def replaced_moved_then_refused(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        os.rename(tmp_path / "out", tmp_path / "taken")   # a consumer took it at once
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+    monkeypatch.setattr(fileops.os, "replace", replaced_moved_then_refused)
+    request = {"op": "write", **request_for(tmp_path / "out", overwrite=True)}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    assert fileops.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and result[fileops.MAYBE]
+    assert result[fileops.UPLOAD]["name"].startswith(".musegadget-")
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -944,7 +962,8 @@ def test_a_link_that_published_despite_its_error_completes(tmp_path, service, mo
     assert target.read_bytes() == b"contentscontents" and not leftovers(tmp_path)
 
 
-def test_a_lost_link_reply_then_a_consumer_that_removes_it_touches_nothing(tmp_path, service, monkeypatch):
+@pytest.mark.parametrize("code", [errno.EIO, errno.ESTALE], ids=errno.errorcode.get)
+def test_a_lost_link_reply_then_a_consumer_that_removes_it_touches_nothing(tmp_path, service, monkeypatch, code):
     target = tmp_path / "new"
     real_link = os.link
     held = []
@@ -954,7 +973,7 @@ def test_a_lost_link_reply_then_a_consumer_that_removes_it_touches_nothing(tmp_p
         held.append(os.open(target, os.O_RDONLY))
         os.unlink(target)
         target.write_bytes(b"someone else's")
-        raise OSError(errno.EIO, os.strerror(errno.EIO))
+        raise OSError(code, os.strerror(code))
     service.send(request_for(target, final=False))
     monkeypatch.setattr(fileops.os, "link", link_then_consume)
     try:
@@ -992,7 +1011,7 @@ def test_a_publication_that_can_t_be_confirmed_leaves_the_mode_alone(tmp_path, m
         os.rename(tmp_path / "new", tmp_path / "taken")   # a consumer took it at once
         raise OSError(errno.EACCES, os.strerror(errno.EACCES))   # and an error that isn't one that may pass
     monkeypatch.setattr(fileops.os, "replace", replaced_moved_then_eio)
-    with pytest.raises(fileops.FileOpError, match="couldn't be confirmed"):
+    with pytest.raises(fileops.MaybePublished):   # neither name is the write's file
         fileops.write(request_for(tmp_path / "new"))
     assert (tmp_path / "taken").read_bytes() == b"contents"
 

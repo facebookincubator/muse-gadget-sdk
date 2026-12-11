@@ -758,3 +758,41 @@ def test_a_cleanup_backlog_with_no_worker_running_starts_one(ex, tmp_path, monke
     ex.run("file.write", chunk(tmp_path / "g"))   # refused or not, it starts the worker
     removed(ex)
     assert ex.run("file.write", chunk(tmp_path / "h"))["ok"]
+
+
+def test_writes_queued_behind_one_that_hangs_give_their_command_slots_back(ex, tmp_path, monkeypatch):
+    # Four command slots, as a session has: one write hangs, three wait on
+    # it; device.health still gets a slot.
+    monkeypatch.setattr(executor, "_WRITE_WAIT_S", 0.3)
+    real = ex.file_op
+    hanging, unhang = threading.Event(), threading.Event()
+
+    def hang(op, params, *args, **kwargs):
+        if op == "write" and params["path"].endswith("stuck"):
+            hanging.set()
+            unhang.wait(10)
+        return real(op, params, *args, **kwargs)
+    monkeypatch.setattr(ex, "file_op", hang)
+    slots, results = threading.Semaphore(4), []
+
+    def invoke(command, params):
+        with slots:
+            results.append(ex.run(command, params))
+    stuck = threading.Thread(target=invoke, args=("file.write", chunk(tmp_path / "stuck")))
+    stuck.start()
+    assert hanging.wait(10)
+    waiting = [threading.Thread(target=invoke, args=("file.write", chunk(tmp_path / f"w{n}"))) for n in range(3)]
+    for thread in waiting:
+        thread.start()
+    try:
+        assert slots.acquire(timeout=5)   # device.health's turn
+        try:
+            assert ex.run("device.health", {})["ok"]
+        finally:
+            slots.release()
+        for thread in waiting:
+            thread.join(5)
+        assert all("another write is in progress" in r["error"] for r in results)
+    finally:
+        unhang.set()
+        stuck.join(10)

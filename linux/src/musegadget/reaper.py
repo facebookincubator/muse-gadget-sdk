@@ -36,6 +36,7 @@ because it is always empty.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -82,6 +83,9 @@ def drain_children() -> int:
                 return reaped
             _stash_locked(pid, status)
         reaped += 1
+
+
+KILLED_WAIT_S = 5.0   # how long run() waits for a child it killed before leaving it to be reaped
 
 
 class ChildReaper:
@@ -192,18 +196,29 @@ def run(*popenargs, timeout=None, check=False, input=None,
         proc = ReapingPopen(*popenargs, gate=gate, **kwargs)
     except OSError as exc:
         raise SpawnFailed(exc.errno, exc.strerror, exc.filename) from exc
-    with proc:
+    # Not `with proc`, whose exit waits without a bound: a killed child stuck
+    # in the kernel (uninterruptible I/O) is left to be reaped later.
+    try:
         try:
             stdout, stderr = proc.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
-            stdout, stderr = proc.communicate()
+            try:
+                stdout, stderr = proc.communicate(timeout=KILLED_WAIT_S)
+            except subprocess.TimeoutExpired:
+                stdout = stderr = None
             raise subprocess.TimeoutExpired(
                 proc.args, timeout, output=stdout, stderr=stderr)
         except BaseException:
             proc.kill()
-            proc.wait()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=KILLED_WAIT_S)
             raise
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
     result = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     if check and result.returncode:
         raise subprocess.CalledProcessError(

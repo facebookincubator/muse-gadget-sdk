@@ -448,7 +448,7 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
                 with contextlib.suppress(OSError):
                     os.fchmod(fd, 0o600)
                 raise
-            raise FileOpError("publication couldn't be confirmed") from None
+            raise MaybePublished(record) from None   # neither name is the write's file
     left = False
     if not request.get("overwrite", True):
         try:   # the link left the write's own name too
@@ -595,7 +595,7 @@ def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_li
             # someone's backup), or an I/O error that may hide a link already
             # taken away: can't tell. A full disk, quota or read-only file
             # system made nothing.
-            return None if info.st_nlink > 1 or error in (errno.EIO, errno.ETIMEDOUT) else False
+            return None if info.st_nlink > 1 or error in (errno.EIO, errno.ETIMEDOUT, errno.ESTALE) else False
         try:
             if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == _identity(info):
                 return False

@@ -72,6 +72,7 @@ ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None
 _MAX_UPLOADS = 64
 _CLOSE_S = 60.0   # close() waits this long at most for the files to go
 _NO_REPLY = "_no_reply"   # in file_op's result: the child said nothing (it died, or was killed)
+_WRITE_WAIT_S = 5.0   # a chunk waits this long at most for the write before it, then is refused to be sent again
 
 
 def _upload_key(path) -> str | None:
@@ -235,8 +236,14 @@ class Executor:
             if command == "file.read":
                 return self.file_op("read", params)
             if command == "file.write":
-                with _FILE_WRITES:
+                # Bounded, so writes queued behind one that hangs give their
+                # command slots back instead of holding every one.
+                if not _FILE_WRITES.acquire(timeout=_WRITE_WAIT_S):
+                    return error("another write is in progress; send the chunk again")
+                try:
                     return self._write_chunk(params, generation)
+                finally:
+                    _FILE_WRITES.release()
             if command == "device.health":
                 return ok(device_health())
             if command in self.drop_ins:

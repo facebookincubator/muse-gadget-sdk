@@ -249,6 +249,7 @@ class Service:
                 return
             if outcome is Outcome.UNPAIRED:
                 forget_owner_of(pairing)
+                await self._owner_changed()   # at once, whatever the cleanup on disk managed
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -433,6 +434,7 @@ class Service:
             return rotated
         if status == 401:
             forget_owner_of(pairing)
+            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk managed
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

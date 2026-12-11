@@ -1185,13 +1185,13 @@ def test_a_local_unpair_while_a_write_waits_its_turn_stops_it(tmp_path, monkeypa
     real_lock, waiting, result = executor_module._FILE_WRITES, threading.Event(), []
 
     class Watched:
-        def __enter__(self):
+        def acquire(self, *args, **kwargs):
             if threading.current_thread() is worker:
                 waiting.set()
-            return real_lock.__enter__()
+            return real_lock.acquire(*args, **kwargs)
 
-        def __exit__(self, *exc):
-            return real_lock.__exit__(*exc)
+        def release(self):
+            real_lock.release()
     monkeypatch.setattr(executor_module, "_FILE_WRITES", Watched())
     real_lock.acquire()   # another write is running
     try:
@@ -1340,6 +1340,24 @@ def test_a_pairing_that_can_t_be_read_after_a_rejected_token_keeps_the_writes(tm
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
     assert denied and held and held[0]
+
+
+def test_a_revocation_ends_the_session_s_writes_even_if_its_cleanup_couldn_t_read(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    pairing = config.load_json(config.PAIRING_FILE)
+    real_load = config.load_json
+
+    def unreadable(name, *args, **kwargs):   # a transient I/O error: read as nothing
+        return None if name == config.PAIRING_FILE else real_load(name, *args, **kwargs)
+    monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
+    monkeypatch.setattr(config, "load_json", unreadable)
+    asyncio.run(service._maybe_refresh(pairing, force=True))
+    monkeypatch.setattr(config, "load_json", real_load)   # reads recover; the pairing is still on disk
+    assert config.load_json(config.PAIRING_FILE) == pairing
+    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    assert not done["ok"] and not (files / "f").exists()
 
 
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
