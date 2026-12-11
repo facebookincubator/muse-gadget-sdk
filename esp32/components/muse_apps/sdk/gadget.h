@@ -217,7 +217,7 @@
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
-#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later (earlier ones get UI_ANIM_DONE, if they asked). */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later; for earlier ones the step is skipped and the animation goes on, as before. */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.

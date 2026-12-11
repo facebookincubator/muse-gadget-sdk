@@ -712,13 +712,18 @@ int main(void)
     run_lvgl(300);
     assert(s_posts == 1 && s_post_type == GADGET_EV_UI && s_post_a == tbl && s_post_b == GADGET_UI_ANIM_FAILED);
     assert(gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 1 && s_charged <= s_budget);
-    s_api_minor = 3;   /* an app written before 1.4 gets the done it knows, where it stopped */
-    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 40, 100, GADGET_EASE_LINEAR) == 0);
+    /* An app written before 1.4: a refused step is skipped and the animation goes on, as it always did, so
+     * a repeating one grows the table once there's room. */
+    s_api_minor = 3;
+    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 3, 100, GADGET_EASE_LINEAR | GADGET_ANIM_REPEAT) == 0);
     s_posts = 0;
-    run_lvgl(300);
-    assert(s_posts == 1 && s_post_a == tbl && s_post_b == GADGET_UI_ANIM_DONE);
-    s_api_minor = 4;
+    run_lvgl(150);
+    assert(s_posts == 0 && gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 1 && s_charged <= s_budget);
     s_budget = SIZE_MAX;
+    run_lvgl(250);
+    assert(s_posts == 0 && gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) > 1);
+    assert(gadget_ui_animate_stop(NULL, tbl, GADGET_P_ROW_COUNT) == 0);
+    s_api_minor = 4;
     assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 3, 100, GADGET_EASE_LINEAR) == 0);
     s_posts = 0;
     run_lvgl(300);

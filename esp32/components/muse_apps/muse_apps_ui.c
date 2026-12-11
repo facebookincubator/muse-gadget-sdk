@@ -1818,18 +1818,14 @@ static void anim_exec(lv_anim_t *a, int32_t v)
         value = value < lo ? lo : hi;   /* an easing's overshoot past an end the property stops at: held there */
         err = set_prop(s, r->prop, value);
     }
-    if (err) {   /* stopped where it is, said so rather than done */
+    if (err && muse_apps_api_minor() >= 4) {   /* stopped where it is, said so rather than done */
         uint16_t idx = r->slot, prop = r->prop;
         lv_anim_delete(r, NULL);
         r->used = false;
         muse_apps_log("ui_animate: object %d's property %d stopped at %d: error %d", (int)handle_of(idx), prop,
                       (int)value, (int)err);
-        if (muse_apps_api_minor() >= 4) {
-            muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_FAILED);
-        } else if (s->events & GADGET_UI_ANIM_DONE) {   /* an app written before 1.4 knows only this */
-            muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_DONE);
-        }
-    }
+        muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_FAILED);
+    }   /* an app written before 1.4: the step is skipped and the animation goes on, as it always did */
 }
 
 static void anim_completed(lv_anim_t *a)
