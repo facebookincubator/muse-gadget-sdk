@@ -942,12 +942,15 @@ static int32_t roller_set(slot_t *s, const char *options, bool infinite)
         return GADGET_ERR_ARG;
     }
     size_t n = strlen(options);
-    roller_t *r = muse_apps_alloc(sizeof(roller_t) + n + 1);
     muse_apps_text_t t;
     muse_apps_text_call_t call = {.n = n + 1, .replaced = lv_roller_get_options(s->obj),
                                   .copies = infinite ? muse_apps_text_roller_pages(s->obj, options) : 1};
-    if (!r || !text_begin(&t, s, call)) {
-        muse_apps_free(r);
+    if (!text_begin(&t, s, call)) {   /* first, so what the old options held pays for the new */
+        return GADGET_ERR_NO_MEMORY;
+    }
+    roller_t *r = muse_apps_alloc(sizeof(roller_t) + n + 1);
+    if (!r) {
+        text_end(&t);   /* back to what it holds */
         return GADGET_ERR_NO_MEMORY;
     }
     r->infinite = infinite;

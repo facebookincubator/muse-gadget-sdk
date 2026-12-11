@@ -150,9 +150,34 @@ bool muse_apps_charge(size_t bytes)
     return true;
 }
 void muse_apps_uncharge(size_t bytes) { s_charged = bytes > s_charged ? 0 : s_charged - bytes; }
-void *muse_apps_alloc(size_t bytes) { return malloc(bytes); }
-void *muse_apps_calloc(size_t n, size_t size) { return calloc(n, size); }
-void muse_apps_free(void *p) { free(p); }
+/* As the firmware's (muse_apps.c): what the module allocates comes from the same budget. */
+#define HDR sizeof(max_align_t)
+void *muse_apps_alloc(size_t bytes)
+{
+    if (bytes > s_budget - s_charged || bytes > SIZE_MAX - HDR) {
+        return NULL;
+    }
+    size_t *h = malloc(HDR + bytes);
+    if (!h) {
+        return NULL;
+    }
+    *h = bytes;
+    s_charged += bytes;
+    return (char *)h + HDR;
+}
+void *muse_apps_calloc(size_t n, size_t size)
+{
+    void *p = size && n > SIZE_MAX / size ? NULL : muse_apps_alloc(n * size);
+    return p ? memset(p, 0, n * size) : NULL;
+}
+void muse_apps_free(void *p)
+{
+    if (p) {
+        size_t *h = (size_t *)((char *)p - HDR);
+        muse_apps_uncharge(*h);
+        free(h);
+    }
+}
 
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
@@ -573,6 +598,20 @@ int main(void)
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(list, 0)), "c\nd"));
     lv_refr_now(NULL);
     assert(gadget_ui_delete(NULL, dd) == 0 && s_charged == base);
+
+    /* A roller's options made shorter at a full budget: what the old ones held pays for the new. */
+    int32_t rs = make(GADGET_W_ROLLER);
+    char hundred[101];
+    memset(hundred, 'o', 100);
+    hundred[100] = '\0';
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, hundred) == 0);
+    s_budget = s_charged;
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, "x") == 0);
+    assert(!strcmp(lv_roller_get_options(muse_apps_ui_obj(rs)), "x") && s_charged <= s_budget);
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, hundred) == GADGET_ERR_NO_MEMORY);   /* longer: no room */
+    assert(!strcmp(lv_roller_get_options(muse_apps_ui_obj(rs)), "x") && s_charged <= s_budget);
+    s_budget = SIZE_MAX;
+    assert(gadget_ui_delete(NULL, rs) == 0 && s_charged == base);
 
     /* An infinite roller needs an option's height, as LVGL's own calls are refused too. */
     int32_t r0 = make(GADGET_W_ROLLER);
