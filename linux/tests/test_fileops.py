@@ -1537,6 +1537,43 @@ def test_a_file_a_consumer_moved_keeps_the_mode_it_gave_it(tmp_path, service, mo
     assert (archive / "taken").read_bytes() == b"contents"
 
 
+def _no_staging_directories(monkeypatch):
+    def refused(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", refused)
+
+
+def test_a_program_replaced_in_the_target_is_runnable_by_all_as_it_lands(tmp_path, service, monkeypatch):
+    target = tmp_path / "tool"
+    target.write_bytes(b"#!/bin/sh\nexit 1\n")
+    target.chmod(0o755)
+    _no_staging_directories(monkeypatch)
+    real_replace = os.replace
+    landed = []
+
+    def replace(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        landed.append(stat.S_IMODE(os.stat(target).st_mode))   # what a reader sees at once
+    monkeypatch.setattr(fileops.os, "replace", replace)
+    assert service.send(request_for(target, overwrite=True))["complete"]
+    assert landed == [0o755]
+
+
+def test_a_consumer_s_mode_after_an_overwrite_is_left_alone(tmp_path, service, monkeypatch):
+    target = tmp_path / "out"
+    target.write_bytes(b"old")
+    target.chmod(0o644)
+    _no_staging_directories(monkeypatch)
+    real_replace = os.replace
+
+    def consumed(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        os.chmod(target, 0o600)   # a consumer makes it private the moment it lands
+    monkeypatch.setattr(fileops.os, "replace", consumed)
+    assert service.send(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

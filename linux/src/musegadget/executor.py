@@ -493,6 +493,14 @@ class Executor:
                 return error("the device's owner changed; start the write again at offset 0")
             current = self._uploads.get(key)
             generation = self._generation
+        if first:
+            with self._discards_lock:
+                backlog = len(self._fresh) >= _upload_cap()
+            if backlog:
+                # As many writes as can be held are still waiting to be
+                # removed (a hung mount): a new one, which could push out
+                # another, waits until they are.
+                return error("cleanup backlog; send the chunk again")
         if not self._make_room(keep=current):
             return error("out of descriptors; send the chunk again")
         # Everything that can take time (the account's groups can come from a
@@ -618,10 +626,10 @@ class Executor:
             return gone
 
     def _make_room(self, keep) -> bool:
-        """Whether enough descriptors are free for a chunk to run. If not, the
-        oldest upload (not ``keep``) is let go of, its removal in the
-        background, and the chunk is refused, to be sent again: nothing here
-        waits on a disk."""
+        """Whether the chunk may run now. Short of descriptors, the oldest
+        upload (not ``keep``) is let go of, its removal in the background, and
+        the chunk is refused, to be sent again: nothing here waits on a disk.
+        With none to let go of, it runs."""
         self._retry_later()
         free = _free_fds()
         if free is None or free >= _CHUNK_FDS:
@@ -629,8 +637,9 @@ class Executor:
         with self._table:
             oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
             upload = self._uploads.pop(oldest) if oldest is not None else None
-        if upload is not None:
-            self._discard_soon([upload])
+        if upload is None:
+            return True   # nothing to let go of: the chunk tries (a child that can't start keeps its write)
+        self._discard_soon([upload])
         return False
 
     def close(self, wait: bool = True) -> None:
@@ -671,7 +680,7 @@ class Executor:
             if self._uploads.get(key) is not upload:
                 return
             del self._uploads[key]
-        self._discard(upload)
+        self._discard_soon([upload])
 
     def _forget(self, key, upload) -> None:
         """Close a write that is over, if the table still holds it."""
@@ -708,11 +717,12 @@ class Executor:
             self._bound_removals()
 
     def _bound_removals(self) -> None:
-        """Writes waiting for removal (to retry, or not yet tried) hold at most
-        as many descriptors as uploads; past that, the oldest failed ones are
-        given up first. Called holding _discards_lock."""
-        while len(self._discards) + len(self._fresh) > _upload_cap():
-            (self._discards or self._fresh).pop(0).close()
+        """Writes waiting for removal hold about as many descriptors as
+        uploads: past that, the oldest whose removal already failed are given
+        up. One not yet tried is never given up (new writes wait instead, as
+        a backlog). Called holding _discards_lock."""
+        while self._discards and len(self._discards) + len(self._fresh) > _upload_cap():
+            self._discards.pop(0).close()
             log.warning("gave up removing an unfinished write's directory")
 
     def release(self) -> None:

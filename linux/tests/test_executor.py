@@ -673,6 +673,7 @@ def test_a_continuation_whose_child_dies_without_a_word_leaves_nothing_behind(ex
     monkeypatch.setattr(ex, "_file_op", dies)
     assert not ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
     assert not ex._uploads
+    _removals_done(ex)
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
 
 
@@ -922,6 +923,50 @@ def test_descriptor_pressure_refuses_rather_than_waits_on_a_hung_eviction(ex, tm
     ex._file_op = real
     ex.close()
     _settled(ex, tmp_path, real)
+
+
+def test_a_sole_write_short_of_descriptors_still_finishes(ex, tmp_path, monkeypatch):
+    # Admitted with exactly enough descriptors free, it holds three: later
+    # chunks have nothing to let go of, so they go ahead.
+    free = [executor._CHUNK_FDS]
+    monkeypatch.setattr(executor, "_free_fds", lambda: free[0])
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    free[0] = executor._CHUNK_FDS - 3
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2})["ok"]
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 4, "final": True})["ok"]
+    assert (tmp_path / "f").read_bytes() == b"hihihi"
+
+
+def test_restarts_behind_a_hung_removal_orphan_nothing(ex, tmp_path, monkeypatch):
+    # One removal hangs; a write keeps restarting meanwhile. New writes wait
+    # (refused, to be sent again) rather than any removal being given up, so
+    # once the mount recovers nothing is left but the write in progress.
+    import time as clock
+
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
+    real = ex._file_op
+    unhung, entered = threading.Event(), threading.Event()
+
+    def hung(op, params, pass_fds=(), **kwargs):
+        if op == "drop":
+            entered.set()
+            unhung.wait(10)
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", hung)
+    target = str(tmp_path / "f")
+    refused = 0
+    for _ in range(8):
+        result = ex.run("file.write", {"path": target, "data_b64": "aGk="})
+        if not result["ok"]:
+            assert "cleanup backlog" in result["error"]
+            refused += 1
+    assert refused and entered.is_set()
+    unhung.set()
+    deadline = clock.monotonic() + 10
+    while (ex._fresh or ex._draining) and clock.monotonic() < deadline:
+        clock.sleep(0.02)
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == len(ex._uploads) == 1
 
 
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):

@@ -868,12 +868,20 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
                     raise
                 # Not there or not readable (a symlink into a directory this
                 # account can't search): the new file's mode, as before.
-        # Made in the target itself, where other accounts can reach it, it
-        # keeps only the owner's bits until it is published (nobody else can
-        # read or change it, even through a handle taken earlier, and it is
-        # runnable by its owner the instant it lands); the rest follows. In its
-        # own 0700 directory, out of everyone's reach, it takes all of it.
-        os.fchmod(fd, mode & 0o700 if _flat(name) else mode)
+        # In its own 0700 directory, out of everyone's reach, it takes all of
+        # its mode now. Made in the target itself, where other accounts can
+        # reach it (and hold a handle to it), it never has a group or other
+        # write bit before it is published, so nobody else can change the
+        # bytes between their hash and publication. Replacing a file (a
+        # rename, which won't fail but for errors that roll it back), it takes
+        # the rest of its mode now, so it is readable and runnable the instant
+        # it lands. Without overwrite (a link, refused when the name is taken),
+        # it keeps only its owner's bits until the link is made: a write
+        # refused for an existing file was never readable by anyone else.
+        early = mode
+        if _flat(name):
+            early = mode & ~0o022 if request.get("overwrite", True) else mode & 0o700
+        os.fchmod(fd, early)
     except OSError as exc:
         _roll_back(directory, fd, writer, name, size, exc)
     try:
@@ -887,7 +895,11 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
                 from None
         if not published:
             _roll_back(directory, fd, writer, name, size, exc.cause)
-    if _flat(name) and mode & 0o077:
+    except BaseException:
+        with contextlib.suppress(OSError):   # refused for good: nobody else's to read while it goes
+            os.fchmod(fd, 0o600)
+        raise
+    if _flat(name) and mode != early:
         try:
             # Only while the target still is this file: one a consumer has
             # already moved or replaced keeps whatever mode it was given since.
