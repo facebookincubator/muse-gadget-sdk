@@ -33,13 +33,14 @@ ACL mask, which is what the mode's group bits show.
 
 The subdirectory is made with mkdir and then opened by name, and another
 member of the shared directory could put a directory there in between: one of
-theirs, or one of ours with another group or setgid bit. It is used only if it
-is this account's, mode exactly 0700 (plus the parent's setgid bit, which
-mkdir passes on), and has the group a file made in the parent itself gets: the
-parent's under a setgid parent, else this account's. So the published file
-gets the group it would get if written in place. Where new files take their
+theirs, or one of ours with another group, setgid bit or default ACL. It is
+used only if it is this account's, mode exactly 0700 (plus the parent's setgid
+bit, which mkdir passes on), has the group a file made in the parent itself
+gets (the parent's under a setgid parent, else this account's) and the
+parent's default ACL, which mkdir copies. So the published file gets the group
+and ACL it would get if written in place. Where new files take their
 directory's group without setgid (a grpid mount) and that group isn't this
-account's, the write is refused.
+account's, or a default ACL can't be read, the write is refused.
 
 Between chunks the service keeps which file the write's is (``UPLOAD``) and
 holds nothing open. Each chunk opens it by name again, checks it is that same
@@ -66,6 +67,9 @@ NO_WRITE = "no write in progress; start at offset 0"
 
 _PREFIX = ".musegadget-"
 _O_PATH = getattr(os, "O_PATH", os.O_RDONLY)
+_DEFAULT_ACL = "system.posix_acl_default"
+# A file system without extended attributes can't carry a default ACL.
+_NO_XATTRS = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP})
 
 # link() errors meaning the filesystem can't make hard links at all: FAT and
 # exFAT give EPERM, some network and FUSE mounts EOPNOTSUPP/ENOTSUP or ENOSYS,
@@ -113,6 +117,23 @@ def _is(directory: int, name: str, fd: int) -> bool:
         return False
 
 
+def _default_acl(directory: int):
+    """A directory's default ACL (bytes), or None without one. Any error but
+    "none" or "not supported here" is raised: the caller refuses."""
+    try:
+        return os.getxattr(directory, _DEFAULT_ACL)
+    except OSError as exc:
+        if exc.errno == errno.ENODATA or exc.errno in _NO_XATTRS:
+            return None
+        raise
+
+
+def _rmdir(parent: int, name: str, identity: list) -> None:
+    """Remove the directory at ``name`` only if it is the one identified."""
+    if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == identity:
+        os.rmdir(name, dir_fd=parent)
+
+
 def _private(info) -> bool:
     """Whether no other account can change entries in this directory."""
     return info.st_uid in (os.geteuid(), 0) and (not info.st_mode & 0o022 or bool(info.st_mode & stat.S_ISVTX))
@@ -155,12 +176,22 @@ def _start(parent: int, info) -> tuple:
         made, sub = os.fstat(directory), name
         setgid = info.st_mode & stat.S_ISGID
         group = info.st_gid if setgid else os.getegid()
-        if made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) != 0o700 | setgid or made.st_gid != group:
+        try:
+            here = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
+            try:
+                same_acl = _default_acl(here) == _default_acl(directory)
+            finally:
+                os.close(here)
+        except OSError:
+            same_acl = False
+        if (made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) != 0o700 | setgid or made.st_gid != group
+                or not same_acl):
             os.close(directory)
-            with contextlib.suppress(OSError):
-                os.rmdir(name, dir_fd=parent)
+            if made.st_uid == os.geteuid():
+                with contextlib.suppress(OSError):
+                    _rmdir(parent, name, _identity(made))
             raise FileOpError("the target directory is shared and no private directory could be made there "
-                              "for the write (its group or mode wasn't the expected one)")
+                              "for the write (its group, mode or default ACL wasn't the expected one)")
     try:
         fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
         os.fchmod(fd, 0o600)
@@ -175,10 +206,10 @@ def _start(parent: int, info) -> tuple:
             raise FileOpError("the target's file system would let other accounts change the file while it is "
                               "written, or give it another group")
     except BaseException:
-        os.close(directory)
         if sub:
             with contextlib.suppress(OSError):
-                os.rmdir(sub, dir_fd=parent)
+                _rmdir(parent, sub, _identity(os.fstat(directory)))
+        os.close(directory)
         raise
     return directory, record, fd
 
@@ -228,23 +259,32 @@ def _remove(parent: int, directory: int, record: dict) -> None:
         if _identity(os.stat(record["name"], dir_fd=directory, follow_symlinks=False)) == record["file"]:
             os.unlink(record["name"], dir_fd=directory)
     if record["dir"]:
-        os.rmdir(record["dir"], dir_fd=parent)
+        _rmdir(parent, record["dir"], record["sub"])
 
 
 def write(request: dict) -> dict:
-    path = _require_absolute(request.get("path"))
-    offset = int(request.get("offset") or 0)
-    data = base64.b64decode(request.get("data_b64") or "", validate=True)
-    if len(data) > MAX_CHUNK_BYTES:
-        raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
-    if offset < 0:
-        raise FileOpError("offset must be >= 0")
-    head, tail = os.path.split(path)
-    if tail in ("", ".", ".."):
-        raise FileOpError("path must name a file")
+    try:
+        path = _require_absolute(request.get("path"))
+        offset = int(request.get("offset") or 0)
+        data = base64.b64decode(request.get("data_b64") or "", validate=True)
+        if len(data) > MAX_CHUNK_BYTES:
+            raise FileOpError(f"chunk larger than {MAX_CHUNK_BYTES} bytes")
+        if offset < 0:
+            raise FileOpError("offset must be >= 0")
+        head, tail = os.path.split(path)
+        if tail in ("", ".", ".."):
+            raise FileOpError("path must name a file")
+    except (FileOpError, ValueError, TypeError) as exc:   # nothing touched: the write in progress goes on
+        raise NotWritten(str(exc) or type(exc).__name__) from None
     if not offset and request.get("create_parents"):
         os.makedirs(head, exist_ok=True)
-    parent = os.open(head, _O_PATH | os.O_DIRECTORY)
+    try:
+        parent = os.open(head, _O_PATH | os.O_DIRECTORY)
+    except OSError as exc:
+        if not offset or isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            raise
+        raise NotWritten(f"couldn't open the target directory ({type(exc).__name__}); send the chunk again") \
+            from None
     try:
         info = os.fstat(parent)
         if offset:
@@ -252,21 +292,25 @@ def write(request: dict) -> dict:
             directory, fd = _reopen(parent, info, record)
         else:
             directory, record, fd = _start(parent, info)
+        held = [fd]   # the writer, then (final chunk) a reader
         try:
-            return _write(request, path, tail, parent, directory, fd, record, offset, data)
+            return _write(request, path, tail, parent, directory, held, record, offset, data)
         except BaseException as exc:
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 with contextlib.suppress(OSError):
                     _remove(parent, directory, record)
             raise
         finally:
-            os.close(fd)
+            for fd in held:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
             os.close(directory)
     finally:
         os.close(parent)
 
 
-def _write(request, path, tail, parent, directory, fd, record, offset, data) -> dict:
+def _write(request, path, tail, parent, directory, held, record, offset, data) -> dict:
+    fd = held[0]
     try:
         size = os.fstat(fd).st_size
     except OSError as exc:
@@ -283,6 +327,15 @@ def _write(request, path, tail, parent, directory, fd, record, offset, data) -> 
         if not final:
             result = {"path": path, "received": offset + len(data), "complete": False}
             return {**result, UPLOAD: record} if not offset else result
+        # The writer is closed before publication, so a program can be run
+        # the instant it lands (no ETXTBSY); a reader stands in for it.
+        reader = os.open(record["name"], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        held.append(reader)
+        if _identity(os.fstat(reader)) != record["file"]:
+            raise FileOpError(NO_WRITE)
+        held.remove(fd)
+        os.close(fd)
+        fd = reader
         digest = hashlib.sha256()
         os.lseek(fd, 0, os.SEEK_SET)
         for block in iter(lambda: os.read(fd, 1 << 20), b""):
@@ -303,15 +356,15 @@ def _write(request, path, tail, parent, directory, fd, record, offset, data) -> 
         early = mode if record["dir"] or request.get("overwrite", True) else mode & 0o700
         os.fchmod(fd, early)
     except OSError as exc:
-        _roll_back(fd, offset, exc)
+        _roll_back(directory, record, offset, exc)
     try:
-        _publish(request, parent, directory, tail, record["name"])
+        _publish(request, parent, directory, tail, record["name"], fd)
     except _Unpublished as exc:
         published = _published(parent, directory, tail, record["name"], fd, exc.by_link, exc.cause.errno)
         if published is None:
             raise FileOpError("couldn't tell whether the file was published; nothing was rolled back") from None
         if not published:
-            _roll_back(fd, offset, exc.cause)
+            _roll_back(directory, record, offset, exc.cause)
     except BaseException:
         if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
             with contextlib.suppress(OSError):
@@ -326,13 +379,17 @@ def _write(request, path, tail, parent, directory, fd, record, offset, data) -> 
             os.unlink(record["name"], dir_fd=directory)
     if mode != early:
         try:   # only while the target still is this file: a consumer may have moved it and set its own
-            if _is(parent, tail, fd):
+            try:
+                named = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
+            except FileNotFoundError:
+                named = None
+            if named == _identity(os.fstat(fd)):
                 os.fchmod(fd, mode)
         except OSError as exc:
             raise FileOpError(f"published, but couldn't give it its mode ({type(exc).__name__})") from None
     if record["dir"]:
         with contextlib.suppress(OSError):
-            os.rmdir(record["dir"], dir_fd=parent)
+            _rmdir(parent, record["dir"], record["sub"])
     return {"path": path, "size": offset + len(data), "sha256": digest.hexdigest(), "complete": True}
 
 
@@ -353,17 +410,25 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     return mode
 
 
-def _roll_back(fd: int, offset: int, exc: OSError):
-    """Undo a chunk that failed after its first byte: the write is as before it."""
+def _roll_back(directory: int, record: dict, offset: int, exc: OSError):
+    """Undo a chunk that failed after its first byte: the write is as before
+    it. Through a writer of its own, by name and checked, since the chunk's
+    may be closed already."""
     try:
-        os.fchmod(fd, 0o600)
-        os.ftruncate(fd, offset)
+        writer = os.open(record["name"], os.O_WRONLY | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            if _identity(os.fstat(writer)) != record["file"]:
+                raise OSError(errno.ESTALE, "not the write's file")
+            os.fchmod(writer, 0o600)
+            os.ftruncate(writer, offset)
+        finally:
+            os.close(writer)
     except OSError:
         raise FileOpError(f"couldn't undo a failed chunk ({type(exc).__name__})") from None
     raise NotWritten(f"chunk not written ({type(exc).__name__}); send it again") from None
 
 
-def _publish(request: dict, parent: int, directory: int, tail: str, name: str) -> None:
+def _publish(request: dict, parent: int, directory: int, tail: str, name: str, fd: int) -> None:
     if request.get("overwrite", True):
         try:
             os.replace(name, tail, src_dir_fd=directory, dst_dir_fd=parent)
@@ -387,6 +452,8 @@ def _publish(request: dict, parent: int, directory: int, tail: str, name: str) -
                 raise
             _publish_without_link(parent, directory, tail, name)
     except FileExistsError:
+        if _is(parent, tail, fd):   # a replayed link whose first reply was lost: it is the write's
+            return
         raise FileOpError("file exists and overwrite is false") from None
 
 
@@ -399,7 +466,12 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
     that name between the two calls, by deleting the empty placeholder or
     renaming over it.
     """
-    fd = os.open(tail, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    try:
+        fd = os.open(tail, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno in _TRANSIENT:   # nothing made: rolled back for the chunk to be sent again
+            raise _Unpublished(exc, by_link=False) from None
+        raise
     try:
         reserved = os.fstat(fd)
     finally:

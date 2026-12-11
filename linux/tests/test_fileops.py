@@ -316,6 +316,65 @@ def test_a_directory_swapped_in_before_its_first_use_is_refused(tmp_path, monkey
     assert not (drop / "new").exists() and not leftovers(drop)
 
 
+def _acl(*named_users):
+    """A POSIX ACL in its extended-attribute form: rwx for the owner and each
+    named user, nothing for anyone else."""
+    import struct
+
+    entries = [(0x01, 7, 0xFFFFFFFF)] + [(0x02, 7, uid) for uid in named_users] + \
+        [(0x04, 0, 0xFFFFFFFF), (0x10, 7, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+def test_a_directory_swapped_in_with_another_default_acl_is_refused(tmp_path, monkeypatch):
+    # One of our own directories, made where a default ACL names another
+    # account, put where the write's directory was just made: its file would
+    # inherit that entry, and publication would widen it. Refused.
+    drop = shared(tmp_path / "drop")
+    real_mkdir = os.mkdir
+
+    def swapped(name, mode=0o777, *, dir_fd=None):
+        elsewhere = tmp_path / "elsewhere"
+        real_mkdir(elsewhere, 0o700)
+        try:
+            os.setxattr(elsewhere, "system.posix_acl_default", _acl(65534))
+        except OSError:
+            pytest.skip("no POSIX ACLs on this file system")
+        os.chmod(elsewhere, 0o700)
+        os.rename(elsewhere, drop / name)
+    monkeypatch.setattr(fileops.os, "mkdir", swapped)
+    with pytest.raises(fileops.FileOpError, match="default ACL"):
+        fileops.write(request_for(drop / "new"))
+    assert not (drop / "new").exists() and not leftovers(drop)
+
+
+def test_a_shared_directory_with_a_default_acl_still_takes_writes(tmp_path, service):
+    drop = shared(tmp_path / "drop")
+    try:
+        os.setxattr(drop, "system.posix_acl_default", _acl(65534))
+    except OSError:
+        pytest.skip("no POSIX ACLs on this file system")
+    target = drop / "new"
+    assert service.send(request_for(target))["complete"]
+    assert target.read_bytes() == b"contents" and not leftovers(drop)
+
+
+def test_cleanup_leaves_another_directory_at_the_write_s_name_alone(tmp_path, monkeypatch):
+    drop = shared(tmp_path / "drop")
+    real_replace = os.replace
+    swapped = []
+
+    def publish_then_swap(*args, **kwargs):   # someone puts another empty directory at its name
+        real_replace(*args, **kwargs)
+        [name] = leftovers(drop)
+        os.rename(drop / name, tmp_path / "ours")
+        (drop / name).mkdir()
+        swapped.append(name)
+    monkeypatch.setattr(fileops.os, "replace", publish_then_swap)
+    assert fileops.write(request_for(drop / "new", overwrite=True))["complete"]
+    assert (drop / swapped[0]).is_dir()
+
+
 def test_under_a_setgid_parent_the_file_takes_the_parent_s_group(tmp_path, service):
     drop = shared(tmp_path / "drop", 0o2775)
     target = drop / "new"
@@ -461,6 +520,86 @@ def test_an_io_error_opening_a_write_leaves_it_to_send_again(tmp_path, service, 
     assert service.send(request_for(target, offset=8))["complete"]
 
 
+@pytest.mark.parametrize("bad", [{"data_b64": "not base64!"}, {"data_b64": b64(b"x" * (fileops.MAX_CHUNK_BYTES + 1))}],
+                         ids=["bad-data", "too-big"])
+def test_a_continuation_refused_before_writing_leaves_the_write_to_go_on(tmp_path, service, bad):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8, **bad))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents"
+
+
+def test_an_io_error_opening_the_target_directory_leaves_the_write_to_go_on(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_open = os.open
+    armed = [True]
+
+    def eio(path, flags, *args, **kwargs):
+        if armed[0] and str(path) == str(tmp_path):
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", eio)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    assert service.send(request_for(target, offset=8))["complete"]
+
+
+def test_a_full_disk_reserving_the_name_without_hard_links_leaves_it_to_send_again(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    fail_link(monkeypatch, errno.EPERM)
+    real_open = os.open
+    armed = [True]
+
+    def full(path, flags, *args, **kwargs):
+        if armed[0] and path == "new" and flags & os.O_CREAT:
+            armed[0] = False
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "open", full)
+    with pytest.raises(fileops.NotWritten):
+        service.send(request_for(target, offset=8))
+    assert service.send(request_for(target, offset=8))["complete"]
+    assert target.read_bytes() == b"contentscontents" and not leftovers(tmp_path)
+
+
+def test_a_replayed_link_that_finds_its_own_file_completes(tmp_path, monkeypatch):
+    real_link = os.link
+
+    def linked_then_exists(*args, **kwargs):   # the first reply was lost; the retry finds the name taken
+        real_link(*args, **kwargs)
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+    monkeypatch.setattr(fileops.os, "link", linked_then_exists)
+    target = tmp_path / "new"
+    assert fileops.write(request_for(target))["complete"]
+    umask = os.umask(0)
+    os.umask(umask)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644 & ~umask and not leftovers(tmp_path)
+
+
+def test_an_error_checking_the_target_before_its_last_mode_is_reported(tmp_path, monkeypatch):
+    real_stat = os.stat
+    linked = []
+    real_link = os.link
+
+    def link(*args, **kwargs):
+        linked.append(True)
+        return real_link(*args, **kwargs)
+
+    def eio(path, *args, **kwargs):
+        if linked and path == "new":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", link)
+    monkeypatch.setattr(fileops.os, "stat", eio)
+    with pytest.raises(fileops.FileOpError, match="published, but couldn't give it its mode"):
+        fileops.write(request_for(tmp_path / "new"))
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
@@ -551,19 +690,20 @@ def test_a_publication_that_can_t_be_confirmed_leaves_the_mode_alone(tmp_path, m
 # -- Modes ----------------------------------------------------------------------------
 
 
-def test_a_replaced_program_lands_runnable(tmp_path, monkeypatch):
+def test_a_replaced_program_can_be_run_the_instant_it_lands(tmp_path, monkeypatch):
     target = tmp_path / "tool"
     target.write_bytes(b"#!/bin/sh\nexit 1\n")
     target.chmod(0o755)
     real_replace = os.replace
-    landed = []
+    ran = []
 
     def replace(*args, **kwargs):
         real_replace(*args, **kwargs)
-        landed.append(stat.S_IMODE(os.stat(target).st_mode))   # what a reader sees at once
+        ran.append(subprocess.run([str(target)]).returncode)   # no ETXTBSY: nothing has it open to write
     monkeypatch.setattr(fileops.os, "replace", replace)
-    assert fileops.write(request_for(target, overwrite=True))["complete"]
-    assert landed == [0o755]
+    request = request_for(target, overwrite=True, data_b64=b64(b"#!/bin/sh\nexit 0\n"))
+    assert fileops.write(request)["complete"]
+    assert ran == [0] and stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
 def test_a_group_writable_target_is_replaced_with_its_mode_and_nothing_after(tmp_path, monkeypatch):

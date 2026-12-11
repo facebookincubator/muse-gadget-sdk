@@ -70,6 +70,7 @@ ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None
 # Writes in progress kept at once (a record each, nothing held open); past
 # that the oldest is let go of.
 _MAX_UPLOADS = 64
+_CLOSE_S = 60.0   # close() waits this long at most for the files to go
 
 
 def _upload_key(path) -> str | None:
@@ -439,11 +440,12 @@ class Executor:
 
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress and remove their files; with
-        ``wait``, until they are removed (60 s at most)."""
+        ``wait``, until they are removed (_CLOSE_S at most)."""
         self.release()
         if not wait:
             return
-        while True:   # those the worker hasn't taken: here
+        deadline = time.monotonic() + _CLOSE_S
+        while time.monotonic() < deadline:   # those the worker hasn't taken: here
             try:
                 upload = self._drops.get_nowait()
             except queue.Empty:
@@ -453,7 +455,8 @@ class Executor:
             finally:
                 self._drops.task_done()
         with self._drops.all_tasks_done:   # and the one it has
-            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks, timeout=60)
+            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks,
+                                                timeout=max(0.0, deadline - time.monotonic()))
 
     def _drop_later(self, uploads: list) -> None:
         """Queue writes let go of for the worker, which removes their files off

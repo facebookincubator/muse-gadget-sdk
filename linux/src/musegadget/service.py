@@ -846,6 +846,7 @@ def run_service(identity: Identity, executor: Executor, sdk_token: str | None = 
             await service.run()
         finally:
             server.close()
+            await asyncio.to_thread(executor.close)   # writes in progress can't go on after a restart
 
     reaper.start_child_reaper()
     with error_report.watch_run(__version__):

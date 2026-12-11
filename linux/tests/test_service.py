@@ -1122,6 +1122,31 @@ def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_the_service_lets_go_of_writes_in_progress_when_it_stops(tmp_path, monkeypatch):
+    closed = []
+
+    class Stub:
+        def close(self):
+            closed.append(True)
+
+    class Server:
+        def close(self):
+            pass
+
+    async def run(self):
+        return None
+
+    async def serve_local(self, path):
+        return Server()
+    monkeypatch.setattr(service_module.Service, "run", run)
+    monkeypatch.setattr(service_module.Service, "serve_local", serve_local)
+    monkeypatch.setattr(service_module.Service, "describe", lambda self: None)
+    monkeypatch.setattr(service_module.reaper, "start_child_reaper", lambda: None)
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    service_module.run_service(Identity("02:00:00:00:00:01"), Stub())
+    assert closed == [True]
+
+
 def test_a_cleanup_that_can_t_start_keeps_the_service_running(tmp_path, monkeypatch, caplog):
     from musegadget import reaper
 

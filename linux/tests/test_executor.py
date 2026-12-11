@@ -509,3 +509,20 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
     for worker in workers:
         worker.join()
     assert most[0] == 1
+
+
+def test_close_waits_no_longer_than_its_bound(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_CLOSE_S", 0.5)
+    real = ex.file_op
+
+    def slow(op, params, *args, **kwargs):
+        if op == "drop":
+            time.sleep(0.4)
+        return real(op, params, *args, **kwargs)
+    for n in range(4):
+        assert ex.run("file.write", chunk(tmp_path / f"f{n}"))["ok"]
+    monkeypatch.setattr(ex, "file_op", slow)
+    started = time.monotonic()
+    ex.close()
+    assert time.monotonic() - started < 1.5   # four removals would take 1.6 s
+    removed(ex)
