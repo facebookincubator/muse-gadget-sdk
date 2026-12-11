@@ -962,7 +962,10 @@ Keep within the session's bounds:
   Muse boards without PSRAM other than the AtomS3 and AI Passport, and the CYD). A larger one ends the whole session,
   which reconnects, and the request with `NOISE_CTRL_REQ_TOO_LARGE`. Ask for
   responses that stay under it: read large files in ranges
-  (`noise_ctrl_req_max_body()` bytes each).
+  (`noise_ctrl_req_max_body()` bytes each). The upgrade declares
+  `max_body_chunk` (`MAX_BODY_CHUNK`: that buffer less a frame's framing and
+  tag), so a server that takes it splits Gadget API replies to fit and fails a
+  Link invoke too large for one; daemon replies aren't split.
 - The callback runs on the session task: copy what you need and return. Do
   slow work, and any request that depends on its result, in a task of your
   own, as `on_ws_command()`'s asynchronous commands do.

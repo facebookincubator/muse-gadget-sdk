@@ -81,15 +81,21 @@ static inline int noise_upgrade_query_escape(const char *in, char *out,
 // vm_id is escaped instead, because it lands in the request target that the
 // edge routes on.
 //
+// max_body_chunk declares the most BodyChunk data one server frame may carry
+// to this device (ClientSession::MaxInboundBodyChunk() of its receive
+// buffers), so the server splits larger body writes instead of sending a frame
+// that would end the session. A server that doesn't know it ignores it.
+//
 // Returns the request length, or -1 if anything is missing, contains CR/LF, or
 // will not fit. Never writes a partial request.
 static inline int noise_upgrade_build_request(const char *path,
                                               const char *vm_id,
                                               const char *host,
                                               const char *token,
+                                              unsigned max_body_chunk,
                                               char *out, size_t out_cap) {
     if (!path || !vm_id || !host || !token || !out) return -1;
-    if (!*vm_id || !*token) return -1;
+    if (!*vm_id || !*token || !max_body_chunk) return -1;
     if (strpbrk(token, "\r\n") || strpbrk(vm_id, "\r\n")) return -1;
     if (strpbrk(host, "\r\n")) return -1;
 
@@ -99,7 +105,7 @@ static inline int noise_upgrade_build_request(const char *path,
     }
 
     int n = snprintf(out, out_cap,
-        "GET %s?vm_id=%s HTTP/1.1\r\n"
+        "GET %s?vm_id=%s&max_body_chunk=%u HTTP/1.1\r\n"
         "Host: %s\r\n"
         "Authorization: Bearer %s\r\n"
         "Upgrade: websocket\r\n"
@@ -107,7 +113,7 @@ static inline int noise_upgrade_build_request(const char *path,
         "Sec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
         "\r\n",
-        path, vm_id_enc, host, token);
+        path, vm_id_enc, max_body_chunk, host, token);
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }

@@ -137,7 +137,7 @@ class NetworkProxy(unittest.TestCase):
             conn = self.tls.wrap_socket(conn, server_side=True)
         with conn:
             head = read_head(conn)
-            self.assertIn(b"GET /v1/noise?vm_id=test-vm HTTP/1.1\r\n", head)
+            self.assertIn(b"GET /v1/noise?vm_id=test-vm&max_body_chunk=12217 HTTP/1.1\r\n", head)
             self.assertIn(b"Authorization: Bearer fake-device-token\r\n", head)
             self.assertNotIn(b"Proxy-Authorization", head)
             conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
