@@ -21,9 +21,11 @@ import types
 
 import pytest
 
-from musegadget import cli, config
+from musegadget import cli, config, identity
 from musegadget import pair as pair_module
 from musegadget.pair import PairOutcome, PairResult, SetupWindow, pair
+
+NAME = identity.Identity("02:00:00:ab:cd:ef").ble_name   # the state fixture's identity
 
 
 class FakeBleServer:
@@ -91,7 +93,7 @@ def test_completed_setup_reports_paired(state, monkeypatch, capsys):
     assert cli.main(["pair", "--timeout", "120"]) == 0
     output = capsys.readouterr()
     assert output.out == ("Setup open for 2 minutes. In the Muse app, add a device\n"
-                          "and choose MuseGadget-ABCDEF.\nPaired.\n")
+                          f"and choose {NAME}.\nPaired.\n")
     assert output.err == ("No SDK token yet. Get one at gadgets.muse.ai and run "
                           "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.\n")
 
@@ -108,7 +110,7 @@ def test_pair_prints_nothing_and_hands_the_setup_window_to_the_caller(state, mon
     windows = []
 
     assert pair(on_open=windows.append, timeout_s=120) == PairResult(PairOutcome.PAIRED)
-    assert windows == [SetupWindow("MuseGadget-ABCDEF", 120, has_sdk_token=False)]
+    assert windows == [SetupWindow(NAME, 120, has_sdk_token=False)]
     (state / config.PAIRING_FILE).write_text('{"access_token": "kept"}')
     assert pair(on_open=windows.append, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
     monkeypatch.setenv(config.SDK_TOKEN_ENV, "not-a-token")

@@ -16,16 +16,21 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+
+import pytest
 
 from musegadget import config, identity
 
 
-def test_names_share_the_suffix():
+@pytest.mark.parametrize("platform,ble_name", [("linux", "MuseGadgetABCDEF"), ("darwin", "MuseGadget-macOS-ABCDEF")])
+def test_names_share_the_suffix(monkeypatch, platform, ble_name):
+    monkeypatch.setattr(sys, "platform", platform)   # a Mac advertises its product code (protocols/README.md)
     ident = identity.Identity("02:00:00:ab:cd:ef")
     assert ident.node_id == "gadget-abcdef"   # not paired: a new pairing's
     assert ident.setup_node_id == "gadget-abcdef"
     assert ident.device_id == "hatch-link:02:00:00:ab:cd:ef"
-    assert ident.ble_name == "MuseGadget-ABCDEF"
+    assert ident.ble_name == ble_name
 
 
 def test_generated_mac_is_locally_administered_unicast():

@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `ble_macos.py` | The same on macOS, through the CoreBluetooth helper app `data/ble_helper.swift` over a Unix socket |
-| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadget-XXXXXX` BLE name |
+| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name (`MuseGadget-macOS-XXXXXX` on a Mac) |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
@@ -192,10 +192,9 @@ never has a command's parameters, output or error message.
 - Community mode only: `pairing_auth: "none"`, epoch 0, policy `confirm_app`.
   A Pi has no button, so the app's own confirmation stands in for it, and BLE
   only advertises while `musegadget pair` runs.
-- The BLE name is `MuseGadget-` plus the last six hex digits of the identity
-  in uppercase, the same digits that end the node id: the protocol's name for
-  a device without a catalog product code (`../protocols/README.md`), as the
-  ESP32 SDK boards advertise it. `get_device_info` must report
+- The BLE name is `MuseGadget` plus the last six hex digits of the identity,
+  with **no hyphen**: the apps compare the text after the prefix with the six
+  hex digits that end the node id. `get_device_info` must report
   `model: "hatch_link"`.
 - Node ids: a new pairing offers `gadget-` and those six digits (lowercase)
   in `get_device_info` and the transcript, and stores the id in
@@ -262,6 +261,8 @@ never has a command's parameters, output or error message.
   about Bluetooth for that app (bundle id `musegadget.ble`, which
   `install.sh --uninstall` resets). Its socket is in a directory only the user
   can enter. The helper only moves bytes: setup and pairing stay in Python.
+- It advertises as `MuseGadget-macOS-XXXXXX`: product code `macOS`, and the
+  node id's six digits (`../protocols/README.md`).
 - It advertises Link setup as the ESP32 does before setup: the setup service
   in the advertisement and the name in the scan response (macOS puts a 128-bit
   service UUID in the advertisement and the name in the scan response itself).

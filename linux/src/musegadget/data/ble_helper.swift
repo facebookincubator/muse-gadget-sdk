@@ -44,6 +44,8 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     var waiting: [CBCentral] = []  // phones that subscribed meanwhile, next in line
     var queue: [Data] = []
     var last = Data()  // what a TX read returns, as with BlueZ
+    // Writes to Python, in order and off the main queue: a slow reader never holds up Bluetooth.
+    let out = DispatchQueue(label: "musegadget.link")
 
     init(name: String, link: FileHandle) {
         self.name = name
@@ -59,11 +61,14 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     }
 
     func send(_ line: String) {
-        do { try link.write(contentsOf: Data((line + "\n").utf8)) } catch { exit(0) }
+        out.async { [link] in
+            do { try link.write(contentsOf: Data((line + "\n").utf8)) } catch { exit(0) }
+        }
     }
 
     func fail(_ what: String, _ error: Error) -> Never {
         send("error \(what) failed: \(error.localizedDescription)")
+        out.sync {}  // the error goes out first
         exit(1)
     }
 
