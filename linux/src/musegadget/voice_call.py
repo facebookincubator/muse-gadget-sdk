@@ -18,8 +18,8 @@ Input is an async iterator of PCM16LE mono 24 kHz frames (up to 960 samples).
 Output implements write(pcm) and flush(), both nonblocking. Buffered outputs
 can return queued bytes from write(), which paces playback and holds the
 half-duplex mic gate until they have played, and discarded bytes from flush()
-for exact flush events; None assumes immediate playback. The WAV and optional sounddevice
-adapters are in voice_audio. No device commands are advertised.
+for exact flush events; None assumes immediate playback. The WAV and optional
+sounddevice adapters are in voice_audio. No device commands are advertised.
 An optional on_event callback receives the reply's lifecycle, transcript and
 accepted audio as VoiceEvent values.
 """
@@ -306,9 +306,7 @@ class VoiceCall:
         self._playing_until = 0.0
         self._written_until = 0.0  # when audio handed to the output ends, by the clock
         self._output_queued = 0  # what the output said it held after the last write
-        self._played_at = 0.0  # when the output was last seen playing
-        self._last_write = 0.0
-        self._wait_until = 0.0  # when playback's current wait for the output ends
+        self._alive_until = 0.0  # the output counts as playing until then
         self._flushes = 0  # counts flushes, so a wait for the output can end on one
         self._activity = time.monotonic()
         self._used = False
@@ -790,26 +788,15 @@ class VoiceCall:
         self._remote_ended = True
         # Keep final speech, but a stalled sink cannot postpone hangup forever:
         # past the time a full queue takes at real time, keep waiting only
-        # while the output is still playing (a device slower than the clock),
+        # while the output counts as playing (a device slower than the clock),
         # and never past twice that.
         start = time.monotonic()
         budget = MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS
         deadline, cap = start + budget, start + 2 * budget
         while self._playback or time.monotonic() < self._playing_until:
             now = time.monotonic()
-            if now >= cap:
+            if now >= cap or (now >= deadline and now > self._alive_until):
                 return
-            if now >= deadline:
-                # While the call still has audio to write: seen playing lately,
-                # or playback is waiting for it to play what it held at a write
-                # that showed it playing. Once it has written it all: seen
-                # playing at its last write.
-                if self._playback:
-                    seen = now if now >= self._wait_until else self._played_at
-                else:
-                    seen = self._last_write
-                if seen - self._played_at > OUTPUT_STALL_SECONDS:
-                    return
             await asyncio.sleep(FRAME_SECONDS)
 
     async def barge_in(self) -> None:
@@ -849,7 +836,7 @@ class VoiceCall:
         self._playing_until = 0
         self._written_until = 0.0
         self._output_queued = 0
-        self._wait_until = 0.0
+        self._alive_until = 0.0
         self._flushes += 1
         error = None
         try:
@@ -982,19 +969,23 @@ class VoiceCall:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
             duration = len(pcm) / (SAMPLE_RATE * 2)
-            now = self._last_write = time.monotonic()
+            now = time.monotonic()
             excess = 0.0
             if counted:
-                # The output says how much it still holds, this frame included.
-                if pending < self._output_queued + len(pcm):
-                    self._played_at = now
+                # The output says how much it still holds, this frame included;
+                # it played since the last write if that grew by less.
+                playing = pending < self._output_queued + len(pcm)
                 self._output_queued = pending
                 queued = min(max(pending, len(pcm)), MAX_PLAYBACK_BYTES)
                 self._written_until = now + queued / (SAMPLE_RATE * 2)
                 excess = max(0, queued - MAX_OUTPUT_LEAD_BYTES) / (SAMPLE_RATE * 2)
             else:
+                playing = True
                 self._written_until = max(self._written_until, now) + duration
-                self._played_at = now
+            if playing:
+                # Seen playing: the end-of-call drain counts it as playing
+                # until what it holds would have played, and a while after.
+                self._alive_until = self._written_until + OUTPUT_STALL_SECONDS
             if audible:
                 # The mic gate waits until everything written has played.
                 self._playing_until = self._written_until + SETTLE_SECONDS
@@ -1006,17 +997,16 @@ class VoiceCall:
                 # Nor ahead of a device that plays slower than the clock: wait
                 # until it has played what it holds beyond the lead.
                 deadline = max(deadline, time.monotonic() + duration + excess)
-            # The end-of-call drain counts this wait as playing only after a
-            # write that showed the output playing.
-            self._wait_until = deadline if self._played_at == now else now
-            # Always yield once; a flush ends the wait, since what it waits
-            # for is gone.
+            # Wait in steps of at most a frame, yielding at least once; a flush
+            # ends the wait, since what it waits for is gone.
             flushes = self._flushes
-            await asyncio.sleep(max(0.0, min(FRAME_SECONDS, deadline - time.monotonic())))
-            while flushes == self._flushes and time.monotonic() < deadline:
-                await asyncio.sleep(min(FRAME_SECONDS, deadline - time.monotonic()))
-            if flushes != self._flushes:
-                deadline = time.monotonic()
+            while True:
+                await asyncio.sleep(max(0.0, min(FRAME_SECONDS, deadline - time.monotonic())))
+                if flushes != self._flushes:
+                    deadline = time.monotonic()
+                    break
+                if time.monotonic() >= deadline:
+                    break
 
     async def _watchdog(self) -> None:
         while True:

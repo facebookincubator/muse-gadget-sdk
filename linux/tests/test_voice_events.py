@@ -618,12 +618,14 @@ class DeviceOutput:
     """A buffered output whose device pulls `frames` frames every `period` s of the fake clock.
 
     write() returns the bytes still queued, as LiveAudio does; `preload` frames
-    are queued before the call writes any.
+    are queued before the call writes any. The CPU stalls for 100 ms inside
+    write number `stall_at`, or just before write number `late_at` (playback
+    wakes late for it).
     """
 
-    def __init__(self, clock, period, frames, stall_at=None, preload=0):
+    def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
-        self.stall_at, self.stalling = stall_at, False
+        self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
         self.next_pull = None
@@ -631,16 +633,21 @@ class DeviceOutput:
         self.call = None
 
     def write(self, pcm):
+        if len(self.writes) + 1 == self.late_at:
+            self.stall()
         self.writes.append(self.clock[0])
         if self.next_pull is None:
             self.next_pull = self.clock[0] + self.period
         self.queued += len(pcm)
         self.most = max(self.most, self.queued)
         if len(self.writes) == self.stall_at:
-            self.stalling = True  # the CPU stalls for 100 ms inside this write
-            self.advance(0.1)
-            self.stalling = False
+            self.stall()
         return self.queued
+
+    def stall(self):
+        self.stalling = True
+        self.advance(0.1)
+        self.stalling = False
 
     def flush(self):
         discarded, self.queued = self.queued, 0
@@ -698,17 +705,18 @@ def device_call(monkeypatch, output):
 
 # The mic gate assumes the device plays what it holds at real time once the
 # reply is written, so it opens early for one far slower (as before).
-@pytest.mark.parametrize("period, frames, stall_at, mic_shut", [
-    (0.04, 1, None, True),
-    (0.16, 4, None, True),
-    (0.04 / 0.9, 1, None, True),
-    (0.1, 1, None, False),
-    (0.04, 1, 20, True),
+@pytest.mark.parametrize("period, frames, stall_at, late_at, mic_shut", [
+    (0.04, 1, None, None, True),
+    (0.16, 4, None, None, True),
+    (0.04 / 0.9, 1, None, None, True),
+    (0.1, 1, None, None, False),
+    (0.04, 1, 20, None, True),
+    (0.04, 1, None, 20, True),
 ], ids=["frame_callbacks", "four_frame_callbacks", "ten_percent_slow_device",
-        "forty_percent_speed_device", "cpu_stall"])
+        "forty_percent_speed_device", "cpu_stall_inside_write", "late_wake_before_write"])
 def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
-        monkeypatch, period, frames, stall_at, mic_shut):
-    output = DeviceOutput([1000.0], period, frames, stall_at)
+        monkeypatch, period, frames, stall_at, late_at, mic_shut):
+    output = DeviceOutput([1000.0], period, frames, stall_at, late_at=late_at)
 
     async def scenario():
         call = device_call(monkeypatch, output)
@@ -731,7 +739,10 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
     if mic_shut:  # the mic stays shut while the device still holds the reply
         assert output.open_mic_pulls == 0
     gaps = [b - a for a, b in zip(output.writes, output.writes[1:])]
-    assert min(gaps) >= voice.FRAME_SECONDS - 1e-9  # no bursts, at the start or after a stall
+    bursts = sum(gap < voice.FRAME_SECONDS - 1e-9 for gap in gaps)
+    # No bursts, at the start or after a stall inside write(); after a late
+    # wake, playback catches up by one frame, written right after the late one.
+    assert bursts == (1 if late_at else 0)
 
 
 def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
@@ -766,8 +777,9 @@ def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
     (1e9, 1, 0, 125, False),
     (1e9, 1, 100, 24, False),
     (1e9, 1, 130, 24, False),
-], ids=["ten_percent_slow_device", "two_thirds_speed_four_frame_pulls", "half_speed_prefilled_output",
-        "stalled_device", "stalled_full_output", "stalled_overfull_output"])
+], ids=["ten_percent_slow_device", "two_thirds_speed_four_frame_pulls",
+        "half_speed_prefilled_output", "stalled_device", "stalled_full_output",
+        "stalled_overfull_output"])
 def test_remote_stop_after_a_reply_plays_it_unless_the_device_stalls(
         monkeypatch, period, frames, preload, reply, plays_all):
     output = DeviceOutput([1000.0], period, frames, preload=preload)

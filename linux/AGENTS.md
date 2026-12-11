@@ -287,11 +287,12 @@ never has a command's parameters, output or error message.
   until the device has played the excess; a flush ends that wait. The mic gate
   holds until what playback wrote has played, at real time. At the end of a
   call the drain goes past the usual 5.2 s only while the output is still
-  playing (seen playing within `OUTPUT_STALL_SECONDS`, or waiting out a lead
-  after a write that showed it playing), never past twice that. Live capture
-  isn't paced: it goes out as it arrives, so what `LiveAudio` buffered during
-  a stall (at most eight frames) goes back to back. Queued wake-word capture
-  (`backlog_bytes`) keeps its own catch-up pacing.
+  playing: after a write that showed it playing, until what it then held would
+  have played at real time, plus `OUTPUT_STALL_SECONDS`; never past twice the
+  usual. Live capture isn't paced: it goes out as it arrives, so what
+  `LiveAudio` buffered during a stall (at most eight frames) goes back to
+  back. Queued wake-word capture (`backlog_bytes`) keeps its own catch-up
+  pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
