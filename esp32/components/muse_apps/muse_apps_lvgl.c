@@ -866,6 +866,16 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     if ((f->flags & LF_TEXT) && o) {
         muse_apps_text_fit(o);   /* a label's whole text, without the dots LVGL put in it */
     }
+    if (f->fn == (void *)lv_textarea_add_char) {
+        /* LVGL inserts c's bytes up to their NUL, but compares the whole value with a line break: the
+         * bytes it inserts, as the one value both read. */
+        uint8_t b[4];
+        memcpy(b, &a[1].u, 4);
+        for (int i = 1; i < 4; i++) {
+            b[i] = b[i - 1] ? b[i] : 0;
+        }
+        memcpy(&a[1].u, b, 4);
+    }
     const char *now = (f->flags & LF_GROW) ? grow_text(o) : NULL;
     if (now && !utf8_ok(now)) {   /* LVGL would insert past its end */
         fail(inst, f, "the text it adds to isn't whole UTF-8 characters");

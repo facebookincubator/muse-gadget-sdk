@@ -674,10 +674,24 @@ int main(void)
         }
         assert(gadget_ui_delete(NULL, h) == 0);
     }
-    int32_t emptied = make(GADGET_W_DROPDOWN);   /* its options cleared, LVGL keeps the index selected */
-    assert(gadget_ui_set_text(NULL, emptied, GADGET_P_OPTIONS, "a\nb") == 0 && gadget_ui_set(NULL, emptied, GADGET_P_SELECTED, 1) == 0);
+    /* An emptied dropdown has nothing ui_set takes; animating its selection, an app written before 1.4
+     * skips the steps it can't take and lands on its option once there are some again, as it always did. A
+     * 1.4 app hears it stopped. */
+    int32_t emptied = make(GADGET_W_DROPDOWN);
+    assert(gadget_ui_on(NULL, emptied, GADGET_UI_ANIM_DONE) == 0);
     lv_dropdown_clear_options(muse_apps_ui_obj(emptied));
-    assert(gadget_ui_get(NULL, emptied, GADGET_P_SELECTED) == GADGET_UI_INVALID);
+    s_api_minor = 3;
+    assert(gadget_ui_animate(NULL, emptied, GADGET_P_SELECTED, 1, 100, GADGET_EASE_LINEAR) == 0);
+    assert(gadget_ui_set_text(NULL, emptied, GADGET_P_OPTIONS, "a\nb") == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, emptied, GADGET_P_SELECTED) == 1);
+    s_api_minor = 4;
+    lv_dropdown_clear_options(muse_apps_ui_obj(emptied));
+    s_posts = 0;
+    assert(gadget_ui_animate(NULL, emptied, GADGET_P_SELECTED, 1, 100, GADGET_EASE_LINEAR) == 0);
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_FAILED);
     assert(gadget_ui_delete(NULL, emptied) == 0);
     int32_t zoom = make(GADGET_W_IMAGE);
     assert(gadget_ui_on(NULL, zoom, GADGET_UI_ANIM_DONE) == 0);

@@ -1379,10 +1379,7 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
         if (t == GADGET_W_ROLLER) {
             *out = (int32_t)lv_roller_get_selected(o);
         } else if (t == GADGET_W_DROPDOWN) {
-            if (!lv_dropdown_get_option_count(o)) {
-                return GADGET_ERR_ARG;   /* none to select: LVGL keeps the index of one cleared */
-            }
-            *out = (int32_t)lv_dropdown_get_selected(o);
+            *out = (int32_t)lv_dropdown_get_selected(o);   /* emptied, the index LVGL kept */
         } else {
             return GADGET_ERR_UNSUPPORTED;
         }

@@ -2260,6 +2260,23 @@ int main(void)
         assert(strlen(lv_textarea_get_text(muse_apps_ui_obj(tmax))) == 4096);
         call("lv_obj_delete", 1, tmax);
         assert(s_charged == base);
+
+        /* A line break with bytes after its NUL is still one: a one-line field at 4096 bytes, with room for
+         * more characters, takes none. */
+        int32_t tline = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_one_line", 2, tline, 1);
+        call("lv_textarea_set_max_length", 2, tline, 4096);
+        for (int i = 0; i < 2048; i++) {
+            memcpy(s_mem + 48000 + 2 * i, "\xc3\xa9", 2);   /* é: 4096 bytes, 2048 characters */
+        }
+        s_mem[52096] = '\0';
+        call("lv_textarea_set_text", 2, tline, 48000);
+        expect_ok();
+        call("lv_textarea_add_char", 2, tline, '\n' | (0x41u << 16));
+        expect_ok();
+        assert(strlen(lv_textarea_get_text(muse_apps_ui_obj(tline))) == 4096);
+        call("lv_obj_delete", 1, tline);
+        assert(s_charged == base);
     }
 
     /* ---- lvgl.capabilities.json, as app.api serves it ---- */
