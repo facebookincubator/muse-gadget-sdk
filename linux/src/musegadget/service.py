@@ -272,8 +272,9 @@ class Service:
                 return
             if outcome is Outcome.UNPAIRED:
                 await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
-                self._rejected = pairing
-                forget_owner_of(pairing)
+                if self._rejected is not pairing:   # not cleaned up already, as the session ended
+                    self._rejected = pairing
+                    forget_owner_of(pairing)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S

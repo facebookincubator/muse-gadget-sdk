@@ -314,6 +314,8 @@ def _reopen(parent: int, info, record: object) -> tuple:
         if (_identity(made) != record["file"] or made.st_uid != os.geteuid() or not stat.S_ISREG(made.st_mode)
                 or made.st_nlink != 1):
             raise FileOpError(NO_WRITE)
+        if made.st_mode & 0o022:   # made writable by others meanwhile: not trusted to be only this write's
+            raise FileOpError("the write's file was opened to other accounts; start the write again at offset 0")
         return directory, fd
     except BaseException as exc:
         for held in (fd, directory):
@@ -406,8 +408,8 @@ def _aliases(parent: int, info, tail: str, variants: object, publishing: bool) -
     filesystem takes for ``tail``: in this directory, the same entry, whatever
     it folds (case, Unicode forms, short names). An equal inode is the same
     entry only while it has one link (two links may be two names). What can't
-    be told counts when publishing, if the names match ignoring case, and
-    never at a start; nothing at the name yet can't be compared."""
+    be told counts if the names match ignoring case; at a start, nothing at
+    the name yet can't be compared."""
     if not isinstance(variants, list):
         return []
     names = [item[1] for item in variants
@@ -438,7 +440,7 @@ def _aliases(parent: int, info, tail: str, variants: object, publishing: bool) -
                     same = False
                 elif target.st_nlink == 1:
                     same = True
-        if same or (same is None and publishing and caseless(name) == caseless(tail)):
+        if same or (same is None and caseless(name) == caseless(tail)):
             found.append(name)
     return found
 
@@ -530,12 +532,15 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         except OSError:
             left = True
     if mode != early:
-        try:   # only while the target still is this file: a consumer may have moved it and set its own
+        # While the target still is this file, or its mode is still the one
+        # set here: a consumer may have moved it, and set its own (left alone).
+        try:
             try:
                 named = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
             except FileNotFoundError:
                 named = None
-            if named == _identity(os.fstat(fd)):
+            info = os.fstat(fd)
+            if named == _identity(info) or stat.S_IMODE(info.st_mode) == early:
                 os.fchmod(fd, mode)
         except OSError as exc:
             raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record, left) \

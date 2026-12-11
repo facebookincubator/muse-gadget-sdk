@@ -977,16 +977,19 @@ def test_a_read_whose_child_said_nothing_returns_no_internal_mark(ex, tmp_path, 
     assert not result["ok"] and not [k for k in result if k.startswith("_")]
 
 
-def test_hard_linked_names_in_another_case_stay_independent_writes(ex, tmp_path):
-    # Two entries, one inode: not one name the filesystem folds.
+def test_a_restart_that_can_t_be_told_apart_refuses_the_stale_final_chunk(ex, tmp_path):
+    # Report.txt and report.txt are one inode with two links: whether they are
+    # one entry can't be told, so the restart under the other case retires the
+    # old write (on a case-sensitive directory, two hard-linked names that
+    # differ only in case become one write: a known limit).
     _case_sensitive(tmp_path)
     (tmp_path / "report.txt").write_bytes(b"there")
     os.link(tmp_path / "report.txt", tmp_path / "Report.txt")
     assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]
-    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"N"))["ok"]
-    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
-    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"EW", offset=1, final=True))["ok"]
-    assert (tmp_path / "Report.txt").read_bytes() == b"old" and (tmp_path / "report.txt").read_bytes() == b"NEW"
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"NEW"))["ok"]   # restarted
+    assert not ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))["ok"]
+    assert ex.run("file.write", chunk(tmp_path / "report.txt", b"!", offset=3, final=True))["ok"]
+    assert (tmp_path / "report.txt").read_bytes() == b"NEW!"
 
 
 def test_every_other_write_is_asked_about_whatever_its_name(ex, tmp_path, monkeypatch):

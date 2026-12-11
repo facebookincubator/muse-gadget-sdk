@@ -1257,10 +1257,49 @@ def test_without_overwrite_a_file_a_consumer_moved_keeps_its_mode(tmp_path, monk
     def consumed(*args, **kwargs):
         real_link(*args, **kwargs)
         os.rename(target, archive)
-        os.chmod(archive, 0o600)
+        os.chmod(archive, 0o640)   # its own mode
     monkeypatch.setattr(fileops.os, "link", consumed)
     assert fileops.write(request_for(target))["complete"]
-    assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o640
+
+
+def test_without_overwrite_a_file_moved_before_its_mode_still_gets_it(tmp_path, monkeypatch, umask022):
+    target = tmp_path / "out"
+    archive = tmp_path / "taken"
+    real_link = os.link
+
+    def consumed(*args, **kwargs):   # a consumer takes it at once, mode untouched
+        real_link(*args, **kwargs)
+        os.rename(target, archive)
+    monkeypatch.setattr(fileops.os, "link", consumed)
+    assert fileops.write(request_for(target))["complete"]
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o644
+
+
+def test_a_write_s_file_opened_to_other_accounts_is_given_up(tmp_path, service):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    [name] = leftovers(tmp_path)
+    (tmp_path / name).chmod(0o666)
+    with pytest.raises(fileops.FileOpError) as raised:
+        service.send(request_for(target, offset=8))
+    assert not isinstance(raised.value, fileops.NotWritten) and not target.exists()
+
+
+def test_a_start_that_can_t_tell_counts_a_write_of_the_name_in_another_case(tmp_path, monkeypatch):
+    # A case-insensitive directory whose existing target has another link: the
+    # inode can't say whether Report.txt is the same entry, so it counts.
+    (tmp_path / "report.txt").write_bytes(b"there")
+    os.link(tmp_path / "report.txt", tmp_path / "backup")
+    real_stat = os.stat
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+
+    def case_insensitive(path, *args, **kwargs):
+        return real_stat("report.txt" if path == "Report.txt" else path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", case_insensitive)
+    result = fileops.write({**request_for(tmp_path / "report.txt", final=False),
+                            fileops.VARIANTS: [[here, "Report.txt"], [here, "backup"]]})
+    assert result[fileops.ALIASES] == ["Report.txt"]
 
 
 def test_an_error_reading_the_replaced_file_s_mode_that_may_pass_is_retried(tmp_path, service, monkeypatch):

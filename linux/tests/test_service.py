@@ -1712,6 +1712,39 @@ def test_a_revoked_pairing_left_on_disk_is_cleaned_up_again_without_the_token_wa
     assert sleeps == [service_module.UNPAIRED_POLL_S]
 
 
+def test_a_remote_unpair_is_cleaned_up_once(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            self.kwargs["on_unpaired"]()
+            return Outcome.UNPAIRED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert config.load_json(config.PAIRING_FILE) is None
+    assert "paired again meanwhile" not in caplog.text
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)
