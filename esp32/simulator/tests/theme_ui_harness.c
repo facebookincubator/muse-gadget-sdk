@@ -26,7 +26,12 @@ static uint32_t color(lv_obj_t *obj) {return lv_color_to_u32(lv_obj_get_style_bg
 int main(void) {
     sim_time_reset();sim_services_reset();lv_init();muse_state_init();muse_board=sim_board_get();
     assert(muse_ui_start()==ESP_OK);muse_state_set_asleep(false);muse_state_set_mode(MUSE_MODE_IDLE);
+    assert(muse_theme_mode()==(muse_board->oled?MUSE_THEME_DARK:MUSE_THEME_AUTO));
     frame_tick(NULL);assert(color(s_face)==0);
+    if(muse_board->oled) {
+        muse_theme_set_hint(true,0xffffff);frame_tick(NULL);assert(color(s_face)==0); /* OLED default Dark overrides hint */
+        muse_theme_set_hint(false,0);frame_tick(NULL);
+    }
     muse_theme_request_mode(MUSE_THEME_LIGHT);frame_tick(NULL);
     assert(color(s_face)==0xffffff && color(lv_screen_active())==0xffffff);
     assert(color(s_cover)==0); /* sleep stays physically dark */
@@ -51,5 +56,5 @@ int main(void) {
     muse_theme_set_hint(false,0);frame_tick(NULL);assert(color(s_face)==0);
     muse_state_set_asleep(true);frame_tick(NULL);assert(color(s_cover)==0);
     muse_state_set_asleep(false);frame_tick(NULL);
-    lv_deinit();puts("PASS theme: independent UI, live palette, override, backdrop, bounded styles, sleep");
+    lv_deinit();puts("PASS theme: independent UI, live palette, override, backdrop, bounded styles, sleep, panel default");
 }

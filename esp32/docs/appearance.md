@@ -25,11 +25,18 @@ The `devices/sdkconfig.muse-ui-theme` fragment enables it after a full-UI board
 overlay. CI builds a Waveshare 1.75C profile with this fragment and no avatar
 extension, in addition to the existing profiles where the option is off.
 
-The choices are Automatic, Dark, and Light. Automatic is the upgrade default;
-without a content hint it uses the original dark appearance. Explicit Dark or
-Light overrides every hint. The preference persists in the `ui_theme_v1` NVS
-key. An internal-stack worker saves it outside the LVGL task, coalesces rapid
-changes, and rolls the requested setting back if the write fails.
+The choices are Automatic, Dark, and Light. A unit that has never chosen one
+uses its panel's default: Dark on OLED panels (boards whose `muse_board_t` sets
+`oled`), Automatic on LCD panels. Choosing any mode, including the current
+default, saves it, and a stored choice is kept. Without a content hint,
+Automatic uses the original dark appearance. Dark or Light overrides every hint.
+With avatar synchronization enabled and a light-backdrop personal avatar, an
+unchosen OLED unit therefore stays Dark (showing a light avatar tile on black)
+until Automatic or Light is chosen.
+The preference persists in the `ui_theme_v1` NVS key. An internal-stack worker
+saves it outside the LVGL task, coalesces rapid changes, and rolls the requested
+setting back in RAM if the write fails (with best-effort removal of `ui_theme_v1`
+after a failed first write).
 
 Native home controls, Settings, text entry/keypad, option sheets, latest reply,
 and system menus share semantic color styles. A palette change updates those

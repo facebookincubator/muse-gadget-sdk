@@ -16,6 +16,8 @@
 
 #include "muse_theme_lvgl.h"
 #if CONFIG_MUSE_UI_THEME
+#include "muse_board.h"
+#include "muse_settings.h"
 /* LVGL 9.6 is pinned by this SDK; as in the image decoder, use its private
  * object layout to replace only styles this module owns. User data, app
  * styles, local geometry, and input state remain untouched. */
@@ -104,7 +106,11 @@ bool muse_theme_lvgl_tick(void) {
     for(entry_t *e=s_styles;e;e=e->next) {update(e);lv_obj_report_style_change(&e->style);}
     return true;
 }
-void muse_theme_lvgl_init(void) {muse_theme_start();muse_theme_lvgl_tick();}
+void muse_theme_lvgl_init(void) {
+    /* Never chosen: Dark on a self-lit panel, Automatic on an LCD. */
+    muse_settings_set_theme_default(muse_board && muse_board->oled ? MUSE_THEME_DARK : MUSE_THEME_AUTO);
+    muse_theme_start();muse_theme_lvgl_tick();
+}
 void muse_theme_set_style_bg_color(lv_obj_t *o,lv_color_t c,lv_style_selector_t s) {bind(o,LV_STYLE_BG_COLOR,c,s);}
 void muse_theme_set_style_text_color(lv_obj_t *o,lv_color_t c,lv_style_selector_t s) {bind(o,LV_STYLE_TEXT_COLOR,c,s);}
 void muse_theme_set_style_arc_color(lv_obj_t *o,lv_color_t c,lv_style_selector_t s) {bind(o,LV_STYLE_ARC_COLOR,c,s);}

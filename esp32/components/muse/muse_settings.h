@@ -96,8 +96,11 @@ esp_err_t muse_settings_set_avatar_source(muse_avatar_source_t source);
 #endif
 
 #if CONFIG_MUSE_UI_THEME
+/* The stored choice, or the panel's default while none is stored. */
 muse_theme_mode_t muse_settings_theme(void);
 esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
+/* The appearance a unit that never chose one uses: Dark on OLED panels, Automatic otherwise (muse_theme_lvgl.c). */
+void muse_settings_set_theme_default(muse_theme_mode_t mode);
 #endif
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
