@@ -248,6 +248,18 @@ menu "Muse"
             bool "Seeed XIAO ESP32-S3 1.47 Touch Display (PDM mic, no speaker)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_205
+            bool "Seeed XIAO AMOLED Display, 2.05\" 368x448 module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_175
+            bool "Seeed XIAO AMOLED Display, 1.75\" 466x466 round module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_216
+            bool "Seeed XIAO AMOLED Display, 2.16\" 480x480 square module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_M5STACK_CORES3
             bool "M5Stack CoreS3 (ESP32-S3, 320x240 touch LCD, speaker and microphones)"
             depends on IDF_TARGET_ESP32S3
@@ -400,6 +412,9 @@ menu "Muse"
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
         default "seeed_wio_tracker_l2" if MUSE_BOARD_SEEED_WIO_TRACKER_L2
         default "seeed_xiao_s3_147" if MUSE_BOARD_SEEED_XIAO_S3_147
+        default "seeed_xiao_amoled_205" if MUSE_BOARD_SEEED_XIAO_AMOLED_205
+        default "seeed_xiao_amoled_175" if MUSE_BOARD_SEEED_XIAO_AMOLED_175
+        default "seeed_xiao_amoled_216" if MUSE_BOARD_SEEED_XIAO_AMOLED_216
         default "m5stack_cores3" if MUSE_BOARD_M5STACK_CORES3
         default "m5stack_cores3lite" if MUSE_BOARD_M5STACK_CORES3LITE
         default "m5stack_stackchan" if MUSE_BOARD_M5STACK_STACKCHAN

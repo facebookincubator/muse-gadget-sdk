@@ -79,6 +79,7 @@ export const STRINGS = Object.freeze({
     "token.writeTimeout": "The serial write stalled. Unplug the gadget to release the port, then plug it back in and retry.",
     "version.writeTimeout": "The serial write stalled. Unplug the gadget to release the port, then plug it back in and retry.",
     "token.noAnswer": "The gadget didn't answer. Check it runs firmware from this page and you picked its console port. If it still doesn't answer, unplug it, plug it back in and try again.",
+    "token.noAnswerTryOther": "The gadget didn't answer on this port. Some boards, such as the SenseCAP Watcher, show two serial ports with the same name: press Send token to gadget again and pick the other one (usually the higher-numbered). If neither answers, unplug the gadget, plug it back in and try again.",
 
     "already.summary": "Already installed? Send your token or check the version",
     "already.note": "For a gadget running firmware from this page. Pick its port when asked.",
@@ -237,6 +238,7 @@ export const STRINGS = Object.freeze({
     "token.writeTimeout": "シリアル書き込みが止まりました。実機のUSBを抜いてポートを解放し、挿し直してからやり直してください。",
     "version.writeTimeout": "シリアル書き込みが止まりました。実機のUSBを抜いてポートを解放し、挿し直してからやり直してください。",
     "token.noAnswer": "実機から応答がありませんでした。このページのファームウェアが動作していること、またコンソールポートを選択したことを確認してください。それでも応答しない場合は、USBを抜き差ししてやり直してください。",
+    "token.noAnswerTryOther": "このポートでは実機から応答がありませんでした。SenseCAP Watcher など一部のボードには同じ名前のシリアルポートが2つあります。「実機にトークンを送信」をもう一度押して、もう一方のポート（通常は番号が大きい方）を選んでください。どちらも応答しない場合は、実機を抜き差ししてからやり直してください。",
 
     "already.summary": "インストール済みの場合：実機にトークンを送信、またはバージョンを確認",
     "already.note": "このページのファームウェアが動作している実機向けです。求められたら対象のポートを選択してください。",

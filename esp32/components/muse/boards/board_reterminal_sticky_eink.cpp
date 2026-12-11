@@ -74,18 +74,30 @@ static uint8_t *s_presented_frame;
 static bool s_presented_valid;
 static int s_fast_count;
 static StickySettling s_settling;
+static bool s_is_ssd2677;
 static constexpr int CLEAN_EVERY = 120;
 static constexpr unsigned DRIVES = 5;   // short pulses that take a changed pixel all the way
 
 static void sticky_begin(void *display)
 {
     s_panel = static_cast<EInkDisplay *>(display);
+    heap_caps_free(s_presented_frame);
+    s_presented_frame = nullptr;
+    heap_caps_free(s_settling.cycles);
+    heap_caps_free(s_settling.baseline);
+    s_settling = {};
+    s_presented_valid = false;
+    s_fast_count = 0;
+
+    const char *ctrl = s_panel->getControllerName();
+    s_is_ssd2677 = ctrl && strcmp(ctrl, "SSD2677") == 0;
+
     /* All retained state is optional; allocation failure uses factory refresh. */
-    s_presented_frame = (uint8_t *)heap_caps_malloc(
-        (size_t)s_panel->getDisplayWidthBytes() * s_panel->getDisplayHeight(), MALLOC_CAP_SPIRAM);
+    const size_t bytes = (size_t)s_panel->getDisplayWidthBytes() * s_panel->getDisplayHeight();
+    s_presented_frame = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
     if (!s_presented_frame) ESP_LOGW(TAG, "no PSRAM for presented frame; windowed refresh disabled");
-    if (s_presented_frame) {
-        s_settling.bytes = (size_t)s_panel->getDisplayWidthBytes() * s_panel->getDisplayHeight();
+    if (s_presented_frame && !s_is_ssd2677) {
+        s_settling.bytes = bytes;
         s_settling.cycles = (uint8_t *)heap_caps_calloc(s_settling.bytes * 8, 1, MALLOC_CAP_SPIRAM);
         s_settling.baseline = (uint8_t *)heap_caps_malloc(s_settling.bytes, MALLOC_CAP_SPIRAM);
         if (!s_settling.ready()) {
@@ -126,6 +138,36 @@ static RefreshWindow refresh_window(const uint8_t *shown, const uint8_t *next, i
 
 static void sticky_present(bool force_clean)
 {
+    if (s_is_ssd2677) {
+        const size_t bytes = (size_t)s_panel->getDisplayWidthBytes() * s_panel->getDisplayHeight();
+        const uint8_t *frame = s_panel->getFrameBuffer();
+        bool clean = force_clean;
+        if (s_presented_frame) {
+            bool changed = !s_presented_valid || memcmp(s_presented_frame, frame, bytes) != 0;
+            clean = clean || !s_presented_valid;
+            if (!clean && !changed) return;
+            if (!clean && ++s_fast_count >= CLEAN_EVERY) clean = true;
+        } else {
+            clean = clean || ++s_fast_count >= 30;
+        }
+        int64_t t = esp_timer_get_time();
+        s_panel->setCustomLUT(false);
+        if (clean) {
+            // Sticky's 0xEE full pass clears ghosting cleanly, followed by a fast
+            // white-to-black ink reinforcement pass before powering the rails off.
+            s_panel->displayBuffer(EInkDisplay::FULL_REFRESH, false);
+            s_panel->displayGrayscaleBase(EInkDisplay::FAST_REFRESH, true);
+            s_fast_count = 0;
+        } else {
+            s_panel->displayBuffer(EInkDisplay::FAST_REFRESH, true);
+        }
+        if (s_presented_frame) {
+            memcpy(s_presented_frame, frame, bytes);
+            s_presented_valid = true;
+        }
+        ESP_LOGD(TAG, "%s refresh %d ms", clean ? "full" : "fast", (int)((esp_timer_get_time() - t) / 1000));
+        return;
+    }
     if (!s_settling.ready()) {
         // Match the original full-buffer FAST path and cleanup cadence when
         // optional retained state is unavailable, including duplicate calls.

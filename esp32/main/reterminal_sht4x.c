@@ -142,6 +142,21 @@ static const char *TAG = "link.sht4x";
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static reading_t s_readings[SENSOR_COUNT];
+
+// Latest ambient temperature for other modules (the e-paper waveform pick);
+// false when the sensor is missing or its last reading is stale.
+bool reterminal_sht4x_temperature_c(float *temp_c) {
+    if (!temp_c) return false;
+    bool ok = false;
+    taskENTER_CRITICAL(&s_lock);
+    const reading_t *r = &s_readings[SENSOR_TEMPERATURE];
+    if (r->valid && esp_timer_get_time() - r->at_us <= STALE_US) {
+        *temp_c = r->value;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&s_lock);
+    return ok;
+}
 static i2c_master_dev_handle_t s_dev = NULL;
 
 // Board heat warms the onboard sensor; Kconfig offset, tenths of a C.

@@ -43,7 +43,7 @@ dependencies:
   # The device string is always defined, including on non-e-ink builds.
   freeink-sdk:
     git: https://github.com/Free-Ink/freeink-sdk.git
-    version: 2c047df7792cedece1191503793f18f5d8f1c695
+    version: fe8d01fd4ceaa18fa60f9eed5d2577f25d7103d8
     rules:
       - if: "$CONFIG{MUSE_FREEINK_DEVICE} != \"\""
   # Only fetched/linked for boards with a BMI270 and an enabled capability registry.
@@ -69,7 +69,7 @@ dependencies:
   espressif/esp_lvgl_adapter:
     version: "0.6.4"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} in [\"dfrobot_unihiker_k10\", \"ostb_echoear_2st\", \"esp_vocat_1_2\", \"waveshare_s3_175c\", \"waveshare_s3_175\", \"waveshare_s3_18\", \"waveshare_s3_216\", \"waveshare_s3_206\", \"waveshare_s3_185b\", \"waveshare_s3_185c\", \"waveshare_s3_143\", \"waveshare_s3_146\", \"lilygo_s3_amoled_175\", \"lilygo_t_embed_cc1101\", \"aipi\", \"atk_dnesp32s3_box\", \"atk_dnesp32s3_box2\", \"m5stack_cardputer_adv\", \"m5stack_atoms3\", \"sensecap_watcher\", \"m5stack_sticks3\", \"crowpanel_advance_43\", \"m5stack_stickc_plus2\", \"m5stack_stopwatch\", \"m5stack_triviapod\", \"seeed_wio_tracker_l2\", \"seeed_xiao_s3_147\", \"fnk0104b\", \"vn_s3_183\", \"ai_passport\", \"waveshare_s3_lcd128\", \"spotpear_esp32_ai_128\", \"esp_mosaico\", \"waveshare_p4_lcd35\", \"deotaland_rorolee\", \"waveshare_s3_lcd19\", \"waveshare_s3_143c\", \"viewe_smartring_plus\", \"waveshare_s3_lcd_35\", \"waveshare_c6_18\", \"opengnd_sku01\"]"
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"dfrobot_unihiker_k10\", \"ostb_echoear_2st\", \"esp_vocat_1_2\", \"waveshare_s3_175c\", \"waveshare_s3_175\", \"waveshare_s3_18\", \"waveshare_s3_216\", \"waveshare_s3_206\", \"waveshare_s3_185b\", \"waveshare_s3_185c\", \"waveshare_s3_143\", \"waveshare_s3_146\", \"lilygo_s3_amoled_175\", \"lilygo_t_embed_cc1101\", \"aipi\", \"atk_dnesp32s3_box\", \"atk_dnesp32s3_box2\", \"m5stack_cardputer_adv\", \"m5stack_atoms3\", \"sensecap_watcher\", \"m5stack_sticks3\", \"crowpanel_advance_43\", \"m5stack_stickc_plus2\", \"m5stack_stopwatch\", \"m5stack_triviapod\", \"seeed_wio_tracker_l2\", \"seeed_xiao_s3_147\", \"seeed_xiao_amoled_205\", \"seeed_xiao_amoled_175\", \"seeed_xiao_amoled_216\", \"fnk0104b\", \"vn_s3_183\", \"ai_passport\", \"waveshare_s3_lcd128\", \"spotpear_esp32_ai_128\", \"esp_mosaico\", \"waveshare_p4_lcd35\", \"deotaland_rorolee\", \"waveshare_s3_lcd19\", \"waveshare_s3_143c\", \"viewe_smartring_plus\", \"waveshare_s3_lcd_35\", \"waveshare_c6_18\", \"opengnd_sku01\"]"
   espressif/esp_lcd_ili9341:
     version: "^2.1.0"
     rules:
@@ -125,7 +125,7 @@ dependencies:
   espressif/esp_lcd_co5300:
     version: "^2.2.0"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} in [\"m5stack_stopwatch\", \"m5stack_triviapod\", \"esp_mosaico\", \"waveshare_s3_143\", \"lilygo_s3_amoled_175\"]"
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"m5stack_stopwatch\", \"m5stack_triviapod\", \"esp_mosaico\", \"waveshare_s3_143\", \"lilygo_s3_amoled_175\", \"seeed_xiao_amoled_205\", \"seeed_xiao_amoled_175\", \"seeed_xiao_amoled_216\"]"
   espressif/esp_lcd_touch_ft5x06:
     version: "^1.0.6"
     rules:
@@ -137,7 +137,7 @@ dependencies:
   espressif/esp_lcd_touch_cst9220:
     version: "^0.1"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} == \"esp_mosaico\""
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"esp_mosaico\", \"seeed_xiao_amoled_216\"]"
   # The Mosaico's BQ27220 keeps its battery profile in RAM: programmed at boot,
   # as Espressif's BSP does (board_esp_mosaico.c, gauge_task).
   espressif/bq27220:

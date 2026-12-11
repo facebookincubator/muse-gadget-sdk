@@ -49,7 +49,7 @@ class _CompiledFixture(unittest.TestCase):
         result = subprocess.run(
             [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17", "-Wall", "-Wextra", "-Werror",
              "-UNDEBUG", "-pthread", "-g", *sanitizer_flags("-fno-sanitize-recover=all"),
-             "-I", str(out), "-I", str(EINK), "-I", str(ui / "include"),
+             "-I", str(out), "-I", str(EINK), "-isystem", str(ui / "include"),
              str(ROOT / "tests" / harness), str(ui / "src/FreeInkUI.cpp"), "-o", str(cls.binary)],
             capture_output=True, text=True, timeout=120,
         )

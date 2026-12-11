@@ -123,6 +123,9 @@ BOARDS = {
     "M5Stack StopWatch": "stopwatch",
     "M5Stack TriviaPOD": "triviapod",
     "Seeed XIAO ESP32-S3 1.47 Touch Display": "xiao147",
+    "Seeed XIAO AMOLED 2.05": "xiao-amoled-205",
+    "Seeed XIAO AMOLED 1.75": "xiao-amoled-175",
+    "Seeed XIAO AMOLED 2.16": "xiao-amoled-216",
     "M5Stack CoreS3": "cores3",
     "M5Stack CoreS3 Lite": "cores3lite",
     "M5Stack Stack-Chan": "stackchan",
@@ -145,7 +148,7 @@ BOARDS = {
 }
 # Keep the existing keys for saved avatar builds and flash history.
 BOARD_ALIASES = {"ostb-echoear-2st": "echoear"}
-CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
+CHAT_BOARDS = ("k10", "s3", "s3n", "s3-18", "s3-216", "s3-206", "rlcd42", "185b", "185c", "143c", "143", "146", "lilygo175", "tembed-cc1101", "aipi", "atk-box", "atk-box2", "box3", "sticks3", "watcher", "stopwatch", "triviapod", "l2", "xiao147", "xiao-amoled-205", "xiao-amoled-175", "xiao-amoled-216", "cores3", "cores3lite", "stackchan", "crowpanel-43", "core2", "fnk0104b", "jc3248w535", "lcd7", "lcd128", "lcd349", "spotpear", "vn183", "echoear", "esp-vocat-1.2", "p4lcd35", "rorolee", "lcd19", "smartring-plus", "s3lcd35", "wg1200", "opengnd-sku01")
 # A board.sh case line: alias) profile=...; ...;;
 BOARD_LINE = re.compile(r"^\s*([\w.-]+)\)\s+profile=([\w.-]+);([^\n]*?);;", re.M)
 

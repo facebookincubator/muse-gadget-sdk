@@ -110,3 +110,23 @@ export async function sendSdkToken(port, token, { timeoutMs = 25000, retryMs = 3
   if (answer) throw new LocalizedError("token.storeFailed", { answer });
   throw new LocalizedError("token.noAnswer");
 }
+
+// Sends the token over `port`, then over each of `alternates` while the
+// gadget stays silent: a multi-channel USB bridge (the SenseCAP Watcher's
+// CH342) shows ports with the same VID:PID, and only one is the console.
+export async function sendSdkTokenAcrossPorts(port, alternates, token, { onSilent = () => {}, ...options } = {}) {
+  const candidates = [port, ...(alternates ?? [])];
+  let lastError;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    try {
+      await sendSdkToken(candidate, token, options);
+      return candidate;
+    } catch (e) {
+      if (e?.i18n?.key !== "token.noAnswer") throw e;
+      lastError = e;
+      if (i + 1 < candidates.length) onSilent(candidate);
+    }
+  }
+  throw lastError;
+}

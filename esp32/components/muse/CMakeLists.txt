@@ -273,6 +273,10 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_seeed_wio_tracker_l2.c")
     elseif(CONFIG_MUSE_BOARD_SEEED_XIAO_S3_147)
         list(APPEND srcs "boards/board_seeed_xiao_s3_147.c")
+    elseif(CONFIG_MUSE_BOARD_SEEED_XIAO_AMOLED_205 OR CONFIG_MUSE_BOARD_SEEED_XIAO_AMOLED_175 OR
+           CONFIG_MUSE_BOARD_SEEED_XIAO_AMOLED_216)
+        # One driver: the modules differ in their panel (the file's LCD_* block).
+        list(APPEND srcs "boards/board_seeed_xiao_amoled.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORES3 OR CONFIG_MUSE_BOARD_M5STACK_CORES3LITE)
         list(APPEND srcs "boards/board_m5stack_cores3.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_STACKCHAN)
@@ -434,6 +438,9 @@ if(CONFIG_MUSE_UI_FREEINK)
     # FreeInk's board profile, for the panel and its pins. PUBLIC: FreeInk's
     # headers read it too, in every file that includes them.
     idf_component_get_property(freeink_lib freeink-sdk COMPONENT_LIB)
+    if(COMMAND idf_build_get_property)
+        target_include_directories(${freeink_lib} BEFORE PUBLIC "${COMPONENT_DIR}/eink/freeink_idf_shim")
+    endif()
     # One framebuffer, the e-ink UI's DisplayTarget's: the panel's RAM keeps
     # the previous frame for fast refreshes (as FreeInk's samples build it).
     target_compile_definitions(${freeink_lib} PUBLIC "FREEINK_DEVICE_${CONFIG_MUSE_FREEINK_DEVICE}=1"
