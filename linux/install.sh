@@ -824,17 +824,6 @@ run_uv() {
         "$PREFIX/bin/uv" "$@"
 }
 
-# Start or stop the installed service, under whichever supervisor runs.
-service_ctl() {
-    if dinit_running; then
-        as_root dinitctl "$1" musegadget
-    elif openrc_running; then
-        as_root rc-service musegadget "$1"
-    elif systemd_running; then
-        as_root systemctl "$1" musegadget.service
-    fi
-}
-
 data_dir() {
     "$1/bin/python" -I -c 'import musegadget, os; print(os.path.join(os.path.dirname(musegadget.__file__), "data"))'
 }
@@ -854,17 +843,12 @@ install_musegadget() {
     run_uv pip install --quiet --python "$new/bin/python" --no-deps --reinstall "$SOURCE"
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
-    # A package from before config.pairing_state() can't read the removal mark
-    # a newer one left: refused before anything is replaced. The running
-    # service is stopped first, so no removal is marked after the look, and a
-    # look that fails refuses too; refused, the current service starts again.
+    # A package older than this installer (no config.pairing_state()) can't
+    # read what it relies on, such as a removal mark: refused before anything
+    # is replaced.
     if ! as_root "$new/bin/python" -I -c 'import sys; from musegadget import config; sys.exit(0 if hasattr(config, "pairing_state") else 1)' 2>/dev/null; then
-        service_ctl stop || true
-        if ! as_root "$SYSTEM_PYTHON" -I -c 'import os, sys; exec("try:\n os.lstat(sys.argv[1])\nexcept FileNotFoundError:\n sys.exit(0)\nexcept OSError:\n pass\nsys.exit(1)")' "$STATE_DIR/rejected.json"; then
-            as_root rm -rf -- "$new"
-            service_ctl start || true
-            die "this package can't read the removal mark a newer version left; install the matching package."
-        fi
+        as_root rm -rf -- "$new"
+        die "this installer needs a package at least as new as itself; use the installer that came with that package."
     fi
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"
@@ -1206,19 +1190,10 @@ pair() {
         # since is left alone; a record the service won't use (from before
         # pairings named their node id), 3: paired again with --force; one
         # that can't be read, or a check that can't run, 2: left to the service.
-        # An older package without pairing_state() goes by pairing_problem(),
-        # as main did (install_musegadget refuses one while a removal mark is saved).
-        as_root "$VENV/bin/python" -I -c 'import json, sys
+        as_root "$VENV/bin/python" -I -c 'import sys
 from pathlib import Path
 try:
     from musegadget import config
-    if not hasattr(config, "pairing_state"):
-        text = Path(sys.argv[1], "pairing.json").read_text(encoding="utf-8")
-        try:
-            saved = json.loads(text)
-        except ValueError:
-            sys.exit(3)
-        sys.exit(3 if config.pairing_problem(saved) is not None else 0)
     state, record = config.pairing_state(Path(sys.argv[1]))
 except Exception:
     sys.exit(2)

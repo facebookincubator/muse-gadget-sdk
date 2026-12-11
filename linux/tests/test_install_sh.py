@@ -495,11 +495,10 @@ exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
     return venv
 
 
-@pytest.mark.parametrize("marked", ["before the install", "while the service stops"])
-def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path, marked):
-    # The running service is stopped before the look, so a removal it marks
-    # as it stops is seen; refused, nothing is replaced and the current
-    # service starts again.
+@pytest.mark.parametrize("marked", [True, False])
+def test_an_older_package_is_refused_before_anything_is_replaced(tmp_path, marked):
+    # One from before config.pairing_state(), with or without a removal mark
+    # saved: the installed venv and the service are left as they are.
     older = _older_package_venv(tmp_path) / "python"
     venv = tmp_path / "installed"
     (venv / "bin").mkdir(parents=True)
@@ -508,9 +507,8 @@ def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path, mar
     state.mkdir()
     (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
                                         '"node_id": "gadget-abcdef"}')
-    mark = state / "rejected.json"
-    if marked == "before the install":
-        mark.write_text('{"pairing": "' + "0" * 64 + '"}')
+    if marked:
+        (state / "rejected.json").write_text('{"pairing": "' + "0" * 64 + '"}')
     calls = tmp_path / "calls"
     script = f"""
 source "{INSTALL_SH}"
@@ -519,34 +517,17 @@ PREFIX="{tmp_path}" VENV="{venv}" STATE_DIR="{state}" SOURCE=older.whl SYSTEM_PY
 run_uv() {{ if [ "$1" = venv ]; then mkdir -p "${{@: -1}}/bin" && cp "{older}" "${{@: -1}}/bin/python"; fi; }}
 data_dir() {{ echo "{tmp_path}"; }}
 systemd_running() {{ true; }}
-openrc_running() {{ false; }}
-dinit_running() {{ false; }}
-systemctl() {{
-    echo "$*" >>"{calls}"
-    if [ "$1" = stop ]; then echo '{{"pairing": "{"0" * 64}"}}' >"{mark}"; fi
-}}
+systemctl() {{ echo "systemctl $*" >>"{calls}"; }}
+rc-service() {{ echo "rc-service $*" >>"{calls}"; }}
+dinitctl() {{ echo "dinitctl $*" >>"{calls}"; }}
 install_musegadget
 echo "carried on"
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode != 0 and "carried on" not in result.stdout
-    assert "install the matching package" in result.stderr
-    assert (venv / "bin" / "current").read_text() == "the installed package"
-    assert calls.read_text().splitlines() == ["stop musegadget.service", "start musegadget.service"]
+    assert "use the installer that came with that package" in result.stderr
+    assert (venv / "bin" / "current").read_text() == "the installed package" and not calls.exists()
     assert not list(tmp_path.glob(".venv.*"))
-
-
-def test_an_older_package_s_pairing_without_a_node_id_is_paired_again_with_force(tmp_path):
-    # --from a wheel from before config.pairing_state(): main's rule.
-    venv = _older_package_venv(tmp_path)
-    state = tmp_path / "state"
-    state.mkdir()
-    (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1}')
-    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; VENV="{tmp_path / "venv"}"; '
-              'NO_PAIR=1; pair')
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    assert "musegadget pair --force" in result.stdout + result.stderr
 
 
 def test_every_python_the_installer_runs_is_isolated():
