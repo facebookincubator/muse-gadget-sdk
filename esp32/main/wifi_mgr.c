@@ -1419,6 +1419,17 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         }
     }
     if (!target_ssid) heard_into_cache(heard, n_heard);
+    // And what the cached scan list holds of them (heard before, maybe long
+    // since gone from what scans heard): a row never says less than the list.
+    xSemaphoreTake(s_cache_mutex, portMAX_DELAY);
+    for (int j = 0; j < n; j++) {
+        for (int c = 0; c < s_cache_count; c++) {
+            if (strcmp(out[j].ssid, s_cache[c].ssid) != 0) continue;
+            out[j].kinds |= s_cache[c].kinds;
+            if (auth_rank(s_cache[c].auth_mode) > auth_rank(out[j].auth_mode)) out[j].auth_mode = s_cache[c].auth_mode;
+        }
+    }
+    xSemaphoreGive(s_cache_mutex);
     for (int pass = 0; pass < 3; pass++) {
         for (int i = 0; i < n_heard; i++) {
             bool listed = false;

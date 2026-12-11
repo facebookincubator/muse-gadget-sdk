@@ -74,9 +74,10 @@ static bool config_get_str(const char *key, char *out, size_t cap) {
     return v[0] != '\0';
 }
 /* The setup's mark to forget the last owner's clips: erased while its journal was still open. */
-static bool clips_mark_erased_open;
+static bool clips_mark_erased_open, wipe_mark_erased_open;
 static bool config_erase_key(const char *key) {
     if (!strcmp(key, "mg_q_forget") && journal_open) clips_mark_erased_open = true;
+    if (!strcmp(key, "owner_wipe") && journal_open) wipe_mark_erased_open = true;
     return true;
 }
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's mark, erased by a failed setup */
@@ -159,7 +160,7 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
-    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = false;
+    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = wipe_mark_erased_open = false;
     owes = 0;
     owner_wipes = passcode_forgets = owner_links = restarts = 0;
     join_failure = "wrong_password";
@@ -185,6 +186,8 @@ int main(void) {
         /* Its mark to forget the last owner's clips goes before the journal does: a power cut after the rollback
          * never leaves it for boot to erase the clips of the owner who keeps the gadget. */
         assert(clips_mark_erased_open);
+        /* So does an owner change's mark (it would wipe that owner at the next boot). */
+        assert(wipe_mark_erased_open);
         /* One that saved its network on trial owes its revert first, the journal still open: a power cut before
          * the network is put back still reverts it at boot. */
         new_setup_live();

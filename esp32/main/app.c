@@ -1455,10 +1455,11 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // too: the setup never committed, and a power cut after the rollback
     // closes the journal would leave the mark for boot to act on.
     if (resetup) (void)config_erase_key("mg_q_forget");
-    bool restored = resetup && config_reprovision_rollback();
     // An owner change marked before a commit that then failed (commit_setup): the owner who keeps the gadget is
-    // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it.
+    // never wiped by it at the next boot. Not journaled, so the rollback doesn't take it: it goes first, before the
+    // rollback closes the journal (a power cut between would leave it for boot to replay).
     (void)config_erase_key(OWNER_WIPE_KEY);
+    bool restored = resetup && config_reprovision_rollback();
     if (restored) {
         ESP_LOGW(TAG, "setting up again failed at stage '%s' (%s); the old setup stays",
                  stage, status);

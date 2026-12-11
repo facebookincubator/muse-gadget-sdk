@@ -1183,7 +1183,16 @@ config_recover_t config_reprovision_recover(void) {
 }
 
 static config_recover_t reprovision_recover(void) {
-    if (!config_reprovision_open()) {
+    // What the journal says, read again if a read failed: a marker that can't
+    // be read is never taken for an open journal whose rollback (finding it
+    // closed) restores nothing, nor for a closed one.
+    journal_state_t state = journal_state();
+    if (state == JOURNAL_UNKNOWN) state = journal_state();
+    if (state == JOURNAL_UNKNOWN) {
+        ESP_LOGE(TAG, "the re-provisioning journal can't be read: left as it is");
+        return CONFIG_RECOVER_FAILED;
+    }
+    if (state == JOURNAL_CLOSED) {
         // Copies without the marker: a begin cut short, or a commit that
         // didn't get to erase them. Neither is part of the setup.
         bool found = false;

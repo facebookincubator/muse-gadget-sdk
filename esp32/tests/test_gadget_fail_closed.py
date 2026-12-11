@@ -303,8 +303,10 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertEqual(APP.count("owner_wipe_replay();"), 1)   # at the boot's decision, before any path splits
         # A commit that failed after the mark (the journal rolled back) never leaves it for the next boot.
         fail = fn(APP, "static void setup_fail_for_session(const char *stage, const char *status,")
-        self.assertLess(fail.index("bool restored = resetup && config_reprovision_rollback();"),
-                        fail.index("(void)config_erase_key(OWNER_WIPE_KEY);"))
+        # ...and goes before the rollback closes the journal: a cut between never leaves it to wipe the owner who
+        # keeps the gadget.
+        self.assertLess(fail.index("(void)config_erase_key(OWNER_WIPE_KEY);"),
+                        fail.index("bool restored = resetup && config_reprovision_rollback();"))
 
 
 if __name__ == "__main__":

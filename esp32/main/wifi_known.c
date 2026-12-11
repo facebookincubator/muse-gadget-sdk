@@ -809,7 +809,11 @@ int wifi_known_trial_count_joins(const char *ssid, int added) {
     int joins = -1;
     lock();
     // The trial by that name only: a rename (a setup's) is under the lock too.
-    if (ssid && trial_running_locked() && config_get_str(TRIAL_KEY, name, sizeof(name)) && !strcmp(name, ssid)) {
+    // One whose name can't be read may be it: not stored, so counted again.
+    bool running = ssid && trial_running_locked();
+    bool named = running && config_get_str(TRIAL_KEY, name, sizeof(name));
+    if (running && !named) joins = WIFI_KNOWN_TRIAL_UNSTORED;
+    if (named && !strcmp(name, ssid)) {
         // A count that can't be read is never written over (with one from 0).
         char text[12] = {0};
         config_key_lookup_t found = config_key_lookup(TRIAL_JOINS_KEY);

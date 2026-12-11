@@ -1143,6 +1143,26 @@ int main(int argc, char **argv) {
         add_ap("lure", 71, -40, WIFI_AUTH_OPEN, NULL);
         CHECK(wifi_mgr_scan_and_cache() == 1);
         CHECK(cached_auth("lure") == WIFI_AUTH_WPA2_PSK);
+        // A scan's own rows say no less than the list: one listed secured,
+        // long gone from what scans heard, heard by a scan (Settings') only
+        // as an open AP by its name, is a secured row (a password asked for).
+        s_nap = 0;
+        add_ap("vault", 80, -50, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        s_nap = 0;
+        for (int k = 0; k < 200; k++) {
+            add_ap(flood[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 200 other networks heard: vault gone from what scans heard
+        s_nap = 0;
+        for (int k = 0; k < 200; k++) {
+            add_ap(flood[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        add_ap("vault", 81, -20, WIFI_AUTH_OPEN, NULL);
+        int rows = wifi_mgr_scan(seen, 8, 0, NULL);
+        bool secured = false;
+        for (int i = 0; i < rows; i++) secured = secured || (!strcmp(seen[i].ssid, "vault") && seen[i].auth_mode != WIFI_AUTH_OPEN);
+        CHECK(rows > 0 && secured);
         printf("PASS cached_kinds\n");
     } else if (!strcmp(which, "records_bound")) {
         // A count past what any driver holds (a coprocessor's word for it):
