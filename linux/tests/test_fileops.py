@@ -1467,6 +1467,21 @@ def test_a_replayed_link_a_consumer_moved_at_once_can_t_be_told_and_keeps_its_mo
     assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o644
 
 
+def test_a_late_link_error_after_a_consumer_took_the_file_leaves_its_mode(tmp_path, monkeypatch, umask022):
+    target, taken = tmp_path / "new", tmp_path / "taken"
+    real_link = os.link
+
+    def linked_taken_then_interrupted(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(target, taken)
+        os.chmod(taken, 0o640)   # the consumer's own mode
+        raise InterruptedError(errno.EINTR, os.strerror(errno.EINTR))
+    monkeypatch.setattr(fileops.os, "link", linked_taken_then_interrupted)
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+        fileops.write(request_for(target))
+    assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o640
+
+
 def test_the_alias_check_never_looks_up_a_name_that_can_t_be_this_one_s(tmp_path, monkeypatch):
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
     real_stat, looked = os.stat, []

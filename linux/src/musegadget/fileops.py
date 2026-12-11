@@ -578,16 +578,17 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
     except _Unsure:
         raise MaybePublished(record) from None
     except FileOpError:   # a definite collision (the name is taken): refused
-        with contextlib.suppress(OSError):
-            os.fchmod(fd, 0o600)
+        if _only_its_own(fd):
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
         raise
     except BaseException:
         # A definite error (an ambiguous one is reconciled above): refused for
         # good, unless the target is the write's file after all; can't tell
-        # if neither name, looked at, is.
+        # if neither name, looked at, is, or if it has another name too.
         target = _same(parent, tail, fd)
         if target is not True:
-            if target is False and _same(directory, record["name"], fd) is True:
+            if target is False and _same(directory, record["name"], fd) is True and _only_its_own(fd):
                 with contextlib.suppress(OSError):   # nobody else's to read while it goes
                     os.fchmod(fd, 0o600)
                 raise
@@ -695,13 +696,20 @@ def _publish(request: dict, parent: int, directory: int, tail: str, name: str, f
         same = _same(parent, tail, fd)
         if same:   # a replayed link whose first reply was lost: it is the write's
             return
-        try:   # another name for it: maybe the link took and a consumer moved it
-            linked = same is None or os.fstat(fd).st_nlink > 1
-        except OSError:
-            linked = True
-        if linked:
+        if same is None or not _only_its_own(fd):   # maybe the link took and a consumer moved it
             raise _Unsure from None
         raise FileOpError("file exists and overwrite is false") from None
+
+
+def _only_its_own(fd: int) -> bool:
+    """Whether the write's file has no name but its own: only then is a
+    publication that failed certain to have left it unpublished, so it goes
+    back to owner-only. With another link (the link may have taken and a
+    consumer moved it, or a backup linked it) it can't be told: untouched."""
+    try:
+        return os.fstat(fd).st_nlink == 1
+    except OSError:
+        return False
 
 
 def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> None:
