@@ -2421,7 +2421,8 @@ def test_a_mac_gets_a_root_launch_daemon_that_runs_commands_as_the_chosen_accoun
     assert stat_of(result.stdout, "/opt/musegadget/venv")["type"] == "symbolic link"
     assert stat_of(result.stdout, "/usr/local/bin/musegadget")["type"] == "symbolic link"
     assert f"bootstrap system {DAEMON}" in ran(result, "launchctl")
-    assert ran(result, "musegadget") == ["musegadget pair", "musegadget info", "musegadget run"]
+    # The identity is made once, before the daemon and pairing could both make it.
+    assert ran(result, "musegadget") == ["musegadget info", "musegadget pair", "musegadget info", "musegadget run"]
     assert "daemon program ran" in result.stdout
 
 
@@ -2483,7 +2484,7 @@ def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_pat
 
     result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(named)])
     assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
-    assert not ran(result, "sibling") and ran(result, "musegadget") == ["musegadget info"]
+    assert not ran(result, "sibling") and ran(result, "musegadget") == ["musegadget info"] * 2
 
 
 @needs_namespace
@@ -2499,13 +2500,15 @@ def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(en
     wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
     result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
 install -d -m 0700 /mnt/state
+rm /usr/local/bin/musegadget && mkdir /usr/local/bin/musegadget   # someone else's, now
 (main --uninstall) && [ -d /mnt/state ] && echo "state kept"
+[ -d /usr/local/bin/musegadget ] && echo "theirs kept" && rmdir /usr/local/bin/musegadget
 for path in /opt/musegadget /usr/local/bin/musegadget {DAEMON}; do [ -e "$path" ] && echo "left $path"; done || true
 (main --uninstall --purge) && [ ! -e /mnt/state ] && echo "state gone"
 """)
     assert "bootout system/musegadget" in ran(result, "launchctl")
     assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil")
-    assert "state kept" in result.stdout and "state gone" in result.stdout
+    assert "state kept" in result.stdout and "state gone" in result.stdout and "theirs kept" in result.stdout
     assert "left " not in result.stdout
 
 

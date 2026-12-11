@@ -182,7 +182,12 @@ let connected = withUnsafePointer(to: &address) {
         connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
     }
 }
-guard connected == 0 else { exit(1) }
+// Only root's musegadget pair drives the helper: it serves no other account's socket.
+var peer = xucred()
+var peerSize = socklen_t(MemoryLayout<xucred>.size)
+guard connected == 0, getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &peer, &peerSize) == 0, peer.cr_uid == 0 else {
+    exit(1)
+}
 signal(SIGPIPE, SIG_IGN)
 let link = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 let peripheral = Peripheral(name: arguments[2], link: link)

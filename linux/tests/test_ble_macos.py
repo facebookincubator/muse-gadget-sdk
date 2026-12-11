@@ -30,6 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -271,21 +272,92 @@ def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
     assert d.pairing.state is PairingState.IDLE
 
 
+def as_root_at_the_screen(monkeypatch, console=501):
+    real_stat = os.stat
+    monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: (
+        types.SimpleNamespace(st_uid=console) if path == "/dev/console" else real_stat(path, *a, **k)))
+    monkeypatch.setattr(ble_macos.os, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(ble_macos.os, "chmod", lambda *a, **k: None)
+    monkeypatch.delenv("SUDO_UID", raising=False)
+
+
+def test_as_root_only_the_helper_itself_gets_in(device, monkeypatch):
+    as_root_at_the_screen(monkeypatch)
+    rogue = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    verdicts = iter([False, True])   # the first to connect isn't the helper's binary; the helper is
+    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts))
+    start = Device._start
+
+    def rogue_first(self, args):
+        rogue.connect(args[-2])
+        return start(self, args)
+
+    monkeypatch.setattr(Device, "_start", rogue_first)
+    d = device()
+    rogue.settimeout(5)
+
+    assert rogue.recv(1) == b""   # refused and closed
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    assert d.phone.receive()["type"] == "pairing_ready"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audit tokens")
+def test_the_helper_is_told_from_other_programs_by_its_binary(tmp_path):
+    # nc stands in for the helper's binary; this test's Python is any other program.
+    app = tmp_path / "Muse Gadget.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / ble_macos.EXECUTABLE).symlink_to("/usr/bin/nc")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(os.path.join(tmp, "ble"))
+        listener.listen(2)
+        listener.settimeout(5)
+        helper = subprocess.Popen(["/usr/bin/nc", "-U", os.path.join(tmp, "ble")], stdin=subprocess.PIPE)
+        other = subprocess.Popen([sys.executable, "-c", "import socket, sys, time; s = socket.socket(socket.AF_UNIX); "
+                                  "s.connect(sys.argv[1]); time.sleep(5)", os.path.join(tmp, "ble")])
+        try:
+            verdicts = set()
+            for _ in range(2):
+                link = listener.accept()[0]
+                verdicts.add(ble_macos._from_helper(link, app))
+                link.close()
+        finally:
+            helper.kill()
+            other.kill()
+    assert verdicts == {True, False}
+
+
+def test_pairing_over_sudo_refuses_an_account_not_at_the_screen(monkeypatch, caplog):
+    as_root_at_the_screen(monkeypatch)
+    monkeypatch.setenv("SUDO_UID", "502")
+    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/opt/musegadget/Muse Gadget.app"))
+    opened = []
+    monkeypatch.setattr(ble_macos.subprocess, "Popen", lambda *a, **k: opened.append(a))
+    server = ble_macos.BleServer("MuseGadgetABCDEF", on_write=lambda packet: None, on_disconnect=lambda: None)
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        server.run()
+
+    assert "logged in at this Mac's screen" in caplog.text and not opened
+
+
 def test_root_opens_the_helper_as_the_account_at_the_screen(device, monkeypatch):
     real_stat, owners = os.stat, {}
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: True)
     monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
     monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: (
         types.SimpleNamespace(st_uid=501) if path == "/dev/console" else real_stat(path, *a, **k)))
     monkeypatch.setattr(ble_macos.os, "chown", lambda path, uid, gid, **kw: owners.__setitem__(path, uid))
     real_chmod, modes = os.chmod, {}
-    monkeypatch.setattr(ble_macos.os, "chmod", lambda path, mode, **kw: (
-        modes.__setitem__(path, mode), real_chmod(path, mode, **kw)))
+    monkeypatch.setattr(ble_macos.os, "chmod", lambda path, mode: (modes.__setitem__(path, mode),
+                                                                   real_chmod(path, mode)))
     d = device()
 
     assert d.phone.args[:7] == ["launchctl", "asuser", "501", "sudo", "-u", "#501", "open"]
     socket_path = d.phone.args[-2]
     assert owners == {socket_path: 501}   # the directory stays root's: nothing in it can be swapped
-    assert modes == {os.path.dirname(socket_path): 0o711}
+    assert modes == {socket_path: 0o600, os.path.dirname(socket_path): 0o711}
 
 
 def test_with_nobody_at_the_screen_pairing_says_to_log_in(monkeypatch, caplog):

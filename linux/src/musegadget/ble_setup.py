@@ -326,8 +326,10 @@ class SetupController:
             except ProvisionFailed as err:
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
-                if self._pairing.is_current(generation):   # else that phone is gone, and another may be here
-                    self._transport.disconnect(0.5)
+                # Hang up once the app has had the status: only on that phone, not one here since.
+                timer = threading.Timer(0.5, self._disconnect_if_current, args=(generation,))
+                timer.daemon = True
+                timer.start()
                 return
             self.send_status("auth_ok", generation)
             log.info("setup complete")
@@ -335,6 +337,10 @@ class SetupController:
         finally:
             with self._state_lock:
                 self._provisioning = False
+
+    def _disconnect_if_current(self, generation: int) -> None:
+        if self._pairing.is_current(generation):
+            self._transport.disconnect(0)
 
     # -- Sending ----------------------------------------------------------------
 

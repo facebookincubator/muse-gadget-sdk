@@ -307,8 +307,22 @@ def test_rejected_token_reports_auth_failed_and_disconnects():
     h.pair()
     h.send_encrypted(PROVISION)
     h.wait_for_status("auth_failed")
-    assert h.transport.disconnects == [0.5]
+    time.sleep(0.7)   # once the app has had the status
+    assert h.transport.disconnects == [0]
     assert not h.completed.is_set()
+
+
+def test_a_failure_after_its_phone_left_hangs_up_on_no_one_else():
+    def reject(credentials, commit):
+        raise ProvisionFailed("auth_failed")
+
+    h = Harness(provision=reject)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status("auth_failed")
+    h.controller.on_disconnect()   # that phone left; the next one may connect within the half second
+    time.sleep(0.7)
+    assert h.transport.disconnects == []
 
 
 def test_disconnect_clears_the_session():

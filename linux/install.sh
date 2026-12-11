@@ -1711,7 +1711,8 @@ macos_main() {
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         as_root launchctl bootout system/musegadget 2>/dev/null || true
-        as_root rm -rf -- "$MACOS_DAEMON" "$PREFIX" /usr/local/bin/musegadget
+        as_root rm -rf -- "$MACOS_DAEMON" "$PREFIX"
+        if as_root test -L /usr/local/bin/musegadget; then as_root rm -f /usr/local/bin/musegadget; fi
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             as_root rm -rf -- "$STATE_DIR" "$MACOS_LOG"
@@ -1770,6 +1771,8 @@ sys.stdout.buffer.write(plistlib.dumps({
     "Label": "musegadget", "ProgramArguments": [program, "run", "--run-as", account],
     "RunAtLoad": True, "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}))
 PLIST
+    # The identity, made now: the daemon and pairing would otherwise both make it at once.
+    as_root "$VENV/bin/musegadget" info >/dev/null
     as_root launchctl bootout system/musegadget 2>/dev/null || true
     # launchd can still be letting go of the old one for a moment.
     for attempt in 1 2 3 4 5; do

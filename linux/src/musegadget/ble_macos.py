@@ -31,6 +31,7 @@ phone, so ``disconnect`` resets the setup session instead.
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import logging
 import os
@@ -64,6 +65,22 @@ REFUSED = {
 
 class _Fatal(Exception):
     pass
+
+
+def _from_helper(link: socket.socket, app: Path) -> bool:
+    """Whether the process that connected is the helper app's own binary.
+
+    Read from its audit token (LOCAL_PEERTOKEN), which names that very
+    process image: one that has exec'd since no longer matches, so no other
+    program can connect and then become the helper."""
+    try:
+        token = (ctypes.c_char * 32).from_buffer_copy(link.getsockopt(0, 6, 32))   # SOL_LOCAL, LOCAL_PEERTOKEN
+        path = ctypes.create_string_buffer(4096)
+        size = ctypes.CDLL(None).proc_pidpath_audittoken(ctypes.byref(token), path, ctypes.c_uint32(len(path)))
+    except (OSError, AttributeError, ValueError):
+        return False
+    return size > 0 and os.path.realpath(os.fsdecode(path.value)) == os.path.realpath(
+        app / "Contents" / "MacOS" / EXECUTABLE)
 
 
 def helper_app() -> Path:
@@ -179,6 +196,8 @@ class BleServer:
         if user == 0:
             raise _Fatal("log in to this Mac's desktop, then pair again: macOS asks the account there "
                          "to allow Bluetooth")
+        if user and os.environ.get("SUDO_UID", str(user)) != str(user):
+            raise _Fatal("pair from the account logged in at this Mac's screen: the helper runs as it")
         as_user = ["launchctl", "asuser", str(user), "sudo", "-u", f"#{user}"] if user else []
         with tempfile.TemporaryDirectory(prefix="musegadget-", dir="/tmp") as tmp, \
                 socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -187,15 +206,16 @@ class BleServer:
             if as_user:
                 # The directory stays root's (0711 lets the account reach the socket it alone owns).
                 os.chown(path, user, -1, follow_symlinks=False)
+                os.chmod(path, 0o600)
                 os.chmod(tmp, 0o711)
-            listener.listen(1)
+            listener.listen(8)   # room for the helper behind anything else that connects first
             listener.settimeout(1)
             log.info("starting Bluetooth; if macOS asks, allow %s to use it", APP_NAME)
             opener = subprocess.Popen(
                 as_user + ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             )
-            link = self._accept(listener, opener)
+            link = self._accept(listener, opener, app if as_user else None)
         if link is None:
             return
         try:
@@ -214,16 +234,23 @@ class BleServer:
             except subprocess.TimeoutExpired:
                 pass
 
-    def _accept(self, listener: socket.socket, opener: subprocess.Popen) -> socket.socket | None:
+    def _accept(self, listener: socket.socket, opener: subprocess.Popen,
+                helper: Path | None) -> socket.socket | None:
+        # As root, only the helper itself: another of the account's programs could otherwise speak for it.
         deadline = time.monotonic() + START_TIMEOUT_S
         while not self._stopped.is_set():
             try:
-                return listener.accept()[0]
+                link = listener.accept()[0]
             except socket.timeout:
                 if opener.poll() is not None:
                     raise _Fatal(f"the Bluetooth helper didn't start (open exit {opener.returncode})")
                 if time.monotonic() > deadline:
                     raise _Fatal("the Bluetooth helper didn't start in time")
+                continue
+            if helper is None or _from_helper(link, helper):
+                return link
+            log.warning("refused a connection from a program other than the Bluetooth helper")
+            link.close()
         return None
 
     def _reset(self, session: int | None = None) -> None:
