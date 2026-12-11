@@ -130,7 +130,7 @@ On the Pi, pull the state files (with the removal mark, `rejected.json`, if
 there is one) and restart the service:
 
 ```sh
-ssh USER@PAIRING-HOST 'sudo tar -C /var/lib/musegadget -cf - --ignore-failed-read identity.json pairing.json sdk_token rejected.json' \
+ssh USER@PAIRING-HOST "sudo sh -c 'cd /var/lib/musegadget && exec tar -cf - identity.json pairing.json sdk_token \$(ls rejected.json 2>/dev/null)'" \
   | sudo tar -C /var/lib/musegadget -xf -
 sudo systemctl restart musegadget
 ```

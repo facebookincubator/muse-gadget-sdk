@@ -452,9 +452,9 @@ class Service:
 
         def on_unpaired():   # its writes go at once, unless a newer owner's are already current
             heard.append(True)
+            self._reject(pairing)   # marked as soon as it is heard, first: nothing after it can skip it
             if generation is not None and callable(release):
                 release(generation)
-            self._reject(pairing)   # marked as soon as it is heard, not after the session winds down
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=vm["vm_id"] or vm["vm_name"],
@@ -545,8 +545,8 @@ class Service:
             log.info("device token rotated")
             return rotated
         if status == 401:
-            await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
-            self._reject(pairing)
+            self._reject(pairing)   # queued first: a cancel during the executor's hook can't skip it
+            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk manages
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

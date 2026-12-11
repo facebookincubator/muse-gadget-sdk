@@ -2303,6 +2303,87 @@ def test_a_running_cleanup_keeps_trying_an_unreadable_removal_until_the_shutdown
     assert len(failures) == 2 and config.pairing_state() == (config.REJECTED, pairing)   # a fresh start won't use it
 
 
+def test_a_cancel_during_the_executor_s_hook_after_a_401_still_marks_the_pairing(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    closing, release = threading.Event(), threading.Event()
+
+    class Gadget:   # an executor of the gadget's own: close() only
+        def close(self):
+            closing.set()
+            release.wait(20)
+
+        def specs(self, *args, **kwargs):
+            return {}
+    monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Gadget())
+        task = asyncio.create_task(service._maybe_refresh(pairing, force=True))
+        await asyncio.to_thread(closing.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        return service
+
+    service = asyncio.run(asyncio.wait_for(scenario(), 30))
+    if service._cleaner is not None:
+        service._cleanups.join()
+    assert config.pairing_state() == (config.REJECTED, pairing)   # what a fresh start reads
+
+
+def test_a_removal_heard_while_the_executor_s_release_raises_is_still_marked(tmp_path, monkeypatch):
+    import contextlib
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    executor = Executor(Account.current())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("release failed")
+    monkeypatch.setattr(executor, "release", broken)
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            with contextlib.suppress(RuntimeError):   # the link client logs a callback's error and goes on
+                self.kwargs["on_unpaired"]()
+            heard.set()
+            await asyncio.Event().wait()   # cancelled before the session winds down
+
+    heard = None
+
+    async def scenario():
+        nonlocal heard
+        heard = asyncio.Event()
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+        task = asyncio.create_task(service.run())
+        await heard.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert config.pairing_state() == (config.REJECTED, pairing)
+
+
 def test_a_late_removal_of_an_older_pairing_leaves_the_newer_one_s_mark(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
