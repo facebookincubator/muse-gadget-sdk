@@ -753,7 +753,9 @@ class VoiceCall:
         # after what the output still holds from a catch-up.
         deadline = (max(time.monotonic(), self._output_until)
                     + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS)
-        while ((self._playback or time.monotonic() < self._playing_until)
+        # Until the output has played it all, quiet frames too (the microphone gate waits only for
+        # audible ones).
+        while ((self._playback or time.monotonic() < max(self._playing_until, self._output_until))
                and time.monotonic() < deadline):
             await asyncio.sleep(FRAME_SECONDS)
 
@@ -918,13 +920,14 @@ class VoiceCall:
             if audible:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
-            # To a schedule while audio keeps coming, as VideoCall paces it: sleeps that wake late
-            # don't add up, and it falls at most 0.2 s behind, all a bounded output can catch up.
-            self._next_write = max((self._next_write or now) + duration, now - 0.2)
             if reported:
-                # One that says what it holds catches up only while it holds at most one frame, so it
-                # never holds more than two, as when it got one frame per frame.
-                self._next_write = max(self._next_write, now + held - FRAME_SECONDS)
+                # One that queues gets each chunk a chunk's time after the last, as before: never
+                # more than it plays. When it finishes is what it says it holds.
+                self._next_write = now + duration
+            else:
+                # One that plays at once keeps to a schedule while audio keeps coming, as VideoCall
+                # paces it: sleeps that wake late don't add up, and it falls at most 0.2 s behind.
+                self._next_write = max((self._next_write or now) + duration, now - 0.2)
             await asyncio.sleep(max(0.0, self._next_write - now))
 
     async def _watchdog(self) -> None:
