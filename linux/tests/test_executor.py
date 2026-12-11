@@ -308,15 +308,19 @@ def test_a_low_descriptor_limit_still_lets_writes_finish(ex, tmp_path):
         pytest.skip("too many descriptors already open for a limit of 64")
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
     try:
+        def sent(chunk):   # as Muse does: a chunk refused for now is sent again
+            result = ex.run("file.write", chunk)
+            for _ in range(20):
+                if result["ok"] or "send the chunk again" not in result["error"]:
+                    break
+                _removals_done(ex)   # older writes went, in the background: room now
+                result = ex.run("file.write", chunk)
+            return result
+
         for n in range(20):
-            chunk = {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="}
-            started = ex.run("file.write", chunk)
-            if not started["ok"] and "send the chunk again" in started["error"]:
-                _removals_done(ex)   # the oldest write went, in the background: room now
-                started = ex.run("file.write", chunk)
+            started = sent({"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})
             assert started["ok"], (n, started)
-        done = ex.run("file.write", {"path": str(tmp_path / "f19"), "data_b64": "aGk=", "offset": 2,
-                                     "final": True})
+        done = sent({"path": str(tmp_path / "f19"), "data_b64": "aGk=", "offset": 2, "final": True})
         assert done["ok"], done
         assert (tmp_path / "f19").read_bytes() == b"hihi"
         held = [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
@@ -967,6 +971,70 @@ def test_restarts_behind_a_hung_removal_orphan_nothing(ex, tmp_path, monkeypatch
     while (ex._fresh or ex._draining) and clock.monotonic() < deadline:
         clock.sleep(0.02)
     assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == len(ex._uploads) == 1
+
+
+def test_another_spelling_of_a_published_file_can_t_publish_over_it(ex, tmp_path, monkeypatch):
+    # On a case-insensitive volume (vfat, a casefolded directory) Report.txt
+    # and report.txt are one file. Two names for one file stand in for that
+    # here: once report.txt is published, Report.txt names it too.
+    old = str(tmp_path / "Report.txt")
+    new = tmp_path / "report.txt"
+    assert ex.run("file.write", {"path": old, "data_b64": base64.b64encode(b"o").decode()})["ok"]
+    real = ex._file_op
+
+    def same_file(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
+        if op == "write" and params.get("path") == str(new) and result.get("ok"):
+            os.link(new, old)   # the volume folds case: one file
+        return result
+    monkeypatch.setattr(ex, "_file_op", same_file)
+    assert ex.run("file.write", {"path": str(new), "data_b64": base64.b64encode(b"NEW").decode(),
+                                 "final": True})["ok"]
+    late = ex.run("file.write", {"path": old, "data_b64": base64.b64encode(b"ld").decode(),
+                                 "offset": 1, "final": True})
+    assert not late["ok"]   # the older write went when the newer one landed
+    assert new.read_bytes() == b"NEW" and os.path.samefile(old, new)
+
+
+def test_close_waits_for_a_removal_already_under_way(ex, tmp_path, monkeypatch):
+    real = ex._file_op
+    started, finished = threading.Event(), threading.Event()
+
+    def slow(op, params, pass_fds=(), **kwargs):
+        if op == "drop":
+            started.set()
+            time.sleep(0.3)
+            result = real(op, params, pass_fds, **kwargs)
+            finished.set()
+            return result
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", slow)
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]   # the first is queued for removal
+    assert started.wait(10)   # the worker has it
+    ex.close()
+    assert finished.is_set()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_removal_with_no_worker_is_closed_when_the_executor_goes(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    [old] = ex._uploads.values()
+
+    def no_worker(*args, target=None, **kwargs):   # the removal worker can't start; others can
+        if target == ex._drain_fresh:
+            raise RuntimeError("can't start new thread")
+        return threading.Thread(*args, target=target, **kwargs)
+    monkeypatch.setattr(executor, "threading", types.SimpleNamespace(Thread=no_worker, Lock=threading.Lock,
+                                                                     current_thread=threading.current_thread))
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]   # replaces it; no worker
+    assert ex._fresh == [old]
+    with ex._table:
+        ex._uploads.clear()   # only the queued removal is left
+    ex.__del__()
+    assert old.directory == old.parent == old.file == -1
 
 
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):

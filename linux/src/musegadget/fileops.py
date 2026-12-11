@@ -69,6 +69,7 @@ KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
 STAGING_LEFT = "_staging_left"   # in a published write's payload: its staging directory couldn't be removed
 PROBES_LEFT = "_probes_left"     # in a result: group probes that couldn't be removed (a count)
+PUBLISHED = "_published"         # in a published write's payload: {"parent": [dev, ino], "file": [dev, ino]}
 
 # Group probes made by this process that couldn't be removed (main() reports them).
 _probes_left: list = []
@@ -878,9 +879,14 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         # it lands. Without overwrite (a link, refused when the name is taken),
         # it keeps only its owner's bits until the link is made: a write
         # refused for an existing file was never readable by anyone else.
+        # A target that gives its group or others write permission (0664,
+        # 0666) gets all of it now too: whoever that lets change the bytes
+        # before the rename can change the published file anyway.
         early = mode
-        if _flat(name):
-            early = mode & ~0o022 if request.get("overwrite", True) else mode & 0o700
+        if _flat(name) and not mode & 0o022:
+            early = mode if request.get("overwrite", True) else mode & 0o700
+        elif _flat(name) and not request.get("overwrite", True):
+            early = mode & 0o700
         os.fchmod(fd, early)
     except OSError as exc:
         _roll_back(directory, fd, writer, name, size, exc)
@@ -896,7 +902,18 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
         if not published:
             _roll_back(directory, fd, writer, name, size, exc.cause)
     except BaseException:
-        with contextlib.suppress(OSError):   # refused for good: nobody else's to read while it goes
+        # Refused for good: nobody else's to read while it goes, if it is
+        # still where it was made. If not, a publication whose reply was lost
+        # (the rename after a reservation, without hard links) may have put it
+        # in place: its mode is left alone.
+        try:
+            unpublished = _identity(os.stat(_partial(name), dir_fd=directory, follow_symlinks=False)) \
+                == _identity(os.fstat(fd))
+        except OSError:
+            unpublished = False
+        if not unpublished:
+            raise FileOpError("publication couldn't be confirmed") from None
+        with contextlib.suppress(OSError):
             os.fchmod(fd, 0o600)
         raise
     if _flat(name) and mode != early:
@@ -913,6 +930,9 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
             raise FileOpError(f"published, but couldn't give it the target's group or other permissions "
                               f"({type(exc).__name__})") from None
     result = {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
+    with contextlib.suppress(OSError):   # so the service can retire other writes to the same file
+        held, made = os.fstat(parent), os.fstat(fd)
+        result[PUBLISHED] = {"parent": [held.st_dev, held.st_ino], "file": [made.st_dev, made.st_ino]}
     file_removed, directory_removed = _remove_parts(parent, name, directory, fd, True)
     if not (file_removed and directory_removed):
         # Published; its staging directory is left for the service to remove.

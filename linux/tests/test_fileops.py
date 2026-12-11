@@ -1196,17 +1196,15 @@ def test_a_quota_error_closing_a_middle_chunk_leaves_the_write_as_acknowledged(t
     assert not leftovers(tmp_path)
 
 
-def test_a_file_made_in_the_target_takes_its_mode_only_once_published(tmp_path, service, monkeypatch):
-    # Made in the target itself (the staging directory refused): with the
-    # target's group-writable mode before the rename, a group member could
-    # change the bytes after their hash.
+def test_a_group_writable_target_replaced_in_the_target_has_its_mode_as_it_lands(tmp_path, service, monkeypatch):
+    # Made in the target itself (the staging directory refused), replacing a
+    # 0664 file: it has the whole mode before the rename, so it lands as it
+    # will stay and nothing changes its mode after a consumer may have.
+    # Whoever that lets change the bytes first can change the published file.
     target = tmp_path / "shared.txt"
     target.write_bytes(b"old")
     target.chmod(0o664)
-
-    def no_directories(path, mode=0o777, *, dir_fd=None):
-        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
-    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    _no_staging_directories(monkeypatch)
     real_publish = fileops._publish
     seen = []
 
@@ -1214,8 +1212,16 @@ def test_a_file_made_in_the_target_takes_its_mode_only_once_published(tmp_path, 
         seen.append(stat.S_IMODE(os.stat(partial, dir_fd=directory).st_mode))
         return real_publish(request, parent, directory, tail, partial)
     monkeypatch.setattr(fileops, "_publish", publish)
+    real_fchmod = os.fchmod
+    after = []
+
+    def fchmod(fd, mode):
+        if seen:
+            after.append(mode)
+        return real_fchmod(fd, mode)
+    monkeypatch.setattr(fileops.os, "fchmod", fchmod)
     assert service.send(request_for(target, overwrite=True))["complete"]
-    assert seen and not seen[0] & 0o022   # nobody else could write it until it was the target
+    assert seen == [0o664] and not after
     assert stat.S_IMODE(target.stat().st_mode) == 0o664 and target.read_bytes() == b"contents"
 
 
@@ -1572,6 +1578,26 @@ def test_a_consumer_s_mode_after_an_overwrite_is_left_alone(tmp_path, service, m
     monkeypatch.setattr(fileops.os, "replace", consumed)
     assert service.send(request_for(target, overwrite=True))["complete"]
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+
+
+def test_a_lost_reply_after_publishing_without_hard_links_leaves_the_mode_alone(tmp_path, service, monkeypatch):
+    # No hard links (FAT): without overwrite, the name is reserved and the
+    # file renamed over it; that rename succeeds but its reply is lost.
+    target = tmp_path / "new"
+
+    def no_links(*args, **kwargs):
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+    monkeypatch.setattr(fileops.os, "link", no_links)
+    real_replace = os.replace
+
+    def replaced_then_eio(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "replace", replaced_then_eio)
+    with pytest.raises(fileops.FileOpError, match="couldn't be confirmed"):
+        service.send(request_for(target))
+    assert target.read_bytes() == b"contents"
+    assert stat.S_IMODE(target.stat().st_mode) != 0o600 or (0o644 & ~os.umask(os.umask(0))) == 0o600
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

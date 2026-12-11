@@ -303,6 +303,7 @@ class Executor:
         # one background worker that runs until none is left (_draining).
         self._fresh: list = []
         self._draining = False
+        self._drainer = None
         self._discards_lock = threading.Lock()
         # Guards the table of uploads against release() and close() from
         # other threads; a chunk borrows its upload's descriptors under it.
@@ -568,6 +569,9 @@ class Executor:
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
         payload = result.get("payload") if isinstance(result, dict) else None
         left = payload.pop(fileops.STAGING_LEFT, None) if isinstance(payload, dict) else None
+        published = payload.pop(fileops.PUBLISHED, None) if isinstance(payload, dict) else None
+        if published is not None and isinstance(result, dict) and result.get("ok"):
+            self._retire_aliases(key, published)
         if kept is not None:
             self._discard_soon(self._install(key, kept, generation))
         elif first:
@@ -634,12 +638,13 @@ class Executor:
         free = _free_fds()
         if free is None or free >= _CHUNK_FDS:
             return True
+        wanted = -(-(_CHUNK_FDS - free) // 3)   # each holds three: enough for the chunk to run once they go
         with self._table:
-            oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
-            upload = self._uploads.pop(oldest) if oldest is not None else None
-        if upload is None:
+            oldest = [key for key, upload in self._uploads.items() if upload is not keep][:wanted]
+            gone = [self._uploads.pop(key) for key in oldest]
+        if not gone:
             return True   # nothing to let go of: the chunk tries (a child that can't start keeps its write)
-        self._discard_soon([upload])
+        self._discard_soon(gone)
         return False
 
     def close(self, wait: bool = True) -> None:
@@ -661,11 +666,14 @@ class Executor:
                 fresh, self._fresh = self._fresh, []
             for upload in [*fresh, *old.values()]:
                 self._discard(upload)
+            drainer = self._drainer   # and the one it has: its removal finishes first
+            if drainer is not None and drainer is not threading.current_thread():
+                drainer.join(60)
         finally:
             _FILE_WRITES.release()
 
     def __del__(self) -> None:
-        if getattr(self, "_uploads", None) or getattr(self, "_discards", None):
+        if getattr(self, "_uploads", None) or getattr(self, "_discards", None) or getattr(self, "_fresh", None):
             with contextlib.suppress(Exception):
                 self.close(wait=False)
                 with self._discards_lock:
@@ -673,6 +681,29 @@ class Executor:
                     self._fresh = []
                 for upload in pending:
                     upload.close()
+
+    def _retire_aliases(self, key, published) -> None:
+        """A write was published: any other write in progress whose target
+        name, in the same held directory, now is that very file (another
+        spelling of it on a case-insensitive volume) goes, so it can't
+        publish over the newer file. Names are compared by what they are, not
+        by spelling."""
+        try:
+            parent, made = tuple(published["parent"]), tuple(published["file"])
+        except (KeyError, TypeError):
+            return
+        with self._table:
+            others = [(k, u) for k, u in self._uploads.items() if k != key]
+        for other_key, upload in others:
+            try:
+                held = os.fstat(upload.parent)
+                if (held.st_dev, held.st_ino) != parent:
+                    continue
+                named = os.stat(upload.tail, dir_fd=upload.parent, follow_symlinks=False)
+            except (OSError, ValueError):
+                continue
+            if (named.st_dev, named.st_ino) == made:
+                self._let_go(other_key, upload)
 
     def _let_go(self, key, upload) -> None:
         """Take a write that won't go on out of the table and discard it."""
@@ -763,7 +794,9 @@ class Executor:
             start, self._draining = not self._draining, True
         if start:
             try:
-                threading.Thread(target=self._drain_fresh, daemon=True).start()
+                drainer = threading.Thread(target=self._drain_fresh, daemon=True)
+                drainer.start()
+                self._drainer = drainer
             except RuntimeError:   # no thread to be had: removed at close or an owner change
                 with self._discards_lock:
                     self._draining = False
