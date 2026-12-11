@@ -1334,26 +1334,29 @@ def test_a_staging_directory_that_can_t_be_looked_at_once_made_isn_t_left_behind
     assert not leftovers(drop)
 
 
-def test_overwriting_a_path_that_is_a_directory_never_gives_the_file_its_mode(tmp_path, monkeypatch, umask022):
-    (tmp_path / "target").mkdir(mode=0o755)
-    os.chmod(tmp_path / "target", 0o755)
+def test_a_directory_at_the_path_is_refused_before_the_file_takes_any_mode(tmp_path, monkeypatch, umask022):
+    (tmp_path / "target").mkdir(mode=0o700)
     real_fchmod, modes = os.fchmod, []
 
     def fchmod(fd, mode):
         modes.append(mode)
         return real_fchmod(fd, mode)
     monkeypatch.setattr(fileops.os, "fchmod", fchmod)
-    with pytest.raises(OSError):
+    with pytest.raises(fileops.FileOpError, match="directory"):
         fileops.write(request_for(tmp_path / "target", overwrite=True))
-    assert 0o755 not in modes
+    assert all(mode & 0o077 == 0 for mode in modes) and not leftovers(tmp_path)
 
 
-def test_an_overwrite_takes_no_mode_from_a_planted_symlink(tmp_path, umask022):
+@pytest.mark.parametrize("target_mode, published", [(0o666, 0o644), (0o600, 0o600)])
+def test_an_overwritten_symlink_s_target_caps_the_mode_never_widening_it(tmp_path, umask022, target_mode,
+                                                                          published):
+    # A planted link to a 0666 file can't widen it; a link to a private file
+    # (a managed .netrc) stays private.
     (tmp_path / "elsewhere").write_bytes(b"theirs")
-    os.chmod(tmp_path / "elsewhere", 0o666)
+    os.chmod(tmp_path / "elsewhere", target_mode)
     (tmp_path / "target").symlink_to(tmp_path / "elsewhere")
     assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
-    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o644
+    assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == published
 
 
 def test_an_overwrite_takes_no_mode_from_another_account_s_file(tmp_path, monkeypatch, umask022):
@@ -1400,6 +1403,22 @@ def test_an_overwrite_of_another_account_s_private_file_stays_private(tmp_path, 
     monkeypatch.setattr(fileops.os, "stat", roots)
     assert fileops.write(request_for(tmp_path / "target", overwrite=True))["complete"]
     assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o600
+
+
+def test_the_kelvin_sign_on_a_case_sensitive_normalizing_directory_is_still_k(tmp_path, monkeypatch):
+    # U+212A decomposes canonically to K: a normalizing directory takes it for
+    # K.txt, whatever its case probe says.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: False)
+    kelvin = "\u212a.txt"
+    (tmp_path / "K.txt").write_bytes(b"there")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat = os.stat
+
+    def normalizing(path, *args, **kwargs):
+        return real_stat("K.txt" if path == kelvin else path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", normalizing)
+    result = fileops.write({**request_for(tmp_path / "K.txt", overwrite=True), fileops.VARIANTS: [[here, kelvin]]})
+    assert result["complete"] and result[fileops.ALIASES] == [kelvin]
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

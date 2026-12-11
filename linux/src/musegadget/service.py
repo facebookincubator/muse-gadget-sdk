@@ -28,9 +28,11 @@ import base64
 import json
 import logging
 import os
+import queue
 import re
 import signal
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -59,6 +61,7 @@ MAX_LOCAL_REQUEST = 4 * 1024 * 1024  # room for a 2 MiB image in base64
 MAX_WAIT_S = 600
 REPLY_POLL_S = 0.5
 CLEANUP_S = 2.0
+REMOVAL_WAIT_S = 5.0   # at most, at shutdown, for a pending removal's mark and cleanup
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -100,17 +103,6 @@ def _still(pairing: dict) -> bool:
     state, current = _pairing_state()
     return state == UNCLEAR or current == pairing
 
-
-def forget_owner_of(pairing: dict) -> None:
-    """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
-    while the session that heard it ran, whose new owner's state stays."""
-    try:   # without waiting for the owner lock: called on the event loop
-        if not config.forget_owner(pairing=pairing, blocking=False):
-            log.warning("paired again meanwhile: the new pairing and its state stay")
-    except BlockingIOError:   # a write's owner check, a pairing being saved: tried again later
-        log.info("the owner lock is busy; the last owner's state goes on the next try")
-    except OSError as exc:   # tried again the next time the owner is found gone
-        log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
 
 @dataclass
 class Backoff:
@@ -157,6 +149,9 @@ class Service:
     # A pairing the Muse removed or revoked whose cleanup on disk didn't go
     # through: never connected with again while it is the one saved.
     _rejected: dict | None = field(default=None, init=False, repr=False)
+    # Removals for the cleanup worker (_clean_up), and the worker.
+    _cleanups: queue.Queue = field(default_factory=queue.Queue, init=False, repr=False)
+    _cleaner: threading.Thread | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -168,6 +163,10 @@ class Service:
         try:
             await self._run()
         finally:
+            cleaner = self._cleaner
+            if cleaner is not None and cleaner.is_alive():   # a removal still pending is written first
+                self._cleanups.put(None)
+                await asyncio.to_thread(cleaner.join, REMOVAL_WAIT_S)
             # Writes in progress can't go on in another process: their files go.
             close = getattr(self.executor, "close", None)
             if callable(close):
@@ -201,8 +200,8 @@ class Service:
                 if state == GONE or (state == VALID and pairing != self._rejected):
                     self._rejected = None
                 else:   # still the removed one, or can't tell: cleaned up again, never connected with
-                    if pairing == self._rejected:
-                        forget_owner_of(pairing)
+                    if pairing == self._rejected and not self._cleanups.unfinished_tasks:
+                        self._clean_up(pairing)
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
             if state == UNCLEAR:
@@ -261,7 +260,6 @@ class Service:
                 await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
                 if self._rejected is not pairing:   # not cleaned up already, as the session ended
                     self._reject(pairing)
-                    forget_owner_of(pairing)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -354,14 +352,31 @@ class Service:
 
     def _reject(self, pairing: dict) -> None:
         """A pairing the Muse removed or revoked: never connected with again,
-        here (and, while the state directory takes the mark, after a
-        restart), until its cleanup goes through or another one is saved."""
+        here at once, and (once the worker marks it, config.reject) after a
+        restart, until its cleanup goes through or another one is saved."""
         self._rejected = pairing
-        try:
-            if not config.mark_rejected(pairing):
-                log.info("not a state directory of this package's: the removed pairing is marked in memory only")
-        except OSError as exc:   # a read-only state directory: kept in memory only
-            log.warning("couldn't save the removed pairing's mark (%s)", type(exc).__name__)
+        self._clean_up(pairing)
+
+    def _clean_up(self, pairing: dict) -> None:
+        """The mark and the owner's state on disk, in the cleanup worker: the
+        event loop never waits on the owner lock or the disk."""
+        if self._cleaner is None or not self._cleaner.is_alive():
+            self._cleaner = threading.Thread(target=self._cleaning, name="musegadget-cleanup", daemon=True)
+            self._cleaner.start()
+        self._cleanups.put(pairing)
+
+    def _cleaning(self) -> None:
+        while True:
+            pairing = self._cleanups.get()
+            try:
+                if pairing is None:
+                    return
+                if not config.reject(pairing):
+                    log.warning("paired again meanwhile: the new pairing and its state stay")
+            except OSError as exc:   # tried again the next time the owner is found gone
+                log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
+            finally:
+                self._cleanups.task_done()
 
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:
         """Run one session until it ends or ``stop`` is set, and return how it ended.
@@ -405,7 +420,6 @@ class Service:
             self._current = None
             if heard:   # first, before anything awaits (a cancellation): a removal heard is acted on
                 self._reject(pairing)
-                forget_owner_of(pairing)
             if reporter is not None:
                 reporter.cancel()
                 await asyncio.gather(reporter, return_exceptions=True)
@@ -477,7 +491,6 @@ class Service:
         if status == 401:
             await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
             self._reject(pairing)
-            forget_owner_of(pairing)
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

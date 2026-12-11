@@ -210,35 +210,66 @@ def owner_lock(directory: Path | None = None, blocking: bool = True, shared: boo
         os.close(fd)   # and with it the lock
 
 
-def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, blocking: bool = True) -> bool:
+def forget_owner(directory: Path | None = None, *, pairing: dict | None = None) -> bool:
     """Unpair: remove everything in the state directory but KEEP_FILES, the pairing and whatever else the owner left.
 
     `pairing`: only the owner of that one; paired again meanwhile, the new owner's state stays (False). The pairing
     goes last: cut short, the device is still paired, so the next unpair (the user's, or the Muse's when the device
     connects) finishes it. A directory this package didn't make (a MUSEGADGET_STATE_DIR pointed at another) gives up
-    only the pairing. Without ``blocking``, a lock held elsewhere raises BlockingIOError."""
+    only the pairing."""
     directory = directory or state_dir()
     if not directory.is_dir():
         return True
-    with owner_lock(directory, blocking=blocking):
-        if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
-            return False
-        if _owned(directory):
-            _forget_owner_locked(directory)
-        else:
-            delete_json(PAIRING_FILE, directory)
+    with owner_lock(directory):
+        return _forget_locked(directory, pairing)
+
+
+def reject(pairing: dict, directory: Path | None = None) -> bool:
+    """A pairing the Muse removed or revoked, in one owner transaction: marked (mark_rejected()), so it is never
+    used again across restarts, then its owner forgotten as forget_owner() does; the mark goes last, with the
+    rest. False if the device was paired again meanwhile."""
+    directory = directory or state_dir()
+    if not directory.is_dir():
+        return True
+    with owner_lock(directory):
+        mark_rejected(pairing, directory)
+        return _forget_locked(directory, pairing)
+
+
+def _forget_locked(directory: Path, pairing: dict | None) -> bool:
+    if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
+        return False
+    if _owned(directory):
+        _forget_owner_locked(directory)
+    else:
+        delete_json(PAIRING_FILE, directory)
     return True
 
 
 def save_pairing(record: dict, directory: Path | None = None) -> None:
     """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
     unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner. A removed
-    pairing's mark stays: it names only that pairing, and goes with the next owner sweep."""
+    pairing's mark stays: it names only that pairing, and goes with the next owner sweep. One that can't be read
+    names no pairing and would keep the new one from being used: it goes."""
     directory = directory or state_dir()
     with owner_lock(directory):
         if _owned(directory):
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
+        if _owned(directory):
+            _drop_unclear_mark(directory)
+
+
+def _drop_unclear_mark(directory: Path) -> None:
+    path = directory / REJECTED_FILE
+    try:
+        read = os.stat(path)
+    except OSError:
+        return
+    if _mark(directory) is None:
+        with contextlib.suppress(OSError):
+            if (os.stat(path).st_dev, os.stat(path).st_ino) == (read.st_dev, read.st_ino):   # the one just read
+                path.unlink()
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:

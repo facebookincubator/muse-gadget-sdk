@@ -520,8 +520,9 @@ def _aliases(tail: str, verdicts: dict, before: dict | None = None, folds: bool 
         for name in dict.fromkeys([*before, *verdicts]):
             if caseless(name) != caseless(tail) or before.get(name) is False:
                 continue
-            if folds is False and name.casefold() == tail.casefold():   # case alone: another entry here
-                continue
+            if (folds is False and name.casefold() == tail.casefold()
+                    and unicodedata.normalize("NFD", name) != unicodedata.normalize("NFD", tail)):
+                continue   # case alone: another entry here; canonically equivalent ones go by identity
             if before.get(name) is True or (name in verdicts and verdicts[name] is not False):
                 found.append(name)
         return found
@@ -640,19 +641,26 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
 def _mode(request: dict, parent: int, tail: str) -> int:
     """Keep the permission bits of this account's own file being replaced,
     such as 0600 or 0755, but not its setuid, setgid or sticky bits; another
-    account's file caps the default with its bits, and anything else (a
-    symlink, a directory) gets the default. A new file gets 0644, less the
-    umask; an error reading the replaced one's that may pass is retried
-    rather than widening its mode."""
+    account's file, or a symlink's regular target, caps the default with its
+    bits; a directory is refused. A new file gets 0644, less the umask; an
+    error reading the replaced one's that may pass is retried rather than
+    widening its mode."""
     umask = os.umask(0)
     os.umask(umask)
     mode = 0o644 & ~umask
     if request.get("overwrite", True):   # without overwrite, nothing is there to keep
         try:
             replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISDIR(replaced.st_mode):   # refused before the file takes any mode
+                raise FileOpError("the path is a directory")
             if stat.S_ISREG(replaced.st_mode):   # this account's own keeps its bits; another's caps the default
                 bits = stat.S_IMODE(replaced.st_mode) & 0o777
                 mode = bits if replaced.st_uid == os.geteuid() else mode & bits
+            elif stat.S_ISLNK(replaced.st_mode):   # replaced itself; a regular target caps the default
+                with contextlib.suppress(FileNotFoundError):
+                    target = os.stat(tail, dir_fd=parent)
+                    if stat.S_ISREG(target.st_mode):
+                        mode &= stat.S_IMODE(target.st_mode)
         except OSError as exc:
             if exc.errno in _MAY_PASS:
                 raise
