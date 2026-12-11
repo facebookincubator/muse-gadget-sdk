@@ -359,6 +359,9 @@ class Service:
                 "access_token": tokens["access_token"],
                 "refresh_token": tokens["refresh_token"],
                 "access_token_saved_at": int(time.time()),
+                # The same owner: one saved before pairings had ids keeps the one its old token named, so what acts
+                # for it meanwhile (a voice call) carries on.
+                "pairing_id": config.pairing_owner(pairing),
             }
             with config.owner_lock():
                 if config.load_json(config.PAIRING_FILE) != pairing:

@@ -783,6 +783,28 @@ def test_a_token_refresh_names_and_keeps_the_paired_node_id(monkeypatch, tmp_pat
     assert Identity("02:00:00:00:00:01").for_pairing(rotated).node_id == used
 
 
+@pytest.mark.parametrize("stored", [{}, {"pairing_id": "synthetic-pairing"}])
+def test_a_token_rotation_keeps_the_pairings_owner(monkeypatch, tmp_path, stored):
+    # Whatever acts for the pairing meanwhile (a voice call, config.pairing_is()) carries on through a rotation, for a
+    # pairing saved before pairings had ids too.
+    monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token",
+                        lambda *a: ({"access_token": "a2", "refresh_token": "r2"}, 200))
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    stale = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 0, "node_id": "gadget-000001",
+             **stored}
+    config.save_json(config.PAIRING_FILE, stale)
+    owner = config.pairing_owner(stale)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01").for_pairing(stale),
+                          executor=Executor(Account.current()))
+        return await service._maybe_refresh(stale)
+
+    rotated = asyncio.run(scenario())
+    assert rotated["refresh_token"] == "r2" and config.load_json(config.PAIRING_FILE) == rotated
+    assert config.pairing_is(owner)
+
+
 def test_a_rotation_never_brings_back_a_pairing_changed_meanwhile(monkeypatch, tmp_path):
     # Unpaired (or paired again) while the refresh was out: the rotated tokens aren't saved over what's there now.
     monkeypatch.setattr("musegadget.service.muse_api.refresh_device_token",

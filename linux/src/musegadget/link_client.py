@@ -239,7 +239,8 @@ class LinkSession:
         # Whether the pairing this session runs with is still the saved one (Service, voice-call): asked under the send
         # lock right before anything is encrypted, and in the worker thread right before a command Muse sent starts.
         # False: nothing more goes on this session and no command of its runs, even one that waited for the lock, a
-        # slot or a worker while the pairing changed.
+        # slot or a worker while the pairing changed. What sends outside the session (a video call's media) asks
+        # owned() before each send.
         self._owner_guard = owner_guard
         self._transport_ready = asyncio.Event()
         self._token = vm_auth_token
@@ -771,13 +772,17 @@ class LinkSession:
             raise asyncio.CancelledError
         return sender.result()
 
+    def owned(self) -> bool:
+        """Whether this session still acts for the pairing it started with (owner_guard; without one, always)."""
+        return self._owner_guard is None or bool(self._owner_guard())
+
     async def _send_encrypted(self, encrypt, *, check=None):
         # Encryption advances the Noise nonce: acquire the lock BEFORE encrypting
         # so concurrent requests and cancelled sends cannot reorder ciphertext.
         async with self._send_lock:
             if self._closed:
                 raise ConnectionError("session closed")
-            if self._owner_guard is not None and not self._owner_guard():
+            if not self.owned():
                 raise ConnectionError("this session's pairing is gone; nothing more is sent on it")   # no nonce used
             if check is not None:
                 check()  # No nonce consumed: a stale stream need not fail the session.

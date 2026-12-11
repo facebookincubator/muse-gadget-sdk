@@ -166,7 +166,10 @@ added later goes with the owner too; the pairing goes last.
 A running service follows the saved pairing (`config.pairing_owner()`): once
 it's removed or replaced from another process, local messages stop going to
 the old owner's session at once, the session ends and the service reads the
-pairing there is now. A token rotation keeps the owner. Pairing, token rotation and unpairing hold
+pairing there is now. A token rotation keeps the owner, for a pairing saved
+before pairings had ids too: `config.pairing_owner()` names that one by its
+refresh token (a hash, never the token), and the rotation writes it into the
+rotated pairing as its id. Pairing, token rotation and unpairing hold
 `config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
 a new pairing, first or forced, starts from those files alone
 (`config.save_pairing()`, which writes the new pairing before anything of the
@@ -275,7 +278,9 @@ never has a command's parameters, output or error message.
   session names the VM with, `muse_api.vm_session_id()`); never
   add an owner-token fallback or change the account's default VM. Its audio
   goes only while the pairing it started with is the saved one (`owner_guard`):
-  an unpair or a new pairing meanwhile ends the call. Its
+  an unpair or a new pairing meanwhile ends the call. A video call's media,
+  which goes straight to its endpoint, asks the session (`LinkSession.owned()`)
+  before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
   the control stream or `link.register`, preserving the normal run service's live
   transport. Reuse the persistent identity for attribution only.
@@ -490,7 +495,8 @@ run_command=...)` is one encrypted session with a Muse VM.
   pass `config.pairing_is()` for the pairing they started with, so nothing
   reaches the Muse of a pairing that was removed or replaced, and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
-  worker.
+  worker. `owned()` asks it; what sends outside the session (a video call's
+  media) asks that before each send.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session

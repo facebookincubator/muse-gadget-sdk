@@ -197,7 +197,11 @@ def test_each_pairing_has_its_own_owner_whatever_its_tokens(tmp_path):
     assert config.pairing_owner(rotated) == config.pairing_owner(first)
     config.save_pairing({"access_token": "a", "refresh_token": "r"}, tmp_path)
     assert config.pairing_owner(config.load_json(config.PAIRING_FILE, tmp_path)) != config.pairing_owner(first)
-    assert config.pairing_owner(None) is None and config.pairing_owner({"refresh_token": "r"}) == "r"
+    assert config.pairing_owner(None) is None
+    # One saved before pairings had ids: named by its refresh token, never holding it.
+    legacy = config.pairing_owner({"access_token": "a", "refresh_token": "synthetic-refresh"})
+    assert legacy and "synthetic-refresh" not in legacy
+    assert legacy == config.pairing_owner({"access_token": "b", "refresh_token": "synthetic-refresh"})
 
 
 def test_a_waiting_crash_report_goes_with_the_owner(tmp_path):

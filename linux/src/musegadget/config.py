@@ -242,10 +242,16 @@ def pairing_is(owner: object) -> bool:
 
 def pairing_owner(pairing: object) -> object:
     """What names a pairing's owner whatever its tokens: the id save_pairing() gave it, or, for one saved before
-    pairings had ids, its refresh token (only the service rotates that, between sessions). None: not paired."""
+    pairings had ids, one its refresh token names (a hash, never the token). A token rotation keeps it: the service
+    writes it into the rotated pairing as its id. None: not paired."""
     if not isinstance(pairing, dict):
         return None
-    return pairing.get("pairing_id") or pairing.get("refresh_token") or ""
+    if pairing.get("pairing_id"):
+        return pairing["pairing_id"]
+    token = pairing.get("refresh_token")
+    if not isinstance(token, str) or not token:
+        return ""
+    return "token-" + hashlib.sha256(token.encode()).hexdigest()[:32]
 
 
 def save_pairing(record: dict, directory: Path | None = None) -> None:
