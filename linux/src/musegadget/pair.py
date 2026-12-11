@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -111,8 +112,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     safe to use, since pairing checks the device token with the Muse API.
     """
     tls.client_context()
-    # BleServer needs D-Bus, which only a device that pairs has to install.
-    from musegadget.ble_server import BleServer
+    # BleServer needs D-Bus (or on macOS, Xcode's tools), which only a device that pairs has to install.
+    if sys.platform == "darwin":
+        from musegadget.ble_macos import BleServer
+    else:
+        from musegadget.ble_server import BleServer
 
     if config.load_json(config.PAIRING_FILE) and not force:
         return PairResult(PairOutcome.ALREADY_PAIRED)

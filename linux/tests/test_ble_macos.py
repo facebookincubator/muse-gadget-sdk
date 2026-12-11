@@ -1,0 +1,249 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The macOS setup transport, against a stand-in for its helper app that plays the phone.
+
+The stand-in speaks the helper's line protocol over the real Unix socket, so
+everything but CoreBluetooth runs: the transport, SetupController and the
+pairing crypto. The last test builds the real helper app.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import plistlib
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from musegadget import ble_macos, config
+from musegadget.ble_framing import ChunkAssembler, encode_chunks
+from musegadget.ble_setup import ProvisionFailed, SetupController
+from musegadget.pairing import PairingState
+
+from test_ble_setup import APP, IDENTITY, PROVISION, FakeNetwork, client_finished_record, hello, make_device
+from test_pairing import Mobile
+
+
+class Phone:
+    """The helper app as the transport sees it, driven by the test as if a phone were on the other side."""
+
+    def __init__(self, args: list[str]) -> None:
+        self.args = args
+        self.returncode = None
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(args[-2])
+        self.sock.settimeout(5)
+        self.lines = self.sock.makefile("rb")
+        self.assembler = ChunkAssembler()
+        self.packets: list[bytes] = []
+
+    # What open(1) returns, for the transport.
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def say(self, line: str) -> None:
+        self.sock.sendall(line.encode() + b"\n")
+
+    def write(self, obj: dict, mtu: int = 185) -> None:
+        for packet in encode_chunks(json.dumps(obj).encode(), mtu):
+            self.say("write " + base64.b64encode(packet).decode())
+
+    def receive(self):
+        """The next message the device notified: a dict, or a plaintext status."""
+        while True:
+            line = self.lines.readline()
+            assert line.startswith(b"notify "), line
+            packet = base64.b64decode(line.split()[1])
+            self.packets.append(packet)
+            message = self.assembler.feed(packet)
+            if message is not None:
+                return json.loads(message) if packet[0] == 0xFE else message.decode()
+
+    def closed(self) -> bool:
+        return self.lines.readline() == b""
+
+
+class Device:
+    """The transport and SetupController as pair() wires them, the helper app replaced by a Phone."""
+
+    def __init__(self, monkeypatch, provision=None) -> None:
+        self.phones: list[Phone] = []
+        monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/Applications/Muse Gadget.app"))
+        monkeypatch.setattr(ble_macos.subprocess, "Popen", lambda args, **_: self._start(args))
+        self.saved: list = []
+        self.completed = threading.Event()
+        self.pairing = make_device()
+
+        def save(credentials, commit):
+            if not commit(lambda: self.saved.append(credentials) or True):
+                raise ProvisionFailed("error_storage")
+
+        self.server = ble_macos.BleServer(
+            "MuseGadgetABCDEF",
+            on_write=lambda packet: self.controller.on_write(packet),
+            on_disconnect=lambda: self.controller.on_disconnect(),
+        )
+        self.controller = SetupController(
+            pairing=self.pairing, identity=IDENTITY, version=APP["firmware_version"],
+            transport=self.server, network=FakeNetwork(), provision=provision or save,
+            on_complete=self.completed.set,
+        )
+        self.controller.start()
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        deadline = time.monotonic() + 5
+        while not self.phones:
+            assert time.monotonic() < deadline, "the helper app was never opened"
+            time.sleep(0.01)
+        self.phone = self.phones[0]
+
+    def _start(self, args: list[str]) -> Phone:
+        self.phones.append(Phone(args))
+        return self.phones[-1]
+
+    def stop(self) -> None:
+        self.server.stop()
+        self.controller.stop()
+        self.thread.join(5)
+
+
+@pytest.fixture
+def device(monkeypatch):
+    devices = []
+    yield lambda **kw: devices.append(Device(monkeypatch, **kw)) or devices[-1]
+    for d in devices:
+        d.stop()
+
+
+def test_the_muse_app_sets_up_the_mac_through_the_helper(device):
+    d = device()
+    assert d.phone.args[:6] == ["open", "-W", "-n", "-g", "-a", "/Applications/Muse Gadget.app"]
+    assert d.phone.args[-1] == "MuseGadgetABCDEF"
+    d.phone.say("state poweredOn")
+    d.phone.say("advertising")
+    d.phone.say("subscribed 185")
+
+    d.phone.write({"action": "get_device_info"})
+    assert d.phone.receive()["pairing_policy"] == "confirm_app"
+    d.phone.write(hello())
+    assert d.phone.receive()["type"] == "pairing_ready"
+    d.phone.write(client_finished_record())
+    mobile = Mobile(APP)
+    assert mobile.open(d.phone.receive())["status"] == "pairing_confirmed"
+    mobile.tx_counter = 1
+    d.phone.write(mobile.seal(PROVISION))
+    statuses = [mobile.open(d.phone.receive())["status"] for _ in range(3)]
+
+    assert statuses == ["wifi_connecting", "wifi_connected", "auth_ok"]
+    assert d.completed.wait(2)
+    assert d.saved[0].access_token == "device-access"
+
+
+def test_notifications_fit_the_mtu_the_phone_subscribed_with(device):
+    d = device()
+    d.phone.say("subscribed 23")
+    d.phone.write({"action": "get_device_info"}, mtu=23)
+
+    assert d.phone.receive()["type"] == "device_info"
+    assert len(d.phone.packets) > 1
+    assert max(len(p) for p in d.phone.packets) <= 20
+
+
+def test_a_phone_that_unsubscribes_leaves_no_session_behind(device):
+    d = device()
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    d.phone.receive()
+    assert d.pairing.state is not PairingState.IDLE
+
+    d.phone.say("unsubscribed")
+    deadline = time.monotonic() + 2
+    while d.pairing.state is not PairingState.IDLE:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_after_a_failed_setup_the_session_resets_though_macos_cant_hang_up(device):
+    def reject(credentials, commit):
+        raise ProvisionFailed("auth_failed")
+
+    d = device(provision=reject)
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    d.phone.receive()
+    d.phone.write(client_finished_record())
+    mobile = Mobile(APP)
+    mobile.open(d.phone.receive())
+    mobile.tx_counter = 1
+    d.phone.write(mobile.seal(PROVISION))
+    assert [mobile.open(d.phone.receive())["status"] for _ in range(3)][-1] == "auth_failed"
+
+    deadline = time.monotonic() + 2
+    while d.pairing.state is not PairingState.IDLE:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_refused_bluetooth_ends_setup_and_says_where_to_allow_it(device, caplog):
+    d = device()
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        d.phone.say("state unauthorized")
+        d.thread.join(5)
+
+    assert not d.thread.is_alive()
+    assert "Privacy & Security > Bluetooth" in caplog.text
+    assert d.phone.closed()
+
+
+def test_stopping_setup_closes_the_helper_app(device):
+    d = device()
+    d.phone.say("advertising")
+    d.server.stop()
+    d.thread.join(5)
+
+    assert not d.thread.is_alive()
+    assert d.phone.closed()
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"),
+                    reason="builds with the Xcode Command Line Tools")
+def test_the_helper_app_asks_for_bluetooth_and_is_kept_until_its_source_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MACOS_DIR", tmp_path, raising=False)
+    app = ble_macos.helper_app()
+    with open(app / "Contents" / "Info.plist", "rb") as f:
+        info = plistlib.load(f)
+    binary = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
+    built = binary.stat().st_mtime_ns
+
+    assert info["NSBluetoothAlwaysUsageDescription"]
+    subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+    assert ble_macos.helper_app() == app and binary.stat().st_mtime_ns == built
+
+    changed = tmp_path / "ble_helper.swift"
+    changed.write_text(ble_macos.SOURCE.read_text() + "\n")
+    monkeypatch.setattr(ble_macos, "SOURCE", changed)
+    ble_macos.helper_app()
+    assert binary.stat().st_mtime_ns != built
