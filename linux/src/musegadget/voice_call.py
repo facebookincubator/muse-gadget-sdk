@@ -842,7 +842,7 @@ class VoiceCall:
         try:
             discarded = self._output.flush()
             if self._on_event is not None:
-                self._trim_output(discarded if isinstance(discarded, Integral)
+                self._trim_output(int(discarded) if isinstance(discarded, Integral)
                                   and not isinstance(discarded, bool) else 0)
                 queued = [response_id for _, response_id in self._pending_output] + queued
             self._pending_output.clear()
@@ -965,6 +965,8 @@ class VoiceCall:
             self._playback_bytes -= len(pcm)
             self._audible_frames -= int(audible)
             counted = isinstance(pending, Integral) and not isinstance(pending, bool)
+            if counted:
+                pending = int(pending)  # an unsigned count (NumPy's) would wrap below zero
             if self._on_event is not None and counted:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)

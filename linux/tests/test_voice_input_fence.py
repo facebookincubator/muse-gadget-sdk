@@ -105,6 +105,14 @@ def test_paced_upload_after_a_send_lock_wait_does_not_bunch_up():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             call = VoiceCall(session, device_id="gadget-synthetic", half_duplex=False)
+            sent, send = [], call._event
+
+            async def timed(event):  # when each frame has gone out
+                admitted = await send(event)
+                if event["type"] == "input_audio_buffer.append":
+                    sent.append(asyncio.get_running_loop().time())
+                return admitted
+            call._event = timed
             task = asyncio.create_task(call.run(source(TONE, TONE, TONE, TONE), Output()))
             media, start = await admit(vm)
             assert (await next_event(vm))["type"] == "input_audio_buffer.append"
@@ -112,13 +120,11 @@ def test_paced_upload_after_a_send_lock_wait_does_not_bunch_up():
             await session._send_lock.acquire()
             await asyncio.sleep(0.075)
             session._send_lock.release()
-            arrived = []
             for _ in range(2):
                 assert (await next_event(vm))["type"] == "input_audio_buffer.append"
-                arrived.append(asyncio.get_running_loop().time())
             # The late frame restarts the schedule: the next one waits a frame
             # instead of following it at once to catch up.
-            assert arrived[1] - arrived[0] >= 0.025
+            assert sent[2] - sent[1] >= 0.025
             task.cancel()
             await hangup(vm, media, start)
             with pytest.raises(asyncio.CancelledError):

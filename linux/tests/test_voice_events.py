@@ -623,8 +623,9 @@ class DeviceOutput:
     wakes late for it).
     """
 
-    def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None):
+    def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
+        self.count = count
         self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
@@ -642,7 +643,7 @@ class DeviceOutput:
         self.most = max(self.most, self.queued)
         if len(self.writes) == self.stall_at:
             self.stall()
-        return self.queued
+        return self.count(self.queued)
 
     def stall(self):
         self.stalling = True
@@ -664,6 +665,16 @@ class DeviceOutput:
             self.queued = max(0, self.queued - self.size)
             self.next_pull += self.period
         self.clock[0] = target
+
+
+class WrappingCount(int):
+    """An unsigned 32-bit count, as NumPy's uint32 is: subtraction wraps."""
+
+    def __sub__(self, other):
+        return WrappingCount((int(self) - int(other)) % 2**32)
+
+    def __rsub__(self, other):
+        return WrappingCount((int(other) - int(self)) % 2**32)
 
 
 class FakeClockAsyncio:
@@ -703,6 +714,24 @@ def device_call(monkeypatch, output):
     return call
 
 
+def play_reply(monkeypatch, output, frames):
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * frames, "r1")
+        task = asyncio.create_task(call._play())
+
+        async def drained():
+            while call._playback or output.queued:
+                await asyncio.sleep(0)
+        try:
+            await asyncio.wait_for(drained(), 20)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
 # The mic gate assumes the device plays what it holds at real time once the
 # reply is written, so it opens early for one far slower (as before).
 @pytest.mark.parametrize("period, frames, stall_at, late_at, mic_shut", [
@@ -717,22 +746,7 @@ def device_call(monkeypatch, output):
 def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
         monkeypatch, period, frames, stall_at, late_at, mic_shut):
     output = DeviceOutput([1000.0], period, frames, stall_at, late_at=late_at)
-
-    async def scenario():
-        call = device_call(monkeypatch, output)
-        call._queue_pcm(TONE * 100, "r1")
-        task = asyncio.create_task(call._play())
-
-        async def drained():
-            while call._playback or output.queued:
-                await asyncio.sleep(0)
-        try:
-            await asyncio.wait_for(drained(), 20)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(scenario())
+    play_reply(monkeypatch, output, 100)
     assert len(output.writes) == 100
     assert output.short_pulls == 0  # the device never runs dry while the reply still has audio
     assert output.most <= 8 * voice.FRAME_BYTES  # LiveAudio refuses more
@@ -743,6 +757,14 @@ def test_playback_keeps_a_buffered_device_fed_without_overfilling_it(
     # No bursts, at the start or after a stall inside write(); after a late
     # wake, playback catches up by one frame, written right after the late one.
     assert bursts == (1 if late_at else 0)
+
+
+def test_an_unsigned_write_count_paces_like_an_int(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, count=WrappingCount)
+    play_reply(monkeypatch, output, 20)
+    assert len(output.writes) == 20 and output.short_pulls == 0
+    gaps = [b - a for a, b in zip(output.writes, output.writes[1:])]
+    assert max(gaps) <= 2 * voice.FRAME_SECONDS  # frame cadence, not a wait on a wrapped count
 
 
 def test_a_flush_ends_the_wait_for_a_slow_device(monkeypatch):
