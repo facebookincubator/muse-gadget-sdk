@@ -141,7 +141,9 @@ sudo rm -rf "$tmp"
 ```
 
 Run as root, the files stay `0600 root:root` inside `0700` directories, and
-no archive is left behind; a copy that fails or misses a file installs nothing. Both `ssh ... sudo tar` pipelines run sudo on the
+no archive is left behind; a copy that fails or misses a file installs nothing.
+If `musegadget info` then says the removal mark can't be read, remove
+`/var/lib/musegadget/rejected.json` after copying a fresh pairing. Both `ssh ... sudo tar` pipelines run sudo on the
 remote host without a terminal, so they need passwordless sudo there.
 
 A community script that does the same transfer with extra checks (token

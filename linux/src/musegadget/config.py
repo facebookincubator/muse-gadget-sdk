@@ -172,11 +172,7 @@ def _make_dir(directory: Path) -> None:
 def _owned(directory: Path) -> bool:
     """Whether unpairing may sweep the directory: the default one, or one this package made. OSError when
     that can't be told."""
-    try:
-        default = directory.resolve() == DEFAULT_STATE_DIR.resolve()
-    except OSError:
-        default = False
-    if default:
+    if directory.resolve() == DEFAULT_STATE_DIR.resolve():   # an error comparing them is raised: can't be told
         return True
     try:   # any error but "not there" is raised: whether it is can't be told
         os.stat(directory / OWNED_MARK_FILE)
@@ -227,8 +223,9 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, 
 def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = True) -> bool | None:
     """A pairing the Muse removed or revoked, in one owner transaction: if it is still the one saved, marked
     (mark_rejected()), so it is never used again across restarts, then its owner forgotten as forget_owner()
-    does; the mark goes last, with the rest. False, touching nothing, if another pairing is saved now or none
-    is; None, touching nothing, if the saved one can't be read (still to do). A mark that can't be written (no
+    does; the mark goes last, with the rest. True if none is saved (nothing of it left: a removal heard twice);
+    False, touching nothing, if another pairing is saved now; None, touching nothing, if the saved one can't be
+    read (still to do). A mark that can't be written (no
     room for it) still lets the removal, which needs none, go on. Without ``blocking``, an owner lock held
     elsewhere raises BlockingIOError."""
     directory = directory or state_dir()
@@ -246,8 +243,8 @@ def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = Tru
         if current is None:   # gone, or there but not read
             try:
                 os.stat(directory / PAIRING_FILE)
-            except FileNotFoundError:
-                return False
+            except FileNotFoundError:   # gone already: done, not "paired again"
+                return True
             except OSError:
                 pass
             return None

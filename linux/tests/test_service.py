@@ -1390,6 +1390,7 @@ def test_a_revocation_whose_cleanup_fails_partway_still_ends_the_session_s_write
     monkeypatch.setattr(config, "reject", fails_partway)
     with contextlib.suppress(OSError):
         asyncio.run(service._maybe_refresh(pairing, force=True))
+    _stop_cleaner(service)
     assert config.load_json(config.PAIRING_FILE) == pairing   # still on disk
     done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
     assert not done["ok"] and not (files / "f").exists()

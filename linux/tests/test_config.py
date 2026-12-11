@@ -419,3 +419,35 @@ def test_a_removal_with_no_room_for_its_mark_still_syncs_the_pairing_s_removal(t
     monkeypatch.setattr(Path, "unlink", unlink)
     assert config.reject(pairing)
     assert events == ["pairing removed", "directory synced"] and not (state / config.PAIRING_FILE).exists()
+
+
+def test_a_default_state_directory_that_can_t_be_compared_reads_as_can_t_tell(tmp_path, monkeypatch):
+    # The default directory, reached through a symlink, without the package's
+    # ownership file: a resolve() that fails once never skips a matching mark.
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", tmp_path / "link")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "link"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+    assert config.pairing_state() == (config.REJECTED, pairing)
+    real_resolve, failed = Path.resolve, []
+
+    def resolve_fails_once(self, *args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise OSError(5, "Input/output error")
+        return real_resolve(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "resolve", resolve_fails_once)
+    assert config.pairing_state()[0] == config.UNCLEAR and failed
+
+
+def test_a_removal_heard_twice_is_done_the_second_time(tmp_path, monkeypatch):
+    # The service's retry while the worker is still on the first: nothing is
+    # left, which is not another pairing saved meanwhile.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    assert config.reject(pairing) is True and config.reject(pairing) is True

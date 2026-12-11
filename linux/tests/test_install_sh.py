@@ -474,8 +474,8 @@ def test_content_that_isn_t_a_pairing_is_paired_again_without_force(tmp_path):
     assert calls.read_text().split() == ["pair"]
 
 
-def test_an_older_package_s_pairing_without_a_node_id_is_paired_again_with_force(tmp_path):
-    # --from a wheel from before config.pairing_state(): main's rule.
+def _older_package_venv(tmp_path):
+    """A venv whose musegadget is from before config.pairing_state()."""
     venv = tmp_path / "venv" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text(f"""#!{sys.executable}
@@ -492,6 +492,32 @@ sys.argv = ["-c", *args[args.index("-c") + 2:]]
 exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
 """)
     (venv / "python").chmod(0o755)
+    return venv
+
+
+def test_an_older_package_isn_t_started_on_a_pairing_the_muse_removed(tmp_path):
+    _older_package_venv(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
+                                        '"node_id": "gadget-abcdef"}')
+    (state / "rejected.json").write_text('{"pairing": "' + "0" * 64 + '"}')
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    result = run_proxy(tmp_path, f"""
+DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" VENV="{tmp_path / "venv"}"
+systemd_running() {{ true; }}
+systemctl() {{ echo "$*" >>"{tmp_path}/systemctl"; }}
+RUN_AS=bob; install_service; NO_PAIR=1; pair
+""")
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "systemctl").read_text().split("\n") if (tmp_path / "systemctl").exists() else []
+    assert not any("start" in c or "restart" in c or "--now" in c for c in calls), calls
+    assert "pair --force" in result.stdout + result.stderr
+
+
+def test_an_older_package_s_pairing_without_a_node_id_is_paired_again_with_force(tmp_path):
+    # --from a wheel from before config.pairing_state(): main's rule.
+    venv = _older_package_venv(tmp_path)
     state = tmp_path / "state"
     state.mkdir()
     (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1}')
