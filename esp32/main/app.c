@@ -2424,6 +2424,57 @@ static void schedule_vm_auth_refresh(void) {
     }
 }
 
+// ---- VM wake ---------------------------------------------------------------
+//
+// A suspended VM has no route at the edge, so every connect to it fails until
+// something wakes it. The Muse app wakes it before connecting; a gadget that is
+// the VM's only client has to ask itself. At most one wake per
+// VM_WAKE_INTERVAL_US: the reconnects while the VM resumes fail too.
+#define VM_WAKE_INTERVAL_US (30LL * 1000000LL)
+
+// Claimed by on_vm_unreachable() and released by its task; the statics below
+// are touched only by whoever holds it. Not the auth lock: the session task must
+// not wait out a token refresh.
+static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
+static int64_t s_vm_wake_due_us;
+static char s_vm_wake_id[128];
+static bool s_vm_wake_refusal_logged;
+
+static void vm_wake_task(void *arg) {
+    (void)arg;
+    char *access = load_token("access_token");
+    if (access) {
+        int rc = vm_api_wake_vm(access, s_vm_wake_id);
+        free(access);
+        // Not a refused token (only fetch_vms says that): leave the pairing be.
+        if (rc == VM_API_ERR_AUTH && !s_vm_wake_refusal_logged) {
+            s_vm_wake_refusal_logged = true;
+            ESP_LOGW(TAG, "the API refused to wake the VM; opening the Muse app wakes it");
+        }
+    }
+    atomic_store(&s_vm_wake_pending, false);
+    stack_monitor_record(NULL);
+    vTaskDelete(NULL);
+}
+
+// On the session task (noise_ctrl_on_vm_unreachable()): never blocks.
+static void on_vm_unreachable(const char *vm_id) {
+    bool idle = false;
+    if (!vm_id || !*vm_id || !atomic_compare_exchange_strong(&s_vm_wake_pending, &idle, true)) return;
+    int64_t now = esp_timer_get_time();
+    if (now < s_vm_wake_due_us) {
+        atomic_store(&s_vm_wake_pending, false);
+        return;
+    }
+    s_vm_wake_due_us = now + jittered_us(VM_WAKE_INTERVAL_US);
+    snprintf(s_vm_wake_id, sizeof(s_vm_wake_id), "%s", vm_id);
+    ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", s_vm_wake_id);
+    if (xTaskCreate(vm_wake_task, "vm_wake", 8192, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "failed to start the VM wake task");
+        atomic_store(&s_vm_wake_pending, false);
+    }
+}
+
 // ---- BLE callbacks ---------------------------------------------------------
 
 static void ble_ota_status(const ota_event_t *ev, void *user);
@@ -6171,6 +6222,7 @@ void app_run(void) {
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
     noise_ctrl_set_command_cb(on_ws_command);
     noise_ctrl_set_agent_name_cb(led_status_set_title);
+    noise_ctrl_on_vm_unreachable(on_vm_unreachable);
     mg_face_start();   // the avatar face: reads its picture over this session
     heap_snapshot("after noise_ctrl_init");
 #if CONFIG_HOMEHUB_BLE_COMMANDS

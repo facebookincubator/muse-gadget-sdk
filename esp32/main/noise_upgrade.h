@@ -29,6 +29,7 @@ typedef enum {
     NOISE_UPGRADE_OK = 0,
     NOISE_UPGRADE_FAILED,
     NOISE_UPGRADE_AUTH_REJECTED,
+    NOISE_UPGRADE_VM_UNREACHABLE,   // failed, and the VM may need waking
 } noise_upgrade_result_t;
 
 // Worst-case output size for noise_upgrade_query_escape(), including the NUL.
@@ -141,6 +142,15 @@ static inline bool noise_upgrade_status_is_auth_rejection(int status) {
     return status == 401 || status == 403;
 }
 
+// A 5xx on the upgrade is the edge failing to reach the VM. A suspended VM has
+// no route until something wakes it (a 502 with x-hatch-resolution-status:
+// fail_ip_registry_not_found), and nothing on the device's path does:
+// fetch_vms only lists it. The session loop backs off as for any failure,
+// and the app asks the API to wake the VM.
+static inline bool noise_upgrade_status_is_vm_unreachable(int status) {
+    return status >= 500 && status <= 599;
+}
+
 // Classify an upgrade response head. `overflowed` is true when the response
 // outgrew the caller's buffer before the header terminator arrived — the edge
 // attaches a ~1.4 KB RFC 9209 Proxy-Status header to errors, so a 401 can do
@@ -151,6 +161,9 @@ static inline noise_upgrade_result_t noise_upgrade_classify(const char *hdr,
     int status = noise_upgrade_status_code(hdr, have);
     if (noise_upgrade_status_is_auth_rejection(status)) {
         return NOISE_UPGRADE_AUTH_REJECTED;
+    }
+    if (noise_upgrade_status_is_vm_unreachable(status)) {
+        return NOISE_UPGRADE_VM_UNREACHABLE;
     }
     if (!overflowed && status == 101) return NOISE_UPGRADE_OK;
     return NOISE_UPGRADE_FAILED;

@@ -1033,3 +1033,60 @@ def test_a_message_waiting_to_go_never_goes_to_an_owner_who_left_meanwhile(monke
 
     asyncio.run(scenario())
 
+
+
+@pytest.mark.parametrize("wake_status", [200, 401, None])
+def test_an_unreachable_vm_is_woken_at_most_once_per_interval(paired_device, monkeypatch, caplog, wake_status):
+    clock = [100.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0],
+    ))
+    woken, refreshed = [], []
+    monkeypatch.setattr(muse_api, "wake_vm", lambda token, vm_id, api: woken.append((token, vm_id, clock[0]))
+                        or wake_status)
+    monkeypatch.setattr(muse_api, "refresh_device_token",
+                        lambda *args, **kwargs: refreshed.append(args) or (None, 500))
+    pending = iter([Outcome.UNREACHABLE] * 5 + [Outcome.CLOSED])
+    waited = []
+
+    class Lamp(Service):
+        async def serve(self, session, vm, stop):
+            return next(pending, Outcome.STOPPED)
+
+        async def _sleep(self, seconds):
+            waited.append(seconds)
+            clock[0] += seconds
+            await asyncio.sleep(0)
+
+    async def scenario():
+        lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        await asyncio.wait_for(lamp.run(), 3)
+
+    asyncio.run(scenario())
+    # Waking changes nothing about the reconnect delay. The attempts come at
+    # 100, 102, 106, 114 and 130 s: the fifth is the first 30 s after a wake.
+    assert waited == [2, 4, 8, 16, 32, 60]
+    assert woken == [("a", "vm-1", 100.0), ("a", "vm-1", 130.0)]
+    assert refreshed == []      # a refused wake is not a refused token
+    if wake_status == 401:
+        assert caplog.text.count("didn't let this device wake its Muse") == 1
+
+
+def test_a_vm_that_was_reached_is_not_woken(paired_device, monkeypatch):
+    woken = []
+    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or 200)
+    pending = iter([Outcome.CLOSED, Outcome.AUTH_REJECTED, Outcome.FORBIDDEN])
+
+    class Lamp(Service):
+        async def serve(self, session, vm, stop):
+            return next(pending, Outcome.STOPPED)
+
+        async def _sleep(self, seconds):
+            await asyncio.sleep(0)
+
+    async def scenario():
+        lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        await asyncio.wait_for(lamp.run(), 3)
+
+    asyncio.run(scenario())
+    assert woken == []

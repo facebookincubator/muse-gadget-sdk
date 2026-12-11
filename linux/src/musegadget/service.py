@@ -18,7 +18,9 @@ Each round fetches the leased VMs with the device token (which also yields a
 fresh per-VM bearer), connects to the default VM and serves commands until
 the connection ends. Failures back off exponentially. A session that stayed
 up for a while resets the backoff. The device token is rotated before it
-expires, and immediately if the API rejects it.
+expires, and immediately if the API rejects it. A VM the edge can't reach
+(suspended) is asked to wake, since nothing else wakes it while the device is
+its only client.
 """
 
 from __future__ import annotations
@@ -67,6 +69,9 @@ OWNER_POLL_S = 1.0
 # Device access tokens live about 4 hours; rotate at 3.
 TOKEN_REFRESH_AGE_S = 3 * 3600
 TOKEN_RETRY_S = 300
+# At most one VM wake this often: a VM takes a while to resume, and the
+# reconnects meanwhile find it unreachable too.
+WAKE_INTERVAL_S = 30.0
 
 
 def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
@@ -123,6 +128,8 @@ class Service:
     guide: str | None = field(default_factory=device_guide.default_guide)
     _stop: asyncio.Event = field(default_factory=asyncio.Event)
     _last_refresh_attempt: float = float("-inf")
+    _last_wake: float = float("-inf")
+    _wake_refusal_logged: bool = False
     _sdk_token_change_warned: bool = False
     _current: LinkSession | None = None
     _owner: object = None   # config.pairing_owner() of the pairing _current runs with
@@ -206,6 +213,8 @@ class Service:
                 backoff.reset()
             if outcome in (Outcome.AUTH_REJECTED, Outcome.FORBIDDEN):
                 backoff.floor = AUTH_BACKOFF_MIN_S
+            if outcome is Outcome.UNREACHABLE:
+                await self._wake(vm, pairing, api)
             delay = (HEALTHY_RECONNECT_S if healthy and outcome is Outcome.CLOSED
                      else backoff.next_delay())
             log.info("reconnecting in %.0fs", delay)
@@ -323,6 +332,24 @@ class Service:
             return
         error_report.mark_sent()
         log.info("reported the previous crash to the Muse")
+
+    async def _wake(self, vm: dict, pairing: dict, api: str) -> None:
+        """Ask the Muse API to wake the VM the edge couldn't reach, at most once per WAKE_INTERVAL_S. The reconnect
+        that follows waits its usual backoff either way, and a refusal leaves the device token alone."""
+        now = time.monotonic()
+        if now - self._last_wake < WAKE_INTERVAL_S:
+            return
+        self._last_wake = now
+        status = await asyncio.to_thread(
+            muse_api.wake_vm, pairing["access_token"], muse_api.vm_session_id(vm), api,
+        )
+        if status in (401, 403):
+            if not self._wake_refusal_logged:
+                self._wake_refusal_logged = True
+                log.warning("the Muse API didn't let this device wake its Muse (HTTP %d); "
+                            "opening the Muse app wakes it", status)
+        elif status is not None:
+            log.info("asked the Muse API to wake the VM: HTTP %d", status)
 
     def _warn_if_sdk_token_changed(self, pairing: dict) -> None:
         """Muse records a device's SDK token only when it pairs, so a token set

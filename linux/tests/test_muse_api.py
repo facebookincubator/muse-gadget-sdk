@@ -94,3 +94,33 @@ def test_invalid_response_encoding_is_a_retryable_failure(monkeypatch, operation
         assert muse_api.fetch_vms_with_status("a") == ([], None)
     else:
         assert muse_api.refresh_device_token("r", "gadget-abcdef") == (None, None)
+
+
+def test_wake_names_the_vm_with_the_device_token(monkeypatch):
+    sent = []
+
+    class Answer(io.BytesIO):
+        def getcode(self):
+            return 200
+
+    def fake_open(req, timeout):
+        sent.append((req.get_method(), req.full_url, req.get_header("Authorization"), json.loads(req.data)))
+        return Answer()
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.wake_vm("a", "vm-1", "https://api.example") == 200
+    assert sent == [("POST", "https://api.example/vm/wake", "Bearer a", {"vm_id": "vm-1"})]
+
+
+@pytest.mark.parametrize("failure, status", [
+    (lambda req: muse_api.urllib.error.HTTPError(req.full_url, 401, "", {}, io.BytesIO(b"")), 401),
+    (lambda req: muse_api.urllib.error.HTTPError(req.full_url, 404, "", {}, io.BytesIO(b"")), 404),
+    (lambda req: muse_api.urllib.error.URLError("no route"), None),
+    (lambda req: TimeoutError("timed out"), None),
+])
+def test_a_failed_wake_reports_its_status_and_never_raises(monkeypatch, failure, status):
+    def fake_open(req, timeout):
+        raise failure(req)
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.wake_vm("a", "vm-1") == status
