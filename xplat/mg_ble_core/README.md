@@ -54,9 +54,11 @@ A platform supplies:
 
 - **`mg_port.h`**, the same file on the include path of the core and of
   every file that includes a core header (the BLE layer and the push-to-talk
-  loop too). A core file built without it stops with an `#error` unless the
-  build defines `MG_NO_PORT`, as the host tests do (they give the `MG_*`
-  options they need themselves). It gives:
+  loop too). A file that includes `src/mg_config.h` (`mg_proto.h`,
+  `mg_codec.h` and `mg_play.h` do) or `include/mg_voice.h` stops with an
+  `#error` when built without it, unless the build defines `MG_NO_PORT`, as
+  the host tests do (they give the `MG_*` options they need themselves). It
+  gives:
   - the `CONFIG_MUSE_GADGET_BLE_*` options in effect, with the names and
     meanings of `esp32/components/muse_gadget_ble/Kconfig`, a bool option 1
     when on (none set: the defaults in `src/mg_config.h`);
@@ -78,20 +80,22 @@ A platform supplies:
   `mg_proto_connect()` when a client's link comes up and
   `mg_proto_disconnect()` when it ends, as `mg_ble.c` does; its
   `mg_proto_ops_t` with both its clocks: `now_ms`, milliseconds in 32 bits
-  (wrapping), which the core's timers read (the held turn's move to the clip
-  queue, the output's staleness, the proof's answer time, the call's tail and
-  the rest), and `mono_ms`, the same clock in 64 bits that never goes back,
-  which the press window reads (left NULL, it falls back to `now_ms`; with
-  neither, those timers never run out and a press never expires); what
-  `mg_voice.c` calls (the
-  functions in `src/mg_ble_priv.h`: the lock, the protocol and queue
-  instances, the clocks, the worker and playback wake-ups, haptics; and
-  `mg_ble_link_activity`, `mg_ble_link_turn` and `mg_ble_link_action` in
-  `include/mg_ble.h`), and `include/mg_ble.h` for the gadget's own code. That
-  header is the ESP32 BLE layer's API: its hooks for the host BLE server
-  (`mg_ble_services`, `mg_ble_gap_event` and `mg_ble_configure_host` in
-  NimBLE's types, and the advertising hooks beside them for Home Link's
-  server) are ESP32's, and a layer on another stack leaves them out.
+  that wrap every 2^32 ms (about 49.7 days), which the core's timers read (the
+  held turn's move to the clip queue, the output's staleness, the proof's
+  answer time, the call's tail and the rest; they take differences, so they
+  hold across the wrap), and `mono_ms`, the same clock in 64 bits that never
+  goes back, which the press window reads (needed with `press_gate` on; left
+  NULL, it falls back to `now_ms`, whose wrap would let a press 2^32 ms old
+  look fresh again; with neither clock the timers never run out); what
+  `mg_voice.c` calls (the functions in `src/mg_ble_priv.h`: the lock, the
+  protocol and queue instances, the clocks, the worker and playback wake-ups,
+  haptics; and `mg_ble_link_activity`, `mg_ble_link_turn` and
+  `mg_ble_link_action` in `include/mg_ble.h`), and `include/mg_ble.h` for the
+  gadget's own code. That header is the ESP32 BLE layer's API: its hooks for
+  the host BLE server (`mg_ble_services`, `mg_ble_gap_event` and
+  `mg_ble_configure_host` in NimBLE's types, and the advertising hooks beside
+  them for Home Link's server) are ESP32's, and a layer on another stack
+  leaves them out.
 - **The rest**: the token proof's crypto (`include/mg_token_proof.h`), the
   seal's ([`xplat/mg_device_session`](../mg_device_session)), an SMP backend
   for updates, the codecs ([`xplat/libsbc`](../libsbc), and
@@ -122,12 +126,19 @@ A shipped build sets, as `esp32/components/muse_gadget_ble/mg_ble.c` does:
   it bootable;
 - in front of the SMP core, the BLE layer's own request checks, as
   `esp32/components/muse_gadget_ble/mg_smp_front.c` does: requests put back
-  together within 1024 B (a longer one's header alone reaches the core, which
-  answers EMSGSIZE, and the rest is dropped); a request nested deeper than 8
-  levels, or one that can't be read to its end, refused with rc 3 before any
-  decoder sees it; and an upload write past the upload's declared length
-  answered with rc 11, which ends the upload (the core alone would drop the
-  extra bytes and answer 0).
+  together within the core's slot (`mg_smp_config_t.slot_size`, 1024 B here;
+  the front's limit must equal it, as `mg_ble.c` asserts, so only a longer
+  request's header reaches the core, which answers EMSGSIZE, and the rest is
+  dropped); a request nested deeper than 8 levels, or one that can't be read
+  to its end, refused with rc 3 before any decoder sees it; and an upload
+  write past the upload's declared length answered with rc 11, which ends the
+  upload (the core alone would drop the extra bytes and answer 0);
+- a port that confirms updates with a press on the device checks each update
+  change (each upload, image state write, reset and erase), not only an
+  upload's start: the core asks `may_change`/`may_upload` when a transfer
+  starts and lets that connection's transfer finish unasked, so
+  `mg_smp_front.c` asks about each change itself, bound to the image the
+  press confirmed (`esp32/components/muse_gadget_ble/mg_smp_gate.h`).
 
 To build it, compile `src/*.c` (`mg_opus.c` only with Opus) and `smp/*.c`
 with the port's directory (the one holding `mg_port.h`), `include`, `src`
