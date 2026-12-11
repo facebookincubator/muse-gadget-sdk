@@ -464,19 +464,18 @@ static unsigned poll_buttons(void)
     muse_gpio_button_poll(&s_talk);
     unsigned ev = 0;
 
-    /* Debounced 74HC138 scan: the same keys on two polls in a row make a state. */
+    /* Debounced 74HC138 scan, key by key: a key's state changes once it reads
+     * the same on two polls in a row, whatever the other keys do, so a press
+     * is reported within two polls of settling (another key bouncing or held
+     * changing can't postpone it past the 250 ms poll_buttons promises). */
     static uint64_t raw_prev, stable;
-    static int stable_count;
     uint64_t raw = keyboard_scan();
-    if (raw == raw_prev) {
-        if (stable_count < 2) ++stable_count;
-    } else {
-        stable_count = 0;
-        raw_prev = raw;
-    }
-    if (stable_count >= 1 && raw != stable) {
-        uint64_t pressed = raw & ~stable; /* press edges only for menu keys */
-        stable = raw;
+    uint64_t settled = ~(raw ^ raw_prev);
+    uint64_t next = (stable & ~settled) | (raw & settled);
+    raw_prev = raw;
+    if (next != stable) {
+        uint64_t pressed = next & ~stable; /* press edges only for menu keys */
+        stable = next;
         for (int bit = 0; bit < 56; ++bit) {
             if (!(pressed & (1ULL << bit))) continue;
             switch (KEYMAP[bit / 14][bit % 14]) {

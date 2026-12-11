@@ -380,6 +380,22 @@ static void menu_keys(void)
     assert(press(1, 1, true) == 0);   /* q: no action */
 }
 
+/* A key's press is reported on its own debounce: q bouncing beside a held Enter doesn't postpone it. */
+static void per_key_debounce(void)
+{
+    set_key(2, 13, true);   /* Enter down and held */
+    unsigned ev = 0;
+    for (int i = 0; i < 2; ++i) {
+        set_key(1, 1, i & 1);   /* q bouncing every poll */
+        ev |= poll_buttons();
+    }
+    assert(ev == MUSE_BTN_ENTER);
+    for (int i = 0; i < 40; ++i) {   /* 400 ms more of q bouncing: no second Enter */
+        set_key(1, 1, i & 1);
+        assert(poll_buttons() == 0);
+    }
+}
+
 /* GO and Space are one talk control: letting go of one while the other is held doesn't end the talk. */
 static void go_and_space(void)
 {
@@ -404,6 +420,7 @@ int main(int argc, char **argv)
     case 6: menu_keys(); break;
     case 7: go_and_space(); break;
     case 8: rest_after_mic(); break;
+    case 9: per_key_debounce(); break;
     default: return 2;
     }
     return 0;
@@ -460,6 +477,9 @@ class CardputerV11(unittest.TestCase):
 
     def test_rest_after_a_mic_read_stops_the_mic(self):
         self.run_case(8)
+
+    def test_a_held_key_is_reported_on_its_own_debounce(self):
+        self.run_case(9)
 
 if __name__ == '__main__':
     unittest.main()
