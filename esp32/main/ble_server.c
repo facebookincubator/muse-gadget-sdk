@@ -446,7 +446,13 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
     const char *act = (cJSON_IsString(action) && action->valuestring) ? action->valuestring : "";
     ESP_LOGI(TAG, "RX action: %s", act);
 
-    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()
+    config_setup_t setup = config_setup_state();
+    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_UNKNOWN) {
+        // A setup marker that can't be read (config_setup_t): no setup of any kind, first or again, starts on what
+        // may be an owner's. The next boot decides (an owner's reset still works).
+        ESP_LOGW(TAG, "pairing_client_hello: the setup marker can't be read: refused");
+        send_hello_answer_plaintext("error_pairing_unavailable");
+    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_DONE
         && !link_pairing_mgcommands()) {
         // BLE outlives setup only for a companion service (Muse phone setup).
         // Re-pairing goes through unpair/reset, never a new session here.
@@ -455,14 +461,14 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         // replaces the old tokens and proof key (app.c).
         ble_server_send_status("error_pairing_unavailable");
 #if CONFIG_MUSE_GADGET_BLE_AUDIO   // a gadget's re-setup: without it, a set-up device took the branch above
-    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()
+    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_DONE
                && !app_resetup_open()) {
         /* A set-up gadget whose only key is its talk key takes a re-setup only in its setup mode, and none in
          * SAFE: nothing shows. */
         ESP_LOGW(TAG, "pairing_client_hello: a re-setup outside setup mode (press the key at power-on): refused");
         send_hello_answer_plaintext("error_pairing_unavailable");
     } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0
-               && resetup_hello(&s_prompt_gap, RESETUP_EXEMPT, config_setup_complete(), s_conn_seq,
+               && resetup_hello(&s_prompt_gap, RESETUP_EXEMPT, setup == CONFIG_SETUP_DONE, s_conn_seq,
                                 esp_timer_get_time()) == RESETUP_BUSY) {
         /* Another connection's hello while the prompt is up, or this connection's within 10 s of its dismiss:
          * nothing shows. */
@@ -1251,13 +1257,13 @@ static bool advertising_wanted(bool *link, const ble_companion_t **other) {
     *link = true;
     // The companion service keeps the device visible after setup.
     if (!s_companion_advertising) {
-        *link = !config_setup_complete() && s_advertising_enabled;
+        *link = config_setup_unset() && s_advertising_enabled;
         if (bench_setup_adv()) {   // !SETUP ADV: Link setup found after setup too
             *link = true;
             return true;
         }
         if (!*other) {
-            if (config_setup_complete()) return false;
+            if (!config_setup_unset()) return false;   // set up, or a marker that can't be read: no setup to offer
             if (!s_advertising_enabled) return false;
         }
     }
@@ -1290,7 +1296,7 @@ static void start_advertising(void) {
     // When only the companion service is advertising (after setup), advertise
     // slowly: each advertising event takes the shared radio from Wi-Fi. Setup
     // keeps NimBLE's fast 30-60 ms default.
-    if (config_setup_complete() || !s_advertising_enabled) {
+    if (!config_setup_unset() || !s_advertising_enabled) {
         advp.itvl_min = BLE_GAP_ADV_ITVL_MS(s_companion_interval_ms);
         advp.itvl_max = advp.itvl_min + BLE_GAP_ADV_ITVL_MS(20);
     }
@@ -1300,7 +1306,7 @@ static void start_advertising(void) {
     // Manufacturer data: 0xFFFF (test/unassigned company ID) + the flags byte.
     uint8_t mfg_data[] = {
         0xFF, 0xFF,
-        (uint8_t)((config_setup_complete() && !bench_setup_adv() ? LINK_ADV_SET_UP : 0)
+        (uint8_t)((!config_setup_unset() && !bench_setup_adv() ? LINK_ADV_SET_UP : 0)
                   | (link_pairing_mgcommands() ? LINK_ADV_BLE_GADGET : 0)),
     };
     ble_uuid128_t other_uuid;
@@ -1326,7 +1332,7 @@ static void start_advertising(void) {
             adv.appearance = appearance;
             adv.appearance_is_present = 1;
         }
-        if (config_setup_complete()) {
+        if (!config_setup_unset()) {
             // Fast (30-50 ms) for 30 s after boot, a disconnect or a
             // talk press with no app; then Apple's 417.5 ms.
             bool fast = adv_pace_fast(&s_adv_pace, esp_timer_get_time());

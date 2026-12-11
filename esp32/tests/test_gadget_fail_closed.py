@@ -59,13 +59,14 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         decide = (ROOT / "main" / "setup_boot.h").read_text()
         self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;", decide)
         self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", APP)
-        boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
+        boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
-        clear = boot.index('bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
+        boot.index('bool proof_key_gone = GADGET_PROOF && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
+        clear = boot.index("bool no_proof_key = setup_complete && proof_key_gone;")
         self.assertLess(clear, boot.index("// Restore endpoints only after saved setup has been validated or repaired."))
         # The whole unfinished setup, never an owner reset: the device key stays for the next pairing. How it goes
         # (an update to verify kept first, else left for the next boot): test_link_token_refusal.py's gadget profile.
-        self.assertIn("no_proof_key || config_wifi_skipped()", boot[clear:])
+        self.assertIn("no_proof_key || wifi_skipped", boot[clear:])
         decide = fn(APP, "static unusable_setup_t unusable_setup_at_boot(")
         self.assertIn("whole ? config_clear_unfinished_setup : config_unpair, whole", decide)
         # The commit stores the key before the marker, which goes last (commit_setup).
@@ -92,10 +93,10 @@ class AnUnreadableKeyOrMarkerFailsClosed(unittest.TestCase):
         self.assertIn("return have || atomic_load(&s_key_unreadable);", su)
         self.assertIn("mg_token_proof_wipe(k, sizeof(k));", su)
         store = (ROOT / "main" / "config_store.c").read_text()
-        f = store[store.index("bool config_setup_complete_or_unreadable(void) {"):]
+        f = store[store.index("config_setup_t config_setup_state(void) {"):]
         f = f[:f.index("\n}\n")]
-        self.assertIn("case CONFIG_KEY_NOT_FOUND: return false;", f)
-        self.assertIn("default: return true;", f)
+        self.assertIn("case CONFIG_KEY_NOT_FOUND: return CONFIG_SETUP_UNSET;", f)
+        self.assertIn("default: return CONFIG_SETUP_UNKNOWN;", f)
 
 
 class SafeRefusesTheMuseGattOnThePublicAddress(unittest.TestCase):
@@ -245,6 +246,8 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         # SAFE mode finishes an owner change's late part before a setup there can take the gadget.
         safe = fn(APP, "static void __attribute__((noreturn)) run_safe_bluetooth_only(void) {")
         self.assertLess(safe.index("boot_finish_late(setup_complete);"), safe.index("start_ble_setup_server_if_needed();"))
+        # SAFE reads the setup marker as every boot does: one it can't read holds the setup (test_link_token_refusal.py).
+        self.assertIn("bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;", safe)
         # A Wi-Fi gadget's re-setup restarts once auth_ok is out too, as a token-only one does (owner_data.h).
         provision = fn(APP, "static void on_provision(")
         wifi_commit = provision[provision.index('stop_setup_ble("provision");'):]

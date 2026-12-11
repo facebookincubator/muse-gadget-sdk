@@ -145,14 +145,24 @@ static bool config_get_str(const char *key, char *value, size_t cap) {
     snprintf(value, cap, "%s", stored[index]);
     return stored[index][0] != '\0';
 }
-static bool config_setup_complete(void) { checked_setup = true; return complete; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    checked_setup = true;
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (complete) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 /* Tokens a boot leaves the gadget unset with go unused until the next boot (config_store.h). */
 static bool withheld;
 static void config_withhold_credentials(void) { withheld = true; }
 static bool config_credentials_withheld(void) { return withheld; }
 static bool config_is_provisioned(void) { return provisioned && !withheld; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
-static bool config_wifi_skipped(void) { return skipped; }
+__attribute__((unused)) static bool config_wifi_skipped(void) { return skipped; }
 /* A community build (identity.h); config_key_lookup() finds node_id whenever provisioned. */
 static bool identity_unstored_id_usable(void) { return false; }
 static bool config_clear_setup(void) {
@@ -444,7 +454,9 @@ int main(void) {
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
         boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
-        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n")
+        reading = "static config_setup_t boot_setup_reading(void)"
+        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n"
+                                  + reading + " {" + _function_body(app, reading) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

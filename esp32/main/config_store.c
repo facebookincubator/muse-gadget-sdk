@@ -211,6 +211,7 @@ static atomic_bool s_owner_reset_reboot_required;
 // Tokens a boot left the gadget unset with (config_withhold_credentials()): no reader takes them until a setup stores
 // its own pair.
 static atomic_bool s_credentials_withheld;
+static atomic_bool s_setup_held;   // config_hold_setup(): this boot read the setup marker unknown
 // The pair a re-provisioning journal kept aside was withheld: a rollback puts it back withheld, and its own writes
 // (s_restoring_withheld) aren't a setup's pair.
 static atomic_bool s_journal_withheld, s_restoring_withheld;
@@ -650,6 +651,7 @@ static bool finish_owner_reset(owner_reset_t scope) {
 
 bool config_resume_owner_reset(void) {
     atomic_store(&s_credentials_withheld, false);   // each boot decides for itself whose tokens it uses (app.c)
+    atomic_store(&s_setup_held, false);             // and what its setup marker says
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t scope = read_owner_reset();
     if (scope == OWNER_RESET_ERROR) return false;
@@ -964,19 +966,37 @@ bool config_is_provisioned(void) {
     return err == ESP_OK && len > 1;
 }
 
-bool config_setup_complete(void) {
+config_setup_t config_setup_state(void) {
+    if (atomic_load(&s_setup_held)) return CONFIG_SETUP_UNKNOWN;
     char value[2] = {0};
-    return config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value))
-           && value[0] == '1';
+    switch (config_key_lookup(SETUP_COMPLETE_KEY)) {
+    case CONFIG_KEY_NOT_FOUND: return CONFIG_SETUP_UNSET;
+    case CONFIG_KEY_FOUND:
+        if (!config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value))) return CONFIG_SETUP_UNKNOWN;
+        return value[0] == '1' ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+    default: return CONFIG_SETUP_UNKNOWN;
+    }
+}
+
+void config_hold_setup(void) {
+    atomic_store(&s_setup_held, true);
+    atomic_store(&s_credentials_withheld, true);
+}
+
+bool config_setup_held(void) {
+    return atomic_load(&s_setup_held);
+}
+
+bool config_setup_complete(void) {
+    return config_setup_state() == CONFIG_SETUP_DONE;
+}
+
+bool config_setup_unset(void) {
+    return config_setup_state() == CONFIG_SETUP_UNSET;
 }
 
 bool config_setup_complete_or_unreadable(void) {
-    char value[2] = {0};
-    switch (config_key_lookup(SETUP_COMPLETE_KEY)) {
-    case CONFIG_KEY_NOT_FOUND: return false;
-    case CONFIG_KEY_FOUND: return !config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value)) || value[0] == '1';
-    default: return true;   // the marker can't be read: never "unset"
-    }
+    return !config_setup_unset();
 }
 
 bool config_set_up_or_unreadable(void) {

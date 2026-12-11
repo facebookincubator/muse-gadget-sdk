@@ -165,7 +165,16 @@ static bool g_connected = true;   /* Wi-Fi up after the join */
 static bool g_set_up;             /* a set-up gadget set up again: its old setup stays on failure */
 static bool wifi_mgr_is_connected(void) { return g_connected; }
 static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
-static __attribute__((unused)) bool config_setup_complete(void) { return g_set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (g_set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
     (void)g;
     char e[48];
@@ -305,6 +314,7 @@ static bool connect_preferred_vm_with_gate_held(uint32_t g) {
     return g_vm_ok;
 }
 #endif
+static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 /* A gadget set up again commits through its journal (app.c's gadget_commit_*,
  * config_store.h), with no VM check before it. */
@@ -327,7 +337,6 @@ static void vTaskDelay(TickType_t t) { (void)t; }
 static void restart_after_setup_reset(void) { ev("restart"); }
 #endif
 static bool reprovision_begin_holding_session_tokens(void) { ev("journal_open"); return true; }
-static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
 static bool gadget_commit_prepare(bool token_only, const char *a, const char *r) {
     (void)token_only; (void)a; (void)r;
     s_gadget_commit.have_key = true;

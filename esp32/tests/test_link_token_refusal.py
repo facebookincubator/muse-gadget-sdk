@@ -92,6 +92,7 @@ FUNCTIONS = (
     "static bool reset_setup_with_gate_held(",
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
+    "static config_setup_t boot_setup_reading(",
     "static config_key_lookup_t boot_key(",
     "static bool open_setup_window(const char *reason) {",
     "static const char *paired_node_id(",
@@ -140,11 +141,11 @@ class LinkTokenRefusalTest(unittest.TestCase):
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
         app_run = _function_body(app, "void app_run(")
-        boot = app_run[app_run.index("bool setup_complete = config_setup_complete();"):]
+        boot = app_run[app_run.index("bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;"):]
         boot = boot.split("bool skip_boot_scan", 1)[0]
         # The boot's setup window while unset: what it opens and what it says (app_run()'s own branch).
-        window = app_run[app_run.index("        // Unpaired devices advertise automatically"):]
-        window = window[:window.index("    } else {\n        ui_set_ble(\"off\");")]
+        window = app_run[app_run.index("    if (!setup_complete && !config_setup_held()) {"):]
+        window = window[:window.index("#if CONFIG_MUSE_BOOTGUARD && !CONFIG_MUSE_BOOTGUARD_BLE_REACHABLE")]
         # The heartbeat's deferred resets and Link's disconnected retry.
         heartbeat = app_run[app_run.index("while (1) {") + len("while (1) {"):]
         heartbeat = heartbeat.split("        // Runs on every heartbeat tick", 1)[0]

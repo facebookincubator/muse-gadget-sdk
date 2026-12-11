@@ -201,9 +201,24 @@ bool config_is_provisioned(void);
  * decides again. */
 void config_withhold_credentials(void);
 bool config_credentials_withheld(void);
+/* The setup marker, read as one of three: set up, verifiably unset, or unknown
+ * (any NVS error but "not found", or a value that doesn't read). A boot that
+ * reads it unknown holds the setup (config_hold_setup()): until the restart it
+ * reads unknown everywhere, whatever a later read says, and its tokens are
+ * withheld. Unknown is neither: nothing a set-up device does (its tokens, its
+ * Wi-Fi trial's verdict) and nothing an unset one does (a setup window, setup
+ * advertising, a first setup, an unfinished setup's clear) happens on it; an
+ * owner's reset still does. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+config_setup_t config_setup_state(void);
+void config_hold_setup(void);
+bool config_setup_held(void);
+/* config_setup_state() is CONFIG_SETUP_DONE. */
 bool config_setup_complete(void);
-/* Set up, or its marker can't be read (any NVS error but "not found"): who
- * fails closed asks this, so an unreadable marker never reads as unset. */
+/* config_setup_state() is CONFIG_SETUP_UNSET: what only an unset device does asks this. */
+bool config_setup_unset(void);
+/* Not verifiably unset (!config_setup_unset()): who fails closed asks this, so an unreadable marker never reads as
+ * unset. */
 bool config_setup_complete_or_unreadable(void);
 /* Set up by Link setup, failing closed: its marker or a device token, or
  * either of them there but unreadable. A namespace never written reads unset. */
