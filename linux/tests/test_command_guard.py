@@ -821,6 +821,8 @@ def test_the_install_check_enters_a_linked_package_directory(open_tmp, monkeypat
     assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
 
 
+@pytest.mark.skipif(not hasattr(os, "listxattr"), reason="without listxattr (macOS) the check can't rule out an "
+                    "ACL, so it counts every directory as one the account can search")
 def test_the_install_check_skips_what_the_account_can_t_reach(open_tmp, root_service):
     from musegadget.executor import Account
 

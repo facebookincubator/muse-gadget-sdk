@@ -41,6 +41,7 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     let service = CBMutableService(type: setupService, primary: true)
     var manager: CBPeripheralManager!
     var central: CBCentral?  // the phone that subscribed to TX: setup has one session
+    var waiting: [CBCentral] = []  // phones that subscribed meanwhile, next in line
     var queue: [Data] = []
     var last = Data()  // what a TX read returns, as with BlueZ
 
@@ -71,6 +72,7 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
         send("state \(states.indices.contains(state) ? states[state] : "unknown")")
         if central != nil { send("unsubscribed") }  // the radio went: so did the phone
         central = nil
+        waiting.removeAll()
         queue.removeAll()
         if peripheral.state == .poweredOn {
             peripheral.removeAllServices()  // after Bluetooth was off and on again
@@ -96,7 +98,11 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     func peripheralManager(
         _ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo _: CBCharacteristic
     ) {
-        guard self.central == nil else { return }
+        guard self.central == nil else { return waiting.append(central) }
+        take(central)
+    }
+
+    func take(_ central: CBCentral) {
         self.central = central
         send("subscribed \(central.maximumUpdateValueLength + 3)")
     }
@@ -104,10 +110,12 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     func peripheralManager(
         _ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom _: CBCharacteristic
     ) {
+        waiting.removeAll { $0.identifier == central.identifier }
         guard central.identifier == self.central?.identifier else { return }
         self.central = nil
         queue.removeAll()
         send("unsubscribed")
+        if !waiting.isEmpty { take(waiting.removeFirst()) }  // BlueZ notifies every subscriber
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {

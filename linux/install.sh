@@ -1712,7 +1712,7 @@ uninstall() {
 macos_main() {
     MACOS_DIR="$HOME/Library/Application Support/musegadget"
     LAUNCH_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
-    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" data src
+    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" data src old
     agent="gui/$(id -u)/musegadget"
     # The LaunchAgent has neither, so nor does anything the installer runs (sudo clears them on Linux).
     unset MUSEGADGET_STATE_DIR MUSEGADGET_SDK_TOKEN
@@ -1722,7 +1722,7 @@ macos_main() {
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
-        rm -rf "$LAUNCH_AGENT" "$venv" "$MACOS_DIR/Muse Gadget.app"
+        rm -rf "$LAUNCH_AGENT" "$venv" "$MACOS_DIR"/venv-* "$MACOS_DIR/Muse Gadget.app"
         tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
             rm -rf "$MACOS_DIR" "$log"
@@ -1747,28 +1747,32 @@ macos_main() {
 
     mkdir -p "$NO_CA_DIR"
     check_trust_store_before_downloads
-    # Built where it runs (pip writes that path into the musegadget command);
-    # the earlier venv comes back if this fails.
-    say "Installing musegadget from $SOURCE into $venv"
+    # Each install builds its own venv where it will run (pip writes that path
+    # into the musegadget command); the venv link moves to it once it works,
+    # so a failed or interrupted install leaves the earlier one running.
+    say "Installing musegadget from $SOURCE"
     src="$SOURCE_URL"
     if [ -n "$LOCAL_SOURCE" ]; then
         # As install_musegadget gives uv one: a link with a name pip can't misread.
         src="$(mktemp -d)/$LOCAL_NAME"
         ln -s -- "$LOCAL_SOURCE" "$src"
     fi
-    rm -rf "$venv.old"
-    if [ -d "$venv" ]; then mv "$venv" "$venv.old"; fi
-    if ! { "$SYSTEM_PYTHON" -I -m venv "$venv" && macos_pip --no-deps -- "$src" &&
-        data="$(data_dir "$venv")" &&
+    VENV="$(mktemp -d "$MACOS_DIR/venv-XXXXXX")"
+    if ! { "$SYSTEM_PYTHON" -I -m venv "$VENV" && macos_pip --no-deps -- "$src" &&
+        data="$(data_dir "$VENV")" &&
         macos_pip --require-hashes --only-binary :all: -r "$data/requirements.lock" -r "$data/requirements-macos.lock"; }; then
-        rm -rf "$venv"
-        if [ -d "$venv.old" ]; then mv "$venv.old" "$venv"; fi
+        rm -rf "$VENV"
         if [ -n "$LOCAL_SOURCE" ]; then rm -rf "${src%/*}"; fi
         die "couldn't install musegadget from $SOURCE."
     fi
     if [ -n "$LOCAL_SOURCE" ]; then rm -rf "${src%/*}"; fi
-    rm -rf "$venv.old"
     check_trust_store
+    "$SYSTEM_PYTHON" -I -c 'import os, sys
+os.symlink(sys.argv[1], sys.argv[2] + ".new")
+os.replace(sys.argv[2] + ".new", sys.argv[2])' "${VENV##*/}" "$venv"
+    for old in "$MACOS_DIR"/venv-*; do
+        if [ "$old" != "$VENV" ]; then rm -rf "$old"; fi
+    done
     if [ -n "$SDK_TOKEN" ]; then
         say "Saving your SDK token"
         mkdir -p "$MACOS_DIR/state" && chmod 0700 "$MACOS_DIR/state"
@@ -1805,6 +1809,7 @@ EOF
 # configuration of this account's.
 macos_pip() {
     env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u PIP_TRUSTED_HOST -u PIP_INDEX_URL -u PIP_EXTRA_INDEX_URL \
+        -u REQUESTS_CA_BUNDLE -u CURL_CA_BUNDLE \
         PIP_CONFIG_FILE=/dev/null PIP_CERT="${CA_FILE:?the trust store is not checked}" SSL_CERT_FILE="$CA_FILE" \
         GIT_SSL_CAINFO="$CA_FILE" GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify \
         GIT_CONFIG_VALUE_0=true "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check "$@"

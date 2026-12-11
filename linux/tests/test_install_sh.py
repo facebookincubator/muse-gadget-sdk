@@ -2404,7 +2404,22 @@ def test_a_mac_gets_a_launch_agent_whose_musegadget_runs(tmp_path):
     assert (tmp_path / "log").read_text().splitlines()[-1] == "musegadget run"
     token_file = folder / "state" / "sdk_token"
     assert token_file.read_text() == token + "\n" and token_file.stat().st_mode & 0o077 == 0
-    assert sorted(path.name for path in folder.iterdir()) == ["ca-bundle.crt", "no-ca-dir", "state", "venv"]
+    assert sorted(path.name for path in folder.iterdir())[:4] == ["ca-bundle.crt", "no-ca-dir", "state", "venv"]
+
+
+def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(tmp_path):
+    run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(toy_musegadget(tmp_path, tmp_path / "log"))])
+    broken = tmp_path / "broken" / "musegadget-0.1.0-py3-none-any.whl"
+    broken.parent.mkdir()
+    broken.write_bytes(b"not a wheel")
+
+    result, log, home = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(broken)])
+    assert result.returncode != 0
+    plist = plistlib.loads((home / "Library" / "LaunchAgents" / "musegadget.plist").read_bytes())
+    started = subprocess.run(plist["ProgramArguments"], capture_output=True, text=True, timeout=60, env=MAC_ENV)
+    assert started.returncode == 0, started.stderr
+    folder = home / "Library" / "Application Support" / "musegadget"
+    assert len([path for path in folder.iterdir() if path.name.startswith("venv-")]) == 1
 
 
 def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(tmp_path):
