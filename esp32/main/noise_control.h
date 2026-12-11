@@ -109,11 +109,9 @@ bool noise_ctrl_is_connected(void);
 // changes with every session (Wi-Fi or BLE); 0 when none is. A session closed and replaced between two calls reads
 // as another one.
 uint32_t noise_ctrl_session_live(void);
-#if CONFIG_MUSE_AVATAR_SYNC
-// Copy the VM bound to this session; never returns its token. May be unknown
-// before the first connection after boot.
+// Copy the VM bound to this session (the one it's on, or resumes); never returns its token. Unknown before the first
+// connection after boot and once forgotten.
 bool noise_ctrl_copy_vm_id(char *out, size_t capacity);
-#endif
 
 // From noise_ctrl_connect() until noise_ctrl_disconnect(), connected or not:
 // the session reconnects by itself meanwhile.

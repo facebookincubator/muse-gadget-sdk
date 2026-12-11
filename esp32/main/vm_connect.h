@@ -95,6 +95,15 @@ static inline const vm_info_t *vm_select_unbound(const vm_info_t *vms, int count
     return &vms[0];
 }
 
+// The entry a session asking for a VM by id takes on a device without a device key (Muse's voice and chat,
+// app.c hatch_vm_task()): that VM by the id rule every choice uses (vm_entry_has_id(): an entry's URL label never
+// stands in for another entry's vm_id), else the one Link connects to.
+static inline const vm_info_t *vm_select_asked(const vm_info_t *vms, int count, const char *want_vm,
+                                               const char *picked_url, const char *setup_vm_id) {
+    const vm_info_t *asked = vm_find_bound(vms, count, want_vm);
+    return asked ? asked : vm_select_unbound(vms, count, picked_url, setup_vm_id);
+}
+
 // Resolve the (vm_id, auth_token) pair for one fetch_vms entry.
 //
 // Returns false when the entry cannot supply both, and writes nothing. That is

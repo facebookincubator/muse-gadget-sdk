@@ -43,6 +43,9 @@
 #include "muse_text.h"
 #include "muse_ui.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_REALTIME_VOICE
+#include "muse_voice_call.h"
+#endif
 #include "muse_wifi.h"
 #if CONFIG_MUSE_VIDEO_WIFI
 #include "muse_video_wifi.h"
@@ -110,6 +113,9 @@ static void on_setting(muse_setting_t what)
 void muse_account_forget(void)
 {
     muse_voice_notes_forget();   /* a note saved for the last account never goes to the next */
+#if CONFIG_MUSE_REALTIME_VOICE
+    muse_voice_call_account_changed();   /* nor does a call's end-call */
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     muse_review_forget();        /* nor does its latest reply show */
 #endif

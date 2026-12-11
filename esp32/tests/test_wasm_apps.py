@@ -486,10 +486,14 @@ class WasmAppsTest(unittest.TestCase):
         self.assertLess(put.index("strlen(line + 8) >= sizeof(r.path)"), put.index("snprintf(r.path"))
 
     def test_a_vm_switch_stops_the_running_app(self):
-        """An app run for one VM doesn't carry on with the next."""
+        """An app run for one VM doesn't carry on with the next; only a real move stops it (the refused, unchanged
+        and moved cases run in test_link_owner_change_session.py)."""
         app = read("main/app.c")
+        moved = function(app, "static void vm_choice_moved(")
+        self.assertIn("muse_apps_vm_changed();", moved)
         for name in ["static void set_vm_with_gate_held(", "static void reset_default_vm_with_gate_held("]:
-            self.assertIn("muse_apps_vm_changed();", function(app, name)[:300], name)
+            self.assertIn("vm_choice_moved(vms, count, link_before,", function(app, name), name)
+            self.assertNotIn("muse_apps_vm_changed();", function(app, name), name)
         changed = function(read("components/muse_apps/muse_apps.c"), "void muse_apps_vm_changed(")
         self.assertLess(changed.index("muse_apps_vm_close_all();"), changed.index("on_view_exit(GADGET_STOP_USER);"))
 
