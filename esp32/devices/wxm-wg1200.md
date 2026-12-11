@@ -179,7 +179,8 @@ in `mac.txt`) whose files match `SHA256SUMS`, whose partition table and
 unit's `ota_1`; with none, it writes nothing. A unit that updated since its
 backup needs a new one; an `ota_1` without a valid app image header (erased
 or torn by an install or update that stopped) needs none. `install` takes only a whole Muse
-Gadget image built for the ESP32-S3 (its header, checksum and SHA-256), writes
+Gadget image built for the ESP32-S3 (its header, checksum, SHA-256 and the
+signature block after them), writes
 the table, then `ota_1`, then the boot selector, and fails rather than reconnect
 if the unit drops off mid-write; a write that fails leaves the unit in download
 mode, as esptool does. If it stops partway, run it again: after the
@@ -246,7 +247,9 @@ Settings > Devices > Developer mode).
   tools/wg1200_dualboot.sh boot-weatherxm
   tools/wg1200_dualboot.sh boot-muse
   ```
-  `boot-muse` switches only when `ota_1` holds a whole Muse Gadget image.
+  `boot-muse` switches only when `ota_1` holds a whole Muse Gadget image, its
+  signature block included (a write cut in its last sector leaves it part erased,
+  and the app stops at startup without it).
 
 ### Boot check in QEMU
 
@@ -279,7 +282,8 @@ code kept in flash); it boots into Muse, up to the board driver's look for the
 PCA9535 I/O expander, which the emulated machine does not have. That build is
 for the emulator only, not for a unit. Neither run is a test of the panel,
 touch, LoRa or the radios. `--check-log LOG` checks a saved UART log without
-QEMU.
+QEMU. The tool boots an app with no signature block (the emulator build's), but
+refuses one with part of a signature block, as `install` and `boot-muse` do.
 
 ## Controls and commands
 

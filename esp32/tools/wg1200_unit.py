@@ -48,6 +48,11 @@ OTA_0_AT, OTA_1_AT, APP_SIZE = 0x420000, 0x820000, 0x400000
 HEADER_SIZE = 0x120   # image header, first segment header and esp_app_desc_t
 MUSE_PROJECT = "muse-gadget"
 ESP32_S3_CHIP_ID = 9   # esp_image_header_t chip_id
+# Secure Boot V2's signature sector follows the image at its next 4 KB boundary; its
+# first block (ets_secure_boot_signature_t: magic, version, the image's digest, RSA key,
+# signature, then a CRC of the 1196 bytes before it) is what startup reads.
+SIGNATURE_ALIGN, SIGNATURE_BLOCK, SIGNATURE_CRC_AT = 0x1000, 1216, 1196
+NO_SIGNATURE = "it has no signature block"
 
 # What backup saves, each region read whole: (offset, size, file).
 BACKUP_REGIONS = [
@@ -172,15 +177,42 @@ def image_length(image: bytes) -> int:
     return at + 15 - at % 16 + 1 + 32   # padding, the checksum byte, then the SHA-256
 
 
-def image_problem(image: bytes) -> str | None:
-    """None if image starts with a whole Muse Gadget app image for the ESP32-S3 that
-    fits ota_1: segments, checksum and appended SHA-256 all there and matching (a
-    signature block may follow)."""
+def signature_at(image: bytes) -> int:
+    """Where the signature sector after the app image at the start of image begins."""
+    return -(-image_length(image) // SIGNATURE_ALIGN) * SIGNATURE_ALIGN
+
+
+def signature_problem(image: bytes) -> str | None:
+    """None if a whole Secure Boot V2 signature block (RSA, as the ESP32-S3 signs)
+    follows the app image: magic 0xE7, version 2, the SHA-256 of everything before it
+    and its CRC. This checks the block is all there, not the signature itself, which
+    takes the unit's key; NO_SIGNATURE if there is none (erased, or nothing)."""
+    at = signature_at(image)
+    block = image[at:at + SIGNATURE_BLOCK]
+    if not block.strip(b"\xff"):
+        return NO_SIGNATURE
+    if len(block) < SIGNATURE_BLOCK:
+        return f"its signature block is cut short ({len(block)} of {SIGNATURE_BLOCK} bytes)"
+    if block[0] != 0xE7 or block[1] != 2:
+        return "its signature block isn't a Secure Boot V2 RSA block"
+    if struct.unpack_from("<I", block, SIGNATURE_CRC_AT)[0] != binascii.crc32(block[:SIGNATURE_CRC_AT]):
+        return "its signature block is incomplete or damaged (its CRC doesn't match)"
+    if block[4:36] != hashlib.sha256(image[:at]).digest():
+        return "its signature block is for other contents"
+    return None
+
+
+def image_problem(image: bytes, signature_required: bool = True, project: str | None = MUSE_PROJECT) -> str | None:
+    """None if image starts with a whole Muse Gadget app image (project None: any app)
+    for the ESP32-S3 that fits ota_1: segments, checksum and appended SHA-256 all there
+    and matching, then a whole signature block (the WG1200's app stops at startup
+    without one; without signature_required, an image may have none, but not part of
+    one)."""
     if not HEADER_SIZE <= len(image) <= APP_SIZE:
-        return f"it is {len(image)} bytes; a Muse Gadget image for ota_1 is {HEADER_SIZE:#x} to {APP_SIZE:#x}"
-    project = app_project(image)
-    if project != MUSE_PROJECT:
-        return f"its header names {project or 'no app'}, not {MUSE_PROJECT}"
+        return f"it is {len(image)} bytes; an app image for ota_1 is {HEADER_SIZE:#x} to {APP_SIZE:#x}"
+    named = app_project(image)
+    if project is not None and named != project:
+        return f"its header names {named or 'no app'}, not {project}"
     if struct.unpack_from("<H", image, 12)[0] != ESP32_S3_CHIP_ID:
         return "it isn't built for the ESP32-S3"
     if image[23] != 1:
@@ -197,6 +229,9 @@ def image_problem(image: bytes) -> str | None:
         return "its checksum doesn't match its segments"
     if image[end - 32:end] != hashlib.sha256(image[:end - 32]).digest():
         return "its SHA-256 doesn't match its contents"
+    problem = signature_problem(image)
+    if problem and (signature_required or problem != NO_SIGNATURE):
+        return problem
     return None
 
 
@@ -337,11 +372,15 @@ class Unit:
             pass
 
     def read_image(self, offset: int, what: str) -> bytes:
-        """The app image at offset, read whole as its segment headers say (at most
-        ota_1's size; image_problem says if it is cut short)."""
+        """The app image at offset, read whole as its segment headers say, with its
+        signature block (at most ota_1's size; image_problem says if it is cut short)."""
         image = self.read(offset, HEADER_SIZE, what)
         while (end := image_length(image)) > len(image) and len(image) < APP_SIZE:
             image += self.read(offset + len(image), min(end, APP_SIZE) - len(image), what)
+        if image_length(image) <= len(image):
+            end = min(signature_at(image) + SIGNATURE_BLOCK, APP_SIZE)
+            if end > len(image):
+                image += self.read(offset + len(image), end - len(image), what)
         return image
 
     def check_layout(self, installed: bool = False) -> bytes:

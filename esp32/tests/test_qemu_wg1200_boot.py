@@ -79,11 +79,15 @@ def app_image(signed: bool, version: str = "1.0.0+g0badc0de", chip: int = 9) -> 
         struct.pack("<H", chip) + b"\0" * 9 + b"\x01"
     assert len(header) == 24
     image = header + struct.pack("<II", 0x3C000020, len(segment)) + segment
-    image += b"\0" * (15 - len(image) % 16) + b"\xef"       # the checksum closes a 16-byte block
+    checksum = 0xEF
+    for byte in segment:
+        checksum ^= byte
+    image += b"\0" * (15 - len(image) % 16) + bytes([checksum])   # the checksum closes a 16-byte block
     image += hashlib.sha256(image).digest()
     if signed:
         image += b"\xff" * (-len(image) % 0x1000)
-        block = bytes([0xE7, 0x02, 0, 0]) + b"\x5a" * 1192
+        # The RSA block: magic, version 2, the digest of what precedes it, key and signature, CRC.
+        block = bytes([0xE7, 0x02, 0, 0]) + hashlib.sha256(image).digest() + b"\x5a" * 1160
         block += struct.pack("<I", binascii.crc32(block) & 0xFFFFFFFF) + b"\0" * 16
         image += block + b"\xff" * (0x1000 - len(block))
     return image
@@ -222,10 +226,21 @@ class AppImageTest(unittest.TestCase):
         self.assertEqual(boot.inspect_app(signed).image_len, len(unsigned))
         self.assertEqual(signed[:len(unsigned)], unsigned)
 
-    def test_a_signature_block_with_a_wrong_crc_is_no_signature(self) -> None:
-        image = bytearray(app_image(signed=True))
-        image[-0x1000 + 100] ^= 0x01
-        self.assertFalse(boot.inspect_app(bytes(image)).signed)
+    def test_part_of_a_signature_block_is_refused(self) -> None:
+        # A write cut in the image's last sector leaves part of its signature block, then
+        # erased flash: the app stops at startup, so it is no image to boot or inspect.
+        signed = app_image(signed=True)
+        block_at = len(signed) - 0x1000
+        cases = {
+            "cut in the block": signed[:block_at + 600] + b"\xff" * (0x1000 - 600),
+            "a file cut in the block": signed[:block_at + 600],
+            "a changed byte": signed[:block_at + 100] + bytes([signed[block_at + 100] ^ 1]) + signed[block_at + 101:],
+            "another image's block": app_image(signed=False, version="2.0.0").ljust(block_at, b"\xff") + signed[block_at:],
+        }
+        for name, image in cases.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(boot.BootError, "signature block"):
+                    boot.inspect_app(image)
 
     def test_refuses_another_chip_and_what_is_not_an_app(self) -> None:
         with self.assertRaisesRegex(boot.BootError, "ESP32-S3"):
