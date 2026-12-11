@@ -1028,3 +1028,19 @@ def test_the_file_child_runs_no_startup_file_from_site_packages(ex, tmp_path, mo
     monkeypatch.setattr(sys, "executable", str(python))
     assert ex.run("file.read", {"path": str(tmp_path / "f")})["ok"]
     assert not ran.exists()
+
+
+def test_a_refused_first_chunk_whose_file_was_left_is_removed(ex, tmp_path, monkeypatch):
+    real = ex.file_op
+    left = fileops.LEFT
+
+    def refused_and_left(op, params, *args, **kwargs):
+        if op == "write":   # checksum failed, file not removed: as the child reports it
+            made = real(op, {**params, "final": False}, *args, **kwargs)
+            return {"ok": False, "error": "sha256 mismatch; write discarded",
+                    fileops.UPLOAD: made["payload"][fileops.UPLOAD], left: True}
+        return real(op, params, *args, **kwargs)
+    monkeypatch.setattr(ex, "file_op", refused_and_left)
+    assert not ex.run("file.write", chunk(tmp_path / "f", final=True, sha256="0" * 64))["ok"]
+    removed(ex)
+    assert not leftovers(tmp_path)

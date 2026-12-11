@@ -328,13 +328,19 @@ def _reopen(parent: int, info, record: object) -> tuple:
         raise
 
 
-def _remove(parent: int, directory: int, record: dict) -> None:
-    """Remove the write's file, if its name still is it, and its subdirectory."""
-    with contextlib.suppress(OSError):
+def _remove(parent: int, directory: int, record: dict) -> bool:
+    """Remove the write's file, if its name still is it, and its subdirectory;
+    False if something of it couldn't be removed."""
+    try:
         if _identity(os.stat(record["name"], dir_fd=directory, follow_symlinks=False)) == record["file"]:
             os.unlink(record["name"], dir_fd=directory)
-    if record["dir"]:
-        _rmdir(parent, record["dir"], record["sub"])
+        if record["dir"]:
+            _rmdir(parent, record["dir"], record["sub"])
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
 
 
 def write(request: dict) -> dict:
@@ -387,8 +393,8 @@ def write(request: dict) -> dict:
             if isinstance(exc, Published):
                 exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS), held[-1])
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
-                with contextlib.suppress(OSError):
-                    _remove(parent, directory, record)
+                if not _remove(parent, directory, record) and isinstance(exc, Exception):
+                    exc.left_record = record   # for the service to remove
             raise
         finally:
             for fd in held:
@@ -446,7 +452,9 @@ def _aliases(parent: int, info, tail: str, variants: object, published: int | No
                         same = False
                     elif target.st_nlink == 1:
                         same = True
-            if same or (same is None and caseless(name) == caseless(tail)):
+            # The same entry by identity and by a name that folds to this one:
+            # a file moved onto another write's name isn't that write's.
+            if same is not False and caseless(name) == caseless(tail):
                 found.append(name)
         return found
     except Exception:  # noqa: BLE001 - the aliases are advice; the write's own outcome stands
@@ -790,18 +798,21 @@ def main() -> int:
     try:
         request = json.load(sys.stdin)
         result = {"ok": True, "payload": OPERATIONS[request["op"]](request)}
-    except NotWritten as exc:
-        result = {"ok": False, "error": str(exc), RETRY: True}
-    except MaybePublished as exc:
-        result = {"ok": False, "error": str(exc), MAYBE: True, UPLOAD: exc.record}
-    except Published as exc:
-        result = {"ok": False, "error": str(exc), PUBLISHED: True, UPLOAD: exc.record}
-        if exc.left:
-            result[LEFT] = True
-        if exc.aliases:
-            result[ALIASES] = exc.aliases
     except (FileOpError, OSError, ValueError, KeyError) as exc:
         result = {"ok": False, "error": str(exc) or type(exc).__name__}
+        if isinstance(exc, NotWritten):
+            result[RETRY] = True
+        elif isinstance(exc, MaybePublished):
+            result.update({MAYBE: True, UPLOAD: exc.record})
+        elif isinstance(exc, Published):
+            result.update({PUBLISHED: True, UPLOAD: exc.record})
+            if exc.left:
+                result[LEFT] = True
+            if exc.aliases:
+                result[ALIASES] = exc.aliases
+        left = getattr(exc, "left_record", None)
+        if left is not None:   # it couldn't be removed: the service does
+            result.update({UPLOAD: left, LEFT: True})
     json.dump(result, sys.stdout)
     return 0
 

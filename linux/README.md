@@ -121,7 +121,7 @@ an active man-in-the-middle attack. Set it up on a network you trust.
 |---|---|
 | `system.run` | Runs a shell command and returns its output and exit code |
 | `file.read` | Reads a file, 64 KB at a time |
-| `file.write` | Writes a file, 64 KB at a time, replacing it only when complete |
+| `file.write` | Writes a file, 64 KB at a time, replacing it only when complete. A write in progress doesn't survive a service restart, or being one of more than 64 at once: it starts again at offset 0 |
 | `device.health` | Reports uptime, load, memory, disk and temperature |
 
 Commands run as the account you installed for, with exactly that account's

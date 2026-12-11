@@ -463,6 +463,8 @@ class Executor:
             outcome = _NONE
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
+        if first and left and record is not None and outcome is _NONE and not result.get("ok"):
+            self._drop_later([{**record, "path": params["path"]}])   # a refusal that couldn't remove its file
         if first and (result.get("ok") or outcome is not _NONE) and record is not None:
             gone = []
             with self._table:

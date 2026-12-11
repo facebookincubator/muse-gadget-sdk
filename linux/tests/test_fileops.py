@@ -1124,6 +1124,42 @@ def test_a_consumer_s_mode_right_after_a_sticky_rename_is_kept(tmp_path, monkeyp
     assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
+def test_a_published_file_moved_onto_another_write_s_name_isn_t_that_write(tmp_path, monkeypatch):
+    # On a case-sensitive directory a consumer renames incoming -> archive
+    # before the check: the same inode, one link, but not a name that folds
+    # to this one, so the archive write goes on.
+    (tmp_path / "probe").write_bytes(b"")
+    if (tmp_path / "PROBE").exists():
+        pytest.skip("the test directory ignores case")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_link = os.link
+
+    def consumed(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(tmp_path / "incoming", tmp_path / "archive")
+    monkeypatch.setattr(fileops.os, "link", consumed)
+    result = fileops.write({**request_for(tmp_path / "incoming"), fileops.VARIANTS: [[here, "archive"]]})
+    assert result["complete"] and result[fileops.ALIASES] == []
+
+
+def test_a_refused_write_whose_file_won_t_go_hands_it_to_the_service(tmp_path, monkeypatch, capsys):
+    import io
+
+    real_unlink = os.unlink
+
+    def stuck(path, *args, dir_fd=None, **kwargs):
+        if str(path).startswith(".musegadget-"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "unlink", stuck)
+    request = {"op": "write", **request_for(tmp_path / "new"), "sha256": "0" * 64}   # a checksum that fails
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    assert fileops.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"] and result[fileops.LEFT]
+    assert [result[fileops.UPLOAD]["name"]] == leftovers(tmp_path)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

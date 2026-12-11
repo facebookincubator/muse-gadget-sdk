@@ -121,9 +121,11 @@ def _pairing_gone() -> bool:
 def forget_owner_of(pairing: dict) -> None:
     """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
     while the session that heard it ran, whose new owner's state stays."""
-    try:
-        if not config.forget_owner(pairing=pairing):
+    try:   # without waiting for the owner lock: called on the event loop
+        if not config.forget_owner(pairing=pairing, blocking=False):
             log.warning("paired again meanwhile: the new pairing and its state stay")
+    except BlockingIOError:   # a write's owner check, a pairing being saved: tried again later
+        log.info("the owner lock is busy; the last owner's state goes on the next try")
     except OSError as exc:   # tried again the next time the owner is found gone
         log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
 

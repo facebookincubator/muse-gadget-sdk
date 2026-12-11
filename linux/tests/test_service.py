@@ -1745,6 +1745,57 @@ def test_a_remote_unpair_is_cleaned_up_once(tmp_path, monkeypatch, caplog):
     assert "paired again meanwhile" not in caplog.text
 
 
+def test_a_remote_unpair_doesn_t_wait_on_the_event_loop_for_the_owner_lock(tmp_path, monkeypatch):
+    # A write's owner check holds the lock across a stalled pairing read.
+    import threading
+    import time
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    with config.owner_lock():   # its lock file, as pairing made it
+        pass
+    held, done = threading.Event(), threading.Event()
+
+    def stalled_reader():
+        with config.owner_lock(shared=True):
+            held.set()
+            done.wait(3)
+    reader = threading.Thread(target=stalled_reader)
+    reader.start()
+    assert held.wait(10)
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            self.kwargs["on_unpaired"]()
+            return Outcome.UNPAIRED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    started = time.monotonic()
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 30))
+        assert time.monotonic() - started < 2   # the reader lets go only after 3 s
+    finally:
+        done.set()
+        reader.join(10)
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)
