@@ -284,6 +284,10 @@ window.addEventListener("beforeunload", (e) => {
 
 if (pacing) {
   let lastLogged = "";
+  // The install dialog's module, loaded with the page: an open page never needs it from
+  // the site again (a later deploy or rollback may have removed it), and the button opens
+  // the port before it loads the dialog, which is what closes the port.
+  import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch(() => {});
   installFlasherHooks({
     getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes, erase: board.erase ?? true }),
     onErase: () => {

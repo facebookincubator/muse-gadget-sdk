@@ -39,7 +39,8 @@ stub flashers, esptool-js 0.6.0's (`src/targets/stub_flasher/*.json` at its
 `python3 vendor/fetch_esp_web_tools.py <version>` (it checks the tarball
 against the registry's integrity), update `THIRD_PARTY_LICENSES.md` from that
 release's `package-lock.json`, and recheck `flasher-hooks.js` against the new
-dialog.
+dialog and the dialog module's name in `page.js`, which loads it with the page
+(so a page left open across a deploy or rollback never needs it from the site).
 
 The M5Stack AtomS3 + Atomic Voice Base profile is experimental. It uses the
 AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.

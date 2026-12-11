@@ -256,6 +256,7 @@ class Unit:
         from esptool.loader import ESPLoader
         self.port = port
         self.restarted = False
+        self.partly_written = False
         try:
             # As esptool connects: at the ROM loader's baud, or BAUD if that is lower.
             self.esp = detect_chip(port, min(baud, ESPLoader.ESP_ROM_BAUD), "default-reset")
@@ -315,13 +316,17 @@ class Unit:
             reset_chip(self.esp, "hard-reset")
             self.restarted = True
         except Exception as e:
+            # Left in download mode, as esptool leaves a unit a write failed on: a restart
+            # would boot whatever the write left half done.
+            self.partly_written = True
             raise Stop(f"writing to {self.port} failed partway ({e}); run the command again", written=True) from e
 
     def close(self) -> None:
-        """Restarts the unit out of download mode (unless a write did) and lets the port go."""
+        """Restarts the unit out of download mode (unless a write did, or failed partway)
+        and lets the port go."""
         from esptool.cmds import reset_chip
         try:
-            if not self.restarted:
+            if not self.restarted and not self.partly_written:
                 reset_chip(self.esp, "hard-reset")
         except Exception:
             pass

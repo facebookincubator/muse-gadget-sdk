@@ -128,4 +128,15 @@ test("the site the Pages job assembles has every script the page loads, all from
   assert.ok([...seen].some((f) => path.basename(f).startsWith("install-dialog-")), "the dialog loads");
   assert.ok(seen.has(path.join(site, "flasher-hooks.js")));
   for (const [file, specs] of urls) assert.equal(specs.size, 1, `${path.relative(site, file)} loads once: ${[...specs]}`);
+
+  // A page opened before a later deploy or rollback still opens the install dialog:
+  // page.js loads the dialog's module with the page, at the URL the button imports it
+  // by on Connect, so the button never needs it from the site again.
+  const button = path.join(site, "vendor/esp-web-tools/install-button.js");
+  const [dialog] = imports(await readFile(button, "utf8")).filter((s) => /install-dialog-/.test(s))
+    .map((s) => path.resolve(path.dirname(button), s));
+  assert.ok(dialog && existsSync(dialog), "the button imports the dialog");
+  const eager = imports(await readFile(path.join(site, "page.js"), "utf8"))
+    .filter((s) => path.resolve(site, s) === dialog);
+  assert.deepEqual(eager, [`./vendor/esp-web-tools/${path.basename(dialog)}`], "page.js loads the dialog's module itself");
 });

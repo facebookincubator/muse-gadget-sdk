@@ -662,10 +662,17 @@ class Wg1200DualbootTest(unittest.TestCase):
 
     def test_a_write_that_fails_says_the_unit_may_be_partly_written(self) -> None:
         self.table.write_bytes(partition_table(DUAL_BOOT))
-        result = self.run_script("boot-muse", PORT, STUB_FAIL_WRITE="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("failed partway", result.stderr)
-        self.assertNotIn("nothing written", result.stderr)
+        for command in ("install", "boot-weatherxm", "boot-muse"):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                result = self.run_script(command, PORT, STUB_FAIL_WRITE="1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("failed partway", result.stderr)
+                self.assertNotIn("nothing written", result.stderr)
+                # Left in download mode, as esptool leaves it: a restart would boot the half-written flash.
+                ops = [c[0] for c in self.calls("esptool")]
+                self.assertNotIn("reset_chip", ops)
+                self.assertEqual(ops[-2:], ["write_flash", "close"])
 
     def test_a_refused_install_leaves_the_unit_running(self) -> None:
         self.stock_unit_running_ota_1()

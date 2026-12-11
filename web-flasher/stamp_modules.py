@@ -27,7 +27,8 @@ import re
 import sys
 from pathlib import Path
 
-IMPORT = re.compile(r"""((?:\bfrom|\bimport)\s*\(?\s*["'])(\.\.?/[^"'?#\s]+\.js)(["'])""")
+# Not vendor/: those modules keep the URLs ESP Web Tools imports them by.
+IMPORT = re.compile(r"""((?:\bfrom|\bimport)\s*\(?\s*["'])(\.\.?/(?!vendor/)[^"'?#\s]+\.js)(["'])""")
 SCRIPT = re.compile(r"""(<script\b[^>]*\bsrc=")([^":?#]+\.js)(")""")
 
 
