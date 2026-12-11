@@ -5519,6 +5519,17 @@ static void __attribute__((noreturn)) run_safe_bluetooth_only(void) {
 }
 #endif
 
+bool app_ota_boot(void) {
+#if CONFIG_HOMEHUB_OTA_BOOT && CONFIG_MUSE_GADGET_BLE_AUDIO
+    // SAFE mode on a Muse Gadget is Bluetooth only (run_safe_bluetooth_only).
+    return ota_boot_requested() && muse_bootguard_mode() != MUSE_BOOT_SAFE;
+#elif CONFIG_HOMEHUB_OTA_BOOT
+    return ota_boot_requested();
+#else
+    return false;
+#endif
+}
+
 void app_run(void) {
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     wxm_boot_guard_init();
@@ -5587,15 +5598,24 @@ void app_run(void) {
 #endif
     identity_init();
     muse_boot_mark("identity");
+    // An OTA boot starts no UI or BLE (app_ota_boot): Muse brings the board
+    // up as SAFE mode does.
+    const bool ota_boot __attribute__((unused)) = app_ota_boot();   // unused on plain Link builds
 #if CONFIG_MUSE_ENABLED
-    muse_glue_storage_ready();
+    if (ota_boot) {
+        muse_glue_ota_boot_ready();
+    } else {
+        muse_glue_storage_ready();
+    }
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    mg_glue_start();
-    // A setup committed but cut short before the last owner's clips went:
-    // they go now, before Bluetooth starts.
-    if (config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND && mg_glue_queue_forget("setup commit cut short")) {
-        (void)config_erase_key("mg_q_forget");
+    if (!ota_boot) {
+        mg_glue_start();
+        // A setup committed but cut short before the last owner's clips went:
+        // they go now, before Bluetooth starts.
+        if (config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND && mg_glue_queue_forget("setup commit cut short")) {
+            (void)config_erase_key("mg_q_forget");
+        }
     }
 #endif
 
@@ -5646,9 +5666,10 @@ void app_run(void) {
 #endif
 
 #if CONFIG_HOMEHUB_OTA_BOOT
-    // A remote update restarted the device to run here, before the control
-    // session, BLE or the tunnel take any memory. Does not return.
-    if (ota_boot_requested()) ota_boot_run(join_wifi_for_ota_boot);
+    // A remote update restarted the device to run here, after storage
+    // recovery and before the UI, audio, BLE, the control session or the
+    // tunnel take any memory. Does not return.
+    if (ota_boot) ota_boot_run(join_wifi_for_ota_boot);
 #endif
 
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);

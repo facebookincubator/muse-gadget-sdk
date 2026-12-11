@@ -1033,6 +1033,25 @@ void muse_glue_start(void) {
 #endif
 }
 
+void muse_glue_start_ota_boot(void) {
+    const muse_board_t *board = muse_board_get();
+    if (board && board->safe_key) {
+        muse_bootguard_entry_watch(board->safe_key);   // as muse_glue_start: from the boot's start
+    }
+}
+
+void muse_glue_ota_boot_ready(void) {
+    // SAFE mode's minimum (muse_board_t.safe_init: what keeps the board from
+    // resetting or powering off with nothing else running), not its init,
+    // which starts motors, audio and the like, and the panel dark (an AMOLED
+    // keeps its last frame across the restart).
+    const muse_board_t *board = muse_board_get();
+    if (board && board->safe_init && board->safe_init() != ESP_OK) {
+        ESP_LOGE(TAG, "OTA boot: the board's minimum setup failed");
+    }
+    if (board && board->safe_display_off) board->safe_display_off();
+}
+
 void muse_glue_storage_ready(void) {
     muse_ble_set_name(identity_ble_name());
     xEventGroupSetBits(s_ready, BIT_STORAGE);

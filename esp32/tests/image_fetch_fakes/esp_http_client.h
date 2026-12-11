@@ -26,6 +26,7 @@
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_TIMEOUT 0x107
 
 #define ESP_ERR_HTTP_EAGAIN 0x7007
@@ -38,6 +39,7 @@ typedef enum {
     HTTP_EVENT_ERROR = 0,
     HTTP_EVENT_ON_HEADER = 3,
     HTTP_EVENT_ON_DATA = 4,
+    HTTP_EVENT_ON_HEADERS_COMPLETE = 5,
 } esp_http_client_event_id_t;
 
 typedef struct {
@@ -46,6 +48,8 @@ typedef struct {
     void *data;
     int data_len;
     void *user_data;
+    const char *header_key;
+    const char *header_value;
 } esp_http_client_event_t;
 
 typedef esp_err_t (*http_event_handle_cb)(esp_http_client_event_t *evt);
@@ -66,6 +70,9 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t client, int write_len);
 long long esp_http_client_fetch_headers(esp_http_client_handle_t client);
 int esp_http_client_get_status_code(esp_http_client_handle_t client);
 esp_err_t esp_http_client_set_redirection(esp_http_client_handle_t client);
+esp_err_t esp_http_client_set_url(esp_http_client_handle_t client, const char *url);
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key, const char *value);
+esp_err_t esp_http_client_clear_response_buffer(esp_http_client_handle_t client);
 esp_err_t esp_http_client_get_url(esp_http_client_handle_t client, char *url, int len);
 esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t client, int timeout_ms);
 int esp_http_client_read(esp_http_client_handle_t client, char *buffer, int len);

@@ -225,17 +225,24 @@ static esp_err_t tca_reset_pulse(uint8_t bit)
     return ESP_OK;
 }
 
-static esp_err_t init(void)
+/* The battery latch, so a board switched on from its battery stays on once
+ * PWR is let go. On USB power it changes nothing. Light sleep is off on this
+ * board, so the pad keeps its level without a hold. Also SAFE mode's (and an
+ * OTA boot's) whole minimum. */
+static esp_err_t safe_init(void)
 {
-    /* First, so a board switched on from its battery stays on once PWR is
-     * let go. On USB power the latch changes nothing. Light sleep is off on
-     * this board, so the pad keeps its level without a hold. */
     const gpio_config_t hold = {
         .pin_bit_mask = 1ULL << POWER_HOLD_GPIO,
         .mode = GPIO_MODE_OUTPUT,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&hold), TAG, "power hold");
     ESP_RETURN_ON_ERROR(gpio_set_level(POWER_HOLD_GPIO, 1), TAG, "power hold on");
+    return ESP_OK;
+}
+
+static esp_err_t init(void)
+{
+    ESP_RETURN_ON_ERROR(safe_init(), TAG, "power hold");   /* first */
 
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_NUM_0,
@@ -662,6 +669,7 @@ static const muse_board_t s_board = {
     .power_button = "PWR",   /* for Settings: PWR turns it back on */
     .frame_ms = 40,
     .init = init,
+    .safe_init = safe_init,
     .display_start = display_start,
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,

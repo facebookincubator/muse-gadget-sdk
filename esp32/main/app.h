@@ -30,6 +30,10 @@ extern "C" {
 #endif
 
 void app_run(void);
+// Whether this is the boot a remote update restarted into to run it
+// (CONFIG_HOMEHUB_OTA_BOOT, ota.h): it starts nothing the update doesn't
+// need, no UI, audio, apps or BLE, before the update runs.
+bool app_ota_boot(void);
 
 // For authenticated remote commands: reserve the same operation gate as BLE
 // setup, reset and rollback before starting the shared updater. False means
