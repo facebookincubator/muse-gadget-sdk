@@ -3183,13 +3183,6 @@ static config_key_lookup_t boot_key(const char *key, char *value, size_t cap) {
     return entry;
 }
 
-// The saved network verifiably gone: no entry, or an empty one read back.
-static bool saved_wifi_gone(void) {
-    char ssid[33];
-    config_key_lookup_t entry = boot_key("ssid", ssid, sizeof(ssid));
-    return entry == CONFIG_KEY_NOT_FOUND || (entry == CONFIG_KEY_FOUND && !ssid[0]);
-}
-
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
 // finds the gadget no longer set up finishes it. One still set up (a reset that failed, a new owner's setup) leaves it.
 static void boot_finish_late(bool setup_complete) {
@@ -5826,8 +5819,11 @@ void app_run(void) {
 
     bool setup_complete = config_setup_complete();
     bool provisioned = config_is_provisioned();
-    char probe_ssid[33] = {0};
-    bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
+    // A saved network that can't be read (boot_key()) is taken as there: no decision below clears a setup for it, and
+    // a pair from before the marker is still taken as the setup it was.
+    char probe_ssid[33];
+    config_key_lookup_t ssid_entry = boot_key("ssid", probe_ssid, sizeof(probe_ssid));
+    bool have_wifi = (ssid_entry == CONFIG_KEY_FOUND && probe_ssid[0]) || ssid_entry == CONFIG_KEY_LOOKUP_ERROR;
     bool credentials_absent = setup_complete && !provisioned
         && config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND
         && config_key_lookup("auth_token") == CONFIG_KEY_NOT_FOUND;
@@ -5908,10 +5904,9 @@ void app_run(void) {
             setup_complete = unusable_setup_at_boot("an unpair cut short", false) == UNUSABLE_SETUP_KEPT;
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
-            // Only a network verifiably gone, on a setup that verifiably didn't skip Wi-Fi: a network, or a skip mark,
-            // that can't be read (or reads only now) isn't, and the owner keeps the setup and its networks.
-            if (!saved_wifi_gone() || skip_entry == CONFIG_KEY_LOOKUP_ERROR) {
-                ESP_LOGW(TAG, "setup done but the saved wifi or its skip mark didn't read; keeping it");
+            // Only on a setup that verifiably didn't skip Wi-Fi: one whose skip mark can't be read keeps its setup.
+            if (skip_entry == CONFIG_KEY_LOOKUP_ERROR) {
+                ESP_LOGW(TAG, "setup done but its Wi-Fi skip mark didn't read; keeping it");
                 break;
             }
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");

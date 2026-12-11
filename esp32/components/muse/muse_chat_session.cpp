@@ -1492,6 +1492,13 @@ static void turn_begin(uint32_t gen)
         return;
     }
     if (VOICE_NOTE) {
+        char node[MUSE_NOTE_HEAD_MAX];
+        if (!muse_chat_node_field(node, sizeof(node), muse_chat_node_id())) {
+            /* No node to name: nothing went out, so the turn fails and the connection (and a question waiting for
+             * its answer) stays. */
+            turn_fail("CAN'T REACH MUSE");
+            return;
+        }
         if (!open_note()) {
             disconnect("chat open failed");
             turn_fail("CAN'T REACH MUSE");

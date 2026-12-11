@@ -1527,24 +1527,37 @@ static void reboot_handles_each_state(void) {
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
 #endif
 
+#if WIFI_WITHOUT_PAIRING
+    // A network read back empty is none, as a missing one is.
+    paired_device();
+    nvs_put("ssid", "");
+    reset_counters();
+    boot();
+    CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete"),
+          "Muse with an empty saved network stays stuck paired");
+#endif
+
     // Nothing is decided on a read error (every read, only the first, or found but its value unreadable).
     for (int times = 0; times <= 2; times++) {
         // A saved network, or a Wi-Fi skip mark, that can't be read: the owner keeps the setup, set up, and its
-        // networks.
-        static const char *const unreadable[] = {"ssid", "setup_wifi"};
+        // networks. A pair from before the marker whose network can't be read is still taken as the setup it was
+        // (marked complete, as when it reads; a gadget's setup always wrote its marker: setup_boot.h).
+        static const char *const unreadable[] = {"ssid", "setup_wifi", "ssid"};
         for (size_t k = 0; k < sizeof(unreadable) / sizeof(unreadable[0]); k++) {
+            if (k == 2 && GADGET_PROOF) continue;
             paired_device();
             if (k == 1) {   // a token-only setup: no network, on purpose
                 CHECK(config_erase_key("ssid") && config_set_str("setup_wifi", "skipped"), "fixture");
             }
+            if (k == 2) CHECK(config_clear_setup_complete(), "fixture");   // a legacy pair
             reset_counters();
             unreadable_reads(unreadable[k], times);
             boot();
             unreadable_reads(NULL, 0);
             CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token") && has("setup_complete")
                   && s_owner_wipes == 0 && s_restarts == 0 && !config_credentials_withheld(),
-                  "an unreadable %s (%d) cleared the owner's setup", unreadable[k], times);
-            if (k == 0) expect_wifi_kept(unreadable[k]);
+                  "an unreadable %s (%d, case %zu) cleared the owner's setup", unreadable[k], times, k);
+            if (k != 1) expect_wifi_kept(unreadable[k]);
             else CHECK(has("setup_wifi"), "a token-only setup's skip mark was erased");
         }
     }

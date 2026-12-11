@@ -209,7 +209,7 @@ static config_key_lookup_t config_key_lookup(const char *key) {
     if (!strcmp(key, "setup_wifi")) return skipped ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
-/* app.c's: a boot key read once, and the saved network verifiably gone. */
+/* app.c's: a boot key read once. */
 @GONE@
 static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
@@ -444,9 +444,7 @@ int main(void) {
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
         boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
-        gone = "static bool saved_wifi_gone(void)"
-        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n"
-                                  + gone + " {" + _function_body(app, gone) + "}\n")
+        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

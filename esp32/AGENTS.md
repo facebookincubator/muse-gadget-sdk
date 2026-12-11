@@ -630,9 +630,10 @@ field, so on a Muse Gadgets build that's the case).
 A stored id that can't be read is never taken for none: no mint, refresh or
 VM list under the device's credentials, no chat turn and no `link.register`
 goes out until it reads (`tests/test_link_node_id.py`); a Muse token set by
-hand still lists its own VMs. Nor does boot unpair a set-up device for a
-saved network, or a Wi-Fi skip mark, that can't be read: only one verifiably
-gone counts (`tests/test_link_token_refusal.py`). A deferred unpair keeps its
+hand still lists its own VMs. Nor does boot clear a setup for a saved
+network, or a Wi-Fi skip mark, that can't be read: only one verifiably gone
+counts, and a pair from before the marker whose network can't be read is
+still taken as set up (`tests/test_link_token_refusal.py`). A deferred unpair keeps its
 setup marker, so while it reads that boot opens no setup window and says none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses

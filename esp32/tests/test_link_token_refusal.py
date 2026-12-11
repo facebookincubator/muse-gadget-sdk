@@ -93,7 +93,6 @@ FUNCTIONS = (
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
     "static config_key_lookup_t boot_key(",
-    "static bool saved_wifi_gone(",
     "static bool open_setup_window(const char *reason) {",
     "static const char *paired_node_id(",
     "static void boot_finish_late(",
