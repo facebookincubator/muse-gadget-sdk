@@ -6152,6 +6152,9 @@ void app_run(void) {
 #endif
 
         wifi_trial_tick();
+        // A node id that couldn't be read (identity.h): read again here, where flash reads are safe, so what can't
+        // read flash (chat) has one once it reads.
+        if (!identity_node_id()[0]) (void)identity_paired_node_id();
 #if CONFIG_MUSE_ENABLED
         muse_keep_vm_session();
 #else

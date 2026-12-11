@@ -1155,8 +1155,12 @@ static void test_init_hooks(void)
 	/* The board's own node id: never empty, never longer than an identity string. */
 	c.node_id = "";
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
-	c.node_id = "n123456789012345678901234567890123";   /* 34 > MGLS_ID_MAX */
+	static char too_long[MGLS_ID_MAX + 2];
+	memset(too_long, 'n', MGLS_ID_MAX + 1);   /* one byte over the configured limit */
+	c.node_id = too_long;
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
+	too_long[MGLS_ID_MAX] = '\0';   /* at the limit */
+	CHECK(mgls_init(&s, &c) == MGLS_OK);
 	c.node_id = "caf\xc3\xa9";   /* not printable ASCII: the device session couldn't send it */
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
 	c.node_id = "acme\"1";

@@ -220,11 +220,18 @@ static bool link_pairing_provisioning_session_valid(uint32_t generation) {
     (void)generation; return true;
 }
 static void identity_note_paired_sdk_token(void) {}
-static const char *identity_node_id(void) { return "node"; }
-/* The id to mint, refresh or register with (identity.h): "" while there's none to use. */
+/* identity.c's id in RAM, what chat reads (never flash): "" while the stored one couldn't be read. */
+static const char *s_ram_node_id = "node";
+static const char *identity_node_id(void) { return s_ram_node_id; }
+/* The id to mint, refresh or register with (identity.h): "" while there's none to use. Reading it again puts one
+ * that reads now in RAM. */
 static const char *s_paired_node_id = "node";
 static int s_paired_id_asks;
-static const char *identity_paired_node_id(void) { s_paired_id_asks++; return s_paired_node_id; }
+static const char *identity_paired_node_id(void) {
+    s_paired_id_asks++;
+    if (!s_ram_node_id[0]) s_ram_node_id = s_paired_node_id;
+    return s_paired_node_id;
+}
 /* The id a new setup offers and stores with its tokens (identity.h). */
 static const char *identity_setup_node_id(void) { return "gadget-node"; }
 static bool identity_refresh_node_id(void) { return false; }
@@ -1634,6 +1641,20 @@ static void no_node_id_no_token_goes_out(void) {
     reset_counters();
     CHECK(ensure_access_token_ready_with_gate_held(true, false) && s_mints == 1, "the id read again, no mint");
     CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) > 0 && s_fetches == 1, "the id read again, no VM list");
+
+    // The id in RAM that what can't read flash (chat) uses: none while the stored id doesn't read, the heartbeat
+    // reading it again, and it once it reads (paired or not: a Muse token set by hand chats too).
+    for (int paired = 1; paired >= 0; paired--) {
+        if (paired) paired_device();
+        else memset(s_nvs, 0, sizeof(s_nvs));
+        s_ram_node_id = s_paired_node_id = "";
+        app_tick();
+        CHECK(!s_ram_node_id[0], "an id in RAM that never read (paired %d)", paired);
+        s_paired_node_id = "gadget-1";
+        app_tick();
+        CHECK(!strcmp(s_ram_node_id, "gadget-1"), "the heartbeat never read the id again (paired %d)", paired);
+    }
+    s_ram_node_id = s_paired_node_id = "node";
 }
 
 #if GADGET_PROOF
