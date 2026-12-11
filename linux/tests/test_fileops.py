@@ -1444,6 +1444,25 @@ def test_a_replacement_is_never_writable_by_others_before_it_is_published(tmp_pa
     assert stat.S_IMODE(os.lstat(tmp_path / "target").st_mode) == 0o664
 
 
+def test_a_mode_that_can_t_be_read_never_widens_a_private_file(tmp_path, monkeypatch, umask022):
+    target = tmp_path / "secret"
+    target.write_bytes(b"old")
+    target.chmod(0o600)
+    real_stat = os.stat
+
+    def remote_error(path, *args, **kwargs):   # a one-off error from a network file system
+        if path == "secret":
+            raise OSError(errno.EREMOTEIO, os.strerror(errno.EREMOTEIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", remote_error)
+    with pytest.raises(fileops.NotWritten):
+        fileops.write(request_for(target, overwrite=True))
+    assert target.read_bytes() == b"old" and stat.S_IMODE(target.stat().st_mode) == 0o600
+    monkeypatch.setattr(fileops.os, "stat", real_stat)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

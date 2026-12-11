@@ -644,9 +644,10 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     """Keep the permission bits of this account's own file being replaced,
     such as 0600 or 0755, but not its setuid, setgid or sticky bits; another
     account's file, or a symlink's regular target, caps the default with its
-    bits; a directory is refused. A new file gets 0644, less the umask; an
-    error reading the replaced one's that may pass is retried rather than
-    widening its mode."""
+    bits (one that can't be looked at, owner-only); a directory is refused. A
+    new file gets 0644, less the umask, but only where nothing is at the
+    name: any other error looking at it rolls the chunk back to be sent
+    again, rather than widening its mode."""
     umask = os.umask(0)
     os.umask(umask)
     mode = 0o644 & ~umask
@@ -659,13 +660,19 @@ def _mode(request: dict, parent: int, tail: str) -> int:
                 bits = stat.S_IMODE(replaced.st_mode) & 0o777
                 mode = bits if replaced.st_uid == os.geteuid() else mode & bits
             elif stat.S_ISLNK(replaced.st_mode):   # replaced itself; a regular target caps the default
-                with contextlib.suppress(FileNotFoundError):
+                try:
                     target = os.stat(tail, dir_fd=parent)
+                except (FileNotFoundError, NotADirectoryError):   # dangling: nothing to keep
+                    pass
+                except OSError as exc:   # a loop or a closed directory: no target it can be told from
+                    if exc.errno in _MAY_PASS:
+                        raise
+                    mode &= 0o700
+                else:
                     if stat.S_ISREG(target.st_mode):
                         mode &= stat.S_IMODE(target.st_mode)
-        except OSError as exc:
-            if exc.errno in _MAY_PASS:
-                raise
+        except FileNotFoundError:   # nothing there: a new file
+            pass
     return mode
 
 
