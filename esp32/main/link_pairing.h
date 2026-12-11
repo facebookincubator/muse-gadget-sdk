@@ -73,6 +73,8 @@ bool link_pairing_extend_provisioning_deadline(uint32_t generation);
 // Validate and commit the final local NVS marker under the pairing lock.
 // The callback must not perform network/BLE operations or re-enter pairing.
 bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void));
+// Whether generation's provisioning committed: a session a persistent Link keeps after auth_ok.
+bool link_pairing_session_committed(uint32_t generation);
 
 // Tokens bind deferred work to one handshake phase, including expiry cleanup.
 // Finished, physical confirmation, and provisioning invalidate earlier work

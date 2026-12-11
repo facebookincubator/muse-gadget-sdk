@@ -785,7 +785,8 @@ press included. A retry after a failed join that starts (past
 before it writes anything) has 2 minutes of its own, as the first request has
 from when it was queued, so the idle limit never ends one in progress; a
 refused retry, or another request on a session that already set the device up
-(a persistent Link's), renews nothing. The limit's log says which ran out
+(a persistent Link's), renews nothing. An attempt whose Wi-Fi failure comes
+after its own window ends the session the same way (`setup_fail_for_session()`). The limit's log says which ran out
 (`test_link_pairing_handshake`). The status is sealed as the session's keys are cleared
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.

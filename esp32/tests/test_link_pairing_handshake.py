@@ -314,8 +314,13 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         # the 2 minutes still end the session.
         self.setup_scenario("setup-retry-refused-at-gate")
 
+    def test_a_retry_that_outlasts_its_window_still_ends_the_session(self) -> None:
+        # Its failure past its own window: the sealed pairing_confirm_timeout and a disconnect, not an open session.
+        self.setup_scenario("setup-retry-outlasts-its-window")
+
     def test_a_request_after_the_commit_is_no_retry(self) -> None:
-        # A persistent Link's setup session after its commit: another provision_v2 keeps what's left of the window.
+        # A persistent Link's setup session after its commit: another provision_v2 keeps what's left of the window,
+        # and so does one after such a request's failed join.
         self.scenario("setup-duplicate-after-commit")
 
     def test_no_setup_retry_ends_the_session_saying_so(self) -> None:

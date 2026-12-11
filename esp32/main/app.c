@@ -349,6 +349,7 @@ static uint32_t advance_confirm_generation_locked(void) {
 }
 
 static void confirm_timer_fire(void *arg);
+static void confirmed_idle_end(uint32_t session_generation);
 
 static BaseType_t start_confirm_timeout(confirm_to_t kind, uint32_t generation, uint32_t session_generation) {
     setup_window_lock_take();
@@ -1527,10 +1528,23 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     if (wifi_only) {
         setup_window_lock_take();
         if (!link_pairing_extend_provisioning_deadline(session_generation)) {
+            // The attempt outlasted its provisioning window, its idle limit long
+            // passed: the session ends as that limit ends one (the sealed
+            // pairing_confirm_timeout, then a disconnect), never left open with
+            // no answer.
+            bool ends = session_generation != 0 && link_pairing_session_is_current(session_generation);
+            if (ends) ui_set_status("pairing_confirm_timeout");
             setup_window_lock_give();
+            if (ends) {
+                ESP_LOGW(TAG, "the setup attempt outlasted its provisioning window: the session ends");
+                confirmed_idle_end(session_generation);
+            }
             return;
         }
-        s_retry_session = session_generation;
+        // Kept for a retry, which renews its window as it starts
+        // (on_provision()); not a session that already set the device up (a
+        // persistent Link's), which keeps what's left of it.
+        if (!link_pairing_session_committed(session_generation)) s_retry_session = session_generation;
         uint32_t generation = advance_confirm_generation_locked();
         setup_window_lock_give();
         start_confirm_timeout(CONFIRM_TO_RETRY, generation,

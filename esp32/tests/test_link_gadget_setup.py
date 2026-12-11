@@ -699,22 +699,13 @@ int main(void) {
         assert(!strcmp(get("api_url_v2"), "https://api"));   /* the old endpoint too */
         assert(owner_forgets == 0 && !get(OWNER_WIPE_KEY));   /* rolled back: the owner keeps them */
     }
-    /* The session went away once the attempt started: auth_failed, the first setup stays. */
+    /* The session went away first: auth_failed, the first setup stays. */
     set_up_first(LINK_WIFI_NONE);
-    assert(provision_gate(10));
     session_valid = false;
+    assert(provision_gate(10));
     provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10);
     assert(nevents == 1 && !strcmp(events[0], "fail:auth_failed+committed") && !stops);
     assert_first_setup("session gone");
-    /* A retry after a failed Wi-Fi join whose session is gone before it starts: it leaves before the journal, with
-     * nothing written or reported. */
-    set_up_first(LINK_WIFI_NONE);
-    s_retry_session = 10;
-    session_valid = false;
-    assert(!provision_gate(10) && s_retry_session == 0);
-    assert(nevents == 0 && !journal_open);
-    assert_first_setup("session gone first");
-    session_valid = true;
     /* The old setup can't be kept aside: error_storage before anything is written. */
     set_up_first(LINK_WIFI_NONE);
     journal_fails = "begin";

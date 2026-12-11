@@ -135,6 +135,8 @@ static void setup_window_lock_give(void) {}
 /* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
 static uint32_t s_retry_session;
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
+static bool link_pairing_session_committed(uint32_t g) { (void)g; return false; }
+static void confirmed_idle_end(uint32_t g) { (void)g; }   /* a session past its window (test_link_pairing_handshake) */
 static void setup_stage_set(const char *s) { (void)s; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }

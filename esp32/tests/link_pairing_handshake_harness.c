@@ -861,6 +861,22 @@ static void setup_retry_before_timeout(void) {
 #endif
 }
 
+// A retry that starts but outlasts its own window (a slow join, then VM checks that go unanswered): the old idle
+// limit passed it by, so its failure ends the session with the sealed pairing_confirm_timeout and a disconnect.
+static void setup_retry_outlasts_its_window(void) {
+    uint32_t provisioning = failed_join_session();
+    int64_t accepted = test_timer_due - 3 * 1000000LL;
+    test_now = accepted;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    assert(test_provision_starts(provisioning, NULL));
+    fire_confirm_timer();
+    assert(!test_sent && test_disconnects == 0);
+    test_now = accepted + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    test_failed_join(provisioning);
+    assert(test_sent && strcmp(test_sent, "pairing_confirm_timeout") == 0 && test_sealed && test_disconnects == 1);
+    assert(!test_timer_armed);
+}
+
 // A retry refused before it starts (on_provision(): another operation holds the gate, or a VM key this build can't
 // check) renews nothing: when the 2 minutes run out the session ends as if none had come.
 static void setup_retry_refused_at_gate(void) {
@@ -907,6 +923,27 @@ static void setup_duplicate_after_commit(void) {
     test_now = queued + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
     assert(!link_pairing_provisioning_session_valid(provisioning));
     assert(link_pairing_reset_session(provisioning));
+
+    // Nor after such a request's failed join: the request after it isn't a retry of a setup in progress.
+    accept(true);
+    finished = encrypted_finished();
+    plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt) && link_pairing_confirm_active_session(test_now));
+    provisioning = link_pairing_mark_provisioning_active();
+    assert(provisioning && test_provision_starts(provisioning, NULL));
+    assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker));
+    test_now += 10 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning && test_provision_starts(provisioning, NULL));
+    int64_t failed = test_now;
+    test_failed_join(provisioning);
+    test_now = test_timer_due - 3 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning && test_provision_starts(provisioning, NULL));
+    test_now = failed + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    assert(!link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
 }
 #endif
 
@@ -930,6 +967,7 @@ int main(int argc, char **argv) {
 #ifdef TEST_APP_CONFIRM_SOURCE
             {"setup-retry-before-timeout", setup_retry_before_timeout},
             {"setup-retry-refused-at-gate", setup_retry_refused_at_gate},
+            {"setup-retry-outlasts-its-window", setup_retry_outlasts_its_window},
             {"setup-timeout-without-retry", setup_timeout_without_retry},
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
             {"setup-duplicate-after-commit", setup_duplicate_after_commit},
