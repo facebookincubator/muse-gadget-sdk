@@ -16,7 +16,8 @@
 # The core builds with nothing but its port: every source but mg_opus.c
 # (esp32/tests/test_mg_codecs builds it with libopus), with the host port
 # (tests/host/mg_port.h) and no platform headers, -Werror, in the default build
-# and in one with LC3, its 24 kHz rate, Opus and a BLE-only gadget. The behavior
+# and in one with LC3, its 24 kHz rate, Opus and a BLE-only gadget; without a
+# port, mg_config.h and mg_voice.h build only with MG_NO_PORT. The behavior
 # tests run the same sources in esp32/tests (test_mg_ble, test_mg_session,
 # test_mg_play, test_mg_smp and the rest).
 set -euo pipefail
@@ -52,4 +53,14 @@ if grep -n -E '#include *[<"](esp_|freertos/|sdkconfig|zephyr/|nimble/|host/ble_
 	echo "the core includes a platform header: it goes in the port (README.md, Porting)" >&2
 	exit 1
 fi
+echo "  ok"
+
+step "no port: an #error, unless the build says so (MG_NO_PORT)"
+for h in mg_config.h mg_voice.h; do
+	if echo "#include \"$h\"" | "$CC" "${STRICT[@]}" -Iinclude -Isrc -fsyntax-only -x c - 2>/dev/null; then
+		echo "$h builds with no port and no MG_NO_PORT" >&2
+		exit 1
+	fi
+	echo "#include \"$h\"" | "$CC" "${STRICT[@]}" -DMG_NO_PORT -Iinclude -Isrc -fsyntax-only -x c -
+done
 echo "  ok"

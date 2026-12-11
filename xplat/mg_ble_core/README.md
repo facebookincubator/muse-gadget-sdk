@@ -54,9 +54,9 @@ A platform supplies:
 
 - **`mg_port.h`**, the same file on the include path of the core and of
   every file that includes a core header (the BLE layer and the push-to-talk
-  loop too). A core file built without it stops with an `#error`; host tests
-  with no port define `MG_WITH_LC3` and `MG_WITH_OPUS` themselves, and
-  `MG_NO_PORT` where they include `include/mg_voice.h`. It gives:
+  loop too). A core file built without it stops with an `#error` unless the
+  build defines `MG_NO_PORT`, as the host tests do (they give the `MG_*`
+  options they need themselves). It gives:
   - the `CONFIG_MUSE_GADGET_BLE_*` options in effect, with the names and
     meanings of `esp32/components/muse_gadget_ble/Kconfig`, a bool option 1
     when on (none set: the defaults in `src/mg_config.h`);

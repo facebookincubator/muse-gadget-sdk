@@ -31,8 +31,8 @@
 
 /* Without a port every option would quietly take its default here, and a
  * file built so would disagree on struct layouts with one built with the port.
- * A build with no port (the host tests) gives the options itself. */
-#if !defined(MG_PORT) && !(defined(MG_WITH_LC3) && defined(MG_WITH_OPUS))
+ * MG_NO_PORT: a build with no port on purpose (the host tests' fakes). */
+#if !defined(MG_PORT) && !defined(MG_NO_PORT)
 #error "mg_port.h not found: see xplat/mg_ble_core/README.md, Porting"
 #endif
 

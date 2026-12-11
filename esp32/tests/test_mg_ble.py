@@ -134,7 +134,8 @@ def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,
     CELT layer (MG_WITH_OPUS): the caller compiles CORE / "src/mg_opus.c" with its own sources."""
     sbc = ROOT.parent / "xplat/libsbc"
     srcs = [sbc / "src/sbc.c", sbc / "src/bits.c"]
-    defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1",
+    # The BLE core with no port (MG_NO_PORT): its options are these.
+    defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1", "MG_NO_PORT",
             f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}", f"MG_WITH_OPUS={int(opus)}"]
     incs = [sbc / "include", sbc / "src"]
     if lc3:
