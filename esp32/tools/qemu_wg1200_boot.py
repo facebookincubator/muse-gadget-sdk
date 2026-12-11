@@ -201,8 +201,9 @@ class AppImage:
 
 def inspect_app(image: bytes) -> AppImage:
     """What an ESP32-S3 app image says about itself, and whether it is signed. The
-    image must be whole, as tools/wg1200_unit.py checks it for install and boot-muse:
-    segments, checksum, SHA-256 and, if it has one, its whole signature block."""
+    image must be whole, by the check tools/wg1200_unit.py uses for install and
+    boot-muse: segments, checksum, the SHA-256 if appended and, if it has one, its
+    whole signature block."""
     if len(image) < 24 + 8 + 256 or image[0] != 0xE9:
         raise BootError("app image: no ESP image header (0xE9)")
     segments, hash_appended = image[1], image[23]
@@ -225,7 +226,7 @@ def inspect_app(image: bytes) -> AppImage:
     def text(offset: int, size: int) -> str:
         return image[desc + offset:desc + offset + size].split(b"\0", 1)[0].decode("utf-8", "replace")
 
-    problem = wg1200_unit.image_problem(image, signature_required=False, project=None)
+    problem = wg1200_unit.completeness_problem(image, signature_required=False)
     if problem:
         raise BootError(f"app image: {problem}")
     signed = wg1200_unit.signature_problem(image) is None

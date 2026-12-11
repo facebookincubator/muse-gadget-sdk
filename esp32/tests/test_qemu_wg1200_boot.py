@@ -69,21 +69,23 @@ def table_from_csv(path: Path = ROOT / "partitions_wg1200_dualboot.csv", md5: bo
     return out + b"\xff" * (0xC00 - len(out))
 
 
-def app_image(signed: bool, version: str = "1.0.0+g0badc0de", chip: int = 9) -> bytes:
+def app_image(signed: bool, version: str = "1.0.0+g0badc0de", chip: int = 9, hashed: bool = True,
+              size: int = 1024) -> bytes:
     """A small ESP32-S3 app image: one segment that opens with esp_app_desc_t,
-    the checksum, the SHA-256 and, signed, a Secure Boot V2 signature sector."""
+    the checksum, the SHA-256 (hashed) and, signed, a Secure Boot V2 signature sector."""
     desc = struct.pack("<II8s32s32s16s16s32s", 0xABCD5432, 0, b"", version.encode(), b"muse-gadget",
                        b"12:00:00", b"Dec  8 2026", b"v6.0.3")
-    segment = desc + b"\0" * (256 - len(desc)) + b"\xa5" * 1024
+    segment = desc + b"\0" * (256 - len(desc)) + b"\xa5" * size
     header = bytes([0xE9, 1, 0x02, 0x4F]) + struct.pack("<I", 0x40378000) + b"\xee" + b"\0" * 3 + \
-        struct.pack("<H", chip) + b"\0" * 9 + b"\x01"
+        struct.pack("<H", chip) + b"\0" * 9 + (b"\x01" if hashed else b"\x00")
     assert len(header) == 24
     image = header + struct.pack("<II", 0x3C000020, len(segment)) + segment
     checksum = 0xEF
     for byte in segment:
         checksum ^= byte
     image += b"\0" * (15 - len(image) % 16) + bytes([checksum])   # the checksum closes a 16-byte block
-    image += hashlib.sha256(image).digest()
+    if hashed:
+        image += hashlib.sha256(image).digest()
     if signed:
         image += b"\xff" * (-len(image) % 0x1000)
         # The RSA block: magic, version 2, the digest of what precedes it, key and signature, CRC.
@@ -225,6 +227,19 @@ class AppImageTest(unittest.TestCase):
         self.assertTrue(boot.inspect_app(signed).signed)
         self.assertEqual(boot.inspect_app(signed).image_len, len(unsigned))
         self.assertEqual(signed[:len(unsigned)], unsigned)
+
+    def test_inspects_any_whole_image_it_could_before(self) -> None:
+        # Inspecting writes nothing: an image without an appended SHA-256, or bigger
+        # than ota_1, is still read, as long as it is whole.
+        unhashed = boot.inspect_app(app_image(signed=False, hashed=False))
+        self.assertFalse(unhashed.signed)
+        self.assertEqual(unhashed.project, "muse-gadget")
+        self.assertTrue(boot.inspect_app(app_image(signed=True, hashed=False)).signed)
+        self.assertTrue(boot.inspect_app(app_image(signed=True, size=0x400000)).signed)
+        with self.assertRaisesRegex(boot.BootError, "checksum"):
+            image = bytearray(app_image(signed=False, hashed=False))
+            image[300] ^= 1
+            boot.inspect_app(bytes(image))
 
     def test_part_of_a_signature_block_is_refused(self) -> None:
         # A write cut in the image's last sector leaves part of its signature block, then

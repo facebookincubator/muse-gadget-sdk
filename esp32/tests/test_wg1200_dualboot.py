@@ -288,7 +288,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.build_dir = self.tmp / "build"
         (self.build_dir / "partition_table").mkdir(parents=True)
         (self.build_dir / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
-        (self.build_dir / "muse-gadget.bin").write_bytes(muse_image(b"unsigned"))
+        (self.build_dir / "muse-gadget.bin").write_bytes(muse_image(b"dev-key signed"))
         self.key = self.tmp / "key.pem"
         self.key.write_text("fake key\n")
         self.table = self.tmp / "table.bin"
@@ -411,6 +411,8 @@ class Wg1200DualbootTest(unittest.TestCase):
         return (self.written / f"{offset:#08x}.bin").read_bytes()
 
     def test_signed_install_writes_only_the_signed_image(self) -> None:
+        # The build's unsigned image is the one signed with the key, not its signed muse-gadget.bin.
+        (self.build_dir / "muse-gadget-unsigned.bin").write_bytes(app_image("muse-gadget", b"unsigned"))
         result = self.run_script("install", PORT, WXM_SIGNING_KEY=str(self.key))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c[0] for c in self.calls("espsecure")], ["sign_data", "verify_signature"])
@@ -434,7 +436,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("espsecure"), [])
         self.assertEqual(len(self.writes()), 1)
-        self.assertEqual(self.written_at(0x820000), muse_image(b"unsigned"))
+        self.assertEqual(self.written_at(0x820000), muse_image(b"dev-key signed"))
 
     def test_install_writes_nothing_when_signing_or_verification_fails(self) -> None:
         for step in ("sign_data", "verify_signature"):

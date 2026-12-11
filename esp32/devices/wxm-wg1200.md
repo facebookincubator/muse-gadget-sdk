@@ -282,8 +282,8 @@ code kept in flash); it boots into Muse, up to the board driver's look for the
 PCA9535 I/O expander, which the emulated machine does not have. That build is
 for the emulator only, not for a unit. Neither run is a test of the panel,
 touch, LoRa or the radios. `--check-log LOG` checks a saved UART log without
-QEMU. The tool boots an app with no signature block (the emulator build's), but
-refuses one with part of a signature block, as `install` and `boot-muse` do.
+QEMU. The tool accepts an app with no signature block, but refuses one with
+part of a signature block, as `install` and `boot-muse` do.
 
 ## Controls and commands
 

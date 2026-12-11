@@ -165,8 +165,8 @@ def active_slot(data: bytes) -> str:
 
 def image_length(image: bytes) -> int:
     """How long the ESP-IDF app image at the start of image is, through its checksum
-    byte and appended SHA-256, as its header and segment headers say (it may run past
-    image)."""
+    byte and the SHA-256 appended if its header says so, as its header and segment
+    headers say (it may run past image)."""
     if len(image) < 24 or image[0] != 0xE9:
         return 0
     at = 24
@@ -174,7 +174,7 @@ def image_length(image: bytes) -> int:
         if at + 8 > len(image):
             return at + 8
         at += 8 + struct.unpack_from("<I", image, at + 4)[0]
-    return at + 15 - at % 16 + 1 + 32   # padding, the checksum byte, then the SHA-256
+    return at + 15 - at % 16 + 1 + (32 if image[23] == 1 else 0)   # padding, checksum byte, SHA-256
 
 
 def signature_at(image: bytes) -> int:
@@ -202,21 +202,11 @@ def signature_problem(image: bytes) -> str | None:
     return None
 
 
-def image_problem(image: bytes, signature_required: bool = True, project: str | None = MUSE_PROJECT) -> str | None:
-    """None if image starts with a whole Muse Gadget app image (project None: any app)
-    for the ESP32-S3 that fits ota_1: segments, checksum and appended SHA-256 all there
-    and matching, then a whole signature block (the WG1200's app stops at startup
-    without one; without signature_required, an image may have none, but not part of
-    one)."""
-    if not HEADER_SIZE <= len(image) <= APP_SIZE:
-        return f"it is {len(image)} bytes; an app image for ota_1 is {HEADER_SIZE:#x} to {APP_SIZE:#x}"
-    named = app_project(image)
-    if project is not None and named != project:
-        return f"its header names {named or 'no app'}, not {project}"
-    if struct.unpack_from("<H", image, 12)[0] != ESP32_S3_CHIP_ID:
-        return "it isn't built for the ESP32-S3"
-    if image[23] != 1:
-        return "it has no appended SHA-256"
+def completeness_problem(image: bytes, signature_required: bool = True) -> str | None:
+    """None if the ESP-IDF app image at the start of image is all there: its segments,
+    its checksum, the SHA-256 its header says is appended, then a whole signature block
+    (without signature_required it may have none, but never part of one)."""
+    hashed = image[23] == 1
     end = image_length(image)
     if end > len(image):
         return f"it is cut short ({len(image)} of {end} bytes)"
@@ -225,14 +215,30 @@ def image_problem(image: bytes, signature_required: bool = True, project: str | 
         size = struct.unpack_from("<I", image, at + 4)[0]
         checksum ^= functools.reduce(operator.xor, image[at + 8:at + 8 + size], 0)
         at += 8 + size
-    if image[end - 33] != checksum:
+    if image[end - 1 - (32 if hashed else 0)] != checksum:
         return "its checksum doesn't match its segments"
-    if image[end - 32:end] != hashlib.sha256(image[:end - 32]).digest():
+    if hashed and image[end - 32:end] != hashlib.sha256(image[:end - 32]).digest():
         return "its SHA-256 doesn't match its contents"
     problem = signature_problem(image)
     if problem and (signature_required or problem != NO_SIGNATURE):
         return problem
     return None
+
+
+def image_problem(image: bytes) -> str | None:
+    """None if image starts with a whole Muse Gadget app image for the ESP32-S3 that
+    fits ota_1: segments, checksum and appended SHA-256 all there and matching, then a
+    whole signature block (the WG1200's app stops at startup without one)."""
+    if not HEADER_SIZE <= len(image) <= APP_SIZE:
+        return f"it is {len(image)} bytes; a Muse Gadget image for ota_1 is {HEADER_SIZE:#x} to {APP_SIZE:#x}"
+    project = app_project(image)
+    if project != MUSE_PROJECT:
+        return f"its header names {project or 'no app'}, not {MUSE_PROJECT}"
+    if struct.unpack_from("<H", image, 12)[0] != ESP32_S3_CHIP_ID:
+        return "it isn't built for the ESP32-S3"
+    if image[23] != 1:
+        return "it has no appended SHA-256"
+    return completeness_problem(image)
 
 
 def app_project(header: bytes) -> str:
