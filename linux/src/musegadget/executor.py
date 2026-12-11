@@ -364,17 +364,18 @@ class Executor:
                 timeout: float = 60) -> dict:
         request = json.dumps({**params, "op": op})
         options = options if options is not None else self._child_options()
-        # The child runs in isolated mode (-I): the account's own Python
-        # startup files (user site-packages, a .pth file there) and PYTHON*
-        # variables don't run in it, so nothing the account wrote decides
-        # what the child does. It imports musegadget.fileops from the
-        # package this process is running, wherever that is (an installed
-        # package, a checkout, an embedded port).
+        # The child runs isolated (-I) and without site (-S): no PYTHON*
+        # variables, no user site-packages, and no site-packages at all (the
+        # installed venv sees the system's), so no .pth or sitecustomize
+        # anyone wrote decides what the child does. Only the package root is
+        # added to its path: it imports musegadget.fileops (standard library
+        # only) from the package this process is running, wherever that is
+        # (an installed package, a checkout, an embedded port).
         package_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         launch = ("import sys; sys.path.insert(0, %r); "
                   "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
-            [sys.executable, "-I", "-c", launch], input=request.encode(),
+            [sys.executable, "-I", "-S", "-c", launch], input=request.encode(),
             capture_output=True, timeout=timeout, cwd="/", gate=gate, **options,
         )
         try:

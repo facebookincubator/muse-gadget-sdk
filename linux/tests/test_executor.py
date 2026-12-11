@@ -23,6 +23,7 @@ import stat
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1005,3 +1006,22 @@ def test_every_other_write_is_asked_about_whatever_its_name(ex, tmp_path, monkey
     assert ex.run("file.write", chunk(tmp_path / nfd, b"NEW", final=True))["ok"]
     assert asked == [[nfc]]
     assert not ex.run("file.write", chunk(tmp_path / nfc, b"ld", offset=1, final=True))["ok"]
+
+
+def test_the_file_child_runs_no_startup_file_from_site_packages(ex, tmp_path, monkeypatch):
+    # The installed venv uses --system-site-packages: a .pth file in any
+    # site-packages directory would run as the account in a child with site.
+    import subprocess
+
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(venv)],
+                   check=True, capture_output=True)
+    python = venv / "bin" / "python"
+    purelib = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+    ran = tmp_path / "ran"
+    (Path(purelib) / "planted.pth").write_text(f"import os; open({str(ran)!r}, 'w').close()\n")
+    (tmp_path / "f").write_bytes(b"hi")
+    monkeypatch.setattr(sys, "executable", str(python))
+    assert ex.run("file.read", {"path": str(tmp_path / "f")})["ok"]
+    assert not ran.exists()

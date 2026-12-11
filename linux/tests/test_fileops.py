@@ -1077,6 +1077,16 @@ def test_a_lookup_that_can_t_tell_counts_when_publishing_under_the_same_name_in_
     assert result[fileops.ALIASES] == ["Report.txt"]
 
 
+def test_a_symlink_planted_at_the_write_s_name_is_never_followed(tmp_path):
+    private = tmp_path / "private"
+    private.write_bytes(b"secret")
+    name = fileops.new_name()
+    (tmp_path / name).symlink_to(private)   # at the name the first chunk will make
+    with pytest.raises(OSError):
+        fileops.write({**request_for(tmp_path / "new", final=False), fileops.NAME: name})
+    assert private.read_bytes() == b"secret" and (tmp_path / name).is_symlink() and not (tmp_path / "new").exists()
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
