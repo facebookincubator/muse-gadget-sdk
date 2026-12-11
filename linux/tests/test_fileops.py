@@ -1200,6 +1200,27 @@ def test_removing_a_write_whose_file_is_gone_still_removes_its_directory(tmp_pat
     assert not leftovers(drop)
 
 
+def test_a_published_file_moved_onto_a_case_variant_write_s_name_isn_t_that_write(tmp_path, monkeypatch):
+    # Case-sensitive: Report.txt and report.txt are two files, report.txt has
+    # its own write going; a consumer renames the published Report.txt onto
+    # report.txt before the check after publishing. Before, they were different.
+    (tmp_path / "probe").write_bytes(b"")
+    if (tmp_path / "PROBE").exists():
+        pytest.skip("the test directory ignores case")
+    (tmp_path / "Report.txt").write_bytes(b"one")
+    (tmp_path / "report.txt").write_bytes(b"other")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_replace = os.replace
+
+    def replaced_then_moved(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        os.rename(tmp_path / "Report.txt", tmp_path / "report.txt")
+    monkeypatch.setattr(fileops.os, "replace", replaced_then_moved)
+    result = fileops.write({**request_for(tmp_path / "Report.txt", overwrite=True),
+                            fileops.VARIANTS: [[here, "report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == []
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

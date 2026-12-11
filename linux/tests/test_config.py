@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+from pathlib import Path
 
 import pytest
 
@@ -178,4 +180,58 @@ def test_a_forced_pairing_that_fails_to_save_keeps_the_old_one(tmp_path, monkeyp
     with pytest.raises(OSError):
         config.save_pairing({"access_token": "mine"}, tmp_path)
     assert config.load_json(config.PAIRING_FILE, tmp_path) == {"access_token": "theirs"}
+
+
+def _a_pairing() -> dict:
+    return {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-000001"}
+
+
+def test_a_removed_pairing_stays_rejected_when_its_cleanup_is_cut_short(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    assert config.mark_rejected(pairing)
+    real_unlink = Path.unlink
+
+    def stuck(self, *args, **kwargs):   # the pairing won't go
+        if self.name == config.PAIRING_FILE:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", stuck)
+    with pytest.raises(OSError):
+        config.forget_owner(pairing=pairing)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    assert config.pairing_state() == (config.REJECTED, pairing)   # as a restart reads it
+
+
+def test_a_new_pairing_clears_the_removed_one_s_mark_only_once_saved(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    old = _a_pairing()
+    config.save_json(config.PAIRING_FILE, old)
+    config.mark_rejected(old)
+    real_save = config.save_json
+
+    def failing(name, *args, **kwargs):
+        if name == config.PAIRING_FILE:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_save(name, *args, **kwargs)
+    monkeypatch.setattr(config, "save_json", failing)
+    with pytest.raises(OSError):
+        config.save_pairing({**old, "access_token": "new"})
+    assert config.pairing_state() == (config.REJECTED, old)
+    monkeypatch.setattr(config, "save_json", real_save)
+    config.save_pairing({**old, "access_token": "new"})
+    assert config.pairing_state() == (config.VALID, {**old, "access_token": "new"})
+
+
+def test_a_state_directory_this_package_didn_t_make_takes_no_removal_mark(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / config.REJECTED_FILE).write_text("the user's own")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(custom))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    assert not config.mark_rejected(pairing)
+    assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
+    assert config.pairing_state() == (config.VALID, pairing)   # nor is that file read as one
 

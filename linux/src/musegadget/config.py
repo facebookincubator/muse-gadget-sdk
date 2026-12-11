@@ -225,21 +225,23 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, 
 
 def save_pairing(record: dict, directory: Path | None = None) -> None:
     """A new pairing, first or forced over another: it starts from the device's files alone (KEEP_FILES), as an
-    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner."""
+    unpair leaves them, so nothing an earlier owner or a hand-set gadget left reaches the new owner. A removed
+    pairing's mark goes only once the new pairing is saved."""
     directory = directory or state_dir()
     with owner_lock(directory):
         if _owned(directory):
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
+        delete_json(REJECTED_FILE, directory)
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
-    try:
-        entries = sorted(directory.iterdir(), key=lambda p: p.name == PAIRING_FILE)
+    try:   # the pairing next to last, and a removed pairing's mark last, once the pairing is gone
+        entries = sorted(directory.iterdir(), key=lambda p: (p.name == REJECTED_FILE, p.name == PAIRING_FILE))
     except FileNotFoundError:
         return
     for path in entries:
-        if path.name in KEEP_FILES or (keep_pairing and path.name == PAIRING_FILE):
+        if path.name in KEEP_FILES or (keep_pairing and path.name in (PAIRING_FILE, REJECTED_FILE)):
             continue
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -248,6 +250,66 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
                 path.unlink()
             except FileNotFoundError:
                 pass
+
+
+GONE, VALID, UNCLEAR, REJECTED = "gone", "valid", "unclear", "rejected"
+
+
+def pairing_fingerprint(pairing: dict) -> str:
+    """A pairing's hash: what a removed pairing's mark holds, never its tokens."""
+    return hashlib.sha256(json.dumps(pairing, sort_keys=True).encode()).hexdigest()
+
+
+def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
+    """The saved pairing as every reader takes it: (VALID, the pairing); (GONE, None) when it is confirmed
+    absent; (REJECTED, the pairing) when the Muse removed or revoked it and its cleanup hasn't gone through
+    (its mark matches, or is there but can't be read); (UNCLEAR, the record or None) when it can't be told: a
+    failed read, a partial write, a record that isn't a pairing."""
+    directory = directory or state_dir()
+    try:
+        pairing = load_json(PAIRING_FILE, directory)
+    except OSError:
+        return UNCLEAR, None
+    if pairing is None:
+        try:
+            os.stat(directory / PAIRING_FILE)
+        except FileNotFoundError:
+            return GONE, None
+        except OSError:
+            pass
+        return UNCLEAR, None
+    if pairing_problem(pairing) is not None:
+        return UNCLEAR, pairing
+    return (REJECTED if _rejected(pairing, directory) else VALID), pairing
+
+
+def _rejected(pairing: dict, directory: Path) -> bool:
+    if not _owned(directory):   # the mark is kept only where this package keeps its state
+        return False
+    try:
+        text = (directory / REJECTED_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True   # there, but unreadable: counted as rejected
+    try:
+        mark = json.loads(text)
+    except ValueError:
+        return True
+    if not isinstance(mark, dict) or not isinstance(mark.get("pairing"), str):
+        return True
+    return mark["pairing"] == pairing_fingerprint(pairing)
+
+
+def mark_rejected(pairing: dict, directory: Path | None = None) -> bool:
+    """Mark a pairing the Muse removed or revoked, so it is never used again across restarts while its cleanup
+    hasn't gone through. Only in a state directory this package owns (it never writes a file it didn't make
+    elsewhere): False there."""
+    directory = directory or state_dir()
+    if not _owned(directory):
+        return False
+    save_json(REJECTED_FILE, {"pairing": pairing_fingerprint(pairing)}, directory)
+    return True
 
 
 def delete_json(name: str, directory: Path | None = None) -> None:

@@ -392,17 +392,17 @@ def write(request: dict) -> dict:
         variants = request.get(VARIANTS)
         # Before publishing too, against what is at the name now: a consumer
         # may take the published file before it is compared.
-        before = _aliases(parent, info, tail, variants, None) if variants and request.get("final") else []
+        before = _verdicts(parent, info, tail, variants, None) if variants and request.get("final") else None
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
             if variants:
-                after = _aliases(parent, info, tail, variants, held[-1] if result.get("complete") else None)
-                result[ALIASES] = before + [name for name in after if name not in before]
+                published = held[-1] if result.get("complete") else None
+                result[ALIASES] = _aliases(tail, _verdicts(parent, info, tail, variants, published),
+                                           before if published is not None else None)
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                after = _aliases(parent, info, tail, variants, held[-1])
-                exc.aliases = before + [name for name in after if name not in before]
+                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1]), before)
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 if not _remove(parent, directory, record) and isinstance(exc, Exception):
                     exc.left_record = record   # for the service to remove
@@ -421,54 +421,74 @@ def caseless(name: str) -> str:
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
-def _aliases(parent: int, info, tail: str, variants: object, published: int | None) -> list:
-    """Of ``variants`` (the service's other writes in progress), the names the
-    filesystem takes for this write's: in this directory, the same entry,
-    whatever it folds (case, Unicode forms, short names). Compared with the
-    published file itself (``published``, its descriptor) or, at a start, with
-    what is at ``tail`` (nothing there yet: nothing to compare). An equal inode
-    is the same entry only while it has one link (two links may be two
-    names); what can't be told counts if the names match ignoring case. Never
-    raises: a publication's outcome doesn't depend on it."""
+def _verdicts(parent: int, info, tail: str, variants: object, published: int | None) -> dict:
+    """Of ``variants`` (the service's other writes in progress), in this
+    directory, whether each name is the same entry as this write's: compared
+    with the published file itself (``published``, its descriptor) or, before
+    publishing, with what is at ``tail``. True: that inode, with one link (two
+    links may be two names); False: different; None: can't tell. Nothing at
+    ``tail`` while a name exists is different (a lookup that folds names would
+    have found it); nothing at either leaves the name out. Never raises."""
     try:
         if not isinstance(variants, list):
-            return []
+            return {}
         names = [item[1] for item in variants
                  if isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
                  and isinstance(item[1], str) and item[1] not in ("", ".", "..", tail)
                  and "/" not in item[1] and "\0" not in item[1]]
         if not names:
-            return []
+            return {}
         try:
             target = os.fstat(published) if published is not None \
                 else os.stat(tail, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError:
-            return []
+            target = False
         except OSError:
             target = None
-        found = []
+        verdicts = {}
         for name in names:
-            same = None   # can't tell
-            if target is not None:
-                try:
-                    other = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                except FileNotFoundError:
-                    same = False
-                except OSError:
-                    pass
-                except ValueError:   # a name that can't be looked up
-                    continue
-                else:
-                    if _identity(other) != _identity(target):
-                        same = False
-                    elif target.st_nlink == 1:
-                        same = True
-            # The same entry by identity and by a name that folds to this one:
-            # a file moved onto another write's name isn't that write's.
-            if same is not False and caseless(name) == caseless(tail):
+            try:
+                other = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                other = False
+            except ValueError:   # a name that can't be looked up
+                continue
+            except OSError:
+                verdicts[name] = None
+                continue
+            if target is False:
+                if other is not False:
+                    verdicts[name] = False
+            elif other is False:
+                verdicts[name] = False
+            elif target is None:
+                verdicts[name] = None
+            elif _identity(other) != _identity(target):
+                verdicts[name] = False
+            else:
+                verdicts[name] = True if target.st_nlink == 1 else None
+        return verdicts
+    except Exception:  # noqa: BLE001 - the aliases are advice; the write's own outcome stands
+        return {}
+
+
+def _aliases(tail: str, verdicts: dict, before: dict | None = None) -> list:
+    """The names the filesystem takes for this write's (whatever it folds):
+    the same entry, or one that can't be told, under a name that folds to this
+    one (a file moved onto another write's name isn't that write's). With
+    ``before`` (the verdicts before publishing), one found different there
+    stays different, one found the same stays the same, and only what couldn't
+    be told then goes by ``verdicts``."""
+    try:
+        before = before or {}
+        found = []
+        for name in dict.fromkeys([*before, *verdicts]):
+            if caseless(name) != caseless(tail) or before.get(name) is False:
+                continue
+            if before.get(name) is True or (name in verdicts and verdicts[name] is not False):
                 found.append(name)
         return found
-    except Exception:  # noqa: BLE001 - the aliases are advice; the write's own outcome stands
+    except Exception:  # noqa: BLE001
         return []
 
 

@@ -83,6 +83,23 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     assert logging.getLogger("websockets").level >= logging.WARNING
 
 
+def test_cli_refuses_a_pairing_the_muse_removed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = {"access_token": "synthetic", "refresh_token": "r", "access_token_saved_at": 1,
+               "node_id": "gadget-000001"}
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+    fetched = []
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: fetched.append(a) or ([], 200))
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+    assert cli.main(["voice-call", "--vm-id", "vm", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) == 1
+    assert "The Muse removed this device" in capsys.readouterr().err
+    assert not fetched
+
+
 def test_cli_refuses_a_pairing_without_a_node_id(tmp_path, monkeypatch, capsys):
     # Made before ids were stored: its tokens are another id's.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))

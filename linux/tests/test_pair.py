@@ -202,3 +202,25 @@ def test_a_pairing_without_a_node_id_is_paired_again(state, capsys):
     out = capsys.readouterr().out
     assert "node id:   gadget-abcdef (when paired)\n" in out
     assert "paired:    no. Saved pairing has no node id" in out and "musegadget pair --force" in out
+
+
+def _removed_pairing(state):
+    (state / config.OWNED_MARK_FILE).touch()   # a state directory of this package's
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.mark_rejected(pairing)
+
+
+def test_a_pairing_the_muse_removed_doesn_t_keep_setup_from_opening(state, monkeypatch):
+    _removed_pairing(state)
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    windows = []
+    assert pair(on_open=windows.append, timeout_s=120) == PairResult(PairOutcome.PAIRED)
+    assert windows
+
+
+def test_info_says_a_pairing_the_muse_removed_isn_t_paired(state, capsys):
+    _removed_pairing(state)
+    assert cli.main(["info"]) == 0
+    assert "paired:    no. The Muse removed this device" in capsys.readouterr().out
+

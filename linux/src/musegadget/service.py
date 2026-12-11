@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import logging
 import os
@@ -84,52 +83,14 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
-GONE, VALID, UNCLEAR = "gone", "valid", "unclear"
-
-
-def _pairing_state() -> tuple[str, dict | None]:
-    """The saved pairing, classified one way for every reader: (VALID, the
-    pairing); (GONE, None) when it is confirmed absent; (UNCLEAR, the record
-    or None) when it can't be told: a failed read, a partial write, a record
-    that isn't a pairing. An unclear read changes nothing."""
-    try:
-        pairing = config.load_json(config.PAIRING_FILE)
-    except OSError:
-        return UNCLEAR, None
-    if pairing is None:
-        return (GONE, None) if _pairing_gone() else (UNCLEAR, None)
-    return (VALID, pairing) if config.pairing_problem(pairing) is None else (UNCLEAR, pairing)
-
-
-def _fingerprint(pairing: dict) -> str:
-    """A pairing's hash: its tokens never leave the pairing file."""
-    return hashlib.sha256(json.dumps(pairing, sort_keys=True).encode()).hexdigest()
-
-
-def _rejected_on_disk(pairing: dict) -> bool:
-    try:
-        mark = config.load_json(config.REJECTED_FILE)
-    except OSError:
-        return False
-    return isinstance(mark, dict) and mark.get("pairing") == _fingerprint(pairing)
+GONE, VALID, UNCLEAR, REJECTED = config.GONE, config.VALID, config.UNCLEAR, config.REJECTED
 
 
 def _still(pairing: dict) -> bool:
     """Whether the saved pairing is still this one; an unclear read counts as
     unchanged, and it is read again after the wait."""
-    state, current = _pairing_state()
+    state, current = config.pairing_state()
     return state == UNCLEAR or current == pairing
-
-
-def _pairing_gone() -> bool:
-    """Whether the pairing file is confirmed absent (not merely unreadable)."""
-    try:
-        os.stat(config.state_dir() / config.PAIRING_FILE)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return False
 
 
 def forget_owner_of(pairing: dict) -> None:
@@ -217,17 +178,17 @@ class Service:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
-            state, pairing = _pairing_state()
+            state, pairing = config.pairing_state()
             # Another owner only when the pairing is gone or a valid one names
             # another: an unclear read changes nothing.
-            if state != UNCLEAR and pairing != self._pairing_seen:
+            if state in (GONE, VALID) and pairing != self._pairing_seen:
                 if self._pairing_seen is not _UNSEEN:
                     # Paired after being unpaired too: a write an old command
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
-            if self._rejected is None and state == VALID and _rejected_on_disk(pairing):
-                self._rejected = pairing   # rejected before a restart, its cleanup not done
+            if state == REJECTED:   # marked removed (before a restart, too), its cleanup not done
+                self._rejected = pairing
             if self._rejected is not None:
                 if state == GONE or (state == VALID and pairing != self._rejected):
                     self._rejected = None
@@ -363,11 +324,14 @@ class Service:
             return True
         try:
             with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
-                state, pairing = _pairing_state()
+                state, pairing = config.pairing_state()
                 seen = self._pairing_seen
         except OSError:   # held elsewhere: can't tell now, refused to be sent again
             return False
         if state == UNCLEAR:   # refused for now, the write kept
+            return False
+        if state == REJECTED:   # removed or revoked: the owner is gone
+            self.executor.release(admitted)
             return False
         if pairing == seen:
             return True
@@ -376,8 +340,8 @@ class Service:
 
     def _save_rotated(self, pairing: dict, rotated: dict) -> bool:
         with config.owner_lock():
-            state, current = _pairing_state()
-            if state == UNCLEAR or current != pairing:
+            state, current = config.pairing_state()
+            if state != VALID or current != pairing:
                 return False
             config.save_json(config.PAIRING_FILE, rotated)
             self._pairing_seen = rotated   # the same owner
@@ -389,7 +353,8 @@ class Service:
         restart), until its cleanup goes through or another one is saved."""
         self._rejected = pairing
         try:
-            config.save_json(config.REJECTED_FILE, {"pairing": _fingerprint(pairing)})
+            if not config.mark_rejected(pairing):
+                log.info("not a state directory of this package's: the removed pairing is marked in memory only")
         except OSError as exc:   # a read-only state directory: kept in memory only
             log.warning("couldn't save the removed pairing's mark (%s)", type(exc).__name__)
 

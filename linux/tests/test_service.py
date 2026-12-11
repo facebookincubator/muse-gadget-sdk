@@ -1224,16 +1224,12 @@ def test_a_pairing_made_while_the_owner_check_looks_doesn_t_pass_the_last_owner_
     assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
     real_load = config.load_json
 
-    def gone_then_new(name, *args, **kwargs):   # read as gone ...
+    def gone_then_new(name, *args, **kwargs):   # read as gone, and by the next look a new pairing is there
         if name == config.PAIRING_FILE:
+            config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "new owner"})
             return None
         return real_load(name, *args, **kwargs)
-
-    def made_meanwhile():   # ... and by the next look a new pairing is there
-        config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "new owner"})
-        return False
     monkeypatch.setattr(config, "load_json", gone_then_new)
-    monkeypatch.setattr(service_module, "_pairing_gone", made_meanwhile)
     done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
     assert not done["ok"] and not (files / "f").exists()
 
@@ -1850,6 +1846,82 @@ def test_a_removal_cleanup_cut_short_by_a_shutdown_is_kept_for_the_next_start(tm
     assert sessions == [True]   # never connected with it again
     assert config.load_json(config.PAIRING_FILE) is None   # its cleanup went through this time
     assert config.load_json(config.REJECTED_FILE) is None   # and the mark with it
+
+
+@pytest.mark.parametrize("mark", ["unreadable", '{"x": 1}', '{"pairing": "ab'])
+def test_a_removal_mark_that_can_t_be_read_still_keeps_the_pairing_unused(tmp_path, monkeypatch, mark):
+    if mark == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    path = tmp_path / "state" / config.REJECTED_FILE
+    path.write_text("{}" if mark == "unreadable" else mark)
+    if mark == "unreadable":
+        path.chmod(0)
+    sessions = []
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            sessions.append(True)
+
+        async def run(self, stop):
+            return Outcome.STOPPED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service, "_sleep", sleep)
+        await service.run()
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert sessions == []   # never connected with it
+    assert config.load_json(config.PAIRING_FILE) is None and not path.exists()   # its cleanup was retried
+
+
+def test_a_removal_in_a_state_directory_the_package_didn_t_make_leaves_the_user_s_file(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / config.REJECTED_FILE).write_text("the user's own")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(custom))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    sessions = []
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            sessions.append(True)
+            self.kwargs["on_unpaired"]()
+            return Outcome.UNPAIRED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service, "_sleep", sleep)
+        await service.run()
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert sessions == [True]
+    assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
 
 
 def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp_path, monkeypatch):
