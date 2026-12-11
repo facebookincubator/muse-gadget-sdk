@@ -627,8 +627,14 @@ tokens withheld) and must be set up again (`main/identity.h`,
 gadget set up without its proof key goes the same way, in the same decision,
 but its whole setup goes, Wi-Fi with it (a setup from before ids had neither
 field, so on a Muse Gadgets build that's the case).
-A stored id that can't be read is never taken for none: no mint, refresh or
-`link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
+A stored id that can't be read is never taken for none: no mint, refresh,
+VM list, chat turn or `link.register` goes out until it reads
+(`tests/test_link_node_id.py`). Nor does boot take a setup marker or a saved
+network that can't be read for absent: the setup is kept, never cleared on a
+read error (a pair from before the marker whose network can't be read runs
+that boot unset, its tokens withheld; `tests/test_link_token_refusal.py`). A
+boot that leaves its setup for the next one opens no setup window and says
+none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5

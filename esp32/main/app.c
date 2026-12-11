@@ -371,7 +371,7 @@ static BaseType_t start_confirm_timeout(confirm_to_t kind, uint32_t generation, 
     return rc;
 }
 
-static void open_setup_window(const char *reason);
+static bool open_setup_window(const char *reason);
 static void heap_snapshot(const char *label);
 
 // ---- Helpers ---------------------------------------------------------------
@@ -3130,6 +3130,15 @@ static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole) {
         ? UNUSABLE_SETUP_UNPAIRED : UNUSABLE_SETUP_KEPT;
 }
 
+// The saved network verifiably gone: no entry, or an empty one read back. One that can't be read, or reads only on a
+// second try, isn't (boot never clears a setup on a read error).
+static bool saved_wifi_gone(void) {
+    char ssid[33] = {0};
+    config_key_lookup_t entry = config_key_lookup("ssid");
+    return entry == CONFIG_KEY_NOT_FOUND
+        || (entry == CONFIG_KEY_FOUND && config_get_str("ssid", ssid, sizeof(ssid)) && !ssid[0]);
+}
+
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
 // finds the gadget no longer set up finishes it. One still set up (a reset that failed, a new owner's setup) leaves it.
 static void boot_finish_late(bool setup_complete) {
@@ -4548,14 +4557,17 @@ static const ble_commands_ops_t s_ble_cmd_ops = {
 };
 #endif
 
-static void open_setup_window(const char *reason) {
+// True: opened. False: set up, or a setup a boot left for the next one (its marker kept, its tokens withheld).
+static bool open_setup_window(const char *reason) {
     if (config_setup_complete()) {
-        ESP_LOGI(TAG, "%s ignored; setup already complete", reason);
-        return;
+        ESP_LOGI(TAG, "%s ignored; %s", reason,
+                 config_credentials_withheld() ? "the setup waits for the next boot" : "setup already complete");
+        return false;
     }
 
     start_ble_setup_server_if_needed();
     enter_advertising_state(reason);
+    return true;
 }
 
 static void on_button_short_press(void) {
@@ -5384,7 +5396,8 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     // midway, a setup from Wi-Fi firmware, which left no key, or one from
     // before ids were stored, whose tokens are another id's: identity.h)
     // can't pass the token proof or would go by the wrong id, so start over.
-    bool setup_complete = config_setup_complete();
+    // A marker that can't be read is no proof it's unset: never cleared on it.
+    bool setup_complete = config_setup_complete_or_unreadable();
     config_key_lookup_t key = config_key_lookup("mg_proof_k");
     bool have_key = key == CONFIG_KEY_FOUND;
     bool no_id = !identity_unstored_id_usable() && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
@@ -5444,8 +5457,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     }
 #endif
     if (!setup_complete) {
-        open_setup_window("boot: not set up");
-        ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        if (open_setup_window("boot: not set up")) {
+            ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        }
     } else {
         ESP_LOGI(TAG, "set up; long-press reset (or the token proof's clear) to set up again");
     }
@@ -5753,7 +5767,9 @@ void app_run(void) {
     }
     xTaskCreate(ota_verify_task, "ota_verify", 4096, NULL, 4, NULL);
 
-    bool setup_complete = config_setup_complete();
+    // Nothing is taken for absent on a read error: a marker that can't be read is no proof the device is unset, nor
+    // a saved network that can't be read proof it has none (saved_wifi_gone()).
+    bool setup_complete = config_setup_complete_or_unreadable();
     bool provisioned = config_is_provisioned();
     char probe_ssid[33] = {0};
     bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
@@ -5791,6 +5807,13 @@ void app_run(void) {
             provisioned = false;
             break;
         case SETUP_BOOT_CLEAR_PARTIAL:
+            if (!GADGET_PROOF && !saved_wifi_gone()) {
+                // A pair whose network didn't read, not one half written: kept, unset for this boot only.
+                ESP_LOGW(TAG, "a pair whose saved wifi didn't read at boot; kept for the next boot, unset until then");
+                config_withhold_credentials();
+                provisioned = false;
+                break;
+            }
             ESP_LOGW(TAG, "partial setup at boot (wifi=%d token=%d); clearing for clean pair",
                      have_wifi, provisioned);
             if (!config_clear_pairing()) {
@@ -5804,6 +5827,12 @@ void app_run(void) {
             setup_complete = unusable_setup_at_boot("an unpair cut short", false) == UNUSABLE_SETUP_KEPT;
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
+            // Only a network verifiably gone: one that can't be read, or reads only now, isn't, and the owner keeps
+            // the setup and its networks.
+            if (!saved_wifi_gone()) {
+                ESP_LOGW(TAG, "setup done but the saved wifi didn't read; keeping it");
+                break;
+            }
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
             if (unusable_setup_at_boot("no saved Wi-Fi", false) != UNUSABLE_SETUP_KEPT) {
                 setup_complete = false;
@@ -5926,8 +5955,10 @@ void app_run(void) {
     if (!setup_complete) {
         // Unpaired devices advertise automatically — no button press is needed
         // to become discoverable. Pairing enforces the configured confirmation policy.
-        open_setup_window("boot: unpaired");
-        ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        // Said only when it does: a setup left for the next boot opens no window.
+        if (open_setup_window("boot: unpaired")) {
+            ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        }
         vTaskDelay(pdMS_TO_TICKS(500));
         if (!schedule_scan_refresh(false, NULL)) {
             ESP_LOGW(TAG, "background boot scan unavailable");

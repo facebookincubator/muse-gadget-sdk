@@ -141,6 +141,7 @@ static bool config_get_str(const char *key, char *value, size_t cap) {
     return stored[index][0] != '\0';
 }
 static bool config_setup_complete(void) { checked_setup = true; return complete; }
+static bool config_setup_complete_or_unreadable(void) { return config_setup_complete(); }
 static bool config_is_provisioned(void) { return provisioned; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
 static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
@@ -190,10 +191,13 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
 #define CONFIG_KEY_NOT_FOUND 0
 #define CONFIG_KEY_FOUND 1
 #define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
-static int config_key_lookup(const char *key) {
-    (void)key;
+typedef int config_key_lookup_t;
+static config_key_lookup_t config_key_lookup(const char *key) {
+    if (!strcmp(key, "ssid")) return stored[0][0] ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
+/* app.c's: the saved network verifiably gone. */
+@GONE@
 static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
     assert(disconnects > log_clears);
@@ -424,7 +428,9 @@ int main(void) {
 """
         unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        gone = "static bool saved_wifi_gone(void)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
+        harness = harness.replace("@GONE@", gone + " {" + _function_body(app, gone) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

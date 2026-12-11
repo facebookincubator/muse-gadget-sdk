@@ -298,7 +298,11 @@ static void disconnect_vm_transports(void) {}
 static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
-static bool config_setup_complete(void) { return get("setup_complete") && !strcmp(get("setup_complete"), "1"); }
+static bool marker_unreadable;   /* the setup marker is there but can't be read */
+static bool config_setup_complete(void) {
+    return !marker_unreadable && get("setup_complete") && !strcmp(get("setup_complete"), "1");
+}
+static bool config_setup_complete_or_unreadable(void) { return marker_unreadable || config_setup_complete(); }
 static bool config_mark_wifi_skipped(void) { return config_set_str("setup_wifi", "skipped"); }
 static bool config_wifi_skipped(void) { return get("setup_wifi") && !strcmp(get("setup_wifi"), "skipped"); }
 static bool config_is_provisioned(void) { return get("access_token") != NULL; }
@@ -582,6 +586,15 @@ int main(void) {
     commit_fails = true;
     assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
     commit_fails = withheld = false;
+    /* A marker that can't be read is no proof the setup is unfinished: kept whole, set up. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("mg_proof_k", "@K@");
+    config_set_str("node_id", "@NODE@");
+    config_set_str("access_token", "a");
+    marker_unreadable = true;
+    assert(standalone_boot() && count() == 4 && owner_wipes == 0 && !withheld);
+    marker_unreadable = false;
     /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
     reset();
     config_set_str("setup_complete", "1");
@@ -1516,7 +1529,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
                      + save_signature + " {" + _function_body(app, save_signature) + "}\n"
                      + save_vm + " {" + _function_body(app, save_vm) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete();\n    config_key_lookup_t key",
+        standalone = _between(app, "    bool setup_complete = config_setup_complete_or_unreadable();\n    config_key_lookup_t key",
                               '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")

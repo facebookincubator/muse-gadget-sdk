@@ -87,9 +87,14 @@ esp_err_t nvs_open(const char *ns, nvs_open_mode_t mode, nvs_handle_t *out) {
 }
 void nvs_close(nvs_handle_t h) { (void)h; }
 static const char *s_read_fails;   // reading this key fails: it's there, but can't be read
+static int s_read_fails_times;     // ...only this many reads, then it reads (0: every read fails)
+static bool s_read_fails_value;    // ...only reading its value: it's found (its length reads), then can't be read
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     (void)h;
-    if (s_read_fails && !strcmp(key, s_read_fails)) return ESP_FAIL;
+    if (s_read_fails && !strcmp(key, s_read_fails) && s_read_fails_times >= 0 && (out || !s_read_fails_value)) {
+        if (s_read_fails_times > 0 && --s_read_fails_times == 0) s_read_fails_times = -1;
+        return ESP_FAIL;
+    }
     int i = nvs_find(key);
     if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
     size_t need = strlen(s_nvs[i].value) + 1;
@@ -125,7 +130,22 @@ const char *esp_err_to_name(esp_err_t err) { (void)err; return "err"; }
 // ---- fake platform ---------------------------------------------------------
 
 #define TAG "harness"
-static void log_sink(const char *tag, const char *fmt, ...) { (void)tag; (void)fmt; }
+/* What app.c logged since reset_counters(): a boot's word on what it did is checked like what it did. */
+static char s_log[8192];
+static size_t s_log_len;
+__attribute__((format(printf, 2, 3))) static void log_sink(const char *tag, const char *fmt, ...) {
+    (void)tag;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s_log + s_log_len, sizeof(s_log) - s_log_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) s_log_len = s_log_len + (size_t)n + 1 < sizeof(s_log) ? s_log_len + (size_t)n + 1 : s_log_len;
+    if (s_log_len) s_log[s_log_len - 1] = '\n';
+}
+static bool logged(const char *what) {
+    s_log[s_log_len < sizeof(s_log) ? s_log_len : sizeof(s_log) - 1] = '\0';
+    return strstr(s_log, what) != NULL;
+}
 #define ESP_LOGI(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGE(tag, ...) log_sink(tag, __VA_ARGS__)
@@ -243,7 +263,11 @@ static void noise_ctrl_send_command_result(noise_ctrl_session_generation_t gener
 static atomic_uint s_setup_gen;   /* reset_setup_checked's setup generation check */
 
 static int s_windows_opened, s_restarts, s_disconnects, s_finished_resets;
-static void open_setup_window(const char *reason) { (void)reason; s_windows_opened++; }
+/* app.c's own open_setup_window() decides; a window it opens is counted here, where it starts advertising. */
+static bool open_setup_window(const char *reason);
+static void start_ble_setup_server_if_needed(void) {}
+static void enter_advertising_state(const char *reason) { (void)reason; s_windows_opened++; }
+static bool schedule_scan_refresh(bool reply_requested, bool *joined) { (void)reply_requested; (void)joined; return true; }
 static void restart_after_setup_reset(void) { s_restarts++; }
 static void setup_disconnect_to_clean(void) { s_disconnects++; }
 #define LED_STATE_UNPAIRED 1
@@ -564,7 +588,9 @@ static void boot(void) {
     s_boot_setup_complete = setup_complete;
     s_boot_provisioned = provisioned;
     s_setup_stage = setup_complete ? "done" : "idle";
-    if (!setup_complete) open_setup_window("boot: unpaired");
+    if (!setup_complete) {
+#include "app_boot_window.inc"
+    }
 }
 
 // ---- scenarios --------------------------------------------------------------
@@ -577,6 +603,7 @@ static const char *const PAIRING_KEYS[] = {
 };
 
 static void reset_counters(void) {
+    s_log_len = 0;
     s_fetches = s_refreshes = s_mints = s_connects = 0;
     s_windows_opened = s_restarts = s_disconnects = s_finished_resets = 0;
     s_ble_disconnects = s_tasks_started = 0;
@@ -1254,7 +1281,9 @@ static void user_factory_reset_forgets_wifi(void) {
 // erased and no restart, and this boot runs unset, its tokens withheld: nothing refreshes, mints, fetches VMs or
 // connects with them, and their endpoints stay unused.
 static void expect_setup_kept_for_the_next_boot(const char *when) {
-    CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1, "%s: ran set up", when);
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned, "%s: ran set up", when);
+    // No setup window opens over the kept setup (its unpair waits), and the boot doesn't say one did.
+    CHECK(s_windows_opened == 0 && !logged("advertising"), "%s: a setup window said or opened", when);
     CHECK(has("access_token") && has("refresh_token") && has("setup_complete") && has("api_url_v2")
           && has("noise_host") && s_owner_wipes == 0 && s_restarts == 0, "%s: erased or restarted", when);
     expect_wifi_kept(when);
@@ -1456,6 +1485,43 @@ static void reboot_handles_each_state(void) {
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
 #endif
+
+    // Nothing is taken for absent on a read error. A setup marker or a saved network that can't be read (every
+    // read, or only the first) keeps the owner's setup, set up, and its networks: nothing erased, nothing restarted.
+    static const char *const unreadable[] = {"setup_complete", "ssid"};
+    for (size_t k = 0; k < sizeof(unreadable) / sizeof(unreadable[0]); k++) {
+        for (int times = 0; times <= 2; times++) {   // every read, only the first, or found but its value unreadable
+            paired_device();
+            reset_counters();
+            s_read_fails = unreadable[k];
+            s_read_fails_times = times == 1;
+            s_read_fails_value = times == 2;
+            boot();
+            s_read_fails = NULL;
+            s_read_fails_times = 0;
+            s_read_fails_value = false;
+            CHECK(s_boot_setup_complete && s_boot_provisioned && has("access_token") && has("setup_complete")
+                  && s_owner_wipes == 0 && s_restarts == 0 && !config_credentials_withheld(),
+                  "an unreadable %s (%d) cleared the owner's setup", unreadable[k], times);
+            expect_wifi_kept(unreadable[k]);
+        }
+    }
+#if !GADGET_PROOF
+    // A pair from before the marker whose network can't be read: no proof it's half written, so it isn't cleared;
+    // nor marked set up on an unknown. Kept whole for the next boot, this one unset with its tokens withheld.
+    paired_device();
+    CHECK(config_clear_setup_complete(), "fixture");
+    reset_counters();
+    s_read_fails = "ssid";
+    boot();
+    s_read_fails = NULL;
+    CHECK(!s_boot_setup_complete && has("access_token") && !has("setup_complete") && s_restarts == 0
+          && config_credentials_withheld(), "a legacy pair whose network didn't read was cleared or marked");
+    expect_wifi_kept("a legacy pair whose network didn't read");
+    reset_counters();
+    boot();   // it reads now: the legacy pair is marked complete as before
+    CHECK(s_boot_setup_complete && has("setup_complete") && !config_credentials_withheld(), "the next boot didn't take it");
+#endif
 }
 
 // A first Wi-Fi setup forgets the Muse account set by hand, on every image (a
@@ -1553,6 +1619,9 @@ static void no_node_id_no_token_goes_out(void) {
     CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) <= 0, "fetch with no id");
     CHECK(s_fetches == 0, "the VM list asked for, its bearer sent, with no node id");
     CHECK(s_refreshes == 0 && s_paired_id_asks > 0, "a refresh went out with no node id");
+    // Nor a refresh asked for directly (the access token refused elsewhere).
+    CHECK(!ensure_access_token_ready_with_gate_held(true, false) && s_refreshes == 0,
+          "a refresh went out with no node id (asked directly)");
     expect_pairing_kept("a refresh with no node id");   // not taken for a revocation
     CHECK(!atomic_load(&s_token_revoked_reset_pending), "no node id taken for a revocation");
     // An access token with no refresh token: no mint either.
