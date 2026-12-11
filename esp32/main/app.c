@@ -1727,6 +1727,14 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
+    // A setup marker that can't be read: a staged setup's refusal or an owner's revocation, there's no telling which,
+    // so nothing goes (an owner wipe could take what predates a staged setup). Held: the tokens unused, the next boot
+    // decides (they're refused again then, under a marker that reads).
+    if (config_setup_state() == CONFIG_SETUP_UNKNOWN) {
+        ESP_LOGW(TAG, "%s: the setup marker can't be read; held for the next boot", context);
+        config_hold_setup();
+        return;
+    }
     // A Wi-Fi setup's staged credentials refused before its commit (its VM check): nobody was set up, so nothing set
     // by hand goes; only what it staged does (the setup's failure clears it too).
     if (!config_setup_complete_or_unreadable() && config_setup_staged_or_unreadable()) {
@@ -1755,6 +1763,10 @@ static void defer_unpair_after_revocation(void) {
     led_status_set_state(LED_STATE_ERROR);
     if (strcmp(s_setup_stage, "done") != 0) {
         ESP_LOGW(TAG, "token revoked during setup; setup failure will clean state");
+        return;
+    }
+    if (config_setup_held()) {   // the marker can't be read: no unpair, the next boot decides
+        ESP_LOGW(TAG, "token revoked on a held setup; the next boot decides");
         return;
     }
     ESP_LOGW(TAG, "token revoked - deferring unpair to app task");
@@ -4789,6 +4801,13 @@ static void wifi_trial_tick(void) {
         operation_gate_give();
         return;
     }
+    // A setup marker that can't be read (config_setup_t): neither finished nor not, so nothing about the trial is
+    // decided, its backup included, until it reads (a held boot's restart).
+    config_setup_t setup = config_setup_state();
+    if (setup == CONFIG_SETUP_UNKNOWN) {
+        operation_gate_give();
+        return;
+    }
     // Its network gone from the saved ones (forgotten by firmware that knows
     // nothing of trials, a factory reset there): so is the trial, and nothing
     // it kept comes back.
@@ -4804,12 +4823,6 @@ static void wifi_trial_tick(void) {
     // When it joined (0: the link dropped since): a connection's own answer.
     int64_t joined = on_trial_network ? wifi_mgr_connected_at_us() : 0;
     const char *revert = NULL;   // why the networks from before come back
-    config_setup_t setup = config_setup_state();
-    if (setup == CONFIG_SETUP_UNKNOWN) {
-        // Neither finished nor not: nothing decided until the marker reads (a held boot's restart).
-        operation_gate_give();
-        return;
-    }
     if (setup == CONFIG_SETUP_UNSET) {
         revert = "the setup that saved it never finished";
     } else if (joined > 0) {
@@ -5977,7 +5990,14 @@ void app_run(void) {
     bool no_node_id = setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
     bool no_proof_key = setup_complete && proof_key_gone;
-    if (no_node_id || no_proof_key) {
+    if (no_node_id && !no_proof_key && skip_entry == CONFIG_KEY_LOOKUP_ERROR) {
+        // Its scope turns on a skip mark that can't be read (a token-only setup goes whole, Wi-Fi with it; else the
+        // tokens, Wi-Fi kept): nothing goes on a guess. Held for the next boot, which reads it.
+        ESP_LOGW(TAG, "set up with no node id, its Wi-Fi skip mark unreadable; held for the next boot");
+        config_hold_setup();
+        setup_complete = false;
+        provisioned = false;
+    } else if (no_node_id || no_proof_key) {
         unusable_setup_t done = unusable_setup_at_boot(no_node_id ? "set up with no node id"
                                                                   : "set up with no proof key",
                                                        no_proof_key || wifi_skipped);

@@ -972,8 +972,9 @@ config_setup_t config_setup_state(void) {
     switch (config_key_lookup(SETUP_COMPLETE_KEY)) {
     case CONFIG_KEY_NOT_FOUND: return CONFIG_SETUP_UNSET;
     case CONFIG_KEY_FOUND:
+        // "1" is the only value ever written (config_mark_setup_complete()); anything else read back says nothing.
         if (!config_get_str(SETUP_COMPLETE_KEY, value, sizeof(value))) return CONFIG_SETUP_UNKNOWN;
-        return value[0] == '1' ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+        return strcmp(value, "1") == 0 ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNKNOWN;
     default: return CONFIG_SETUP_UNKNOWN;
     }
 }

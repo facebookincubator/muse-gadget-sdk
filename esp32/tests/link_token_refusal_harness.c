@@ -1618,9 +1618,9 @@ static void held_fixture(int kind) {
     }
 }
 
-static void held_boot(int times) {
+static void held_boot(int times) {   /* times < 0: every read goes through (the marker reads, but says nothing) */
     reset_counters();
-    unreadable_reads("setup_complete", times);
+    if (times >= 0) unreadable_reads("setup_complete", times);
     boot();
     unreadable_reads(NULL, 0);
 }
@@ -1644,6 +1644,38 @@ static void an_unreadable_marker_decides_nothing(void) {
             CHECK(s_boot_setup_complete == (kind < 2) && !config_setup_held() && !config_credentials_withheld()
                   && s_owner_wipes == 0, "the next boot didn't decide (kind %d)", kind);
         }
+    }
+    // A marker that reads back as anything but the "1" ever written says nothing either: held, nothing erased.
+    static const char *const odd[] = {"?", ""};
+    for (size_t i = 0; i < sizeof(odd) / sizeof(odd[0]); i++) {
+        held_fixture(0);
+        nvs_put("setup_complete", odd[i]);
+        int odd_keys = nvs_used();
+        held_boot(-1);
+        CHECK(!s_boot_setup_complete && nvs_used() == odd_keys && s_owner_wipes == 0 && config_setup_held(),
+              "a marker reading \"%s\" was decided on", odd[i]);
+    }
+    // A revocation while the marker can't be read: an owner's, or a staged setup's refusal, there's no telling, so
+    // nothing goes and no unpair is queued; held, the next boot decides.
+    for (int staged = 0; staged < 2; staged++) {
+        if (staged) {
+            unset_device_with_a_hand_set_account();
+            nvs_put("access_token", "access-1");
+            nvs_put("refresh_token", "refresh-1");
+            nvs_put(SETUP_STAGED_KEY, "1");
+            s_setup_stage = "auth";
+        } else {
+            paired_device();
+        }
+        int revoked_keys = nvs_used();
+        reset_counters();
+        unreadable_reads("setup_complete", 0);
+        handle_device_token_revoked_unlocked("test");
+        defer_unpair_after_revocation();
+        unreadable_reads(NULL, 0);
+        CHECK(nvs_used() == revoked_keys && s_owner_wipes == 0 && config_setup_held()
+              && !atomic_load(&s_token_revoked_reset_pending), "a revocation on an unreadable marker (staged %d)", staged);
+        if (staged) CHECK(has("hand_token"), "a staged setup's revocation took what predates it");
     }
 #if !GADGET_PROOF   /* a gadget sets up through its own token-only path (test_link_gadget_setup.py) */
     // A Wi-Fi setup's commit cut short (its staged mark says "commit"), the marker unreadable: a held boot doesn't
@@ -1977,6 +2009,22 @@ static void a_setup_with_no_proof_key(void) {
     s_read_fails_if_there = false;
     CHECK(!s_boot_setup_complete && !has("access_token") && !has("ssid") && !has("wifi_others"),
           "a token-only setup with no node id kept its networks");
+    // Its skip mark unreadable from the first read: the scope can't be told, so nothing goes; held, and the next boot
+    // takes it whole.
+    paired_device();
+    CHECK(config_set_str("setup_wifi", "skipped") && config_erase_key("node_id"), "fixture");
+    int keys = nvs_used();
+    reset_counters();
+    s_read_fails = "setup_wifi";
+    s_read_fails_times = 1;
+    boot();
+    s_read_fails = NULL;
+    s_read_fails_times = 0;
+    CHECK(!s_boot_setup_complete && nvs_used() == keys && s_owner_wipes == 0 && config_setup_held(),
+          "a token-only setup with no node id went on an unreadable skip mark");
+    reset_counters();
+    boot();
+    CHECK(!has("access_token") && !has("ssid") && !has("wifi_others"), "the next boot didn't take it whole");
     // One whose proof key can't be read keeps its setup: a read error never clears an owner's.
     paired_device();
     reset_counters();

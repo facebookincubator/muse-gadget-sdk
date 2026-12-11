@@ -261,7 +261,15 @@ int main(void) {
     EXPECT(has("revert") && has("disconnect") && !has("keep"), "no setup, on it: reverted and left");
 
     // A setup marker that can't be read (config_setup_t) is neither finished nor not: nothing decided, on the
-    // network or off it, however long, until it reads.
+    // network or off it, however long, until it reads; nor a trial whose network is no longer saved (its backup
+    // stays).
+    reset();
+    marker_unknown = true;
+    g_saved = false;
+    g_now_us = g_joined_us + 600 * SEC;
+    tick();
+    marker_unknown = false;
+    EXPECT(!has("keep") && !has("revert") && has("ungate"), "unknown marker, not saved: trial ended");
     for (int on_it = 0; on_it < 2; on_it++) {
         reset();
         marker_unknown = true;
