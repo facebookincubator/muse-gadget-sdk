@@ -254,6 +254,15 @@ def test_a_write_spelled_outside_the_home_is_not_allowed_by_where_it_leads(tmp_p
     assert layer1(pol, "file.write", outside) == "confirm"
     inside = {"path": str(home / "decoy" / "authorized_keys"), "data_b64": "eA=="}
     assert layer1(pol, "file.write", inside) == "allow"
+    # A home that is itself a link: the spelling is checked against the home
+    # as configured, not where it leads.
+    real = tmp_path / "srv" / "pi"
+    (real / "notes").mkdir(parents=True)
+    linked = tmp_path / "linked-pi"
+    linked.symlink_to(real)
+    pol = policy_module.Policy.from_dict({}, home=str(linked))
+    assert layer1(pol, "file.write", {"path": str(real / "notes" / "x.txt"), "data_b64": "eA=="}) == "confirm"
+    assert layer1(pol, "file.write", {"path": str(linked / "notes" / "x.txt"), "data_b64": "eA=="}) == "allow"
 
 
 @pytest.mark.parametrize("shell", [
@@ -831,6 +840,9 @@ def test_the_install_check_skips_what_the_account_can_t_reach(open_tmp, root_ser
     # Searchable by the group: the account reaches the file and can write it.
     closed.chmod(0o750)
     assert str(policy) in install_problems(member, str(policy))
+    # Writable but not searchable by the group: its entries can't be changed.
+    closed.chmod(0o760)
+    assert str(policy) not in install_problems(member, str(policy))
     # A second name where the account can reach it counts too.
     closed.chmod(0o700)
     reachable = open_tmp / "open"

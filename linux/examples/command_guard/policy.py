@@ -741,10 +741,12 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
                                      "confirmation required")
     if policy.is_system_write(entry):
         return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
-    # Inside the home as spelled (main's rule) and as the entry it resolves
-    # to: a spelling outside it can be pointed elsewhere after the check.
+    # Inside the home as spelled, against the home as configured (main's
+    # rule), and as the entry it resolves to: a spelling outside it can be
+    # pointed elsewhere after the check.
     spelled = "/" + "/".join(_lexical(path.split("/")))
-    if policy.in_home(entry) and _under((spelled,), _prefix_forms([policy.home]), strictly=True):
+    home = "/" + "/".join(_lexical(policy.home.split("/")))
+    if policy.in_home(entry) and _under((spelled,), {home}, strictly=True):
         return RuleDecision(ALLOW, "single file write inside the account home")
     return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
 

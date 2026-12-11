@@ -280,6 +280,10 @@ def _chain_changeable(path: str, uid: int, groups: set, leaf: bool = True) -> bo
             return True
         writable = bool(info.st_mode & stat.S_IWOTH) or (
             bool(info.st_mode & stat.S_IWGRP) and info.st_gid in groups)
+        # A directory's entries change only for an account that may also
+        # look names up in it.
+        if stat.S_ISDIR(info.st_mode):
+            writable = writable and _searchable(path, info, uid, groups)
         if writable and not stat.S_ISLNK(info.st_mode) and (
                 (i == 0 and leaf) or not info.st_mode & stat.S_ISVTX):
             return True
