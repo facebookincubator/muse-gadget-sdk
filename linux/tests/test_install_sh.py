@@ -2393,7 +2393,11 @@ show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
 SYSTEM_PYTHON={python} PREFIX={MAC_PREFIX} VENV={MAC_PREFIX}/venv NO_CA_DIR={MAC_PREFIX}/no-ca-dir STATE_DIR=/mnt/state
 MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle
 {before}
-(main {" ".join(shlex.quote(arg) for arg in args)}) && echo "installed" || echo "not installed"
+# As the installer runs: errexit stays on inside main (a && after it would turn it off).
+set +e
+(set -e; main {" ".join(shlex.quote(arg) for arg in args)})
+[ $? = 0 ] && echo "installed" || echo "not installed"
+set -e
 {after}
 )
 for f in /mnt/marks/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
@@ -2467,7 +2471,7 @@ def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(env, tmp_p
     broken.write_bytes(b"not a wheel")
     wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
     result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
-(main --yes --no-pair --run-as nobody --from {shlex.quote(str(broken))}) || echo "broken not installed"
+set +e; (set -e; main --yes --no-pair --run-as nobody --from {shlex.quote(str(broken))}); [ $? = 0 ] || echo "broken not installed"; set -e
 echo "venvs: $(ls -d {MAC_PREFIX}/venv-* | wc -l)"
 {RUN_DAEMON}""")
 
@@ -2513,10 +2517,10 @@ def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(en
     result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
 install -d -m 0700 /mnt/state
 ln -sfn /bin/true /usr/local/bin/musegadget   # someone else's, now
-(main --uninstall) && [ -d /mnt/state ] && echo "state kept"
+set +e; (set -e; main --uninstall); [ $? = 0 ] && [ -d /mnt/state ] && echo "state kept"; set -e
 [ "$(readlink /usr/local/bin/musegadget)" = /bin/true ] && echo "theirs kept" && rm /usr/local/bin/musegadget
 for path in {MAC_PREFIX} /usr/local/bin/musegadget {DAEMON}; do [ -e "$path" ] && echo "left $path"; done || true
-(main --uninstall --purge) && [ ! -e /mnt/state ] && echo "state gone"
+set +e; (set -e; main --uninstall --purge); [ $? = 0 ] && [ ! -e /mnt/state ] && echo "state gone"; set -e
 """)
     assert "bootout system/musegadget" in ran(result, "launchctl")
     assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil")

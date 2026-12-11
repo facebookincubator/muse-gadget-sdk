@@ -1759,9 +1759,10 @@ macos_main() {
     fi
     remove_uv_tmp
     VENV="$new" check_trust_store
+    # Through a link named for this venv: one an interrupted install leaves goes with the old venvs.
     as_root "$SYSTEM_PYTHON" -I -c 'import os, sys
-os.symlink(sys.argv[1], sys.argv[2] + ".new")
-os.replace(sys.argv[2] + ".new", sys.argv[2])' "${new##*/}" "$VENV"
+os.symlink(sys.argv[1], sys.argv[3])
+os.replace(sys.argv[3], sys.argv[2])' "${new##*/}" "$VENV" "$new.link"
     as_root mkdir -p /usr/local/bin
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
     check_prefix
