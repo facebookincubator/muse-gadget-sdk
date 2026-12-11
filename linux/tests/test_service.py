@@ -1867,6 +1867,33 @@ def test_a_stalled_pairing_read_in_the_owner_check_doesn_t_hold_up_the_write_s_t
         writer.join(20)
 
 
+def test_writes_during_a_stalled_owner_check_start_only_one_reader(tmp_path, monkeypatch):
+    import threading
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load, unstall, readers = config.load_json, threading.Event(), []
+
+    def stalls(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-owner-check":
+            readers.append(threading.current_thread())
+            unstall.wait(20)
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", stalls)
+    monkeypatch.setattr(service_module, "OWNER_CHECK_S", 0.2)
+    try:
+        results = [callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2})
+                   for _ in range(3)]
+        assert not any(r["ok"] for r in results) and len(readers) == 1
+        alive = [t for t in threading.enumerate() if t.name == "musegadget-owner-check"]
+        assert len(alive) == 1
+    finally:
+        unstall.set()
+        for thread in readers:
+            thread.join(20)
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

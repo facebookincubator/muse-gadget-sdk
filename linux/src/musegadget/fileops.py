@@ -616,9 +616,9 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
 def _mode(request: dict, parent: int, tail: str) -> int:
     """Keep the permission bits of this account's own file being replaced,
     such as 0600 or 0755, but not its setuid, setgid or sticky bits; anything
-    else at the name (another account's file, a FIFO, a device) or a symlink's
-    regular target caps the default with its bits (a target that can't be
-    looked at, owner-only); a directory is refused. Without overwrite too,
+    else at the name (another account's file, a FIFO, a device) or whatever a
+    symlink there points to caps the default with its bits (a target that
+    can't be looked at, owner-only); a directory is refused. Without overwrite too,
     as main did: what is there (the publication will be refused) bounds the
     mode the file has for that moment. A new file gets 0644, less the umask,
     but only where nothing is at the name: any other error looking at it
@@ -633,18 +633,15 @@ def _mode(request: dict, parent: int, tail: str) -> int:
         if not stat.S_ISLNK(replaced.st_mode):   # this account's own file keeps its bits; anything else caps
             bits = stat.S_IMODE(replaced.st_mode) & 0o777
             mode = bits if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid() else mode & bits
-        else:   # replaced itself; a regular target caps the default
+        else:   # replaced itself; whatever it points to caps the default
             try:
-                target = os.stat(tail, dir_fd=parent)
+                mode &= stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode)
             except (FileNotFoundError, NotADirectoryError):   # dangling: nothing to keep
                 pass
             except OSError as exc:   # a loop or a closed directory: no target it can be told from
                 if exc.errno in _MAY_PASS:
                     raise
                 mode &= 0o700
-            else:
-                if stat.S_ISREG(target.st_mode):
-                    mode &= stat.S_IMODE(target.st_mode)
     except FileNotFoundError:   # nothing there: a new file
         pass
     return mode

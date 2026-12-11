@@ -1379,6 +1379,15 @@ def test_a_consumer_s_chmod_right_after_an_overwrite_is_never_widened_back(tmp_p
     assert not after and stat.S_IMODE(target.stat().st_mode) == 0o600
 
 
+def test_a_symlink_to_a_private_fifo_caps_the_replacement_s_mode(tmp_path, umask022):
+    os.mkfifo(tmp_path / "pipe", 0o600)
+    os.chmod(tmp_path / "pipe", 0o600)
+    target = tmp_path / "link"
+    target.symlink_to("pipe")
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert stat.S_ISREG(target.lstat().st_mode) and stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
 def test_an_owned_private_fifo_at_the_name_caps_the_replacement_s_mode(tmp_path, umask022):
     target = tmp_path / "pipe"
     os.mkfifo(target, 0o600)

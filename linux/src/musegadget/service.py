@@ -176,6 +176,7 @@ class Service:
     # A pairing the Muse removed or revoked whose cleanup on disk didn't go
     # through: never connected with again while it is the one saved.
     _rejected: dict | None = field(default=None, init=False, repr=False)
+    _owner_reader: threading.Thread | None = field(default=None, init=False, repr=False)   # one at a time
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -347,6 +348,9 @@ class Service:
         again, so a token rotation is never taken for a change."""
         if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
             return True
+        reader = self._owner_reader
+        if reader is not None and reader.is_alive():   # the last one is still out (a stalled mount): no other
+            return False
         snapshot = []
 
         def read():   # in a thread of its own: a stalled mount holds up only that thread
@@ -360,6 +364,7 @@ class Service:
             reader.start()
         except RuntimeError:
             return False
+        self._owner_reader = reader
         reader.join(OWNER_CHECK_S)
         if not snapshot:   # stalled, or the lock held: refused, to be sent again
             return False
