@@ -56,7 +56,7 @@ HARNESS = r"""
 #endif
 static const char *TAG = "t";
 #define LED_STATE_ERROR 1
-#define CONFIRM_TO_IDLE 0
+#define CONFIRM_TO_RETRY 0   /* a failed Wi-Fi join's idle limit again (app.c) */
 static char stored_api[256], stored_noise[256];
 static bool journal_open, rolled_back, wiped, rollback_fails, wipe_unrecorded;
 /* Why the Wi-Fi join failed (wifi_mgr.h), until something joins again. */

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -38,6 +39,97 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _function(source: str, signature: str) -> str:
+    """A whole top-level function of source, from its signature to its closing brace."""
+    start = source.index(signature)
+    return source[start:source.index("\n}\n", start) + 3]
+
+
+def app_confirm_source() -> str:
+    """app.c's setup confirmation timers as written there (start_confirm_timeout() through confirm_timer_fire(), and
+    setup_fail_for_session()'s failed Wi-Fi join), between fakes: the test fires the timer, its task runs at once,
+    and the status and disconnect go through the real session (link_pairing.c) the harness set up."""
+    app = (ROOT / "main/app.c").read_text()
+    kinds = re.search(r"^typedef enum \{ CONFIRM_TO_NONE[^}]*\} confirm_to_t;$", app, re.M).group(0)
+    limits = "".join(re.search(rf"^#define {name} .*$", app, re.M).group(0) + "\n"
+                     for name in ("PAIRING_CONFIRM_WINDOW_MS", "PAIRING_CONFIRMED_IDLE_TIMEOUT_MS"))
+    tasks = app[app.index("static void confirm_timeout_task(void *arg) {"):]
+    tasks = tasks[:tasks.index("\n}\n", tasks.index("static void confirm_timer_fire(void *arg) {")) + 3]
+    fail = _function(app, "static void setup_fail_for_session(")
+    joined = fail[fail.index("    if (wifi_only) {\n") + len("    if (wifi_only) {\n"):
+                  fail.index("\n    } else if (session_generation != 0) {")]
+    return r"""
+#undef ESP_LOGW
+#undef ESP_LOGE
+static const char *test_warned;   // the last warning's format
+#define ESP_LOGW(tag, fmt, ...) ((void)sizeof(tag), test_warned = (fmt))
+#define ESP_LOGE(tag, fmt, ...) ((void)sizeof(tag))
+#ifndef ESP_OK
+#define ESP_OK 0
+#endif
+typedef int BaseType_t;
+#define pdPASS 1
+#define pdFAIL 0
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(int ticks) { (void)ticks; }
+typedef struct { void (*callback)(void *); const char *name; } esp_timer_create_args_t;
+typedef int *esp_timer_handle_t;
+static int test_timer;
+static bool test_timer_armed;
+static int64_t test_timer_due;   // test_now when it fires
+static void (*test_timer_cb)(void *);
+static int esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
+    test_timer_cb = args->callback;
+    *out = &test_timer;
+    return ESP_OK;
+}
+static int esp_timer_start_once(esp_timer_handle_t timer, uint64_t us) {
+    (void)timer;
+    test_timer_armed = true;
+    test_timer_due = test_now + (int64_t)us;
+    return ESP_OK;
+}
+static int esp_timer_stop(esp_timer_handle_t timer) { (void)timer; test_timer_armed = false; return ESP_OK; }
+static bool esp_timer_is_active(esp_timer_handle_t timer) { (void)timer; return false; }   // in its own callback
+static BaseType_t helper_task_create(void (*fn)(void *), const char *name, int stack, void *arg, int prio,
+                                     void *out) {
+    (void)name; (void)stack; (void)prio; (void)out;
+    fn(arg);   // the task runs at once
+    return pdPASS;
+}
+static void helper_task_delete(void *task) { (void)task; }
+static void stack_monitor_record(void *task) { (void)task; }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
+static void ui_set_status(const char *status) { (void)status; }
+static const char *test_sent;   // the last status sent to the phone
+static bool test_sealed;         // ...sealed for it in the session
+static int test_disconnects;
+static bool ble_server_send_pairing_status(const char *status, uint32_t generation) {
+    char *sealed = link_pairing_encrypt_status(status, NULL, generation, NULL);
+    test_sent = status;
+    test_sealed = sealed != NULL;
+    free(sealed);
+    return test_sealed;
+}
+static void ble_server_disconnect_pairing_session(uint32_t generation) {
+    test_disconnects++;
+    (void)link_pairing_reset_session(generation);
+}
+static uint32_t s_confirm_generation, s_confirm_session_generation;
+""" + kinds + """
+static esp_timer_handle_t s_confirm_timer;
+static confirm_to_t s_confirm_to = CONFIRM_TO_NONE;
+static uint32_t s_confirm_to_generation;
+""" + limits + _function(app, "static uint32_t advance_confirm_generation_locked(void) {") + """
+static void confirm_timer_fire(void *arg);
+""" + _function(app, "static BaseType_t start_confirm_timeout(") + tasks + """
+static void test_failed_join(uint32_t session_generation) {
+""" + joined + """
+}
+"""
 
 
 class LinkPairingHandshakeTest(unittest.TestCase):
@@ -113,6 +205,8 @@ class LinkPairingHandshakeTest(unittest.TestCase):
         # v6.0.3 has 1.1).
         core = built_crypto / "core/libtfpsacrypto.a"
         libraries = [core, *sorted(set(built_crypto.rglob("*.a")) - {core})]
+        confirm = temp / "app_confirm.c"
+        confirm.write_text(app_confirm_source())
         # A Muse Gadget build too (CONFIG_MUSE_GADGET_BLE_AUDIO): its prompt has no timer and one press
         # confirms it, whenever it began.
         harnesses = {}
@@ -126,6 +220,7 @@ class LinkPairingHandshakeTest(unittest.TestCase):
                 # secure_random.c with the BT controller's status faked
                 # (the harness turns the radio off and on).
                 "-DCONFIG_BT_CONTROLLER_ENABLED=1", "-DTEST_COUNT_RNG_DRAWS=1",
+                f'-DTEST_APP_CONFIRM_SOURCE="{confirm}"',
             ]
             for include in includes:
                 command.extend(["-I", str(include)])
@@ -176,6 +271,15 @@ class LinkPairingHandshakeTest(unittest.TestCase):
     def test_record_counter_must_be_the_next_one(self) -> None:
         # An earlier counter, one ahead, or the largest: refused, though the record itself is the expected one.
         self.scenario("counter-not-next")
+
+    def test_a_setup_retry_gets_its_own_window(self) -> None:
+        # After a failed Wi-Fi join, a retry accepted near the end of the 2 minutes isn't ended by the idle limit
+        # and has 2 minutes of its own.
+        self.scenario("setup-retry-before-timeout")
+
+    def test_no_setup_retry_ends_the_session_saying_so(self) -> None:
+        # No retry within the 2 minutes: pairing_confirm_timeout and a disconnect, the log naming the missing retry.
+        self.scenario("setup-timeout-without-retry")
 
     def test_a_refused_record_ends_the_session(self) -> None:
         # After a refused record the next counter's record is refused too, and a session whose first record was

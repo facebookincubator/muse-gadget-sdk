@@ -263,7 +263,8 @@ static uint32_t s_confirm_session_generation = 0;
 // The setup confirmation's two timeouts (the press window, then the confirmed
 // session's idle limit) are one-shot esp_timers, not tasks that sleep them out:
 // that kept a 4 KB stack parked through every setup.
-typedef enum { CONFIRM_TO_NONE, CONFIRM_TO_PRESS, CONFIRM_TO_IDLE } confirm_to_t;
+// CONFIRM_TO_RETRY: the idle limit again after a failed Wi-Fi join (setup_fail_for_session()), as long.
+typedef enum { CONFIRM_TO_NONE, CONFIRM_TO_PRESS, CONFIRM_TO_IDLE, CONFIRM_TO_RETRY } confirm_to_t;
 static esp_timer_handle_t s_confirm_timer;
 static confirm_to_t s_confirm_to = CONFIRM_TO_NONE;   // under the setup window lock
 static uint32_t s_confirm_to_generation;
@@ -1528,7 +1529,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         }
         uint32_t generation = advance_confirm_generation_locked();
         setup_window_lock_give();
-        start_confirm_timeout(CONFIRM_TO_IDLE, generation,
+        start_confirm_timeout(CONFIRM_TO_RETRY, generation,
                               session_generation != 0 ? session_generation
                                   : link_pairing_session_generation());
     } else if (session_generation != 0) {
@@ -4368,23 +4369,43 @@ static void confirm_timeout_task(void *arg) {
     helper_task_delete(NULL);
 }
 
-// The confirmed session's idle limit: no provisioning in time (on a task of
-// its own: confirm_timer_fire).
-static void confirmed_idle_timeout_task(void *arg) {
-    uint32_t generation = (uint32_t)(uintptr_t)arg;
+// The confirmed session's idle limit ran out (generation, its timer's): true, with the session to end, if that's the
+// current timer and no provisioning request is in progress. An accepted provision_v2, a retry included, keeps the
+// session valid for its own window (link_pairing_mark_provisioning_active()), so the limit never ends one.
+static bool confirmed_idle_due(uint32_t generation, uint32_t *session_generation) {
     setup_window_lock_take();
     bool current = s_confirm_generation == generation;
-    uint32_t session_generation = current ? s_confirm_session_generation : 0;
-    current = current && link_pairing_session_is_current(session_generation)
+    *session_generation = current ? s_confirm_session_generation : 0;
+    current = current && link_pairing_session_is_current(*session_generation)
               && !link_pairing_provisioning_session_valid(0);
     if (current) ui_set_status("pairing_confirm_timeout");
     setup_window_lock_give();
+    return current;
+}
 
-    if (current) {
+static void confirmed_idle_end(uint32_t session_generation) {
+    ble_server_send_pairing_status("pairing_confirm_timeout", session_generation);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ble_server_disconnect_pairing_session(session_generation);
+}
+
+// No provisioning in time after the press (on a task of its own: confirm_timer_fire).
+static void confirmed_idle_timeout_task(void *arg) {
+    uint32_t session_generation;
+    if (confirmed_idle_due((uint32_t)(uintptr_t)arg, &session_generation)) {
         ESP_LOGW(TAG, "confirmed pairing session timed out before provisioning");
-        ble_server_send_pairing_status("pairing_confirm_timeout", session_generation);
-        vTaskDelay(pdMS_TO_TICKS(100));
-        ble_server_disconnect_pairing_session(session_generation);
+        confirmed_idle_end(session_generation);
+    }
+    stack_monitor_record(NULL);
+    helper_task_delete(NULL);
+}
+
+// No retry in time after a failed Wi-Fi join (on a task of its own: confirm_timer_fire).
+static void setup_retry_timeout_task(void *arg) {
+    uint32_t session_generation;
+    if (confirmed_idle_due((uint32_t)(uintptr_t)arg, &session_generation)) {
+        ESP_LOGW(TAG, "no setup retry within 2 minutes of the failed Wi-Fi join: the session ends");
+        confirmed_idle_end(session_generation);
     }
     stack_monitor_record(NULL);
     helper_task_delete(NULL);
@@ -4408,6 +4429,8 @@ static void confirm_timer_fire(void *arg) {
         rc = helper_task_create(confirm_timeout_task, "pair_confirm_to", 4096, g, 4, NULL);
     } else if (kind == CONFIRM_TO_IDLE) {
         rc = helper_task_create(confirmed_idle_timeout_task, "pair_idle_to", 4096, g, 4, NULL);
+    } else if (kind == CONFIRM_TO_RETRY) {
+        rc = helper_task_create(setup_retry_timeout_task, "pair_retry_to", 4096, g, 4, NULL);
     }
     if (rc != pdPASS) {
         // No memory for the task: still end the session, without its status

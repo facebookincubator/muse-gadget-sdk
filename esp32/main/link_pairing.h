@@ -65,6 +65,8 @@ void link_pairing_disarm_confirmation(uint32_t generation);
 // timer.
 uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us);
 bool link_pairing_session_confirmed(void);
+// A provisioning request (provision_v2, device.ota) accepted in a confirmed session: its generation, and the whole
+// provisioning window from now, a retry's after a failed Wi-Fi join included; 0 when none is confirmed.
 uint32_t link_pairing_mark_provisioning_active(void);
 // A nonzero token binds a worker to its originating provisioning session.
 // Zero queries the current state for UI/timeout bookkeeping only.

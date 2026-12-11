@@ -1105,9 +1105,14 @@ bool link_pairing_session_confirmed(void) {
 
 uint32_t link_pairing_mark_provisioning_active(void) {
     lock_take();
-    if (!expired_locked() && s_state == PAIRING_READY) {
-        advance_generation_locked();
-        s_state = PAIRING_PROVISIONING;
+    // Every request accepted has the whole provisioning window from now: the first, and a retry in the same session
+    // after a failed Wi-Fi join (its deadline then is the failure's, nearly spent: app.c's idle limit and this
+    // deadline would end the retry mid-join).
+    if (!expired_locked() && (s_state == PAIRING_READY || s_state == PAIRING_PROVISIONING)) {
+        if (s_state == PAIRING_READY) {
+            advance_generation_locked();
+            s_state = PAIRING_PROVISIONING;
+        }
         s_deadline_us = esp_timer_get_time() + PAIRING_PROVISIONING_TIMEOUT_US;
     }
     uint32_t generation = s_state == PAIRING_PROVISIONING ? s_generation : 0;
