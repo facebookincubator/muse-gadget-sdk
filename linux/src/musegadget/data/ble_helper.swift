@@ -84,8 +84,10 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
 
     // macOS puts a 128-bit service UUID in the advertisement and the name only in
     // the scan response, which an iPhone was seen never to read. So it takes turns,
-    // from one address: the setup service (with the name), then the name alone, in
-    // the advertisement itself; the apps put the two together. CoreBluetooth has no
+    // from one address: the setup service (with the name), then the name in the
+    // advertisement itself, with Generic Access (0x1800, which every peripheral
+    // serves): the iOS app lists a Muse Gadget name seen with no service as a
+    // Bluetooth gadget. The apps put the two together. CoreBluetooth has no
     // manufacturer data for peripherals: the apps read a missing paired flag as 0,
     // as BlueZ advertises it while unpaired.
     var named = true
@@ -95,7 +97,7 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
         named.toggle()
         manager.stopAdvertising()
         manager.startAdvertising(
-            named ? [CBAdvertisementDataLocalNameKey: name]
+            named ? [CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [CBUUID(string: "1800")]]
                 : [CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [setupService]])
     }
 
