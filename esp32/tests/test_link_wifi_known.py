@@ -51,6 +51,9 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                     "-std=gnu11",
                     "-Wall",
                     "-Wextra",
+                    # GCC 14 and clang refuse a call with no declaration in scope (a missing include); older GCC
+                    # only warns, so this refuses it on every compiler.
+                    "-Werror=implicit-function-declaration",
                     "-DCJSON_NESTING_LIMIT=16",
                     # Ahead of the fakes, which have a cJSON.h of their own.
                     "-I",

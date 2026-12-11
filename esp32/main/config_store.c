@@ -600,6 +600,7 @@ static owner_reset_t read_owner_reset(void) {
 static const char *const WIFI_KEYS[] = {
     "ssid", "password", "wifi_auth", "wifi_channel", "wifi_others", "wifi_hidden",
     "wifi_proxy", "setup_wifi", "wifi_trial", "wifi_trial_f", "wifi_trial_o",
+    "wifi_trial_r", "wifi_trial_n",
 };
 #define WIFI_KEY_COUNT (sizeof(WIFI_KEYS) / sizeof(WIFI_KEYS[0]))
 
@@ -671,8 +672,9 @@ bool config_make_room_for_reset(bool forget_wifi) {
     // A Wi-Fi trial's copies of the networks go too (with no name, wifi_known
     // never reads them); the first network's kind stays with its name, so its
     // password gone never makes it an open network (wifi_known.h).
-    static const char *const wifi[] = {"wifi_trial", "wifi_trial_f", "wifi_trial_o", "password",
-                                       "wifi_others", "wifi_proxy", "wifi_channel", "wifi_hidden"};
+    static const char *const wifi[] = {"wifi_trial", "wifi_trial_f", "wifi_trial_o", "wifi_trial_r",
+                                       "wifi_trial_n", "password", "wifi_others", "wifi_proxy",
+                                       "wifi_channel", "wifi_hidden"};
     // A writer already inside NVS could put one back after its erase.
     if (atomic_load(&s_config_writers) != 0) return false;
     ESP_LOGW(TAG, "NVS full: erasing the last owner's entries a set-up gadget can do without");
@@ -1069,6 +1071,13 @@ static bool erase_backups(void) {
     return ok;
 }
 
+config_journal_t config_reprovision_state(void) {
+    journal_state_t state = journal_state();
+    if (state == JOURNAL_UNKNOWN) state = journal_state();   // a read that failed: again
+    return state == JOURNAL_OPEN ? CONFIG_JOURNAL_OPEN
+           : state == JOURNAL_CLOSED ? CONFIG_JOURNAL_CLOSED : CONFIG_JOURNAL_UNKNOWN;
+}
+
 bool config_reprovision_open(void) {
     // A marker that can't be read counts as open: the kept-aside setup stays
     // the one in use rather than a half-written new one.
@@ -1174,7 +1183,16 @@ config_recover_t config_reprovision_recover(void) {
 }
 
 static config_recover_t reprovision_recover(void) {
-    if (!config_reprovision_open()) {
+    // What the journal says, read again if a read failed: a marker that can't
+    // be read is never taken for an open journal whose rollback (finding it
+    // closed) restores nothing, nor for a closed one.
+    journal_state_t state = journal_state();
+    if (state == JOURNAL_UNKNOWN) state = journal_state();
+    if (state == JOURNAL_UNKNOWN) {
+        ESP_LOGE(TAG, "the re-provisioning journal can't be read: left as it is");
+        return CONFIG_RECOVER_FAILED;
+    }
+    if (state == JOURNAL_CLOSED) {
         // Copies without the marker: a begin cut short, or a commit that
         // didn't get to erase them. Neither is part of the setup.
         bool found = false;

@@ -56,7 +56,7 @@ class WifiJoinAuthTest(unittest.TestCase):
         built = subprocess.run(
             # GNU C for strnlen, as the firmware; its callbacks' unused parameters are ESP-IDF's.
             [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Dstrlcpy=fake_strlcpy",
-             *sanitizer_flags(),
+             "-pthread", *sanitizer_flags(),
              # ESP-IDF's default: stations join OWE networks.
              "-DCONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=1",
              # The fakes first: they stand in for ESP-IDF's headers of the same names.
@@ -102,6 +102,63 @@ class WifiJoinAuthTest(unittest.TestCase):
     def test_a_wpa3_network_never_joins_a_wpa2_lookalike(self) -> None:
         self.run_case("sae")
 
+    def test_a_network_heard_only_as_wpa3_is_wpa3(self) -> None:
+        self.run_case("wpa3_only")
+
+    def test_a_crowded_scan_keeps_the_saved_networks(self) -> None:
+        self.run_case("dense")
+
+    def test_heard_and_cached_evidence_merge_by_strength(self) -> None:
+        self.run_case("heard_merge")
+
+    def test_a_scan_does_not_depend_on_record_order(self) -> None:
+        self.run_case("order")
+
+    def test_a_very_crowded_scan_keeps_the_strongest_and_the_saved(self) -> None:
+        self.run_case("deep")
+
+    def test_the_strongest_broadcasters_are_remembered_in_any_order(self) -> None:
+        self.run_case("broadcasts_late")
+
+    def test_a_read_that_fails_partway_is_no_scan(self) -> None:
+        self.run_case("short_read")
+
+    def test_a_failed_read_leaves_what_the_last_scan_knew(self) -> None:
+        self.run_case("short_read_keeps")
+
+    def test_what_an_unheld_record_says_counts(self) -> None:
+        self.run_case("unheld_owe")
+
+    def test_what_a_record_past_the_list_says_counts(self) -> None:
+        self.run_case("past_the_list")
+
+    def test_every_saved_network_keeps_a_record(self) -> None:
+        self.run_case("kept_each")
+
+    def test_what_a_scan_heard_of_every_network_counts(self) -> None:
+        self.run_case("many_networks")
+
+    def test_what_was_heard_before_stays_with_a_listed_network(self) -> None:
+        self.run_case("history_kept")
+
+    def test_a_scan_whose_count_fails_is_no_scan(self) -> None:
+        self.run_case("ap_num_fails")
+
+    def test_records_a_scan_did_not_hold_are_no_word_of_wpa3_alone(self) -> None:
+        self.run_case("partial")
+
+    def test_a_saved_network_with_many_access_points_keeps_its_strongest(self) -> None:
+        self.run_case("kept_full")
+
+    def test_a_full_cache_makes_room_for_every_saved_network(self) -> None:
+        self.run_case("cache_keeps_saved")
+
+    def test_connections_and_time_are_counted_per_network(self) -> None:
+        self.run_case("link_stats")
+
+    def test_whether_the_joined_access_point_broadcasts_its_name(self) -> None:
+        self.run_case("broadcasts")
+
     def test_an_owe_lookalike_never_hides_a_secured_access_point(self) -> None:
         self.run_case("owe_shadow")
 
@@ -110,6 +167,18 @@ class WifiJoinAuthTest(unittest.TestCase):
 
     def test_the_network_in_use_and_since_when(self) -> None:
         self.run_case("connected")
+
+    def test_an_answer_is_noted_against_the_connection_it_came_over(self) -> None:
+        self.run_case("answered")
+
+    def test_the_scan_list_keeps_every_kind_it_heard(self) -> None:
+        self.run_case("cached_kinds")
+
+    def test_a_scan_reads_a_bounded_number_of_records_whatever_the_count(self) -> None:
+        self.run_case("records_bound")
+
+    def test_config_changes_from_two_tasks_both_stand(self) -> None:
+        self.run_case("cfg_race")
 
 
 if __name__ == "__main__":

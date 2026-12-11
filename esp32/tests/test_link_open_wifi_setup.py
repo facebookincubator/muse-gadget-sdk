@@ -83,6 +83,14 @@ static void reset(void) {
     g_lookup_ok = true;
     g_owe_joins = true;
     g_asks = true;
+    g_wpa3_only = false;
+    g_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+    g_revert_owed = false;
+    g_revert_fails = false;
+    g_require_fails = false;
+    g_trial_joins = 0;
+    g_joins_unread = false;
+    g_clock_joins = -1;
     atomic_store(&s_ota_pending_verify, false);
     set_running_state(ESP_OTA_IMG_VALID);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -447,18 +455,65 @@ static int trial(void) {
         reset();
         g_set_up = again;
         g_prior_trial = "Cafe";
+        g_trial_joins = 3;
         g_complete_ok = false;
         provision("pw", NULL, NULL);
         EXPECT(find("put_back") < find("trial_rename:Cafe") && !has("trial_end"),
                "a failed setup gives the earlier trial back");
-        // A trial that can't begin stops the setup before anything is saved.
+        // With what it had used up (its joins, its time): no fresh budget.
+        EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
+               "the earlier trial's budget given back with it");
+        // Given back under the clock's lock, its name and its clock together:
+        // the heartbeat's count never sees the one without the other.
+        {
+            int r = find("trial_rename:Cafe"), b = find("clock_back:Cafe"), lock = -1, unlock = -1;
+            for (int k = 0; k < r; k++) if (!strcmp(g_events[k], "clock_lock")) lock = k;
+            for (int k = g_n - 1; k > b; k--) if (!strcmp(g_events[k], "clock_unlock")) unlock = k;
+            bool held = lock >= 0 && unlock > b;
+            for (int k = lock + 1; held && k < unlock; k++) if (!strcmp(g_events[k], "clock_unlock")) held = false;
+            EXPECT(held, "given back under the clock's lock");
+        }
+        // The revert the failure owed (a re-setup's, before its journal went)
+        // is taken back once its networks are: the earlier trial isn't left
+        // owing one. A first setup's failure owes none.
+        EXPECT(again ? has("owe") && find("owe") < find("put_back") && find("owe_clear") > find("trial_rename:Cafe")
+                     : !has("owe") && !has("owe_clear"),
+               "the failure's owed revert taken back with the put-back");
+        // An earlier setup's trial whose joins can't be read isn't taken
+        // over (they'd come back as none): the setup fails before anything of
+        // the trial or the networks changes.
+        reset();
+        g_set_up = again;
+        g_prior_trial = "Cafe";
+        g_trial_joins = 5;
+        g_joins_unread = true;
+        provision("pw", NULL, NULL);
+        EXPECT(has("fail:storage:error_storage") && !has("trial_begin") && !has("set:ssid") && !has("trial_rename:Cafe"),
+               "joins unread: not taken over, nothing saved");
+        // A trial that can't begin stops the setup before anything is saved,
+        // and what beginning it may have done partway goes: no trial before,
+        // none after.
         reset();
         g_set_up = again;
         g_trial_ok = false;
         provision("pw", NULL, NULL);
         EXPECT(has("fail:storage:error_storage") && !has("set:ssid") && !has("setup_complete"),
                "no trial, nothing saved");
-        EXPECT(!has("trial_end") && !has("trial_rename:Cafe"), "and no trial to end");
+        EXPECT(find("trial_begin") < find("trial_end") && !has("trial_rename:Cafe"), "and no trial left");
+        // One that can't take an earlier setup's trial over (a rename that
+        // stopped partway: the new name in, the old count not erased) gives
+        // that trial back its name, with what it had used up.
+        reset();
+        g_set_up = again;
+        g_prior_trial = "Cafe";
+        g_trial_joins = 3;
+        g_trial_ok = false;
+        provision("pw", NULL, NULL);
+        EXPECT(has("fail:storage:error_storage") && !has("set:ssid"), "not taken over: nothing saved");
+        EXPECT(find("trial_begin") < find("trial_rename:Cafe") && !has("trial_end"),
+               "not taken over: the earlier trial given back its name");
+        EXPECT(g_clock_joins == 3 && find("clock_back:Cafe") > find("trial_rename:Cafe"),
+               "not taken over: its budget given back with it");
         // A join that fails saved nothing: no trial.
         reset();
         g_set_up = again;
@@ -511,6 +566,112 @@ static int saved_floor(void) {
     return 0;
 }
 
+static int owe_floor(void) {
+    // A network saved as OWE, sent with no password and no kind, stays OWE
+    // when the scan hears only an open access point by its name: never joined
+    // or saved as open.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    g_network_auth = WIFI_KNOWN_AUTH_OPEN;
+    provision("", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OWE && g_saved_kind == WIFI_KNOWN_AUTH_OWE && has("setup_complete"),
+           "saved OWE, an open lookalike heard: OWE");
+    // OWE heard: OWE, as for any network.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    g_network_auth = WIFI_KNOWN_AUTH_OWE;
+    provision("", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OWE && has("setup_complete"), "saved OWE, OWE heard: OWE");
+    // But an access point by its name that asks for a password refuses it, as
+    // for any network sent with no password (the app sends the password, or
+    // names the kind); as does none heard.
+    const wifi_known_auth_t refused[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_SAE, WIFI_KNOWN_AUTH_UNKNOWN };
+    for (int i = 0; i < 3; i++) {
+        reset();
+        g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+        g_network_auth = refused[i];
+        provision("", NULL, NULL);
+        EXPECT(has("network_auth") && !has("wifi_connect") && !has("setup_complete")
+               && (has("reason:unsupported_security") || has("reason:not_found")),
+               "saved OWE, a password asked for (or nothing heard): refused");
+    }
+    // The app naming it open changes it.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    provision_as("", WIFI_KNOWN_AUTH_OPEN, NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OPEN && g_saved_kind == WIFI_KNOWN_AUTH_OPEN, "named open: open");
+    return 0;
+}
+
+static int wpa3(void) {
+    // A password and no kind: WPA3 where the scan list shows every access
+    // point asking for one speaks WPA3 alone (no scan of its own).
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    provision("pw", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_SAE && g_saved_kind == WIFI_KNOWN_AUTH_SAE && !has("network_auth"),
+           "listed WPA3 alone: WPA3");
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_PSK;
+    provision("pw", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_PSK, "listed WPA2: WPA2 or better");
+    // The app's psk (WPA2 or better) joined at an access point that speaks
+    // WPA3 alone, heard asking for a password only that way: saved as WPA3,
+    // the connection held to it. Not where one taking WPA2 was heard, nor with
+    // no word of how it's heard, nor if the connection can't be held to WPA3.
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    g_wpa3_only = true;
+    provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_PSK && g_saved_kind == WIFI_KNOWN_AUTH_SAE && has("require_wpa3"),
+           "a WPA3 join: WPA3, and the connection held to it");
+    const wifi_known_auth_t heard[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_UNKNOWN };
+    for (int i = 0; i < 2; i++) {
+        reset();
+        g_listed = heard[i];
+        g_wpa3_only = true;
+        provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
+        EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK && !has("require_wpa3"),
+               "a WPA3 join where WPA2 was heard, or with no word: WPA2 or better");
+    }
+    reset();
+    g_listed = WIFI_KNOWN_AUTH_SAE;
+    g_wpa3_only = true;
+    g_require_fails = true;
+    provision_as("pw", WIFI_KNOWN_AUTH_PSK, NULL, NULL);
+    EXPECT(g_saved_kind == WIFI_KNOWN_AUTH_PSK, "not held to WPA3: saved as it was");
+    return 0;
+}
+
+static int owed_revert(void) {
+    // A revert a cut-short re-setup owes is done first, before the saved
+    // networks say anything of this one: what it puts back is what this
+    // setup starts from.
+    reset();
+    g_revert_owed = true;
+    provision("", NULL, NULL);
+    EXPECT(has("trial_revert") && find("trial_revert") < find("lookup") && find("trial_revert") < find("snapshot")
+           && has("setup_complete"), "the owed revert, then the setup");
+    // One that can't be done is given up (its trial ended), never failing
+    // every setup after it.
+    reset();
+    g_revert_owed = true;
+    g_revert_fails = true;
+    provision("", NULL, NULL);
+    EXPECT(has("trial_revert") && find("trial_end") > find("trial_revert") && find("trial_end") < find("lookup")
+           && has("setup_complete"), "an owed revert that can't be done: given up, the setup goes on");
+    // A setup's trial times its own network from 0, even under an older
+    // trial's name.
+    EXPECT(has("trial_clock") && find("trial_clock") < find("set:ssid"), "the trial's clock starts over");
+    // Taken over, the trial begun and its clock started under the clock's
+    // lock, the clock once the trial is its network's: the heartbeat's count
+    // never runs in between.
+    EXPECT(find("clock_lock") < find("clock_take_over") && find("clock_take_over") < find("trial_begin")
+           && find("trial_begin") < find("trial_clock") && find("trial_clock") < find("clock_unlock"),
+           "the take-over, the begin and the clock under the clock's lock");
+    return 0;
+}
+
 static int owe_unsupported(void) {
     // A build that can't join OWE refuses an OWE network before any join, so
     // a set-up gadget never leaves the network it's on for nothing.
@@ -537,6 +698,9 @@ int main(int argc, char **argv) {
            : !strcmp(which, "captive_portal") ? captive_portal()
            : !strcmp(which, "trial") ? trial()
            : !strcmp(which, "saved_floor") ? saved_floor()
+           : !strcmp(which, "owe_floor") ? owe_floor()
+           : !strcmp(which, "wpa3") ? wpa3()
+           : !strcmp(which, "owed_revert") ? owed_revert()
            : !strcmp(which, "owe_unsupported") ? owe_unsupported() : 2;
     if (rc == 0) printf("PASS %s\n", which);
     return rc;
@@ -600,6 +764,15 @@ class LinkOpenWifiSetupTest(unittest.TestCase):
 
     def test_a_network_saved_as_secured_stays_secured(self) -> None:
         self.run_case("saved_floor")
+
+    def test_a_network_saved_as_owe_stays_owe(self) -> None:
+        self.run_case("owe_floor")
+
+    def test_a_wpa3_network_is_saved_as_wpa3(self) -> None:
+        self.run_case("wpa3")
+
+    def test_an_owed_revert_comes_before_a_new_setup(self) -> None:
+        self.run_case("owed_revert")
 
     def test_owe_on_a_build_without_it_is_refused_untouched(self) -> None:
         self.run_case("owe_unsupported")

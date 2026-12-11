@@ -318,8 +318,10 @@ static void op_wifi_set(const char *ssid, const char *pass) {
         while (at < s_saved_count && strcmp(s_saved[at].ssid, ssid) != 0) at++;
         network_proxy_config_t proxy = {0};
         if (at < s_saved_count) proxy = s_saved[at].proxy;
-        // Picked from a scan, it broadcasts its name; typed, it may not.
-        bool hidden = !seen_in_scan_locked(ssid) && (at == s_saved_count || s_saved[at].hidden);
+        // Picked from a scan, it broadcasts its name; typed, a saved one stays
+        // as it was, and whether a new one is hidden isn't known (Link saves
+        // it so, app_wifi_set_credentials()), not taken to be.
+        bool hidden = !seen_in_scan_locked(ssid) && at < s_saved_count && s_saved[at].hidden;
         if (at == s_saved_count && s_saved_count < MUSE_WIFI_SAVED_MAX) s_saved_count++;
         if (at == MUSE_WIFI_SAVED_MAX) at--;
         memmove(&s_saved[1], &s_saved[0], at * sizeof(s_saved[0]));

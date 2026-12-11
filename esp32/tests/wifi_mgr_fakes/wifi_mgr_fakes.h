@@ -49,7 +49,9 @@ typedef uint32_t TickType_t;
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m))
+/* The harness's (fake_enter_critical()): another task's work, armed, done just as a critical section is asked for. */
+void fake_enter_critical(void);
+#define portENTER_CRITICAL(m) ((void)(m), fake_enter_critical())
 #define portEXIT_CRITICAL(m) ((void)(m))
 TickType_t xTaskGetTickCount(void);
 void vTaskDelay(TickType_t ticks);
@@ -173,6 +175,9 @@ typedef struct { int unused; } wifi_init_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() { 0 }
 
 typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
+typedef struct {
+    uint8_t ssid[32]; uint8_t ssid_len; uint8_t bssid[6]; uint8_t channel; wifi_auth_mode_t authmode; uint16_t aid;
+} wifi_event_sta_connected_t;
 typedef struct { struct { uint32_t addr; } ip; } fake_ip_info_t;
 typedef struct { fake_ip_info_t ip_info; } ip_event_got_ip_t;
 #define IPSTR "%u"
@@ -194,6 +199,7 @@ esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *config, bool block);
 esp_err_t esp_wifi_scan_stop(void);
 esp_err_t esp_wifi_scan_get_ap_num(uint16_t *number);
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *number, wifi_ap_record_t *ap_records);
+esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *ap_record);
 esp_err_t esp_wifi_clear_ap_list(void);
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap_info);
 
