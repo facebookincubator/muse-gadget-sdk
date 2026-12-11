@@ -102,7 +102,8 @@ _HASH_NAME = re.compile(r"[0-9a-f]{8}\.r?[0-9]+", re.I)
 _URI = re.compile(r"(?:^|:)[A-Za-z][A-Za-z0-9+.-]*:/")    # a scheme, as in file:///…
 
 
-FIX = "update your ca-certificates package, then restart musegadget"
+FIX = ("update your ca-certificates package or stop trusting the root, as \"Root CAs\" in the "
+       "musegadget README describes, then restart musegadget")
 RETIRED_FIX = ("to stop trusting a retired root, deselect it in the system trust store "
                "(see \"Root CAs\" in the musegadget README)")
 

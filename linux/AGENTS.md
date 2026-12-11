@@ -123,7 +123,18 @@ while it can't be read or still has a compromised root CA. Then curl, git and
 root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
 `/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
 `tests/test_install_sh.py` checks that, and that it refuses every store
-`tls.py` refuses.
+`tls.py` refuses. On Debian, when `/etc/ca-certificates.conf` still selects
+a compromised root the store has (Debian 11 gets no more `ca-certificates`
+updates), the check's message gives the exact commands that deselect it; the
+installer itself never changes that file. On Debian it also installs
+`python3-distutils` when uv needs it for the system Python (before 3.10).
+Root's uv runs in `/`, with a new cache, temporary and home directory under
+`/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
+in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
+`--from` takes a local checkout, a wheel file or a URL (alone or as
+`NAME @ URL`), and refuses anything else (`resolve_source`). A URL goes to uv
+as given; a local source goes as a link under that work directory, so uv
+never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
