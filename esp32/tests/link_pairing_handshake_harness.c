@@ -843,6 +843,22 @@ static void setup_retry_before_timeout(void) {
     test_commit_result = true;
     assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker) && test_commits == 1);
     assert(link_pairing_reset_session(provisioning));
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // A set-up gadget's retry whose journal copy (written once it starts) runs past the failure's deadline: it
+    // started before the copy, so it still has its whole window.
+    provisioning = failed_join_session();
+    test_now = test_timer_due - 1000;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    test_set_up = true;
+    test_journal_us = 2 * 1000000LL;
+    assert(test_provision_starts(provisioning, NULL));
+    test_set_up = false;
+    test_journal_us = 0;
+    assert(link_pairing_provisioning_session_valid(provisioning));
+    fire_confirm_timer();
+    assert(!test_sent && test_disconnects == 0 && link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
+#endif
 }
 
 // A retry refused before it starts (on_provision(): another operation holds the gate, or a VM key this build can't

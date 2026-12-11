@@ -2776,6 +2776,15 @@ static void on_provision(const char *ssid, const char *password,
         ble_server_send_pairing_status("error_pairing_confirm_required", session_generation);
         goto done;
     }
+#endif
+    // Past every refusal, before anything is written, the attempt starts, with
+    // the whole provisioning window from now: a retry after a failed Wi-Fi
+    // join too, which would otherwise run on the failure's, nearly spent (the
+    // idle limit armed then would end it mid-join). A retry refused above
+    // renews nothing, so that limit still ends the session; one whose session
+    // is already gone leaves here, with nothing to put back.
+    if (!link_pairing_extend_provisioning_deadline(session_generation)) goto done;
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
     // The old setup is kept aside until the commit, so a failure, an
     // abandoned session or a power loss before it leaves the device set up
     // as it was (config_store.h, re-provisioning journal).
@@ -2789,12 +2798,6 @@ static void on_provision(const char *ssid, const char *password,
         ESP_LOGI(TAG, "setting a set-up gadget up again; the old setup stays until the commit");
     }
 #endif
-    // Past every refusal, the attempt starts, with the whole provisioning
-    // window from now: a retry after a failed Wi-Fi join too, which would
-    // otherwise run on the failure's, nearly spent (the idle limit armed then
-    // would end it mid-join). A request refused above renews nothing, so that
-    // limit still ends the session. Gone by now: the stage checks below fail.
-    (void)link_pairing_extend_provisioning_deadline(session_generation);
 
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
     // wifi "none": ble_server.c refuses any request with an ssid, and the

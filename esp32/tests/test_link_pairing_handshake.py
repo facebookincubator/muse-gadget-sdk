@@ -144,8 +144,10 @@ static bool provision_gate_take(void) { return !test_gate_busy; }
 static bool test_attestation;   // this build checks a VM's attestation
 static bool noise_ctrl_attestation_supported(void) { return test_attestation; }
 static uint32_t s_consumed_session;   // a gadget session whose setup committed
-static bool config_setup_complete(void) { return false; }   // a first setup here
-static bool reprovision_begin_holding_session_tokens(void) { return true; }
+static bool test_set_up;              // a set-up gadget set up again (its journal opens)
+static int64_t test_journal_us;       // how long opening that journal takes (a flash copy)
+static bool config_setup_complete(void) { return test_set_up; }
+static bool reprovision_begin_holding_session_tokens(void) { test_now += test_journal_us; return true; }
 // True: the attempt goes on past its start (on_provision()'s refusals); device_key as the request carried it.
 static bool test_provision_starts(uint32_t session_generation, const device_key_binding_t *device_key) {
 """ + starts + """    (void)s_setup_wifi_out; (void)s_setup_wifi_owed_now; (void)s_consumed_session;
