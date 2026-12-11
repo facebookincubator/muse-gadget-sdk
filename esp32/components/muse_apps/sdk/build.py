@@ -227,9 +227,36 @@ class Api:
 
 # ---- LVGL ----
 
-def uses_lvgl(sources):
-    return any(re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', open(src, encoding="utf-8", errors="replace").read())
-               for src in sources)
+def uses_lvgl(sources, cc=None):
+    """Whether the app includes lvgl.h: from its sources, or the app's own headers they include. With a
+    compiler, as its preprocessor sees them (an include under #if 0 isn't one); else by reading them."""
+    if cc:
+        # As the build compiles it, with an lvgl.h there to find (__has_include, say).
+        stub = tempfile.mkdtemp(prefix="gadget-lvgl-probe-")
+        atexit.register(shutil.rmtree, stub, True)
+        os.makedirs(os.path.join(stub, "lvgl"))
+        for name in ("lvgl.h", os.path.join("lvgl", "lvgl.h")):
+            open(os.path.join(stub, name), "w").close()
+        found = False
+        for src in sources:
+            deps = subprocess.run([*cc, "-O2", *FEATURES, "-DLV_CONF_INCLUDE_SIMPLE", "-I", HERE, "-I", stub, "-M", "-MG",
+                                   src], capture_output=True, text=True)
+            if deps.returncode:
+                return uses_lvgl(sources)   # the compiler says why when it builds
+            found |= "lvgl.h" in (os.path.basename(d) for d in deps.stdout.replace("\\\n", " ").split())
+        return found
+    seen, todo = set(), [os.path.abspath(src) for src in sources]
+    while todo:
+        path = todo.pop()
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', text):
+            return True
+        todo += [os.path.join(os.path.dirname(path), name) for name in re.findall(r'#\s*include\s*"([^"]+)"', text)]
+    return False
 
 
 def lvgl_headers(api, given):
@@ -245,33 +272,45 @@ def lvgl_headers(api, given):
         atexit.register(shutil.rmtree, link, True)
         return link
     version = api.lvgl_version
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-" + version)
-    if os.path.exists(os.path.join(cache, "lvgl", "lvgl.h")):
+    if not api.lvgl_headers:
+        sys.exit("lvgl.capabilities.json lists no LVGL headers: fetch it from the gadget again, or pass --lvgl DIR")
+    # Published whole, by one rename, under the headers' own digest: one that is there is complete and
+    # these headers (an older build.py's "lvgl-<version>" might be neither, and isn't used).
+    digest = hashlib.sha256(json.dumps(api.lvgl_headers, sort_keys=True).encode()).hexdigest()[:16]
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-headers-%s-%s" % (version, digest))
+    if os.path.isdir(cache):
         return cache
     # Just the public headers (about 1.3 MB), each checked against lvgl.capabilities.json.
     print("Fetching LVGL %s's headers (once) ..." % version, file=sys.stderr)
 
     def fetch(item):
-        path, digest = item   # the whole SHA-256, or (from the gadget) its first 16 digits
+        path, want = item   # the whole SHA-256, or (from the gadget) its first 16 digits
         data = urllib.request.urlopen(LVGL_URL % (version, path), timeout=60).read()
-        if not hashlib.sha256(data).hexdigest().startswith(digest):
+        if not hashlib.sha256(data).hexdigest().startswith(want):
             raise OSError("%s isn't LVGL %s's" % (path, version))
         return path, data
 
-    staging = cache + ".part"
-    shutil.rmtree(staging, ignore_errors=True)
+    # Each build fetches into its own folder and publishes it whole, so builds at once never
+    # see (or delete) each other's half.
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    staging = tempfile.mkdtemp(prefix="lvgl-%s." % version, suffix=".part", dir=os.path.dirname(cache))
+    atexit.register(shutil.rmtree, staging, True)   # gone however the build ends, published or not
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             for path, data in pool.map(fetch, sorted(api.lvgl_headers.items())):
                 dest = os.path.join(staging, "lvgl", *path.split("/"))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                open(dest, "wb").write(data)
+                with open(dest, "wb") as f:
+                    f.write(data)
     except OSError as e:
-        shutil.rmtree(staging, ignore_errors=True)
         sys.exit("Couldn't fetch LVGL %s's headers (%s): pass --lvgl DIR, an LVGL checkout at v%s"
                  % (version, e, version))
-    shutil.rmtree(cache, ignore_errors=True)
-    os.rename(staging, cache)
+    try:
+        os.rename(staging, cache)
+    except OSError:   # another build published it first
+        shutil.rmtree(staging, ignore_errors=True)
+        if not os.path.isdir(cache):
+            sys.exit("Couldn't publish LVGL %s's headers in %s" % (version, cache))
     return cache
 
 
@@ -284,27 +323,44 @@ def lvgl_app(api):
         if not api.lvgl_files:
             sys.exit("No lvgl_app/ beside build.py, and lvgl.capabilities.json has no files: fetch it from the "
                      "gadget again (app.api with \"file\": \"lvgl.capabilities.json\")")
+        for name in api.lvgl_files:
+            if os.path.basename(name) != name or name in ("", ".", ".."):
+                sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
         blob = json.dumps(api.lvgl_files, sort_keys=True).encode()
+        # Written in a folder of this build's own and published whole, as LVGL's headers are (an older
+        # build.py's "lvgl-app-<digest>" might be half-written, and isn't used).
         folder = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk",
-                              "lvgl-app-" + hashlib.sha256(blob).hexdigest()[:16])
-        if not os.path.exists(os.path.join(folder, "lv_conf.h")):
-            os.makedirs(folder, exist_ok=True)
+                              "lvgl-kit-" + hashlib.sha256(blob).hexdigest()[:16])
+        if not os.path.isdir(folder):
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            staging = tempfile.mkdtemp(prefix=os.path.basename(folder) + ".", suffix=".part",
+                                       dir=os.path.dirname(folder))
+            atexit.register(shutil.rmtree, staging, True)
             for name, text in api.lvgl_files.items():
-                if os.path.basename(name) != name:
-                    sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
-                open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+                with open(os.path.join(staging, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            try:
+                os.rename(staging, folder)
+            except OSError:   # another build published it first
+                shutil.rmtree(staging, ignore_errors=True)
+                if not os.path.isdir(folder):
+                    sys.exit("Couldn't publish LVGL's app files in %s" % folder)
     imports = tempfile.mkdtemp(prefix="gadget-lvgl-imports-")
     atexit.register(shutil.rmtree, imports, True)
     lines = ["/* Generated by build.py: the LVGL %s functions the gadget serves, declared again as imports" %
              api.lvgl_version, " * from its \"lvgl\" module. */",
              "#define GADGET_LVGL_IMPORT(name) __attribute__((import_module(\"lvgl\"), import_name(#name)))"]
     lines += ["GADGET_LVGL_IMPORT(%s) __typeof__(%s) %s;" % (n, n, n) for n in sorted(api.lvgl) if n.startswith("lv_")]
-    open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    with open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     return folder, imports
 
 
 def lvgl_hint(stderr, api):
-    """What the linker's undefined LVGL symbols mean."""
+    """What a missing lvgl.h, or the linker's undefined LVGL symbols, mean."""
+    if re.search(r"lvgl\.h['\"]? file not found|lvgl\.h: No such file", stderr) and not api.lvgl:
+        print("  The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py: fetch it from "
+              "the gadget (app.api with \"file\": \"lvgl.capabilities.json\")", file=sys.stderr)
     missing = sorted(set(re.findall(r"undefined symbol: (lv_\w+)", stderr)))
     if missing:
         print("  %s: not among the LVGL %s functions this gadget serves (LVGL.md says what's served)."
@@ -412,7 +468,8 @@ def main():
     ap.add_argument("-o", "--output", help="default: app.wasm in the app's folder, else NAME.wasm here")
     ap.add_argument("--stack", type=int, default=8192, help="the app's own stack in its memory, bytes")
     ap.add_argument("--capabilities", help="the API to check against: api.capabilities.json, from app.api or the gadget SDK")
-    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched)")
+    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched); "
+                                   "builds the app with LVGL even if build.py doesn't see it include lvgl.h")
     args = ap.parse_args()
     sources, out = args.sources, args.output
     if len(sources) == 1 and os.path.isdir(sources[0]):
@@ -425,10 +482,14 @@ def main():
     api = Api(args.capabilities)
     cc, name = compiler()
     lvgl = []
-    if uses_lvgl(sources):
-        if not api.lvgl:
-            sys.exit("The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py")
-        root = lvgl_headers(api, args.lvgl or os.environ.get("GADGET_LVGL"))
+    given = args.lvgl or os.environ.get("GADGET_LVGL")
+    wants = args.lvgl or uses_lvgl(sources, cc)   # --lvgl: the app uses LVGL, however it includes it
+    if wants and not api.lvgl:
+        if args.lvgl:
+            sys.exit("--lvgl, but there's no lvgl.capabilities.json beside build.py")
+        wants = False   # seen where the preprocessor may drop it: the compiler says if it's needed
+    if wants:
+        root = lvgl_headers(api, given)
         app_side, imports = lvgl_app(api)
         # LVGL's own idiom, (lv_anim_exec_xcb_t)lv_obj_set_style_opa, works on the gadget: LVGL's
         # functions as an exec_cb run there, the missing selector 0.

@@ -310,7 +310,8 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
   keyboard, scales, spinners, charts, tables, and a canvas for pixels.
   `ui_create(type, parent)` with `UI_ROOT` or another object as the parent.
 - **Properties** (`P_`) go through `ui_set` and `ui_get` (`ui_set_text` for
-  text): size and place, layout, scrolling, and style. Style set this way is
+  text, where a byte that isn't part of a whole UTF-8 character shows as
+  `?`): size and place, layout, scrolling, and style. Style set this way is
   the main part's in the default state; `ui_style(obj, PART_ | STATE_, prop,
   value)` styles a part or a state (an arc's indicator, a pressed button). A
   shared style (`ui_style_create`, `ui_style_set`, `ui_style_add`) gives many
@@ -411,11 +412,16 @@ LVGL on a PC:
   It's the same object to `ui_*` calls (`GADGET_LV_HANDLE(obj)` and
   `GADGET_LV_OBJ(handle)` convert).
 - `lv_screen_active()` is the app's screen, which stays where the gadget put
-  it: it can't be moved, resized, hidden or deleted. Its size is
+  it: it can't be moved, resized, hidden, deleted, faded, made see-through,
+  rounded or transformed, by its own style or a shared one (setting it opaque
+  is fine), and keeps taking its touches; whatever else the app changes on it
+  goes back when the app stops. Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
+- A part's size (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
 - Drop shadows and blur (`drop_shadow_*`, `blur_*`) aren't drawn; box
-  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters.
+  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters, and
+  a password's bullet is one.
 - Callbacks run on the app's turn, just after LVGL's: an event's getters say
   what it was, it's too late to stop it, draw events don't come, and a held
   press or a scroll gives only its latest. An animation whose `exec_cb` is one
@@ -429,9 +435,11 @@ LVGL on a PC:
 - A text getter (`lv_label_get_text`) returns a copy, good until that getter
   is called again.
 - The limits below apply, and charts take 4 series and 1,024 points (no
-  scatter or curve charts). A call LVGL would crash on traps the app, with
-  the reason in `app.status`: a deleted object, the wrong widget, a style
-  `lv_style_init` never saw, a pointer outside the app's memory.
+  scatter or curve charts). The text LVGL keeps counts against the memory
+  budget (an infinite roller keeps its options up to 15 times). A call LVGL
+  would crash on traps the app, with the reason in `app.status`: a deleted
+  object, the wrong widget, a style `lv_style_init` never saw, a pointer
+  outside the app's memory, text past the budget.
 
 ## The chat, files and state
 
@@ -474,8 +482,8 @@ LVGL on a PC:
 The same on every gadget that runs apps:
 
 - **Memory:** up to 2 MB for everything an app takes: its own memory and
-  stack, and what the gadget holds for it (objects, styles, canvases, images,
-  chat text, device queues). A gadget short of PSRAM gives less, never under
+  stack, and what the gadget holds for it (objects and their text, styles,
+  canvases, images, chat text, device queues). A gadget short of PSRAM gives less, never under
   1 MB: `device.guide` says how much (`capabilities.wasm.budget_kb`), and so does
   `sys_info(INFO_MEM_BUDGET)`. `sys_info(INFO_MEM_USED)` says how much is in
   use, and `app.status` the peak. Past it, calls answer `ERR_NO_MEMORY`.
@@ -735,7 +743,7 @@ As C defines, for an app:
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF
@@ -1182,12 +1190,12 @@ As C defines, for an app:
 #define P_BG_GRAD_COLOR 102  /* rgb, style. The gradient's end colour. */
 #define P_BG_GRAD_DIR 103  /* grad_dir, style */
 #define P_BORDER_COLOR 104  /* rgb, style */
-#define P_BORDER_WIDTH 105  /* int, style */
+#define P_BORDER_WIDTH 105  /* int, style. Not negative. */
 #define P_BORDER_OPA 106  /* opa, style */
 #define P_BORDER_SIDE 107  /* border_side, style */
 #define P_OUTLINE_COLOR 108  /* rgb, style */
-#define P_OUTLINE_WIDTH 109  /* int, style */
-#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. */
+#define P_OUTLINE_WIDTH 109  /* int, style. Not negative. */
+#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. Not negative. */
 #define P_SHADOW_COLOR 111  /* rgb, style */
 #define P_SHADOW_WIDTH 112  /* int, style. Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. */
 #define P_SHADOW_OPA 113  /* opa, style */
@@ -1195,13 +1203,13 @@ As C defines, for an app:
 #define P_SHADOW_OFFSET_Y 115  /* int, style. -64 to 64. */
 #define P_SHADOW_SPREAD 116  /* int, style. 0 to 64. */
 #define P_RADIUS 117  /* int, style. Corner radius, 0 to 64; RADIUS_CIRCLE for round. */
-#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. */
-#define P_PAD_LEFT 119  /* int, style */
-#define P_PAD_RIGHT 120  /* int, style */
-#define P_PAD_TOP 121  /* int, style */
-#define P_PAD_BOTTOM 122  /* int, style */
-#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. */
-#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. */
+#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. Not negative. */
+#define P_PAD_LEFT 119  /* int, style. Not negative. */
+#define P_PAD_RIGHT 120  /* int, style. Not negative. */
+#define P_PAD_TOP 121  /* int, style. Not negative. */
+#define P_PAD_BOTTOM 122  /* int, style. Not negative. */
+#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. Not negative. */
+#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. Not negative. */
 #define P_TEXT_COLOR 125  /* rgb, style */
 #define P_TEXT_OPA 126  /* opa, style */
 #define P_TEXT_FONT 127  /* font, style */
@@ -1210,13 +1218,13 @@ As C defines, for an app:
 #define P_TEXT_LINE_SPACE 130  /* int, style. Not negative. */
 #define P_TEXT_DECOR 131  /* text_decor, style */
 #define P_LINE_COLOR 132  /* rgb, style */
-#define P_LINE_WIDTH 133  /* int, style */
+#define P_LINE_WIDTH 133  /* int, style. Not negative. */
 #define P_LINE_OPA 134  /* opa, style */
 #define P_LINE_ROUNDED 135  /* bool, style */
 #define P_LINE_DASH_WIDTH 136  /* int, style. 0 to 64. */
 #define P_LINE_DASH_GAP 137  /* int, style. 0 to 64. */
 #define P_ARC_COLOR 138  /* rgb, style */
-#define P_ARC_WIDTH 139  /* int, style */
+#define P_ARC_WIDTH 139  /* int, style. Not negative. */
 #define P_ARC_OPA 140  /* opa, style */
 #define P_ARC_ROUNDED 141  /* bool, style */
 #define P_IMAGE_OPA 142  /* opa, style */
@@ -1231,7 +1239,7 @@ As C defines, for an app:
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */
@@ -2223,9 +2231,36 @@ class Api:
 
 # ---- LVGL ----
 
-def uses_lvgl(sources):
-    return any(re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', open(src, encoding="utf-8", errors="replace").read())
-               for src in sources)
+def uses_lvgl(sources, cc=None):
+    """Whether the app includes lvgl.h: from its sources, or the app's own headers they include. With a
+    compiler, as its preprocessor sees them (an include under #if 0 isn't one); else by reading them."""
+    if cc:
+        # As the build compiles it, with an lvgl.h there to find (__has_include, say).
+        stub = tempfile.mkdtemp(prefix="gadget-lvgl-probe-")
+        atexit.register(shutil.rmtree, stub, True)
+        os.makedirs(os.path.join(stub, "lvgl"))
+        for name in ("lvgl.h", os.path.join("lvgl", "lvgl.h")):
+            open(os.path.join(stub, name), "w").close()
+        found = False
+        for src in sources:
+            deps = subprocess.run([*cc, "-O2", *FEATURES, "-DLV_CONF_INCLUDE_SIMPLE", "-I", HERE, "-I", stub, "-M", "-MG",
+                                   src], capture_output=True, text=True)
+            if deps.returncode:
+                return uses_lvgl(sources)   # the compiler says why when it builds
+            found |= "lvgl.h" in (os.path.basename(d) for d in deps.stdout.replace("\\\n", " ").split())
+        return found
+    seen, todo = set(), [os.path.abspath(src) for src in sources]
+    while todo:
+        path = todo.pop()
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', text):
+            return True
+        todo += [os.path.join(os.path.dirname(path), name) for name in re.findall(r'#\s*include\s*"([^"]+)"', text)]
+    return False
 
 
 def lvgl_headers(api, given):
@@ -2241,33 +2276,45 @@ def lvgl_headers(api, given):
         atexit.register(shutil.rmtree, link, True)
         return link
     version = api.lvgl_version
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-" + version)
-    if os.path.exists(os.path.join(cache, "lvgl", "lvgl.h")):
+    if not api.lvgl_headers:
+        sys.exit("lvgl.capabilities.json lists no LVGL headers: fetch it from the gadget again, or pass --lvgl DIR")
+    # Published whole, by one rename, under the headers' own digest: one that is there is complete and
+    # these headers (an older build.py's "lvgl-<version>" might be neither, and isn't used).
+    digest = hashlib.sha256(json.dumps(api.lvgl_headers, sort_keys=True).encode()).hexdigest()[:16]
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-headers-%s-%s" % (version, digest))
+    if os.path.isdir(cache):
         return cache
     # Just the public headers (about 1.3 MB), each checked against lvgl.capabilities.json.
     print("Fetching LVGL %s's headers (once) ..." % version, file=sys.stderr)
 
     def fetch(item):
-        path, digest = item   # the whole SHA-256, or (from the gadget) its first 16 digits
+        path, want = item   # the whole SHA-256, or (from the gadget) its first 16 digits
         data = urllib.request.urlopen(LVGL_URL % (version, path), timeout=60).read()
-        if not hashlib.sha256(data).hexdigest().startswith(digest):
+        if not hashlib.sha256(data).hexdigest().startswith(want):
             raise OSError("%s isn't LVGL %s's" % (path, version))
         return path, data
 
-    staging = cache + ".part"
-    shutil.rmtree(staging, ignore_errors=True)
+    # Each build fetches into its own folder and publishes it whole, so builds at once never
+    # see (or delete) each other's half.
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    staging = tempfile.mkdtemp(prefix="lvgl-%s." % version, suffix=".part", dir=os.path.dirname(cache))
+    atexit.register(shutil.rmtree, staging, True)   # gone however the build ends, published or not
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             for path, data in pool.map(fetch, sorted(api.lvgl_headers.items())):
                 dest = os.path.join(staging, "lvgl", *path.split("/"))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                open(dest, "wb").write(data)
+                with open(dest, "wb") as f:
+                    f.write(data)
     except OSError as e:
-        shutil.rmtree(staging, ignore_errors=True)
         sys.exit("Couldn't fetch LVGL %s's headers (%s): pass --lvgl DIR, an LVGL checkout at v%s"
                  % (version, e, version))
-    shutil.rmtree(cache, ignore_errors=True)
-    os.rename(staging, cache)
+    try:
+        os.rename(staging, cache)
+    except OSError:   # another build published it first
+        shutil.rmtree(staging, ignore_errors=True)
+        if not os.path.isdir(cache):
+            sys.exit("Couldn't publish LVGL %s's headers in %s" % (version, cache))
     return cache
 
 
@@ -2280,27 +2327,44 @@ def lvgl_app(api):
         if not api.lvgl_files:
             sys.exit("No lvgl_app/ beside build.py, and lvgl.capabilities.json has no files: fetch it from the "
                      "gadget again (app.api with \"file\": \"lvgl.capabilities.json\")")
+        for name in api.lvgl_files:
+            if os.path.basename(name) != name or name in ("", ".", ".."):
+                sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
         blob = json.dumps(api.lvgl_files, sort_keys=True).encode()
+        # Written in a folder of this build's own and published whole, as LVGL's headers are (an older
+        # build.py's "lvgl-app-<digest>" might be half-written, and isn't used).
         folder = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk",
-                              "lvgl-app-" + hashlib.sha256(blob).hexdigest()[:16])
-        if not os.path.exists(os.path.join(folder, "lv_conf.h")):
-            os.makedirs(folder, exist_ok=True)
+                              "lvgl-kit-" + hashlib.sha256(blob).hexdigest()[:16])
+        if not os.path.isdir(folder):
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            staging = tempfile.mkdtemp(prefix=os.path.basename(folder) + ".", suffix=".part",
+                                       dir=os.path.dirname(folder))
+            atexit.register(shutil.rmtree, staging, True)
             for name, text in api.lvgl_files.items():
-                if os.path.basename(name) != name:
-                    sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
-                open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+                with open(os.path.join(staging, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            try:
+                os.rename(staging, folder)
+            except OSError:   # another build published it first
+                shutil.rmtree(staging, ignore_errors=True)
+                if not os.path.isdir(folder):
+                    sys.exit("Couldn't publish LVGL's app files in %s" % folder)
     imports = tempfile.mkdtemp(prefix="gadget-lvgl-imports-")
     atexit.register(shutil.rmtree, imports, True)
     lines = ["/* Generated by build.py: the LVGL %s functions the gadget serves, declared again as imports" %
              api.lvgl_version, " * from its \"lvgl\" module. */",
              "#define GADGET_LVGL_IMPORT(name) __attribute__((import_module(\"lvgl\"), import_name(#name)))"]
     lines += ["GADGET_LVGL_IMPORT(%s) __typeof__(%s) %s;" % (n, n, n) for n in sorted(api.lvgl) if n.startswith("lv_")]
-    open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    with open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     return folder, imports
 
 
 def lvgl_hint(stderr, api):
-    """What the linker's undefined LVGL symbols mean."""
+    """What a missing lvgl.h, or the linker's undefined LVGL symbols, mean."""
+    if re.search(r"lvgl\.h['\"]? file not found|lvgl\.h: No such file", stderr) and not api.lvgl:
+        print("  The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py: fetch it from "
+              "the gadget (app.api with \"file\": \"lvgl.capabilities.json\")", file=sys.stderr)
     missing = sorted(set(re.findall(r"undefined symbol: (lv_\w+)", stderr)))
     if missing:
         print("  %s: not among the LVGL %s functions this gadget serves (LVGL.md says what's served)."
@@ -2408,7 +2472,8 @@ def main():
     ap.add_argument("-o", "--output", help="default: app.wasm in the app's folder, else NAME.wasm here")
     ap.add_argument("--stack", type=int, default=8192, help="the app's own stack in its memory, bytes")
     ap.add_argument("--capabilities", help="the API to check against: api.capabilities.json, from app.api or the gadget SDK")
-    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched)")
+    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched); "
+                                   "builds the app with LVGL even if build.py doesn't see it include lvgl.h")
     args = ap.parse_args()
     sources, out = args.sources, args.output
     if len(sources) == 1 and os.path.isdir(sources[0]):
@@ -2421,10 +2486,14 @@ def main():
     api = Api(args.capabilities)
     cc, name = compiler()
     lvgl = []
-    if uses_lvgl(sources):
-        if not api.lvgl:
-            sys.exit("The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py")
-        root = lvgl_headers(api, args.lvgl or os.environ.get("GADGET_LVGL"))
+    given = args.lvgl or os.environ.get("GADGET_LVGL")
+    wants = args.lvgl or uses_lvgl(sources, cc)   # --lvgl: the app uses LVGL, however it includes it
+    if wants and not api.lvgl:
+        if args.lvgl:
+            sys.exit("--lvgl, but there's no lvgl.capabilities.json beside build.py")
+        wants = False   # seen where the preprocessor may drop it: the compiler says if it's needed
+    if wants:
+        root = lvgl_headers(api, given)
         app_side, imports = lvgl_app(api)
         # LVGL's own idiom, (lv_anim_exec_xcb_t)lv_obj_set_style_opa, works on the gadget: LVGL's
         # functions as an exec_cb run there, the missing selector 0.
