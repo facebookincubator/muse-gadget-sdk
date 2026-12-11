@@ -33,6 +33,10 @@ if(CONFIG_MUSE_VIDEO OR CONFIG_MUSE_AVATAR_ANIMATIONS)
     # -O3's inlining makes the hot code 2.3 times bigger (110 KB), more than
     # IRAM can spare, and IRAM matters more.
     target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -w)
+    # Its memory comes from muse_vdec.c (the muse component): PSRAM first,
+    # main SRAM above a floor, never past a video stream's reserve. PUBLIC:
+    # muse_vdec.c reads the same h264bsd_util.h.
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC TINYH264_CUSTOM_ALLOC=1)
     if(CONFIG_MUSE_VIDEO_SIMD_MC)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TINYH264_PIE_S31=1)
     endif()

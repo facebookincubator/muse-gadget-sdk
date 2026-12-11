@@ -102,6 +102,25 @@ int main(int argc,char **argv) {
 }
 '''
 
+
+# FreeRTOS's static mutex, for the decoder built as on a device (muse_vdec.c's floor lock).
+FREERTOS_H = r'''#pragma once
+#include <pthread.h>
+typedef struct { pthread_mutex_t m; } StaticSemaphore_t;
+typedef StaticSemaphore_t *SemaphoreHandle_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) ((void)(m))
+#define portEXIT_CRITICAL(m) ((void)(m))
+#define portMAX_DELAY 0xffffffffu
+'''
+SEMPHR_H = r'''#pragma once
+#include "freertos/FreeRTOS.h"
+static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *b) { pthread_mutex_init(&b->m, 0); return b; }
+static inline int xSemaphoreTake(SemaphoreHandle_t s, unsigned t) { (void)t; return pthread_mutex_lock(&s->m) == 0; }
+static inline int xSemaphoreGive(SemaphoreHandle_t s) { return pthread_mutex_unlock(&s->m) == 0; }
+'''
+
 class AvatarClips(unittest.TestCase):
     def test_console_reply_after_log_prefix(self):
         class Board:
@@ -139,13 +158,27 @@ class AvatarClips(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4
 #define MALLOC_CAP_DMA 8
-static size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;
-static unsigned test_heap_last_caps;
-static inline size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return test_heap_free_size;}
+#define MALLOC_CAP_DEFAULT 16
+__attribute__((weak)) size_t test_heap_free_size=MUSE_TEST_FREE_INTERNAL;   /* one for every file: the */
+__attribute__((weak)) size_t test_heap_free_psram=(size_t)8<<20;            /* allocator is muse_vdec.c's */
+__attribute__((weak)) unsigned test_heap_last_caps;
+static inline size_t heap_caps_get_free_size(unsigned caps) {return caps&MALLOC_CAP_SPIRAM?test_heap_free_psram:test_heap_free_size;}
 static inline void *heap_caps_malloc(size_t n,unsigned caps) {test_heap_last_caps=caps;return malloc(n);}
 static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_heap_last_caps=caps;return calloc(n,bytes);}
+static inline void heap_caps_free(void *p) {free(p);}
 ''')
-                command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free]
+                # A target's cache line for DMA-capable internal memory (0: not cached) and FreeRTOS's mutex.
+                (Path(tmp)/'esp_cache.h').write_text('''
+#pragma once
+#include <stddef.h>
+__attribute__((weak)) size_t test_cache_alignment;
+static inline size_t esp_cache_get_line_size_by_addr(const void *p) {(void)p;return test_cache_alignment;}
+''')
+                (Path(tmp)/'freertos').mkdir(exist_ok=True)
+                (Path(tmp)/'freertos/FreeRTOS.h').write_text(FREERTOS_H)
+                (Path(tmp)/'freertos/semphr.h').write_text(SEMPHR_H)
+                command+=['-DESP_PLATFORM=1','-DMUSE_TEST_FREE_INTERNAL=%d'%heap_free,
+                          '-DTINYH264_CUSTOM_ALLOC=1']   # as the firmware builds it: muse_vdec.c is its allocator
             (Path(tmp)/'sdkconfig.h').write_text(config)
             command+=['-I',tmp,'-w','-fno-sanitize=shift-base',str(MUSE/'muse_vdec.c'),str(MUSE/'muse_vdec_same.c')]+[str(p) for p in sorted((ROOT.parent/'xplat/tinyh264/src').glob('*.c'))]
         else:command+=['-Wall','-Wextra','-Werror']
@@ -178,19 +211,59 @@ static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_
     def test_hot_decoder_allocator_keeps_upstream_internal_floor(self):
         source=r'''
 #include <assert.h>
+#include "esp_cache.h"
+#include "esp_heap_caps.h"
 #include "h264bsd_util.h"
+#include "muse_vdec.h"
 int main(void) {
     const size_t n=64;
-    test_heap_free_size=H264BSD_HOT_FLOOR+n;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE;   /* room for it as the heap charges it */
     void *p=h264bsdMallocHot(n);assert(p);
-    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT|MALLOC_CAP_DMA));free(p);
-    test_heap_free_size=H264BSD_HOT_FLOOR+n-1;
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));free(p);
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+n+MUSE_VDEC_HEAP_CHARGE-1;
     p=h264bsdMallocHot(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
     p=h264bsdMalloc(n);assert(p);
     assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
+    /* A P4 rounds a DMA-capable block to its 64-byte cache line: a 192 x 192 avatar's 144-byte map takes 192
+     * there, so room for 144 isn't room for it. */
+    test_cache_alignment=64;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+192+MUSE_VDEC_HEAP_CHARGE;
+    p=h264bsdMallocHot(144);assert(p);
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));free(p);
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+192+MUSE_VDEC_HEAP_CHARGE-1;
+    p=h264bsdMallocHot(144);assert(p);
+    assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));free(p);
 }
 '''
+        for target in ('ESP32S3','ESP32P4'):
+            with self.subTest(target=target),tempfile.TemporaryDirectory() as tmp:
+                exe=self.compile(tmp,source,True,target)
+                subprocess.run([str(exe)],check=True,timeout=30)
+    def test_a_set_is_read_from_main_sram_when_psram_is_at_the_reserve(self):
+        # Each memory keeps its own floor: with PSRAM at a stream's reserve and main SRAM well stocked, the copy
+        # a sequence parameter set is read from goes to main SRAM. Refused there too, an unchanged keyframe ended
+        # a stream that needed neither floor crossed.
+        from test_video_untrusted import sps
+        source=r'''
+#include <assert.h>
+#include "esp_heap_caps.h"
+#include "muse_vdec.h"
+int main(void) {
+    static const uint8_t set[]={SET};   /* 240 x 240, one reference */
+    const size_t reserve=512*1024;
+    muse_vdec_needs_t n;
+    test_heap_free_psram=reserve;
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR+64*1024;
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_READ);
+    assert(test_heap_last_caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DEFAULT|MALLOC_CAP_DMA|MALLOC_CAP_8BIT));
+    test_heap_free_size=MUSE_VDEC_HOT_FLOOR;   /* main SRAM at its floor too: no room, either one */
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_NO_MEMORY);
+    test_heap_free_psram=reserve+64*1024;      /* PSRAM with room: PSRAM */
+    assert(muse_vdec_sps_needs(set,sizeof(set),reserve,&n)==MUSE_VDEC_SPS_READ);
+    assert(test_heap_last_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+}
+'''.replace('SET',','.join(str(b) for b in sps(15,15)))
         for target in ('ESP32S3','ESP32P4'):
             with self.subTest(target=target),tempfile.TemporaryDirectory() as tmp:
                 exe=self.compile(tmp,source,True,target)

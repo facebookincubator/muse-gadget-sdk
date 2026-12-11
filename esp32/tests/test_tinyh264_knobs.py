@@ -252,9 +252,22 @@ def sps_reorder(w_mbs: int, h_mbs: int) -> bytes:
     return b.nal(3, 7)
 
 
-def pps(redundant: bool, deblock_ctl: bool = False) -> bytes:
+def sps_kept(sps_id: int, reorder: bool) -> bytes:
+    """A 1 x 2 macroblock SPS with that id: POC type 0 (5-bit
+    pic_order_cnt_lsb), one reference frame, and a VUI whose bitstream
+    restriction gives output reordering a DPB of 2 frames (reorder) or no
+    reordering at all (a DPB of 1)."""
     b = BitWriter()
-    b.ue(0), b.ue(0), b.u(1, 0), b.u(1, 0), b.ue(0), b.ue(0), b.ue(0), b.u(1, 0), b.u(2, 0)
+    b.u(8, 66), b.u(8, 0), b.u(8, 30), b.ue(sps_id), b.ue(0), b.ue(0), b.ue(1), b.ue(1), b.u(1, 0)
+    b.ue(0), b.ue(1), b.u(1, 1), b.u(1, 1), b.u(1, 0), b.u(1, 1)
+    b.u(8, 0)   # no aspect ratio, overscan, signal type, chroma location, timing, HRD or pic_struct
+    b.u(1, 1), b.u(1, 1), b.ue(0), b.ue(0), b.ue(16), b.ue(16), b.ue(int(reorder)), b.ue(2 if reorder else 1)
+    return b.nal(3, 7)
+
+
+def pps(redundant: bool, deblock_ctl: bool = False, pps_id: int = 0, sps_id: int = 0) -> bytes:
+    b = BitWriter()
+    b.ue(pps_id), b.ue(sps_id), b.u(1, 0), b.u(1, 0), b.ue(0), b.ue(0), b.ue(0), b.u(1, 0), b.u(2, 0)
     b.se(0), b.se(0), b.se(0), b.u(1, int(deblock_ctl)), b.u(1, 0), b.u(1, int(redundant))
     return b.nal(3, 8)
 
@@ -262,7 +275,7 @@ def pps(redundant: bool, deblock_ctl: bool = False) -> bytes:
 def slice_(first_mb: int, mbs: list, *, idr: bool = True, ref: bool = True, p: bool = False,
            frame_num: int = 0, idr_id: int = 0, redundant: int | None = None,
            adaptive: bool = False, poc: int | None = None, qp_delta: int = 0,
-           deblock: tuple[int, int] | None = None) -> bytes:
+           deblock: tuple[int, int] | None = None, pps_id: int = 0) -> bytes:
     """One slice. mbs: "dc" (I_16x16, DC prediction, no residual), bytes (an
     I_PCM macroblock's 384 samples) or, in a P slice, an int (a skip run), a
     tuple (P_L0_16x16 with that motion vector difference) or "zero_dc"
@@ -271,9 +284,10 @@ def slice_(first_mb: int, mbs: list, *, idr: bool = True, ref: bool = True, p: b
     neighbours above or to its left). adaptive: a non-IDR reference slice's
     adaptive reference marking, with no operations (nothing is released for
     it). poc: pic_order_cnt_lsb, for sps_reorder(). deblock: the slice's
-    filter offsets (div2), for pps(deblock_ctl=True)."""
+    filter offsets (div2), for pps(deblock_ctl=True). pps_id: the picture
+    parameter set it refers to."""
     b = BitWriter()
-    b.ue(first_mb), b.ue(5 if p else 7), b.ue(0), b.u(4, frame_num)
+    b.ue(first_mb), b.ue(5 if p else 7), b.ue(pps_id), b.u(4, frame_num)
     if idr:
         b.ue(idr_id)
     if poc is not None:
@@ -786,6 +800,31 @@ class TinyH264KnobsTest(unittest.TestCase):
         g = got["reorder.264"]
         self.assertEqual(g["map_idr"], [h for _, h in g["aus"] if h in idr], "reorder: IDR bit")
         self.assertTrue(g["map_idr"])
+
+    def test_an_error_puts_back_the_last_keyframes_sequence_set(self) -> None:
+        """With output reordering on and parameter sets kept as muse_vdec.c
+        keeps them (-k): sequence set 0 first reorders (a DPB of 2), and a
+        keyframe after it is kept with it; a switch to set 1 is cut short, so
+        set 0 stays stored but inactive; set 0 comes again without
+        reordering and its keyframe is kept. Only the VUI differs, which the
+        sets' comparison leaves out, so the copy kept stayed the first one:
+        the next error stored that reordering set back over it, and the
+        keyframe on set 0 after that was held for reordering. The copy is
+        the last keyframe's set: that keyframe's picture comes out at once,
+        as the set it decodes with says."""
+        a = [pcm(k) for k in range(2)]
+        key = [slice_(0, a, idr_id=k, poc=0) for k in range(6)]
+        cut = [slice_(0, a, idr_id=k, poc=0, pps_id=1)[:40] for k in range(6)]
+        stream = Path(self.builds.tmp, "kept_vui.264")
+        stream.write_bytes(sps_kept(0, True) + pps(False) + key[0] + key[1] +
+                           sps_kept(1, False) + pps(False, pps_id=1, sps_id=1) + cut[2] +
+                           sps_kept(0, False) + key[3] + cut[4] + key[5])
+        got = self.builds.run(self.builds.get(), "-R", "-k", files=[stream])["kept_vui.264"]
+        rcs = [rc for rc, _ in got["aus"]]
+        self.assertEqual(len(rcs), 6, got)
+        self.assertEqual([rcs[1], rcs[3], rcs[5]], [1, 1, 1], got)   # H264BSD_PIC_RDY: a picture out
+        self.assertNotIn(1, [rcs[2], rcs[4]], got)                     # the cut keyframes show nothing
+        self.assertEqual(got["leak"], 0, got)
 
     def test_lean_vui(self) -> None:
         """The lean VUI parser accepts and refuses what the full one does,

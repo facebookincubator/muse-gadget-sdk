@@ -1226,7 +1226,7 @@ the design, the Wi-Fi protocol and the numbers.
   decoding` and `memory after the stream` on `muse_video` (free, largest,
   lowest ever): a StopWatch soak of 10 UI streams with reconnects, touches,
   HID maps and two-band streams held at 24.2-24.4 KB free throughout.
-  An H.264 stream's memory is checked before the decoders see any access
+  An H.264 stream's pictures are checked before the decoders see any access
   unit that may make them allocate (a parameter set, an IDR slice, or
   anything while a decoder has no parameter sets active;
   `muse_video_admit.h`): each band's decoder may come to hold what any set it
@@ -1242,7 +1242,28 @@ the design, the Wi-Fi protocol and the numbers.
   pictures anyway (a fragmented heap: `muse_vdec_no_memory`) end the stream
   with a reason; an access unit with a set that can't be read (past 2 KB,
   damaged) never reaches the decoders and is a decode error: a keyframe is
-  asked for (`tests/test_video_admit.py`).
+  asked for (`tests/test_video_admit.py`). Everything else is held at the
+  reserve where it's allocated: muse_vdec.c is tinyh264's allocator
+  (`TINYH264_CUSTOM_ALLOC`), and a stream's H.264 decoders
+  (`muse_vdec_open_reserve`) never take a block that would leave less than
+  512 KB of PSRAM free as the heap stands when it's taken, the heap's own
+  charge for it included (one block past a floor at a time across the
+  decoders' tasks; another allocator taking memory at that same moment isn't
+  ordered against it, and a block that then leaves less is given back; a
+  small block PSRAM can't give above the reserve goes to main SRAM while its
+  own 32 KB floor stays free, checked the same way and counted as LVGL counts
+  it, without the DMA reserve, the block's size rounded up to the target's
+  cache line for DMA-capable memory, 64 B on the P4; the lock is FreeRTOS's
+  static mutex, which takes no memory; with heap task tracking, a diagnostic
+  build, room for its records in PSRAM too): the decoder itself, the parameter
+  sets it stores (tinyh264 keeps up to 32 sequence and 256 picture sets),
+  each parse beside the set it replaces, the copy of a keyframe's sets kept
+  beside the old one, the copy that puts them back after damage, and the
+  maps of unchanged macroblocks. A decoder out of memory ends the stream; a
+  copy or map that doesn't fit waits (the next keyframe makes it, or damage
+  asks for one); the check's own reading of a set stays within the reserve
+  too. VP8's frame buffers are libvpx's: no reserve, and its decoder's own
+  block (an avatar's too) comes from malloc() when PSRAM can't give it.
   `CONFIG_MUSE_VIDEO_DECODER_IRAM` (off) puts the decoders' hot code in IRAM:
   44 KB (and 33 KB for VP8; `CONFIG_MUSE_VP8_IRAM` picks less or more) that a
   Wi-Fi + BLE + UI build on the S3 can't spare (LVGL's task then fails to
@@ -2067,8 +2088,19 @@ its constants.
   (`mg_play_t.live_allow_us`: 0, +20 ms per underrun to 40 ms, -5 ms per
   5 s of audio played clean; kept across streams, reset at connect; logged
   `live depth: in-flight allowance 20 ms (underrun)`). Writes already past
-  it are kept, not credited again until the depth falls. A live stream
-  starts at its threshold, or once the credit can't admit another frame of
+  it are kept, not credited again until the depth falls. With the ring empty
+  the credit admits at least the largest frame the stream may send (256 B for
+  SBC: a credit at a no-bitrate stream's past rate stayed under a larger valid
+  frame and a call went silent); a no-bitrate SBC or Opus stream's credit
+  runs at the larger of its whole run's rate and its latest frames' (40 to
+  80 ms of their audio: `MG_PLAY_RATE_WINDOW_US`), so a call whose frames grow
+  keeps playing (at the whole run's rate, after a minute of 16 B frames, 200 B
+  ones got 8 ms of audio in each 10 ms update); and a buffer_update never lowers received +
+  available below the last one's within a stream (`play_credit` in
+  `mg_proto.c`): bytes the client sent within a grant are never dropped as
+  past a later, smaller one, and the cadence announces a moved total even
+  when available is unchanged (the floor again after a frame played). A
+  live stream starts at its threshold, or once the credit can't admit another frame of
   the stream's size with nothing in flight, or once the client has sent
   nothing for 100 ms while it holds audio (a frame larger than the credit, a
   reply shorter than the start). `test_mg_play`'s live feed: SBC, LC3 and Opus at every

@@ -97,6 +97,8 @@ void h264bsdInitStorage(storage_t *pStorage)
 
     pStorage->activeSpsId = MAX_NUM_SEQ_PARAM_SETS;
     pStorage->activePpsId = MAX_NUM_PIC_PARAM_SETS;
+    pStorage->keptSpsId = MAX_NUM_SEQ_PARAM_SETS;   /* OPT: none yet */
+    pStorage->keptPpsId = MAX_NUM_PIC_PARAM_SETS;
 
     pStorage->aub->firstCallFlag = HANTRO_TRUE;
 }
@@ -125,19 +127,26 @@ void h264bsdInitStorage(storage_t *pStorage)
 ------------------------------------------------------------------------------*/
 
 /* OPT: once the stream has shown a picture (h264bsdKeepParamSets), a set of
- * another size or profile than its own, or another one with the kept one's
- * id outside a keyframe's access unit: damaged or stray bytes, never let
- * them replace the stream's parameter sets */
+ * another size or profile than its own, or another one with the id of the
+ * set its last keyframe decoded with outside a keyframe's access unit
+ * (compared with its kept copy, or without one with the set stored): damaged
+ * or stray bytes, never let them replace the stream's parameter sets */
 static u32 KeptSetsRefuse(const storage_t *pStorage, seqParamSet_t *sps)
 {
-    return (pStorage->lockWidthMbs &&
-            (sps->picWidthInMbs != pStorage->lockWidthMbs ||
-             sps->picHeightInMbs != pStorage->lockHeightMbs ||
-             sps->profileIdc != pStorage->lockProfileIdc)) ||
-           (pStorage->lockWidthMbs && pStorage->goodSps &&
-            !pStorage->ppsChangeAllowed &&
-            sps->seqParameterSetId == pStorage->goodSps->seqParameterSetId &&
-            h264bsdCompareSeqParamSets(sps, pStorage->goodSps) != 0);
+    seqParamSet_t *kept;
+
+    if (!pStorage->lockWidthMbs)
+        return HANTRO_FALSE;
+    if (sps->picWidthInMbs != pStorage->lockWidthMbs ||
+        sps->picHeightInMbs != pStorage->lockHeightMbs ||
+        sps->profileIdc != pStorage->lockProfileIdc)
+        return HANTRO_TRUE;
+    if (pStorage->ppsChangeAllowed ||
+        sps->seqParameterSetId != pStorage->keptSpsId)
+        return HANTRO_FALSE;
+    kept = pStorage->goodSps ? pStorage->goodSps :
+        pStorage->sps[pStorage->keptSpsId];
+    return kept && h264bsdCompareSeqParamSets(sps, kept) != 0;
 }
 
 #if H264BSD_LIMITS
@@ -325,6 +334,11 @@ static u32 SamePicParamSet(const picParamSet_t *a, const picParamSet_t *b)
         a->redundantPicCntPresentFlag == b->redundantPicCntPresentFlag;
 }
 
+u32 h264bsdSamePicParamSets(const picParamSet_t *a, const picParamSet_t *b)
+{
+    return SamePicParamSet(a, b);
+}
+
 u32 h264bsdStorePicParamSet(storage_t *pStorage, picParamSet_t *pPicParamSet)
 {
 
@@ -341,13 +355,17 @@ u32 h264bsdStorePicParamSet(storage_t *pStorage, picParamSet_t *pPicParamSet)
 
     id = pPicParamSet->picParameterSetId;
 
-    /* OPT: once the stream has shown a picture, its kept picture parameter
-     * set is replaced only from a keyframe's access unit: damaged or stray
-     * bytes that parse as one never change how its frames decode */
-    if (pStorage->lockWidthMbs && pStorage->goodPps &&
-        id == pStorage->goodPps->picParameterSetId &&
+    /* OPT: once the stream has shown a picture, the picture parameter set
+     * its last keyframe decoded with is replaced only from a keyframe's
+     * access unit: damaged or stray bytes that parse as one never change how
+     * its frames decode. Compared with its kept copy, or without one (no
+     * memory for it) with the set stored. An earlier keyframe's set is
+     * replaced as any other. */
+    if (pStorage->lockWidthMbs && id == pStorage->keptPpsId &&
         !pStorage->ppsChangeAllowed &&
-        !SamePicParamSet(pPicParamSet, pStorage->goodPps))
+        (pStorage->goodPps || pStorage->pps[id]) &&
+        !SamePicParamSet(pPicParamSet,
+            pStorage->goodPps ? pStorage->goodPps : pStorage->pps[id]))
     {
         FREE(pPicParamSet->runLength);
         FREE(pPicParamSet->topLeft);

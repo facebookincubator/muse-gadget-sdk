@@ -2455,10 +2455,21 @@ static void kick(mg_proto_t *p)
 /* The playback credit: the ring's room, or for a stream with a live depth
  * (start_streaming's parameter 6, the client's choice, in a call or not) what
  * holds the device's queued ms at that depth plus what it sees in flight
- * (mg_play_credit, with flight_us below). */
+ * (mg_play_credit, with flight_us below). Never less than what the stream's
+ * last buffer_update allowed and hasn't arrived: the client may have sent it
+ * already (mgcommands.h), and a smaller grant would drop it on arrival
+ * (audio_bytes) when the credit falls (the stream's frames got longer, less
+ * in flight); that much always fits the ring, whose room shrinks only by
+ * what arrives. */
 static uint32_t play_credit(const mg_proto_t *p)
 {
-    return mg_play_credit(p->cfg.play, p->flight_us);
+    const mg_play_t *pl = p->cfg.play;
+    uint32_t credit = mg_play_credit(pl, p->flight_us), room = mg_play_available(pl);
+    uint32_t left = p->grant_limit - mg_play_received(pl);
+    if (room && (int32_t)left > 0 && left > credit) {
+        credit = left < room ? left : room;
+    }
+    return credit;
 }
 
 /* A live depth's in-flight measure (mg_play.h, Live depth): a credit reaches the client, which writes, and
@@ -3419,7 +3430,8 @@ void mg_proto_video_credit_overruns(const mg_proto_t *p, uint32_t *writes, uint3
 
 static void audio_bytes(mg_proto_t *p, mg_play_t *pl, const uint8_t *d, size_t n)
 {
-    if (n && (uint64_t)mg_play_received(pl) + n > p->grant_limit) {
+    uint32_t left = p->grant_limit - mg_play_received(pl);   /* modulo 2^32, as received counts (play_credit) */
+    if (n && ((int32_t)left < 0 || left < n)) {
         /* mgcommands.h (every build): past the latest buffer_update's received + available (a
          * live depth's window is less than the ring) dropped whole and counted, never buffered, though it fits;
          * received still counts it, so the client's credit stays in step. */
@@ -3612,7 +3624,8 @@ void mg_proto_stream_tick(mg_proto_t *p)
          * event despite its slave latency, so a reply on a ready link (latency 5) arrives at every
          * event, not in bursts every sixth. */
         bool out = (int32_t)(p->ctl_done - p->update_seq) < 0 && since < 40;
-        if (since >= 250 || (!out && since >= 10 && (credit != p->update_avail || p->update_owed))) {
+        bool more = mg_play_received(pl) + credit != p->grant_limit;   /* the total allowed moved, available or not */
+        if (since >= 250 || (!out && since >= 10 && (credit != p->update_avail || more || p->update_owed))) {
             send_buffer_update(p);
         }
         return;

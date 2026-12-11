@@ -90,6 +90,20 @@ typedef void (*muse_vdec_progress_t)(void *ctx, const muse_pic_t *pic, int rows)
  * it crops): a cropped sequence parameter set is never refused for its
  * padding. */
 muse_vdec_t *muse_vdec_open(uint8_t codec, int max_w, int max_h);
+/* The same, for a stream whose H.264 decoder never takes PSRAM's last reserve bytes: each of its blocks (the
+ * decoder itself, pictures, parameter sets, their parses and kept copies, its maps of unchanged macroblocks) that
+ * would leave less free, as the heap stands when it's taken, isn't allocated (a small one goes to main SRAM while
+ * its floor stays free), and the decode that wanted it fails for memory (muse_vdec_no_memory), or goes on without
+ * it (a kept copy, a map). Another allocator taking memory at that same moment isn't ordered against it: a block
+ * that then leaves less is given back. 0: no limit (muse_vdec_open). VP8: no limit (libvpx's memory). */
+muse_vdec_t *muse_vdec_open_reserve(uint8_t codec, int max_w, int max_h, size_t reserve);
+/* Main SRAM the decoder's blocks keep free when one goes there instead of PSRAM (muse_vdec.c, tinyh264's
+ * allocator); LVGL's fallback keeps the same (muse_lv_mem.c). */
+#define MUSE_VDEC_HOT_FLOOR (32 * 1024)
+/* The most a heap keeps beside a block (its header, alignment; ESP-IDF's takes up to 16 bytes): a block past a
+ * floor (the reserve, MUSE_VDEC_HOT_FLOOR) is taken only with this much more room than its size, so the heap's
+ * charge for it doesn't reach into the floor either. */
+#define MUSE_VDEC_HEAP_CHARGE 32
 /* True if the access unit may make the decoder reallocate its pictures (an
  * H.264 parameter set or IDR slice, with or without a start code before it,
  * or anything while it has no parameter sets active; a VP8 keyframe):
@@ -104,14 +118,15 @@ typedef struct {
     size_t bytes;    /* all the decoder allocates, itself included: max(refs, 1) + 1 pictures (no output reordering) */
 } muse_vdec_needs_t;
 typedef enum {
-    MUSE_VDEC_SPS_NONE,     /* no sequence parameter set in it */
-    MUSE_VDEC_SPS_READ,     /* *out: the most any of them asks for */
-    MUSE_VDEC_SPS_UNREAD,   /* one it couldn't read (too long, damaged, no memory): its cost is unknown */
+    MUSE_VDEC_SPS_NONE,        /* no sequence parameter set in it */
+    MUSE_VDEC_SPS_READ,        /* *out: the most any of them asks for */
+    MUSE_VDEC_SPS_UNREAD,      /* one it couldn't read (too long, damaged): its cost is unknown */
+    MUSE_VDEC_SPS_NO_MEMORY,   /* one it couldn't read within the reserve */
 } muse_vdec_sps_t;
 /* The sequence parameter sets in an access unit (start codes, or one NAL
  * unit without one, as a bottom band may come), each read as tinyh264 reads
- * it, without touching au. */
-muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
+ * it, without touching au, its memory leaving reserve bytes of PSRAM free. */
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, size_t reserve, muse_vdec_needs_t *out);
 /* What an H.264 decoder holds and may come to hold, each counted as
  * muse_vdec_sps_needs counts a set. */
 typedef struct {
@@ -125,8 +140,8 @@ bool muse_vdec_has(uint8_t codec);
 /* Whether a w x h stream of codec has room to decode now (true on every board with PSRAM): a stream start
  * that doesn't fit is refused busy. */
 bool muse_vdec_fits(uint8_t codec, int w, int h);
-/* The last decode failed for memory (the pictures its sequence parameter set asks for): the caller ends the
- * stream. */
+/* The last decode failed for memory (a block past the decoder's reserve, or one the heap couldn't give: pictures
+ * on a fragmented heap): the caller ends the stream. */
 bool muse_vdec_no_memory(const muse_vdec_t *d);
 /* Takes the decoder's memory now for a cw x ch coded picture (the H.264 low-memory copy opens at the
  * stream's first SPS otherwise; a different SPS reopens it). False if there's no room. */

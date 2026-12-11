@@ -231,6 +231,11 @@ typedef struct {
      * Opus, whose packets last 2.5 to 20 ms by their TOC), and its frames'
      * size for the live start (frames_in). */
     uint64_t in_bytes, in_us;
+    /* ... and what its latest writes brought, MG_PLAY_RATE_WINDOW_US to twice
+     * that of their audio (both halved when it reaches twice): the credit
+     * follows a rise in the stream's rate within that, where the whole
+     * stream's lags (after a minute of small frames, by seconds). */
+    uint32_t recent_bytes, recent_us;
     /* Live depth (above): the depth held (0: none, the whole ring), the
      * in-flight allowance (kept across streams) and the audio played since
      * the allowance last moved or the stream last underran. */
@@ -353,7 +358,8 @@ uint32_t mg_play_available(const mg_play_t *p);
  * (LC3: frame bytes per 10 ms; PCM: 2 bytes a sample; SBC and Opus: the
  * larger of the bitrate given and what its writes brought, an Opus packet
  * lasting what its TOC says; before either, 20 ms an Opus packet, else the
- * maximum bitrate), rounded down once,
+ * maximum bitrate), rounded down once, and with the ring empty at least the
+ * largest frame the stream may send (256 B for SBC),
  * in whole LC3 or Opus frames or PCM samples, within the ring's room; 0 when that comes to
  * nothing. Writes already past it are kept, not dropped: they just aren't
  * credited again until the depth falls.
