@@ -299,6 +299,10 @@ class Executor:
         # Writes let go of whose directories couldn't be removed yet (the
         # drop child couldn't start): tried again at the next cleanup.
         self._discards: list = []
+        # Writes let go of on the write path (replaced or evicted), removed by
+        # one background worker that runs until none is left (_draining).
+        self._fresh: list = []
+        self._draining = False
         self._discards_lock = threading.Lock()
         # Guards the table of uploads against release() and close() from
         # other threads; a chunk borrows its upload's descriptors under it.
@@ -489,7 +493,8 @@ class Executor:
                 return error("the device's owner changed; start the write again at offset 0")
             current = self._uploads.get(key)
             generation = self._generation
-        self._make_room(keep=current)
+        if not self._make_room(keep=current):
+            return error("out of descriptors; send the chunk again")
         # Everything that can take time (the account's groups can come from a
         # directory service) before the last check: after it, only the spawn.
         options = self._child_options()
@@ -612,19 +617,21 @@ class Executor:
                 gone.append(self._uploads.popitem(last=False)[1])
             return gone
 
-    def _make_room(self, keep) -> None:
-        """Discard the oldest uploads (not ``keep``) while too few descriptors
-        are free for a chunk to run."""
+    def _make_room(self, keep) -> bool:
+        """Whether enough descriptors are free for a chunk to run. If not, the
+        oldest upload (not ``keep``) is let go of, its removal in the
+        background, and the chunk is refused, to be sent again: nothing here
+        waits on a disk."""
         self._retry_later()
-        while True:
-            free = _free_fds()
-            if free is None or free >= _CHUNK_FDS:
-                return
-            with self._table:
-                oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
-                upload = self._uploads.pop(oldest) if oldest is not None else None
-            if upload is None or not self._discard(upload):
-                return
+        free = _free_fds()
+        if free is None or free >= _CHUNK_FDS:
+            return True
+        with self._table:
+            oldest = next((key for key, upload in self._uploads.items() if upload is not keep), None)
+            upload = self._uploads.pop(oldest) if oldest is not None else None
+        if upload is not None:
+            self._discard_soon([upload])
+        return False
 
     def close(self, wait: bool = True) -> None:
         """Let go of every write in progress: their descriptors are closed and
@@ -641,7 +648,9 @@ class Executor:
             self._retry_discards(force=True)
             with self._table:
                 old, self._uploads = self._uploads, OrderedDict()
-            for upload in old.values():
+            with self._discards_lock:   # those the worker hasn't taken yet
+                fresh, self._fresh = self._fresh, []
+            for upload in [*fresh, *old.values()]:
                 self._discard(upload)
         finally:
             _FILE_WRITES.release()
@@ -651,7 +660,8 @@ class Executor:
             with contextlib.suppress(Exception):
                 self.close(wait=False)
                 with self._discards_lock:
-                    pending, self._discards = self._discards, []
+                    pending, self._discards = self._discards + self._fresh, []
+                    self._fresh = []
                 for upload in pending:
                     upload.close()
 
@@ -692,13 +702,18 @@ class Executor:
         return True
 
     def _keep_for_retry(self, upload: _Upload) -> None:
-        """Keep a write whose directory couldn't be removed, to try again; at
-        most as many as uploads, so they don't use up the descriptors."""
+        """Keep a write whose directory couldn't be removed, to try again."""
         with self._discards_lock:
             self._discards.append(upload)
-            while len(self._discards) > _upload_cap():
-                self._discards.pop(0).close()
-                log.warning("gave up removing an unfinished write's directory")
+            self._bound_removals()
+
+    def _bound_removals(self) -> None:
+        """Writes waiting for removal (to retry, or not yet tried) hold at most
+        as many descriptors as uploads; past that, the oldest failed ones are
+        given up first. Called holding _discards_lock."""
+        while len(self._discards) + len(self._fresh) > _upload_cap():
+            (self._discards or self._fresh).pop(0).close()
+            log.warning("gave up removing an unfinished write's directory")
 
     def release(self) -> None:
         """Let go of every write in progress at once (an owner change): they
@@ -707,7 +722,7 @@ class Executor:
         with self._table:
             old, self._uploads = self._uploads, OrderedDict()
             self._generation += 1
-        if not old and not self._discards:
+        if not old and not self._discards and not self._fresh:
             return
         try:
             threading.Thread(target=self._discard_all, args=(list(old.values()),), daemon=True).start()
@@ -716,30 +731,47 @@ class Executor:
                 self._keep_for_retry(upload)
 
     def _discard_all(self, uploads: list) -> None:
-        for upload in uploads:
+        with self._discards_lock:   # any the worker couldn't be started for
+            fresh = [] if self._draining else self._fresh
+            if not self._draining:
+                self._fresh = []
+        for upload in [*fresh, *uploads]:
             self._discard(upload)
         self._retry_discards(force=True)   # an owner change retries earlier removals too
 
     def _discard_soon(self, uploads: list) -> None:
         """Let go of writes from the write path (a replaced or evicted one):
-        queued with the removals to retry, whose bound their descriptors count
-        against, and removed by a retry started now in the background, so a
-        hung mount holds up neither this chunk nor any other write."""
+        queued for one background worker, which removes them until none is
+        left, so a hung mount holds up neither this chunk nor any other write.
+        Their descriptors count against the removals' bound; one that fails
+        goes to the retries."""
         if not uploads:
             return
-        for upload in uploads:
-            self._keep_for_retry(upload)
-        try:
-            threading.Thread(target=self._retry_discards, kwargs={"force": True, "wait": False},
-                             daemon=True).start()
-        except RuntimeError:   # no thread to be had: the next retry removes them
-            pass
+        with self._discards_lock:
+            self._fresh.extend(uploads)
+            self._bound_removals()
+            start, self._draining = not self._draining, True
+        if start:
+            try:
+                threading.Thread(target=self._drain_fresh, daemon=True).start()
+            except RuntimeError:   # no thread to be had: removed at close or an owner change
+                with self._discards_lock:
+                    self._draining = False
 
-    def _retry_discards(self, force: bool = False, wait: bool | None = None) -> None:
+    def _drain_fresh(self) -> None:
+        while True:
+            with self._discards_lock:
+                if not self._fresh:
+                    self._draining = False
+                    return
+                upload = self._fresh.pop(0)
+            self._discard(upload)   # a failure goes to the retries
+
+    def _retry_discards(self, force: bool = False) -> None:
         """Try again to remove the directories of writes let go of earlier:
         at close and owner change (``force``), otherwise at most once a
-        minute. Without ``wait``, a retry already running takes them later."""
-        if not self._discards or not self._retrying.acquire(blocking=force if wait is None else wait):
+        minute."""
+        if not self._discards or not self._retrying.acquire(blocking=force):
             return
         try:
             if not force and time.monotonic() - self._retried < _RETRY_S:

@@ -889,7 +889,14 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
             _roll_back(directory, fd, writer, name, size, exc.cause)
     if _flat(name) and mode & 0o077:
         try:
-            os.fchmod(fd, mode)
+            # Only while the target still is this file: one a consumer has
+            # already moved or replaced keeps whatever mode it was given since.
+            try:
+                named = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
+            except FileNotFoundError:
+                named = None
+            if named == _identity(os.fstat(fd)):
+                os.fchmod(fd, mode)
         except OSError as exc:
             raise FileOpError(f"published, but couldn't give it the target's group or other permissions "
                               f"({type(exc).__name__})") from None

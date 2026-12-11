@@ -309,7 +309,11 @@ def test_a_low_descriptor_limit_still_lets_writes_finish(ex, tmp_path):
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
     try:
         for n in range(20):
-            started = ex.run("file.write", {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="})
+            chunk = {"path": str(tmp_path / f"f{n}"), "data_b64": "aGk="}
+            started = ex.run("file.write", chunk)
+            if not started["ok"] and "send the chunk again" in started["error"]:
+                _removals_done(ex)   # the oldest write went, in the background: room now
+                started = ex.run("file.write", chunk)
             assert started["ok"], (n, started)
         done = ex.run("file.write", {"path": str(tmp_path / "f19"), "data_b64": "aGk=", "offset": 2,
                                      "final": True})
@@ -457,11 +461,13 @@ def test_an_nfs_removal_lets_go_of_the_file_and_retries_only_the_directory(ex, t
 
 
 def _removals_done(ex):
-    """Wait for the background removal of a replaced or evicted write (and
-    run any left over)."""
-    with ex._retrying:   # one running now finishes first
-        pass
-    ex._retry_discards(force=True)
+    """Wait for the background worker to remove replaced or evicted writes
+    (without doing its work for it)."""
+    import time as clock
+
+    deadline = clock.monotonic() + 10
+    while (ex._fresh or ex._draining) and clock.monotonic() < deadline:
+        clock.sleep(0.01)
 
 
 def _settled(ex, tmp_path, real):
@@ -857,6 +863,64 @@ def test_a_hung_evicted_write_holds_up_nothing(ex, tmp_path, monkeypatch):
     unhung.set()
     ex._file_op = real
     ex.close()   # the writes still in progress go too
+    _settled(ex, tmp_path, real)
+
+
+def test_a_removal_queued_while_another_hangs_still_happens(ex, tmp_path, monkeypatch):
+    # Removal A hangs; B is queued meanwhile. Once A is let go, B is removed
+    # by the background worker, with nothing else driving it.
+    import time as clock
+
+    real = ex._file_op
+    unhung, entered = threading.Event(), threading.Event()
+    hangs = [True]
+
+    def first_hangs(op, params, pass_fds=(), **kwargs):
+        if op == "drop" and hangs[0]:
+            hangs[0] = False
+            entered.set()
+            unhung.wait(10)
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", first_hangs)
+    for name in ("a", "b"):
+        target = str(tmp_path / name)
+        assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+        assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]   # replaces it: its removal is queued
+        if name == "a":
+            assert entered.wait(10)   # A's removal hangs now
+    unhung.set()
+    deadline = clock.monotonic() + 10
+    while len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) > 2 \
+            and clock.monotonic() < deadline:
+        clock.sleep(0.02)
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]) == 2   # a's and b's current writes
+
+
+def test_descriptor_pressure_refuses_rather_than_waits_on_a_hung_eviction(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "old")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+    unhung, entered, left = threading.Event(), threading.Event(), threading.Event()
+
+    def hung(op, params, pass_fds=(), **kwargs):
+        if op == "drop":
+            entered.set()
+            unhung.wait(5)
+            left.set()
+            raise OSError(errno.ETIMEDOUT, "timed out")
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", hung)
+    short = [True]
+    monkeypatch.setattr(executor, "_free_fds", lambda: 0 if short[0] else None)   # until the eviction
+    refused = ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})
+    assert not refused["ok"] and "send the chunk again" in refused["error"]
+    assert entered.wait(10) and not left.is_set()   # refused at once, the eviction still hanging
+    short[0] = False
+    assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
+    assert not left.is_set()   # a healthy write, while it still hangs
+    unhung.set()
+    ex._file_op = real
+    ex.close()
     _settled(ex, tmp_path, real)
 
 

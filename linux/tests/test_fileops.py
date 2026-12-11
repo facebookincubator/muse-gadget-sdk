@@ -1513,6 +1513,30 @@ def test_a_named_probe_that_can_t_be_removed_is_reported(tmp_path, service, monk
     assert len(fileops._probes_left) == 1
 
 
+def test_a_file_a_consumer_moved_keeps_the_mode_it_gave_it(tmp_path, service, monkeypatch):
+    # Made in the target (no staging directory there); a consumer takes the
+    # published file at once and makes it private before the write finishes.
+    target = tmp_path / "out"
+    target.write_bytes(b"old")
+    target.chmod(0o644)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+
+    def no_directories(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    real_replace = os.replace
+
+    def consumed(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        real_replace(target, archive / "taken")
+        os.chmod(archive / "taken", 0o600)
+    monkeypatch.setattr(fileops.os, "replace", consumed)
+    assert service.send(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(os.stat(archive / "taken").st_mode) == 0o600
+    assert (archive / "taken").read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
