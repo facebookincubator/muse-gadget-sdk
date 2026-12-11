@@ -256,14 +256,14 @@ never has a command's parameters, output or error message.
   and every read after must come from that same process. The helper serves
   only a root socket. `sudo musegadget pair` must come from the account at
   the screen. The helper only moves bytes: setup and pairing stay in Python.
-- It advertises the name and the setup service only, taking turns every half
-  second from one address: macOS puts a 128-bit service UUID in the
-  advertisement and the name only in the scan response, which an iPhone was
-  seen not to read, so every other advertisement is the name alone. The apps
-  put the two together. Never add the musegadgets service or the `0x02` flag:
-  the iOS app would list the Mac as a Bluetooth gadget and refuse
-  `confirm_app` with "needs a firmware update", as it does a `MuseGadget…`
-  name seen without the setup service.
+- It advertises the name, the setup service and Generic Access only, taking
+  turns every half second from one address: macOS puts a 128-bit service UUID
+  in the advertisement and the name only in the scan response, which an iPhone
+  was seen not to read, so every other advertisement is the name with Generic
+  Access (0x1800). The apps put the two together. Never send a name with no
+  service, the musegadgets service or the `0x02` flag: the iOS app would list
+  the Mac as a Bluetooth gadget and refuse `confirm_app` with "needs a
+  firmware update".
 - CoreBluetooth can't drop a central, so `disconnect()` resets the setup
   session after the delay instead.
 - `tests/test_ble_macos.py` runs the transport against a stand-in for the
