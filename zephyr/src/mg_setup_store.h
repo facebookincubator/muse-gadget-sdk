@@ -161,6 +161,10 @@ int mg_setup_store_get_k(uint8_t k[MG_SETUP_K_LEN]);
  * binding. 0, or
  * the first error (the rest is still attempted; boot recovery finishes it). */
 int mg_setup_store_erase(void);
+/* Changes with every setup committed and every erase, never with a token
+ * refresh (in RAM, since boot): what one setup's session asks for is checked
+ * against it, so it never touches a newer setup. */
+uint32_t mg_setup_store_generation(void);
 
 /*
  * The offline clips must go when the gadget's owner changes, on every build

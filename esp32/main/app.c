@@ -1281,9 +1281,17 @@ bool app_gadget_read_session_setup(char *node_id, size_t node_size, char *access
         ok = false;
     }
 #endif
+    // The id the pair is for (none stored: a setup from before ids, mg_glue.c decides); one there that can't be read
+    // hands nothing over, never sealed under another id (the empty one included).
+    if (ok && config_read_node_id(node_id, node_size) == CONFIG_KEY_LOOKUP_ERROR) {
+        ESP_LOGE(TAG, "device session credentials: the node id can't be read; none handed over");
+        mbedtls_platform_zeroize(access_token, access_size);
+        mbedtls_platform_zeroize(refresh_token, refresh_size);
+        ok = false;
+    }
     if (!ok) mbedtls_platform_zeroize(binding, sizeof(*binding));
     *access_expires_at = ok ? config_get_token_expires() : 0;
-    if (!ok || !config_get_node_id(node_id, node_size)) node_id[0] = '\0';
+    if (!ok) node_id[0] = '\0';
     if (!ok || !config_get_proof_key_hex(proof_k_hex, proof_k_size)) proof_k_hex[0] = '\0';
     session_tokens_lock_give();
     return ok;
@@ -1571,6 +1579,7 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
 #define PAIR_THEN_RESTART CONFIG_MUSE_ENABLED
 
 static char *load_token_unlocked(const char *key) {
+    if (config_credentials_withheld()) return NULL;   // a pair boot left unused (config_store.h)
     char *buf = calloc(1, TOKEN_BUF_BYTES);
     if (!buf) return NULL;
     pair_lock_take();   // never in the middle of a pair being replaced
@@ -1727,12 +1736,25 @@ static void defer_unpair_after_revocation(void) {
                           memory_order_release);
 }
 
+// The id the stored tokens are for, read again when it couldn't be (identity_paired_node_id()), and the one
+// link.register names (noise_ctrl_set_node_id()). "": none to use (one stored but unreadable, or credentials stored
+// with none): nothing mints, refreshes or registers with them.
+static const char *paired_node_id(void) {
+    const char *node_id = identity_paired_node_id();
+    noise_ctrl_set_node_id(node_id);
+    return node_id;
+}
+
 // node_id: the id the tokens are for, identity_node_id() except in setup,
 // which mints for the id it offered (identity_setup_node_id()).
 static bool mint_and_store_device_tokens_unlocked(const char *source_token,
                                                   const char *username,
                                                   const char *node_id,
                                                   bool *revoked) {
+    if (!node_id || !node_id[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; nothing minted");
+        return false;
+    }
     vm_device_tokens_t tokens = {0};
     int rc = vm_api_mint_device_token(source_token, node_id, &tokens);
     if (rc == 0) {
@@ -1805,7 +1827,7 @@ static bool migrate_legacy_auth_token_locked(bool *revoked) {
         return false;
     }
     ESP_LOGI(TAG, "migrating legacy auth_token to device token pair");
-    bool ok = mint_and_store_device_tokens_unlocked(legacy, NULL, identity_node_id(), revoked);
+    bool ok = mint_and_store_device_tokens_unlocked(legacy, NULL, paired_node_id(), revoked);
     free(legacy);
     return ok;
 }
@@ -1859,7 +1881,7 @@ static bool ensure_access_token_ready_with_gate_held(
     if (!refresh) {
         if (vm_auth_backoff_active_unlocked()) goto done;
         ESP_LOGI(TAG, "access_token has no refresh_token; minting device pair");
-        ok = mint_and_store_device_tokens_unlocked(access, NULL, identity_node_id(), &revoked);
+        ok = mint_and_store_device_tokens_unlocked(access, NULL, paired_node_id(), &revoked);
         goto done;
     }
 
@@ -1900,8 +1922,12 @@ static bool ensure_access_token_ready_with_gate_held(
     // That would consume our single retry and make the caller conclude the
     // device has been revoked. (The accepted token is not expired; it has a
     // 365-day life. The defect is in what the call mints, not what it takes.)
-    int rc = vm_api_refresh_device_token(NULL, refresh, identity_node_id(),
-                                         &tokens, &method);
+    const char *node_id = paired_node_id();
+    if (!node_id[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; no refresh");
+        goto done;   // never under a guess: the next attempt reads the id again
+    }
+    int rc = vm_api_refresh_device_token(NULL, refresh, node_id, &tokens, &method);
     if (rc == 0) {
         ok = store_refreshed_pair_unlocked(tokens.access_token, tokens.refresh_token,
                                            access_expires_from(tokens.expires_in_s, tokens.server_date_s), refresh);
@@ -2076,6 +2102,10 @@ static bool connect_vm_target(const vm_info_t *target) {
         return false;
     }
 
+    if (!paired_node_id()[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; not registering");
+        return false;
+    }
     const char *network_ssid = strcmp(s_ui_wifi, "down") == 0 ? NULL : s_ui_wifi;
     bool ctrl_started = noise_ctrl_connect(vm_id, auth_token, network_ssid);
     if (!ctrl_started) {
@@ -3070,6 +3100,28 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
     if (!forget_owner_live(false)) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
     if (owner_data_restart_owed()) restart_after_setup_reset();   // nothing of the last owner's in RAM for the next
     return true;
+}
+
+// A setup boot unpairs (one it can't use as stored, no node id or no proof key: app_run(), run_ble_standalone(); no
+// saved Wi-Fi, or an unpair cut short: app_run()), once: every boot unpair goes this way. An update still to be
+// verified, a Wi-Fi OTA's or a Bluetooth one's, is kept first (unpaired, it has no session to prove
+// itself with, and the unpair's restart would roll it back without its pairing), then the device is unpaired as an
+// unpair does it (boot_forget_owner(); whole: the unfinished setup, Wi-Fi with it, else the tokens, Wi-Fi kept).
+// UNUSABLE_SETUP_UNPAIRED: done. UNUSABLE_SETUP_DEFERRED: the update couldn't be kept, so the setup stays whole in
+// NVS for the next boot and its tokens are withheld until then (config_withhold_credentials()): nothing connects,
+// refreshes or registers with them, and the gadget runs unset. UNUSABLE_SETUP_KEPT: the unpair didn't go through (its
+// wipe not recorded, its erase not verified): the setup stays for the next boot to try again (boot_forget_owner()).
+typedef enum { UNUSABLE_SETUP_UNPAIRED, UNUSABLE_SETUP_DEFERRED, UNUSABLE_SETUP_KEPT } unusable_setup_t;
+static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole) {
+    ESP_LOGW(TAG, "%s at boot; unpairing for a fresh setup", why);
+    if (!commit_pending_image_on_this_stack(why)) {
+        ESP_LOGE(TAG, "%s: the update to verify couldn't be kept; the unpair waits for the next boot, unset until then",
+                 why);
+        config_withhold_credentials();
+        return UNUSABLE_SETUP_DEFERRED;
+    }
+    return boot_forget_owner(why, whole ? config_clear_unfinished_setup : config_unpair, whole)
+        ? UNUSABLE_SETUP_UNPAIRED : UNUSABLE_SETUP_KEPT;
 }
 
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
@@ -5336,14 +5388,10 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d id=%d); clearing for a fresh setup",
                  setup_complete, have_key, !no_id);
-        if (setup_complete) {   // it had an owner
-            // Credentials without their id go once an update still to be verified is kept (as app_run() does).
-            if (no_id && !commit_pending_image_on_this_stack("unpairing credentials without a node id")) {
-                ESP_LOGE(TAG, "the update to verify couldn't be kept; the unpair waits for the next boot");
-            } else {
-                setup_complete = !boot_forget_owner(no_id ? "set up with no node id" : "set up with no proof key",
-                                                    config_clear_unfinished_setup, true);
-            }
+        if (setup_complete) {   // it had an owner: app_run()'s decision, for either missing field
+            // Unpaired, or unset for this boot only (NVS keeps the setup for the next).
+            setup_complete = unusable_setup_at_boot(no_id ? "set up with no node id" : "set up with no proof key",
+                                                    true) == UNUSABLE_SETUP_KEPT;
         } else if (!config_clear_unfinished_setup()) {
             ESP_LOGE(TAG, "partial setup deletion could not be verified");
         }
@@ -5746,53 +5794,44 @@ void app_run(void) {
             break;
         case SETUP_BOOT_FINISH_UNPAIR:
             ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
-            setup_complete = !boot_forget_owner("an unpair cut short", config_unpair, false);
+            // Unpaired, or unset for this boot only (an update to verify not kept: NVS keeps it for the next).
+            setup_complete = unusable_setup_at_boot("an unpair cut short", false) == UNUSABLE_SETUP_KEPT;
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
-            if (boot_forget_owner("no saved Wi-Fi", config_unpair, false)) {
+            if (unusable_setup_at_boot("no saved Wi-Fi", false) != UNUSABLE_SETUP_KEPT) {
                 setup_complete = false;
-                provisioned = false;
+                provisioned = config_is_provisioned();   // withheld tokens don't count
             }
             break;
         case SETUP_BOOT_KEEP:
             break;
     }
 
-    // Credentials without the node id they were issued for (identity.h): set up before ids were stored (and
-    // before the proof key), for homelink-XXXXXX. Unless that's this build's id, the device is unpaired, Wi-Fi
-    // kept as an unpair keeps it, rather than go by an id the tokens weren't issued for.
-    if (setup_complete && provisioned && !identity_unstored_id_usable()
-        && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
-        ESP_LOGW(TAG, "set up with no node id at boot; unpairing for a fresh setup");
-        // An update still to be verified, a Wi-Fi OTA's or a Bluetooth one's, is kept first: unpaired, it has no
-        // session to prove itself with, and the unpair's restart would roll back to the old image, without its
-        // pairing. One that can't be kept leaves the unpair to the next boot.
-        if (!commit_pending_image_on_this_stack("unpairing credentials without a node id")) {
-            ESP_LOGE(TAG, "the update to verify couldn't be kept; the unpair waits for the next boot");
-        } else {
-            // As an unpair: the owner's data by the keep list, then the pairing (a token-only setup's whole, as it
-            // skipped Wi-Fi; else the tokens, Wi-Fi kept), then their passcode, face and bonded phones, a restart.
-            bool skipped = config_wifi_skipped();
-            if (boot_forget_owner("set up with no node id", skipped ? config_clear_unfinished_setup : config_unpair,
-                                  skipped)) {
-                setup_complete = false;
-                provisioned = config_is_provisioned();
+    // A setup this build can't use as stored, for either of two missing fields (a read error is neither: it never
+    // clears an owner's setup):
+    // - no node id: credentials from firmware before ids were stored, issued for homelink-XXXXXX (identity.h).
+    //   Unless that's this build's id, they're never used under another;
+    // - no proof key, on a Muse Gadgets build: no owner the token proof can match (a pair kept from firmware before
+    //   the key, or one cut short; as run_ble_standalone() does for the BLE-only gadget). A setup from before ids
+    //   were stored has neither.
+    // One decision for both (unusable_setup_at_boot()): an update still to be verified is kept first, then the
+    // device is unpaired as an unpair does it (no proof key, or a token-only setup: the whole setup, Wi-Fi with it;
+    // else the tokens, Wi-Fi kept). Not on this boot: the setup stays whole for the next one and this boot runs unset,
+    // its tokens withheld.
+    bool no_node_id = setup_complete && provisioned && !identity_unstored_id_usable()
+        && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
+    bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;
+    if (no_node_id || no_proof_key) {
+        unusable_setup_t done = unusable_setup_at_boot(no_node_id ? "set up with no node id"
+                                                                  : "set up with no proof key",
+                                                       no_proof_key || config_wifi_skipped());
+        if (done != UNUSABLE_SETUP_KEPT) {
+            setup_complete = false;   // unpaired, or unset for this boot only (NVS keeps the setup for the next)
+            provisioned = config_is_provisioned();   // withheld tokens don't count
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-                mg_glue_setup_changed();
+            mg_glue_setup_changed();
 #endif
-            }
-        }
-    }
-
-    // A gadget set up with no proof key has no owner the token proof can match (a pair kept from firmware
-    // before the key, or one cut short): start over rather than run set up with nobody able to prove it (as
-    // run_ble_standalone() does for the BLE-only gadget).
-    if (GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND) {   /* a read error never clears */
-        ESP_LOGW(TAG, "set up with no proof key at boot; clearing for a fresh setup");
-        if (boot_forget_owner("set up with no proof key", config_clear_unfinished_setup, true)) {
-            setup_complete = false;
-            provisioned = config_is_provisioned();
         }
     }
     boot_finish_late(setup_complete);
@@ -5806,7 +5845,7 @@ void app_run(void) {
         if (config_get_str("noise_host", url_buf, sizeof(url_buf)) && url_buf[0]) {
             noise_ctrl_set_host(url_buf);
         }
-    } else {
+    } else if (!config_credentials_withheld()) {   // withheld, they go or stay with the pair at the next boot
         config_erase_key("api_url");
         config_erase_key("api_url_v2");
         config_erase_key("noise_host");

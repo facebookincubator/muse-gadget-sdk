@@ -230,6 +230,32 @@ static const char *id_node(const mgls_t *s)
 	return s->cfg->node_id ? s->cfg->node_id : s->ws->id_node;
 }
 
+int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1])
+{
+	static const char prefix[] = "gadget-";
+	size_t n;
+
+	/* The id the set names, whatever the board names now. */
+	if (!(cred_flags & MGLS_CRED_GADGET_NODE)) {
+		if (!(cred_flags & MGLS_CRED_OWN_NODE) || cfg->node_id == NULL ||
+		    (n = strlen(cfg->node_id)) > MGLS_ID_MAX) {
+			return -1;
+		}
+		memcpy(out, cfg->node_id, n + 1);
+		return (int)n;
+	}
+	n = sizeof(prefix) - 1;
+	if (cfg->bd_addr == NULL || n + 6 > MGLS_ID_MAX) {
+		return -1;
+	}
+	memcpy(out, prefix, n);
+	for (int i = 0; i < 3; i++) {
+		hex_byte(&out[n + (size_t)i * 2], cfg->bd_addr[3 + i], 0);
+	}
+	out[n + 6] = '\0';
+	return (int)(n + 6);
+}
+
 static const char *id_mac(const mgls_t *s)
 {
 	return s->cfg->mac ? s->cfg->mac : s->ws->id_mac;
@@ -1174,7 +1200,9 @@ static void handle_provision(mgls_t *s, const char *base)
 		cred.refresh_token = base + rt->val;
 		cred.refresh_len = rt->len;
 		cred.k = k;
-		cred.flags = MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED;
+		/* The id K was derived with, named with the set (mgls_stored_node_id()). */
+		cred.flags = (uint8_t)(MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED |
+				       (s->cfg->node_id ? MGLS_CRED_OWN_NODE : MGLS_CRED_GADGET_NODE));
 		err = s->cfg->commit ? s->cfg->commit(s->cfg->ctx, &cred) : -1;
 	}
 	mglsc_wipe(k, sizeof(k));

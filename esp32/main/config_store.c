@@ -208,6 +208,12 @@ static bool s_nvs_encrypted = false;
 // until the durable intent has been completed (or verified absent at boot).
 static atomic_bool s_owner_reset_blocked;
 static atomic_bool s_owner_reset_reboot_required;
+// Tokens a boot left the gadget unset with (config_withhold_credentials()): no reader takes them until a setup stores
+// its own pair.
+static atomic_bool s_credentials_withheld;
+// The pair a re-provisioning journal kept aside was withheld: a rollback puts it back withheld, and its own writes
+// (s_restoring_withheld) aren't a setup's pair.
+static atomic_bool s_journal_withheld, s_restoring_withheld;
 static atomic_uint s_config_writers;
 static const char *OWNER_RESET_KEY = "owner_reset";
 typedef enum {
@@ -314,9 +320,12 @@ bool config_set_token_pair(const char *access_token, const char *refresh_token, 
 }
 
 bool config_get_token_pair(char *access_token, size_t access_size, char *refresh_token, size_t refresh_size) {
+    if (atomic_load(&s_credentials_withheld)) return false;
     if (config_reprovision_open()) {
         // A journal is open (a re-setup, or a token update a failed write
-        // couldn't roll back yet): the committed pair is the one kept aside.
+        // couldn't roll back yet): the committed pair is the one kept aside,
+        // none while that's the pair boot withheld.
+        if (atomic_load(&s_journal_withheld)) return false;
         return config_get_str("rp_at", access_token, access_size)
                && config_get_str("rp_rt", refresh_token, refresh_size)
                && access_token[0] && refresh_token[0];
@@ -331,8 +340,23 @@ bool config_get_token_pair(char *access_token, size_t access_size, char *refresh
            && access_token[0] && refresh_token[0];
 }
 
+typedef enum { JOURNAL_CLOSED, JOURNAL_OPEN, JOURNAL_UNKNOWN } journal_state_t;
+static journal_state_t journal_state(void);
+
 bool config_get_node_id(char *out, size_t size) {
-    return config_get_str(config_reprovision_open() ? "rp_node" : "node_id", out, size) && out[0];
+    return config_read_node_id(out, size) == CONFIG_KEY_FOUND;
+}
+
+config_key_lookup_t config_read_node_id(char *out, size_t size) {
+    out[0] = '\0';
+    // Which key holds the id in use: a journal marker that can't be read leaves it unknown, never either key's answer.
+    journal_state_t journal = journal_state();
+    if (journal == JOURNAL_UNKNOWN) return CONFIG_KEY_LOOKUP_ERROR;
+    const char *key = journal == JOURNAL_OPEN ? "rp_node" : "node_id";
+    config_key_lookup_t found = config_key_lookup(key);
+    if (found != CONFIG_KEY_FOUND) return found;
+    // There, but read back empty or not at all: unreadable, never "none".
+    return config_get_str(key, out, size) && out[0] ? CONFIG_KEY_FOUND : CONFIG_KEY_LOOKUP_ERROR;
 }
 
 bool config_get_proof_key_hex(char *out, size_t size) {
@@ -392,6 +416,11 @@ bool config_set_str(const char *key, const char *value) {
     bool ok = !atomic_load(&s_owner_reset_blocked)
         && !atomic_load(&s_owner_reset_reboot_required) && write_str(key, value) == ESP_OK;
     atomic_fetch_sub(&s_config_writers, 1);
+    // Every pair writer stores the access token last: the pair there now is a setup's own, not the one withheld
+    // (unless a rollback is putting that one back).
+    if (ok && !strcmp(key, "access_token") && !atomic_load(&s_restoring_withheld)) {
+        atomic_store(&s_credentials_withheld, false);
+    }
     return ok;
 }
 
@@ -478,8 +507,6 @@ bool config_erase_face(void) {
     return err == ESP_OK;
 }
 
-typedef enum { JOURNAL_CLOSED, JOURNAL_OPEN, JOURNAL_UNKNOWN } journal_state_t;
-static journal_state_t journal_state(void);
 static bool copy_key(const char *from, const char *to);
 
 bool config_clear_pairing(void) {
@@ -607,6 +634,7 @@ static bool finish_owner_reset(owner_reset_t scope) {
 }
 
 bool config_resume_owner_reset(void) {
+    atomic_store(&s_credentials_withheld, false);   // each boot decides for itself whose tokens it uses (app.c)
     atomic_store(&s_owner_reset_blocked, true);
     owner_reset_t scope = read_owner_reset();
     if (scope == OWNER_RESET_ERROR) return false;
@@ -904,7 +932,7 @@ config_device_key_state_t config_get_device_key_text(char *key_b64, size_t key_c
 }
 
 bool config_is_provisioned(void) {
-    if (atomic_load(&s_owner_reset_blocked)) return false;
+    if (atomic_load(&s_owner_reset_blocked) || atomic_load(&s_credentials_withheld)) return false;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) {
         return false;
@@ -943,6 +971,14 @@ bool config_set_up_or_unreadable(void) {
 
 bool config_mark_setup_complete(void) {
     return config_set_str(SETUP_COMPLETE_KEY, "1");
+}
+
+void config_withhold_credentials(void) {
+    atomic_store(&s_credentials_withheld, true);
+}
+
+bool config_credentials_withheld(void) {
+    return atomic_load(&s_credentials_withheld);
 }
 
 bool config_wifi_skipped(void) {
@@ -1041,6 +1077,7 @@ static bool reprovision_begin(void) {
         (void)erase_backups();
         ESP_LOGE(TAG, "couldn't keep the old setup aside; nothing changed");
     }
+    atomic_store(&s_journal_withheld, ok && atomic_load(&s_credentials_withheld));
     return ok;
 }
 
@@ -1068,9 +1105,16 @@ static bool reprovision_rollback(void) {
         return true;
     }
     bool ok = true;
+    // The pair put back is the one boot withheld: withheld again before it's readable, and while it's written.
+    bool withheld = atomic_load(&s_journal_withheld);
+    if (withheld) {
+        atomic_store(&s_credentials_withheld, true);
+        atomic_store(&s_restoring_withheld, true);
+    }
     for (size_t i = 0; i < REPROVISION_COUNT; i++) {
         if (!copy_key(REPROVISION_KEYS[i][1], REPROVISION_KEYS[i][0])) ok = false;
     }
+    atomic_store(&s_restoring_withheld, false);
     // Only once every value is back does the journal go; until then a
     // retry, or the next boot, restores again.
     ok = ok && config_erase_key(REPROVISION_OPEN_KEY);

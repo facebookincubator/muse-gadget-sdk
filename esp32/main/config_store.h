@@ -101,6 +101,9 @@ bool config_get_token_pair(char *access_token, size_t access_size, char *refresh
 // current pair is for). False if none is stored (not set up, or set up by
 // firmware that stored none).
 bool config_get_node_id(char *out, size_t size);
+// The same, telling none stored (NOT_FOUND) from one there but unreadable
+// (LOOKUP_ERROR): out is filled only when FOUND.
+config_key_lookup_t config_read_node_id(char *out, size_t size);
 // The token proof key ("mg_proof_k", hex) the same way: while the journal is
 // open, the committed setup's, kept aside, so a proof and the pair it unlocks
 // are always one setup's. False if none is stored.
@@ -184,6 +187,14 @@ config_device_key_state_t config_get_device_key_text(char *key_b64, size_t key_c
                                                      char *vm_kind, size_t vm_kind_cap);
 
 bool config_is_provisioned(void);
+/* Tokens in NVS a boot left the gadget unset with (a setup it couldn't clear
+ * yet because an update still to be verified couldn't be kept, app.c): until a
+ * setup stores its own pair, config_is_provisioned() and
+ * config_get_token_pair() read none (the setup's marker stays, so
+ * config_set_up_or_unreadable() still reads set up). Until the restart; the
+ * next boot decides again. */
+void config_withhold_credentials(void);
+bool config_credentials_withheld(void);
 bool config_setup_complete(void);
 /* Set up, or its marker can't be read (any NVS error but "not found"): who
  * fails closed asks this, so an unreadable marker never reads as unset. */

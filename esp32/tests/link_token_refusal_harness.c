@@ -195,6 +195,10 @@ static bool link_pairing_provisioning_session_valid(uint32_t generation) {
 }
 static void identity_note_paired_sdk_token(void) {}
 static const char *identity_node_id(void) { return "node"; }
+/* The id to mint, refresh or register with (identity.h): "" while there's none to use. */
+static const char *s_paired_node_id = "node";
+static int s_paired_id_asks;
+static const char *identity_paired_node_id(void) { s_paired_id_asks++; return s_paired_node_id; }
 /* The id a new setup offers and stores with its tokens (identity.h). */
 static const char *identity_setup_node_id(void) { return "gadget-node"; }
 static bool identity_refresh_node_id(void) { return false; }
@@ -327,7 +331,9 @@ void vm_device_tokens_free(vm_device_tokens_t *tokens) {
 // ---- app.c state and code under test ---------------------------------------
 
 #define CONFIG_MUSE_ENABLED MUSE_BUILD
-#define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
+#ifndef GADGET_PROOF
+#define GADGET_PROOF 0   /* app.c's: a Wi-Fi build (no token proof key), or a Muse Gadgets one (-DGADGET_PROOF=1) */
+#endif
 #define CONFIG_HOMEHUB_BLE_PERSISTENT 0
 #define CONFIG_HOMEHUB_TOKEN_REFRESH_INTERVAL_DAYS 30
 #define CONFIG_HOMEHUB_WIFI_SSID ""
@@ -593,6 +599,9 @@ static void paired_device(void) {
     nvs_put("noise_host", "noise.example");
     nvs_put("username", "user");
     nvs_put("node_id", "gadget-node");
+#if GADGET_PROOF
+    nvs_put("mg_proof_k", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+#endif
     nvs_put("setup_complete", "1");
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
@@ -1241,7 +1250,26 @@ static void user_factory_reset_forgets_wifi(void) {
           "factory reset boot state");
 }
 
+// A setup boot couldn't clear (an update to verify it couldn't keep): NVS keeps it whole for the next boot, nothing
+// erased and no restart, and this boot runs unset, its tokens withheld: nothing refreshes, mints, fetches VMs or
+// connects with them, and their endpoints stay unused.
+static void expect_setup_kept_for_the_next_boot(const char *when) {
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && s_windows_opened == 1, "%s: ran set up", when);
+    CHECK(has("access_token") && has("refresh_token") && has("setup_complete") && has("api_url_v2")
+          && has("noise_host") && s_owner_wipes == 0 && s_restarts == 0, "%s: erased or restarted", when);
+    expect_wifi_kept(when);
+    CHECK(config_credentials_withheld() && !config_is_provisioned() && config_set_up_or_unreadable(),
+          "%s: its tokens not withheld", when);
+    CHECK(!s_base_url[0] && !s_noise_host[0], "%s: its endpoints in use", when);
+    vm_info_t vms[1];
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) <= 0, "%s: VMs fetched", when);
+    CHECK(!ensure_access_token_ready_with_gate_held(true, false), "%s: a token readied", when);
+    app_tick();
+    CHECK(s_fetches == 0 && s_refreshes == 0 && s_mints == 0 && s_connects == 0, "%s: withheld tokens used", when);
+}
+
 static void reboot_handles_each_state(void) {
+#if !GADGET_PROOF   /* a gadget's setup always wrote its marker: setup_boot.h clears one without it */
     // A legacy pair (tokens and Wi-Fi, no marker) is marked complete.
     paired_device();
     CHECK(config_clear_setup_complete(), "fixture");
@@ -1251,6 +1279,7 @@ static void reboot_handles_each_state(void) {
     CHECK(!strcmp(s_base_url, "https://api.example") && !strcmp(s_noise_host, "noise.example"),
           "legacy pair lost its endpoints");
     expect_pairing_kept("legacy pair");
+#endif
 
     // Credentials without a stored node id (set up before ids were stored, for homelink-) aren't this build's: boot
     // unpairs as an unpair does (the owner's data recorded while the pairing is still there, then its erase, their
@@ -1283,10 +1312,25 @@ static void reboot_handles_each_state(void) {
     atomic_store(&s_ota_pending_verify, true);
     s_image_pending = s_commit_fails = true;
     boot();
-    CHECK(s_boot_setup_complete && has("access_token") && s_owner_wipes == 0 && s_restarts == 0,
-          "unpaired with an update the restart rolls back");
+    expect_setup_kept_for_the_next_boot("credentials without a node id, the update not kept");
+    // A new setup on that boot uses its own pair; one that fails puts the withheld pair back, still withheld.
+    CHECK(config_reprovision_begin() && config_set_str("access_token", "access-2") && !config_credentials_withheld(),
+          "a new setup's own pair withheld");
+    char at[32], rt[32];
+    CHECK(!config_get_token_pair(at, sizeof(at), rt, sizeof(rt)), "the withheld pair read as the committed one");
+    CHECK(config_reprovision_rollback() && config_credentials_withheld() && !strcmp(value_of("access_token"), "access-1"),
+          "a failed setup released the withheld pair");
+    // One that commits: its pair is the committed one.
+    CHECK(config_reprovision_begin() && config_set_str("refresh_token", "refresh-2")
+          && config_set_str("access_token", "access-2") && config_reprovision_commit(), "fixture");
+    CHECK(config_get_token_pair(at, sizeof(at), rt, sizeof(rt)) && !strcmp(at, "access-2") && !strcmp(rt, "refresh-2"),
+          "a committed setup's pair not read");
+    // The next boot (the update kept by then, or rolled back) decides again: the unpair.
     s_image_pending = s_commit_fails = false;
     atomic_store(&s_ota_pending_verify, false);
+    reset_counters();
+    boot();
+    CHECK(!s_boot_setup_complete && !has("access_token") && s_restarts == 1, "the next boot didn't unpair");
     // A Home Link build keeps them: they were issued for its homelink- id.
     paired_device();
     CHECK(config_erase_key("node_id"), "fixture");
@@ -1322,6 +1366,23 @@ static void reboot_handles_each_state(void) {
     CHECK(s_passcode_forgets == 1 && s_owner_forgets == 1, "an unpair cut short kept the owner's passcode or bonds");
     CHECK(s_restarts == 1, "an unpair cut short didn't restart");
     expect_wifi_kept("interrupted unpair");
+    // An update still to be verified is kept first; one that can't be kept leaves the unpair to the next boot, never
+    // finished (and restarted) under the update.
+    paired_device();
+    CHECK(config_clear_pairing(), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(!s_boot_setup_complete && has("setup_complete") && s_owner_wipes == 0 && s_restarts == 0 && s_image_pending,
+          "an unpair cut short finished under an update to verify");
+    s_commit_fails = false;
+    reset_counters();
+    boot();
+    CHECK(!s_image_pending && s_ota_kept == 1 && !has("setup_complete") && s_restarts == 1,
+          "an unpair cut short finished before keeping the update");
+    s_ota_kept = 0;
+    atomic_store(&s_ota_pending_verify, false);
 
     // A power cut once the pairing had gone but before its late part (the lock, the face): a boot finds the gadget
     // unpaired and finishes it. One still set up (a reset that failed) keeps its owner's lock.
@@ -1373,6 +1434,24 @@ static void reboot_handles_each_state(void) {
     CHECK(has("password") && has("wifi_others"), "unpair erased Wi-Fi keys");
     CHECK(s_owner_wipes == 1 && s_wipe_asked_paired, "unpaired without Wi-Fi, the owner's apps and files kept");
     CHECK(s_passcode_forgets == 1, "unpaired without Wi-Fi, the owner's passcode kept");
+    // With an update still to be verified: kept first; one that can't be kept leaves the setup whole for the next
+    // boot, this one unset with its tokens withheld.
+    paired_device();
+    CHECK(config_erase_key("ssid"), "fixture");
+    reset_counters();
+    atomic_store(&s_ota_pending_verify, true);
+    s_image_pending = s_commit_fails = true;
+    boot();
+    CHECK(!s_boot_setup_complete && !s_boot_provisioned && has("access_token") && has("setup_complete")
+          && s_owner_wipes == 0 && s_restarts == 0 && s_image_pending && config_credentials_withheld(),
+          "Muse without Wi-Fi unpaired under an update to verify");
+    s_commit_fails = false;
+    reset_counters();
+    boot();
+    CHECK(!s_image_pending && s_ota_kept == 1 && !has("access_token") && !has("setup_complete"),
+          "Muse without Wi-Fi unpaired before keeping the update");
+    s_ota_kept = 0;
+    atomic_store(&s_ota_pending_verify, false);
 #else
     CHECK(s_boot_setup_complete && has("access_token"), "Link without saved Wi-Fi unpaired");
     CHECK(s_owner_wipes == 0, "a gadget kept paired wiped its owner's apps and files");
@@ -1461,6 +1540,77 @@ static void revoked_mint_while_pairing_leaves_cleanup_to_setup_failure(void) {
     expect_wifi_kept("refused mint while pairing");
 }
 
+// No id the stored tokens are for (identity_paired_node_id() "": one there but unreadable, or credentials stored
+// with none): nothing mints, refreshes or registers under another; each attempt asks for the id again, and once it
+// reads, the tokens are used as before.
+static void no_node_id_no_token_goes_out(void) {
+    vm_info_t vms[1];
+    paired_device();
+    reset_counters();
+    s_paired_node_id = "";
+    s_paired_id_asks = 0;
+    s_fetch_rc = VM_API_ERR_AUTH;   // the access token refused: a refresh is due
+    CHECK(fetch_vms_with_refresh_with_gate_held(vms, 1) <= 0, "fetch with no id");
+    CHECK(s_refreshes == 0 && s_paired_id_asks > 0, "a refresh went out with no node id");
+    expect_pairing_kept("a refresh with no node id");   // not taken for a revocation
+    CHECK(!atomic_load(&s_token_revoked_reset_pending), "no node id taken for a revocation");
+    // An access token with no refresh token: no mint either.
+    CHECK(config_erase_key("refresh_token"), "fixture");
+    s_fetch_rc = 0;
+    reset_counters();
+    CHECK(!ensure_access_token_ready_with_gate_held(true, false), "minted with no node id");
+    CHECK(s_mints == 0, "a mint went out with no node id");
+    // Nor a legacy auth_token's migration.
+    CHECK(config_erase_key("access_token"), "fixture");
+    nvs_put("auth_token", "legacy");
+    reset_counters();
+    CHECK(!ensure_access_token_ready_with_gate_held(true, false) && s_mints == 0,
+          "a legacy token migrated with no node id");
+    CHECK(config_erase_key("auth_token"), "fixture");
+    nvs_put("access_token", "access");
+    // Read again: the stored id now reads, and the pair is minted for it.
+    s_paired_node_id = "node";
+    reset_counters();
+    CHECK(ensure_access_token_ready_with_gate_held(true, false) && s_mints == 1, "the id read again, no mint");
+}
+
+#if GADGET_PROOF
+// A Muse Gadgets build: a setup with no proof key (or, from before ids were stored, neither field) goes the one way
+// a setup with no node id does: an update to verify is kept first, then the unpair (the whole setup, Wi-Fi with
+// it); one that can't be kept leaves it for the next boot, never erased under the update.
+static void a_setup_with_no_proof_key(void) {
+    for (int no_id = 0; no_id < 2; no_id++) {
+        // The update can't be kept: nothing erased, no restart into the old image, unset for this boot.
+        paired_device();
+        CHECK(config_erase_key("mg_proof_k") && (!no_id || config_erase_key("node_id")), "fixture");
+        reset_counters();
+        atomic_store(&s_ota_pending_verify, true);
+        s_image_pending = s_commit_fails = true;
+        boot();
+        expect_setup_kept_for_the_next_boot(no_id ? "no node id or proof key, the update not kept"
+                                                  : "no proof key, the update not kept");
+        CHECK(s_image_pending, "the update dropped");
+        s_commit_fails = false;
+        // It can be kept: kept first, then the unpair, the whole setup with its Wi-Fi.
+        reset_counters();
+        boot();
+        CHECK(!s_image_pending && s_ota_kept == 1, "an update to verify not kept before the unpair");
+        CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete") && s_restarts == 1,
+              "a setup with no proof key kept");
+        expect_wifi_gone(no_id ? "no node id or proof key" : "no proof key");
+        s_ota_kept = 0;
+        atomic_store(&s_ota_pending_verify, false);
+    }
+    // One whose proof key can't be read keeps its setup: a read error never clears an owner's.
+    paired_device();
+    reset_counters();
+    s_read_fails = "mg_proof_k";
+    boot();
+    s_read_fails = NULL;
+    CHECK(s_boot_setup_complete && has("access_token") && s_owner_wipes == 0, "an unreadable proof key cleared");
+}
+#endif
+
 int main(void) {
     // Fakes only one build profile's code paths reach.
     (void)ble_server_stop_advertising;
@@ -1485,8 +1635,16 @@ int main(void) {
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
     reboot_handles_each_state();
+#if GADGET_PROOF
+    // A Muse Gadgets build's boot: the Wi-Fi setup paths below are a Wi-Fi build's (its setup stores no proof key).
+    a_setup_with_no_proof_key();
+    (void)revoked_mint_while_pairing_leaves_cleanup_to_setup_failure;
+    (void)first_setup_never_keeps_a_hand_set_account;
+#else
     revoked_mint_while_pairing_leaves_cleanup_to_setup_failure();
     first_setup_never_keeps_a_hand_set_account();
+#endif
+    no_node_id_no_token_goes_out();
     puts("token refusal harness: PASS");
     return 0;
 }

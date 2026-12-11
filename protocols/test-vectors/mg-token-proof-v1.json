@@ -72,6 +72,23 @@
         "result": "220301",
         "clear": "2204"
       }
+    },
+    {
+      "name": "homelink- node_id",
+      "access_token": "mga_test_access_0123456789abcdef",
+      "node_id": "homelink-1a2b3c",
+      "client_nonce": "000102030405060708090a0b0c0d0e0f",
+      "device_nonce": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "K": "7c9c28d12e5dc82cc662be493e7bed30e723ce4e10a46550980d707033eadcb0",
+      "device_mac": "8f66c11f1890be851fd7195fa0283fc3f484df5d74a846136e2137ca49f6ee1d",
+      "client_mac": "9eabb78d6e131853e6f6900270309def6a51a35f37bb24d96e70aaed0e5d6388",
+      "frames": {
+        "challenge": "2200000102030405060708090a0b0c0d0e0f",
+        "response": "2201f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff8f66c11f1890be851fd7195fa0283fc3f484df5d74a846136e2137ca49f6ee1d",
+        "confirm": "22029eabb78d6e131853e6f6900270309def6a51a35f37bb24d96e70aaed0e5d6388",
+        "result": "220301",
+        "clear": "2204"
+      }
     }
   ]
 }

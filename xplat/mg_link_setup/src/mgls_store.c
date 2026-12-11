@@ -20,7 +20,8 @@
 
 #include "mgls_crypto.h"
 
-#define VERSION     1
+#define VERSION     2 /* the flags name the id (MGLS_CRED_GADGET_NODE, MGLS_CRED_OWN_NODE) */
+#define VERSION_1   1 /* before: neither flag (homelink-, gadget- or the board's id: no id named) */
 #define MAGIC       "MGS2"
 #define NO_TOKEN    1 /* MGTP_NO_TOKEN */
 #define UNREADABLE  (-2) /* mglss_t.cur: a slot couldn't be read, nothing known (mglss_set_up() true) */
@@ -130,7 +131,7 @@ static int check_slot(const mglss_flash_t *f, int i, uint8_t hdr[MGLSS_HDR_LEN])
 	}
 	al = get16(&hdr[6]);
 	rl = get16(&hdr[8]);
-	if (hdr[5] != VERSION || al == 0 || rl == 0 || al > MGLS_ACCESS_TOKEN_MAX ||
+	if ((hdr[5] != VERSION && hdr[5] != VERSION_1) || al == 0 || rl == 0 || al > MGLS_ACCESS_TOKEN_MAX ||
 	    rl > MGLS_REFRESH_TOKEN_MAX || commit_off(al, rl) + CHUNK > f->slot_size) {
 		return -1;
 	}
@@ -217,13 +218,19 @@ int mglss_load(mglss_t *st, const mglss_flash_t *f)
 
 		st->cur = (int8_t)keep;
 		st->seq = get32(h);
-		st->flags = h[4];
+		/* A version 1 set names no id, whatever its flags byte holds (mgls_stored_node_id()). */
+		st->flags = h[5] == VERSION_1 ? (uint8_t)(h[4] & ~(MGLS_CRED_GADGET_NODE | MGLS_CRED_OWN_NODE)) : h[4];
 		st->access_len = get16(&h[6]);
 		st->refresh_len = get16(&h[8]);
 	}
 	mglsc_wipe(h0, sizeof(h0));
 	mglsc_wipe(h1, sizeof(h1));
 	return err;
+}
+
+uint8_t mglss_flags(const mglss_t *st)
+{
+	return st->cur >= 0 ? st->flags : 0;
 }
 
 bool mglss_set_up(const mglss_t *st)

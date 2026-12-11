@@ -120,8 +120,10 @@ void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 const char *esp_err_to_name(esp_err_t e) { return e ? "ESP_FAIL" : "ESP_OK"; }
 
+static const char *s_fail_read;   /* reading this key fails: it's there, but can't be read */
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *len) {
     (void)h;
+    if (s_fail_read && !strcmp(key, s_fail_read)) return ESP_FAIL;
     pthread_mutex_lock(&s_nvs_guard);
     entry_t *e = find(key);
     esp_err_t r = ESP_ERR_NVS_NOT_FOUND;
@@ -374,6 +376,23 @@ int main(void) {
           && !strcmp(ref, "r-phone"), "the newer pair stays");
     CHECK(refresh_token_unchanged_locked("r-phone") && !refresh_token_unchanged_locked("r-z")
           && !refresh_token_unchanged_locked(NULL), "the comparison");
+    /* The device session's setup: the pair with the id it's for; one stored that can't be read hands nothing over
+     * (never sealed under another id, the empty one included), and none stored hands it over with none. */
+    char node[80], hex[80];
+    app_session_binding_t b;
+    CHECK(config_set_str("node_id", "homelink-0a1b2c"), "seed");
+    CHECK(app_gadget_read_session_setup(node, sizeof(node), acc, sizeof(acc), ref, sizeof(ref), &exp_at, hex,
+                                        sizeof(hex), &b) && !strcmp(node, "homelink-0a1b2c") && !strcmp(acc, "a-phone"),
+          "the setup with its id");
+    s_fail_read = "node_id";
+    CHECK(!app_gadget_read_session_setup(node, sizeof(node), acc, sizeof(acc), ref, sizeof(ref), &exp_at, hex,
+                                         sizeof(hex), &b) && !node[0] && !acc[0] && !ref[0],
+          "handed over with its id unreadable");
+    s_fail_read = NULL;
+    CHECK(config_erase_key("node_id"), "fixture");
+    CHECK(app_gadget_read_session_setup(node, sizeof(node), acc, sizeof(acc), ref, sizeof(ref), &exp_at, hex,
+                                        sizeof(hex), &b) && !node[0] && !strcmp(acc, "a-phone"),
+          "none stored: handed over with none (mg_glue.c decides)");
     printf("PASS token pair lock\n");
     return 0;
 }

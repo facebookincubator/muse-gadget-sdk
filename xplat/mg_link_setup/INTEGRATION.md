@@ -80,14 +80,14 @@ no CSR or other privileged instructions, no floating point.
 
 | Hook | Contract |
 |---|---|
-| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info, so it must never change under a stored set. Earlier versions derived `homelink-`, and the library stores no id: a firmware update from one, on a board that derives its id, must erase the set it stored (`mglss_erase()`, or your own store's) at its first boot, and the gadget is set up again. |
+| `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info and the id the tokens were issued for, so a stored set is used only under its own id: the core names the id in the flags of every set it commits: `MGLS_CRED_GADGET_NODE` for the derived id, `MGLS_CRED_OWN_NODE` for the board's `node_id`. While the gadget holds a set, name it with `mgls_stored_node_id(cfg, flags, out)` (the device session's `node_id()` included): `mglss_flags()` with the store of section 7, or the flags byte your own store keeps with the set. The set's flag wins over what a later build configures. A set with neither, from a version before them (which derived `homelink-` or, later, `gadget-`, or took the board's id, with nothing to tell them apart), names no id: `mgls_stored_node_id()` returns -1, and the board erases the set at boot (`mglss_erase()`, or your own store's) so the gadget is set up again, never used under a guessed id. Only a set that loaded (`mglss_load()` 0): a store that couldn't be read (-2) names no id either, and keeps its set for the next load to read again. A new setup offers and commits the id `node_id` names, else `gadget-`. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
 | `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
 | `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll), < 0 failed (the message is dropped; a failed prompt or confirmation disconnects) |
 | `disconnect(ctx)` | end the connection (the reference's delayed disconnects after errors and timeouts) |
 | `random(ctx, out, len)` | a CSPRNG (hardware TRNG, or a DRBG seeded from one). Device nonces, the token proof's nonces and, on the builtin backend, P-256 key generation and Z randomization. 0 on success |
-| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
+| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`, with `MGLS_CRED_GADGET_NODE` (a derived node id) or `MGLS_CRED_OWN_NODE` (the board's `node_id`): keep them with the set, they name its id. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
 | `erase(ctx)` | erase the set (encrypted `unpair` on a confirmed session); NULL answers `error_storage` |
 | `sdk_token(ctx, &len)` | the SDK token (`mgst_...`, at most `MGLS_SDK_TOKEN_MAX` = 96 chars) or NULL. Keep it out of the repository: a build-config fragment kept outside it, or written once by a provisioning tool |
 | `event(ctx, ev)` | `MGLS_EV_*`, section 5 |
@@ -298,6 +298,11 @@ and the proof matches after it.
   unless the commit had finished.
 - `erase()`, hold-to-reset and the proof's `clear`: `mglss_erase()` (the
   valid slot first). The proof's `get_k()`: `mglss_get_k()`.
+- The record keeps the set's flags (version 2): `mglss_flags()` gives them
+  to `mgls_stored_node_id()`. A version 1 record, from before the flags
+  named the id, loads with neither id flag (erase it and set up again);
+  firmware that reads only version 1 takes a version 2 record for none,
+  and the gadget is set up again, never used under the wrong id.
   `mglss_read_token()` copies a token out for the firmware's own use.
 
 On a key-value store instead (a vendor SDK's record store or journal): write

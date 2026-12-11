@@ -173,6 +173,12 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_own
 static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
     return owner_data_forget(why, forget_wifi) && erase_pairing();
 }
+/* A setup boot can't use as stored, tokens withheld while it's left for the next boot (app.c, behaviour run by
+ * test_link_token_refusal.py). */
+static bool withheld;
+static void config_withhold_credentials(void) { withheld = true; }
+static bool config_credentials_withheld(void) { return withheld; }
+@UNUSABLE@
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 typedef enum {
@@ -416,6 +422,9 @@ int main(void) {
     return 0;
 }
 """
+        unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
+        signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

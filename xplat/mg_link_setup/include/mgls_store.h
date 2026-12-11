@@ -38,7 +38,9 @@ extern "C" {
  *
  *   0   u32  seq        commit sequence, higher wins (serial arithmetic)
  *   4   u8   flags      MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED
- *   5   u8   version    1
+ *                       | MGLS_CRED_GADGET_NODE | MGLS_CRED_OWN_NODE
+ *   5   u8   version    2 (1: an earlier version's, neither id flag ever
+ *                       set: its id can't be named)
  *   6   u16  access_len
  *   8   u16  refresh_len
  *   10  u16  reserved   0
@@ -100,6 +102,9 @@ int mglss_commit(mglss_t *st, const mgls_credentials_t *cred);
  * erase stays set up, as at the next boot); -2 if a slot couldn't be read
  * back (unreadable: mglss_set_up() true). */
 int mglss_erase(mglss_t *st);
+/* The loaded set's MGLS_CRED_* flags (0 with none loaded or the state
+ * unreadable): for mgls_stored_node_id(), the id the set is for. */
+uint8_t mglss_flags(const mglss_t *st);
 /* K for the token proof: 0, MGTP_NO_TOKEN (1) when not set up, < 0 on error
  * (an unreadable state included). */
 int mglss_get_k(const mglss_t *st, uint8_t k[32]);

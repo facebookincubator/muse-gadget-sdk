@@ -144,6 +144,11 @@ class Sim:
         line = next(x for x in self.cmd("state") if x.startswith("S "))
         return {k: int(v) for k, v in (kv.split("=") for kv in line[2:].split())}
 
+    def stored_node(self) -> str | None:
+        """The node id the stored set is for (mgls_stored_node_id()), or None."""
+        line = next(x for x in self.cmd("node") if x.startswith("I "))
+        return None if line == "I none" else line[2:]
+
     def dump(self) -> dict:
         out = {}
         for x in self.cmd("dump"):

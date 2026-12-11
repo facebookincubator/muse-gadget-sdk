@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/util.h>
@@ -392,10 +393,20 @@ bool mg_setup_store_gadget_node(void)
 	return complete && (found.done.flags & FLAG_GADGET_NODE);
 }
 
+/* Bumped by every setup's commit and every erase, never a token refresh (in RAM, from 0 at boot): who acted for one
+ * setup tells a newer one from it (mg_vm_link.c: the VM's unpair). */
+static atomic_t generation;
+
+uint32_t mg_setup_store_generation(void)
+{
+	return (uint32_t)atomic_get(&generation);
+}
+
 int mg_setup_store_erase(void)
 {
 	int first = settings_delete(KEY_DONE);
 
+	atomic_inc(&generation);
 	if (first == -ENOENT) {
 		first = 0;
 	}
@@ -613,6 +624,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 		dk ? ", device key" : "");
 	/* A setup (an ownership change), never a token refresh (commit_set is
 	 * shared with credentials_update). */
+	atomic_inc(&generation);
 	mg_setup_store_committed();
 	if (dk) {
 		LOG_INF("device key bound to vm_id %u B, vm_kind %d",
