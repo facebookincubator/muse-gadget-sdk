@@ -1,0 +1,96 @@
+--- a/src/utility/HCI.cpp
++++ b/src/utility/HCI.cpp
+@@ -886,6 +886,15 @@
+       uint8_t reason;
+     } *disconnComplete = (DisconnComplete*)&pdata[sizeof(HCIEventHdr)];
+ 
++    // Muse GIGA target: recorded first; the handlers below run the sketch's
++    // BLEDisconnected handler. An event shorter than its 4 parameters is only
++    // counted (the library goes on as before).
++    if (hciParseDisconnComplete(pdata, _lastDisconnect)) {
++      _disconnectCount++;
++    } else {
++      _disconnectMalformed++;
++    }
++
+     ATT.removeConnection(disconnComplete->handle, disconnComplete->reason);
+     L2CAPSignaling.removeConnection(disconnComplete->handle, disconnComplete->reason);
+ 
+--- /dev/null
++++ b/src/utility/HCIDisconnectDiag.h
+@@ -0,0 +1,37 @@
++/*
++  Muse GIGA target addition to ArduinoBLE 2.1.1
++  (arduino-giga/patches/arduinoble-2.1.1-disconnect-diagnostics.patch).
++  LGPL-2.1-or-later, as ArduinoBLE.
++
++  Parses an HCI Disconnection Complete event (Core spec Vol 4 Part E 7.7.5):
++  [event code 0x05, parameter length, status, handle LSB, handle MSB, reason].
++  Header-only and free of Arduino dependencies, so a host test can use it.
++*/
++
++#ifndef _HCI_DISCONNECT_DIAG_H_
++#define _HCI_DISCONNECT_DIAG_H_
++
++#include <stdint.h>
++
++struct HCIDisconnectRecord {
++  uint8_t status;  // 0x00: the disconnection happened
++  uint8_t reason;  // e.g. 0x08 supervision timeout, 0x13 remote user ended, 0x16 local host ended
++  uint16_t handle; // connection handle (12 bits)
++};
++
++// pdata: the event from its code on (HCIClass::handleEventPkt's pdata), whose
++// parameter-length byte the HCI reader has already received in full. Fills
++// `out` and returns true for a Disconnection Complete event with at least its
++// 4 parameters; otherwise returns false and leaves `out` as it was.
++static inline bool hciParseDisconnComplete(const uint8_t pdata[], HCIDisconnectRecord& out)
++{
++  if (pdata == 0 || pdata[0] != 0x05 || pdata[1] < 4) {
++    return false;
++  }
++  out.status = pdata[2];
++  out.handle = (uint16_t)((pdata[3] | (pdata[4] << 8)) & 0x0FFF);
++  out.reason = pdata[5];
++  return true;
++}
++
++#endif
+--- a/src/utility/HCI.h
++++ b/src/utility/HCI.h
+@@ -24,6 +24,7 @@
+ #include "bitDescriptions.h"
+ 
+ #include "L2CAPSignaling.h"
++#include "HCIDisconnectDiag.h"
+ 
+ #define OGF_LINK_CTL           0x01
+ #define OGF_HOST_CTL           0x03
+@@ -138,6 +139,16 @@
+   void (*_displayCode)(uint32_t confirmationCode) = 0;
+   bool (*_binaryConfirmPairing)() = 0;
+ 
++  // Muse GIGA target (arduino-giga/patches/arduinoble-2.1.1-disconnect-diagnostics.patch):
++  // the last HCI Disconnection Complete event, recorded before the library's own
++  // handlers and the sketch's BLEDisconnected handler (which runs inside them) see
++  // it, so that handler may read it. Numbers only; disconnectCount() 0: none yet.
++  uint32_t disconnectCount() const { return _disconnectCount; }
++  uint32_t disconnectMalformed() const { return _disconnectMalformed; }
++  uint8_t lastDisconnectStatus() const { return _lastDisconnect.status; }
++  uint8_t lastDisconnectReason() const { return _lastDisconnect.reason; }
++  uint16_t lastDisconnectHandle() const { return _lastDisconnect.handle; }
++
+ private:
+ 
+   virtual void handleAclDataPkt(uint8_t plen, uint8_t pdata[]);
+@@ -161,6 +172,10 @@
+ 
+   uint8_t _l2CapPduBuffer[255];
+   uint8_t _l2CapPduBufferSize;
++
++  HCIDisconnectRecord _lastDisconnect = {0, 0, 0};
++  uint32_t _disconnectCount = 0;
++  uint32_t _disconnectMalformed = 0;
+ };
+ 
+ extern HCIClass& HCI;

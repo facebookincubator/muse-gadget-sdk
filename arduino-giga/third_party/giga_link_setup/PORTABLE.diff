@@ -1,0 +1,583 @@
+--- a/include/mg_link_setup.h
++++ b/include/mg_link_setup.h
+@@ -18,0 +19,5 @@
++
++/* The GIGA target fork of this header (third_party/giga_link_setup): optional Wi-Fi. Every translation unit that
++ * uses mgls_* on the GIGA must see this one, not the portable header (the structs differ): put
++ * third_party/giga_link_setup/include before portable/mg_link_setup/include, or check this macro. */
++#define MGLS_GIGA_TARGET_EXTENSION 1
+@@ -110,0 +116,10 @@
++	/* GIGA target extension (wifi_mode MGLS_WIFI_OPTIONAL): wifi_supplied when the provision_v2 carried a nonempty
++	 * ssid (MGLS_CRED_WIFI_SKIPPED clear): the decoded ssid (1..32 bytes) and password (0..64 bytes; 0: the phone
++	 * sent none or ""), JSON escapes already undone, not NUL-terminated, valid only during commit(). The commit
++	 * stores that Wi-Fi with the pair in the same atomic replace. Token-only (wifi_supplied false, NULL / 0,
++	 * MGLS_CRED_WIFI_SKIPPED set): the stored Wi-Fi stays as it is. */
++	const char *ssid;
++	size_t ssid_len;
++	const char *password;
++	size_t password_len;
++	bool wifi_supplied;
+@@ -163,2 +178,2 @@
+-	 * service (MG_SERVICE_UUID), 0 to omit the field. wifi is always
+-	 * "none": this core provisions tokens only. */
++	 * service (MG_SERVICE_UUID), 0 to omit the field. device_info.wifi
++	 * follows wifi_mode (GIGA target extension, below). */
+@@ -230,0 +246,38 @@
++
++	/* ---- GIGA target extension: optional Wi-Fi (protocols/README.md, Gadget setup over Muse Link) ----
++	 * wifi_mode MGLS_WIFI_NONE (0, the default): exactly the portable core: device_info wifi "none", an empty
++	 * wifi_scan_result, error_wifi_unsupported for a provision_v2 with an ssid or password. MGLS_WIFI_OPTIONAL:
++	 * device_info wifi "optional"; ssid and password both absent or empty provision tokens only, as before; a
++	 * password without an ssid is error_missing_credentials; a nonempty ssid runs the Wi-Fi flow below. The hooks
++	 * get decoded strings (the core's JSON reader parses the message in place: no raw JSON survives it). */
++	uint8_t wifi_mode;
++	/* device_info.build_sha (NULL: ""). Metadata only: never in the transcript. */
++	const char *build_sha;
++	/* Optional. A confirmed session's provision_v2 with a nonempty ssid, after the core's own checks (both
++	 * tokens, token_type, ssid a string of 1..32 bytes, password absent / null or a string of 0..64 bytes), before
++	 * anything changes: the decoded ssid and password (NUL-terminated as well, valid during the call; never log
++	 * them). 0: go on. Nonzero: error_missing_credentials; nothing changes and the session may retry. Synchronous:
++	 * no I/O. The board's own rules go here (e.g. a printable ssid; a password empty for an open network or 8..63
++	 * ASCII characters for WPA2). */
++	int (*wifi_validate)(void *ctx, const char *ssid, size_t ssid_len, const char *password, size_t password_len);
++	/* Optional. Joins the provisioned network before the commit, as the reference firmware does
++	 * (wifi_connecting, then wifi_connected or wifi_failed, then the commit and auth_ok). start true: the same
++	 * ssid and password as wifi_validate (copy what the join needs before returning); queue the join on a worker
++	 * and return MGLS_OK, or < 0 (wifi_failed at once). start false (NULL / 0 for the strings): MGLS_AGAIN while
++	 * it runs, MGLS_OK once joined, < 0 once it failed (wifi_failed; nothing stored, the session may retry). Polled
++	 * from mgls_poll() while the TX path is idle; MGLS_WIFI_JOIN_MS bounds it. Meanwhile the core holds the pair
++	 * and the Wi-Fi in the lent workspace (wiped on every end). NULL: the core commits right after wifi_validate and
++	 * sends no wifi_* status (it never reports a join it didn't see). */
++	int (*wifi_join)(void *ctx, bool start, const char *ssid, size_t ssid_len, const char *password,
++			 size_t password_len);
++	/* Optional. A confirmed session's wifi_scan. start true (out NULL, cap 0): queue a scan on a worker; MGLS_OK,
++	 * or < 0 (an empty list at once). start false: MGLS_AGAIN while it runs; > 0: that many bytes written to out
++	 * (cap = MGLS_WIFI_SCAN_MAX), a JSON array of network objects, e.g.
++	 * [{"ssid":"...","rssi":-50,"secure":true}], valid UTF-8 without raw control characters and without
++	 * secrets; < 0: failed. The core sends {"type":"wifi_scan_result","networks":<array>}, sealed to the session
++	 * that asked, or an empty list on failure, on a malformed result or after MGLS_WIFI_SCAN_MS. NULL: an empty
++	 * list. */
++	int (*wifi_scan)(void *ctx, bool start, char *out, size_t cap);
++	/* Optional. Drops a queued scan or join (session reset or end, disconnect, a deadline, mgls_abort()). After it
++	 * the core never polls that operation again; its result is discarded. */
++	void (*wifi_cancel)(void *ctx);
+@@ -231,0 +285,4 @@
++
++/* mgls_config_t.wifi_mode (GIGA target extension). */
++#define MGLS_WIFI_NONE     0u
++#define MGLS_WIFI_OPTIONAL 1u
+@@ -238,0 +296 @@
++#define MGLS__MAX(a, b)   ((a) > (b) ? (a) : (b))
+@@ -246,3 +304,4 @@
+- * status (with sdk_token) and its plaintext staged behind it; 3 bytes of
+- * chunk header room in front. */
+-#define MGLS__ENC_PT_CAP  (62 + MGLS_SDK_TOKEN_MAX)
++ * status (with sdk_token) or Wi-Fi scan result (GIGA target extension) and
++ * its plaintext staged behind it; 3 bytes of chunk header room in front. */
++#define MGLS__SCAN_PT_MAX (sizeof("{\"type\":\"wifi_scan_result\",\"networks\":}") - 1 + MGLS_WIFI_SCAN_MAX)
++#define MGLS__ENC_PT_CAP  MGLS__MAX(62 + MGLS_SDK_TOKEN_MAX, MGLS__SCAN_PT_MAX)
+@@ -251 +309,0 @@
+-#define MGLS__MAX(a, b)   ((a) > (b) ? (a) : (b))
+@@ -294,0 +353,9 @@
++	/* GIGA target extension: a Wi-Fi operation (scan, join, the commit after a join) and, during a join, the
++	 * decoded pair and Wi-Fi it commits afterwards: hold = access, refresh, ssid, password, each NUL-terminated
++	 * (hold_at 0: nothing held). */
++	uint8_t wifi_op;
++	uint8_t wifi_gen; /* the session generation it belongs to */
++	uint16_t hold_at, hold_rt;
++	uint8_t hold_ssid, hold_pw;
++	uint32_t wifi_until;
++	char hold[MGLS_ACCESS_TOKEN_MAX + MGLS_REFRESH_TOKEN_MAX + 32 + 64 + 4];
+--- a/include/mgls_config.h
++++ b/include/mgls_config.h
+@@ -79,0 +80,19 @@
++/* GIGA target extension (third_party/giga_link_setup): the largest Wi-Fi scan
++ * result the platform may hand back (wifi_scan()), as a JSON array, in bytes.
++ * The encrypted wifi_scan_result that carries it sizes the TX buffer. */
++#ifndef MGLS_WIFI_SCAN_MAX
++#define MGLS_WIFI_SCAN_MAX 1024
++#endif
++
++/* GIGA target extension: how long a queued Wi-Fi join (wifi_join()) may run
++ * before the core answers wifi_failed and cancels it. */
++#ifndef MGLS_WIFI_JOIN_MS
++#define MGLS_WIFI_JOIN_MS 45000u
++#endif
++
++/* GIGA target extension: how long a queued Wi-Fi scan may run before the
++ * core answers an empty list and cancels it. */
++#ifndef MGLS_WIFI_SCAN_MS
++#define MGLS_WIFI_SCAN_MS 20000u
++#endif
++
+--- a/src/mg_link_setup.c
++++ b/src/mg_link_setup.c
+@@ -17,0 +18,4 @@
++ * GIGA target fork (third_party/giga_link_setup; see its README.md): the portable core of the pinned public SDK
++ * with one extension, optional Wi-Fi (mgls_config_t.wifi_mode, wifi_validate/join/scan/cancel). With wifi_mode
++ * MGLS_WIFI_NONE it behaves as the portable core.
++ *
+@@ -26 +30,4 @@
+-#include "mg_link_setup.h"
++#include "../include/mg_link_setup.h" /* this fork's header, whatever the include order */
++#if !defined(MGLS_GIGA_TARGET_EXTENSION)
++#error "giga_link_setup: the portable mg_link_setup.h was included first"
++#endif
+@@ -82,0 +90,12 @@
++
++/* GIGA target extension: the Wi-Fi operation a session waits on (ws->wifi_op). */
++enum wifi_op {
++	WOP_NONE,
++	WOP_SCAN,   /* wifi_scan() queued: its answer goes out sealed to wifi_gen */
++	WOP_JOIN,   /* wifi_join() queued: wifi_connecting went out */
++	WOP_COMMIT, /* joined: wifi_connected goes out, then the commit and auth_ok */
++};
++
++#define SCAN_PREFIX "{\"type\":\"wifi_scan_result\",\"networks\":"
++#define SCAN_EMPTY  "{\"type\":\"wifi_scan_result\",\"networks\":[]}"
++
+@@ -116,0 +136,3 @@
++	ST_WIFI_CONNECTING, /* GIGA target extension: the reference firmware's Wi-Fi flow */
++	ST_WIFI_CONNECTED,
++	ST_WIFI_FAILED,
+@@ -137,0 +160,3 @@
++	"wifi_connecting",
++	"wifi_connected",
++	"wifi_failed",
+@@ -138,0 +164,3 @@
++
++typedef char mgls_check_status[(sizeof(STATUS) / sizeof(STATUS[0]) == ST_WIFI_FAILED + 1) ? 1 : -1];
++typedef char mgls_check_scan_pt[(MGLS__SCAN_PT_MAX + 1 <= MGLS__ENC_PT_CAP + 1) ? 1 : -1];
+@@ -269,0 +298,2 @@
++static void wifi_stop(mgls_t *s);
++
+@@ -276,0 +307 @@
++	wifi_stop(s);
+@@ -311,0 +343,21 @@
++/* GIGA target extension: ends a queued scan or join (wifi_cancel()) and wipes the held pair and Wi-Fi. */
++static void wifi_stop(mgls_t *s)
++{
++	mgls_workspace_t *ws = s->ws;
++
++	if (ws == NULL) {
++		return;
++	}
++	if (ws->wifi_op != WOP_NONE) {
++		ws->wifi_op = WOP_NONE;
++		if (s->cfg->wifi_cancel) {
++			s->cfg->wifi_cancel(s->cfg->ctx);
++		}
++	}
++	if (ws->hold_at != 0) {
++		mglsc_wipe(ws->hold, sizeof(ws->hold));
++		ws->hold_at = ws->hold_rt = 0;
++		ws->hold_ssid = ws->hold_pw = 0;
++	}
++}
++
+@@ -316,0 +369 @@
++	wifi_stop(s);
+@@ -325 +378 @@
+-	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | (keep ? 0u : (F_PRESS | F_SHOWN)));
++	s->flags = (uint8_t)(s->flags & (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | (keep ? 0u : (F_PRESS | F_SHOWN))));
+@@ -697,0 +751,2 @@
++	V_WIFI,  /* GIGA target extension: "none" or "optional" (device_info only) */
++	V_BUILD, /* GIGA target extension: build_sha (device_info only) */
+@@ -737,2 +792,2 @@
+-	{"build_sha", V_EMPTY},
+-	{"wifi", V_AUTH}, /* "none" */
++	{"build_sha", V_BUILD},
++	{"wifi", V_WIFI}, /* "none", or "optional" (GIGA target extension) */
+@@ -1127,8 +1182,13 @@
+-static void handle_provision(mgls_t *s, const char *base)
+-{
+-	mgls_workspace_t *ws = s->ws;
+-	const mgls_jfield_t *f = ws->f;
+-	const size_t n = ws->nfields;
+-	const mgls_jfield_t *at = mgj_get(base, f, n, "access_token");
+-	const mgls_jfield_t *rt = mgj_get(base, f, n, "refresh_token");
+-	const char *tt = mgj_str(base, f, n, "token_type");
++/* The Wi-Fi a provision_v2 names (GIGA target extension): decoded strings, or NULL with wifi_supplied false. */
++struct wifi_set {
++	const char *ssid;
++	size_t ssid_len;
++	const char *password;
++	size_t password_len;
++};
++
++/* Derives K, commits the set (with the Wi-Fi when one was provisioned) and, once durable, sends auth_ok; a failure
++ * keeps the old set (error_storage and a drop). */
++static void provision_commit(mgls_t *s, const char *at, size_t at_len, const char *rt, size_t rt_len,
++			     const struct wifi_set *wifi, uint8_t gen)
++{
+@@ -1137 +1196,0 @@
+-	uint8_t gen;
+@@ -1139,28 +1197,0 @@
+-
+-	if (at == NULL || at->type != MGJ_STRING || at->len == 0 || rt == NULL ||
+-	    rt->type != MGJ_STRING || rt->len == 0 || tt == NULL || strcmp(tt, "device") != 0) {
+-		(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
+-		return;
+-	}
+-	/* wifi "none": no Wi-Fi to join; nothing is stored. */
+-	if (!absent_or_empty(base, f, n, "ssid") || !absent_or_empty(base, f, n, "password")) {
+-		(void)send_status(s, ST_WIFI_UNSUPPORTED, 0, AFTER_NONE);
+-		return;
+-	}
+-	/* link_pairing_mark_provisioning_active() */
+-	if (s->phase == PH_READY) {
+-		advance_gen(s);
+-		s->phase = PH_PROVISIONING;
+-		set_deadline(s, MGLS_PROVISIONING_MS);
+-	}
+-	if (s->phase != PH_PROVISIONING) {
+-		s->disc_gen = s->gen;
+-		(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_DISC0);
+-		return;
+-	}
+-	gen = s->gen;
+-	if (!pair_ok(s, base, at, rt)) {
+-		provision_failed(s, ST_STORAGE, gen);
+-		return;
+-	}
+-	resetup_ota_url(s, base); /* token-only takes no ota_url anyway */
+@@ -1170 +1201 @@
+-	err = mgtp_derive_key(base + at->val, at->len, node, strlen(node), k);
++	err = mgtp_derive_key(at, at_len, node, strlen(node), k);
+@@ -1172,4 +1203,5 @@
+-		cred.access_token = base + at->val;
+-		cred.access_len = at->len;
+-		cred.refresh_token = base + rt->val;
+-		cred.refresh_len = rt->len;
++		memset(&cred, 0, sizeof(cred));
++		cred.access_token = at;
++		cred.access_len = at_len;
++		cred.refresh_token = rt;
++		cred.refresh_len = rt_len;
+@@ -1177 +1209,8 @@
+-		cred.flags = MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED;
++		cred.flags = MGLS_CRED_SETUP_COMPLETE | (wifi == NULL ? MGLS_CRED_WIFI_SKIPPED : 0u);
++		if (wifi != NULL) {
++			cred.ssid = wifi->ssid;
++			cred.ssid_len = wifi->ssid_len;
++			cred.password = wifi->password;
++			cred.password_len = wifi->password_len;
++			cred.wifi_supplied = true;
++		}
+@@ -1178,0 +1218 @@
++		mglsc_wipe(&cred, sizeof(cred));
+@@ -1198,0 +1239,297 @@
++/* GIGA target extension: the Wi-Fi of a provision_v2 with a nonempty ssid: ssid a string of 1..32 bytes (802.11),
++ * password absent, null or a string of 0..64 bytes (a 63-character passphrase or a 64-digit PSK; the board's
++ * wifi_validate() applies its own rules). Decoded by the JSON reader (no NUL inside: it refuses \u0000). */
++static bool wifi_fields(const char *base, const mgls_jfield_t *f, size_t n, struct wifi_set *out)
++{
++	const mgls_jfield_t *ssid = mgj_get(base, f, n, "ssid");
++	const mgls_jfield_t *pw = mgj_get(base, f, n, "password");
++
++	if (ssid == NULL || ssid->type != MGJ_STRING || ssid->len < 1 || ssid->len > 32) {
++		return false;
++	}
++	if (pw != NULL && pw->type != MGJ_NULL && (pw->type != MGJ_STRING || pw->len > 64)) {
++		return false;
++	}
++	out->ssid = base + ssid->val;
++	out->ssid_len = ssid->len;
++	out->password = pw != NULL && pw->type == MGJ_STRING ? base + pw->val : "";
++	out->password_len = pw != NULL && pw->type == MGJ_STRING ? pw->len : 0;
++	return true;
++}
++
++static void handle_provision(mgls_t *s, const char *base)
++{
++	mgls_workspace_t *ws = s->ws;
++	const mgls_jfield_t *f = ws->f;
++	const size_t n = ws->nfields;
++	const mgls_jfield_t *at = mgj_get(base, f, n, "access_token");
++	const mgls_jfield_t *rt = mgj_get(base, f, n, "refresh_token");
++	const char *tt = mgj_str(base, f, n, "token_type");
++	const bool token_only = absent_or_empty(base, f, n, "ssid") && absent_or_empty(base, f, n, "password");
++	struct wifi_set wifi = {NULL, 0, NULL, 0};
++	uint8_t gen;
++
++	if (at == NULL || at->type != MGJ_STRING || at->len == 0 || rt == NULL ||
++	    rt->type != MGJ_STRING || rt->len == 0 || tt == NULL || strcmp(tt, "device") != 0) {
++		(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
++		return;
++	}
++	if (!token_only) {
++		/* wifi "none": no Wi-Fi to join; nothing is stored. */
++		if (s->cfg->wifi_mode != MGLS_WIFI_OPTIONAL) {
++			(void)send_status(s, ST_WIFI_UNSUPPORTED, 0, AFTER_NONE);
++			return;
++		}
++		/* wifi "optional" (GIGA target extension): the Wi-Fi flow, on a set checked before anything changes. */
++		if (!wifi_fields(base, f, n, &wifi)) {
++			(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
++			return;
++		}
++		if (s->cfg->wifi_validate &&
++		    s->cfg->wifi_validate(s->cfg->ctx, wifi.ssid, wifi.ssid_len, wifi.password, wifi.password_len) != 0) {
++			LOG(s, "provision_v2: Wi-Fi refused by the platform");
++			(void)send_status(s, ST_MISSING_CREDENTIALS, 0, AFTER_NONE);
++			return;
++		}
++	}
++	/* link_pairing_mark_provisioning_active() */
++	if (s->phase == PH_READY) {
++		advance_gen(s);
++		s->phase = PH_PROVISIONING;
++		set_deadline(s, MGLS_PROVISIONING_MS);
++	}
++	if (s->phase != PH_PROVISIONING) {
++		s->disc_gen = s->gen;
++		(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_DISC0);
++		return;
++	}
++	gen = s->gen;
++	if (!pair_ok(s, base, at, rt)) {
++		provision_failed(s, ST_STORAGE, gen);
++		return;
++	}
++	resetup_ota_url(s, base); /* the Wi-Fi flow and token-only take no ota_url on a re-setup */
++	if (token_only) {
++		provision_commit(s, base + at->val, at->len, base + rt->val, rt->len, NULL, gen);
++		return;
++	}
++	if (ws->wifi_op == WOP_SCAN) { /* a scan still running for this session: its answer is no longer wanted */
++		ws->wifi_op = WOP_NONE;
++		if (s->cfg->wifi_cancel) {
++			s->cfg->wifi_cancel(s->cfg->ctx);
++		}
++	}
++	if (s->cfg->wifi_join == NULL) {
++		/* No join to report: the commit takes the Wi-Fi with the pair (no wifi_* status). */
++		provision_commit(s, base + at->val, at->len, base + rt->val, rt->len, &wifi, gen);
++		return;
++	}
++	if (s->cfg->wifi_join(s->cfg->ctx, true, wifi.ssid, wifi.ssid_len, wifi.password, wifi.password_len) !=
++	    MGLS_OK) {
++		LOG(s, "Wi-Fi join refused: wifi_failed");
++		(void)send_status(s, ST_WIFI_FAILED, gen, AFTER_NONE);
++		return;
++	}
++	/* The pair and the Wi-Fi wait for the join in the lent workspace (each within its checked bound): wifi_connected,
++	 * the commit and auth_ok follow from mgls_poll(); wifi_failed, a session end or MGLS_WIFI_JOIN_MS wipe them. */
++	{
++		char *p = ws->hold;
++
++		memcpy(p, base + at->val, at->len);
++		p += at->len;
++		*p++ = '\0';
++		memcpy(p, base + rt->val, rt->len);
++		p += rt->len;
++		*p++ = '\0';
++		memcpy(p, wifi.ssid, wifi.ssid_len);
++		p += wifi.ssid_len;
++		*p++ = '\0';
++		memcpy(p, wifi.password, wifi.password_len);
++		p[wifi.password_len] = '\0';
++		ws->hold_at = at->len;
++		ws->hold_rt = rt->len;
++		ws->hold_ssid = (uint8_t)wifi.ssid_len;
++		ws->hold_pw = (uint8_t)wifi.password_len;
++	}
++	ws->wifi_op = WOP_JOIN;
++	ws->wifi_gen = gen;
++	ws->wifi_until = s->now + MGLS_WIFI_JOIN_MS;
++	LOG(s, "Wi-Fi join queued");
++	(void)send_status(s, ST_WIFI_CONNECTING, gen, AFTER_NONE);
++}
++
++/* GIGA target extension: the held pair and Wi-Fi after their join, committed together. */
++static void wifi_commit(mgls_t *s)
++{
++	mgls_workspace_t *ws = s->ws;
++	const char *at = ws->hold;
++	const char *rt = at + ws->hold_at + 1;
++	struct wifi_set wifi;
++
++	ws->wifi_op = WOP_NONE;
++	wifi.ssid = rt + ws->hold_rt + 1;
++	wifi.ssid_len = ws->hold_ssid;
++	wifi.password = wifi.ssid + ws->hold_ssid + 1;
++	wifi.password_len = ws->hold_pw;
++	provision_commit(s, at, ws->hold_at, rt, ws->hold_rt, &wifi, ws->wifi_gen);
++	/* Key derivation can fail before the commit hook (and its completion receipt).
++	 * wifi_op is already NONE, so wifi_stop alone would leave the radio worker waiting. */
++	if (s->phase != PH_DONE && s->cfg->wifi_cancel) {
++		s->cfg->wifi_cancel(s->cfg->ctx);
++	}
++	if (s->ws == ws) {
++		wifi_stop(s);
++	}
++}
++
++/* GIGA target extension: a scan result the core forwards: a JSON array in UTF-8 (RFC 3629: no overlong form, no
++ * surrogate, nothing above U+10FFFF) without raw control characters. Its members are the platform's; the phone
++ * parses them. */
++static bool scan_json_ok(const char *p, size_t n)
++{
++	size_t i = 0;
++
++	if (n < 2 || n > MGLS_WIFI_SCAN_MAX || p[0] != '[' || p[n - 1] != ']') {
++		return false;
++	}
++	while (i < n) {
++		unsigned char c = (unsigned char)p[i];
++		size_t extra;
++		uint32_t cp;
++
++		if (c < 0x20 || c == 0x7F) {
++			return false;
++		}
++		if (c < 0x80) {
++			i++;
++			continue;
++		}
++		if (c >= 0xC2 && c <= 0xDF) {
++			extra = 1;
++			cp = c & 0x1Fu;
++		} else if (c >= 0xE0 && c <= 0xEF) {
++			extra = 2;
++			cp = c & 0x0Fu;
++		} else if (c >= 0xF0 && c <= 0xF4) {
++			extra = 3;
++			cp = c & 0x07u;
++		} else {
++			return false;
++		}
++		if (i + extra >= n) {
++			return false;
++		}
++		for (size_t k = 1; k <= extra; k++) {
++			unsigned char cc = (unsigned char)p[i + k];
++
++			if ((cc & 0xC0u) != 0x80u) {
++				return false;
++			}
++			cp = (cp << 6) | (cc & 0x3Fu);
++		}
++		if ((extra == 2 && (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu))) ||
++		    (extra == 3 && (cp < 0x10000u || cp > 0x10FFFFu))) {
++			return false;
++		}
++		i += extra + 1;
++	}
++	return true;
++}
++
++/* GIGA target extension: an encrypted wifi_scan_result with no networks. */
++static void send_scan_empty(mgls_t *s)
++{
++	send_encrypted_json(s, SCAN_EMPTY);
++}
++
++/* GIGA target extension: a confirmed session's wifi_scan. */
++static void handle_wifi_scan(mgls_t *s)
++{
++	mgls_workspace_t *ws = s->ws;
++
++	if (s->cfg->wifi_mode != MGLS_WIFI_OPTIONAL || s->cfg->wifi_scan == NULL) {
++		/* No Wi-Fi radio: an empty list (apps skip the scan for wifi "none"). */
++		send_scan_empty(s);
++		return;
++	}
++	if (ws->wifi_op == WOP_SCAN && ws->wifi_gen == s->gen) {
++		return; /* the scan already queued for this session answers */
++	}
++	if (ws->wifi_op != WOP_NONE || s->cfg->wifi_scan(s->cfg->ctx, true, NULL, 0) != MGLS_OK) {
++		send_scan_empty(s);
++		return;
++	}
++	ws->wifi_op = WOP_SCAN;
++	ws->wifi_gen = s->gen;
++	ws->wifi_until = s->now + MGLS_WIFI_SCAN_MS;
++}
++
++/* GIGA target extension: drives a queued scan, join or post-join commit from mgls_poll(), only while the TX path is
++ * idle (each step may queue a message) and only for the session that queued it. */
++static void wifi_poll(mgls_t *s)
++{
++	mgls_workspace_t *ws = s->ws;
++	int r;
++
++	if (ws == NULL || ws->wifi_op == WOP_NONE || ws->tx_kind != TXK_NONE || ws->tx_after == AFTER_ARM) {
++		return;
++	}
++	if (ws->wifi_gen != s->gen || !confirmed(s) || !(s->flags & F_CONNECTED)) {
++		wifi_stop(s); /* not this session's any more */
++		return;
++	}
++	switch (ws->wifi_op) {
++	case WOP_SCAN: {
++		uint8_t *pt = enc_pt(s);
++		const size_t pl = sizeof(SCAN_PREFIX) - 1;
++
++		memcpy(pt, SCAN_PREFIX, pl);
++		r = s->cfg->wifi_scan(s->cfg->ctx, false, (char *)&pt[pl], MGLS_WIFI_SCAN_MAX);
++		if (r == MGLS_AGAIN && !due(s->now, ws->wifi_until)) {
++			mglsc_wipe(pt, pl);
++			return;
++		}
++		ws->wifi_op = WOP_NONE;
++		if (r > 0 && (size_t)r <= MGLS_WIFI_SCAN_MAX && scan_json_ok((const char *)&pt[pl], (size_t)r)) {
++			pt[pl + (size_t)r] = '}';
++			(void)queue_record(s, pl + (size_t)r + 1, AFTER_NONE);
++			return;
++		}
++		mglsc_wipe(pt, pl + MGLS_WIFI_SCAN_MAX);
++		if (r == MGLS_AGAIN && s->cfg->wifi_cancel) {
++			s->cfg->wifi_cancel(s->cfg->ctx); /* timed out */
++		}
++		LOG1(s, "Wi-Fi scan: no usable result (%ld): empty list", r);
++		send_scan_empty(s);
++		return;
++	}
++	case WOP_JOIN:
++		r = s->cfg->wifi_join(s->cfg->ctx, false, NULL, 0, NULL, 0);
++		if (r == MGLS_AGAIN && !due(s->now, ws->wifi_until)) {
++			return;
++		}
++		if (r == MGLS_OK) {
++			LOG(s, "Wi-Fi joined");
++			ws->wifi_op = WOP_COMMIT;
++			(void)send_status(s, ST_WIFI_CONNECTED, ws->wifi_gen, AFTER_NONE);
++			return;
++		}
++		LOG1(s, "Wi-Fi join failed (%ld): wifi_failed", r);
++		if (r == MGLS_AGAIN) {
++			ws->wifi_op = WOP_NONE;
++			if (s->cfg->wifi_cancel) {
++				s->cfg->wifi_cancel(s->cfg->ctx); /* timed out */
++			}
++		}
++		wifi_stop(s); /* nothing stored; the session may try again */
++		(void)send_status(s, ST_WIFI_FAILED, s->gen, AFTER_NONE);
++		return;
++	case WOP_COMMIT:
++		wifi_commit(s);
++		return;
++	default:
++		ws->wifi_op = WOP_NONE;
++		return;
++	}
++}
++
+@@ -1238,0 +1576,2 @@
++	dyn[V_WIFI] = s->cfg->wifi_mode == MGLS_WIFI_OPTIONAL ? "optional" : "none";
++	dyn[V_BUILD] = s->cfg->build_sha ? s->cfg->build_sha : "";
+@@ -1283,0 +1623,5 @@
++		} else if (ws->wifi_op == WOP_JOIN || ws->wifi_op == WOP_COMMIT) {
++			/* GIGA target extension: a Wi-Fi join (and its commit) runs; nothing else on the session meanwhile
++			 * (the reference firmware's operation gate). */
++			mglsc_wipe(pt, pl);
++			(void)send_status(s, ST_IN_PROGRESS, 0, AFTER_NONE);
+@@ -1296,2 +1640 @@
+-		/* No Wi-Fi radio: an empty list (apps skip the scan for wifi "none"). */
+-		send_encrypted_json(s, "{\"type\":\"wifi_scan_result\",\"networks\":[]}");
++		handle_wifi_scan(s);
+@@ -1607,0 +1951 @@
++	wifi_poll(s); /* GIGA target extension */
+@@ -1629,0 +1974 @@
++			      ws->wifi_op == WOP_NONE && /* GIGA target extension: a scan or join polls */

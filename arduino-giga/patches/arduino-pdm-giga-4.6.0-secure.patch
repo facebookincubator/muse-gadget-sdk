@@ -1,0 +1,627 @@
+diff -ruN a/src/PDM.h b/src/PDM.h
+--- a/src/PDM.h	2026-11-29 21:41:31.517256126 -0800
++++ b/src/PDM.h	2026-11-29 22:41:52.266715405 -0800
+@@ -24,6 +24,25 @@
+ 
+ #include "utility/PDMDoubleBuffer.h"
+ 
++// GIGA isolated copy: per-session driver diagnostics (numbers only).
++struct PDMDiagnostics {
++  uint32_t halves;           // DMA half/full-transfer callbacks
++  uint32_t errors;           // HAL_DFSDM_FilterErrorCallback calls (all causes)
++  uint32_t regular_overruns; // DFSDM_FILTER_ERROR_REGULAR_OVERRUN
++  uint32_t injected_overruns;
++  uint32_t dma_transfer;     // DMA error with HAL_DMA_ERROR_TE (the HAL stops the stream)
++  uint32_t dma_fifo;         // HAL_DMA_ERROR_FE (stream keeps running)
++  uint32_t dma_direct_mode;  // HAL_DMA_ERROR_DME (stream keeps running)
++  uint32_t other;
++  uint32_t first_dfsdm_error, first_dma_error;  // HAL ErrorCode values of the first error
++  uint32_t first_halves;     // callbacks seen before the first error
++  uint32_t first_ndtr;       // DMA items left in the circular pass at the first error
++  uint32_t first_par, first_m0ar;  // DMA peripheral/memory addresses at the first error
++  uint32_t buffer_address;   // the raw DMA buffer (RecBuff)
++  bool first_stream_enabled; // DMA stream still enabled at the first error
++  bool fatal;                // the stream stopped: no more audio until end()/begin()
++};
++
+ class PDMClass
+ {
+ public:
+@@ -44,6 +63,10 @@
+   void setGain(int gain);
+   void setBufferSize(int bufferSize);
+   size_t getBufferSize();
++  // GIGA isolated copy: published blocks the reader had not drained before the
++  // next one replaced them (each loses one block of audio).
++  uint32_t overruns() const { return _overruns; }
++  void diagnostics(PDMDiagnostics& out);
+ 
+ // private:
+   void IrqHandler(bool halftranfer);
+@@ -60,6 +83,7 @@
+   int _init;
+ 
+   int _cutSamples;
++  volatile uint32_t _overruns;
+ 
+   PDMDoubleBuffer _doubleBuffer;
+ 
+diff -ruN a/src/STM32H747_dfsdm/audio.c b/src/STM32H747_dfsdm/audio.c
+--- a/src/STM32H747_dfsdm/audio.c	2026-11-29 21:41:31.517659665 -0800
++++ b/src/STM32H747_dfsdm/audio.c	2026-11-29 22:47:27.356828768 -0800
+@@ -11,6 +11,7 @@
+ #if defined(ARDUINO_NICLA_VISION) || defined(ARDUINO_GIGA)
+ 
+ #include <stdio.h>
++#include <string.h>
+ #include "stm32h7xx_hal.h"
+ #include "audio.h"
+ #include "stdbool.h"
+@@ -39,10 +40,19 @@
+ 
+ ALIGN_32BYTES(int32_t                      RecBuff[PDM_BUFFER_SIZE]);
+ 
++// GIGA isolated copy: diagnostics (numbers only) and fail-closed setup.
++volatile uint32_t g_pdm_aclk_hz = 0;       // DFSDM audio clock (SAI1 kernel clock) measured at init
++volatile uint32_t g_pdm_ckout_hz = 0;      // microphone clock actually configured
++volatile uint32_t g_pdm_hw_overruns = 0;   // HAL error callbacks since boot (all causes, monotonic; see g_pdm_diag)
++volatile pdm_diag_t g_pdm_diag;            // per-session, reset by py_audio_init()
++static volatile int msp_failed = 0;
++static volatile int dfsdm_powered = 0;  // the DFSDM1 clock/pins were set up by this driver
++
+ #define SaturaLH(N, L, H) (((N)<(L))?(L):(((N)>(H))?(H):(N)))
+ 
+ void PDMIrqHandler(bool halftranfer);
+ void PDMsetBufferSize(int size);
++size_t PDMgetBufferSize(void);  // stock code called it undeclared (implicit int)
+ 
+ 
+ void AUDIO_DFSDM1_DMA_IRQHandler(void)
+@@ -71,6 +81,7 @@
+         #ifdef CORE_CM7
+         SCB_InvalidateDCache_by_Addr((uint32_t*)&RecBuff[0],sizeof(RecBuff)/2);
+         #endif
++        g_pdm_diag.halves++;
+     }
+     PDMIrqHandler(true);
+ }
+@@ -91,6 +102,7 @@
+         #ifdef CORE_CM7
+         SCB_InvalidateDCache_by_Addr((uint32_t*)&RecBuff[PDM_BUFFER_SIZE/2],sizeof(RecBuff)/2);
+         #endif
++        g_pdm_diag.halves++;
+     }
+     PDMIrqHandler(false);
+ }
+@@ -151,7 +163,7 @@
+     HAL_DMA_DeInit(&hdma_dfsdm1_flt);
+     if (HAL_DMA_Init(&hdma_dfsdm1_flt) != HAL_OK)
+     {
+-      Error_Handler();
++      msp_failed = 1;  // stock code spun forever in Error_Handler(); fail closed instead
+     }
+ 
+     /* Several peripheral DMA handle pointers point to the same DMA handle.
+@@ -207,56 +219,25 @@
+ */
+ void HAL_DFSDM_FilterMspDeInit(DFSDM_Filter_HandleTypeDef* hdfsdm_filter)
+ {
+-  DFSDM1_Init-- ;
+-  if(DFSDM1_Init == 0)
+-    {
+-    /* Peripheral clock disable */
+-    if (HAL_RCC_DFSDM1_CLK_ENABLED > 0) {
+-      __HAL_RCC_DFSDM1_CLK_DISABLE();
+-      HAL_RCC_DFSDM1_CLK_ENABLED--;
+-    }
+-  
+-    /**DFSDM1 GPIO Configuration*/
+-    HAL_GPIO_DeInit(AUDIO_DFSDM1_CK_PORT, AUDIO_DFSDM1_CK_PIN);
+-    HAL_GPIO_DeInit(AUDIO_DFSDM1_D1_PORT, AUDIO_DFSDM1_D1_PIN);
+-
+-    /* DFSDM1 interrupt DeInit */
+-    HAL_NVIC_DisableIRQ(DFSDM1_FLT0_IRQn);
+-
+-    /* DFSDM1 DMA DeInit */
+-    HAL_DMA_DeInit(hdfsdm_filter->hdmaInj);
+-    HAL_DMA_DeInit(hdfsdm_filter->hdmaReg);
+-  }
+-
++  // GIGA isolated copy: nothing here. The stock counters never balanced
++  // (DFSDM1_Init was decremented but never incremented, so it wrapped and
++  // later teardown/setup was skipped); py_audio_deinit() now releases the
++  // DMA, pins, interrupts and clock once, in order.
++  (void)hdfsdm_filter;
+ }
+ 
+ /**
+-* @brief DFSDM_Channel MSP De-Initialization
+-* This function freeze the hardware resources used in this example
+-* @param hdfsdm_channel: DFSDM_Channel handle pointer
+-* @retval None
++* @brief DFSDM_Channel MSP De-Initialization (see HAL_DFSDM_FilterMspDeInit)
+ */
+ void HAL_DFSDM_ChannelMspDeInit(DFSDM_Channel_HandleTypeDef* hdfsdm_channel)
+ {
+-  DFSDM1_Init-- ;
+-  if(DFSDM1_Init == 0)
+-    {
+-    /* Peripheral clock disable */
+-    if (HAL_RCC_DFSDM1_CLK_ENABLED > 0) {
+-      __HAL_RCC_DFSDM1_CLK_DISABLE();
+-      HAL_RCC_DFSDM1_CLK_ENABLED--;
+-    }
+-  
+-    /**DFSDM1 GPIO Configuration*/
+-    HAL_GPIO_DeInit(AUDIO_DFSDM1_CK_PORT, AUDIO_DFSDM1_CK_PIN);
+-    HAL_GPIO_DeInit(AUDIO_DFSDM1_D1_PORT, AUDIO_DFSDM1_D1_PIN);
+-  }
+-
++  (void)hdfsdm_channel;
+ }
+ 
+ void dfsdm_init()
+ {
+     GPIO_InitTypeDef GPIO_InitStruct;
++    dfsdm_powered = 1;
+     AUDIO_DFSDM1_CLK_ENABLE();
+     AUDIO_DFSDM1_CK_CLK_ENABLE();
+     AUDIO_DFSDM1_D1_CLK_ENABLE();
+@@ -276,13 +257,13 @@
+     HAL_GPIO_Init(AUDIO_DFSDM1_D1_PORT, &GPIO_InitStruct);
+ }
+ 
+-static int DFSDM_Init(uint32_t frequency)
++static int DFSDM_Init(uint32_t frequency, uint32_t divider)
+ {
+     __HAL_DFSDM_CHANNEL_RESET_HANDLE_STATE(&hdfsdm1_channel);
+     hdfsdm1_channel.Instance                      = AUDIO_DFSDM;
+     hdfsdm1_channel.Init.OutputClock.Activation   = ENABLE;
+     hdfsdm1_channel.Init.OutputClock.Selection    = DFSDM_CHANNEL_OUTPUT_CLOCK_AUDIO;
+-    hdfsdm1_channel.Init.OutputClock.Divider      = AUDIO_DFSDM1_CLK_DIVIDER;  /* 2MHz */
++    hdfsdm1_channel.Init.OutputClock.Divider      = divider;  /* aclk / divider = 2 MHz, measured at init */
+     hdfsdm1_channel.Init.Input.Multiplexer        = DFSDM_CHANNEL_EXTERNAL_INPUTS;
+     hdfsdm1_channel.Init.Input.DataPacking        = DFSDM_CHANNEL_STANDARD_MODE;
+     hdfsdm1_channel.Init.Input.Pins               = DFSDM_CHANNEL_SAME_CHANNEL_PINS;
+@@ -310,7 +291,8 @@
+     hdfsdm1_filter.Init.FilterParam.SincOrder        = DFSDM_FILTER_FASTSINC_ORDER;
+     hdfsdm1_filter.Init.FilterParam.Oversampling     = 2000000/frequency; /* 2MHz/125 = 16kHz */
+     hdfsdm1_filter.Init.FilterParam.IntOversampling  = 1;
+-    if(HAL_OK != HAL_DFSDM_FilterInit(&hdfsdm1_filter))
++    msp_failed = 0;
++    if(HAL_OK != HAL_DFSDM_FilterInit(&hdfsdm1_filter) || msp_failed)
+     {
+         return 0;
+     }
+@@ -352,20 +334,54 @@
+ {
+     RCC_PeriphCLKInitTypeDef rcc_ex_clk_init_struct;
+ 
++    // Per-session diagnostics start from zero. g_pdm_hw_overruns stays
++    // monotonic (callers compare it with a value taken before begin()).
++    memset((void*)&g_pdm_diag, 0, sizeof(g_pdm_diag));
++    g_pdm_diag.buffer_address = (uint32_t)(uintptr_t)RecBuff;
++
++    if (channels != 1 || frequency == 0 || (2000000u % frequency) != 0) {
++        return 0;
++    }
++    // DMA1/DMA2 cannot reach the Cortex-M7 TCMs (ITCM 0x00000000-0x0000FFFF,
++    // DTCM 0x20000000-0x2001FFFF): a buffer there gives a DMA transfer error
++    // on the first request. Refuse instead.
++    if (g_pdm_diag.buffer_address < 0x00010000u ||
++        (g_pdm_diag.buffer_address >= 0x20000000u && g_pdm_diag.buffer_address < 0x20020000u)) {
++        return 0;
++    }
++    // Another driver already owns this DMA stream: refuse rather than share it.
++    if (AUDIO_DFSDM1_DMA_STREAM->CR & DMA_SxCR_EN) {
++        return 0;
++    }
++
+     HAL_RCCEx_GetPeriphCLKConfig(&rcc_ex_clk_init_struct);
+ 
++    // Only the DFSDM1 kernel-clock mux changes (no PLL or other peripheral).
+     rcc_ex_clk_init_struct.PeriphClockSelection = RCC_PERIPHCLK_DFSDM1;
+     rcc_ex_clk_init_struct.Dfsdm1ClockSelection = RCC_DFSDM1CLKSOURCE_D2PCLK1;
+ 
+     HAL_RCCEx_PeriphCLKConfig(&rcc_ex_clk_init_struct);
+ 
+-    dfsdm_init();
+-
+-    if (!DFSDM_Init(frequency)) {
++    // CKOUT is taken from the DFSDM audio clock (OutputClock.Selection AUDIO),
++    // which is the SAI1 kernel clock, not the PCLK1 kernel clock set above.
++    // Derive the divider from the running clock tree instead of assuming one:
++    // exactly 2 MHz (2 MHz / 125 = 16 kHz), or refuse.
++    uint32_t aclk = HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SAI1);
++    g_pdm_aclk_hz = aclk;
++    g_pdm_ckout_hz = 0;
++    uint32_t divider = (aclk + 1000000u) / 2000000u;  // nearest
++    if (aclk == 0 || divider < 2 || divider > 256) {
+         return 0;
+     }
++    uint32_t ckout = aclk / divider;
++    if (ckout < 1980000u || ckout > 2020000u) {
++        return 0;  // over 1 % from 2 MHz: the sample rate would be off as much
++    }
++    g_pdm_ckout_hz = ckout;
+ 
+-    if (channels != 1) {
++    dfsdm_init();
++
++    if (!DFSDM_Init(frequency, divider)) {
+         return 0;
+     }
+ 
+@@ -399,26 +415,44 @@
+ 
+ void py_audio_deinit()
+ {
+-    // Disable IRQs
++    // Interrupts off and cleared first, so no callback runs during teardown.
++    HAL_NVIC_DisableIRQ(AUDIO_DFSDM1_DMA_IRQ);
+     HAL_NVIC_DisableIRQ(DFSDM1_FLT0_IRQn);
+     HAL_NVIC_DisableIRQ(DFSDM1_FLT1_IRQn);
+-    HAL_NVIC_DisableIRQ(AUDIO_DFSDM1_DMA_IRQ);
+-
+-    if (hdfsdm1_channel.Instance != NULL) {
+-      HAL_DFSDM_ChannelDeInit(&hdfsdm1_channel);
+-      hdfsdm1_channel.Instance = NULL;
+-    }
++    HAL_NVIC_ClearPendingIRQ(AUDIO_DFSDM1_DMA_IRQ);
++    HAL_NVIC_ClearPendingIRQ(DFSDM1_FLT0_IRQn);
++    HAL_NVIC_ClearPendingIRQ(DFSDM1_FLT1_IRQn);
+ 
++    // Filter before channel (the channel's teardown may stop the clock the
++    // filter registers need); each only if it was set up.
+     if (hdfsdm1_filter.Instance != NULL) {
+-      //HAL_DFSDM_FilterRegularStop_DMA(&hdfsdm1_filter);
+       HAL_DFSDM_FilterDeInit(&hdfsdm1_filter);
+       hdfsdm1_filter.Instance = NULL;
+     }
+ 
++    if (hdfsdm1_channel.Instance != NULL) {
++      HAL_DFSDM_ChannelDeInit(&hdfsdm1_channel);
++      hdfsdm1_channel.Instance = NULL;
++    }
++
+     if (hdma_dfsdm1_flt.Instance != NULL) {
+       HAL_DMA_DeInit(&hdma_dfsdm1_flt);
+       hdma_dfsdm1_flt.Instance = NULL;
+     }
++    hdfsdm1_filter.hdmaReg = NULL;
++    hdfsdm1_filter.hdmaInj = NULL;
++
++    if (dfsdm_powered) {
++      // Stop the microphone clock whatever the HAL left (CKOUTDIV 0 disables
++      // CKOUT), release the pins, then gate the peripheral clock.
++      DFSDM1_Channel0->CHCFGR1 &= ~(DFSDM_CHCFGR1_DFSDMEN | DFSDM_CHCFGR1_CKOUTDIV);
++      HAL_GPIO_DeInit(AUDIO_DFSDM1_CK_PORT, AUDIO_DFSDM1_CK_PIN);
++      HAL_GPIO_DeInit(AUDIO_DFSDM1_D1_PORT, AUDIO_DFSDM1_D1_PIN);
++      __HAL_RCC_DFSDM1_CLK_DISABLE();
++      dfsdm_powered = 0;
++    }
++    DFSDM1_Init = 0;
++    HAL_RCC_DFSDM1_CLK_ENABLED = 0;
+ 
+     //free(g_pcmbuf);
+     xfer_status = 0;
+@@ -434,7 +468,8 @@
+         xfer_status &= ~(DMA_XFER_HALF);
+         
+         for (int i=0; i<PDM_BUFFER_SIZE/2; i++) {
+-            ((int16_t*)g_pcmbuf)[i]     = SaturaLH((RecBuff[i] >> attenuation), -32768, 32767);
++            // RDATAR[31:8] is the sample; [7:0] carry the channel/pending bits.
++            ((int16_t*)g_pcmbuf)[i]     = SaturaLH(((RecBuff[i] & ~0xFF) >> attenuation), -32768, 32767);
+         }
+     } else if ((xfer_status & DMA_XFER_FULL)) { // Check for transfer complete.
+         // Clear buffer state.
+@@ -442,11 +477,76 @@
+         
+         for(int i = 0; i < PDM_BUFFER_SIZE/2; i++)
+         {
+-            ((int16_t*)g_pcmbuf)[i]     = SaturaLH((RecBuff[PDM_BUFFER_SIZE/2 + i] >> attenuation), -32768, 32767);
++            ((int16_t*)g_pcmbuf)[i]     = SaturaLH(((RecBuff[PDM_BUFFER_SIZE/2 + i] & ~0xFF) >> attenuation), -32768, 32767);
+         }
+     }
+ }
+ 
++// Zero the raw DMA samples and write the zeros back to SRAM (D-cache clean),
++// so neither the cache nor a later DMA fill sees them. Call only after
++// py_audio_stop_streaming()/py_audio_deinit() (DMA stopped, IRQs off).
++void py_audio_wipe(void)
++{
++    volatile int32_t *p = RecBuff;
++    for (size_t i = 0; i < PDM_BUFFER_SIZE; i++) {
++        p[i] = 0;
++    }
++    #ifdef CORE_CM7
++    SCB_CleanDCache_by_Addr((uint32_t*)RecBuff, sizeof(RecBuff));
++    #endif
++    xfer_status = 0;
++}
++
++// Every DFSDM filter error (HAL weak callback), classified, never blocking.
++// Verified in the core's libmbed.a (stm32h7xx_hal_dfsdm.o / _dma.o, 4.6.0):
++// - Start_DMA never sets ROVRIE/JOVRIE, so in this driver the only caller is
++//   DFSDM_DMAError (filter ErrorCode = 3 = DMA).
++// - HAL_DMA_Start_IT enables TEIE, DMEIE, TCIE, HTIE; never FEIE, so FE
++//   cannot be reported.
++// - HAL_DMA_IRQHandler: TE disables the stream (fatal); DME leaves it
++//   running. hdma.ErrorCode is ORed and only cleared by the next Start_IT, so
++//   without the clear below every later half/full IRQ calls this again.
++void HAL_DFSDM_FilterErrorCallback(DFSDM_Filter_HandleTypeDef *hdfsdm_filter)
++{
++    if (hdfsdm_filter != &hdfsdm1_filter) {
++        return;
++    }
++    volatile pdm_diag_t *d = &g_pdm_diag;
++    const uint32_t code = hdfsdm_filter->ErrorCode;
++    const uint32_t dma = hdma_dfsdm1_flt.ErrorCode;
++    const uint32_t enabled = (AUDIO_DFSDM1_DMA_STREAM->CR & DMA_SxCR_EN) ? 1u : 0u;
++    g_pdm_hw_overruns++;
++    d->errors++;
++    if (code == DFSDM_FILTER_ERROR_REGULAR_OVERRUN) {
++        d->regular_overruns++;
++    } else if (code == DFSDM_FILTER_ERROR_INJECTED_OVERRUN) {
++        d->injected_overruns++;
++    } else if (code == DFSDM_FILTER_ERROR_DMA) {
++        if (dma & HAL_DMA_ERROR_TE)  d->dma_transfer++;
++        if (dma & HAL_DMA_ERROR_FE)  d->dma_fifo++;
++        if (dma & HAL_DMA_ERROR_DME) d->dma_direct_mode++;
++        if (!(dma & (HAL_DMA_ERROR_TE | HAL_DMA_ERROR_FE | HAL_DMA_ERROR_DME))) d->other++;
++    } else {
++        d->other++;
++    }
++    if (d->errors == 1) {
++        d->first_dfsdm_error = code;
++        d->first_dma_error = dma;
++        d->first_halves = d->halves;
++        d->first_ndtr = AUDIO_DFSDM1_DMA_STREAM->NDTR;
++        d->first_par = AUDIO_DFSDM1_DMA_STREAM->PAR;
++        d->first_m0ar = AUDIO_DFSDM1_DMA_STREAM->M0AR;
++        d->first_stream_enabled = enabled;
++    }
++    if ((code == DFSDM_FILTER_ERROR_DMA && (dma & HAL_DMA_ERROR_TE)) || !enabled) {
++        d->fatal = 1;  // no more audio from this session
++    }
++    // The HAL ORs DMA error bits and never clears them until the next start:
++    // clear both so each later callback is classified on its own.
++    hdma_dfsdm1_flt.ErrorCode = HAL_DMA_ERROR_NONE;
++    hdfsdm_filter->ErrorCode = DFSDM_FILTER_ERROR_NONE;
++}
++
+ int get_filter_state()
+ {
+     return HAL_DFSDM_FilterGetState(&hdfsdm1_filter);
+@@ -467,8 +567,11 @@
+ 
+ void py_audio_stop_streaming()
+ {
+-    // Stop DMA.
+-    HAL_DFSDM_FilterRegularStop_DMA(&hdfsdm1_filter);
++    // Stop DMA, only for a filter that was set up with its DMA (begin() may
++    // have failed before either existed).
++    if (hdfsdm1_filter.Instance != NULL && hdfsdm1_filter.hdmaReg != NULL) {
++        HAL_DFSDM_FilterRegularStop_DMA(&hdfsdm1_filter);
++    }
+ }
+ 
+ void Error_Handler(void)
+diff -ruN a/src/STM32H747_dfsdm/audio.h b/src/STM32H747_dfsdm/audio.h
+--- a/src/STM32H747_dfsdm/audio.h	2026-11-29 21:41:31.517561126 -0800
++++ b/src/STM32H747_dfsdm/audio.h	2026-11-29 22:41:52.266787193 -0800
+@@ -74,6 +74,14 @@
+ void audio_pendsv_callback(void);
+ int py_audio_start_streaming();
+ void py_audio_stop_streaming();
++void py_audio_wipe(void);
++extern volatile uint32_t g_pdm_aclk_hz, g_pdm_ckout_hz, g_pdm_hw_overruns;
++typedef struct {
++  uint32_t halves, errors, regular_overruns, injected_overruns, dma_transfer, dma_fifo, dma_direct_mode, other;
++  uint32_t first_dfsdm_error, first_dma_error, first_halves, first_ndtr, first_par, first_m0ar, buffer_address;
++  uint32_t first_stream_enabled, fatal;
++} pdm_diag_t;
++extern volatile pdm_diag_t g_pdm_diag;
+ int get_filter_state();
+ 
+ #endif
+diff -ruN a/src/STM32H747_dfsdm/PDM.cpp b/src/STM32H747_dfsdm/PDM.cpp
+--- a/src/STM32H747_dfsdm/PDM.cpp	2026-11-29 21:41:31.517616309 -0800
++++ b/src/STM32H747_dfsdm/PDM.cpp	2026-11-29 22:41:52.267131573 -0800
+@@ -28,8 +28,13 @@
+   #include "audio.h"
+ }
+ 
+-extern "C" uint16_t *g_pcmbuf;
++extern "C" volatile uint16_t *g_pcmbuf;
++extern "C" void py_audio_wipe(void);
+ static PDMClass *_instance = NULL;
++// One DMA half-transfer converts 256 samples per channel (audio.h PDM_BUFFER_SIZE / 2).
++#define HALF_TRANSFER_SIZE  (256*_channels)
++#define PUBLISH_UNIT        (512)   // bytes added to the write buffer per half transfer (mono)
++static int g_pcmbuf_size=0;
+ 
+ PDMClass::PDMClass(int dinPin, int clkPin, int pwrPin) :
+   _dinPin(dinPin),
+@@ -39,7 +44,8 @@
+   _gain(-1),
+   _channels(-1),
+   _samplerate(-1),
+-  _init(-1)
++  _init(-1),
++  _overruns(0)
+ {
+   _instance = this;
+ }
+@@ -53,6 +59,12 @@
+   if(_instance != this) {
+     return 0;
+   }
++  if (_init == 1) {
++    end();
++  }
++  if (channels != 1) {
++    return 0;  // the GIGA shield microphone is mono; audio.c supports one channel only
++  }
+ 
+   _channels = channels;
+   _samplerate = sampleRate;
+@@ -60,7 +72,26 @@
+   if (_gain == -1) {
+     _gain = 3;
+   }
++  py_audio_gain_set(_gain);  // stock begin() chose a default but never applied it
++
++  // Size the double buffer BEFORE taking a pointer into it: py_audio_init()
++  // would otherwise realloc() it under g_pcmbuf (default 512 < 1024 bytes).
++  // The ISR adds PUBLISH_UNIT bytes per half transfer, so the size must be a
++  // multiple of it or the second half overruns the buffer.
++  size_t size = _doubleBuffer.getSize();
++  if (size < 2 * PUBLISH_UNIT || size > 16 * PUBLISH_UNIT || (size % PUBLISH_UNIT) != 0) {
++    _doubleBuffer.setSize(2 * PUBLISH_UNIT);  // 1024 B: one block = 512 mono samples = 32 ms
++  } else {
++    _doubleBuffer.reset();
++  }
++  if (_doubleBuffer.getSize() < 2 * PUBLISH_UNIT || _doubleBuffer.data() == NULL) {
++    return 0;  // no memory: nothing started, no pointer handed to the ISR
++  }
+ 
++  // data() is the buffer reads come from; after swap(0) it is the other one,
++  // so g_pcmbuf (the ISR's write target) is never the buffer being read.
++  g_pcmbuf_size = 0;
++  _overruns = 0;
+   g_pcmbuf = (uint16_t*)_doubleBuffer.data();
+   _doubleBuffer.swap(0);
+ 
+@@ -70,27 +101,60 @@
+       return 1;
+     }
+   }
++  end();  // fail closed: nothing left running or allocated half-way
+   return 0;
+ }
+ 
+ void PDMClass::end()
+ {
+   py_audio_stop_streaming();
+-  py_audio_deinit();
++  py_audio_deinit();   // IRQs off and DMA stopped before the wipe below
++  py_audio_wipe();     // raw DMA samples (RecBuff), zeroed and cache-cleaned
++  _doubleBuffer.reset();  // both PCM buffers zeroed, nothing left to read
++  g_pcmbuf_size = 0;
++  _init = 0;
+ }
+ 
++// The ISR swaps the buffers; take each read as one snapshot against it.
+ int PDMClass::available()
+ {
++  core_util_critical_section_enter();
+   size_t avail = _doubleBuffer.available();
++  core_util_critical_section_exit();
+   return avail;
+ }
+ 
+ int PDMClass::read(void* buffer, size_t size)
+ {
++  core_util_critical_section_enter();  // <= one buffer (1 KiB) copied: a few microseconds
+   int read = _doubleBuffer.read(buffer, size);
++  core_util_critical_section_exit();
+   return read;
+ }
+ 
++void PDMClass::diagnostics(PDMDiagnostics& out)
++{
++  core_util_critical_section_enter();
++  out.halves = g_pdm_diag.halves;
++  out.errors = g_pdm_diag.errors;
++  out.regular_overruns = g_pdm_diag.regular_overruns;
++  out.injected_overruns = g_pdm_diag.injected_overruns;
++  out.dma_transfer = g_pdm_diag.dma_transfer;
++  out.dma_fifo = g_pdm_diag.dma_fifo;
++  out.dma_direct_mode = g_pdm_diag.dma_direct_mode;
++  out.other = g_pdm_diag.other;
++  out.first_dfsdm_error = g_pdm_diag.first_dfsdm_error;
++  out.first_dma_error = g_pdm_diag.first_dma_error;
++  out.first_halves = g_pdm_diag.first_halves;
++  out.first_ndtr = g_pdm_diag.first_ndtr;
++  out.first_par = g_pdm_diag.first_par;
++  out.first_m0ar = g_pdm_diag.first_m0ar;
++  out.buffer_address = g_pdm_diag.buffer_address;
++  out.first_stream_enabled = g_pdm_diag.first_stream_enabled != 0;
++  out.fatal = g_pdm_diag.fatal != 0;
++  core_util_critical_section_exit();
++}
++
+ void PDMClass::onReceive(void(*function)(void))
+ {
+   _onReceive = function;
+@@ -107,6 +171,9 @@
+ 
+ void PDMClass::setBufferSize(int bufferSize)
+ {
++  if (_init == 1) {
++    return;  // never realloc() the buffers under a running DMA/ISR
++  }
+   _doubleBuffer.setSize(bufferSize);
+ }
+ 
+@@ -115,19 +182,23 @@
+   return _doubleBuffer.getSize();
+ }
+ 
+-#define HALF_TRANSFER_SIZE  (256*_channels)
+-static int g_pcmbuf_size=0;
+-
+ void PDMClass::IrqHandler(bool halftranfer)
+ {
+-  if (g_pcmbuf_size < _doubleBuffer.getSize()) {
++  if (g_pcmbuf != NULL && g_pcmbuf_size < (int)_doubleBuffer.getSize()) {
+     audio_pendsv_callback();
+     g_pcmbuf += (HALF_TRANSFER_SIZE);
+     g_pcmbuf_size += HALF_TRANSFER_SIZE*2;
+ 
+-    if(g_pcmbuf_size == _doubleBuffer.getSize()) {
++    if(g_pcmbuf_size == (int)_doubleBuffer.getSize()) {
++      // Before the swap, data() is the buffer the reader had: it becomes the
++      // next write target. (Stock code re-read data() after the swap and kept
++      // writing into the block it had just published.)
++      void *next = _doubleBuffer.data();
++      if (_doubleBuffer.available()) {
++        _overruns = _overruns + 1;  // the reader had not drained the previous block
++      }
+       _doubleBuffer.swap(g_pcmbuf_size);
+-      g_pcmbuf = (uint16_t*)_doubleBuffer.data();
++      g_pcmbuf = (uint16_t*)next;
+       g_pcmbuf_size = 0;
+       if (_onReceive) {
+         _onReceive();
+diff -ruN a/src/utility/PDMDoubleBuffer.cpp b/src/utility/PDMDoubleBuffer.cpp
+--- a/src/utility/PDMDoubleBuffer.cpp	2026-11-29 21:41:31.517760426 -0800
++++ b/src/utility/PDMDoubleBuffer.cpp	2026-11-29 21:48:26.969571856 -0800
+@@ -44,11 +44,21 @@
+ 
+ void PDMDoubleBuffer::reset()
+ {
+-  _buffer[0] = (uint8_t*)realloc(_buffer[0], _size);
+-  _buffer[1] = (uint8_t*)realloc(_buffer[1], _size);
+-
+-  memset(_buffer[0], 0x00, _size);
+-  memset(_buffer[1], 0x00, _size);
++  // GIGA isolated copy: an allocation failure leaves no buffer and size 0
++  // (callers check getSize()); stock code memset() a NULL pointer.
++  uint8_t* b0 = (uint8_t*)realloc(_buffer[0], _size);
++  if (b0) _buffer[0] = b0;
++  uint8_t* b1 = b0 ? (uint8_t*)realloc(_buffer[1], _size) : NULL;
++  if (b1) _buffer[1] = b1;
++  if (_size <= 0 || !b0 || !b1) {
++    free(_buffer[0]);
++    free(_buffer[1]);
++    _buffer[0] = _buffer[1] = NULL;
++    _size = 0;
++  } else {
++    memset(_buffer[0], 0x00, _size);
++    memset(_buffer[1], 0x00, _size);
++  }
+ 
+   _index = 0;
+   _length[0] = 0;

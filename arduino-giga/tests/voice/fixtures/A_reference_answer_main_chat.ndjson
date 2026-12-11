@@ -1,0 +1,7 @@
+{"type": "event", "event": "message.user", "payload": {"session_id": "main", "role": "user", "text": "what time is it\n[file:audio/wav note]", "message_id": "u1"}}
+{"type": "event", "event": "agent.status", "payload": {"session_id": "main", "activity_code": "thinking"}}
+{"type": "event", "event": "delta.message_start", "payload": {"session_id": "main", "message_id": "r1"}}
+{"type": "event", "event": "delta.text_append", "payload": {"session_id": "main", "text": "It's 3:27", "message_id": "r1", "parent_message_id": "r1"}}
+{"type": "event", "event": "delta.text_append", "payload": {"session_id": "main", "text": " PM", "message_id": "r1", "parent_message_id": "r1"}}
+{"type": "event", "event": "delta.message_done", "payload": {"session_id": "main", "display_text": "It's 3:27 PM", "message_id": "r1"}}
+{"type": "event", "event": "task.status", "payload": {"session_id": "main", "status": "completed"}}

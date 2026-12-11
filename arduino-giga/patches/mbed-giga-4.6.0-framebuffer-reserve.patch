@@ -1,0 +1,20 @@
+--- a/libraries/Arduino_H7_Video/src/Arduino_H7_Video.cpp
++++ b/libraries/Arduino_H7_Video/src/Arduino_H7_Video.cpp
+@@ -89,9 +89,15 @@
+   textFont(Font_5x7);
+ #endif
+ 
+-#if defined(ARDUINO_GIGA) 
+-  /* Configure SDRAM */
++#if defined(ARDUINO_GIGA)
++  /* The Muse GIGA target fixes the native panel at 480x800 RGB565. The
++   * controller is initialized below, so dsi_getFramebufferEnd() still uses
++   * the generic 1280x1024 defaults here. Reserve only the two real frames. */
++#if defined(MG_GIGA_FIXED_480_800_FRAMEBUFFERS)
++  SDRAM.begin(SDRAM_START_ADDRESS + 2u * 480u * 800u * sizeof(uint16_t));
++#else
+   SDRAM.begin(dsi_getFramebufferEnd());
++#endif
+ #endif
+ 
+   /* Video controller/bridge init */
