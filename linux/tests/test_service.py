@@ -1391,7 +1391,7 @@ def test_a_stalled_state_directory_doesn_t_hold_up_other_commands(tmp_path, monk
     real_load, stalled, unstall = config.load_json, threading.Event(), threading.Event()
 
     def stalls(name, *args, **kwargs):
-        if name == config.PAIRING_FILE and threading.current_thread() is writer:
+        if name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-owner-check":
             stalled.set()
             unstall.wait(20)
         return real_load(name, *args, **kwargs)
@@ -1837,6 +1837,34 @@ def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp
         reader.join(10)
     assert served > 10   # the loop kept serving while the rotation waited
     assert rotated and rotated["access_token"] == "new"
+
+
+def test_a_stalled_pairing_read_in_the_owner_check_doesn_t_hold_up_the_write_s_thread(tmp_path, monkeypatch):
+    # The write is refused within the bound, so its worker thread returns and
+    # the service can stop (asyncio.run joins its executor's threads).
+    import threading
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load, unstall = config.load_json, threading.Event()
+
+    def stalls(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-owner-check":
+            unstall.wait(20)
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", stalls)
+    monkeypatch.setattr(service_module, "OWNER_CHECK_S", 0.3)
+    results = []
+    writer = threading.Thread(target=lambda: results.append(callback(
+        "file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})))
+    writer.start()
+    try:
+        writer.join(5)
+        assert not writer.is_alive() and results and not results[0]["ok"]
+    finally:
+        unstall.set()
+        writer.join(20)
 
 
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):

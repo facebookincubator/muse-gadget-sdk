@@ -762,9 +762,10 @@ def test_a_target_directory_switched_for_a_moment_lets_the_write_go_on(tmp_path,
     assert (real / "f").read_bytes() == b"contentscontents"
 
 
-def test_a_collision_stays_a_refusal_whatever_links_the_file_has(tmp_path, monkeypatch):
+def test_a_collision_with_another_link_to_the_file_is_never_complete(tmp_path, monkeypatch):
     # A same-account backup links the staging file while it is published,
-    # and the destination already exists: refused, not complete.
+    # and the destination already exists: not complete; with that second
+    # name it can't be told from a link that took and was moved.
     target = tmp_path / "taken"
     target.write_bytes(b"original")
     real_link = os.link
@@ -773,7 +774,7 @@ def test_a_collision_stays_a_refusal_whatever_links_the_file_has(tmp_path, monke
         real_link(src, str(tmp_path / "backup"), src_dir_fd=src_dir_fd, follow_symlinks=False)
         return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
     monkeypatch.setattr(fileops.os, "link", backup_then_link)
-    with pytest.raises(fileops.FileOpError, match="exists"):
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
         fileops.write(request_for(target))
     assert target.read_bytes() == b"original"
 
@@ -1424,6 +1425,51 @@ def test_a_mode_that_can_t_be_read_never_widens_a_private_file(tmp_path, monkeyp
     monkeypatch.setattr(fileops.os, "stat", real_stat)
     assert fileops.write(request_for(target, overwrite=True))["complete"]
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_without_overwrite_an_existing_private_target_keeps_the_refused_file_private(tmp_path, monkeypatch,
+                                                                                     umask022):
+    target = tmp_path / "secret"
+    target.write_bytes(b"theirs")
+    target.chmod(0o600)
+    real_link, at_link = os.link, []
+
+    def link(src, dst, *args, src_dir_fd=None, **kwargs):
+        at_link.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_mode))
+        return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", link)
+    with pytest.raises(fileops.FileOpError, match="exists"):
+        fileops.write(request_for(target))
+    assert at_link == [0o600] and target.read_bytes() == b"theirs" and not leftovers(tmp_path)
+
+
+def test_a_replayed_link_a_consumer_moved_at_once_can_t_be_told_and_keeps_its_mode(tmp_path, monkeypatch,
+                                                                                  umask022):
+    target, taken = tmp_path / "new", tmp_path / "taken"
+    real_link = os.link
+
+    def linked_moved_then_replayed(*args, **kwargs):   # the reply was lost and the retry saw the name taken
+        real_link(*args, **kwargs)
+        os.rename(target, taken)
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+    monkeypatch.setattr(fileops.os, "link", linked_moved_then_replayed)
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+        fileops.write(request_for(target))
+    assert taken.read_bytes() == b"contents" and stat.S_IMODE(taken.stat().st_mode) == 0o644
+
+
+def test_the_alias_check_never_looks_up_a_name_that_can_t_be_this_one_s(tmp_path, monkeypatch):
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat, looked = os.stat, []
+
+    def stat_(path, *args, **kwargs):
+        looked.append(path)
+        if path == "archive":   # a stalled lookup
+            raise AssertionError("looked up an unrelated name")
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "stat", stat_)
+    result = fileops.write({**request_for(tmp_path / "photo"), fileops.VARIANTS: [[here, "archive"]]})
+    assert result["complete"] and "archive" not in looked
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

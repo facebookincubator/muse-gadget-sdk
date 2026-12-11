@@ -31,6 +31,7 @@ import os
 import re
 import signal
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -59,6 +60,7 @@ MAX_LOCAL_REQUEST = 4 * 1024 * 1024  # room for a 2 MiB image in base64
 MAX_WAIT_S = 600
 REPLY_POLL_S = 0.5
 CLEANUP_S = 2.0
+OWNER_CHECK_S = 5.0   # at most, for a write's owner check to read the pairing (a stalled mount refuses it)
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -345,12 +347,23 @@ class Service:
         again, so a token rotation is never taken for a change."""
         if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
             return True
+        snapshot = []
+
+        def read():   # in a thread of its own: a stalled mount holds up only that thread
+            try:
+                with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
+                    snapshot.append((*_pairing_state(), self._pairing_seen))
+            except OSError:   # held elsewhere: can't tell now
+                pass
+        reader = threading.Thread(target=read, name="musegadget-owner-check", daemon=True)
         try:
-            with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
-                state, pairing = _pairing_state()
-                seen = self._pairing_seen
-        except OSError:   # held elsewhere: can't tell now, refused to be sent again
+            reader.start()
+        except RuntimeError:
             return False
+        reader.join(OWNER_CHECK_S)
+        if not snapshot:   # stalled, or the lock held: refused, to be sent again
+            return False
+        state, pairing, seen = snapshot[0]
         if state == UNCLEAR:   # refused for now, the write kept
             return False
         if pairing == seen:

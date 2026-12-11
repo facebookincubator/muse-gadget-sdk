@@ -460,10 +460,10 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
     try:
         if not isinstance(variants, list):
             return {}
-        names = [item[1] for item in variants
+        names = [item[1] for item in variants   # only names that can be this one's: nothing else is looked up
                  if isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
                  and isinstance(item[1], str) and item[1] not in ("", ".", "..", tail)
-                 and "/" not in item[1] and "\0" not in item[1]]
+                 and "/" not in item[1] and "\0" not in item[1] and caseless(item[1]) == caseless(tail)]
         if not names:
             return {}
         try:
@@ -618,35 +618,35 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     such as 0600 or 0755, but not its setuid, setgid or sticky bits; anything
     else at the name (another account's file, a FIFO, a device) or a symlink's
     regular target caps the default with its bits (a target that can't be
-    looked at, owner-only); a directory is refused. A
-    new file gets 0644, less the umask, but only where nothing is at the
-    name: any other error looking at it rolls the chunk back to be sent
-    again, rather than widening its mode."""
+    looked at, owner-only); a directory is refused. Without overwrite too,
+    as main did: what is there (the publication will be refused) bounds the
+    mode the file has for that moment. A new file gets 0644, less the umask,
+    but only where nothing is at the name: any other error looking at it
+    rolls the chunk back to be sent again, rather than widening its mode."""
     umask = os.umask(0)
     os.umask(umask)
     mode = 0o644 & ~umask
-    if request.get("overwrite", True):   # without overwrite, nothing is there to keep
-        try:
-            replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
-            if stat.S_ISDIR(replaced.st_mode):   # refused before the file takes any mode
-                raise FileOpError("the path is a directory")
-            if not stat.S_ISLNK(replaced.st_mode):   # this account's own file keeps its bits; anything else caps
-                bits = stat.S_IMODE(replaced.st_mode) & 0o777
-                mode = bits if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid() else mode & bits
-            else:   # replaced itself; a regular target caps the default
-                try:
-                    target = os.stat(tail, dir_fd=parent)
-                except (FileNotFoundError, NotADirectoryError):   # dangling: nothing to keep
-                    pass
-                except OSError as exc:   # a loop or a closed directory: no target it can be told from
-                    if exc.errno in _MAY_PASS:
-                        raise
-                    mode &= 0o700
-                else:
-                    if stat.S_ISREG(target.st_mode):
-                        mode &= stat.S_IMODE(target.st_mode)
-        except FileNotFoundError:   # nothing there: a new file
-            pass
+    try:
+        replaced = os.stat(tail, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISDIR(replaced.st_mode) and request.get("overwrite", True):   # refused before any mode
+            raise FileOpError("the path is a directory")
+        if not stat.S_ISLNK(replaced.st_mode):   # this account's own file keeps its bits; anything else caps
+            bits = stat.S_IMODE(replaced.st_mode) & 0o777
+            mode = bits if stat.S_ISREG(replaced.st_mode) and replaced.st_uid == os.geteuid() else mode & bits
+        else:   # replaced itself; a regular target caps the default
+            try:
+                target = os.stat(tail, dir_fd=parent)
+            except (FileNotFoundError, NotADirectoryError):   # dangling: nothing to keep
+                pass
+            except OSError as exc:   # a loop or a closed directory: no target it can be told from
+                if exc.errno in _MAY_PASS:
+                    raise
+                mode &= 0o700
+            else:
+                if stat.S_ISREG(target.st_mode):
+                    mode &= stat.S_IMODE(target.st_mode)
+    except FileNotFoundError:   # nothing there: a new file
+        pass
     return mode
 
 
@@ -698,7 +698,11 @@ def _publish(request: dict, parent: int, directory: int, tail: str, name: str, f
         same = _same(parent, tail, fd)
         if same:   # a replayed link whose first reply was lost: it is the write's
             return
-        if same is None:
+        try:   # another name for it: maybe the link took and a consumer moved it
+            linked = same is None or os.fstat(fd).st_nlink > 1
+        except OSError:
+            linked = True
+        if linked:
             raise _Unsure from None
         raise FileOpError("file exists and overwrite is false") from None
 
