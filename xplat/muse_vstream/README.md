@@ -21,7 +21,12 @@ Data writes, the Wi-Fi video stream): the bytes a transport receives go into
 a ring, and the decoder takes them out one frame at a time, resyncing after
 lost bytes. The frame format is in
 [`protocols/VIDEO.md`](../../protocols/VIDEO.md). One producer and one
-consumer, no lock between them, no platform code.
+consumer, no lock between them, no platform code. A restart doesn't wait for
+the consumer: `muse_vstream_start()` hands the old stream's unread bytes back
+to the producer at once, so a frame that `muse_vstream_pop()` is copying out
+then can come out with the old frame's header and some of the new stream's
+bytes. A transport that needs every frame whole restarts a stream only once
+its consumer is out of `pop()`.
 
 The ESP32 SDK builds it (`esp32/components/muse_vstream`), and its host tests
 run it (`test_mg_ble`, `test_muse_video`, `test_video_*` in `esp32/tests`).

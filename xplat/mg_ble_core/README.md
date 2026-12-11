@@ -76,8 +76,13 @@ A platform supplies:
   once with `mg_proto_init()` (it allocates state it never frees) and reused
   for every connection, `mg_proto_connect()` when a client's link comes up
   and `mg_proto_disconnect()` when it ends, as `mg_ble.c` does; its
-  `mg_proto_ops_t`, `mono_ms` included (a 64-bit millisecond clock that
-  never goes back: the press window reads it); what `mg_voice.c` calls (the
+  `mg_proto_ops_t` with both its clocks: `now_ms`, milliseconds in 32 bits
+  (wrapping), which the core's timers read (the held turn's move to the clip
+  queue, the output's staleness, the proof's answer time, the call's tail and
+  the rest), and `mono_ms`, the same clock in 64 bits that never goes back,
+  which the press window reads (left NULL, it falls back to `now_ms`; with
+  neither, those timers never run out and a press never expires); what
+  `mg_voice.c` calls (the
   functions in `src/mg_ble_priv.h`: the lock, the protocol and queue
   instances, the clocks, the worker and playback wake-ups, haptics; and
   `mg_ble_link_activity`, `mg_ble_link_turn` and `mg_ble_link_action` in
@@ -100,8 +105,7 @@ and update gates off, as the host tests run them. A shipped build sets, as
 - `mg_proto_config_t`'s `output_proof`, `press_gate` and `proof_inputs`
   true;
 - `mg_proto_ops_t`'s `proof_key`, `proof_clear`, `set_up` and `random`, with
-  `random` drawing from a CSPRNG, and `mono_ms` (with neither it nor
-  `now_ms`, a press never expires);
+  `random` drawing from a CSPRNG, and both clocks, `now_ms` and `mono_ms`;
 - `mg_proto_press()` called only for presses the device itself detected;
 - in the SMP core, `mg_smp_platform_t`'s `may_change`, `may_upload` and
   `refusal_rc`, over a backend that refuses another board's image before
