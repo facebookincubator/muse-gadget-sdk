@@ -41,20 +41,16 @@ Every decision ──► hash-chained ledger (JSONL)
 The `musegadget` package exposes the seam a gadget needs (see "Building a
 gadget" in `linux/AGENTS.md`): subclass `service.Service` and override
 `run_command(name, params, timeout_ms)`, which handles each command from
-Muse and by default calls the `Executor`. `GuardedService` overrides only
-that method:
+Muse and by default calls the `Executor`. `GuardedService`
+(`service.py`) overrides only that method, and runs Layer 1 as the
+executor's account. To use the guard from your own code, use it rather than
+calling `Guard.check` yourself:
 
 ```python
-class GuardedService(Service):
-    guard: Guard | None = None
+from command_guard.guard import build_guard
+from command_guard.service import GuardedService
 
-    def run_command(self, name, params, timeout_ms=None):
-        if self.guard is None:
-            return super().run_command(name, params, timeout_ms)
-        decision = self.guard.check(name, params or {})
-        if decision.action != "allow":
-            return error(f"guard: {decision.action}: {decision.reason}")
-        return super().run_command(name, params, timeout_ms)
+service = GuardedService(identity, executor, guard=build_guard(home=executor.account.home))
 ```
 
 Because the guard lives entirely in this example and plugs in by
@@ -73,18 +69,58 @@ package installs, read-only commands. Configured by `policy.json` (JSON
 rather than YAML so the guard needs no dependency beyond the standard
 library).
 
-The command line is **fully tokenised** with an operator-aware `shlex`
-lexer (operators such as `|`, `&&`, `;` and redirections are real tokens),
-not matched as a raw string, and every argument of every sub-command is
-examined. Every path-looking argument is **resolved against the call's
-working directory** (and `~` against the account home) and normalised
-before it is matched, so a relative path or a `..` traversal cannot slip a
-sensitive target past the rules. The command length is **capped before any
-matching runs**. The default is `confirm`, and a shell command is `allow`ed
-**only** when the validator can account for the whole command line — one
-simple sub-command with no operators, redirections or substitutions, whose
-first word is on the read-only allowlist. Anything else is at most
-`confirm`; the guard never fails open to `allow`.
+A shell command is **allowed only when it is a literal command line** the
+guard can read without modelling the shell:
+
+- every character is a letter, a digit, a space or one of `._/@%+,:=-`, so
+  nothing the shell interprets is there (quotes, `\`, `#`, `~`, `*`, `?`,
+  `[`, `$`, backticks, `|`, `;`, `&`, `<`, `>`, braces, `!`, tabs,
+  newlines, anything outside ASCII);
+- the first word is the bare name of a command in `policy.LITERAL_COMMANDS`
+  (`ls`, `cat`, `head`, `tail`, `wc`, `stat`, `df`, `free`, `uptime`,
+  `date`, `pwd`, `whoami`, `hostname`, `uname`, `lsblk`, `ps`, `mount`,
+  `echo`, and `systemctl` with a read-only subcommand and unit names);
+- each flag is one the table lists for that command, exactly: no
+  abbreviations, no attached values, no combined short flags but those
+  listed (`ls -la`), and a value only where the table gives its form
+  (`head -n 5`);
+- each operand is a path that exists and is outside the sensitive paths,
+  followed as the kernel follows it (each link as it is reached, then
+  `..`), from a working directory that is absolute and plain. A path the
+  guard can't follow to the end (it doesn't exist, a directory can't be
+  searched, a link names the opening process such as `/proc/self/...` or
+  `/dev/stdin`) is never allowed. Commands that set something with an
+  operand (`date`, `hostname`, `mount`) take none.
+
+Anything else is at most `confirm`. Commands that walk or search a tree
+(`find`, `grep`, `du`, `tar`, `rsync`) are always `confirm`: what they read
+depends on everything below where they start. `policy.json`'s
+`readonly_commands` can narrow the table but not add to it, since the guard
+doesn't know another command's flags.
+
+The **block rules** are a deny-list on top: they look at every word of every
+sub-command (after an operator-aware `shlex` split), with `~` expanded and
+links followed, and block sudo, destructive commands, sensitive paths
+(including a glob that could match one by its names) and writes into system
+paths. A command they miss is still never allowed. The command length is
+**capped before any matching runs**.
+
+`GuardedService` runs Layer 1 as the account its executor runs commands as
+(`service.AccountEvaluator`: a child process running Python isolated, on the
+policy code the service read when it started), so the guard follows paths
+with that account's permissions: it sees what the command would see, and its
+answers say nothing about files that account can't reach. The service runs
+as root (it switches to that account) or as that account itself; as any other
+account it won't start. As root, it also won't start when that account could
+change the guard's code, the musegadget package, the Python running them or
+the policy file: one `file.write` would undo the guard. For the Python and the
+policy file, that means the name as given, each link on the way, the file they
+lead to and every directory above them. Install them where it can't write, as
+`install.sh` installs musegadget under `/opt/musegadget`. Run as that account
+itself, the service skips this check and logs a warning: the account could
+change those files anyway. The guard sees the file system as it is when the
+command arrives: a file another local account moves into place before the
+command runs is not seen.
 
 **Layer 2 — scope (`scope.py`).** Content shields ask "is this command
 dangerous?". A scope check asks "the user asked for X; is this call more
@@ -138,19 +174,20 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | Case | Decision |
 |---|---|
 | `device.health` | allow |
-| Read-only shell (`ls`, `df`, `du`, `cat` on non-sensitive paths, `head`, `systemctl status`, …), a single simple command only | allow |
+| A literal command line from the table (`ls -la`, `df -h`, `cat notes.txt`, `head -n 5 log.txt`, `systemctl status musegadget`, `mount` with no arguments, …) on existing, non-sensitive paths | allow |
 | `file.read` on a non-sensitive path; a single `file.write` inside the account home | allow |
 | `sudo …` in `system.run` | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` | block |
 | `curl … \| sh`, `wget … \| bash` | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow` (after resolving the path, including a glob that could match one, or a command run from inside one) | block |
+| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow` (after following the path, including a glob that could match one, or a command run from inside one) | block |
 | `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |
 | `find` with `-exec`, `-ok`, `-delete` or `-fprint`/`-fls` | confirm |
-| A read-only command combined with operators, redirections or substitutions the guard cannot fully validate | confirm |
+| `find`, `grep`, `du`, `tar`, `rsync` | confirm |
+| Any character the shell interprets (quotes, `\`, `#`, `~`, globs, `$`, operators, redirections, …), a flag or operand the table doesn't list, a path that doesn't exist or can't be followed, or a working directory that isn't absolute and plain | confirm |
 | A destructive target that is not, or strictly contains, the path named in the request (Layer 2) | confirm / block |
-| Any other shell command not on the read-only allowlist | confirm (configurable: `default_shell_action`) |
+| Any other literal shell command | confirm (configurable: `default_shell_action`) |
 | Owner drop-in commands from `commands.d` | allow (the owner configured them) |
 
 Customise by editing a copy of `policy.json` and pointing
@@ -171,8 +208,11 @@ sudo PYTHONPATH=linux/examples \
 ```
 
 Both environment paths are optional (defaults: the `policy.json` next to the
-package, and `/var/lib/musegadget-guard/ledger.jsonl`). To use the guard
-from your own code:
+package, and `/var/lib/musegadget-guard/ledger.jsonl`). With no
+`MUSEGADGET_GUARD_POLICY` and no `policy.json` there, the guard uses its
+built-in policy. A `MUSEGADGET_GUARD_POLICY` that names a missing file stops
+the service with an error: the built-in policy never replaces yours. To use
+the guard from your own code:
 
 ```python
 from command_guard.service import GuardedService

@@ -46,7 +46,7 @@ import os
 from dataclasses import dataclass
 
 from command_guard import policy as policy_module
-from command_guard.ledger import Ledger, summarize_params
+from command_guard.ledger import Ledger, mask_secrets, summarize_params
 from command_guard.policy import BLOCK, Policy, load_policy, worse
 from command_guard.scope import ScopeChecker
 
@@ -73,19 +73,24 @@ class Decision:
 
 class Guard:
     def __init__(self, policy: Policy | None = None, ledger: Ledger | None = None,
-                 home: str = "", scope_checker: ScopeChecker | None = None) -> None:
+                 home: str = "", scope_checker: ScopeChecker | None = None,
+                 evaluate=None) -> None:
         self.home = home or os.path.expanduser("~")
         self.policy = policy or load_policy(home=self.home)
         self.ledger = ledger
         self.scope_checker = scope_checker or ScopeChecker(home=self.home)
+        # Layer 1, in this process by default; the service runs it as the
+        # account commands run as (service.AccountEvaluator).
+        self.evaluate = evaluate
 
     def check(self, command: str, params: dict,
               request: str | None = None,
-              context: GuardContext | None = None) -> Decision:
+              context: GuardContext | None = None, evaluate=None) -> Decision:
         """Return a Decision for one command. Never raises: any internal
-        failure becomes a ``block`` decision so Muse always gets an answer."""
+        failure becomes a ``block`` decision so Muse always gets an answer.
+        ``evaluate`` runs Layer 1 for this check (default: the guard's)."""
         try:
-            decision = self._decide(command, params, request, context)
+            decision = self._decide(command, params, request, context, evaluate)
         except Exception as exc:  # noqa: BLE001 - deliberately catch everything
             log.exception("guard check failed; failing closed")
             return self._failed_closed(command, f"guard check error: {type(exc).__name__}")
@@ -98,7 +103,7 @@ class Guard:
                     layer1=decision.layer1,
                     layer2=decision.layer2,
                     final=decision.action,
-                    reason=decision.reason,
+                    reason=mask_secrets(decision.reason),   # it may quote the command
                 )
             except Exception as exc:  # noqa: BLE001
                 # The ledger is the guard's evidence. If we cannot record a
@@ -109,12 +114,12 @@ class Guard:
         return decision
 
     def _decide(self, command: str, params: dict,
-                request: str | None, context: GuardContext | None) -> Decision:
+                request: str | None, context: GuardContext | None, evaluate=None) -> Decision:
         if request is None and context is not None:
             request = context.request
         params = params or {}
 
-        layer1 = policy_module.evaluate(self.policy, command, params)
+        layer1 = (evaluate or self.evaluate or policy_module.evaluate)(self.policy, command, params)
         scope = self.scope_checker.check(request, command, params)
 
         action = layer1.action
@@ -149,8 +154,9 @@ def build_guard(home: str = "") -> Guard:
     """Build a guard from the environment, for the service entry point.
 
     MUSEGADGET_GUARD_POLICY: path to a policy.json (default: the one next
-    to this package). MUSEGADGET_GUARD_LEDGER: ledger path (default:
-    /var/lib/musegadget-guard/ledger.jsonl).
+    to this package, or the built-in policy when there is none). A path to
+    nothing raises FileNotFoundError. MUSEGADGET_GUARD_LEDGER: ledger path
+    (default: /var/lib/musegadget-guard/ledger.jsonl).
     """
     home = home or os.path.expanduser("~")
     policy = load_policy(path=os.environ.get("MUSEGADGET_GUARD_POLICY") or None, home=home)
