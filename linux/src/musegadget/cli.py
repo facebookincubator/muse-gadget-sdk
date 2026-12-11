@@ -559,17 +559,13 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    if sys.platform == "darwin" and os.geteuid() == 0:
-        # The state is the account's own (config.MACOS_DIR); root would leave files there it can't use.
-        print("On macOS, run musegadget as yourself, without sudo.", file=sys.stderr)
-        return 1
     try:
         return args.func(args)
     except tls.TrustStoreError as exc:
         print(exc, file=sys.stderr)
         return EXIT_TRUST_STORE
     except PermissionError as exc:
-        # The state directory is root-only on an installed Linux device.
-        print(f"Can't access {exc.filename or config.state_dir()}"
-              f"{'' if sys.platform == 'darwin' else '; run this with sudo'}.", file=sys.stderr)
+        # The state directory is root-only on an installed device.
+        print(f"Can't access {exc.filename or config.state_dir()}; run this with sudo.",
+              file=sys.stderr)
         return 1

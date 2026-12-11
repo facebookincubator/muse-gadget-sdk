@@ -230,27 +230,26 @@ never has a command's parameters, output or error message.
 
 ## macOS
 
-- `install.sh` installs for the account running it, without root: a venv and
-  the state under `~/Library/Application Support/musegadget`
-  (`config.MACOS_DIR`), and a LaunchAgent, `musegadget`, that runs
-  `musegadget run` and logs to `~/Library/Logs/musegadget.log`. Only
-  `pair` uses Bluetooth. Muse's commands run as that account, which holds the
-  device's credentials too; the installer says so.
-- It keeps the Linux path's guarantees: the trust store is checked with the
-  system Python before any download (`check_trust_store_before_downloads`,
-  which reads keys without cryptography on a Mac), pip and git use only the
-  bundle it checked, `--from` goes through `resolve_source`, and dependencies
-  come hash-pinned (`requirements-macos.lock` adds cryptography). The venv is
-  built where it runs, since pip writes that path into the `musegadget`
-  command.
-- The local socket is in the account's own cache folder
-  (`getconf DARWIN_USER_CACHE_DIR`): a path under `~/Library` can pass the
-  104 bytes a socket's path may have.
+- It runs as on Linux: `install.sh` (`macos_main`) installs as root into
+  `/opt/musegadget` with the state in `/var/lib/musegadget`, and a
+  LaunchDaemon, `/Library/LaunchDaemons/musegadget.plist`, runs
+  `musegadget run --run-as USER` (log `/var/log/musegadget.log`). The local
+  socket is `/var/run/musegadget/musegadget.sock`: macOS has no `/run`.
+- `macos_main` reuses the Linux steps (`choose_account`, `prepare_prefix`,
+  `check_trust_store_before_downloads`, `check_prefix`, `save_sdk_token`,
+  `pair`); the trust check reads keys without cryptography, which the system
+  Python lacks. pip takes uv's place (`macos_pip`, run as `run_uv` runs uv),
+  with dependencies hash-pinned (`requirements-macos.lock` adds
+  cryptography). The venv isn't relocatable, so each install builds its own
+  (`venv-XXXXXX`) and `venv` links to it once it works.
 - `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
-  into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
-  changes. `open` starts it, so macOS asks for Bluetooth for that app (bundle
-  id `musegadget.ble`, which `install.sh --uninstall` resets). The helper only
-  moves bytes: setup and pairing stay in Python.
+  into `/opt/musegadget/Muse Gadget.app`, ad hoc signed, and rebuilds it when
+  the source changes. Root opens it as the account logged in at the screen
+  (`launchctl asuser` and `sudo -u`), since macOS asks that account for
+  Bluetooth for that app (bundle id `musegadget.ble`, which
+  `install.sh --uninstall` resets). Its socket is in a directory under `/tmp`
+  that account owns. The helper only moves bytes: setup and pairing stay in
+  Python.
 - It advertises the name and the setup service only. Never add the
   musegadgets service or the `0x02` flag: the iOS app would list the Mac as
   a Bluetooth gadget and refuse `confirm_app` with "needs a firmware update",

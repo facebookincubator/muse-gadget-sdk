@@ -22,7 +22,6 @@ pairing crypto. The last test builds the real helper app.
 from __future__ import annotations
 
 import base64
-import importlib
 import json
 import logging
 import os
@@ -33,11 +32,12 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
 
-from musegadget import ble_macos, cli, config
+from musegadget import ble_macos
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.pairing import PairingState
@@ -271,29 +271,30 @@ def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
     assert d.pairing.state is PairingState.IDLE
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS paths")
-def test_the_service_socket_fits_however_long_the_home_folder(tmp_path, monkeypatch):
-    home = tmp_path / ("h" * 90)
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    try:
-        importlib.reload(config)
-        assert len(os.fsencode(config.DEFAULT_SOCKET)) < 104   # sockaddr_un.sun_path, with its NUL
-        folder = config.DEFAULT_SOCKET.parent.stat()
-        assert folder.st_uid == os.getuid() and folder.st_mode & 0o077 == 0
-    finally:
-        monkeypatch.undo()
-        importlib.reload(config)
+def test_root_opens_the_helper_as_the_account_at_the_screen(device, monkeypatch):
+    stat, owners = os.stat, {}
+    monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: (
+        types.SimpleNamespace(st_uid=501) if path == "/dev/console" else stat(path, *a, **k)))
+    monkeypatch.setattr(ble_macos.os, "chown", lambda path, uid, gid: owners.__setitem__(path, uid))
+    d = device()
+
+    assert d.phone.args[:7] == ["launchctl", "asuser", "501", "sudo", "-u", "#501", "open"]
+    socket_path = d.phone.args[-2]
+    assert owners == {os.path.dirname(socket_path): 501, socket_path: 501}
 
 
-def test_musegadget_on_a_mac_refuses_sudo_so_its_state_stays_the_accounts(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+def test_with_nobody_at_the_screen_pairing_says_to_log_in(monkeypatch, caplog):
+    monkeypatch.setattr(ble_macos, "helper_app", lambda: Path("/opt/musegadget/Muse Gadget.app"))
+    monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: types.SimpleNamespace(st_uid=0))
+    opened = []
+    monkeypatch.setattr(ble_macos.subprocess, "Popen", lambda *a, **k: opened.append(a))
+    server = ble_macos.BleServer("MuseGadgetABCDEF", on_write=lambda packet: None, on_disconnect=lambda: None)
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        server.run()
 
-    assert cli.main(["info"]) == 1
-    assert "without sudo" in capsys.readouterr().err
-    assert not (tmp_path / "state").exists()
+    assert "log in to this Mac's desktop" in caplog.text and not opened
 
 
 def test_refused_bluetooth_ends_setup_and_says_where_to_allow_it(device, caplog):
@@ -320,7 +321,7 @@ def test_stopping_setup_closes_the_helper_app(device):
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"),
                     reason="builds with the Xcode Command Line Tools")
 def test_the_helper_app_asks_for_bluetooth_and_is_kept_until_its_source_changes(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "MACOS_DIR", tmp_path, raising=False)
+    monkeypatch.setattr(ble_macos, "APP_DIR", tmp_path)
     app = ble_macos.helper_app()
     with open(app / "Contents" / "Info.plist", "rb") as f:
         info = plistlib.load(f)

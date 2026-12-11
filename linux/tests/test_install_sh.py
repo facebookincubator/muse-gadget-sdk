@@ -28,6 +28,7 @@ import base64
 import datetime
 import hashlib
 import io
+import json
 import os
 import plistlib
 import pty
@@ -2356,73 +2357,90 @@ def toy_musegadget(tmp_path, log):
 MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
 
 
-def run_mac(tmp_path, args):
-    """Runs install.sh's main() as a user on a Mac, with HOME under tmp_path and no network.
+# Without the test runner's own module path, which the installed command would read.
+MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
 
-    The system Python is this test's, with a clean trust store of its own; it
-    makes a real venv, and pip installs ``--from`` into it. launchctl and
-    tccutil note how they were run in ``log``, as the toy musegadget does.
-    Returns the result, the log and HOME.
-    """
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    log = tmp_path / "log"
-    system_python = tmp_path / "python3"
-    system_python.write_text(
+
+def run_mac(env, tmp_path, args, *, after=""):
+    """Runs install.sh's main() on a Mac, as root in the namespace, with an
+    empty /opt and /usr/local/bin and no network. The system Python is this
+    test's, with a clean trust store of its own; it makes real venvs, and pip
+    installs ``--from`` into them. launchctl, tccutil and the toy musegadget
+    note how they ran in /mnt/marks; ``after`` runs once main returns."""
+    bin_dir = env["work"] / "bin"
+    for name, body in (("uname", "echo Darwin"), ("xcode-select", "echo /Library/Developer/CommandLineTools"),
+                       ("launchctl", 'echo "$*" >> /mnt/marks/launchctl'),
+                       ("tccutil", 'echo "$*" >> /mnt/marks/tccutil')):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    python = tmp_path / "python3"
+    python.write_text(
         f"#!/bin/sh\nexport SSL_CERT_FILE={shlex.quote(str(bundle(tmp_path, 'cert.pem', self_signed_ca('Mac'))))}\n"
         f'exec {shlex.quote(sys.executable)} "$@"\n')
-    system_python.chmod(0o755)
-    script = f"""
-source "{INSTALL_SH}"
-uname() {{ echo Darwin; }}
-id() {{ if [ "$1" = -u ]; then echo 501; else command id "$@"; fi; }}
-xcode-select() {{ echo /Library/Developer/CommandLineTools; }}
-launchctl() {{ echo "launchctl $*" >>"{log}"; }}
-tccutil() {{ echo "tccutil $*" >>"{log}"; }}
-SYSTEM_PYTHON="{system_python}" HOME="{home}"
-main {" ".join(shlex.quote(arg) for arg in args)}
+    python.chmod(0o755)
+    return run(env, f"""
+mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+install -d /mnt/LaunchDaemons
+unset PYTHONPATH
+SYSTEM_PYTHON={python} STATE_DIR=/mnt/state MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist
+MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle
+(main {" ".join(shlex.quote(arg) for arg in args)}) && echo "installed" || echo "not installed"
+{after}
+""")
+
+
+DAEMON = "/mnt/LaunchDaemons/musegadget.plist"
+# Prints the LaunchDaemon, then runs its program as launchd would (without "run": the toy notes it).
+RUN_DAEMON = f"""
+python3 -c 'import json, plistlib, sys; print("daemon", json.dumps(plistlib.load(open(sys.argv[1], "rb"))))' {DAEMON}
+"$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"][0])' {DAEMON})" run \
+    && echo "daemon program ran"
+show {DAEMON} /mnt/state/sdk_token /opt/musegadget/venv /usr/local/bin/musegadget
 """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300, env=MAC_ENV)
-    return result, log.read_text().splitlines() if log.exists() else [], home
 
 
-def test_a_mac_gets_a_launch_agent_whose_musegadget_runs(tmp_path):
+def daemon_of(result):
+    line = next(line for line in result.stdout.splitlines() if line.startswith("daemon {"))
+    return json.loads(line.split(" ", 1)[1])
+
+
+@needs_namespace
+def test_a_mac_gets_a_root_launch_daemon_that_runs_commands_as_the_chosen_account(env, tmp_path):
     token = "mgst_" + "A" * 42 + "w"
-    wheel = toy_musegadget(tmp_path, tmp_path / "log")
-    result, log, home = run_mac(tmp_path, ["--yes", "--from", str(wheel), "--sdk-token", token])
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--run-as", "nobody", "--from", str(wheel), "--sdk-token", token],
+                     after=RUN_DAEMON)
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    folder = home / "Library" / "Application Support" / "musegadget"
-    agent = home / "Library" / "LaunchAgents" / "musegadget.plist"
-    plist = plistlib.loads(agent.read_bytes())
-    assert plist["ProgramArguments"] == [str(folder / "venv" / "bin" / "musegadget"), "run"]
-    assert plist["KeepAlive"] and plist["RunAtLoad"] and "UserName" not in plist
-    assert f"launchctl bootstrap gui/501 {agent}" in log
-    assert log[-2:] == ["musegadget pair", "musegadget info"]
-    started = subprocess.run(plist["ProgramArguments"], capture_output=True, text=True, timeout=60, env=MAC_ENV)
-    assert started.returncode == 0, started.stderr
-    assert (tmp_path / "log").read_text().splitlines()[-1] == "musegadget run"
-    token_file = folder / "state" / "sdk_token"
-    assert token_file.read_text() == token + "\n" and token_file.stat().st_mode & 0o077 == 0
-    assert sorted(path.name for path in folder.iterdir())[:4] == ["ca-bundle.crt", "no-ca-dir", "state", "venv"]
+    assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
+    assert daemon_of(result)["ProgramArguments"] == ["/opt/musegadget/venv/bin/musegadget", "run", "--run-as", "nobody"]
+    assert daemon_of(result)["KeepAlive"] and daemon_of(result)["RunAtLoad"]
+    assert stat_of(result.stdout, DAEMON)["uid"] == "0" and stat_of(result.stdout, DAEMON)["mode"] == "644"
+    token_file = stat_of(result.stdout, "/mnt/state/sdk_token")
+    assert token_file["uid"] == "0" and token_file["mode"] == "600"
+    assert stat_of(result.stdout, "/opt/musegadget/venv")["type"] == "symbolic link"
+    assert stat_of(result.stdout, "/usr/local/bin/musegadget")["type"] == "symbolic link"
+    assert f"bootstrap system {DAEMON}" in ran(result, "launchctl")
+    assert ran(result, "musegadget") == ["musegadget pair", "musegadget info", "musegadget run"]
+    assert "daemon program ran" in result.stdout
 
 
-def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(tmp_path):
-    run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(toy_musegadget(tmp_path, tmp_path / "log"))])
+@needs_namespace
+def test_a_mac_install_that_fails_leaves_the_running_musegadget_alone(env, tmp_path):
     broken = tmp_path / "broken" / "musegadget-0.1.0-py3-none-any.whl"
     broken.parent.mkdir()
     broken.write_bytes(b"not a wheel")
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
+(main --yes --no-pair --run-as nobody --from {shlex.quote(str(broken))}) || echo "broken not installed"
+echo "venvs: $(ls -d /opt/musegadget/venv-* | wc -l)"
+{RUN_DAEMON}""")
 
-    result, log, home = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(broken)])
-    assert result.returncode != 0
-    plist = plistlib.loads((home / "Library" / "LaunchAgents" / "musegadget.plist").read_bytes())
-    started = subprocess.run(plist["ProgramArguments"], capture_output=True, text=True, timeout=60, env=MAC_ENV)
-    assert started.returncode == 0, started.stderr
-    folder = home / "Library" / "Application Support" / "musegadget"
-    assert len([path for path in folder.iterdir() if path.name.startswith("venv-")]) == 1
+    assert "installed" in result.stdout.splitlines() and "broken not installed" in result.stdout
+    assert "venvs: 1" in result.stdout and "daemon program ran" in result.stdout
 
 
-def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(tmp_path):
+@needs_namespace
+def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(env, tmp_path):
     # pip reads "lab/sdk[x]" as lab/sdk with the extra x. Its sibling lab/sdk must not be what gets built.
     backend = ("import os, shutil\n"
                "def build_wheel(directory, *args, **kwargs):\n"
@@ -2432,43 +2450,40 @@ def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_pat
     for folder in (named, sibling):
         folder.mkdir(parents=True)
         (folder / "pyproject.toml").write_text(project)
-    wheel = toy_musegadget(tmp_path, tmp_path / "log")
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
     shutil.copy(wheel, named)
     (named / "backend.py").write_text(backend.format(
         "shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), {0!r}), directory); return {0!r}"
         .format(wheel.name)))
     (sibling / "backend.py").write_text(backend.format(
-        "open({!r}, 'w').close(); raise SystemExit('built the sibling')".format(str(tmp_path / "sibling-built"))))
+        "open('/mnt/marks/sibling', 'w').close(); raise SystemExit('built the sibling')"))
 
-    result, log, home = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(named)])
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not (tmp_path / "sibling-built").exists()
-    assert log[-1] == "musegadget info"
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(named)])
+    assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
+    assert not ran(result, "sibling") and ran(result, "musegadget") == ["musegadget info"]
 
 
-def test_a_mac_install_refuses_what_linux_refuses_before_downloading(tmp_path):
-    result, log, home = run_mac(tmp_path, ["--yes", "--from", "musegadget==0.1.0"])
-
-    assert result.returncode != 0
+@needs_namespace
+def test_a_mac_install_refuses_what_linux_refuses_before_downloading(env, tmp_path):
+    result = run_mac(env, tmp_path, ["--yes", "--run-as", "nobody", "--from", "musegadget==0.1.0"],
+                     after="[ -e /opt/musegadget ] && echo 'prefix made'")
+    assert "not installed" in result.stdout and "prefix made" not in result.stdout
     assert "--from takes a local linux/ checkout" in result.stderr
-    assert not (home / "Library").exists()
 
 
-def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(tmp_path):
-    run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(toy_musegadget(tmp_path, tmp_path / "log"))])
-    folder = tmp_path / "home" / "Library" / "Application Support" / "musegadget"
-    (folder / "state").mkdir(parents=True, exist_ok=True)
-
-    result, log, home = run_mac(tmp_path, ["--uninstall"])
-    assert result.returncode == 0, result.stderr
-    assert "launchctl bootout gui/501/musegadget" in log
-    assert "tccutil reset BluetoothAlways musegadget.ble" in log
-    assert not (home / "Library" / "LaunchAgents" / "musegadget.plist").exists()
-    assert not (folder / "venv").exists() and (folder / "state").exists()
-
-    result, log, home = run_mac(tmp_path, ["--uninstall", "--purge"])
-    assert result.returncode == 0, result.stderr
-    assert not folder.exists()
+@needs_namespace
+def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(env, tmp_path):
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)], after=f"""
+install -d -m 0700 /mnt/state
+(main --uninstall) && [ -d /mnt/state ] && echo "state kept"
+for path in /opt/musegadget /usr/local/bin/musegadget {DAEMON}; do [ -e "$path" ] && echo "left $path"; done || true
+(main --uninstall --purge) && [ ! -e /mnt/state ] && echo "state gone"
+""")
+    assert "bootout system/musegadget" in ran(result, "launchctl")
+    assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil")
+    assert "state kept" in result.stdout and "state gone" in result.stdout
+    assert "left " not in result.stdout
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's Python has no cryptography until musegadget brings it")

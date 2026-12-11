@@ -17,9 +17,10 @@
 The macOS counterpart of ``ble_server.py``, with the same interface. macOS
 gives Bluetooth to an app, so the radio side is a small one,
 ``data/ble_helper.swift``: built on first use with the Xcode Command Line
-Tools and opened through LaunchServices, which makes it the app macOS asks
-about ("Muse Gadget" would like to use Bluetooth) however pairing was
-started. It talks to this process over a Unix socket in a private directory.
+Tools and opened through LaunchServices as the account at the screen, which
+makes it the app macOS asks about ("Muse Gadget" would like to use
+Bluetooth) however pairing was started. It talks to this process, which
+runs as root as on Linux, over a Unix socket in a directory of its own.
 
 What CoreBluetooth does differently: the advertisement has only the name and
 the setup service (no manufacturer data, which the apps read as an unpaired
@@ -43,12 +44,12 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from musegadget import config
 from musegadget.ble_framing import CHUNK_STAGGER_S, DEFAULT_ATT_MTU
 
 log = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).parent / "data" / "ble_helper.swift"
+APP_DIR = Path("/opt/musegadget")   # install.sh's PREFIX, which only root can change
 APP_NAME = "Muse Gadget"
 BUNDLE_ID = "musegadget.ble"
 EXECUTABLE = "musegadget-ble"
@@ -68,7 +69,7 @@ class _Fatal(Exception):
 def helper_app() -> Path:
     """The helper app for this version of ``SOURCE``, built if it isn't yet."""
     version = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
-    app = config.MACOS_DIR / f"{APP_NAME}.app"
+    app = APP_DIR / f"{APP_NAME}.app"
     try:
         with open(app / "Contents" / "Info.plist", "rb") as f:
             if plistlib.load(f).get("CFBundleVersion") == version:
@@ -76,8 +77,8 @@ def helper_app() -> Path:
     except (OSError, plistlib.InvalidFileException):
         pass
     log.info("building the Bluetooth helper app")
-    config.MACOS_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=config.MACOS_DIR) as tmp:
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=APP_DIR) as tmp:
         built = Path(tmp) / app.name
         (built / "Contents" / "MacOS").mkdir(parents=True)
         with open(built / "Contents" / "Info.plist", "wb") as f:
@@ -92,12 +93,14 @@ def helper_app() -> Path:
                     "Muse Gadget uses Bluetooth while the Muse app sets up this Mac.",
             }, f)
         for command in (
-            ["xcrun", "swiftc", "-O", "-swift-version", "5",
+            ["xcrun", "swiftc", "-O", "-swift-version", "5", "-module-cache-path", tmp,
              "-o", str(built / "Contents" / "MacOS" / EXECUTABLE), str(SOURCE)],
             # Ad hoc, for this Mac; the hardened runtime keeps other code out of the app macOS lets use Bluetooth.
             ["codesign", "--force", "--sign", "-", "--options", "runtime", str(built)],
         ):
-            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+            # Its caches stay in tmp, not in the home folder sudo kept.
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                    env={**os.environ, "HOME": tmp, "TMPDIR": tmp})
             if result.returncode:
                 log.debug("%s", result.stderr)
                 raise _Fatal(f"couldn't build the Bluetooth helper ({command[0]} {command[1]} exit "
@@ -171,15 +174,24 @@ class BleServer:
 
     def _serve(self) -> None:
         app = helper_app()
-        with tempfile.TemporaryDirectory(prefix="musegadget-") as tmp, \
+        # macOS asks the account at the screen about Bluetooth, so root opens the helper as it.
+        user = os.stat("/dev/console").st_uid if os.geteuid() == 0 else None
+        if user == 0:
+            raise _Fatal("log in to this Mac's desktop, then pair again: macOS asks the account there "
+                         "to allow Bluetooth")
+        as_user = ["launchctl", "asuser", str(user), "sudo", "-u", f"#{user}"] if user else []
+        with tempfile.TemporaryDirectory(prefix="musegadget-", dir="/tmp") as tmp, \
                 socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             path = os.path.join(tmp, "ble")
             listener.bind(path)
+            if as_user:
+                os.chown(tmp, user, -1)
+                os.chown(path, user, -1)
             listener.listen(1)
             listener.settimeout(1)
             log.info("starting Bluetooth; if macOS asks, allow %s to use it", APP_NAME)
             opener = subprocess.Popen(
-                ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
+                as_user + ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             )
             link = self._accept(listener, opener)
