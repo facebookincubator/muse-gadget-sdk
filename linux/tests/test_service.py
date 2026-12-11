@@ -763,12 +763,11 @@ def test_repeated_rejection_backoff_is_bounded_in_the_run_loop(tmp_path, monkeyp
 def _never_the_host_s_state(tmp_path_factory, monkeypatch):
     """No service test reads the state of the machine that runs it (an
     installed gadget's root-only directory reads as can't tell)."""
-    if not os.environ.get(config.STATE_DIR_ENV):
-        monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path_factory.mktemp("state")))
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path_factory.mktemp("state")))
 
 
-def test_the_service_tests_never_read_the_host_s_state():
-    assert config.state_dir() != config.DEFAULT_STATE_DIR
+def test_the_service_tests_never_read_the_host_s_state(tmp_path_factory):
+    assert config.state_dir().is_relative_to(tmp_path_factory.getbasetemp())
 
 
 @pytest.mark.parametrize("stored, used", [

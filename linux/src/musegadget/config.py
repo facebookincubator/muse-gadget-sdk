@@ -265,6 +265,7 @@ def _forget_locked(directory: Path, pairing: dict | None) -> bool:
         _forget_owner_locked(directory)
     else:
         delete_json(PAIRING_FILE, directory)
+        _sync_dir(directory)
     return True
 
 
@@ -340,8 +341,6 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
     for path in entries:
         if path.name in KEEP_FILES or (keep_pairing and path.name in (PAIRING_FILE, REJECTED_FILE)):
             continue
-        if path.name == REJECTED_FILE:   # the pairing's removal lasts through a power loss before the mark goes
-            _sync_dir(directory)
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
         else:
@@ -349,6 +348,8 @@ def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
                 path.unlink()
             except FileNotFoundError:
                 pass
+        if path.name == PAIRING_FILE:   # its removal lasts through a power loss, before any mark goes
+            _sync_dir(directory)
 
 
 GONE, VALID, INVALID, UNCLEAR, REJECTED = "gone", "valid", "invalid", "unclear", "rejected"

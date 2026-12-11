@@ -387,3 +387,35 @@ def test_a_removal_lasts_through_a_power_loss_in_order(tmp_path, monkeypatch):
     assert config.reject(pairing)
     assert events == ["mark renamed", "directory synced", f"{config.PAIRING_FILE} removed", "directory synced",
                       f"{config.REJECTED_FILE} removed"]
+
+
+def test_a_removal_with_no_room_for_its_mark_still_syncs_the_pairing_s_removal(tmp_path, monkeypatch):
+    import stat as stat_module
+
+    state = tmp_path / "state"
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(state))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    (state / config.OWNED_MARK_FILE).touch()
+    events = []
+    real_save, real_fsync, real_unlink = config.save_json, os.fsync, Path.unlink
+
+    def no_room(name, *args, **kwargs):
+        if name == config.REJECTED_FILE:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_save(name, *args, **kwargs)
+
+    def fsync(fd):
+        if stat_module.S_ISDIR(os.fstat(fd).st_mode):
+            events.append("directory synced")
+        return real_fsync(fd)
+
+    def unlink(self, *args, **kwargs):
+        if self.name == config.PAIRING_FILE:
+            events.append("pairing removed")
+        return real_unlink(self, *args, **kwargs)
+    monkeypatch.setattr(config, "save_json", no_room)
+    monkeypatch.setattr(config.os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert config.reject(pairing)
+    assert events == ["pairing removed", "directory synced"] and not (state / config.PAIRING_FILE).exists()

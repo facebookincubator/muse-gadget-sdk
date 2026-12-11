@@ -124,6 +124,8 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     # Setup opens only with no pairing, one the Muse removed or revoked, or
     # content that isn't a record; any other (or one that can't be read) stays.
     state, saved = config.pairing_state()
+    if not force and state == config.UNCLEAR:   # read as main did: no access is the caller's to hear (sudo)
+        config.load_json(config.PAIRING_FILE)
     if not force and not (state in (config.GONE, config.REJECTED) or (state == config.INVALID and saved is None)):
         return PairResult(PairOutcome.ALREADY_PAIRED)
 

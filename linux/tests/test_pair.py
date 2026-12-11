@@ -354,3 +354,20 @@ def test_a_pairing_whose_mark_can_t_be_looked_at_saves_nothing_and_tells_the_app
     with pytest.raises(pair_module.ProvisionFailed) as failed:
         pair_module._verify_and_save(_credentials("new"), lambda save: save(), "gadget-abcdef")
     assert failed.value.status == "error_storage" and not (state / config.PAIRING_FILE).exists()
+
+
+def test_plain_pair_without_access_to_the_state_says_to_use_sudo(state, monkeypatch, capsys):
+    real_load = config.load_json
+
+    def no_access(name, *args, **kwargs):   # the installed root-only state directory, as an ordinary user
+        if name == config.PAIRING_FILE:
+            raise PermissionError(13, "Permission denied", str(state / name))
+        return real_load(name, *args, **kwargs)
+
+    def never_opened(*args, **kwargs):
+        raise AssertionError("setup opened")
+    monkeypatch.setattr(config, "load_json", no_access)
+    monkeypatch.setattr(pair_module, "SetupController", never_opened)
+    assert cli.main(["pair", "--timeout", "60"]) == 1
+    err = capsys.readouterr().err
+    assert "run this with sudo" in err and "Already paired" not in err
