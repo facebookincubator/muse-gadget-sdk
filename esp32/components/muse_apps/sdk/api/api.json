@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "Muse gadget apps API",
   "module": "gadget",
-  "version": [1, 3],
+  "version": [1, 4],
   "status": "draft",
   "lvgl": "9.6",
   "doc": "What a WebAssembly app on a Muse gadget can call, the events it gets and the constants it uses. The firmware embeds its machine-readable projection and serves it in parts with app.api; gen_api.py makes the C header apps include, the reference, and the firmware's import table from it.",
@@ -94,6 +94,8 @@
     ["text_bytes", 4096, "A text property or string argument."],
     ["read_bytes", 65536, "One file_read or state_load."],
     ["state_bytes", 65536, "A save is refused past this: one app's state files it saved or loaded since it started."],
+    ["sound_bytes", 65536, "Bytes of samples in one snd_play: 2 s."],
+    ["sounds_queued", 2, "snd_play calls queued at once, the one playing included."],
     ["name_chars", 32, "A state name: a-z, 0-9, '-', '_' and '.'."],
     ["log_line_bytes", 200, "One sys_log line; longer ones are cut."],
     ["image_pixels", 0, "Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count)."],
@@ -145,7 +147,8 @@
     ["DEV_DATA", 12, "device", "readings waiting", "Readings to take with dev_take, after dev_open. At most one per frame per device."],
     ["DEV_EVENT", 13, "device", "event index", "A device's event (dev_event gives the index), after dev_open."],
     ["SCREEN", 14, "1 on, 0 off", "", "The screen went off (on_frame stops) or came back."],
-    ["CONNECTION", 15, "1 up, 0 down", "", "The link to the VM came up or went down."]
+    ["CONNECTION", 15, "1 up, 0 down", "", "The link to the VM came up or went down."],
+    ["SOUND", 16, "queued", "1 played, 0 cut", "Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free."]
   ],
   "enums": [
     {
@@ -309,6 +312,11 @@
       "devices",
       "Devices",
       "Sensors, motors, relays and anything else the firmware has a driver for. The firmware describes each device: a name, its readings (fields with units), its actions (with their parameters) and its events. Apps find devices by name and read, stream or call them through these few functions, so new hardware needs no new imports and no change to this file. Well-known names (Devices, below) have fixed fields and units so apps work across boards; any other name carries its own description."
+    ],
+    [
+      "sound",
+      "Sound",
+      "Samples on the gadget's speaker, on gadgets that have one (device.guide lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the gadget, silent while the person has muted it. The gadget plays them when Muse isn't listening or speaking. The speaker device's tone action plays simple tones."
     ]
   ],
   "functions": [
@@ -1102,6 +1110,27 @@
       "ret": ["result", "The event's index, as EV_DEV_EVENT gives it."],
       "errors": ["HANDLE", "NOT_FOUND"],
       "doc": "Finds an event by name."
+    },
+    {
+      "name": "snd_play",
+      "group": "sound",
+      "args": [
+        [
+          "samples",
+          "bytes",
+          "16-bit mono samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s)."
+        ]
+      ],
+      "ret": ["result", "How many are queued now, the one playing and these included: 1 or 2."],
+      "errors": ["ARG", "UNSUPPORTED", "LIMIT", "BUSY", "NO_MEMORY"],
+      "doc": "Plays samples, straight after any still playing. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks. EV_SOUND says when each has played."
+    },
+    {
+      "name": "snd_stop",
+      "group": "sound",
+      "args": [],
+      "ret": ["result", ""],
+      "doc": "Stops the samples playing and drops those queued, each with its EV_SOUND (b 0)."
     }
   ],
   "structs": [

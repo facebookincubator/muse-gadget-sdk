@@ -234,7 +234,7 @@ def _bit_masks(e):
 
 def _prefix(group):
     return {"canvas": "cv_", "style": "ui_", "anim": "ui_", "files": "file_",
-            "devices": "dev_"}.get(group, group + "_")
+            "devices": "dev_", "sound": "snd_"}.get(group, group + "_")
 
 
 # ---------------------------------------------------------------------------

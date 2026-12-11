@@ -25,6 +25,7 @@
  *   muse_apps_chat.c    chat_*
  *   muse_apps_files.c   file_read, state_*
  *   muse_apps_dev.c     dev_*
+ *   muse_apps_snd.c     snd_*
  *
  * Installed apps (app.install, app.list, app.remove, app.run {id}) live in
  * muse_apps_store.c over muse_apps_catalog.c, and the launcher that opens
@@ -173,6 +174,7 @@ void muse_apps_canvas_stop(void);
 void muse_apps_chat_stop(void);
 void muse_apps_files_stop(void);
 void muse_apps_dev_stop(void);
+void muse_apps_snd_stop(void);
 void muse_apps_sys_stop(void);
 
 /* What Muse is doing, as GADGET_MUSE_*. */

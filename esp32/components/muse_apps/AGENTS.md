@@ -85,7 +85,8 @@ The component's files:
   `muse_apps_canvas.c` (`cv_*`), `muse_apps_text.c` (the text LVGL keeps
   for objects of both APIs, charged to the budget; whole UTF-8 characters),
   `muse_apps_chat.c` (`chat_*`),
-  `muse_apps_files.c` (`file_read`, `state_*`) and `muse_apps_dev.c` (`dev_*`).
+  `muse_apps_files.c` (`file_read`, `state_*`), `muse_apps_dev.c` (`dev_*`) and
+  `muse_apps_snd.c` (`snd_*`: samples, played by Muse's voice task).
 - `muse_apps_store.c`: separate task that downloads, installs, removes and
   reads installed apps and does every flash write; `muse_apps_catalog.c`
   holds their plain-C catalog, tested on the host.
@@ -113,7 +114,7 @@ this component behind those guards too.
 
 ## API source and generated files
 
-API 1.3 is defined by [sdk/api/api.json](sdk/api/api.json). Its
+API 1.4 is defined by [sdk/api/api.json](sdk/api/api.json). Its
 [change rules](sdk/api/README.md) require stable ids and constant values;
 additions are minor versions, removals or incompatible changes are major.
 
@@ -154,13 +155,13 @@ The second command refreshes the copies of `gadget.h`, `build.py` and
 `sdk/examples/hello.c` inside MUSE.md. The embedded example uses the standalone
 `hello.c`/`gadget.h` layout delivered to Muse. Its `--check` fails on stale
 copies or if the guide
-exceeds the 192 KB accepted as one typed message (currently about 112 KB).
+exceeds the 192 KB accepted as one typed message (currently about 122 KB).
 
 ## App format, lifecycle and memory
 
 An app imports only from `gadget` (and `lvgl`), exports `on_start`, and optionally
 `on_event`, `on_frame` and `on_stop`. The `gadget.manifest` custom section
-(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0", "1.1", "1.2" or "1.3"), `name`
+(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0" to "1.4"), `name`
 (the folder name), `title`, `requires` and `uses`. Permissions are
 `chat.read`, `chat.send`, `files.home` and `files.gadget`. Device names in
 `requires`/`uses` control which devices the app can find; unmet requirements
@@ -169,7 +170,8 @@ refuse the app. Without a manifest an app has no permissions or devices.
 Apps live on the VM in `~/workspace/gadgets/apps/<name>/`; state goes in
 `~/workspace/gadgets/devices/<gadget>/state/<app>/`, which only the gadget
 writes. SDK examples live in `sdk/examples/`: hello, stopwatch, timer, chat,
-dashboard, canvas effects, orientation test and capacitive touch test.
+dashboard, canvas effects, orientation test, capacitive touch test and
+whoopie cushion (sound).
 `sdk/build.py` uses wasi-sdk or Zig's clang (`pip install ziglang`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
@@ -243,7 +245,9 @@ events. Other devices describe themselves, with no new WASM imports.
 
 `dev_*` reaches the registry; `device.guide` exposes it to Muse. Common
 capabilities register in `components/muse/board_capabilities.c` (battery
-on boards with `read_power`). Board files register other hardware under
+on boards with `read_power`; `speaker` on boards with a speaker codec, its
+tones played by the voice task while Muse is idle, `CAPABILITY_BUSY`, which
+apps see as `ERR_BUSY`, otherwise). Board files register other hardware under
 `CONFIG_CAPABILITIES_REGISTRY`; chip drivers belong in their board's CMake
 block, such as `components/muse/boards/bmi270_device.c` (`accel`, `gyro`,
 `steps` and `orientation`; the chip stays suspended until an app opens one). Apps know only the
@@ -325,7 +329,7 @@ From `esp32/`, using a Python with `ziglang` or setting `WASI_SDK`:
 
 ```sh
 python3 -m unittest tests.test_wasm_apps tests.test_app_api \
-  tests.test_apps_ui tests.test_apps_lvgl tests.test_apps_dev tests.test_apps_vm \
+  tests.test_apps_ui tests.test_apps_lvgl tests.test_apps_dev tests.test_apps_snd tests.test_apps_vm \
   tests.test_apps_capabilities tests.test_app_store tests.test_app_files
 ```
 

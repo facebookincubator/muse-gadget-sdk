@@ -1,4 +1,4 @@
-# Muse gadget apps API 1.3 (draft)
+# Muse gadget apps API 1.4 (draft)
 
 <!-- Generated from api.json by gen_api.py. Don't edit: change api.json. -->
 
@@ -37,6 +37,8 @@ The same on every gadget that runs apps.
 | `text_bytes` | 4,096 | A text property or string argument. |
 | `read_bytes` | 65,536 | One file_read or state_load. |
 | `state_bytes` | 65,536 | A save is refused past this: one app's state files it saved or loaded since it started. |
+| `sound_bytes` | 65,536 | Bytes of samples in one snd_play: 2 s. |
+| `sounds_queued` | 2 | snd_play calls queued at once, the one playing included. |
 | `name_chars` | 32 | A state name: a-z, 0-9, '-', '_' and '.'. |
 | `log_line_bytes` | 200 | One sys_log line; longer ones are cut. |
 | `image_pixels` | 0 | Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count). |
@@ -77,6 +79,7 @@ The same on every gadget that runs apps.
 | `EV_DEV_EVENT` | device | event index | A device's event (dev_event gives the index), after dev_open. |
 | `EV_SCREEN` | 1 on, 0 off |  | The screen went off (on_frame stops) or came back. |
 | `EV_CONNECTION` | 1 up, 0 down |  | The link to the VM came up or went down. |
+| `EV_SOUND` | queued | 1 played, 0 cut | Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free. |
 
 ## Functions
 
@@ -1051,6 +1054,32 @@ Finds an event by name.
 - Returns: The event's index, as EV_DEV_EVENT gives it.
 - Errors: `ERR_HANDLE`, `ERR_NOT_FOUND`
 - WAMR signature: `(i$)i`
+
+### Sound
+
+Samples on the gadget's speaker, on gadgets that have one (device.guide lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the gadget, silent while the person has muted it. The gadget plays them when Muse isn't listening or speaking. The speaker device's tone action plays simple tones.
+
+#### `snd_play`
+
+```c
+int32_t snd_play(const void *samples, int32_t samples_len);
+```
+
+Plays samples, straight after any still playing. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks. EV_SOUND says when each has played.
+
+- `samples`: 16-bit mono samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+- Returns: How many are queued now, the one playing and these included: 1 or 2.
+- Errors: `ERR_ARG`, `ERR_UNSUPPORTED`, `ERR_LIMIT`, `ERR_BUSY`, `ERR_NO_MEMORY`
+- WAMR signature: `(*~)i`
+
+#### `snd_stop`
+
+```c
+int32_t snd_stop(void);
+```
+
+Stops the samples playing and drops those queued, each with its EV_SOUND (b 0).
+- WAMR signature: `()i`
 
 ## Widgets
 

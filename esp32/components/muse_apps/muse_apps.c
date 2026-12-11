@@ -819,6 +819,7 @@ __attribute__((weak)) void muse_apps_canvas_stop(void) {}
 __attribute__((weak)) void muse_apps_chat_stop(void) {}
 __attribute__((weak)) void muse_apps_files_stop(void) {}
 __attribute__((weak)) void muse_apps_dev_stop(void) {}
+__attribute__((weak)) void muse_apps_snd_stop(void) {}
 __attribute__((weak)) void muse_apps_sys_stop(void) {}
 
 /* ---- Running an app (the app task) ---------------------------------------------------------------- */
@@ -939,6 +940,7 @@ static void stop(int reason, const char *message, bool keep_view)
     muse_apps_chat_stop();
     muse_apps_files_stop();
     muse_apps_dev_stop();
+    muse_apps_snd_stop();
     muse_apps_sys_stop();
     muse_apps_vm_close_all();
     if (!keep_view) {

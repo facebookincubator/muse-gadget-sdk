@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# The apps API, version 1.3 (draft)
+# The apps API, version 1.4 (draft)
 
 `api.json` defines the API WebAssembly apps get on a gadget: every function
 with its arguments and WAMR signature, the events, the constants, the LVGL
@@ -37,12 +37,15 @@ example to check that the header's imports match the signatures. Then run
 `python3 components/muse_apps/sdk/muse_brief.py`: `components/muse_apps/sdk/MUSE.md`, the guide Muse gets, carries
 `gadget.h` whole.
 
-The firmware serves 1.3 (`components/muse_apps`, built with `MUSE_APPS=1`;
+The firmware serves 1.4 (`components/muse_apps`, built with `MUSE_APPS=1`;
 [component instructions](../../AGENTS.md)). LVGL's own functions (module
 `lvgl`, [LVGL.md](../LVGL.md)) aren't part of this API: `gen_lvgl.py`
 generates them from the headers of the LVGL release the firmware pins, and
 they follow that release. It replaced API version 0,
 whose immediate-mode canvas and raw VM requests are gone.
+
+1.4 added sound: `snd_play`, `snd_stop` and `EV_SOUND`, samples on the
+speaker.
 
 1.3 added the `accel` events `tilt_left`, `tilt_right`, `upright` and
 `upside_down`, and the `orientation` device. It also changed `accel` on every

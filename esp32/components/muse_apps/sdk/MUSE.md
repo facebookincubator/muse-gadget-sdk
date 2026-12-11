@@ -29,7 +29,7 @@ My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.4. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -221,7 +221,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.4"` (older apps can retain `"1.3"`, `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -477,6 +477,58 @@ LVGL on a PC:
   on your VM in the gadget's folder, for the next run. A save is refused once
   the files the app saved or loaded since it started would pass 64 KB.
 
+## Sound
+
+A gadget with a speaker (`device.guide` lists the `speaker` device) plays
+samples: 16-bit mono at 16 kHz, at the volume set on the gadget, and silently
+while the person has muted it.
+
+- `snd_play(samples, bytes)` plays up to 64 KB (2 s) straight after whatever
+  is still playing. The gadget copies them, so the buffer is free again at
+  once. Two at a time, the one playing included: queue the next while one
+  plays and there's no gap; a third answers `ERR_LIMIT`. `EV_SOUND` comes as
+  each finishes: `a` is how many are still queued, `b` 0 if it was cut
+  short. `snd_stop()` cuts them all.
+- You have the speaker first: `snd_play` answers `ERR_BUSY` while you listen,
+  think or speak, and after `muse_talk_key(1)` a talk press cuts a sound
+  short.
+- For a beep, the `speaker` device's `tone` action is enough.
+- Put `"speaker"` in `requires` for an app that's nothing without sound.
+
+Make a sound on your VM as a `.raw` file in the app's folder (16-bit
+little-endian, mono, 16 kHz). From any recording, if `ffmpeg` is there:
+`ffmpeg -i in.wav -ac 1 -ar 16000 -f s16le pfft.raw`. Or synthesize one
+with Python's standard library; a small speaker carries little below 300 Hz,
+so give low sounds harmonics (a sawtooth, not a sine):
+
+```python
+import math, random, struct
+rate, secs, f, phase, out = 16000, 1.0, 120.0, 0.0, []
+for i in range(int(rate * secs)):
+    t = i / rate
+    f += random.uniform(-3, 3) - 0.004 * (f - (120 - 50 * t))   # a wandering, sagging pitch
+    phase = (phase + f / rate) % 1.0
+    out.append((0.8 * math.tanh(2.5 * (1 - 2 * phase)) + 0.3 * random.uniform(-1, 1)) * (1 - t / secs))
+peak = max(map(abs, out))   # normalize, don't clip
+open("pfft.raw", "wb").write(struct.pack("<%dh" % len(out), *(int(s / peak * 24000) for s in out)))
+```
+
+The app reads it once with `file_read` and plays it whenever it likes.
+Reading takes a moment (about half a second per 64 KB from your VM), so read
+at the start, and ignore presses until it has loaded; a sound on the
+gadget's own flash (`files.put`, a path from `"/"`) loads quicker:
+
+```c
+static int16_t pfft[32768];      /* 64 KB: one file_read, one snd_play */
+static int32_t pfft_bytes, load;
+/* on_start: */  load = file_read("pfft.raw", 0, pfft, sizeof pfft);
+/* on_event: */  if (type == EV_DONE && a == load) pfft_bytes = b > 0 ? b : 0;
+                 else if (type == EV_TOUCH_DOWN && pfft_bytes) snd_play(pfft, pfft_bytes);
+```
+
+For a longer sound, read the next 64 KB while one plays and queue it on
+`EV_SOUND`.
+
 ## Limits
 
 The same on every gadget that runs apps:
@@ -681,7 +733,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.4 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -707,7 +759,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 4
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -773,6 +825,7 @@ As C defines, for an app:
 #define EV_DEV_EVENT 13  /* a: device, b: event index. A device's event (dev_event gives the index), after dev_open. */
 #define EV_SCREEN 14  /* a: 1 on, 0 off. The screen went off (on_frame stops) or came back. */
 #define EV_CONNECTION 15  /* a: 1 up, 0 down. The link to the VM came up or went down. */
+#define EV_SOUND 16  /* a: queued, b: 1 played, 0 cut. Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free. */
 
 /* ---- Constants ---- */
 
@@ -1966,6 +2019,32 @@ GADGET_IMPORT(dev_call) int32_t dev_call(int32_t device, int32_t action, const v
  * Finds an event by name. Returns the event's index, as EV_DEV_EVENT gives it.
  */
 GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
+
+/* == Sound == */
+/*
+ * Samples on the gadget's speaker, on gadgets that have one (device.guide
+ * lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the
+ * gadget, silent while the person has muted it. The gadget plays them when
+ * Muse isn't listening or speaking. The speaker device's tone action plays
+ * simple tones.
+ */
+
+/*
+ * Plays samples, straight after any still playing. The gadget copies them, so
+ * the buffer is free again at once. Two at a time, the one playing included:
+ * queue the next while one plays and there's no gap between them; a third is
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks. EV_SOUND says when
+ * each has played. samples: 16-bit mono samples at 16 kHz (int16_t);
+ * samples_len is in bytes, up to 64 KB (2 s). Returns how many are queued now,
+ * the one playing and these included: 1 or 2.
+ */
+GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
+
+/*
+ * Stops the samples playing and drops those queued, each with its EV_SOUND (b
+ * 0).
+ */
+GADGET_IMPORT(snd_stop) int32_t snd_stop(void);
 
 /* == What the app exports == */
 

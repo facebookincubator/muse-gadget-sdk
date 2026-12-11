@@ -36,6 +36,7 @@ extern "C" {
 #define CAPABILITY_MAX 16        /* devices on one gadget */
 #define CAPABILITY_FIELDS 8      /* values in one reading */
 #define CAPABILITY_PARAMS 8      /* numbers one action takes */
+#define CAPABILITY_BUSY (-2)     /* call: not now; the app sees ERR_BUSY */
 
 typedef struct {
     const char *name;   /* a-z, 0-9, '_' */
@@ -75,7 +76,8 @@ struct capability {
      * only) and events (capabilities_registry_event). 0, or negative if it can't. */
     int (*start)(const capability_t *dev, int rate_hz);
     void (*stop)(const capability_t *dev);
-    /* Run an action: 0 or more, or negative on failure. */
+    /* Run an action: 0 or more, CAPABILITY_BUSY if it can't now (something
+     * else is using the hardware), or another negative on failure. */
     int (*call)(const capability_t *dev, int action, const float *params, int n_params, const char *text);
 
     void *ctx;                      /* the driver's own */
