@@ -1160,6 +1160,46 @@ def test_a_refused_write_whose_file_won_t_go_hands_it_to_the_service(tmp_path, m
     assert [result[fileops.UPLOAD]["name"]] == leftovers(tmp_path)
 
 
+def test_a_published_alias_a_consumer_took_at_once_is_still_found(tmp_path, monkeypatch):
+    # A case-insensitive directory (simulated) with Report.txt already there:
+    # before publishing, report.txt is that entry; a consumer then takes the
+    # replacement before the comparison after publishing.
+    (tmp_path / "Report.txt").write_bytes(b"old")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat, real_replace = os.stat, os.replace
+    published = []
+
+    def case_insensitive(path, *args, **kwargs):
+        if path == "report.txt" and not published:
+            path = "Report.txt"
+        return real_stat(path, *args, **kwargs)
+
+    def replaced_then_taken(src, dst, *args, **kwargs):
+        real_replace(src, dst, *args, **kwargs)
+        published.append(True)
+        os.rename(tmp_path / "report.txt", tmp_path / "taken")
+    monkeypatch.setattr(fileops.os, "stat", case_insensitive)
+    monkeypatch.setattr(fileops.os, "replace", replaced_then_taken)
+    result = fileops.write({**request_for(tmp_path / "report.txt", overwrite=True),
+                            fileops.VARIANTS: [[here, "Report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
+
+
+def test_removing_a_write_whose_file_is_gone_still_removes_its_directory(tmp_path):
+    drop = shared(tmp_path / "drop")
+    request = request_for(drop / "new", final=False)
+    record = fileops.write(request)[fileops.UPLOAD]
+    (drop / record["dir"] / record["name"]).unlink()   # the file already gone
+    parent = os.open(drop, os.O_RDONLY | os.O_DIRECTORY)
+    directory = os.open(drop / record["dir"], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert fileops._remove(parent, directory, record)
+    finally:
+        os.close(directory)
+        os.close(parent)
+    assert not leftovers(drop)
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

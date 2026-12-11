@@ -331,16 +331,22 @@ def _reopen(parent: int, info, record: object) -> tuple:
 def _remove(parent: int, directory: int, record: dict) -> bool:
     """Remove the write's file, if its name still is it, and its subdirectory;
     False if something of it couldn't be removed."""
+    done = True
     try:
         if _identity(os.stat(record["name"], dir_fd=directory, follow_symlinks=False)) == record["file"]:
             os.unlink(record["name"], dir_fd=directory)
-        if record["dir"]:
-            _rmdir(parent, record["dir"], record["sub"])
     except FileNotFoundError:
         pass
     except OSError:
-        return False
-    return True
+        done = False
+    if record["dir"]:   # whether or not the file was still there
+        try:
+            _rmdir(parent, record["dir"], record["sub"])
+        except FileNotFoundError:
+            pass
+        except OSError:
+            done = False
+    return done
 
 
 def write(request: dict) -> dict:
@@ -383,15 +389,20 @@ def write(request: dict) -> dict:
             name = request.get(NAME)
             directory, record, fd = _start(parent, info, name if _is_name(name) else new_name())
         held = [fd]   # the writer, then (final chunk) a reader
+        variants = request.get(VARIANTS)
+        # Before publishing too, against what is at the name now: a consumer
+        # may take the published file before it is compared.
+        before = _aliases(parent, info, tail, variants, None) if variants and request.get("final") else []
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
-            if request.get(VARIANTS):
-                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS],
-                                           held[-1] if result.get("complete") else None)
+            if variants:
+                after = _aliases(parent, info, tail, variants, held[-1] if result.get("complete") else None)
+                result[ALIASES] = before + [name for name in after if name not in before]
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS), held[-1])
+                after = _aliases(parent, info, tail, variants, held[-1])
+                exc.aliases = before + [name for name in after if name not in before]
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 if not _remove(parent, directory, record) and isinstance(exc, Exception):
                     exc.left_record = record   # for the service to remove

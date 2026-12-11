@@ -31,6 +31,9 @@ DEFAULT_SOCKET = Path("/run/musegadget/musegadget.sock")
 DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"
+# A hash of a pairing the Muse removed or revoked whose cleanup hasn't gone
+# through yet: never connected with again, across restarts. Goes with the owner.
+REJECTED_FILE = "rejected.json"
 SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
 SDK_TOKEN_FILE = "sdk_token"
 ERROR_REPORT_FILE = "error_report.json"

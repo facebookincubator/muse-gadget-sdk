@@ -1796,6 +1796,105 @@ def test_a_remote_unpair_doesn_t_wait_on_the_event_loop_for_the_owner_lock(tmp_p
         reader.join(10)
 
 
+def test_a_removal_cleanup_cut_short_by_a_shutdown_is_kept_for_the_next_start(tmp_path, monkeypatch):
+    # The owner lock is busy when the unpair is heard, and the service stops
+    # before trying again: the next start doesn't connect with that pairing.
+    import threading
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    with config.owner_lock():
+        pass
+    held, done = threading.Event(), threading.Event()
+
+    def busy():
+        with config.owner_lock(shared=True):
+            held.set()
+            done.wait(10)
+    holder = threading.Thread(target=busy)
+    holder.start()
+    assert held.wait(10)
+    sessions = []
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            sessions.append(True)
+            self.kwargs["on_unpaired"]()
+            return Outcome.UNPAIRED
+
+    async def run_once():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service, "_sleep", sleep)
+        await service.run()
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    try:
+        asyncio.run(asyncio.wait_for(run_once(), 30))   # heard; the cleanup couldn't take the lock
+    finally:
+        done.set()
+        holder.join(10)
+    assert config.load_json(config.PAIRING_FILE) is not None and sessions == [True]
+    asyncio.run(asyncio.wait_for(run_once(), 30))   # a fresh service
+    assert sessions == [True]   # never connected with it again
+    assert config.load_json(config.PAIRING_FILE) is None   # its cleanup went through this time
+    assert config.load_json(config.REJECTED_FILE) is None   # and the mark with it
+
+
+def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp_path, monkeypatch):
+    import threading
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    pairing = config.load_json(config.PAIRING_FILE)
+    with config.owner_lock():
+        pass
+    held, done = threading.Event(), threading.Event()
+
+    def stalled_reader():   # a write's owner check, stalled on a read
+        with config.owner_lock(shared=True):
+            held.set()
+            done.wait(3)
+    reader = threading.Thread(target=stalled_reader)
+    reader.start()
+    assert held.wait(10)
+    monkeypatch.setattr(muse_api, "refresh_device_token",
+                        lambda *args: ({"access_token": "new", "refresh_token": "new"}, 200))
+    ticks = []
+
+    async def scenario():
+        async def ticker():
+            while True:
+                ticks.append(True)
+                await asyncio.sleep(0.05)
+        task = asyncio.ensure_future(ticker())
+        rotation = asyncio.ensure_future(service._maybe_refresh(pairing, force=True))
+        await asyncio.sleep(1)
+        served = len(ticks)
+        done.set()
+        rotated = await rotation
+        task.cancel()
+        return served, rotated
+
+    try:
+        served, rotated = asyncio.run(asyncio.wait_for(scenario(), 30))
+    finally:
+        done.set()
+        reader.join(10)
+    assert served > 10   # the loop kept serving while the rotation waited
+    assert rotated and rotated["access_token"] == "new"
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

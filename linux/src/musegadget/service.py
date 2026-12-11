@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -98,6 +99,19 @@ def _pairing_state() -> tuple[str, dict | None]:
     if pairing is None:
         return (GONE, None) if _pairing_gone() else (UNCLEAR, None)
     return (VALID, pairing) if config.pairing_problem(pairing) is None else (UNCLEAR, pairing)
+
+
+def _fingerprint(pairing: dict) -> str:
+    """A pairing's hash: its tokens never leave the pairing file."""
+    return hashlib.sha256(json.dumps(pairing, sort_keys=True).encode()).hexdigest()
+
+
+def _rejected_on_disk(pairing: dict) -> bool:
+    try:
+        mark = config.load_json(config.REJECTED_FILE)
+    except OSError:
+        return False
+    return isinstance(mark, dict) and mark.get("pairing") == _fingerprint(pairing)
 
 
 def _still(pairing: dict) -> bool:
@@ -212,6 +226,8 @@ class Service:
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
+            if self._rejected is None and state == VALID and _rejected_on_disk(pairing):
+                self._rejected = pairing   # rejected before a restart, its cleanup not done
             if self._rejected is not None:
                 if state == GONE or (state == VALID and pairing != self._rejected):
                     self._rejected = None
@@ -275,7 +291,7 @@ class Service:
             if outcome is Outcome.UNPAIRED:
                 await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
                 if self._rejected is not pairing:   # not cleaned up already, as the session ended
-                    self._rejected = pairing
+                    self._reject(pairing)
                     forget_owner_of(pairing)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
@@ -358,6 +374,25 @@ class Service:
         self.executor.release(admitted)   # gone, or another owner's
         return False
 
+    def _save_rotated(self, pairing: dict, rotated: dict) -> bool:
+        with config.owner_lock():
+            state, current = _pairing_state()
+            if state == UNCLEAR or current != pairing:
+                return False
+            config.save_json(config.PAIRING_FILE, rotated)
+            self._pairing_seen = rotated   # the same owner
+        return True
+
+    def _reject(self, pairing: dict) -> None:
+        """A pairing the Muse removed or revoked: never connected with again,
+        here (and, while the state directory takes the mark, after a
+        restart), until its cleanup goes through or another one is saved."""
+        self._rejected = pairing
+        try:
+            config.save_json(config.REJECTED_FILE, {"pairing": _fingerprint(pairing)})
+        except OSError as exc:   # a read-only state directory: kept in memory only
+            log.warning("couldn't save the removed pairing's mark (%s)", type(exc).__name__)
+
     def _unpaired_hook(self, generation):
         """For a session admitted at ``generation``: once the Muse says it
         removed the device, its writes go at once, not after the session
@@ -410,7 +445,7 @@ class Service:
         finally:
             self._current = None
             if heard:   # first, before anything awaits (a cancellation): a removal heard is acted on
-                self._rejected = pairing
+                self._reject(pairing)
                 forget_owner_of(pairing)
             if reporter is not None:
                 reporter.cancel()
@@ -472,19 +507,17 @@ class Service:
                 "refresh_token": tokens["refresh_token"],
                 "access_token_saved_at": int(time.time()),
             }
-            with config.owner_lock():
-                state, current = _pairing_state()
-                if state == UNCLEAR or current != pairing:
-                    log.warning("pairing changed (or couldn't be read) while its token rotated; not saving the "
-                                "rotated one")
-                    return None   # the loop reads the pairing there is now
-                config.save_json(config.PAIRING_FILE, rotated)
-                self._pairing_seen = rotated   # the same owner
+            # Off the event loop: the owner lock may be held a while (a write's
+            # owner check stalled on a read).
+            if not await asyncio.to_thread(self._save_rotated, pairing, rotated):
+                log.warning("pairing changed (or couldn't be read) while its token rotated; not saving the "
+                            "rotated one")
+                return None   # the loop reads the pairing there is now
             log.info("device token rotated")
             return rotated
         if status == 401:
             await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
-            self._rejected = pairing
+            self._reject(pairing)
             forget_owner_of(pairing)
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
