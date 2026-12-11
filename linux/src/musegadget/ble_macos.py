@@ -36,6 +36,7 @@ import hashlib
 import logging
 import os
 import plistlib
+import select
 import shutil
 import socket
 import subprocess
@@ -67,21 +68,32 @@ class _Fatal(Exception):
     pass
 
 
-def _from_helper(link: socket.socket, app: Path) -> bool:
-    """Whether the process that last wrote to ``link`` runs the helper app's own binary.
-
-    The kernel reads the audit token (LOCAL_PEERTOKEN) of the socket's last
-    writer when asked, so this is asked again after every read: a program
-    that connects, keeps the socket in a child and execs the helper is
-    caught by the child's first write."""
+def _peer(link: socket.socket) -> bytes:
+    """The audit token of the process that last wrote to ``link``, read when asked."""
     try:
-        token = (ctypes.c_char * 32).from_buffer_copy(link.getsockopt(0, 6, 32))   # SOL_LOCAL, LOCAL_PEERTOKEN
+        return link.getsockopt(0, 6, 32)   # SOL_LOCAL, LOCAL_PEERTOKEN
+    except OSError:
+        return b""
+
+
+def _helper_token(link: socket.socket, app: Path) -> bytes | None:
+    """The audit token of the helper app's own process, if that is what connected.
+
+    The kernel reads the token from the socket's last writer when asked, so a
+    program could write and then exec the helper: the helper writes nothing
+    before root's "go", and anything sent earlier means someone else. Every
+    read after must come from this very process (its pid and pid version), so
+    a child the program kept the socket in, or another exec, is caught."""
+    token = _peer(link)
+    try:
         path = ctypes.create_string_buffer(4096)
-        size = ctypes.CDLL(None).proc_pidpath_audittoken(ctypes.byref(token), path, ctypes.c_uint32(len(path)))
-    except (OSError, AttributeError, ValueError):
-        return False
-    return size > 0 and os.path.realpath(os.fsdecode(path.value)) == os.path.realpath(
+        size = ctypes.CDLL(None).proc_pidpath_audittoken(
+            ctypes.byref((ctypes.c_char * 32).from_buffer_copy(token)), path, ctypes.c_uint32(len(path)))
+    except (AttributeError, ValueError):
+        return None
+    helper = size > 0 and os.path.realpath(os.fsdecode(path.value)) == os.path.realpath(
         app / "Contents" / "MacOS" / EXECUTABLE)
+    return token if helper and not select.select([link], [], [], 0)[0] else None
 
 
 def helper_app() -> Path:
@@ -225,8 +237,7 @@ class BleServer:
                 as_user + ["open", "-W", "-n", "-g", "-a", str(app), "--args", path, self._local_name],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             )
-            helper = app if as_user else None
-            link = self._accept(listener, opener, helper)
+            link, token = self._accept(listener, opener, app if as_user else None)
         if link is None:
             return
         try:
@@ -235,7 +246,7 @@ class BleServer:
                     self._link = link
                 pending = b""
                 while not self._stopped.is_set() and (data := link.recv(65536)):
-                    if helper and not _from_helper(link, helper):
+                    if token and _peer(link) != token:
                         raise _Fatal("a program other than the Bluetooth helper wrote to its socket")
                     *lines, pending = (pending + data).split(b"\n")
                     if len(pending) > 65536:
@@ -252,7 +263,7 @@ class BleServer:
                 pass
 
     def _accept(self, listener: socket.socket, opener: subprocess.Popen,
-                helper: Path | None) -> socket.socket | None:
+                helper: Path | None) -> tuple[socket.socket | None, bytes | None]:
         # As root, only the helper itself: another of the account's programs could otherwise speak for it.
         deadline = time.monotonic() + START_TIMEOUT_S
         while not self._stopped.is_set():
@@ -264,11 +275,13 @@ class BleServer:
                 if time.monotonic() > deadline:
                     raise _Fatal("the Bluetooth helper didn't start in time")
                 continue
-            if helper is None or _from_helper(link, helper):
-                return link
+            token = _helper_token(link, helper) if helper else None
+            if helper is None or token:
+                link.sendall(b"go\n")
+                return link, token
             log.warning("refused a connection from a program other than the Bluetooth helper")
             link.close()
-        return None
+        return None, None
 
     def _reset(self, session: int | None = None) -> None:
         with self._session_lock:

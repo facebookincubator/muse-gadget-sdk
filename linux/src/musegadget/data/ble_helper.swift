@@ -184,13 +184,13 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     func peripheralManagerIsReady(toUpdateSubscribers _: CBPeripheralManager) { drain() }
 }
 
+// It writes to root's socket alone, never to anything it inherited.
+let devNull = open("/dev/null", O_RDWR)
+for stdio: Int32 in 0...2 { dup2(devNull, stdio) }
 let arguments = CommandLine.arguments
 var address = sockaddr_un()
 let path = Array(arguments.count == 3 ? arguments[1].utf8 : "".utf8)
-guard !path.isEmpty, path.count < MemoryLayout.size(ofValue: address.sun_path) else {
-    FileHandle.standardError.write(Data("usage: musegadget-ble SOCKET NAME\n".utf8))
-    exit(2)
-}
+guard !path.isEmpty, path.count < MemoryLayout.size(ofValue: address.sun_path) else { exit(2) }  // SOCKET NAME
 address.sun_family = sa_family_t(AF_UNIX)
 withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
 let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -205,6 +205,10 @@ var peerSize = socklen_t(MemoryLayout<xucred>.size)
 guard connected == 0, getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &peer, &peerSize) == 0, peer.cr_uid == 0 else {
     exit(1)
 }
+// Nothing before root's "go": root first checks that this process is the one that connected.
+var byte: UInt8 = 0
+while read(fd, &byte, 1) == 1, byte != UInt8(ascii: "\n") {}
+guard byte == UInt8(ascii: "\n") else { exit(1) }
 signal(SIGPIPE, SIG_IGN)
 let link = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 let peripheral = Peripheral(name: arguments[2], link: link)

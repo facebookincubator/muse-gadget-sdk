@@ -74,10 +74,14 @@ class Phone:
         for packet in encode_chunks(json.dumps(obj).encode(), mtu):
             self.say("write " + base64.b64encode(packet).decode())
 
+    def _line(self) -> bytes:
+        line = self.lines.readline()
+        return self.lines.readline() if line == b"go\n" else line   # root's word to start
+
     def receive(self):
         """The next message the device notified: a dict, or a plaintext status."""
         while True:
-            line = self.lines.readline()
+            line = self._line()
             assert line.startswith(b"notify "), line
             packet = base64.b64decode(line.split()[1])
             self.packets.append(packet)
@@ -86,7 +90,7 @@ class Phone:
                 return json.loads(message) if packet[0] == 0xFE else message.decode()
 
     def closed(self) -> bool:
-        return self.lines.readline() == b""
+        return self._line() == b""
 
 
 class Device:
@@ -285,8 +289,9 @@ def as_root_at_the_screen(monkeypatch, console=501):
 def test_as_root_only_the_helper_itself_gets_in(device, monkeypatch):
     as_root_at_the_screen(monkeypatch)
     rogue = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    verdicts = iter([False])   # the first to connect isn't the helper's binary; the helper is, and writes
-    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts, True))
+    verdicts = iter([None])   # the first to connect isn't the helper's process; the helper is, and writes
+    monkeypatch.setattr(ble_macos, "_helper_token", lambda link, app: next(verdicts, b"helper"))
+    monkeypatch.setattr(ble_macos, "_peer", lambda link: b"helper")
     start = Device._start
 
     def rogue_first(self, args):
@@ -320,7 +325,7 @@ def test_the_helper_is_told_from_other_programs_by_its_binary(tmp_path):
             verdicts = set()
             for _ in range(2):
                 link = listener.accept()[0]
-                verdicts.add(ble_macos._from_helper(link, app))
+                verdicts.add(ble_macos._helper_token(link, app) is not None)
                 link.close()
         finally:
             helper.kill()
@@ -330,8 +335,9 @@ def test_the_helper_is_told_from_other_programs_by_its_binary(tmp_path):
 
 def test_as_root_a_write_from_another_program_ends_setup(device, monkeypatch, caplog):
     as_root_at_the_screen(monkeypatch)
-    verdicts = iter([True, True])   # the helper connects and writes; then something else writes
-    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: next(verdicts, False))
+    writers = iter([b"helper"])   # the helper writes; then something else does
+    monkeypatch.setattr(ble_macos, "_helper_token", lambda link, app: b"helper")
+    monkeypatch.setattr(ble_macos, "_peer", lambda link: next(writers, b"another"))
     d = device()
     with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
         d.phone.say("state poweredOn")
@@ -365,13 +371,38 @@ def test_a_program_that_becomes_the_helper_is_caught_by_its_childs_write(tmp_pat
             time.sleep(0.5)   # it has exec'd by now
             link = listener.accept()[0]
             link.settimeout(5)
-            connected = ble_macos._from_helper(link, app)
+            token = ble_macos._helper_token(link, app)
             link.recv(100)
-            wrote = ble_macos._from_helper(link, app)
+            writer = ble_macos._peer(link)
             link.close()
         finally:
             program.kill()
-    assert connected and not wrote
+    assert token and writer != token
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audit tokens")
+def test_a_program_that_writes_then_becomes_the_helper_is_refused(tmp_path):
+    app = tmp_path / "Muse Gadget.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / ble_macos.EXECUTABLE).symlink_to("/bin/sleep")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
+        path = os.path.join(tmp, "ble")
+        listener.bind(path)
+        listener.listen(1)
+        listener.settimeout(5)
+        code = ("import os, socket, sys\n"
+                "s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.set_inheritable(True)\n"
+                "s.sendall(b'subscribed 185\\n')\n"
+                "os.execv('/bin/sleep', ['sleep', '3'])\n")
+        program = subprocess.Popen([sys.executable, "-c", code, path])
+        try:
+            time.sleep(0.5)   # it has written and exec'd by now: the helper's binary connected, so to speak
+            link = listener.accept()[0]
+            token = ble_macos._helper_token(link, app)
+            link.close()
+        finally:
+            program.kill()
+    assert token is None
 
 
 def test_pairing_over_sudo_refuses_an_account_not_at_the_screen(monkeypatch, caplog):
@@ -390,7 +421,8 @@ def test_pairing_over_sudo_refuses_an_account_not_at_the_screen(monkeypatch, cap
 def test_root_opens_the_helper_as_the_account_at_the_screen(device, monkeypatch):
     real_stat, owners = os.stat, {}
     monkeypatch.delenv("SUDO_UID", raising=False)
-    monkeypatch.setattr(ble_macos, "_from_helper", lambda link, app: True)
+    monkeypatch.setattr(ble_macos, "_helper_token", lambda link, app: b"helper")
+    monkeypatch.setattr(ble_macos, "_peer", lambda link: b"helper")
     monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
     monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: (
         types.SimpleNamespace(st_uid=501) if path == "/dev/console" else real_stat(path, *a, **k)))
