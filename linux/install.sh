@@ -824,6 +824,17 @@ run_uv() {
         "$PREFIX/bin/uv" "$@"
 }
 
+# Start or stop the installed service, under whichever supervisor runs.
+service_ctl() {
+    if dinit_running; then
+        as_root dinitctl "$1" musegadget
+    elif openrc_running; then
+        as_root rc-service musegadget "$1"
+    elif systemd_running; then
+        as_root systemctl "$1" musegadget.service
+    fi
+}
+
 data_dir() {
     "$1/bin/python" -I -c 'import musegadget, os; print(os.path.join(os.path.dirname(musegadget.__file__), "data"))'
 }
@@ -844,12 +855,16 @@ install_musegadget() {
     run_uv pip install --quiet --python "$new/bin/python" --require-hashes \
         -r "$(data_dir "$new")/requirements.lock"
     # A package from before config.pairing_state() can't read the removal mark
-    # a newer one left: refused before anything is replaced.
-    if as_root test -e "$STATE_DIR/rejected.json" && ! as_root "$new/bin/python" -I -c 'import sys
-from musegadget import config
-sys.exit(0 if hasattr(config, "pairing_state") else 1)' 2>/dev/null; then
-        as_root rm -rf -- "$new"
-        die "this package can't read the removal mark a newer version left; install the matching package."
+    # a newer one left: refused before anything is replaced. The running
+    # service is stopped first, so no removal is marked after the look, and a
+    # look that fails refuses too; refused, the current service starts again.
+    if ! as_root "$new/bin/python" -I -c 'import sys; from musegadget import config; sys.exit(0 if hasattr(config, "pairing_state") else 1)' 2>/dev/null; then
+        service_ctl stop || true
+        if ! as_root "$SYSTEM_PYTHON" -I -c 'import os, sys; exec("try:\n os.lstat(sys.argv[1])\nexcept FileNotFoundError:\n sys.exit(0)\nexcept OSError:\n pass\nsys.exit(1)")' "$STATE_DIR/rejected.json"; then
+            as_root rm -rf -- "$new"
+            service_ctl start || true
+            die "this package can't read the removal mark a newer version left; install the matching package."
+        fi
     fi
     as_root rm -rf -- "$VENV"
     as_root mv -T -- "$new" "$VENV"

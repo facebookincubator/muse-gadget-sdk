@@ -2406,6 +2406,59 @@ def test_a_cancel_during_the_executor_s_hook_after_an_outcome_only_removal_still
     assert config.pairing_state() == (config.REJECTED, pairing)
 
 
+def test_a_cancel_during_the_crash_report_s_teardown_after_an_outcome_only_removal_still_marks_it(tmp_path,
+                                                                                                    monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    pairing = fresh_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(service_module.error_report, "pending_message", lambda: {"type": "link.error_report"})
+
+    class Session:
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            pass
+
+    class Own(Service):
+        async def serve(self, session, vm, stop):
+            await reporting.wait()   # the crash report is on its way
+            return Outcome.UNPAIRED
+
+    reporting = None
+
+    async def scenario():
+        nonlocal reporting
+        in_teardown, release, reporting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        service = Own(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+
+        async def report(session, message):   # its teardown takes a moment
+            try:
+                reporting.set()
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                in_teardown.set()
+                await release.wait()
+                raise
+        monkeypatch.setattr(service, "_report_crash", report)
+        task = asyncio.create_task(service.run())
+        await in_teardown.wait()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return service
+
+    monkeypatch.setattr(service_module, "LinkSession", Session)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                        lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+    monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+    service = asyncio.run(asyncio.wait_for(scenario(), 30))
+    _stop_cleaner(service)
+    assert config.pairing_state() == (config.REJECTED, pairing)
+
+
 def test_a_removal_heard_while_the_executor_s_release_raises_is_still_marked(tmp_path, monkeypatch):
     import contextlib
 

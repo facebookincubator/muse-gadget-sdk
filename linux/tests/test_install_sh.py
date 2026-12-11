@@ -495,9 +495,11 @@ exec(compile(code, "<installer>", "exec"), {{"__name__": "__main__"}})
     return venv
 
 
-def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path):
-    # Refused before anything is replaced: the installed venv and the
-    # service stay as they are.
+@pytest.mark.parametrize("marked", ["before the install", "while the service stops"])
+def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path, marked):
+    # The running service is stopped before the look, so a removal it marks
+    # as it stops is seen; refused, nothing is replaced and the current
+    # service starts again.
     older = _older_package_venv(tmp_path) / "python"
     venv = tmp_path / "installed"
     (venv / "bin").mkdir(parents=True)
@@ -506,24 +508,31 @@ def test_an_older_package_is_refused_while_a_removal_mark_is_saved(tmp_path):
     state.mkdir()
     (state / "pairing.json").write_text('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
                                         '"node_id": "gadget-abcdef"}')
-    (state / "rejected.json").write_text('{"pairing": "' + "0" * 64 + '"}')
+    mark = state / "rejected.json"
+    if marked == "before the install":
+        mark.write_text('{"pairing": "' + "0" * 64 + '"}')
     calls = tmp_path / "calls"
     script = f"""
 source "{INSTALL_SH}"
 as_root() {{ "$@"; }}
-PREFIX="{tmp_path}" VENV="{venv}" STATE_DIR="{state}" SOURCE=older.whl SYSTEM_PYTHON=python3
+PREFIX="{tmp_path}" VENV="{venv}" STATE_DIR="{state}" SOURCE=older.whl SYSTEM_PYTHON="{sys.executable}"
 run_uv() {{ if [ "$1" = venv ]; then mkdir -p "${{@: -1}}/bin" && cp "{older}" "${{@: -1}}/bin/python"; fi; }}
 data_dir() {{ echo "{tmp_path}"; }}
-systemctl() {{ echo "systemctl $*" >>"{calls}"; }}
-rc-service() {{ echo "rc-service $*" >>"{calls}"; }}
-dinitctl() {{ echo "dinitctl $*" >>"{calls}"; }}
+systemd_running() {{ true; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+systemctl() {{
+    echo "$*" >>"{calls}"
+    if [ "$1" = stop ]; then echo '{{"pairing": "{"0" * 64}"}}' >"{mark}"; fi
+}}
 install_musegadget
 echo "carried on"
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode != 0 and "carried on" not in result.stdout
     assert "install the matching package" in result.stderr
-    assert (venv / "bin" / "current").read_text() == "the installed package" and not calls.exists()
+    assert (venv / "bin" / "current").read_text() == "the installed package"
+    assert calls.read_text().splitlines() == ["stop musegadget.service", "start musegadget.service"]
     assert not list(tmp_path.glob(".venv.*"))
 
 

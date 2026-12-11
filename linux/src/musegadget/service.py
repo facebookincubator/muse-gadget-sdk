@@ -471,6 +471,8 @@ class Service:
         reporter = asyncio.ensure_future(self._report_crash(session, crash)) if crash else None
         try:
             outcome = await self.serve(session, vm, self._stop)
+            if outcome is Outcome.UNPAIRED and self._rejected is not pairing:   # queued before any teardown
+                self._reject(pairing)
         except Exception as exc:
             log.warning("session failed: %s: %s", type(exc).__name__, exc)
             outcome = Outcome.CLOSED
