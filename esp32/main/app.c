@@ -821,11 +821,17 @@ static app_wifi_join_t join_saved_networks(int timeout_ms, join_mode_t mode,
             ok = join_saved_network(list, k, share < ms ? share : ms, led, 0, joined);
             if (ok) goto done;
         }
-        // The boot scan's cache had none of them: once more, with a scan of
-        // its own.
-        bool none_tried = true;
-        for (int k = 0; k < list->count; k++) none_tried = none_tried && !tried[k];
-        if (!cached || !none_tried || tries >= WIFI_JOIN_TRIES || join_ms_left(deadline) < 2000) break;
+        // The boot scan's cache can predate a network (a router that came up
+        // after it): with a saved network it didn't show still to try, one
+        // only a scan finds (known not hidden, so never asked for by name),
+        // once more with a scan of its own.
+        bool scan_finds_more = false;
+        for (int k = 0; k < list->count; k++) {
+            const wifi_known_net_t *net = &list->nets[k];
+            scan_finds_more = scan_finds_more
+                              || (!tried[k] && !net->hidden && !net->hidden_unknown && saved_network_joinable(net));
+        }
+        if (!cached || !scan_finds_more || tries >= WIFI_JOIN_TRIES || join_ms_left(deadline) < 2000) break;
         cached = false;
         if (join_cancelled(&cancelled)) goto done;
         n = join_scan(deadline, seen, 0, NULL, false, list);

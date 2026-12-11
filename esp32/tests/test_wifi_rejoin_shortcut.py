@@ -82,6 +82,9 @@ static bool wifi_mgr_joined_ap_broadcasts(void) { return !s_ap_hidden; }
 /* A second saved network, "office", hidden, and the boot scan's cache holding
  * only a neighbour's network. The names probed for on every channel, in order. */
 static bool s_two_nets, s_office_here, s_cached_neighbour;
+/* The boot scan's cache holding office instead (s_cached_office), whose password the AP now refuses at once
+ * (s_office_refuses). */
+static bool s_cached_office, s_office_refuses;
 static char s_named[4][33];
 static int s_named_count;
 static int s_scans, s_connects, s_pinned_connects, s_scans_before_connect = -1;
@@ -126,9 +129,9 @@ static bool wifi_mgr_is_connected(void) { return false; }
 static void wifi_mgr_disconnect(void) {}
 static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *o, int m) {
     (void)m;
-    if (!s_cached_neighbour) return 0;
+    if (!s_cached_neighbour && !s_cached_office) return 0;
     memset(o, 0, sizeof(*o));
-    strcpy(o->ssid, "neighbour");
+    strcpy(o->ssid, s_cached_office ? "office" : "neighbour");
     o->rssi = -60;
     return 1;
 }
@@ -199,6 +202,7 @@ static bool wifi_mgr_connect(const char *ssid, const char *pass, wifi_known_auth
         atomic_store(&s_join_cancels, 1);
         return false;
     }
+    if (s_office_refuses && strcmp(ssid, "office") == 0) { s_now += 500 * 1000LL; return false; }
     bool there = strcmp(ssid, "office") == 0 ? s_office_here : s_ap_here;
     if (there && s_password_ok) { s_now += 1000 * 1000LL; return true; }
     s_now += (int64_t)timeout_ms * 1000;
@@ -399,6 +403,18 @@ int main(int argc, char **argv) {
         assert(s_named_any == 0 && s_named_count == 0);
         break;
     }
+    case 25: {   /* the boot scan's cache shows office (saved, its password refused at once) but
+                    not home (saved first, known visible: its router came up after the scan): a
+                    scan of its own still follows and finds home, joined without a probe naming
+                    it */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        s_cached_office = s_office_refuses = true;
+        s_named_any = 0;
+        assert(run_two(true, true, 20000, JOIN_ANY_CACHED, joined) == APP_WIFI_JOINED);
+        assert(strcmp(joined, "home") == 0);
+        assert(s_named_any == 0);
+        break;
+    }
     case 24: {   /* a network whose visibility isn't known, joined first-only (Settings: the
                     network just typed in, no scan of its own): at an AP that broadcasts its name,
                     saved not hidden, so a rejoin away from it never names it; at a hidden one,
@@ -529,6 +545,9 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_an_unknown_network_joined_at_a_broadcasting_ap_is_saved_visible(self):
         self.run_case(24)
+
+    def test_a_saved_network_the_boot_scan_missed_is_still_scanned_for_after_another_fails(self):
+        self.run_case(25)
 
 
 if __name__ == "__main__":
