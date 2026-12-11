@@ -52,6 +52,12 @@ static inline bool noise_ctrl_heartbeat_due(
 
 typedef void (*noise_ctrl_status_cb)(const char *status);
 
+// Called on the session task when the edge couldn't reach the VM the session
+// was connecting to (NOISE_UPGRADE_VM_UNREACHABLE), with that VM's id. Don't
+// block: the session backs off and reconnects either way.
+typedef void (*noise_ctrl_vm_unreachable_cb)(const char *vm_id);
+void noise_ctrl_on_vm_unreachable(noise_ctrl_vm_unreachable_cb cb);
+
 typedef cJSON *(*noise_ctrl_command_cb)(const char *command, cJSON *params,
                                        const char *request_id,
                                        noise_ctrl_session_generation_t session_generation);
