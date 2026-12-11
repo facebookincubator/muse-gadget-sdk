@@ -28,8 +28,10 @@ anything else that could name the device, its network or its owner.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import logging
 import os
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -47,7 +49,8 @@ MAX_VERSION_CHARS = 31
 MAX_CAUSE_CHARS = 47
 MAX_DETAIL_CHARS = 95
 
-_BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+# macOS has no /proc: it names each boot in the kern.bootsessionuuid sysctl instead.
+_BOOT_ID = None if sys.platform == "darwin" else Path("/proc/sys/kernel/random/boot_id")
 _started = time.monotonic()
 
 
@@ -232,8 +235,13 @@ def _printable(text: str, limit: int) -> str:
 
 def _boot_id() -> str:
     try:
+        if _BOOT_ID is None:
+            name, size = ctypes.create_string_buffer(64), ctypes.c_size_t(64)
+            if ctypes.CDLL(None).sysctlbyname(b"kern.bootsessionuuid", name, ctypes.byref(size), None, 0):
+                return ""
+            return name.value.decode("ascii")
         return _BOOT_ID.read_text(encoding="ascii").strip()
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         return ""
 
 

@@ -20,6 +20,8 @@ import asyncio
 import json
 import os
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -274,3 +276,10 @@ def test_every_read_and_save_of_the_record_holds_the_pairings_lock(state, monkey
         pass
     error_report.mark_sent()
     assert len(seen) >= 6 and all(locked for _, locked in seen), seen
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS names its boots in a sysctl")
+def test_a_mac_tells_this_boot_from_the_last(monkeypatch):
+    monkeypatch.setattr(error_report, "_BOOT_ID", None)
+    expected = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True).stdout.strip()
+    assert expected and error_report._boot_id() == expected
