@@ -964,6 +964,7 @@ static void test_the_owner_sweep_leaves_the_pairing_to_it(void) {
         "api_url_v2", "noise_host", "pair_sdk_hint", "vm_url", "node_id", "tok_exp", "dev_key", "dev_key_id",
         "bound_vm_id", "bound_vm_kind", "rp_open", "rp_at", "rp_dk", "setup_complete", "owner_reset", "tok_update",
         "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
+        SETUP_STAGED_KEY,   /* a first Wi-Fi setup's own wipe runs with it there (app.c commit_setup()) */
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) CHECK(config_store_owns(own[i]), own[i]);
     static const char *const others[] = {"voice_volume", "pixel_style", "pix_test_off", "a_new_setting",
@@ -971,7 +972,70 @@ static void test_the_owner_sweep_leaves_the_pairing_to_it(void) {
     for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) CHECK(!config_store_owns(others[i]), others[i]);
 }
 
+/* A Wi-Fi setup's staged mark goes only once all it staged is verified gone: a token whose erase failed keeps it, so
+ * no boot takes that token for a pair from older firmware (setup_boot.h). */
+static void test_the_staged_mark_goes_last(void) {
+    fake_reset();
+    fake_put("access_token", "staged");
+    fake_put("refresh_token", "staged");
+    fake_put(SETUP_STAGED_KEY, "1");
+    s_commit_error_key = "access_token";
+    CHECK(!config_clear_pairing(), "a failed erase was reported as cleared");
+    CHECK(find_entry(SETUP_STAGED_KEY) != NULL, "the staged mark went before the token it stood for");
+    s_commit_error_key = NULL;
+    CHECK(config_clear_pairing() && !find_entry(SETUP_STAGED_KEY) && !find_entry("access_token"), "clear again");
+}
+
+/* A Wi-Fi setup staged and never committed set nobody up: its clear keeps the face set by hand before it and drops the
+ * device key binding it stored; a committed pairing's clear takes the face and keeps the binding (config_store.h). */
+static void test_a_staged_setups_clear_keeps_the_face_set_by_hand(void) {
+    device_key_binding_t binding = counting_binding();
+    fake_reset();
+    fake_put("pick", "3");
+    fake_put("size", "1");
+    CHECK(config_set_device_key(&binding), "fixture binding");
+    fake_put("access_token", "staged");
+    fake_put("refresh_token", "staged");
+    fake_put(SETUP_STAGED_KEY, "1");
+    CHECK(config_clear_pairing(), "staged clear");
+    CHECK(find_entry("pick") != NULL && find_entry("size") != NULL, "a staged setup's clear took the face set by hand");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT, "a staged setup's binding outlived it");
+    CHECK(!find_entry("access_token") && !find_entry(SETUP_STAGED_KEY), "a staged setup's clear left its tokens");
+
+    fake_reset();
+    fake_put("pick", "3");
+    CHECK(config_set_device_key(&binding), "fixture binding");
+    fake_put("access_token", "committed");
+    fake_put("refresh_token", "committed");
+    fake_put("setup_complete", "1");
+    CHECK(config_clear_pairing(), "committed clear");
+    CHECK(find_entry("pick") == NULL, "a pairing's clear kept its face");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "a pairing's clear took the device key");
+}
+
+/* Tokens a boot withheld read as none, and as no proof the gadget is unset, until a setup stores its own pair; the next
+ * boot decides again (config_store.h). */
+static void test_withheld_tokens_read_as_none(void) {
+    char access[16], refresh[16];
+    fake_reset();
+    fake_put("access_token", "left");
+    fake_put("refresh_token", "left");
+    CHECK(config_resume_owner_reset(), "boot");
+    config_withhold_credentials();
+    CHECK(!config_is_provisioned(), "withheld tokens read as provisioned");
+    CHECK(!config_get_token_pair(access, sizeof(access), refresh, sizeof(refresh)), "withheld tokens were read");
+    CHECK(config_set_up_or_unreadable(), "withheld tokens read as an unset gadget");
+    CHECK(config_set_token_pair("mine", "mine-r", 0) && config_is_provisioned(), "a setup's own pair stayed withheld");
+    CHECK(config_get_token_pair(access, sizeof(access), refresh, sizeof(refresh)) && !strcmp(access, "mine"),
+          "a setup's own pair unreadable");
+    config_withhold_credentials();
+    CHECK(config_resume_owner_reset() && config_is_provisioned(), "a boot kept the last boot's decision");
+}
+
 int main(void) {
+    test_a_staged_setups_clear_keeps_the_face_set_by_hand();
+    test_withheld_tokens_read_as_none();
+    test_the_staged_mark_goes_last();
     test_setup_marker_fails_closed();
     test_set_up_fails_closed();
     test_lookup_is_tri_state();

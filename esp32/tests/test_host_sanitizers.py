@@ -14,9 +14,10 @@
 
 """HOST_SANITIZERS reaches every host harness: each takes its sanitizer flags
 from host_sanitizers.py, so a sanitizer flag written anywhere else in the
-harness trees fails here. (The simulator has its own MUSE_SIM_SANITIZERS option, xplat
-its own --sanitize, and tools/muse/avatar.py checks renderers on the user's
-computer: none of them hardcode sanitizers into a host test.)"""
+harness trees fails here. (The simulator has its own MUSE_SIM_SANITIZERS option,
+the xplat codecs' tests (xplat/tests/run_tests.py) their own --sanitize, and
+tools/muse/avatar.py checks renderers on the user's computer: none of them
+hardcode sanitizers into a host test.)"""
 
 import os
 import subprocess
@@ -30,7 +31,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
-HARNESS_TREES = ("esp32/tests", "esp32/components", "portable", "zephyr")
+HARNESS_TREES = ("esp32/tests", "esp32/components", "xplat", ":(exclude)xplat/tests", "zephyr")
 # Vendored whole (haptics/VENDORED.md): the core's own suite reads HOST_SANITIZERS itself, so a copy runs alone.
 VENDORED = {"esp32/components/muse_gadget_ble/haptics/tests/test_mg_haptics.py"}
 FLAG = b"-f" b"sanitize"   # spelled apart so this file passes its own check

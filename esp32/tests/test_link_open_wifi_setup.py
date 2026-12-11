@@ -376,6 +376,7 @@ static int captive_portal(void) {
     EXPECT(find("set:ssid") < find("put_back") && !has("drop") && !has("setup_complete"),
            "and the network goes back out");
     EXPECT(find("put_back") < find("trial_end"), "and its trial with it");
+    EXPECT(!has("forget_hand_set"), "and nothing set by hand went for a setup that never happened");
     // Muse answered but the setup failed there (refused, no VM): the setup's
     // own failure, as before.
     reset();

@@ -83,6 +83,57 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     assert logging.getLogger("websockets").level >= logging.WARNING
 
 
+def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch):
+    # Unpaired from another process mid-call: no more audio, and no end-call, reaches the old owner's Muse; the
+    # command ends. The VM is named by its URL's first label (no vm_id), as a session names it.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
+    ident = identity.load_or_create()
+    config.save_pairing({"access_token": "synthetic", "refresh_token": "r", "noise_host": "noise.example",
+                         "node_id": ident.setup_node_id})
+    after = []
+    guards = []
+
+    async def open_fake(self):
+        guards.append(self._owner_guard)
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        client, server = Pipe(incoming, outgoing), Pipe(outgoing, incoming)
+        vm = FakeVm(server)
+
+        async def serve():
+            await vm.handshake()
+            media = await vm.next_frame()
+            start = json.loads((await vm.next_frame()).value.data)
+            await vm.next_frame()   # capability offer
+            await response(vm, media.stream_id, line({"type": "hatch.voice.session",
+                           "call_id": start["call_id"], "session_id": "synthetic-session"}))
+            assert json.loads((await vm.next_frame()).value.data)["type"] == "input_audio_buffer.append"
+            config.forget_owner()   # `musegadget unpair`
+            while True:
+                try:
+                    frame = await asyncio.wait_for(vm.next_frame(), 1)
+                except (asyncio.TimeoutError, Exception):
+                    return
+                after.append(frame)
+
+        asyncio.create_task(serve())
+        return client
+
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
+        [{"vm_id": None, "vm_url": "wss://target.vm.example/", "vm_auth_token": "synthetic-vm-token"}], 200))
+    monkeypatch.setattr(LinkSession, "_open", open_fake)
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(TONE * 20)
+    assert cli.main(["voice-call", "--vm-id", "target", "--in-wav", str(in_wav),
+                     "--out-wav", str(tmp_path / "out.wav")]) != 0
+    assert guards and guards[0] is not None and not guards[0]()
+    # One frame may have been on its way when the unpair landed; nothing after it, and never the end-call.
+    assert len(after) <= 1, [getattr(f.value, "path", None) for f in after]
+    assert not any(getattr(f.value, "path", "") == "/voice/end-call" for f in after)
+
+
 def test_cli_refuses_a_pairing_without_a_node_id(tmp_path, monkeypatch, capsys):
     # Made before ids were stored: its tokens are another id's.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
@@ -181,6 +232,80 @@ def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch
     assert video.read_bytes() == START_CODE + SPS + START_CODE + PPS + START_CODE + IDR
     out = capsys.readouterr().out
     assert "Video: 1 frame(s) (448x768)" in out and "Video call ended: idle_timeout." in out
+
+
+def test_a_video_call_sends_no_more_audio_once_its_pairing_is_gone(tmp_path, monkeypatch):
+    # Unpaired from another process mid-call: a video call's microphone audio goes straight to the media endpoint,
+    # not through the session, and it stops too. Nothing more reaches the old owner's call, not even the end-call;
+    # the command ends.
+    import base64
+
+    from rtc_fake_edge import FakeEdge, join_response, offer_fields
+    from test_video_call import opus_or_skip
+
+    from musegadget import video_call
+
+    opus_or_skip()
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
+    ident = identity.load_or_create()
+    config.save_pairing({"access_token": "synthetic", "refresh_token": "r", "noise_host": "noise.example",
+                         "node_id": ident.setup_node_id})
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
+        [{"vm_id": "target", "vm_auth_token": "synthetic-vm-token"}], 200))
+    seen = {}
+
+    async def open_fake(self):
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        client, server = Pipe(incoming, outgoing), Pipe(outgoing, incoming)
+        vm = FakeVm(server)
+
+        async def serve():
+            edge = FakeEdge()
+            await edge.start()
+            try:
+                await vm.handshake()
+                request, _ = await read_request(vm)
+                await response(vm, request.stream_id, json.dumps({"ok": True, "result": {
+                    "route": "media", "host": "127.0.0.1", "port": edge.port, "vip_type": "META_AI"}}).encode(),
+                    end=True)
+                request, join = await read_request(vm)
+                offer = offer_fields(base64.b64decode(join["payload_b64"]))
+                edge.configure(offer, "updated")
+                payload = base64.b64encode(join_response(offer, "updated")).decode()
+                await response(vm, request.stream_id, json.dumps({"ok": True, "result": {
+                    "payload_b64": payload, "call": {}}}).encode(), end=True)
+                while edge.received_audio < 5:   # the call's audio is flowing
+                    await asyncio.sleep(0.01)
+                config.forget_owner()   # `musegadget unpair`
+                seen["at_unpair"] = edge.received_audio
+                seen["frames"] = frames = []
+                while True:
+                    try:
+                        frames.append(await asyncio.wait_for(vm.next_frame(), 1))
+                    except (asyncio.TimeoutError, Exception):
+                        break
+            finally:
+                # Also when the command ends first (its loop cancels this): what reached the call's endpoint by then.
+                seen["after"] = edge.received_audio
+                edge.close()
+
+        asyncio.create_task(serve())
+        return client
+
+    monkeypatch.setattr(LinkSession, "_open", open_fake)
+    # Each send asks: the watchdog's own look (test_video_call.py) is not what stops the audio here.
+    monkeypatch.setattr(video_call, "WATCH_SECONDS", 5)
+    in_wav = tmp_path / "in.wav"
+    with wave.open(str(in_wav), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(TONE * 40)
+    assert cli.main(["voice-call", "--vm-id", "target", "--in-wav", str(in_wav), "--idle-timeout", "10",
+                     "--out-wav", str(tmp_path / "out.wav"), "--video-out", str(tmp_path / "muse.h264")]) != 0
+    assert "at_unpair" in seen, "the call's audio never reached its endpoint"
+    # One frame may have been on its way when the unpair landed; nothing after it, and never the end-call.
+    assert seen["after"] - seen["at_unpair"] <= 1, seen
+    assert not any(getattr(f.value, "path", "") == "/voice/end-call" for f in seen["frames"])
 
 
 def test_cli_reports_a_missing_video_player_before_calling(tmp_path, monkeypatch, capsys):

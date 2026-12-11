@@ -122,6 +122,10 @@ int mg_setup_erase(const char *why, bool end_session);
  * offline clips an owner change still owes (a power loss, a failed erase, a
  * firmware update holding the store). */
 void mg_setup_clips_resume(void);
+/* A re-setup's erase of the last owner's settings still owed (a power loss
+ * or a failed erase after its commit): boot calls it once the setup store
+ * and the settings are loaded, before anything uses them. */
+void mg_setup_owner_resume(void);
 
 #if defined(CONFIG_ZTEST) || defined(MG_HOST_TEST)
 /* Test hook (host and unit tests only): the next hello uses this P-256

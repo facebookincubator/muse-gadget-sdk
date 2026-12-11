@@ -216,6 +216,9 @@ def check_image(image_bytes: bytes, mime_type: str) -> None:
         raise ValueError(f"the image is {len(image_bytes):,} bytes; images must be 2 MiB or less")
 
 
+_NOT_RUN = object()   # a command whose session's pairing was gone when it would have started (_invoke)
+
+
 class LinkSession:
     def __init__(
         self,
@@ -229,9 +232,16 @@ class LinkSession:
         invoke_slots: asyncio.Semaphore | None = None,
         app_id: str | None = None,
         register_device: bool = True,
+        owner_guard: Callable[[], bool] | None = None,
     ) -> None:
         self._url = noise_url(noise_host, vm_id, app_id)
         self._register_device = register_device
+        # Whether the pairing this session runs with is still the saved one (Service, voice-call): asked under the send
+        # lock right before anything is encrypted, and in the worker thread right before a command Muse sent starts.
+        # False: nothing more goes on this session and no command of its runs, even one that waited for the lock, a
+        # slot or a worker while the pairing changed. What sends outside the session (a video call's media) asks
+        # owned() before each send.
+        self._owner_guard = owner_guard
         self._transport_ready = asyncio.Event()
         self._token = vm_auth_token
         self._device = device
@@ -762,12 +772,18 @@ class LinkSession:
             raise asyncio.CancelledError
         return sender.result()
 
+    def owned(self) -> bool:
+        """Whether this session still acts for the pairing it started with (owner_guard; without one, always)."""
+        return self._owner_guard is None or bool(self._owner_guard())
+
     async def _send_encrypted(self, encrypt, *, check=None):
         # Encryption advances the Noise nonce: acquire the lock BEFORE encrypting
         # so concurrent requests and cancelled sends cannot reorder ciphertext.
         async with self._send_lock:
             if self._closed:
                 raise ConnectionError("session closed")
+            if not self.owned():
+                raise ConnectionError("this session's pairing is gone; nothing more is sent on it")   # no nonce used
             if check is not None:
                 check()  # No nonce consumed: a stale stream need not fail the session.
             try:
@@ -891,10 +907,15 @@ class LinkSession:
             return
         await self._invokes.acquire()
         started = time.monotonic()
+        guard = self._owner_guard
+
+        def run_owned():
+            # When it starts, not when it was queued (a busy pool holds it): never for a pairing that's gone.
+            if guard is not None and not guard():
+                return _NOT_RUN
+            return self._run_command(command, params, timeout_ms)
         try:
-            worker = asyncio.get_running_loop().run_in_executor(
-                None, self._run_command, command, params, timeout_ms,
-            )
+            worker = asyncio.get_running_loop().run_in_executor(None, run_owned)
         except BaseException:
             self._invokes.release()
             raise
@@ -910,6 +931,9 @@ class LinkSession:
             # Cancelling this session cannot stop a running command thread. Keep its
             # slot until it really finishes, including across service reconnects.
             result = await asyncio.shield(worker)
+            if result is _NOT_RUN:
+                log.info("%s not run: this session's pairing is gone", shown)
+                return
             summary = describe_result(result)
             # Validate JSON before leaving the callback boundary. Sending
             # remains outside so a broken transport is never retried as a

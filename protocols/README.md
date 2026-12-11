@@ -230,16 +230,29 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   `gadget-<id>` in `device_info` (six lowercase hex digits from its
   address). Only firmware Muse ships for its own Home Link products, whose
   devices hold the Home Link device token, offers `homelink-<id>`
-  (`esp32/docs/product-integration.md`). The id is stored with the setup's
-  credentials (with K in the commit; the portable setup library leaves
-  storing to the board) and is the one in use until the device is set up
-  again: a gadget set up earlier with `homelink-<id>` keeps it, and its next
+  (`esp32/docs/product-integration.md`). The id in use is the one the stored
+  setup names, never a guess: each target records it with the credentials
+  (ESP32 and Linux the id itself, with K in the commit; Zephyr and the
+  portable setup library a flag naming its form, `FLAG_GADGET_NODE`, and
+  `MGLS_CRED_GADGET_NODE` or `MGLS_CRED_OWN_NODE` (the board's own id): a
+  Zephyr record from before its flag names
+  `homelink-<id>`, a portable one names none, since versions before the
+  flag stored either id), and it stays in use until the device is set up again: a
+  gadget set up earlier with `homelink-<id>` keeps it, and its next
   `provision_v2` that commits, a re-provisioning included, gives it
-  `gadget-<id>`. A stored id is never renamed. Credentials from a setup that
-  stored no id (firmware before ids were stored) were issued for
-  `homelink-<id>` and are never used under another id: ESP32 firmware clears
-  them at boot (Home Link firmware, whose id they are, keeps them) and the
-  Linux client refuses them, and the device is set up again. Apps pass the id through. A credentials-only gadget registers no
+  `gadget-<id>`. A stored id is never renamed, and one that can't be read is
+  never taken for none: no device token goes out (a mint, a refresh,
+  `link.register`) until it reads. Credentials with no record of their id
+  (ESP32 and Linux setups from before ids were stored, whose tokens were
+  issued for `homelink-<id>`; portable sets from before the flag) are never
+  used, under a guessed id or another: ESP32 firmware clears them at boot
+  once an update still to be verified is kept (until then they're unused;
+  Home Link firmware, whose id they are, keeps them), the Linux client
+  refuses them, a portable board erases them, and the device is set up
+  again. Every target follows the same rule (an id is used only where the
+  stored setup names it), so a record that's missing it or can't be read
+  fails closed into a new setup rather than a token used under an id it
+  wasn't issued for. Apps pass the id through. A credentials-only gadget registers no
   node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new

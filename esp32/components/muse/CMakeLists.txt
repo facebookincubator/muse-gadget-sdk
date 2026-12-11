@@ -443,6 +443,13 @@ if(CONFIG_MUSE_UI_FREEINK)
     set_source_files_properties("fonts/muse_font_cjk_16.c" PROPERTIES
         COMPILE_OPTIONS "-I${COMPONENT_DIR}/eink/lvgl_font")
 elseif(CONFIG_MUSE_ENABLED)
+    # The UI's LVGL must be the lvgl/lvgl component, the one the fixes below
+    # reach: LVGL in a component of another name stops the build
+    # (cmake/lvgl_component.cmake).
+    include("${COMPONENT_DIR}/../../cmake/lvgl_component.cmake")
+    if(NOT CMAKE_SCRIPT_MODE_FILE AND COMMAND idf_build_get_property)
+        muse_lvgl_check_component()
+    endif()
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
     # which its Kconfig can't do. Abort, so the panic handler prints a backtrace
     # and reboots. PUBLIC reaches LVGL and every file that includes lvgl.h.
@@ -462,6 +469,8 @@ elseif(CONFIG_MUSE_ENABLED)
     # builds these components through cmake/project.cmake
     # (docs/product-integration.md) is fixed too.
     include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
+    # And sizes a draw buffer in 32 bits (cmake/lvgl_draw_buf_fix.cmake).
+    include("${COMPONENT_DIR}/../../cmake/lvgl_draw_buf_fix.cmake")
     # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
     # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
     # a warning in the adapter, not an error. Here rather than in the

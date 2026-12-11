@@ -54,6 +54,9 @@ Developer mode), then look for devices prefixed with "MuseGadget".
 
 The Zephyr gadget, and ESP32 boards with musegadgets BLE audio turned on,
 talk to the Muse app over the BLE protocol in [`protocols/`](protocols).
+[`xplat/`](xplat) holds C kept in one copy for the SDKs to share: the codecs
+and the device session library that the ESP32 and Zephyr SDKs build, and the
+Link setup and RNG libraries for gadget SDKs without their own.
 Each SDK directory has a `README.md` to get started and an `AGENTS.md` for coding
 agents like [Muse Code](https://developer.meta.com/ai/lp/muse-code/).
 [`protocols/DEVICE.md`](protocols/DEVICE.md) says how a gadget describes itself
@@ -104,6 +107,7 @@ upstream licenses:
 | [`card_font.h`](esp32/main/boards/olighker-esp32-aio-01-epd420-4c-muse/card_font.h) | Montserrat Regular, subset for the OLIGHKER status screen | SIL Open Font License 1.1, see [`montserrat-ofl.txt`](esp32/licenses/montserrat-ofl.txt) |
 | [`epd420_cjk.bin`](esp32/main/boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin) | Noto Sans SC, subset for the OLIGHKER status screen | SIL Open Font License 1.1, see [`LICENSE-noto-sans-sc.txt`](esp32/licenses/LICENSE-noto-sans-sc.txt) |
 | [`esp32/components/muse/fonts/muse_font_emoji_16.c`](esp32/components/muse/fonts/muse_font_emoji_16.c) | [Twemoji](https://github.com/jdecked/twemoji) v16.0.1 graphics, 190 of them scaled to 16 px (see [`README.md`](esp32/components/muse/fonts/README.md)) | CC-BY 4.0, see [`LICENSE-twemoji.txt`](esp32/components/muse/fonts/LICENSE-twemoji.txt) |
+| [`web-flasher/vendor/esp-web-tools/`](web-flasher/vendor/esp-web-tools) | [ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.4.0's `dist/web` bundle, from its npm package (see `SOURCE.json`) | Apache-2.0, see [`LICENSE`](web-flasher/vendor/esp-web-tools/LICENSE); the packages it bundles (Lit, Material Web, esptool-js, pako and others) in [`THIRD_PARTY_LICENSES.md`](web-flasher/vendor/esp-web-tools/THIRD_PARTY_LICENSES.md); its `stub_flasher_*.js` modules, esptool's flasher stubs, are GPL-2.0-or-later (Cesanta, Espressif; source and [`LICENSE-GPL-2.0`](web-flasher/vendor/esp-web-tools/LICENSE-GPL-2.0) there) |
 | [`esp32/main/fonts/epaper_154g_caption_font.h`](esp32/main/fonts/epaper_154g_caption_font.h) | GNU Unifont 16.0.04, subset (see [`README.md`](esp32/main/fonts/README.md)) | SIL Open Font License 1.1, or GPL-2.0+ with the font embedding exception |
 | [`esp32/components/muse/eink/fonts/montserrat.ttf`](esp32/components/muse/eink/fonts) | Montserrat Medium, via LVGL v9.5.0 | SIL Open Font License 1.1 |
 | [`esp32/components/muse/eink/fonts/unscii.ttf`](esp32/components/muse/eink/fonts) | unscii-8 | Public domain |
@@ -119,13 +123,16 @@ upstream licenses:
 | [`esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c`](esp32/tests/vectors/esp_lvgl_adapter/pause_0.6.4.c) | `esp_lv_adapter_pause()` from [espressif/esp_lvgl_adapter](https://components.espressif.com/components/espressif/esp_lvgl_adapter) 0.6.4, a test input for its pause fix | Apache-2.0, Espressif's copyright, as its header says |
 | [`esp32/tests/vectors/h264/regress/`](esp32/tests/vectors/h264/regress) | tinyh264 regression corpus: frames of an x264 encode of [Big Buck Bunny](https://www.bigbuckbunny.org), (c) 2008 Blender Foundation | CC BY 3.0, credited in its [`README.md`](esp32/tests/vectors/h264/regress/README.md) |
 | [`esp32/tests/vectors/lvgl/transform_rows_9.6.0.c`](esp32/tests/vectors/lvgl/transform_rows_9.6.0.c) | LVGL 9.6.0's image-transform row walks, the fixture for `esp32/cmake/lvgl_transform_fix.cmake` | MIT, LVGL's copyright, kept in the file |
+| [`esp32/tests/vectors/lvgl/draw_buf_9.6.0.c`](esp32/tests/vectors/lvgl/draw_buf_9.6.0.c) | LVGL 9.6.0's `src/draw/lv_draw_buf.c`, a fixture for `esp32/cmake/lvgl_draw_buf_fix.cmake` | MIT, LVGL's copyright, kept in the file |
+| [`esp32/tests/vectors/lvgl/snapshot_9.6.0.c`](esp32/tests/vectors/lvgl/snapshot_9.6.0.c) | LVGL 9.6.0's `src/draw/snapshot/lv_snapshot.c`, a fixture for `esp32/cmake/lvgl_draw_buf_fix.cmake` | MIT, LVGL's copyright, kept in the file |
+| [`esp32/tests/vectors/lvgl/display_9.6.0.c`](esp32/tests/vectors/lvgl/display_9.6.0.c) | LVGL 9.6.0's `src/display/lv_display.c`, a fixture for `esp32/cmake/lvgl_draw_buf_fix.cmake` | MIT, LVGL's copyright, kept in the file |
 | [`zephyr/src/zephyr/smp.c`](zephyr/src/zephyr/smp.c) | [Zephyr](https://github.com/zephyrproject-rtos/zephyr) v4.4.2 `subsys/mgmt/mcumgr/transport/src/smp.c`, with three changes marked in the file | Apache-2.0, Runtime.io's and Nordic Semiconductor's copyright, in the file header |
 | [`xplat/libsbc`](xplat/libsbc) (built by `esp32/components/libsbc`; the ESP32 and Zephyr gadgets use it) | [google/libsbc](https://github.com/google/libsbc) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/libsbc/LICENSE) |
 | [`xplat/liblc3`](xplat/liblc3) (built by `esp32/components/liblc3`; the ESP32 and Zephyr gadgets use it) | [google/liblc3](https://github.com/google/liblc3) | Apache-2.0, Google's copyright, see [`LICENSE`](xplat/liblc3/LICENSE) |
 | [`xplat/lc3fx`](xplat/lc3fx) (built by `esp32/components/liblc3` for chips without an FPU; for the same BLE gadgets) | fixed-point port of [google/liblc3](https://github.com/google/liblc3) (the Muse Gadgets copy, see `VENDORED.md`) | Apache-2.0, a derivative of liblc3, see [`LICENSE`](xplat/lc3fx/LICENSE) |
 | [`android/lc3-kotlin`](android/lc3-kotlin) | Kotlin translation of [google/liblc3](https://github.com/google/liblc3) v1.1.3+5 (8e1e722c) | Apache-2.0, a derivative of liblc3 (Google's copyright), see [`LICENSE`](android/lc3-kotlin/LICENSE) and [`NOTICE`](android/lc3-kotlin/NOTICE) |
 | Gradle wrapper in [`android/lc3-kotlin`](android/lc3-kotlin) (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`) | [Gradle](https://github.com/gradle/gradle) 8.13; `gradle-wrapper.jar` SHA-256 `81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f`, Gradle's published checksum, and the wrapper checks the distribution's (`distributionSha256Sum`) | Apache-2.0, the Gradle authors' copyright, in the script headers |
-| [`portable/mg_link_setup/third_party/micro-ecc`](portable/mg_link_setup/third_party/micro-ecc) | [kmackay/micro-ecc](https://github.com/kmackay/micro-ecc) at `541b3a78`, P-256 files only (see its README) | BSD-2-Clause, Kenneth MacKay's copyright, see [`LICENSE.txt`](portable/mg_link_setup/third_party/micro-ecc/LICENSE.txt) |
+| [`xplat/mg_link_setup/third_party/micro-ecc`](xplat/mg_link_setup/third_party/micro-ecc) | [kmackay/micro-ecc](https://github.com/kmackay/micro-ecc) at `541b3a78`, P-256 files only (see its README) | BSD-2-Clause, Kenneth MacKay's copyright, see [`LICENSE.txt`](xplat/mg_link_setup/third_party/micro-ecc/LICENSE.txt) |
 
 Dependencies fetched at build time are under their own licenses: ESP-IDF
 components (into `esp32/managed_components/`), and the simulator's LVGL and

@@ -21,6 +21,8 @@ const MB = 1024 * 1024;
 
 function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true } = {}) {
   const calls = { reads: 0, erases: [], writes: [], installed: [], erasing: 0 };
+  // The page's selection; a test may change its minimum later.
+  const selection = { usb: null, minFlashBytes, erase };
   const port = {};
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
@@ -28,7 +30,7 @@ function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true
   });
   globalThis.window = {};
   installFlasherHooks({
-    getSelection: () => ({ usb: null, minFlashBytes, erase }),
+    getSelection: () => selection,
     onInstalled: (installedPort) => calls.installed.push(installedPort),
     onErase: () => calls.erasing++,
   });
@@ -44,28 +46,29 @@ function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true
     async writeFlash(options) { calls.writes.push(options); },
   };
   window.esploader = loader;
-  return { calls, loader, port };
+  return { calls, loader, port, selection };
 }
 
-for (const retry of ["eraseFlash", "writeFlash"]) {
-  test(`failed erase capacity read is retried before ${retry}`, async () => {
-    const { calls, loader } = fixture({ failures: 1 });
-    await assert.rejects(loader.eraseFlash(), /chip ID read failed/);
-    if (retry === "writeFlash") {
-      await assert.rejects(loader.writeFlash({}), /needs 4 MB.*has 1 MB/);
-    } else {
-      await loader.eraseFlash();
-    }
-    assert.equal(calls.reads, 2);
-    assert.deepEqual(calls.erases, []);
-    assert.deepEqual(calls.writes, []);
-    assert.deepEqual(calls.installed, []);
-  });
-}
+test("a failed capacity read before the erase skips it without throwing, and the write checks again", async () => {
+  // The dialog doesn't catch eraseFlash(): a throw there would leave it on "Erasing".
+  const { calls, loader } = fixture({ failures: 1 });
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /needs 4 MB.*has 1 MB/);
+  assert.equal(calls.reads, 2);
+  assert.deepEqual([calls.erases, calls.writes, calls.installed, calls.erasing], [[], [], [], 0]);
+});
+
+test("a board whose asked-for erase was skipped is never written, even when the flash fits", async () => {
+  // The dialog shows "Device erased" and writes without erasing: pairing and Wi-Fi would stay.
+  const { calls, loader } = fixture({ failures: 1, size: 16 * MB });
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /couldn't check this board's flash before erasing/);
+  assert.deepEqual([calls.erases, calls.writes, calls.installed], [[], [], []]);
+});
 
 test("repeated read failures never allow an erase or write", async () => {
   const { calls, loader } = fixture({ failures: Infinity });
-  await assert.rejects(loader.eraseFlash(), /chip ID read failed/);
+  await loader.eraseFlash();
   await assert.rejects(loader.writeFlash({}), /chip ID read failed/);
   assert.equal(calls.reads, 2);
   assert.deepEqual(calls.erases, []);
@@ -111,13 +114,35 @@ test("unknown capacity retains the existing allow behavior", async () => {
   assert.equal(calls.writes.length, 1);
 });
 
-test("a build without a minimum capacity needs no chip ID read", async () => {
-  const { calls, loader } = fixture({ minFlashBytes: 0 });
+test("nothing is erased or written before the build's minimum is known", async () => {
+  for (const minFlashBytes of [null, 0, undefined, "16777216"]) {
+    const { calls, loader, selection } = fixture({ size: 16 * MB });
+    selection.minFlashBytes = minFlashBytes;
+    await loader.eraseFlash();
+    await assert.rejects(loader.writeFlash({}), /doesn't know how much flash/);
+    assert.deepEqual([calls.erases, calls.writes, calls.erasing], [[], [], 0], String(minFlashBytes));
+  }
+});
+
+test("a minimum that arrives after a check without one is still checked", async () => {
+  // A 4 MB board, its manifest still loading at the first check.
+  const { calls, loader, selection } = fixture({ minFlashBytes: null, size: 4 * MB });
   await loader.eraseFlash();
-  await loader.writeFlash({});
-  assert.equal(calls.reads, 0);
-  assert.equal(calls.erases.length, 1);
-  assert.equal(calls.writes.length, 1);
+  selection.minFlashBytes = 16 * MB;
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /needs 16 MB.*has 4 MB/);
+  assert.equal(calls.reads, 1);
+  assert.deepEqual(calls.erases, []);
+  assert.deepEqual(calls.writes, []);
+});
+
+test("a check is kept only for the minimum it was made against", async () => {
+  const { calls, loader, selection } = fixture({ minFlashBytes: 4 * MB, size: 8 * MB });
+  await loader.eraseFlash();
+  selection.minFlashBytes = 16 * MB;
+  await assert.rejects(loader.writeFlash({}), /needs 16 MB.*has 8 MB/);
+  assert.equal(calls.reads, 2);
+  assert.deepEqual(calls.writes, []);
 });
 
 test("a board that is never erased skips the erase and is still written", async () => {
@@ -134,11 +159,11 @@ test("a board that is never erased skips the erase and is still written", async 
 // is true and erases without asking when it's false; the erase question's
 // Next and "Erase User Data" call _startInstall(erase). Lit's @state() keeps
 // _state's accessor on the prototype.
-async function dialogFixture(erase) {
+async function dialogFixture(erase, { manifest = {}, ...options } = {}) {
   class Dialog {
     constructor() {
       this.states = [];
-      this._manifest = { new_install_prompt_erase: true };
+      this._manifest = { new_install_prompt_erase: true, ...manifest };
     }
     clickInstall() {
       if (this._manifest.new_install_prompt_erase) this._state = "ASK_ERASE";
@@ -155,13 +180,14 @@ async function dialogFixture(erase) {
     set(value) { this.state = value; this.states.push(value); },
   });
   globalThis.customElements = { whenDefined: async () => {}, get: () => Dialog };
+  let hooks;
   try {
-    fixture({ erase });
+    hooks = fixture({ erase, ...options });
   } finally {
     delete globalThis.customElements;
   }
   await new Promise((resolve) => setTimeout(resolve, 0));   // the patch runs once the element is defined
-  return new Dialog();
+  return Object.assign(new Dialog(), { hooks });
 }
 
 test("the installer never asks about or starts an erase on a board that is never erased", async () => {
@@ -179,4 +205,26 @@ test("other boards keep the erase question and its answer", async () => {
   assert.deepEqual(dialog.states, ["ASK_ERASE"]);
   dialog._startInstall(true);
   assert.equal(dialog._installErase, true);
+});
+
+test("a dialog manifest without a minimum stops the install, whatever the page's says", async () => {
+  for (const min_flash_bytes of [undefined, 0, "4194304"]) {
+    const dialog = await dialogFixture(true, { manifest: { min_flash_bytes }, minFlashBytes: 4 * MB, size: 4 * MB });
+    dialog._startInstall(true);
+    const { calls, loader } = dialog.hooks;
+    await loader.eraseFlash();
+    await assert.rejects(loader.writeFlash({}), /doesn't know how much flash/);
+    assert.deepEqual([calls.erases, calls.writes], [[], []], String(min_flash_bytes));
+  }
+});
+
+test("the check uses the minimum of the manifest the dialog installs", async () => {
+  // The page's copy says 4 MB; the manifest the dialog fetched and installs says 16 MB.
+  const dialog = await dialogFixture(true, { manifest: { min_flash_bytes: 16 * MB }, minFlashBytes: 4 * MB, size: 4 * MB });
+  dialog.clickInstall();
+  dialog._startInstall(true);
+  const { calls, loader } = dialog.hooks;
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({}), /needs 16 MB.*has 4 MB/);
+  assert.deepEqual([calls.erases, calls.writes], [[], []]);
 });

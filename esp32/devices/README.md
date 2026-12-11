@@ -96,7 +96,7 @@ session to Muse. The rest depends on the hardware.
 | **Waveshare ESP32-S3-Touch-LCD-1.9** | ESP32-S3 | 1.9" 170×320 LCD, touch | 16 MB / 8 MB | [Waveshare wiki](https://docs.waveshare.com/ESP32-S3-LCD-1.9/Resources-And-Documents), [GitHub](https://github.com/waveshareteam/ESP32-S3-LCD-1.9) | [Waveshare](https://www.waveshare.com/esp32-s3-lcd-1.9.htm) |
 | **Waveshare ESP32-S3-Touch-LCD-3.5** | ESP32-S3 | 3.5" 320×480 LCD (ST7796), touch | 16 MB / 8 MB | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-3.5), [xiaozhi-esp32 board](https://github.com/78/xiaozhi-esp32/tree/main/main/boards/waveshare/esp32-s3-touch-lcd-3.5) | [Waveshare](https://www.waveshare.com/esp32-s3-touch-lcd-3.5.htm) |
 | **DFRobot UNIHIKER K10** | ESP32-S3 | 2.8" 240×320 LCD (ILI9341), no touch | 16 MB / 8 MB | [K10 setup](dfrobot-unihiker-k10.md) | [DFRobot](https://www.dfrobot.com/product-2904.html), [distributors](https://www.unihiker.com/distributors) |
-| **WeatherXM WG1200** | ESP32-S3 | 4.0" 480×480 RGB LCD (ST7701S), touch | 16 MB / 8 MB | [WG1200 setup](wxm-wg1200.md) | [WeatherXM](https://weatherxm.com/stations/) |
+| **WeatherXM WG1200** | ESP32-S3 | 4.0" 480×480 RGB LCD (ST7701S), touch | 16 MB / 8 MB | [WG1200 setup](wxm-wg1200.md) | — |
 | **OpenGND S1** | ESP32-S3 | 2.8" 320×240 IPS LCD (NV3031A), touch, battery | 16 MB / 8 MB | [GitHub](https://github.com/OpenGND/s1-firmware); [port details](#opengnd-s1) | [OpenGND](https://opengnd.com/s1) |
 | **Waveshare ESP32-S3-RLCD-4.2** | ESP32-S3 | 4.2" 400×300 reflective LCD (ST7305), no touch | 16 MB / 8 MB | [Waveshare docs](https://docs.waveshare.com/ESP32-S3-RLCD-4.2), [GitHub](https://github.com/waveshareteam/ESP32-S3-RLCD-4.2) | — |
 | **LilyGO T-Embed CC1101** | ESP32-S3 | 1.9" 320×170 IPS LCD (ST7789), rotary encoder, no touch | 16 MB / 8 MB octal | [LilyGO GitHub](https://github.com/Xinyuan-LilyGO/T-Embed-CC1101) | — |
@@ -1443,7 +1443,7 @@ To go back, write that unit's backup with
 
 ## WeatherXM WG1200
 
-The indoor console of the [WeatherXM D1 Wi-Fi weather station](https://weatherxm.com/stations/),
+The indoor console of the WeatherXM D1 Wi-Fi weather station,
 an ESP32-S3 desktop unit with 16 MB flash (partition
 table at `0xC000`), 8 MB octal PSRAM, a 4.0" 480×480 ST7701S RGB565 touch
 display (FT6336U), no RP2040, an onboard Bosch BMP390 barometer (`0x77`), a
@@ -1455,8 +1455,10 @@ requests a `480×480` forecast card scored against live station readings.
 Muse installs into `ota_1` (`0x820000`) with NVS isolated in `muse_nvs`
 (`0xF21000`), leaving stock WeatherXM firmware (`factory` and `ota_0`), station
 certificates and encrypted NVS untouched. Retail WG1200 bootloaders enforce
-RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images. WeatherXM
-distributes its own signed firmware. When flashing from source,
+RSA-3072 Secure Boot V2 and boot only WeatherXM-signed images, not the build's
+development-signed `muse-gadget.bin`: use an unfused development unit or one
+fused with your own key.
+WeatherXM distributes its own signed firmware. When flashing from source,
 `tools/muse/board.sh flash wg1200` delegates to
 `tools/wg1200_dualboot.sh install` rather than overwriting `0x0` or `factory`.
 See [WG1200 setup](wxm-wg1200.md) for the pin map, dual-boot commands, signing

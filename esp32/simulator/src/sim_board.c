@@ -114,8 +114,9 @@ static const muse_board_t s_sim_board = {
 /*
  * MUSE_SIM_BOARD picks the panel: watcher (default, 412 round), stopwatch
  * (466 round, rim keys), w175 (the Waveshare S3 1.75C: 466 round, side
- * keys), mosaico (480 square, 70 px corners) or c6 (368x448
- * rectangle), so the UI screens render at each board's size.
+ * keys), mosaico (480 square, 70 px corners), c6 (368x448
+ * rectangle) or wg1200 (the WeatherXM WG1200: 480 square, square corners),
+ * so the UI screens render at each board's size.
  */
 static muse_board_t s_board;
 
@@ -170,11 +171,32 @@ const muse_board_t *sim_board_get(void)
         s_board.talk_button = "boot";
         s_board.aux_button = "pwr";
         s_board.talk_hint = (muse_button_hint_t){ LV_ALIGN_TOP_RIGHT, -12, 40 };
+    } else if (which && !strcmp(which, "wg1200")) {
+        /* As boards/board_wxm_wg1200.c: a 4.0" 480x480 square panel with
+         * square corners, the ring kept (no_ring false), a 288 px avatar,
+         * talk on the screen and one top key. */
+        s_board.name = "WeatherXM WG1200 Simulator";
+        s_board.width = s_board.height = 480;
+        s_board.avatar_px = 288;
+        s_board.round = false;
+        s_board.corner_px = 0;
+        s_board.no_ring = false;
+        s_board.diagonal_in = 4.0f;
+        s_board.panel_w_mm = 0;   /* as the board: no measured width */
+        s_board.talk_button = "screen";
+        s_board.aux_button = "top";
+        s_board.talk_hint = (muse_button_hint_t){ 0 };   /* as the board: none */
+        /* As the board: no speaker or microphone, no panel sleep, no power
+         * key and no charger (it runs from USB power). */
+        s_board.audio_init = NULL;
+        s_board.panel_sleep = NULL;
+        s_board.power_off = NULL;
+        s_board.charged = MUSE_CHARGED_NONE;
     }
     return &s_board;
 }
 
-/* The boards' Muse builds: the StopWatch, Mosaico and Watcher have Wi-Fi
+/* The boards' Muse builds: the StopWatch, Mosaico, Watcher and WG1200 have Wi-Fi
  * builds; the C6's (c6ble) is BLE-only (the home's top row). */
 bool muse_home_wifi_build(void)
 {
