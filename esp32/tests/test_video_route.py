@@ -48,12 +48,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
-from test_mg_ble import MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, SEAL_INCS, SEAL_SRCS, codec_build
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
 MUSE = ROOT / "components/muse"
 TINY = ROOT.parent / "xplat/tinyh264/src"
-VSTREAM = ROOT / "components/muse_vstream"
+VSTREAM = ROOT.parent / "xplat/muse_vstream"
 CLIP = ROOT / "tests/vectors/h264/testsrc2_208.264"
 REGRESS = ROOT / "tests/vectors/h264/regress"
 
@@ -73,7 +73,7 @@ def build(tmp: Path) -> Path:
     cc = shlex.split(os.environ.get("CC", "cc"))
     srcs, defs, incs = codec_build(False)
     common = ["-std=c11", "-D_DEFAULT_SOURCE", "-O1", "-g", *sanitizers(cc, tmp), *[f"-D{d}" for d in defs]]
-    for inc in [MG, MG / "include", VSTREAM / "include", PROTOCOLS, MUSE, TINY, *incs, *SEAL_INCS]:
+    for inc in [MG, MG / "include", CORE / "src", CORE / "include", VSTREAM / "include", PROTOCOLS, MUSE, TINY, *incs, *SEAL_INCS]:
         common += ["-I", str(inc)]
     objs = []
     # Vendored code as upstream ships it (tinyh264 keeps its own style).
@@ -84,9 +84,9 @@ def build(tmp: Path) -> Path:
             raise AssertionError(r.stdout + r.stderr)
         objs.append(str(obj))
     exe = tmp / "harness"
-    ours = [ROOT / "tests/video_route_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c",
-            MG / "mg_ui.c", MG / "mg_queue.c", MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c",
-            MG / "mg_resample.c", VSTREAM / "muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
+    ours = [ROOT / "tests/video_route_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_linkpol.c", CORE / "src/mg_session.c",
+            CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c",
+            CORE / "src/mg_resample.c", VSTREAM / "src/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c",
             MUSE / "muse_vdec.c", MUSE / "muse_vdec_same.c", *SEAL_SRCS]
     r = subprocess.run([*cc, *common, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                         "-Wno-missing-field-initializers", "-Wno-unused-function", *map(str, ours), *objs, "-lm",

@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run, proof_vectors_header  # noqa: E402
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, codec_build, compile_and_run, proof_vectors_header  # noqa: E402
 
 
 def psa_build(test: unittest.TestCase, temp: Path) -> tuple[list[Path], list[str]]:
@@ -94,11 +94,11 @@ class MgTokenProofTest(unittest.TestCase):
             srcs, defs, incs = codec_build(False)
             out = compile_and_run(
                 self,
-                [ROOT / "tests/mg_proto_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c", MG / "mg_route.c",
-                 MG / "mg_codec.c", MG / "mg_token_proof.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c"],
+                [ROOT / "tests/mg_proto_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_linkpol.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_route.c",
+                 CORE / "src/mg_codec.c", MG / "mg_token_proof.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                 ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c"],
                 defs,
-                [gen, MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *psa_incs, *incs],
+                [gen, MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *psa_incs, *incs],
                 extra=libs, vendor=srcs)
             self.assertIn("PASS mg_proto", out)
 

@@ -33,24 +33,21 @@ that the app and the gadget hold the same one.
 
 ## Files
 
+The protocol code with no Bluetooth stack in it, which other SDKs can build
+too, is [`xplat/mg_ble_core`](../../../xplat/mg_ble_core/README.md): the
+protocol engine (`mg_proto.c`), the device session, playback, the voice
+layer, the clip queue, codecs, link modes, routing, UI input and the vendored
+MCUmgr SMP core; its README lists them. The video receive ring is
+[`xplat/muse_vstream`](../../../xplat/muse_vstream/README.md). This
+component is their ESP-IDF port:
+
 | File | What it does | Host-tested |
 |---|---|---|
-| `mg_proto.c` | The protocol for one connection, with no BLE stack in it: commands, settings, capture (and its outbox, `mg_capq_t`), gestures, the clip queue commands, playback and the token proof | `test_mg_ble`, `test_mg_token_proof` |
-| `mg_session.c` | The device session (`mg_command_session`) for one connection, with no BLE stack in it: hello and the credentials after it, the client's session state, messages both ways with credit and abort, `credentials_update`, and the JSON both ways (`include/mg_session.h`) | `test_mg_session` (the JSON vectors) |
-| `mg_token_proof.c` | The token proof's crypto on PSA Crypto: K by HKDF-SHA256, the HMAC-SHA256 tags, a constant-time compare (`include/mg_token_proof.h`; the host tests use `tests/mg_token_proof_ref.c`) | `test_mg_token_proof` (the JSON vectors) |
-| `mg_codec.c` | SBC and LC3 encoders at 16 kHz mono, whole frames, `change_data_type` parameters | `test_mg_codecs` |
-| `mg_queue.c` | The offline clip queue on a flash partition, safe against resets | `test_mg_ble` |
-| `mg_route.c` | Where a press goes: BLE, Wi-Fi, the queue, or nowhere | `test_mg_ble` |
-| `mg_play.c` | Playback: the ring the client's frames go into (flow control, prebuffer, underruns, drain and drop), the decoder (SBC, LC3, PCM to 16 kHz), and the drift trim | `test_mg_play`, `test_mg_ble`, `test_mg_ble_client` |
-| `mg_chain.c` | A board's speech chain on the player's output (the ESP-Mosaico's): when it runs, drains and empties around a reply's end, a flush, a drop and the barge-in pause | `test_muse_spk_dsp` |
-| `components/muse_vstream` | Video: the ring Data writes go into during a stream and the frame reader the decoder pulls from, with resync after lost bytes (`muse_vstream.h`; the stream's parameters in `include/mg_video.h`) | `test_mg_ble` |
-| `mg_ui.c` | UI input with no BLE stack in it: touch samples to down / move / up events, the square-to-disc warp and its inverse, `hid_map`, the HID report map and reports, the relative pointer's park-and-step moves | `test_mg_ui`, `test_mg_ble` |
-| `mg_hogp.c` | HID over GATT (`CONFIG_MUSE_GADGET_BLE_HID`): the HID service, bonding, the host's subscriptions | built only |
-| `mg_resample.c` | Rational polyphase resampler (8, 32, 44.1 and 48 kHz to 16 kHz), integer arithmetic | `test_mg_play` |
-| `mg_link_answer.c` | Whether each link answered our own GATT request, and the run of unanswered links that means a dead BLE host (`mg_link_answer.h`) | `test_mg_link_answer` |
+| `port/mg_port.h` | The core's port: Kconfig's options, ESP-IDF's log, `esp_timer`, PSRAM first for large buffers | built only |
 | `mg_ble.c` | NimBLE: the GATT services, GAP events, a worker task, NVS (settings), the Nordic UART log mirror, Battery and Device Information | built only |
-| `mg_voice.c` | The voice transport layer the push-to-talk loops call (`include/mg_voice.h`) | built only |
-| `mg_smp_esp.c` | The ESP-IDF backend under the vendored MCUmgr SMP core (`smp/`): the other OTA slot, the board check on the app's first bytes before any write, the image state, the rollback verdict | `test_mg_smp` |
+| `mg_token_proof.c` | The token proof's crypto on PSA Crypto: K by HKDF-SHA256, the HMAC-SHA256 tags, a constant-time compare (`mg_token_proof.h` in the core; the host tests use `tests/mg_token_proof_ref.c`) | `test_mg_token_proof` (the JSON vectors) |
+| `mg_hogp.c` | HID over GATT (`CONFIG_MUSE_GADGET_BLE_HID`): the HID service, bonding, the host's subscriptions | built only |
+| `mg_smp_esp.c` | The ESP-IDF backend under the core's MCUmgr SMP core (`xplat/mg_ble_core/smp`): the other OTA slot, the board check on the app's first bytes before any write, the image state, the rollback verdict | `test_mg_smp` |
 
 The codecs are vendored once for both SDKs, in
 [`../../../xplat/libsbc`](../../../xplat/libsbc) and
@@ -1121,7 +1118,7 @@ the frame format, decoding and drawing are the Wi-Fi path's;
 `main/mg_glue.c` registers this one as a `muse_video_transport_t`.
 
 - **Receive:** `mg_access` puts each Data write straight into a 64 KB ring in
-  PSRAM (`components/muse_vstream`, `CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER`), on the host
+  PSRAM (`xplat/muse_vstream`, `CONFIG_MUSE_GADGET_BLE_VIDEO_BUFFER`), on the host
   task. The decoder copies out one frame (`MG_VIDEO_FRAME_HEADER_LEN`-byte
   header, then the access unit) at a time; a bad header makes it search for
   the next one and flag that frame (`after_gap`). buffer_update (with frames
@@ -1329,7 +1326,7 @@ HID modes.
 
 `CONFIG_MUSE_GADGET_BLE_SMP` serves firmware updates over Bluetooth (the
 Muse apps, or a web updater): the
-MCUmgr SMP core in `smp/` (vendored, don't edit it here) under
+MCUmgr SMP core in `xplat/mg_ble_core/smp` (vendored, don't edit it there) under
 `mg_smp_esp.c`. The backend holds the app's first 352 bytes
 (`MUSE_IMAGE_HEAD_BYTES`) in its scratch and writes nothing until
 `muse_image_check()` (`../muse_image_id`) says the image is this board's:
@@ -1384,7 +1381,7 @@ Every request, proven or not, nested deeper than 8 CBOR levels is refused
 rc 3 before any decoder sees it (`mg_smp_front_depth_ok`, an iterative walk
 that fails closed: a malformed or cut-short item, a length or count past the
 request or past 32 bits, or bytes after the body are refused too; the core's
-own skip stops at depth 8 and compares lengths in 64 bits, `smp/mg_smp.c`
+own skip stops at depth 8 and compares lengths in 64 bits, `mg_smp.c`
 `cr_head` and `cr_skip_body`). A request larger than the front holds (the
 core's 1 KB slot) reaches the core as its header alone, which the core answers
 EMSGSIZE; the front drops the rest of its bytes and never passes them on, so
@@ -1799,7 +1796,7 @@ the stream's frame size, 2.5 to 20 ms each, code 0 or padded as a CBR encoder
 pads them: code 3, one frame). Its encoder needs about 18.5 KB of the voice task's
 stack and its decoder about 10 KB of the player's, so builds with it give
 both 20 KB and 12 KB more, in PSRAM (`MG_VOICE_ENCODER_STACK` in
-`include/mg_voice.h`), and 15 KB of states in PSRAM. `>opus.bench` on the
+the core's `mg_voice.h`), and 15 KB of states in PSRAM. `>opus.bench` on the
 USB console times both on a board, with those stacks (`include/mg_opus_bench.h`). The loop sends what each 20 ms of audio produced, so latency stays under
 about 30 ms plus the link.
 

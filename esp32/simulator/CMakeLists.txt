@@ -238,8 +238,9 @@ target_include_directories(muse_simulator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${MUSE_COMPONENT_DIR}"
     "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/include"
+    "${MUSE_COMPONENT_DIR}/../../../xplat/mg_ble_core/include"
     "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/haptics"
-    "${MUSE_COMPONENT_DIR}/../muse_vstream/include"
+    "${MUSE_COMPONENT_DIR}/../../../xplat/muse_vstream/include"
     "${MUSE_COMPONENT_DIR}/../network_proxy/include"
     "${MUSE_COMPONENT_DIR}/../../../protocols"
 )
@@ -580,6 +581,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     set(muse_settings_includes
         "${MUSE_COMPONENT_DIR}"
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/include"
+        "${MUSE_COMPONENT_DIR}/../../../xplat/mg_ble_core/include"
         "${MUSE_COMPONENT_DIR}/../muse_gadget_ble/haptics"
         "${MUSE_COMPONENT_DIR}/../../../protocols"
     )

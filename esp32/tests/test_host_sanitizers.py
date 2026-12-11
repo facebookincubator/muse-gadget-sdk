@@ -45,6 +45,9 @@ class HostSanitizersTest(unittest.TestCase):
             self.skipTest("not a git checkout: " + listed.stderr.decode(errors="replace").strip())
         files = [f for f in listed.stdout.decode().split("\0") if f]
         self.assertIn("esp32/tests/host_sanitizers.py", files)
+        for tree in HARNESS_TREES:
+            if not tree.startswith(":"):
+                self.assertTrue(any(f.startswith(tree + "/") for f in files), f"{tree}: nothing to scan")
         found = []
         for name in files:
             path = REPO / name

@@ -24,7 +24,7 @@ signature (components/muse_gadget_ble/mg_smp_esp.c).
 
     tools/muse/mcuboot_wrap.py BUILD/muse-gadget.bin [OUT] [--version X.Y.Z]
 
-The packing is components/muse_gadget_ble/smp/pack.py's (byte-identical to
+The packing is xplat/mg_ble_core/smp/pack.py's (byte-identical to
 imgtool). The version defaults to the app's
 own (esp_app_desc_t), its X.Y.Z part; a build suffix (+g<commit>) doesn't fit
 MCUboot's version, so the build id (the first four bytes of the app's ELF
@@ -50,7 +50,7 @@ ESP_IMAGE_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC = 0xABCD5432
 HDR_SIZE = 32
 
-_PACK = Path(__file__).resolve().parents[2] / "components" / "muse_gadget_ble" / "smp" / "pack.py"
+_PACK = Path(__file__).resolve().parents[3] / "xplat" / "mg_ble_core" / "smp" / "pack.py"
 _spec = importlib.util.spec_from_file_location("mg_smp_pack", _PACK)
 smp_pack = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(smp_pack)

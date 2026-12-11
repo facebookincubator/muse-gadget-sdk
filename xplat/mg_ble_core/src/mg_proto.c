@@ -83,6 +83,9 @@ static bool proof_supported(const mg_proto_t *p)
 /* The proof gate (mg_proto.h): mic output to the connected central may go now. */
 static bool out_ok(const mg_proto_t *p)
 {
+    if (p->refused) {
+        return false;   /* a config mg_proto_init refused: every gate closed */
+    }
     return !p->cfg.output_proof || p->out_bench || p->out_bench_conn || p->proof.state == MG_PROOF_MATCHED;
 }
 
@@ -104,6 +107,9 @@ static bool have_key(const mg_proto_t *p)
  * refused (fail closed). An unset gadget is open (the recovery design). */
 static bool owner_ok(const mg_proto_t *p)
 {
+    if (p->refused) {
+        return false;
+    }
     if (have_key(p)) {
         return p->proof.state == MG_PROOF_MATCHED;
     }
@@ -1721,10 +1727,37 @@ static void reset_connection(mg_proto_t *p)
 static bool capture_rate_ok(const mg_proto_t *p, uint16_t rate);
 static bool capture_kbps_ok(const mg_proto_t *p, uint16_t kbps);
 
-void mg_proto_init(mg_proto_t *p, const mg_proto_config_t *cfg, const mg_proto_ops_t *ops,
+/* A port's build (no MG_NO_PORT) wires every gate's hook, or the gate would be open with no word: without the token
+ * proof's hooks a set-up gadget's owner-only commands run unproven (owner_ok), and with press_gate on and no
+ * mono_ms the press window rides the 32-bit now_ms, which wraps. */
+const char *mg_proto_config_gap(const mg_proto_config_t *cfg, const mg_proto_ops_t *ops)
+{
+#if defined(MG_NO_PORT)
+    (void)cfg;
+    (void)ops;
+    return NULL;   /* the host tests' fakes set the gates each test needs */
+#else
+    bool proof = ops->proof_key && ops->proof_clear && ops->set_up && ops->random;
+    bool press = !cfg->press_gate || ops->mono_ms;
+    if (!proof && !press) {
+        return "the token proof's hooks (proof_key, proof_clear, set_up, random) aren't all set, and press_gate is on "
+               "without mono_ms";
+    }
+    if (!proof) {
+        return "the token proof's hooks (proof_key, proof_clear, set_up, random) aren't all set";
+    }
+    return press ? NULL : "press_gate is on without mono_ms";
+#endif
+}
+
+bool mg_proto_init(mg_proto_t *p, const mg_proto_config_t *cfg, const mg_proto_ops_t *ops,
                    const mg_settings_t *settings)
 {
     memset(p, 0, sizeof(*p));
+    if (mg_proto_config_gap(cfg, ops)) {
+        p->refused = true;   /* none of the refused hooks kept; mg_proto_connect takes no connection on it */
+        return false;
+    }
     p->cfg = *cfg;
     p->ops = *ops;
     p->spk_seen = -1;   /* no client has seen a level yet */
@@ -1767,6 +1800,7 @@ void mg_proto_init(mg_proto_t *p, const mg_proto_config_t *cfg, const mg_proto_o
         creds_init(p);
     }
     reset_connection(p);
+    return true;
 }
 
 void mg_proto_drop_play(mg_proto_t *p)
@@ -1781,6 +1815,9 @@ const mg_settings_t *mg_proto_settings(const mg_proto_t *p)
 
 void mg_proto_connect(mg_proto_t *p)
 {
+    if (p->refused) {
+        return;   /* never connected, so every write is dropped */
+    }
     stream_abort(p, false);
     /* Settings 7, 13 and 14 are the device's own, kept across connections and
      * reboots: SBC / 16000 / 32 on a fresh device. */
@@ -3204,7 +3241,7 @@ void mg_proto_video_tick(mg_proto_t *p)
     uint32_t since = now_ms(p) - p->video.update_ms;
     uint32_t avail = muse_vstream_available(p->cfg.vstream);
     uint32_t got = muse_vstream_received(p->cfg.vstream) - p->video.update_recv;
-    /* Video credit back promptly (the AV60 bench test, tools/av60.py): the apps keep only 2-3 KB of
+    /* Video credit back promptly (the AV60 bench test, esp32/tools/av60.py): the apps keep only 2-3 KB of
      * video in flight during a reply, so an update goes once 1 KB has been taken from the ring (the
      * room freed: what avail grew by, plus what came in meanwhile) or 1 KB received, else 20 ms after
      * any news (bytes in, room freed, a picture shown), never held to a decode pass or 100 ms. At most
@@ -3703,6 +3740,9 @@ bool mg_proto_capture_visible(const mg_proto_t *p)
 
 const char *mg_proto_output_state(const mg_proto_t *p)
 {
+    if (p->refused) {
+        return "refused";
+    }
     return !p->cfg.output_proof ? "open" : mg_proto_output_bench(p) ? "bench" : out_ok(p) ? "proven" : "unproven";
 }
 
@@ -4607,7 +4647,7 @@ void mg_proto_tick(mg_proto_t *p)
 
 void mg_proto_press(mg_proto_t *p, uint8_t src)
 {
-    if (!mg_press_src_physical(src)) {
+    if (!mg_press_src_physical(src) || p->refused) {
         return;   /* a console or Nordic UART word, a protocol command: never a press */
     }
     p->press_seen = true;
@@ -4617,14 +4657,14 @@ void mg_proto_press(mg_proto_t *p, uint8_t src)
 bool mg_proto_press_window(const mg_proto_t *p)
 {
     int64_t t = mono_ms(p);
-    return p->press_seen && t >= p->press_ms && t - p->press_ms <= MG_PRESS_WINDOW_MS;
+    return !p->refused && p->press_seen && t >= p->press_ms && t - p->press_ms <= MG_PRESS_WINDOW_MS;
 }
 
 /* start_mic's press rule: a set-up device's release build takes a client's start_mic within MG_PRESS_WINDOW_MS of
  * a press it detected. */
 static bool press_ok(const mg_proto_t *p)
 {
-    return !p->cfg.press_gate || !have_key(p) || mg_proto_press_window(p);
+    return !p->refused && (!p->cfg.press_gate || !have_key(p) || mg_proto_press_window(p));
 }
 
 /* During a call (started, connecting or live)

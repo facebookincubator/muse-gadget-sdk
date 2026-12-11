@@ -23,13 +23,9 @@
 
 #include "mgcommands.h"
 
-#ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
-static void *big_alloc(size_t n)
-{
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT);
-}
+/* The ring in external RAM where the platform has it (mg_port.h); the host tests' malloc without a port. */
+#ifdef MG_PORT
+#define big_alloc mg_port_malloc_prefer_ext
 #else
 #define big_alloc malloc
 #endif

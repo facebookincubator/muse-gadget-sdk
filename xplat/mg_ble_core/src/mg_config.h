@@ -17,19 +17,32 @@
 #pragma once
 
 /*
- * Build options of the musegadgets BLE component, from Kconfig on the device.
- * The host tests define the MG_* macros themselves.
+ * Build options of the musegadgets BLE core, from the platform's port
+ * (mg_port.h: the CONFIG_MUSE_GADGET_BLE_* options). The host tests have no
+ * port and define the MG_* macros themselves.
  */
 
 #if defined(__has_include)
-#if __has_include("sdkconfig.h")
-#include "sdkconfig.h"
+#if __has_include("mg_port.h")
+#include "mg_port.h"
+#define MG_PORT 1
 #endif
+#endif
+
+/* Without a port every option would quietly take its default here, and a
+ * file built so would disagree on struct layouts with one built with the port.
+ * MG_NO_PORT: a build with no port on purpose (the host tests' fakes). */
+#if !defined(MG_PORT) && !defined(MG_NO_PORT)
+#error "mg_port.h not found: see xplat/mg_ble_core/README.md, Porting"
+#endif
+/* MG_NO_PORT also lifts the gate checks (mg_proto_init): never beside a port. */
+#if defined(MG_PORT) && defined(MG_NO_PORT)
+#error "MG_NO_PORT is for builds with no mg_port.h (the host tests' fakes)"
 #endif
 
 /* A BLE-only gadget: no Wi-Fi path to route to. */
 #ifndef MG_STANDALONE
-#ifdef CONFIG_MUSE_GADGET_BLE_STANDALONE
+#if defined(CONFIG_MUSE_GADGET_BLE_STANDALONE) && CONFIG_MUSE_GADGET_BLE_STANDALONE
 #define MG_STANDALONE 1
 #else
 #define MG_STANDALONE 0
@@ -37,7 +50,7 @@
 #endif
 
 #ifndef MG_WITH_LC3
-#ifdef CONFIG_MUSE_GADGET_BLE_LC3
+#if defined(CONFIG_MUSE_GADGET_BLE_LC3) && CONFIG_MUSE_GADGET_BLE_LC3
 #define MG_WITH_LC3 1
 #else
 #define MG_WITH_LC3 0
@@ -47,7 +60,7 @@
 /* Opus: CELT-only packets, 16 kHz mono, 20 ms, 16 kb/s CBR (mg_opus.h), for
  * capture and playback. */
 #ifndef MG_WITH_OPUS
-#ifdef CONFIG_MUSE_GADGET_BLE_OPUS
+#if defined(CONFIG_MUSE_GADGET_BLE_OPUS) && CONFIG_MUSE_GADGET_BLE_OPUS
 #define MG_WITH_OPUS 1
 #else
 #define MG_WITH_OPUS 0
@@ -58,7 +71,7 @@
  * takes it) only once the board's check has passed (encode/decode time,
  * the mic filter on real audio): new apps ask for 24 kHz whenever listed. */
 #ifndef MG_LC3_24K
-#ifdef CONFIG_MUSE_GADGET_BLE_LC3_24K
+#if defined(CONFIG_MUSE_GADGET_BLE_LC3_24K) && CONFIG_MUSE_GADGET_BLE_LC3_24K
 #define MG_LC3_24K MG_WITH_LC3
 #else
 #define MG_LC3_24K 0

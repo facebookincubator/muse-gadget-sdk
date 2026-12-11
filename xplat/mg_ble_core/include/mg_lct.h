@@ -19,7 +19,7 @@
  * step's first time in a call prints once on mg.lct (the Nordic UART mirror,
  * and the console) as
  *
- *   LCT c=<call> <label> <what> t=<esp_timer us> +<ms since T0>
+ *   LCT c=<call> <label> <what> t=<platform clock us> +<ms since T0>
  *
  * (c: the calls timed since boot, the same on every line of one call)
  * with labels the phone apps' timelines share (T0 press, T7 live, T9 first

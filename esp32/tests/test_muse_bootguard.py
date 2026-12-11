@@ -443,7 +443,8 @@ class WiringTest(unittest.TestCase):
         self.assertIn("if (out.mode == MUSE_BOOT_DOWNLOAD) {", begin[:begin.index("DOWNLOAD_BOOT();")])
         # No other firmware path writes the ROM's download flag.
         flags = ("FORCE_DOWNLOAD", "RTC_CNTL_OPTION1_REG", "chip_usb_set_persist_flags")
-        for d in ("main", "components"):
+        for d in ("main", "components", "../xplat/mg_ble_core", "../xplat/muse_vstream"):   # the BLE core too
+            self.assertTrue(any((ROOT / d).rglob("*.c")), f"{d}: nothing to scan")
             for f in (ROOT / d).rglob("*"):
                 if f.suffix in (".c", ".cpp", ".h") and f.name != "muse_bootguard.c":
                     text = f.read_text(errors="ignore")

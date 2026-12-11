@@ -37,7 +37,7 @@ class OwnerReads(unittest.TestCase):
                 self.assertNotRegex(m.group(1), r"utf8|\.pool|%\.\*s", f"{rel}: {m.group(1)[:120]}")
         # No Control or GATT read returns call metadata or subtitle text: the subtitle command answers only its
         # capabilities (status), live_call answers nothing (the device's own requests are [live_call, start|end]).
-        proto = (ROOT / "components/muse_gadget_ble/mg_proto.c").read_text()
+        proto = (ROOT.parent / "xplat/mg_ble_core/src/mg_proto.c").read_text()
         sub = proto[proto.index("static void cmd_subtitle("):]
         sub = sub[:sub.index("\n}\n")]
         self.assertEqual(re.findall(r"send_subtitle_caps\(p\)", sub), ["send_subtitle_caps(p)"])

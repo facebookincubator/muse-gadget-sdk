@@ -18,9 +18,12 @@
 # so callers compile unchanged.
 set(protocols "../../../protocols")
 set(xplat "../../../xplat")
+# The protocol core with no Bluetooth stack in it (xplat/mg_ble_core); the NimBLE glue is here.
+set(core "${xplat}/mg_ble_core")
 if(CONFIG_MUSE_GADGET_BLE_AUDIO)
-    set(srcs "haptics/mg_haptics.c" "haptics/mg_haptic_test.c" "mg_ble.c" "mg_linkpol.c" "mg_voice.c" "mg_proto.c" "mg_codec.c" "mg_route.c" "mg_queue.c" "mg_play.c" "mg_chain.c"
-        "mg_resample.c" "mg_token_proof.c" "mg_unlock.c" "mg_ui.c" "mg_lct.c" "mg_lct_fmt.c" "mg_session.c"
+    set(srcs "haptics/mg_haptics.c" "haptics/mg_haptic_test.c" "mg_ble.c" "${core}/src/mg_linkpol.c" "${core}/src/mg_voice.c" "${core}/src/mg_proto.c"
+        "${core}/src/mg_codec.c" "${core}/src/mg_route.c" "${core}/src/mg_queue.c" "${core}/src/mg_play.c" "${core}/src/mg_chain.c"
+        "${core}/src/mg_resample.c" "mg_token_proof.c" "mg_unlock.c" "${core}/src/mg_ui.c" "mg_lct.c" "mg_lct_fmt.c" "${core}/src/mg_session.c"
         # Sealed device-session credentials (mgcommands.h, Sealed credentials): the
         # seal, vendored unchanged, on this component's token proof crypto;
         # and the credentials-only device session (layer 2) a Wi-Fi
@@ -30,20 +33,20 @@ if(CONFIG_MUSE_GADGET_BLE_AUDIO)
     # Which link closes our code asked for: a 0x216 disconnect without one was NimBLE's own (mg_link_close.h).
     list(APPEND srcs "mg_link_close.c")
     # Links whose own GATT request went unanswered, in a row, are a dead host (mg_link_answer.h).
-    list(APPEND srcs "mg_link_answer.c")
+    list(APPEND srcs "${core}/src/mg_link_answer.c")
     set(mg_link_close 1)
     if(CONFIG_MUSE_GADGET_BLE_HID)
         list(APPEND srcs "mg_hogp.c")
     endif()
     if(CONFIG_MUSE_GADGET_BLE_OPUS)
         # Opus (mg_opus.h) over libopus's CELT layer (components/libopus), and its check (>opus.bench).
-        list(APPEND srcs "mg_opus.c" "mg_opus_bench.c")
+        list(APPEND srcs "${core}/src/mg_opus.c" "mg_opus_bench.c")
     endif()
     if(CONFIG_MUSE_GADGET_BLE_SMP)
         # Firmware updates over BLE (MCUmgr SMP): the SMP
-        # core (smp/, vendored) under the ESP-IDF backend, behind the request
+        # core (xplat/mg_ble_core/smp, vendored) under the ESP-IDF backend, behind the request
         # front that asks for the confirm press (mg_smp_front.h).
-        list(APPEND srcs "smp/mg_smp.c" "smp/mg_smp_sha256.c" "mg_smp_esp.c" "mg_smp_esp_util.c" "mg_smp_front.c")
+        list(APPEND srcs "${core}/smp/mg_smp.c" "${core}/smp/mg_smp_sha256.c" "mg_smp_esp.c" "mg_smp_esp_util.c" "mg_smp_front.c")
     endif()
     if(NOT CONFIG_BT_NIMBLE_GATT_CLIENT)
         # A phone's indications confirmed without NimBLE's GATT client (mg_att_confirm.c).
@@ -57,11 +60,12 @@ endif()
 # Requirements resolve before Kconfig, so they're unconditional.
 idf_component_register(
     SRCS ${srcs}
-    INCLUDE_DIRS "include" ${protocols}
-    PRIV_INCLUDE_DIRS "." "smp" "haptics" "seal" "${xplat}/mg_device_session/include"
+    INCLUDE_DIRS "include" "${core}/include" "port" ${protocols}   # port: the core's mg_port.h on ESP-IDF
+    PRIV_INCLUDE_DIRS "." "${core}/src" "${core}/smp" "haptics" "seal" "${xplat}/mg_device_session/include"
     LDFRAGMENTS "linker.lf"   # CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM
     REQUIRES muse_vstream   # video: the receive ring every transport shares (mg_video.h)
-    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
+             esp_timer      # port/mg_port.h, which mg_voice.h includes
+    PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
                  secure_random   # every security draw (op_random, unlock_rng)
 )
 if(CONFIG_MUSE_GADGET_BLE_OPUS)
@@ -69,7 +73,7 @@ if(CONFIG_MUSE_GADGET_BLE_OPUS)
     # library's own configuration, which only this file sees, from the release components/libopus fetched.
     include("${CMAKE_CURRENT_LIST_DIR}/../libopus/opus_config.cmake")
     mg_opus_fetch()
-    set_source_files_properties(mg_opus.c PROPERTIES COMPILE_DEFINITIONS "${MG_OPUS_DEFS}"
+    set_source_files_properties(${core}/src/mg_opus.c PROPERTIES COMPILE_DEFINITIONS "${MG_OPUS_DEFS}"
                                 INCLUDE_DIRECTORIES "${MG_OPUS_INCLUDES}")
 endif()
 if(srcs)

@@ -40,7 +40,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
-MG = ROOT / 'components/muse_gadget_ble'
+CORE = ROOT.parent / 'xplat/mg_ble_core'
 RATE = 16000
 CEIL = round(32768 * 10 ** (-1 / 20))   # the limiter's -1 dBFS as a sample (29205)
 
@@ -149,8 +149,8 @@ class SpkChainWiring(unittest.TestCase):
             exe = Path(tmp) / 'barge'
             build = subprocess.run(
                 [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', *sanitizer_flags(),
-                 '-I', str(MUSE), '-I', str(MG), str(ROOT / 'tests/muse_spk_barge_harness.c'),
-                 str(MUSE / 'muse_audio_tx.c'), str(MUSE / 'muse_spk_dsp.c'), str(MG / 'mg_chain.c'), '-lm',
+                 '-I', str(MUSE), '-I', str(CORE / 'src'), str(ROOT / 'tests/muse_spk_barge_harness.c'),
+                 str(MUSE / 'muse_audio_tx.c'), str(MUSE / 'muse_spk_dsp.c'), str(CORE / 'src/mg_chain.c'), '-lm',
                  '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)

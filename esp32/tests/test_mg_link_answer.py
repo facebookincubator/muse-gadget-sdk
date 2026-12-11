@@ -32,7 +32,7 @@ from host_child import run_child  # noqa: E402 (macOS's pipe deadlock: host_chil
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-MG = ROOT / "components" / "muse_gadget_ble"
+CORE = ROOT.parent / "xplat/mg_ble_core"
 
 
 class LinkAnswerCore(unittest.TestCase):
@@ -43,7 +43,7 @@ class LinkAnswerCore(unittest.TestCase):
         exe = Path(cls.tmp.name) / "link_answer"
         cc = shlex.split(os.environ.get("CC", "cc"))
         r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(), "-g",
-                            f"-I{MG}", str(ROOT / "tests/mg_link_answer_harness.c"), str(MG / "mg_link_answer.c"),
+                            f"-I{CORE / 'src'}", str(ROOT / "tests/mg_link_answer_harness.c"), str(CORE / "src/mg_link_answer.c"),
                             "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:
             raise AssertionError(r.stdout + r.stderr)

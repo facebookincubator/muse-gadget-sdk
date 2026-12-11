@@ -37,6 +37,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
+CORE = ROOT.parent / "xplat/mg_ble_core"
 PROTOCOLS = ROOT.parent / "protocols"
 VECTORS = json.loads((PROTOCOLS / "test-vectors/mg-token-proof-v1.json").read_text(encoding="utf-8"))
 
@@ -1464,6 +1465,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
             r = subprocess.run(
                 [*self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                  "-I", directory, "-I", str(ROOT / "main"), "-I", str(ROOT / "tests/link_fakes"), "-I", str(MG / "include"),
+                 "-I", str(CORE / "include"),
                  "-I", str(ROOT / "components/muse"), *[a for i in incs for a in ("-I", str(i))],
                  "-I", str(PROTOCOLS), str(path), *[str(p) for p in extra], "-o", str(binary)],
                 capture_output=True, text=True)

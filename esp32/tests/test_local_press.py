@@ -41,7 +41,7 @@ from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a drive
 ROOT = Path(__file__).resolve().parents[1]
 COMP = ROOT / "components" / "muse_restart"
 UPDATE_V2 = ROOT.parent / "protocols" / "test-vectors" / "mg-update-v2.json"
-sys.path.insert(0, str(ROOT / "components" / "muse_gadget_ble" / "smp" / "conformance"))
+sys.path.insert(0, str(ROOT.parent / "xplat/mg_ble_core/smp/conformance"))
 import smplink as sl  # noqa: E402
 
 TEST_VECTORS = ROOT.parent / "protocols" / "test-vectors"
@@ -502,7 +502,10 @@ int main(void) {
     def test_no_safe_prompt_and_nothing_over_bluetooth(self) -> None:
         guard = (COMP / "muse_bootguard.c").read_text()
         self.assertNotIn("muse_local_press", guard)   # a self-entered SAFE can't prompt (rc 11, mg_smp_gate.h)
-        for f in (ROOT / "components" / "muse_gadget_ble").glob("*.c"):
+        glue, core = ROOT / "components" / "muse_gadget_ble", ROOT.parent / "xplat" / "mg_ble_core" / "src"
+        for d in (glue, core):
+            self.assertTrue(any(d.glob("*.c")), f"{d.name}: nothing to scan")
+        for f in [*glue.glob("*.c"), *core.glob("*.c")]:
             src = f.read_text()
             self.assertNotIn("muse_local_press_note(", src, f.name)   # nothing over Bluetooth
             self.assertNotIn("muse_local_press_console(", src, f.name)

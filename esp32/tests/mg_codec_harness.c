@@ -16,7 +16,7 @@
 
 /*
  * Encodes two seconds of a voice-like signal with the firmware's encoder
- * wrapper (components/muse_gadget_ble/mg_codec.c) in the Muse's 20 ms mic
+ * wrapper (../xplat/mg_ble_core/src/mg_codec.c) in the Muse's 20 ms mic
  * chunks, checks the frames, and decodes them back with the vendored
  * decoders. Prints "SNR <codec> <dB>" for the test to judge. With path
  * arguments, also writes the SBC (and LC3) stream there, and the input to

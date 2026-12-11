@@ -126,7 +126,7 @@ class AvatarClips(unittest.TestCase):
     def compile(self,tmp,source,decoder=False,target=None,heap_free=128*1024):
         src=Path(tmp)/'harness.c';src.write_text(source);exe=Path(tmp)/'harness'
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O1','-g',*sanitizer_flags(),
-            '-I',str(MUSE),'-I',str(ROOT/'components/muse_vstream/include'),'-I',str(ROOT.parent/'xplat/tinyh264/src')]
+            '-I',str(MUSE),'-I',str(ROOT.parent/'xplat/muse_vstream/include'),'-I',str(ROOT.parent/'xplat/tinyh264/src')]
         if decoder:
             config='#define CONFIG_MUSE_VIDEO_VP8 0\n'
             if target:

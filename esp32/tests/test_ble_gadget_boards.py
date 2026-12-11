@@ -72,7 +72,7 @@ def ble_gadget_boards() -> dict:
 class BleGadgetBoardTest(unittest.TestCase):
     def test_every_ble_gadget_board_is_paced_at_the_apps_live_depth(self) -> None:
         dma_h = MUSE / "muse_audio_dma.h"
-        play_h = ROOT / "components" / "muse_gadget_ble" / "mg_play.h"
+        play_h = ROOT.parent / "xplat/mg_ble_core/src/mg_play.h"
         rate = define(MUSE / "muse_audio.h", "MUSE_AUDIO_RATE")
         player = define(play_h, "MG_PLAY_PREBUFFER_US") + define(play_h, "MG_PLAY_CHUNK_US")
         lookahead = define(MUSE / "muse_spk_dsp.h", "MUSE_SPK_DSP_LOOKAHEAD") * 1_000_000 // rate

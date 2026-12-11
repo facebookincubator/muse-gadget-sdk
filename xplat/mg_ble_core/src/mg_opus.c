@@ -18,7 +18,7 @@
 
 #include <string.h>
 
-/* libopus's CELT layer (celt/celt.h of the 1.6.1 release components/libopus fetches), built as that
+/* libopus's CELT layer (celt/celt.h of the 1.6.1 release esp32/components/libopus fetches), built as that
  * component builds the library (opus_config.cmake: FIXED_POINT, DISABLE_FLOAT_API, VAR_ARRAYS). */
 #include "celt.h"
 #include "opus_defines.h"

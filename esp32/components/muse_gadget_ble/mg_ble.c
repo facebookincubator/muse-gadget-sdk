@@ -2715,7 +2715,7 @@ static void op_capture(void *ctx, bool start, const mg_audio_format_t *fmt)
 {
     (void)ctx;
     s_capture.requested = start;
-    s_capture.armed_us = start ? esp_timer_get_time() : 0;
+    s_capture.armed_us = start ? mg_port_time_us() : 0;   /* the clock mg_voice.c's window reads */
     if (fmt) {
         s_capture.fmt = *fmt;
     }
@@ -6293,7 +6293,10 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     ops.link_mode = op_link_mode;   /* link modes: every musegadgets build */
     ops.set_link_mode = op_set_link_mode;
     ops.link_params = op_link_params;
-    mg_proto_init(&s_proto, &cfg, &ops, &settings);
+    if (!mg_proto_init(&s_proto, &cfg, &ops, &settings)) {
+        ESP_LOGE(TAG, "musegadgets BLE off: the BLE core refused its configuration (%s)", mg_proto_config_gap(&cfg, &ops));
+        return;
+    }
 #if CONFIG_MUSE_GADGET_BLE_HID
     hid_map_load();
     if (s_hid) {

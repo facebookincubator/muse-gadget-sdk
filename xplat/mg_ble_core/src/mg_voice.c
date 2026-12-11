@@ -20,17 +20,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "esp_heap_caps.h"
-#include "esp_log.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "sdkconfig.h"
-
 #include "mg_ble.h"
 #include "mg_ble_priv.h"
 #include "mg_codec.h"
 #include "mg_config.h"
+#include "mg_port.h"
 #include "mg_press_src.h"
 #include "mgcommands.h"
 #if MG_WITH_OPUS
@@ -74,12 +68,6 @@ static bool s_gate;            /* this turn is held until it rises (or dropped a
 static bool s_dropped;         /* the last turn ended held: nothing of it was sent */
 static bool s_queued;          /* the last turn (a held live turn) went to the clip queue */
 
-static void *big_alloc(size_t n)
-{
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return p ? p : heap_caps_malloc(n, MALLOC_CAP_8BIT);
-}
-
 mg_route_t mg_voice_route(bool wifi_ready)
 {
     if (!mg_active()) {
@@ -110,7 +98,7 @@ mg_route_t mg_voice_route(bool wifi_ready)
                      mg_ble_can_hold((size_t)sbc.frame_bytes * (MG_HELD_TURN_MIN_HOLD_MS * 1000u / sbc.frame_us));
     }
     mg_route_t r = mg_route_decide(POLICY, &in);
-    ESP_LOGI(TAG, "press goes to %s", mg_route_name(r));
+    MG_LOGI(TAG, "press goes to %s", mg_route_name(r));
     return r;
 }
 
@@ -175,7 +163,7 @@ bool mg_voice_hold(void)
     bool ok = mg_proto_turn_hold(mg_proto_get(), db);
     mg_unlock();
     if (ok) {
-        ESP_LOGI(TAG, "ptt: held until it rises %u dB over its floor (ptt.minrise)", (unsigned)db);
+        MG_LOGI(TAG, "ptt: held until it rises %u dB over its floor (ptt.minrise)", (unsigned)db);
     }
     return ok;
 }
@@ -198,8 +186,8 @@ bool mg_voice_held_begin(void)
     }
     mg_unlock();
     if (ok) {
-        ESP_LOGI(TAG, "ptt: a held live turn (the client isn't proven and ready yet): live once it is, the clip queue "
-                      "after %u ms", (unsigned)MG_HELD_TURN_MS);
+        MG_LOGI(TAG, "ptt: a held live turn (the client isn't proven and ready yet): live once it is, the clip queue "
+                     "after %u ms", (unsigned)MG_HELD_TURN_MS);
     }
     return ok;
 }
@@ -218,16 +206,16 @@ static size_t clip_alloc(const mg_audio_format_t *f, size_t need)
     if (s_clip_cap < need) {
         s_clip_cap = need;
     }
-    s_clip = heap_caps_malloc(s_clip_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_clip = mg_port_malloc_ext(s_clip_cap);
     if (!s_clip) {
         /* No PSRAM: stage what internal RAM can spare (about 8 s of SBC in 60 KB). */
-        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t largest = mg_port_int_largest_free();
         size_t cap = largest > STAGE_HEAP_KEEP ? largest - STAGE_HEAP_KEEP : 0;
         cap = cap < s_clip_cap ? cap / f->frame_bytes * f->frame_bytes : s_clip_cap;
         size_t min = STAGE_MIN_S * per_s > need ? STAGE_MIN_S * per_s : need;
-        if (cap >= min && (s_clip = heap_caps_malloc(cap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) {
+        if (cap >= min && (s_clip = mg_port_malloc_int(cap))) {
             s_clip_cap = cap;
-            ESP_LOGI(TAG, "staging up to %.1f s of the clip in internal RAM", (double)cap / per_s);
+            MG_LOGI(TAG, "staging up to %.1f s of the clip in internal RAM", (double)cap / per_s);
         }
     }
     return s_clip ? s_clip_cap : 0;
@@ -243,7 +231,7 @@ static bool held_to_clip(void)
     uint32_t n = mg_proto_held_turn_bytes(mg_proto_get());
     mg_unlock();
     if (!clip_alloc(&s_enc->fmt, n + s_enc->fmt.frame_bytes * 3u)) {
-        ESP_LOGW(TAG, "held live turn: no memory for its clip (%u bytes held)", (unsigned)n);
+        MG_LOGW(TAG, "held live turn: no memory for its clip (%u bytes held)", (unsigned)n);
         mg_lock();
         mg_proto_held_turn_take(mg_proto_get(), NULL, 0);
         mg_unlock();
@@ -264,14 +252,14 @@ static bool held_to_clip(void)
             return false;
         }
         s_route = MG_ROUTE_BLE;   /* as the caller's own release: the whole turn live, none of it a clip */
-        ESP_LOGI(TAG, "held live turn: proven and ready as its clip was allocated: live");
+        MG_LOGI(TAG, "held live turn: proven and ready as its clip was allocated: live");
         released();
         return true;
     }
     s_route = MG_ROUTE_QUEUE;
     s_queued = true;
-    ESP_LOGI(TAG, "held live turn: not proven and ready in %u ms: %u bytes held start an offline clip, the turn goes "
-                  "on into it", (unsigned)MG_HELD_TURN_MS, (unsigned)s_clip_len);
+    MG_LOGI(TAG, "held live turn: not proven and ready in %u ms: %u bytes held start an offline clip, the turn goes "
+                 "on into it", (unsigned)MG_HELD_TURN_MS, (unsigned)s_clip_len);
     return true;
 }
 
@@ -309,7 +297,7 @@ bool mg_voice_client_linked(void)
 
 void mg_voice_face(const char *what)
 {
-    ESP_LOGI("mg.face", "%s", what);
+    MG_LOGI("mg.face", "%s", what);
 }
 
 void mg_voice_claim_turn(bool on)
@@ -379,14 +367,14 @@ bool mg_voice_capture_requested(void)
     /* Armed by a start_mic that rode on a press (mg_proto press_ok): a capture that hasn't begun within the press's
      * window never begins (the link wasn't ready, the voice task was busy): the client asks again after a new
      * press. On the 64-bit clock, so it never comes back around. */
-    bool stale = req->requested && esp_timer_get_time() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL;
+    bool stale = req->requested && mg_port_time_us() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL;
     if (stale) {
         req->requested = false;
     }
     bool r = req->requested && mg_proto_ready(mg_proto_get());
     mg_unlock();
     if (stale) {
-        ESP_LOGI(TAG, "client capture not begun within %u ms of its start_mic: dropped", (unsigned)MG_PRESS_WINDOW_MS);
+        MG_LOGI(TAG, "client capture not begun within %u ms of its start_mic: dropped", (unsigned)MG_PRESS_WINDOW_MS);
     }
     return r;
 }
@@ -440,8 +428,8 @@ static bool begin(mg_route_t route, bool from_client)
     if (route != MG_ROUTE_BLE && route != MG_ROUTE_QUEUE && route != MG_ROUTE_HELD) {
         return false;
     }
-    if (!s_enc && !(s_enc = big_alloc(sizeof(*s_enc)))) {
-        ESP_LOGE(TAG, "no memory for the encoder");
+    if (!s_enc && !(s_enc = mg_port_malloc_prefer_ext(sizeof(*s_enc)))) {
+        MG_LOGE(TAG, "no memory for the encoder");
         return false;
     }
     s_encoded = 0;
@@ -449,11 +437,11 @@ static bool begin(mg_route_t route, bool from_client)
     if (!s_meter.loud.e) {
         /* The loudest second's ring (MG_LOUD1S_RING_BYTES), PSRAM where there is
          * some, kept for good; without it the summary just leaves loud1s out. */
-        mg_capture_meter_set_ring(&s_meter, big_alloc(MG_LOUD1S_RING_BYTES));
+        mg_capture_meter_set_ring(&s_meter, mg_port_malloc_prefer_ext(MG_LOUD1S_RING_BYTES));
     }
     mg_capture_meter_reset(&s_meter);
     s_from_client = from_client;
-    s_start_us = esp_timer_get_time();
+    s_start_us = mg_port_time_us();
     s_start_ms = mg_now_ms();
     s_start_unix_ms = (uint64_t)mg_unix_ms_now();
 
@@ -490,7 +478,7 @@ static bool begin(mg_route_t route, bool from_client)
 
     if (route == MG_ROUTE_QUEUE) {
         if (!clip_alloc(&s_enc->fmt, 0)) {
-            ESP_LOGW(TAG, "no memory to record a clip");
+            MG_LOGW(TAG, "no memory to record a clip");
             return false;
         }
         s_clip_len = 0;
@@ -510,11 +498,11 @@ static bool begin(mg_route_t route, bool from_client)
     if (ok) {
         s_route = route;
         if (held) {
-            ESP_LOGI(TAG, "capture held for the token proof: sent once this connection's proof matches");
+            MG_LOGI(TAG, "capture held for the token proof: sent once this connection's proof matches");
         }
     } else if (gated) {
-        ESP_LOGI(TAG, "no capture for the central: %s",
-                 full ? "the hold for its token proof is full" : "no proof key (not set up), so no proven central");
+        MG_LOGI(TAG, "no capture for the central: %s",
+                full ? "the hold for its token proof is full" : "no proof key (not set up), so no proven central");
     }
     return ok;
 }
@@ -547,7 +535,7 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
     if (s_route == MG_ROUTE_NONE) {
         return false;
     }
-    if (esp_timer_get_time() - s_start_us > MG_MAX_UTTERANCE_S * 1000000LL) {
+    if (mg_port_time_us() - s_start_us > MG_MAX_UTTERANCE_S * 1000000LL) {
         return false;
     }
     while (frames) {
@@ -567,13 +555,13 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
             mg_unlock();
             if (!still && live) {
                 s_route = MG_ROUTE_BLE;
-                ESP_LOGI(TAG, "held live turn: the client is proven and ready: live, %u bytes held go first",
-                         (unsigned)s_encoded);
+                MG_LOGI(TAG, "held live turn: the client is proven and ready: live, %u bytes held go first",
+                        (unsigned)s_encoded);
                 released();
             } else if (queueable && !held_to_clip()) {
                 return false;
             } else if (due && !queueable && !MG_HELD_TURN_NO_QUEUE_HOLDS) {
-                ESP_LOGI(TAG, "held live turn: not proven and ready in time and no clip queue: discarded");
+                MG_LOGI(TAG, "held live turn: not proven and ready in time and no clip queue: discarded");
                 return false;
             }
         }
@@ -593,7 +581,7 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
             bool cut = !s_from_client && s_route == MG_ROUTE_BLE && !mg_proto_ptt_enabled(mg_proto_get());
             mg_unlock();
             if (cut) {
-                ESP_LOGI(TAG, "push-to-talk turn ends: a new token proof turned push-to-talk off");
+                MG_LOGI(TAG, "push-to-talk turn ends: a new token proof turned push-to-talk off");
                 return false;
             }
             if (!live || (out && !queue_out(out))) {
@@ -604,8 +592,8 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
                 if (full) {
                     /* Held for a token proof that hasn't come, and the hold is full: the capture
                      * stops here (the mic ring with it); what's held goes once the proof matches. */
-                    ESP_LOGI(TAG, "capture stops: the hold filled before the token proof (%u bytes held for it)",
-                             (unsigned)held);
+                    MG_LOGI(TAG, "capture stops: the hold filled before the token proof (%u bytes held for it)",
+                            (unsigned)held);
                 }
                 return false;
             }
@@ -621,8 +609,8 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
                 mg_unlock();
                 if (rose) {
                     s_gate = false;
-                    ESP_LOGI(TAG, "ptt: rose %.1f dB over its floor at %.2f s (>= %u): turn released, %u bytes held go first",
-                             (double)rise, lv.ms / 1000.0, (unsigned)db, (unsigned)s_encoded);
+                    MG_LOGI(TAG, "ptt: rose %.1f dB over its floor at %.2f s (>= %u): turn released, %u bytes held go first",
+                            (double)rise, lv.ms / 1000.0, (unsigned)db, (unsigned)s_encoded);
                     released();
                 } else if (gone) {
                     s_gate = false;   /* the link took it */
@@ -649,7 +637,7 @@ void mg_voice_end(bool keep)
     if (route == MG_ROUTE_QUEUE) {
         s_clip_len += mg_encoder_flush(s_enc, s_clip + s_clip_len, s_clip_cap - s_clip_len);
         if (keep && s_clip_len) {
-            ESP_LOGI(TAG, "recorded a %u-byte clip for the queue", (unsigned)s_clip_len);
+            MG_LOGI(TAG, "recorded a %u-byte clip for the queue", (unsigned)s_clip_len);
             mg_queue_submit(s_enc->fmt.type, s_start_ms, s_start_unix_ms, s_clip, (uint32_t)s_clip_len);
         } else {
             free(s_clip);
@@ -691,7 +679,7 @@ static void end_live(mg_route_t route, bool keep)
         }
         mg_unlock();
         s_gate = false;
-        ESP_LOGI(TAG, "capture over, not kept: %s", unsent ? "nothing of it sent" : "ended (stop_mic), nothing more sent");
+        MG_LOGI(TAG, "capture over, not kept: %s", unsent ? "nothing of it sent" : "ended (stop_mic), nothing more sent");
         return;
     }
     if (s_gate) {
@@ -709,10 +697,10 @@ static void end_live(mg_route_t route, bool keep)
         mg_unlock();
         if (dropped) {
             s_dropped = true;
-            ESP_LOGI(TAG, "ptt: nothing heard (rise %.1f dB < %u): turn not sent (%.1f s, floor %.1f dBFS, loud1s %.1f "
-                          "dBFS; ptt_nothing=%u)",
-                     (double)rise, (unsigned)db, lv.ms / 1000.0, (double)lv.floor_db,
-                     (double)(lv.loud_valid ? lv.loud1s_db : lv.rms_db), (unsigned)n);
+            MG_LOGI(TAG, "ptt: nothing heard (rise %.1f dB < %u): turn not sent (%.1f s, floor %.1f dBFS, loud1s %.1f "
+                         "dBFS; ptt_nothing=%u)",
+                    (double)rise, (unsigned)db, lv.ms / 1000.0, (double)lv.floor_db,
+                    (double)(lv.loud_valid ? lv.loud1s_db : lv.rms_db), (unsigned)n);
             return;
         }
     }
@@ -732,9 +720,9 @@ static void end_live(mg_route_t route, bool keep)
     mg_proto_live_end(mg_proto_get(), true);
     uint32_t held = mg_proto_capture_held(mg_proto_get());
     bool pending = mg_proto_capture_pending(mg_proto_get());
-    ESP_LOGI(TAG, "capture over: %.1f s, %u bytes, %u still held for the link%s",
-             (esp_timer_get_time() - s_start_us) / 1e6, (unsigned)s_encoded, (unsigned)held,
-             pending ? "; its end follows them" : "");
+    MG_LOGI(TAG, "capture over: %.1f s, %u bytes, %u still held for the link%s",
+            (mg_port_time_us() - s_start_us) / 1e6, (unsigned)s_encoded, (unsigned)held,
+            pending ? "; its end follows them" : "");
     mg_capture_note();   /* "utterance over BLE: end sent ..." when it went already */
     /* A held live turn still held at its end: to the clip queue now if it's due (else the worker
      * takes it at its deadline, or it goes live once the client is proven and ready). */
@@ -744,7 +732,7 @@ static void end_live(mg_route_t route, bool keep)
         mg_proto_t *p = mg_proto_get();
         if (mg_proto_held_turn_due(p) && mg_proto_held_turn_queueable(p)) {
             uint32_t n = mg_proto_held_turn_bytes(p);
-            clip = n ? big_alloc(n) : NULL;
+            clip = n ? mg_port_malloc_prefer_ext(n) : NULL;
             clip_len = mg_proto_held_turn_take(p, clip, n);
         } else if (mg_proto_held_turn_due(p) && !MG_HELD_TURN_NO_QUEUE_HOLDS) {
             mg_proto_held_turn_take(p, NULL, 0);
@@ -756,8 +744,8 @@ static void end_live(mg_route_t route, bool keep)
     mg_unlock();
     if (clip && clip_len) {
         s_queued = true;
-        ESP_LOGI(TAG, "held live turn: not proven and ready in %u ms: its %u bytes saved as an offline clip",
-                 (unsigned)MG_HELD_TURN_MS, (unsigned)clip_len);
+        MG_LOGI(TAG, "held live turn: not proven and ready in %u ms: its %u bytes saved as an offline clip",
+                (unsigned)MG_HELD_TURN_MS, (unsigned)clip_len);
         mg_queue_submit(mg_data_type_audio_sbc, s_start_ms, s_start_unix_ms, clip, (uint32_t)clip_len);
     } else {
         free(clip);

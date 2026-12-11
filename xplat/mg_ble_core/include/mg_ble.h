@@ -37,7 +37,7 @@ extern "C" {
 /*
  * musegadgets BLE server (CONFIG_MUSE_GADGET_BLE_AUDIO).
  *
- * It doesn't own the BLE stack: Home Link's server (main/ble_server.c) does,
+ * It doesn't own the BLE stack: Home Link's server (esp32/main/ble_server.c) does,
  * and this registers with it as a companion, the way Muse's phone setup
  * service does. Its services join the shared GATT database, it sees every GAP
  * event, and Link's server advertises its UUID for it (taking turns with
@@ -48,7 +48,7 @@ extern "C" {
  * UART (log mirror, CONFIG_MUSE_GADGET_BLE_NUS_LOG_TAGS).
  */
 
-/* What the board supplies. Any callback may be NULL. */
+/* What the board supplies. Any callback may be NULL but the token proof's proof_key and proof_clear (below). */
 typedef struct {
     const char *(*model)(void);          /* DIS model number: the board's name */
     bool safe_mode;                      /* SAFE mode: DIS firmware revision ends ".safe" / "+safe" */
@@ -91,7 +91,8 @@ typedef struct {
      * setup, without blocking (it may restart the board). Once the erase
      * has ended (before any restart), the platform calls
      * mg_ble_proof_clear_done() with its result: the sealed clear's answer.
-     * Both NULL: the proof isn't offered.
+     * Both are required: with either NULL the BLE core refuses its
+     * configuration (mg_proto_init) and mg_ble_init() starts nothing.
      */
     bool (*proof_key)(uint8_t k[MG_TOKEN_PROOF_KEY_LEN]);
     /* Link setup's marker says the gadget is set up. With no proof key that's no owner at all: set up counts
@@ -173,7 +174,7 @@ typedef struct {
      */
     void (*vibrate)(uint16_t freq_hz, uint16_t ms, uint8_t volume_pct);
     /*
-     * Haptics (the haptics core, haptics/): the actuator's setting 15
+     * Haptics (the haptics core, esp32/components/muse_gadget_ble/haptics/): the actuator's setting 15
      * (kind, flags, min_on_ms, strength steps) and its drive: on (with the
      * longest it may stay on, a safety stop) or off at once. Both or NULL:
      * then only the talk buzz (vibrate) and no haptic_play.
@@ -339,7 +340,7 @@ void mg_ble_setup_changed(void);
 void mg_ble_set_up_refresh(void);
 
 /* An owner change: the last owner's HID keymap, the HID service's visibility and the device settings (7, 13, 14,
- * the buzz, the queue) go at once, without writing them back (their records went with the rest, main/owner_data.c). */
+ * the buzz, the queue) go at once, without writing them back (their records went with the rest, esp32/main/owner_data.c). */
 void mg_ble_owner_forget(void);
 
 
@@ -583,7 +584,7 @@ bool mg_ble_link_sleep_word(const char *line, char *out, size_t n);
 bool mg_ble_bench_out_word(const char *line, char *out, size_t n);
 /* A central is connected and output may go to it (it passed this
  * connection's token proof, or the bench switch is on). Camera output over
- * the device session checks it (main/app.c camera.capture). Any task. */
+ * the device session checks it (esp32/main/app.c camera.capture). Any task. */
 bool mg_ble_output_ok(void);
 /* The platform's proof_clear erase has ended (erased or not), before the restart it may schedule: a sealed
  * clear waiting for it is answered [1] or [0]. Any task. */

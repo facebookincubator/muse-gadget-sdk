@@ -16,7 +16,7 @@
 
 /*
  * The ESP32 SMP server on the host, for tests/test_mg_smp.py: the vendored
- * SMP core (components/muse_gadget_ble/smp/) under the REAL ESP-IDF
+ * SMP core (../xplat/mg_ble_core/smp/) under the REAL ESP-IDF
  * backend (mg_smp_esp.c), in the configuration mg_ble.c gives it (inline, one
  * 1 KB slot, buf_count 3, revert), over the core's fake-GATT link
  * (smp/conformance/smplink.py's Link), so the suite's Android and iOS flows drive it.

@@ -32,7 +32,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, codec_build, compile_and_run
 from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
 
 MUSE = ROOT / "components" / "muse"
@@ -74,10 +74,10 @@ class HandSetTokenIsSetUp(unittest.TestCase):
             srcs, defs, incs = codec_build(False)
             out = compile_and_run(
                 self,
-                [TESTS / "mg_hand_token_owner_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c",
-                 MG / "mg_ui.c", MG / "mg_queue.c", MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c",
-                 MG / "mg_resample.c", ROOT / "components/muse_vstream/muse_vstream.c", TESTS / "mg_token_proof_ref.c"],
-                defs, [MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
+                [TESTS / "mg_hand_token_owner_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_linkpol.c", CORE / "src/mg_session.c",
+                 CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c",
+                 CORE / "src/mg_resample.c", ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c", TESTS / "mg_token_proof_ref.c"],
+                defs, [MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs],
                 extra=[str(obj), *LINK_GC], vendor=srcs)
         for line in ("never set up: allowed", "hand-set token: refused", "hand-set token replaced: refused",
                      "hand-set token cleared: allowed", "hand-set token again: refused",

@@ -20,7 +20,7 @@
  * Opus for musegadgets BLE audio (mgcommands.h, audio_opus): CELT-only
  * packets (RFC 6716). A thin layer over the CELT encoder and decoder of
  * xiph.org's libopus 1.6.1 (the release, fetched at build time and checked
- * against its SHA-256; only its CELT files are built: components/libopus).
+ * against its SHA-256; only its CELT files are built: esp32/components/libopus).
  *
  * Capture: 16 kHz mono, 20 ms frames, 16 kb/s CBR at complexity 5, so every
  * packet is MG_OPUS_FRAME_BYTES (40): the TOC byte MG_OPUS_TOC (config 23:
@@ -35,7 +35,7 @@
  *
  * No libopus header is needed to use this one: the states are opaque, sized
  * here, and the library's own sizes are checked at init. Encode and decode run
- * the codec's scratch arrays on the caller's stack (components/libopus builds
+ * the codec's scratch arrays on the caller's stack (esp32/components/libopus builds
  * it with VAR_ARRAYS): a task that calls them adds MG_OPUS_ENCODE_STACK or
  * MG_OPUS_DECODE_STACK to its stack.
  */

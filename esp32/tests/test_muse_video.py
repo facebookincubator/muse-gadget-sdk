@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """Video streaming on the host: the receive ring every transport shares
-(components/muse_vstream) and the Wi-Fi control messages
+(../xplat/muse_vstream) and the Wi-Fi control messages
 (components/muse/muse_video_wire.c), in tests/muse_video_harness.c."""
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
-VSTREAM = ROOT / "components/muse_vstream"
+VSTREAM = ROOT.parent / "xplat/muse_vstream"
 # CI supplies pinned upstream sources; local IDF builds already have cJSON.
 JSON = cjson_dir()
 
@@ -48,7 +48,7 @@ class MuseVideoTest(unittest.TestCase):
             build = subprocess.run(
                 [*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                  f"-I{VSTREAM / 'include'}", f"-I{MUSE}", f"-I{JSON}", "-o", str(exe),
-                 str(ROOT / "tests/muse_video_harness.c"), str(VSTREAM / "muse_vstream.c"),
+                 str(ROOT / "tests/muse_video_harness.c"), str(VSTREAM / "src/muse_vstream.c"),
                  str(MUSE / "muse_video_wire.c"), *cjson_source(JSON), "-lm"],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -130,7 +130,7 @@ int main(void)
             src.write_text(harness)
             build = subprocess.run(
                 [*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                 f"-I{VSTREAM / 'include'}", f"-I{VSTREAM}", "-o", str(exe), str(src)],
+                 f"-I{VSTREAM / 'include'}", f"-I{VSTREAM / 'src'}", "-o", str(exe), str(src)],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
@@ -212,7 +212,7 @@ int main(void)
             src.write_text(harness)
             build = subprocess.run(
                 [*cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                 f"-I{VSTREAM / 'include'}", f"-I{VSTREAM}", "-o", str(exe), str(src)],
+                 f"-I{VSTREAM / 'include'}", f"-I{VSTREAM / 'src'}", "-o", str(exe), str(src)],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)

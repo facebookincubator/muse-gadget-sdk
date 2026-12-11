@@ -17,7 +17,7 @@ resampler at every supported rate, the playback ring's flow control,
 prebuffer, underruns, drain and drop, SBC, PCM, LC3 and Opus streams decoded
 end to end, live streams fed within their credit at every frame length, the
 stream's clock, and the decoder's resync at a flush
-(components/muse_gadget_ble/mg_play.c, mg_resample.c)."""
+(../xplat/mg_ble_core/src/mg_play.c, mg_resample.c)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run  # noqa: E402
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, codec_build, compile_and_run  # noqa: E402
 
 
 class MgPlayTest(unittest.TestCase):
@@ -36,9 +36,9 @@ class MgPlayTest(unittest.TestCase):
             with self.subTest(lc3=lc3, opus=opus):
                 srcs, defs, incs = codec_build(lc3, opus=opus)
                 out = compile_and_run(
-                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c",
-                           *([MG / "mg_opus.c"] if opus else [])], defs,
-                    [MG, PROTOCOLS, *incs], vendor=srcs)
+                    self, [ROOT / "tests/mg_play_harness.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                           *([CORE / "src/mg_opus.c"] if opus else [])], defs,
+                    [MG, CORE / "src", PROTOCOLS, *incs], vendor=srcs)
                 self.assertIn("PASS mg_play", out)
                 self.assertIn("resample reset: the tables kept, output as a fresh one's; none after a failed open", out)
                 self.assertIn("flush: the resampler's tables kept, decoding as a fresh decoder", out)
@@ -85,9 +85,9 @@ class MgPlayTest(unittest.TestCase):
             with self.subTest(lc3=lc3, fixed=fixed, opus=opus):
                 srcs, defs, incs = codec_build(lc3, fixed, opus=opus)
                 out = compile_and_run(
-                    self, [ROOT / "tests/mg_play_harness.c", MG / "mg_play.c", MG / "mg_resample.c",
-                           *([MG / "mg_opus.c"] if opus else [])], defs,
-                    [MG, PROTOCOLS, *incs], vendor=srcs, args=["resync"])
+                    self, [ROOT / "tests/mg_play_harness.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                           *([CORE / "src/mg_opus.c"] if opus else [])], defs,
+                    [MG, CORE / "src", PROTOCOLS, *incs], vendor=srcs, args=["resync"])
                 self.assertIn("PASS mg_play resync", out)
                 names = (["SBC 16 kHz", "PCM 8 kHz"] + (["LC3 16 kHz", "LC3 24 kHz"] if lc3 else [])
                          + (["Opus 16 kHz"] if opus else []))

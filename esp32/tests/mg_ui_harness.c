@@ -15,7 +15,7 @@
  */
 
 /*
- * Runs components/muse_gadget_ble/mg_ui.c (UI input: hid_map, the panel's
+ * Runs ../xplat/mg_ble_core/src/mg_ui.c (UI input: hid_map, the panel's
  * touches as HID reports and the relative pointer's steps) and prints what it
  * computes as JSON lines; test_mg_ui.py checks them against its own HID
  * descriptor parser and the rules.

@@ -457,7 +457,7 @@ class BandSeams(unittest.TestCase):
         (cls.tmp / "muse_video.c").write_bytes((MUSE / "muse_video.c").read_bytes())
         tests = ROOT / "tests"
         inc = ["-I", str(tests / "video_seams_fakes"), "-I", str(tests / "video_slots/fake"), "-I", str(cls.tmp),
-               "-I", str(MUSE), "-I", str(ROOT / "components/muse_vstream/include"), "-I", str(TINY)]
+               "-I", str(MUSE), "-I", str(ROOT.parent / "xplat/muse_vstream/include"), "-I", str(TINY)]
         warn = ["-Wall", "-Werror", "-Wno-unused-function"]
         for name in ("muse_vdec", "muse_vdec_same", "muse_yuv"):
             obj = cls.tmp / f"{name}.o"
@@ -639,7 +639,7 @@ def idr16(mbs, idr_pic_id):
 
 
 AU_MAX = 64 * 1024   # tests/vdec_stale_harness.c's buffer, as a single-band stream's s_au
-VSTREAM_INC = ROOT / "components/muse_vstream/include"
+VSTREAM_INC = ROOT.parent / "xplat/muse_vstream/include"
 VP8 = ROOT.parent / "xplat/libvpx_vp8/src"
 VP8_KEYS = ROOT / "tests/vectors/vp8/p0_keyframes.ivf"   # 240 x 240, a keyframe then inter frames
 
@@ -880,10 +880,10 @@ class StreamLayoutTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         src, cls.exe = tmp / "pipe.c", tmp / "pipe"
         src.write_text(PIPE_HARNESS)
-        vstream = ROOT / "components/muse_vstream"
+        vstream = ROOT.parent / "xplat/muse_vstream"
         r = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", *sanitizers(cc, tmp), "-DCONFIG_MUSE_VIDEO_VP8=1",
                             f"-I{TINY}", f"-I{VP8}", "-I", str(MUSE), "-I", str(VSTREAM_INC), str(src),
-                            str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"), str(vstream / "muse_vstream.c"),
+                            str(MUSE / "muse_vdec.c"), str(MUSE / "muse_vdec_same.c"), str(vstream / "src/muse_vstream.c"),
                             *sorted(map(str, TINY.glob("*.c"))), *sorted(map(str, VP8.rglob("*.c"))), "-lm",
                             "-o", str(cls.exe)], capture_output=True, text=True)
         if r.returncode:
@@ -1057,7 +1057,7 @@ class VideoDrawingTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         tests = ROOT / "tests"
         inc = ["-I", str(tests / "video_seams_fakes"), "-I", str(tests / "video_slots/fake"), "-I", str(MUSE),
-               "-I", str(ROOT / "components/muse_vstream/include")]
+               "-I", str(ROOT.parent / "xplat/muse_vstream/include")]
         with tempfile.TemporaryDirectory() as tmp:
             src, exe = Path(tmp, "conv.c"), Path(tmp, "conv")
             src.write_text(CONVERTERS_HARNESS)
@@ -1205,12 +1205,12 @@ class PicturesKeptTest(unittest.TestCase):
         src, cls.exe = Path(tmp, "harness.c"), Path(tmp, "vdec")
         src.write_text(REALLOC_HARNESS)
         cc = shlex.split(os.environ.get("CC", "cc"))
-        vstream = ROOT / "components/muse_vstream"
+        vstream = ROOT.parent / "xplat/muse_vstream"
         san = sanitizers(cc, tmp) or sanitizer_flags(kinds="address")
         build = subprocess.run([*cc, "-std=gnu11", "-O1", "-g", "-w", *san, f"-I{tmp}",
                                 f"-I{TINY}", f"-I{MUSE}", f"-I{vstream / 'include'}",
                                 "-o", str(cls.exe), str(src), str(MUSE / "muse_vdec.c"),
-                                str(MUSE / "muse_vdec_same.c"), str(vstream / "muse_vstream.c"),
+                                str(MUSE / "muse_vdec_same.c"), str(vstream / "src/muse_vstream.c"),
                                 *[str(p) for p in sorted(TINY.glob("*.c"))]],
                                capture_output=True, text=True)
         if build.returncode:

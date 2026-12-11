@@ -115,7 +115,8 @@ typedef struct {
     void (*settings_changed)(void *ctx);
     uint32_t (*now_ms)(void *ctx);
     /* The same clock in 64 bits, never wrapping (now_ms wraps every 49.7 days): the press window's
-     * (mg_proto_press). NULL: now_ms. */
+     * (mg_proto_press). NULL: now_ms, whose wrap would let a press 2^32 ms old count as fresh again, so a port's
+     * build with press_gate on must set it (mg_proto_init). */
     int64_t (*mono_ms)(void *ctx);
     /* Fills out with random bytes (the platform CSPRNG); false on failure. */
     bool (*random)(void *ctx, uint8_t *out, size_t n);
@@ -330,7 +331,8 @@ typedef struct {
     bool output_proof;
     /* start_mic's press rule (mgcommands.h, start_mic): a release build of a set-up device takes a client's
      * start_mic only within MG_PRESS_WINDOW_MS of a press the device itself detected (mg_proto_press), besides the
-     * token proof. false: the proof alone (automation and test builds, host harnesses). */
+     * token proof; on, it needs ops.mono_ms (mg_proto_init). false: the proof alone (automation and test builds,
+     * host harnesses). */
     bool press_gate;
     /* A release build of a set-up gadget answers haptic_play proof_required until this connection's proof matched
      * (haptic_stop always runs). false: bench and automation builds, which run whole flows with no human; host
@@ -604,6 +606,7 @@ typedef struct {
     mg_proto_config_t cfg;
     mg_proto_ops_t ops;
     mg_settings_t settings;
+    bool refused;   /* mg_proto_init refused cfg and ops: no connection, and every gate answers no */
 
     /* ---- this connection ---- */
     bool connected;
@@ -861,8 +864,17 @@ typedef struct {
 #define MG_OUT_NOTE_QUEUED 3      /* a held live turn not proven and ready in time: to the clip queue */
 #define MG_OUT_NOTE_STALE 4       /* not released within MG_OUTPUT_STALE_MS of the capture's end: discarded */
 
-void mg_proto_init(mg_proto_t *p, const mg_proto_config_t *cfg, const mg_proto_ops_t *ops,
+/* Sets p up once, for every connection (the state it allocates is never freed). In a port's build (no
+ * MG_NO_PORT) a gate can't be left open by a hook left out: false when the token proof's hooks (proof_key,
+ * proof_clear, set_up, random) aren't all set, or press_gate is on without mono_ms; mg_proto_config_gap() says
+ * which, for the platform's log (mg_proto.c logs nothing). A refused p keeps none of cfg and ops, takes no
+ * connection (mg_proto_connect does nothing), every gate it exports answers no (mg_proto_owner_ok,
+ * mg_proto_output_ok and the rest), and the platform starts no BLE layer on it. With MG_NO_PORT (the host tests' fakes): always true,
+ * the gates as each test sets them. */
+bool mg_proto_init(mg_proto_t *p, const mg_proto_config_t *cfg, const mg_proto_ops_t *ops,
                    const mg_settings_t *settings);
+/* Why mg_proto_init() would refuse cfg and ops: a fixed sentence naming what's missing, or NULL. */
+const char *mg_proto_config_gap(const mg_proto_config_t *cfg, const mg_proto_ops_t *ops);
 /* The board's player couldn't start after mg_proto_init(): the protocol goes on without a speaker (cfg.play NULL).
  * Under the caller's lock. */
 void mg_proto_drop_play(mg_proto_t *p);
@@ -968,7 +980,7 @@ bool mg_proto_output_bench_conn(const mg_proto_t *p);
  * exists (request_status says the type from before it; mg_ble's status line, log mirror and link activity
  * leave it out). */
 bool mg_proto_capture_visible(const mg_proto_t *p);
-/* "open" (no gate), "bench", "proven" or "unproven", for the status line. */
+/* "open" (no gate), "bench", "proven", "unproven" or "refused" (mg_proto_init), for the status line. */
 const char *mg_proto_output_state(const mg_proto_t *p);
 /* What a proof just did to a held capture (MG_OUT_NOTE_*) and its bytes: once. */
 uint8_t mg_proto_take_output_note(mg_proto_t *p, uint32_t *bytes);

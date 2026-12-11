@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """Firmware updates over BLE: the Muse Gadgets
-MCUmgr SMP core (components/muse_gadget_ble/smp/, vendored) under the ESP32's
+MCUmgr SMP core (../xplat/mg_ble_core/smp/, vendored) under the ESP32's
 real ESP-IDF backend (mg_smp_esp.c), on the host.
 
 tests/mg_smp_esp_server.c runs both in mg_ble.c's configuration (inline, one
@@ -52,7 +52,8 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components" / "muse_gadget_ble"
-SMP = MG / "smp"
+CORE = ROOT.parent / "xplat/mg_ble_core"
+SMP = CORE / "smp"
 sys.path.insert(0, str(SMP / "conformance"))
 sys.path.insert(0, str(SMP))
 sys.path.insert(0, str(ROOT / "tools" / "muse"))
@@ -118,6 +119,7 @@ class Server:
             sanitize = sanitizer_flags()
             r = subprocess.run([*cc(), "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *sanitize,
                                 "-DMG_SMP_TEST_HOOKS",
+                                "-DMG_NO_PORT",   # a test server: may_change only where it tests it (mg_smp_check)
                                 "-I", str(ROOT / "tests" / "smp_esp_fakes"), "-I", str(MG), "-I", str(SMP),
                                 "-I", str(ROOT / "components" / "muse_image_id" / "include"),
                                 "-I", str(ROOT / "components" / "muse_restart" / "include"),

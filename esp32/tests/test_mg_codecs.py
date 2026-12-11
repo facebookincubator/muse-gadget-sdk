@@ -38,9 +38,9 @@ import os
 import shlex
 
 import host_opus
-from test_mg_ble import MG, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build, opus_build
+from test_mg_ble import CORE, MG, PROTOCOLS, ROOT, codec_build, compile_and_run, lc3_build, opus_build
 
-OPUS_HARNESS = [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c", MG / "mg_opus.c", MG / "mg_opus_bench.c"]
+OPUS_HARNESS = [ROOT / "tests/mg_codec_harness.c", CORE / "src/mg_codec.c", CORE / "src/mg_opus.c", MG / "mg_opus_bench.c"]
 
 
 def best_snr(ref: array.array, out: array.array) -> float:
@@ -60,8 +60,8 @@ class MgCodecsTest(unittest.TestCase):
         srcs, defs, incs = codec_build(True)
         with tempfile.TemporaryDirectory(prefix="mg-codec-") as tmp:
             out = compile_and_run(
-                self, [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c"], defs,
-                [MG, PROTOCOLS, *incs], vendor=srcs,
+                self, [ROOT / "tests/mg_codec_harness.c", CORE / "src/mg_codec.c"], defs,
+                [MG, CORE / "src", PROTOCOLS, *incs], vendor=srcs,
                 args=[str(Path(tmp) / "voice.sbc")], cwd=Path(tmp))
             self.assertIn("PASS mg_codec", out)
             snr = {m[0]: float(m[1]) for m in re.findall(r"SNR (\w+) (-?[\d.]+)", out)}
@@ -104,8 +104,8 @@ class MgCodecsTest(unittest.TestCase):
         srcs, defs, incs = codec_build(True, fixed=True)
         with tempfile.TemporaryDirectory(prefix="mg-codec-") as tmp:
             out = compile_and_run(
-                self, [ROOT / "tests/mg_codec_harness.c", MG / "mg_codec.c"], defs,
-                [MG, PROTOCOLS, *incs], vendor=srcs,
+                self, [ROOT / "tests/mg_codec_harness.c", CORE / "src/mg_codec.c"], defs,
+                [MG, CORE / "src", PROTOCOLS, *incs], vendor=srcs,
                 args=[str(Path(tmp) / "voice.sbc")], cwd=Path(tmp))
             self.assertIn("PASS mg_codec", out)
             snr = {m[0]: float(m[1]) for m in re.findall(r"SNR (\w+) (-?[\d.]+)", out)}
@@ -176,7 +176,7 @@ class MgCodecsTest(unittest.TestCase):
             with self.subTest(lc3=lc3):
                 srcs, defs, incs = codec_build(lc3, opus=True)
                 with tempfile.TemporaryDirectory(prefix="mg-opus-") as tmp:
-                    out = compile_and_run(self, OPUS_HARNESS, defs, [MG, MG / "include", PROTOCOLS, *incs],
+                    out = compile_and_run(self, OPUS_HARNESS, defs, [MG, MG / "include", CORE / "src", CORE / "include", PROTOCOLS, *incs],
                                           vendor=srcs, cwd=Path(tmp))
                 self.assertIn("PASS mg_codec", out)
                 level = float(re.search(r"level opus (-?[\d.]+) dB", out).group(1))
@@ -197,8 +197,8 @@ class MgCodecsTest(unittest.TestCase):
         names = (listed("celt_sources.mk", "CELT_SOURCES") + listed("silk_sources.mk", "SILK_SOURCES")
                  + listed("silk_sources.mk", "SILK_SOURCES_FIXED") + listed("opus_sources.mk", "OPUS_SOURCES"))
         _, defs, _ = opus_build()
-        incs = [opus / d for d in ("include", "celt", "silk", "silk/fixed", "src")] + [opus, MG]
-        out = compile_and_run(self, [ROOT / "tests/mg_opus_interop.c", MG / "mg_opus.c"],
+        incs = [opus / d for d in ("include", "celt", "silk", "silk/fixed", "src")] + [opus, CORE / "src"]
+        out = compile_and_run(self, [ROOT / "tests/mg_opus_interop.c", CORE / "src/mg_opus.c"],
                               [*defs, 'PACKAGE_VERSION="1.6.1"'], incs, vendor=[opus / n for n in names])
         self.assertIn("PASS mg_opus interop", out)
         self.assertIn("200/200 of the firmware's packets decode alike, 200/200 of opus_encode's", out)

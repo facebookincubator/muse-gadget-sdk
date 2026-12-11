@@ -32,6 +32,7 @@ APP = (ROOT / "main" / "app.c").read_text()
 MG = ROOT / "components" / "muse_gadget_ble"
 
 
+CORE = ROOT.parent / "xplat/mg_ble_core"
 def fn(src: str, head: str) -> str:
     body = src[src.index(head):]
     return body[:body.index("\n}\n")]
@@ -39,7 +40,7 @@ def fn(src: str, head: str) -> str:
 
 class SetUpWithNoKeyFailsClosed(unittest.TestCase):
     def test_the_owner_check_and_set_up(self) -> None:
-        proto = (MG / "mg_proto.c").read_text()
+        proto = (CORE / "src/mg_proto.c").read_text()
         own = fn(proto, "static bool owner_ok(const mg_proto_t *p)")
         self.assertIn("if (have_key(p)) {\n        return p->proof.state == MG_PROOF_MATCHED;", own)
         self.assertIn("return !(proof_supported(p) && p->ops.set_up && p->ops.set_up(p->ops.ctx));", own)
@@ -173,11 +174,11 @@ class NoSecondProtoInit(unittest.TestCase):
         # With no memory for the player, mg_ble_init() called mg_proto_init() again, wiping what the first
         # allocated (the credentials session) while the worker ran on it.
         ble = (MG / "mg_ble.c").read_text()
-        self.assertEqual(ble.count("mg_proto_init(&s_proto, &cfg, &ops, &settings);"), 1)
+        self.assertEqual(ble.count("mg_proto_init(&s_proto, &cfg, &ops, &settings)"), 1)
         fb = ble[ble.index('ESP_LOGE(TAG, "no memory for the player");'):]
         fb = fb[:fb.index("\n    }\n")]
         self.assertIn("mg_lock();\n        mg_proto_drop_play(&s_proto);\n        mg_unlock();", fb)
-        proto = (MG / "mg_proto.c").read_text()
+        proto = (CORE / "src/mg_proto.c").read_text()
         self.assertIn("void mg_proto_drop_play(mg_proto_t *p)\n{\n    p->cfg.play = NULL;", proto)
 
 

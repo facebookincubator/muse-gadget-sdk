@@ -403,7 +403,7 @@ uint16_t mg_play_queued_ms(const mg_play_t *p);
 int32_t mg_play_frames_us(const mg_play_params_t *params, const uint8_t *data, size_t len, uint32_t *frames);
 
 /*
- * The once-a-second playback line (tools/av60.py reads it),
+ * The once-a-second playback line (esp32/tools/av60.py reads it),
  * logged on mg.play (the Nordic UART mirror) while a stream plays, and once
  * more at its end (end = true):
  *
@@ -671,7 +671,7 @@ int mg_boost_for_volume(int max_db10, int volume);
  * lines ("stream end (<how>): ...", "stream bytes: ..." and "stream level:
  * decoded ... speaker ...[, speaker off]"; the mirror takes lines of up to
  * 160 characters). `spk` is what reached the codec (NULL: the decoded audio,
- * unmuted). tools/mg_ble_client.py parses them.
+ * unmuted). esp32/tools/mg_ble_client.py parses them.
  */
 int mg_play_format_stats(char *out, size_t cap, const char *how, const mg_play_params_t *params,
                          const mg_play_stats_t *st, const mg_dec_t *d, const mg_level_t *spk);

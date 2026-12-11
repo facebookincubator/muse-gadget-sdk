@@ -35,8 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also w
 from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
 ROOT = Path(__file__).resolve().parents[1]
-MG = ROOT / "components" / "muse_gadget_ble"
-
+CORE = ROOT.parent / "xplat/mg_ble_core"
 DRIVER = r"""
 #include <stdio.h>
 #include <string.h>
@@ -144,8 +143,8 @@ class LinkModesTest(unittest.TestCase):
         (d / "driver.c").write_text(DRIVER)
         cls.exe = d / "linkpol"
         cc = shlex.split(os.environ.get("CC", "cc"))
-        subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(MG), str(d / "driver.c"),
-                             str(MG / "mg_linkpol.c"), "-o", str(cls.exe)], check=True)
+        subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(CORE / "src"), str(d / "driver.c"),
+                             str(CORE / "src/mg_linkpol.c"), "-o", str(cls.exe)], check=True)
 
     @classmethod
     def tearDownClass(cls) -> None:

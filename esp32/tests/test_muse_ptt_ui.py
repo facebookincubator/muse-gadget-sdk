@@ -31,6 +31,7 @@ MUSE = ROOT / 'components/muse'
 # Builds with the wake word compiled in (boards with PSRAM, as the option needs).
 WAKEWORD_BUILDS = {(1, 1), (0, 1), (1, 0), (3, 0)}
 MG = ROOT / 'components/muse_gadget_ble'
+CORE = ROOT.parent / 'xplat/mg_ble_core'
 FAKE_HEADERS = [
     'esp_attr.h', 'esp_err.h', 'esp_heap_caps.h', 'esp_log.h', 'esp_system.h', 'esp_timer.h',
     'esp_codec_dev.h', 'lvgl.h', 'driver/gpio.h', 'nvs.h', 'nvs_flash.h',
@@ -114,6 +115,7 @@ class StopWatchPTT(unittest.TestCase):
                            *NO_PIE, '-include', str(ROOT / 'tests/host_compat.h'),
                            '-I', str(stage),
                            '-I', str(MG / 'include'),   # header-only helpers muse_voice.c takes (mg_loud1s.h)
+                           '-I', str(CORE / 'include'),
                            str(source)]
                 if kind in ('voice', 'input'):
                     command.append(str(MUSE / 'muse_mic_ring.c'))   # the real ring state (input: the bench's >ring=)
@@ -130,8 +132,9 @@ class StopWatchPTT(unittest.TestCase):
                     command.append(str(MUSE / 'muse_voice_call_core.c'))
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
-                    command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'),
-                                '-I', str(ROOT.parent / 'protocols'), str(MG / 'mg_route.c')]
+                    # mg_voice.h with no port (MG_NO_PORT): the harness fakes the calls behind it.
+                    command += ['-Wno-unused-but-set-variable', '-DMG_NO_PORT', '-I', str(MG / 'include'),
+                                '-I', str(CORE / 'include'), '-I', str(ROOT.parent / 'protocols'), str(CORE / 'src/mg_route.c')]
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))

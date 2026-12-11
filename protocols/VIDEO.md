@@ -32,7 +32,7 @@ check a change.
 | `../ios/musegadgetstest/README.md` | the iPhone app (Xcode), its launch arguments |
 | `../xplat/tinyh264/README.md` | the decoder and its bit-exact optimizations |
 | `../xplat/libvpx_vp8/README.md` | the VP8 decoder, the same |
-| `../esp32/components/muse_vstream` | the receive ring and frame format every transport shares |
+| `../xplat/muse_vstream` | the receive ring and frame format every transport shares |
 | `../esp32/components/muse/muse_video.c` | decode, pacing and drawing on the ESP32 |
 | `../esp32/components/muse/muse_video_wifi.c` | the Wi-Fi transport (TCP and mDNS) |
 

@@ -300,8 +300,9 @@ typedef struct mg_smp_platform {
     uint32_t (*now_ms)(void *ctx);
     void (*log)(void *ctx, const char *line);
 
-    /* Optional (NULL = everything allowed). May this connection run a
-     * mutating update operation? op is one of MG_SMP_OP_*. Called before the
+    /* Optional only in a build with MG_NO_PORT (NULL = everything allowed: the
+     * host tests' servers); a port's build without it fails mg_smp_check.
+     * May this connection run a mutating update operation? op is one of MG_SMP_OP_*. Called before the
      * operation changes anything; false = the request is answered rc 11
      * (MG_SMP_EACCESSDENIED) with no state change. Reads (image state read,
      * mcumgr_params, echo) are never asked. A transfer the connection started

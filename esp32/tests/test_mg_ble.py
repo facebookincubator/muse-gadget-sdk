@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """musegadgets BLE: the protocol state machine
-(components/muse_gadget_ble/mg_proto.c) with the token proof against
+(../xplat/mg_ble_core/src/mg_proto.c) with the token proof against
 protocols/test-vectors/mg-token-proof-v1.json, the offline clip queue with
 power cuts, and the BLE/Wi-Fi routing policy, compiled for the host."""
 
@@ -35,6 +35,7 @@ from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MG = ROOT / "components/muse_gadget_ble"
+CORE = ROOT.parent / "xplat/mg_ble_core"
 PROTOCOLS = ROOT.parent / "protocols"
 PROOF_VECTORS = PROTOCOLS / "test-vectors/mg-token-proof-v1.json"
 # The sealed device session's shared seal and the credentials-only session
@@ -43,7 +44,7 @@ PROOF_VECTORS = PROTOCOLS / "test-vectors/mg-token-proof-v1.json"
 # mg_session.c, as components/muse_gadget_ble does.
 SEAL_SRCS = [ROOT.parent / "xplat/mg_device_session/src/mg_session_seal.c", MG / "mg_seal_crypto.c",
              ROOT.parent / "xplat/mg_device_session/src/mg_device_session.c"]
-SEAL_INCS = [MG / "seal", ROOT.parent / "xplat/mg_device_session/include"]
+SEAL_INCS = [MG / "seal", CORE / "include", ROOT.parent / "xplat/mg_device_session/include"]
 
 
 def proof_vectors_header(directory: Path) -> Path:
@@ -130,10 +131,11 @@ def codec_build(lc3: bool, fixed: bool = False, lc3_24k: bool = True,
                 opus: bool = False) -> tuple[list[Path], list[str], list[Path]]:
     """Sources, defines and includes of the vendored codecs as the components build them.
     `fixed` picks the fixed-point LC3 (xplat/lc3fx) instead of liblc3. `opus` adds libopus's
-    CELT layer (MG_WITH_OPUS): the caller compiles MG / "mg_opus.c" with its own sources."""
+    CELT layer (MG_WITH_OPUS): the caller compiles CORE / "src/mg_opus.c" with its own sources."""
     sbc = ROOT.parent / "xplat/libsbc"
     srcs = [sbc / "src/sbc.c", sbc / "src/bits.c"]
-    defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1",
+    # The BLE core with no port (MG_NO_PORT): its options are these.
+    defs = ["SBC_MAX_CHANNELS=1", "SBC_WITH_4SB=0", "SBC_SMALL_CRC=1", "SBC_FAST_DCT=1", "MG_NO_PORT",
             f"MG_WITH_LC3={int(lc3)}", f"MG_LC3_24K={int(lc3 and lc3_24k)}", f"MG_WITH_OPUS={int(opus)}"]
     incs = [sbc / "include", sbc / "src"]
     if lc3:
@@ -427,7 +429,7 @@ int main(void) {
 
     def test_in_line_whatever_the_length(self) -> None:
         ble = (MG / "mg_ble.c").read_text()
-        proto = (MG / "mg_proto.c").read_text()
+        proto = (CORE / "src/mg_proto.c").read_text()
 
         def fn(src: str, head: str, start: str | None = None) -> str:
             i = src.index(start or head)
@@ -442,7 +444,7 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix="mg-inline-") as t:
             drv = Path(t, "inline.c")
             drv.write_text(src)
-            out = compile_and_run(self, [drv], defs, [MG, MG / "include", ROOT / "components/muse_vstream/include",
+            out = compile_and_run(self, [drv], defs, [MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include",
                                                       PROTOCOLS, *SEAL_INCS, *incs],
                                   extra=[*sanitizer_flags(), "-g"])
         last = out.strip().splitlines()[-1]
@@ -472,11 +474,11 @@ class MgBleTest(unittest.TestCase):
                 srcs, defs, incs = codec_build(lc3, fixed, k24, opus=opus)
                 out = compile_and_run(
                     self,
-                    [ROOT / "tests/mg_proto_harness.c", MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                     MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                     *([MG / "mg_opus.c"] if opus else []),
-                     ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
-                    defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs,
+                    [ROOT / "tests/mg_proto_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_linkpol.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c",
+                     CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                     *([CORE / "src/mg_opus.c"] if opus else []),
+                     ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
+                    defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs,
                     args=["opus"] if opus else None)
                 if opus:
                     self.assertIn("PASS mg_proto opus", out)
@@ -632,12 +634,36 @@ class MgBleTest(unittest.TestCase):
             srcs, defs, incs = codec_build(True, False, True)
             out = compile_and_run(
                 self,
-                [ROOT / "tests/mg_settings_asan_harness.c", MG / "mg_proto.c", MG / "mg_session.c", MG / "mg_ui.c", MG / "mg_queue.c",
-                 MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
-                 ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
-                defs, [Path(gen), MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
+                [ROOT / "tests/mg_settings_asan_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_session.c", CORE / "src/mg_ui.c", CORE / "src/mg_queue.c",
+                 CORE / "src/mg_route.c", CORE / "src/mg_codec.c", CORE / "src/mg_play.c", CORE / "src/mg_resample.c",
+                 ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
+                defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs],
                 extra=[*sanitizer_flags(), "-g"], vendor=srcs)
             self.assertIn("PASS no over-read", out)
+
+    def test_a_port_that_leaves_a_gate_hook_out_is_refused(self) -> None:
+        # mg_gates_harness on the BLE core's host port: a config without the token proof's hooks, or with press_gate
+        # and no mono_ms, is refused (mg_proto_init), answers no client and closes every gate it exports, and an SMP
+        # env without may_change fails mg_smp_check, MG_SMP_TRUSTED_CFG too. (Every other host test builds with
+        # MG_NO_PORT and partial hooks: they show that escape still runs.)
+        for trusted in (False, True):
+            with self.subTest(trusted=trusted), tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
+                proof_vectors_header(Path(gen))
+                srcs, defs, incs = codec_build(False)
+                defs = [d for d in defs if d != "MG_NO_PORT"]
+                incs = [CORE / "tests/host", *incs]
+                if trusted:
+                    defs = [*defs, "MG_SMP_TRUSTED_CFG=1"]
+                out = compile_and_run(
+                    self,
+                    [ROOT / "tests/mg_gates_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_session.c",
+                     CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_route.c", CORE / "src/mg_codec.c",
+                     CORE / "src/mg_play.c", CORE / "src/mg_resample.c", CORE / "smp/mg_smp.c",
+                     CORE / "smp/mg_smp_sha256.c", ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c",
+                     ROOT / "tests/mg_token_proof_ref.c"],
+                    defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", CORE / "smp",
+                           ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs)
+                self.assertIn("PASS gates (trusted SMP config)" if trusted else "PASS gates\n", out)
 
     def test_output_proof_wiring(self) -> None:
         # The output proof's gate is on in every firmware build (mg_ble sets
@@ -645,7 +671,7 @@ class MgBleTest(unittest.TestCase):
         # no release image differs from a bench one; the harness covers the protocol side.
         ble = (MG / "mg_ble.c").read_text()
         init = ble[ble.index("mg_proto_config_t cfg = {"):]
-        init = init[:init.index("mg_proto_init(&s_proto, &cfg, &ops, &settings);")]
+        init = init[:init.index("mg_proto_init(&s_proto, &cfg, &ops, &settings)")]
         at = init.index("cfg.output_proof = true;")
         self.assertEqual(init[:at].count("#if") - init[:at].count("#endif"), 0, "set under an #if")
         line_start = init.rfind("\n", 0, at) + 1
@@ -687,7 +713,7 @@ class MgBleTest(unittest.TestCase):
         req = app[app.index('if (strcmp(command, "camera.capture") == 0) {'):]
         req = req[:req.index("calloc(")]
         self.assertIn("if (!camera_output_ok()) {", req)
-        voice_ble = (MG / "mg_voice.c").read_text()
+        voice_ble = (CORE / "src/mg_voice.c").read_text()
         # Nothing about a held capture reaches an unproven central: the NUS status
         # line's live flag and hold counts, and the link's activity. The log mirror stays open.
         status = ble[ble.index('if (!strcmp(line, "status")) {'):]
@@ -731,7 +757,7 @@ class MgBleTest(unittest.TestCase):
         # The session vectors' mic_gate window is the firmware's; only the gadget's own talk presses count (its talk
         # key from the board's poll, a finger on a talk surface), and release builds turn the rule on.
         mic = json.loads((PROTOCOLS / "test-vectors/mg-session-v1.json").read_text())["mic_gate"]
-        src = (MG / "include/mg_press_src.h").read_text()
+        src = (CORE / "include/mg_press_src.h").read_text()
         self.assertEqual(int(re.search(r"#define MG_PRESS_WINDOW_MS (\d+)", src).group(1)), mic["press_window_ms"])
         muse = ROOT / "components/muse"
         inp = (muse / "muse_input.c").read_text()
@@ -746,22 +772,26 @@ class MgBleTest(unittest.TestCase):
         self.assertIn("#if !MG_NO_PERSON\n    cfg.press_gate = true;", ble)   # automation images take injected presses
 
     def test_start_mic_armed_state_expires_on_a_64_bit_clock(self) -> None:
-        # A client's start_mic arms the capture (op_capture) with the time on the 64-bit esp_timer; a capture not
+        # A client's start_mic arms the capture (op_capture) with the port's 64-bit clock; a capture not
         # begun within the press window never begins, so an armed request can't open the mic long after the press
         # it rode on. The press window itself is on ops.mono_ms (mg_proto_harness: a press 2^32 ms back is gone).
         ble = (MG / "mg_ble.c").read_text()
         cap = ble[ble.index("static void op_capture(void *ctx, bool start, const mg_audio_format_t *fmt)"):]
         cap = cap[:cap.index("\n}\n")]
-        self.assertIn("s_capture.armed_us = start ? esp_timer_get_time() : 0;", cap)
+        self.assertIn("s_capture.armed_us = start ? mg_port_time_us() : 0;", cap)
         self.assertIn(".mono_ms = op_mono,", ble)
         self.assertIn("return esp_timer_get_time() / 1000;", ble[ble.index("static int64_t op_mono(void *ctx)"):])
-        self.assertIn("int64_t armed_us;", (MG / "mg_ble_priv.h").read_text())
-        voice = (MG / "mg_voice.c").read_text()
+        self.assertIn("int64_t armed_us;", (CORE / "src/mg_ble_priv.h").read_text())
+        voice = (CORE / "src/mg_voice.c").read_text()
         req = voice[voice.index("bool mg_voice_capture_requested(void)"):]
         req = req[:req.index("\n}\n")]
-        self.assertIn("esp_timer_get_time() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL", req)
+        self.assertIn("mg_port_time_us() - req->armed_us > MG_PRESS_WINDOW_MS * 1000LL", req)
+        # The port's clock is the one armed_us is stamped with: esp_timer on ESP-IDF.
+        port = (MG / "port/mg_port.h").read_text()
+        clock = port[port.index("static inline int64_t mg_port_time_us(void)"):]
+        self.assertIn("return esp_timer_get_time();", clock[:clock.index("\n}\n")])
         self.assertLess(req.index("req->requested = false;"), req.index("bool r = req->requested"))
-        proto = (MG / "mg_proto.h").read_text()
+        proto = (CORE / "src/mg_proto.h").read_text()
         self.assertIn("int64_t press_ms;", proto)
 
     def test_update_fifo_survives_its_index_wrap(self) -> None:
