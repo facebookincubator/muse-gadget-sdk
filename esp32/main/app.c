@@ -2657,7 +2657,7 @@ static void on_provision(const char *ssid, const char *password,
     // The old setup is kept aside until the commit, so a failure, an
     // abandoned session or a power loss before it leaves the device set up
     // as it was (config_store.h, re-provisioning journal).
-    bool reprovisioning = config_setup_complete();
+    bool reprovisioning = setup == CONFIG_SETUP_DONE;   // the reading above, under the gate: never read twice
     if (reprovisioning && !reprovision_begin_holding_session_tokens()) {
         ble_server_send_pairing_status("error_storage", session_generation);
         ble_server_disconnect_pairing_session(session_generation);
@@ -3187,6 +3187,9 @@ static config_setup_t boot_setup_reading(void) {
     if (setup == CONFIG_SETUP_UNKNOWN) {
         ESP_LOGW(TAG, "the setup marker can't be read at boot; held for the next boot");
         config_hold_setup();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+        mg_glue_setup_changed();   // the musegadgets service read it before: held, it's set up there too
+#endif
     }
     return setup;
 }
@@ -4375,11 +4378,13 @@ bool app_resetup_open(void) {
     return !talk_key_only() || app_setup_mode();
 }
 
-// A talk-key press on a set-up gadget's pairing prompt outside setup mode: the talk key never confirms a re-setup,
-// so it only dismisses the prompt (no confirm, no talk turn).
+// A press that only dismisses the pairing prompt (no confirm, no talk turn): a talk-key press on a set-up gadget's
+// prompt outside setup mode (the talk key never confirms a re-setup), or any press while the setup marker can't be
+// read (config_setup_t: no setup is confirmed over what may be an owner's, setup mode or not).
 #if CONFIG_MUSE_ENABLED || CONFIG_MUSE_GADGET_BLE_AUDIO   /* its callers' builds */
 static bool talk_press_dismisses(bool talk_key) {
-    return talk_key && !config_setup_unset() && !app_setup_mode();
+    config_setup_t setup = config_setup_state();
+    return setup == CONFIG_SETUP_UNKNOWN || (talk_key && setup == CONFIG_SETUP_DONE && !app_setup_mode());
 }
 #endif
 
@@ -4650,6 +4655,10 @@ static void on_button_short_press(void) {
     if (link_pairing_confirmation_required()) {
         if (!ble_server_has_connection()) {
             ESP_LOGI(TAG, "button short-press ignored; no active BLE session");
+            return;
+        }
+        if (config_setup_state() == CONFIG_SETUP_UNKNOWN) {   // no setup confirmed over what may be an owner's
+            ESP_LOGI(TAG, "button short-press didn't confirm: the setup marker can't be read");
             return;
         }
         uint32_t session_generation =
@@ -5876,7 +5885,7 @@ void app_run(void) {
     // can't be read, it's neither finished nor dropped; the next boot tries again.
     bool commit_owed = false;
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
-    if (!setup_complete && staged == CONFIG_KEY_FOUND) {
+    if (!setup_complete && !config_setup_held() && staged == CONFIG_KEY_FOUND) {   // never on a held setup
         char mark[8] = {0};
         commit_owed = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
         if (commit_owed && !strcmp(mark, SETUP_STAGED_COMMITTING)) {

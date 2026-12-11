@@ -1646,6 +1646,17 @@ static void an_unreadable_marker_decides_nothing(void) {
         }
     }
 #if !GADGET_PROOF   /* a gadget sets up through its own token-only path (test_link_gadget_setup.py) */
+    // A Wi-Fi setup's commit cut short (its staged mark says "commit"), the marker unreadable: a held boot doesn't
+    // finish it (that forgets the last owner's data and writes the marker); the next boot that reads it does.
+    held_fixture(0);
+    CHECK(config_clear_setup_complete() && config_set_str(SETUP_STAGED_KEY, SETUP_STAGED_COMMITTING), "fixture");
+    int staged_keys = nvs_used();
+    held_boot(0);
+    CHECK(nvs_used() == staged_keys && has(SETUP_STAGED_KEY) && !has("setup_complete") && s_restarts == 0
+          && s_owner_wipes == 0 && config_setup_held(), "a held boot finished a cut-short commit");
+    reset_counters();
+    boot();
+    CHECK(has("setup_complete") && !has(SETUP_STAGED_KEY), "the next boot didn't finish the cut-short commit");
     // No setup lands on a held boot: refused before anything is touched.
     held_fixture(0);
     held_boot(0);

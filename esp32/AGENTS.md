@@ -640,7 +640,8 @@ setup (`config_hold_setup()`) until the restart: everything kept, its tokens
 withheld; no setup window or setup advertising, no hello or provisioning
 taken (`error_pairing_unavailable`, `error_storage`), no talk-key confirm,
 no Wi-Fi trial verdict; a gadget's BLE comes up as when set up, so the boot
-guard finds it reachable. The owner's reset still works; the next boot
+guard finds it reachable. The owner's reset still works (one that can't
+verify its erase is retried at the next boot, as ever); the next boot
 decides. What only an unset device does asks `config_setup_unset()`, what
 only a set-up one does asks `config_setup_complete()`
 (`tests/test_link_token_refusal.py`, `tests/test_ble_server.py`). A deferred unpair keeps its

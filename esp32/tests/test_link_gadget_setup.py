@@ -310,7 +310,10 @@ static bool config_mark_setup_complete(void) { return config_set_str("setup_comp
 /* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
 typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
 static bool setup_held, marker_unknown;
+static int marker_reads_left = -1;   /* reads of the marker that go through before it can't be read (-1: every one) */
 __attribute__((unused)) static config_setup_t config_setup_state(void) {
+    if (marker_reads_left == 0) return CONFIG_SETUP_UNKNOWN;
+    if (marker_reads_left > 0) marker_reads_left--;
     return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (get("setup_complete") && !strcmp(get("setup_complete"), "1")) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
 }
 __attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
@@ -460,6 +463,8 @@ static bool standalone_boot(void) {
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {
+    config_setup_t setup = config_setup_state();   /* on_provision's reading, under the gate */
+    if (setup == CONFIG_SETUP_UNKNOWN) return false;
 @GATE@
     return true;
 done:
@@ -617,6 +622,7 @@ int main(void) {
         int keys = count();
         marker_unknown = true;
         assert(!standalone_boot() && count() == keys && owner_wipes == 0 && withheld && setup_held);
+        assert(setup_changes == 1);   /* the musegadgets service reads it again: held, set up there too */
         marker_unknown = setup_held = withheld = false;
         assert(standalone_boot() == whole && count() == (whole ? keys : 0));
     }
@@ -669,6 +675,11 @@ int main(void) {
     owner_forget_fails = false;
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */
+    /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    marker_reads_left = 1;
+    assert(provision_gate(10) && journal_open);
+    marker_reads_left = -1;
     set_up_first(LINK_WIFI_OPTIONAL);
     assert(provision_gate(10));
     swept_before_answer = -1;
@@ -1233,10 +1244,22 @@ int main(void) {
     assert(app_confirm_pairing_press(0, true) && confirms == 1 && dismisses == 0);
     /* A setup marker that can't be read (config_setup_t): a talk press only dismisses a prompt, never confirms a
      * setup over what may be an owner's. */
-    reset(false, true, true);
-    marker_unknown = true;
-    assert(app_confirm_pairing_press(0, true) && confirms == 0 && dismisses == 1 && !pending);
-    marker_unknown = false;
+    for (int mode = 0; mode < 2; mode++) {   /* in setup mode or not */
+        for (int talk = 0; talk < 2; talk++) {   /* the talk key, or the confirm key */
+            reset(false, true, true);
+            setup_mode = mode;
+            marker_unknown = true;
+            assert(app_confirm_pairing_press(0, talk) && confirms == 0 && dismisses == 1 && !pending);
+            marker_unknown = false;
+        }
+        /* The button too: it confirms nothing. */
+        reset(false, true, true);
+        setup_mode = mode;
+        marker_unknown = true;
+        on_button_short_press();
+        assert(confirms == 0);
+        marker_unknown = false;
+    }
     /* Armed but not on show yet (on_pairing_client_finished arms the prompt, then shows it): a press then is the
      * prompt's and confirms nothing. */
     for (int s = 0; s < 2; s++) {
