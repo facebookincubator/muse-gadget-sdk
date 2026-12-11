@@ -1416,6 +1416,65 @@ def test_a_stalled_state_directory_doesn_t_hold_up_other_commands(tmp_path, monk
         writer.join(20)
 
 
+def test_a_remote_unpair_stops_queued_writes_before_the_session_winds_down(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    queued = []
+
+    class Session:   # the session as the service builds it, the transport aside
+        registered_at = None
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        async def run(self, stop):
+            run_command = self.kwargs["run_command"]
+            first = {"path": str(files / "f"), "data_b64": "aGk="}
+            assert (await asyncio.to_thread(run_command, "file.write", first))["ok"]
+            self.kwargs["on_unpaired"]()   # link.unpaired decoded; the socket not yet closed
+            queued.append(await asyncio.to_thread(run_command, "file.write", {**first, "offset": 2, "final": True}))
+            return Outcome.UNPAIRED
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def sleep(delay):
+            service.stop()
+        monkeypatch.setattr(service_module, "LinkSession", Session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status",
+                            lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert queued and not queued[0]["ok"] and not (files / "f").exists()
+
+
+def test_a_read_only_state_directory_still_lets_writes_through(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    chunk = {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True}
+    real_open = os.open
+
+    def read_only(path, flags, *args, **kwargs):   # the state directory's mount is read-only
+        if str(path).startswith(str(tmp_path / "state")) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+        return real_open(path, flags, *args, **kwargs)
+    with config.owner_lock():   # a token rotation in progress (its lock taken before the mount went read-only)
+        monkeypatch.setattr(os, "open", read_only)
+        assert not callback("file.write", chunk)["ok"]   # refused for now
+    assert executor._uploads   # kept
+    assert callback("file.write", chunk)["ok"]   # read-only, unchanged: goes through
+    assert (files / "f").read_bytes() == b"hihi"
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

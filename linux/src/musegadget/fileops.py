@@ -587,10 +587,16 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
     try:
         os.replace(name, tail, src_dir_fd=directory, dst_dir_fd=parent)
     except OSError as exc:
-        # Remove the placeholder, unless something else has taken the name.
-        with contextlib.suppress(OSError):
+        # Remove the placeholder, unless something else has taken the name. A
+        # chunk is only ever sent again once it is gone: otherwise the retry
+        # would find its own reservation in the way.
+        try:
             if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(reserved):
                 os.unlink(tail, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise FileOpError("the name reserved for the file couldn't be freed after a failed rename") from None
         if exc.errno in _TRANSIENT:   # reconciled and, if nothing was published, rolled back
             raise _Unpublished(exc, by_link=False) from None
         raise

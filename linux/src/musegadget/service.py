@@ -322,7 +322,7 @@ class Service:
         if self._pairing_seen is _UNSEEN:   # no pairing read yet: nothing to compare
             return True
         try:
-            with config.owner_lock(blocking=False):   # one snapshot, classified as it is
+            with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
                 pairing = config.load_json(config.PAIRING_FILE)
                 seen = self._pairing_seen
                 gone = pairing is None and _pairing_gone()
@@ -334,6 +334,15 @@ class Service:
             self.executor.release(admitted)
             return False
         return False   # unreadable, or not a pairing: refused for now, the write kept
+
+    def _unpaired_hook(self, generation):
+        """For a session admitted at ``generation``: once the Muse says it
+        removed the device, its writes go at once, not after the session
+        winds down, unless a newer owner's are already current."""
+        release = getattr(self.executor, "release", None)
+        if generation is None or not callable(release):
+            return None
+        return lambda: release(generation)
 
     def _executor_generation(self):
         generation = getattr(self.executor, "generation", None)
@@ -349,13 +358,15 @@ class Service:
         return await session.run(stop)
 
     async def _session(self, vm: dict, pairing: dict) -> tuple[Outcome, float]:
+        generation = self._executor_generation()
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=vm["vm_id"] or vm["vm_name"],
             vm_auth_token=vm["vm_auth_token"],
             device=self.describe(),
-            run_command=self._bound_run_command(self._executor_generation()),
+            run_command=self._bound_run_command(generation),
             invoke_slots=self._invoke_slots,
+            on_unpaired=self._unpaired_hook(generation),
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()

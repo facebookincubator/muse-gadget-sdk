@@ -1474,3 +1474,14 @@ def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
     assert asyncio.run(scenario()) == "ws"
     assert seen["ssl"] is context
     assert seen["url"].startswith("wss://gw.example/")
+
+
+def test_the_unpair_is_acted_on_as_soon_as_it_is_heard():
+    heard = []
+
+    async def make():   # Python 3.9's asyncio primitives want a running loop
+        return LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok", device=DEVICE,
+                           run_command=lambda *args: {"ok": True}, on_unpaired=lambda: heard.append(True))
+    session = asyncio.run(make())
+    assert session._handle({"event": "link.unpaired"}) is Outcome.UNPAIRED
+    assert heard == [True]   # before the session winds down

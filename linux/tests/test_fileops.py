@@ -585,7 +585,15 @@ def test_a_replayed_link_that_finds_its_own_file_completes(tmp_path, monkeypatch
     assert stat.S_IMODE(target.stat().st_mode) == 0o644 & ~umask and not leftovers(tmp_path)
 
 
-def test_an_error_checking_the_target_before_its_last_mode_is_reported(tmp_path, monkeypatch):
+@pytest.fixture
+def umask022():
+    """A new file's mode (0644) differs from its owner-only one, whatever the caller's umask."""
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+def test_an_error_checking_the_target_before_its_last_mode_is_reported(tmp_path, monkeypatch, umask022):
     real_stat = os.stat
     linked = []
     real_link = os.link
@@ -755,7 +763,7 @@ def test_a_backup_link_doesn_t_make_a_failed_link_a_publication(tmp_path, monkey
     assert not target.exists()
 
 
-def test_an_error_after_publication_says_the_file_was_published(tmp_path, monkeypatch):
+def test_an_error_after_publication_says_the_file_was_published(tmp_path, monkeypatch, umask022):
     real_stat = os.stat
     linked = []
     real_link = os.link
@@ -947,6 +955,24 @@ def test_a_replayed_link_whose_target_can_t_be_looked_at_can_t_be_told(tmp_path,
     with pytest.raises(fileops.MaybePublished):   # not "file exists"
         fileops.write(request_for(target))
     assert target.read_bytes() == b"contents"
+
+
+def test_a_reservation_that_can_t_be_freed_ends_the_write_instead_of_promising_a_retry(tmp_path, monkeypatch):
+    fail_link(monkeypatch, errno.EPERM)   # no hard links: the name is reserved, then renamed over
+    real_unlink = os.unlink
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def stuck(path, *args, dir_fd=None, **kwargs):
+        if path == "new":   # the reservation won't go
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "replace", full)
+    monkeypatch.setattr(fileops.os, "unlink", stuck)
+    with pytest.raises(fileops.FileOpError, match="reserved") as raised:
+        fileops.write(request_for(tmp_path / "new"))
+    assert not isinstance(raised.value, fileops.NotWritten)   # no "send the chunk again"
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
