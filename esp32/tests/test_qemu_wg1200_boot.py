@@ -70,7 +70,7 @@ def table_from_csv(path: Path = ROOT / "partitions_wg1200_dualboot.csv", md5: bo
 
 
 def app_image(signed: bool, version: str = "1.0.0+g0badc0de", chip: int = 9, hashed: bool = True,
-              size: int = 1024) -> bytes:
+              size: int = 1024, keys: int = 1) -> bytes:
     """A small ESP32-S3 app image: one segment that opens with esp_app_desc_t,
     the checksum, the SHA-256 (hashed) and, signed, a Secure Boot V2 signature sector."""
     desc = struct.pack("<II8s32s32s16s16s32s", 0xABCD5432, 0, b"", version.encode(), b"muse-gadget",
@@ -88,10 +88,13 @@ def app_image(signed: bool, version: str = "1.0.0+g0badc0de", chip: int = 9, has
         image += hashlib.sha256(image).digest()
     if signed:
         image += b"\xff" * (-len(image) % 0x1000)
-        # The RSA block: magic, version 2, the digest of what precedes it, key and signature, CRC.
-        block = bytes([0xE7, 0x02, 0, 0]) + hashlib.sha256(image).digest() + b"\x5a" * 1160
-        block += struct.pack("<I", binascii.crc32(block) & 0xFFFFFFFF) + b"\0" * 16
-        image += block + b"\xff" * (0x1000 - len(block))
+        # An RSA block per key: magic, version 2, the digest of what precedes the sector,
+        # key and signature, CRC.
+        blocks = b""
+        for n in range(keys):
+            block = bytes([0xE7, 0x02, 0, 0]) + hashlib.sha256(image).digest() + bytes([0x5a + n]) * 1160
+            blocks += block + struct.pack("<I", binascii.crc32(block) & 0xFFFFFFFF) + b"\0" * 16
+        image += blocks + b"\xff" * (0x1000 - len(blocks))
     return image
 
 
@@ -236,6 +239,12 @@ class AppImageTest(unittest.TestCase):
         self.assertEqual(unhashed.project, "muse-gadget")
         self.assertTrue(boot.inspect_app(app_image(signed=True, hashed=False)).signed)
         self.assertTrue(boot.inspect_app(app_image(signed=True, size=0x400000)).signed)
+        self.assertTrue(boot.inspect_app(app_image(signed=True, keys=2)).signed)
+        # A header whose hash flag reads 3, not 1: ESP-IDF still appends and checks the SHA-256.
+        with self.assertRaisesRegex(boot.BootError, "SHA-256"):
+            image = bytearray(app_image(signed=False))
+            image[23] = 3
+            boot.inspect_app(bytes(image))
         with self.assertRaisesRegex(boot.BootError, "checksum"):
             image = bytearray(app_image(signed=False, hashed=False))
             image[300] ^= 1
@@ -251,6 +260,8 @@ class AppImageTest(unittest.TestCase):
             "a file cut in the block": signed[:block_at + 600],
             "a changed byte": signed[:block_at + 100] + bytes([signed[block_at + 100] ^ 1]) + signed[block_at + 101:],
             "another image's block": app_image(signed=False, version="2.0.0").ljust(block_at, b"\xff") + signed[block_at:],
+            # Signed with two keys: the unit may trust only the second.
+            "its second block cut": app_image(signed=True, keys=2)[:block_at + 1216 + 600].ljust(len(signed), b"\xff"),
         }
         for name, image in cases.items():
             with self.subTest(name):

@@ -119,14 +119,16 @@ def app_image(project: str = "muse-gadget", payload: bytes = b"", chip_id: int =
     return out + hashlib.sha256(out).digest()
 
 
-def sign(image: bytes, key: bytes = b"\x5a") -> bytes:
+def sign(image: bytes, key: bytes = b"\x5a", keys: int = 1) -> bytes:
     """image padded to 4 KB, then its Secure Boot V2 signature sector as espsecure.py
-    writes it: the RSA block (magic 0xE7, version 2, the digest of what precedes it,
-    key and signature bytes, CRC), then erased bytes."""
+    writes it: an RSA block per key (magic 0xE7, version 2, the digest of what precedes
+    the sector, key and signature bytes, CRC), then erased bytes."""
     image += b"\xff" * (-len(image) % 0x1000)
-    block = bytes([0xE7, 2, 0, 0]) + hashlib.sha256(image).digest() + key * 1160
-    block += struct.pack("<I", binascii.crc32(block)) + bytes(16)
-    return image + block + b"\xff" * (0x1000 - len(block))
+    blocks = b""
+    for n in range(keys):
+        block = bytes([0xE7, 2, 0, 0]) + hashlib.sha256(image).digest() + bytes([key[0] + n]) * 1160
+        blocks += block + struct.pack("<I", binascii.crc32(block)) + bytes(16)
+    return image + blocks + b"\xff" * (0x1000 - len(blocks))
 
 
 def muse_image(payload: bytes = b"") -> bytes:
@@ -845,6 +847,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         # A table-only install left WeatherXM in ota_1: selecting it wouldn't boot Muse.
         self.table.write_bytes(partition_table(DUAL_BOOT))
         whole = muse_image(b"muse" * 0x4000)
+        two_keys = sign(app_image("muse-gadget", b"muse" * 0x4000), keys=2)
         cases = {
             "WeatherXM": (app_header("wg1200-firmware"), False),
             "erased": (b"", False),
@@ -853,6 +856,10 @@ class Wg1200DualbootTest(unittest.TestCase):
             "Muse with a changed byte": (whole[:0x200] + b"\0" + whole[0x201:], False),
             # A write cut in its last sector: the signature block startup needs is part erased.
             "Muse, its signature block cut": (whole[:-0x1000 + 600] + b"\xff" * (0x1000 - 600), False),
+            # Signed with two keys (a key rotation): the unit may trust only the second.
+            "Muse, its second signature block cut": (two_keys[:-0x1000 + 1216 + 600] + b"\xff" * (0x1000 - 1816),
+                                                     False),
+            "Muse signed with two keys": (two_keys, True),
             "Muse without a signature block": (app_image("muse-gadget", b"muse" * 0x4000), False),
             "Muse, whole": (whole, True),
         }

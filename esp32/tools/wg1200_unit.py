@@ -48,10 +48,10 @@ OTA_0_AT, OTA_1_AT, APP_SIZE = 0x420000, 0x820000, 0x400000
 HEADER_SIZE = 0x120   # image header, first segment header and esp_app_desc_t
 MUSE_PROJECT = "muse-gadget"
 ESP32_S3_CHIP_ID = 9   # esp_image_header_t chip_id
-# Secure Boot V2's signature sector follows the image at its next 4 KB boundary; its
-# first block (ets_secure_boot_signature_t: magic, version, the image's digest, RSA key,
-# signature, then a CRC of the 1196 bytes before it) is what startup reads.
-SIGNATURE_ALIGN, SIGNATURE_BLOCK, SIGNATURE_CRC_AT = 0x1000, 1216, 1196
+# Secure Boot V2's signature sector follows the image at its next 4 KB boundary: up to
+# three blocks (ets_secure_boot_signature_t: magic, version, the image's digest, RSA key,
+# signature, then a CRC of the 1196 bytes before it), one per signing key, erased after.
+SIGNATURE_ALIGN, SIGNATURE_BLOCK, SIGNATURE_CRC_AT, SIGNATURE_BLOCKS = 0x1000, 1216, 1196, 3
 NO_SIGNATURE = "it has no signature block"
 
 # What backup saves, each region read whole: (offset, size, file).
@@ -174,7 +174,7 @@ def image_length(image: bytes) -> int:
         if at + 8 > len(image):
             return at + 8
         at += 8 + struct.unpack_from("<I", image, at + 4)[0]
-    return at + 15 - at % 16 + 1 + (32 if image[23] == 1 else 0)   # padding, checksum byte, SHA-256
+    return at + 15 - at % 16 + 1 + (32 if image[23] else 0)   # padding, checksum byte, SHA-256
 
 
 def signature_at(image: bytes) -> int:
@@ -183,22 +183,28 @@ def signature_at(image: bytes) -> int:
 
 
 def signature_problem(image: bytes) -> str | None:
-    """None if a whole Secure Boot V2 signature block (RSA, as the ESP32-S3 signs)
-    follows the app image: magic 0xE7, version 2, the SHA-256 of everything before it
-    and its CRC. This checks the block is all there, not the signature itself, which
-    takes the unit's key; NO_SIGNATURE if there is none (erased, or nothing)."""
+    """None if whole Secure Boot V2 signature blocks (RSA, as the ESP32-S3 signs)
+    follow the app image: the first, and any other the sector holds, each with magic
+    0xE7, version 2, the SHA-256 of everything before the sector and its CRC; unused
+    ones erased. This checks the blocks are all there, not the signatures, which take
+    the unit's key (it may trust any one of them); NO_SIGNATURE if there are none."""
     at = signature_at(image)
-    block = image[at:at + SIGNATURE_BLOCK]
-    if not block.strip(b"\xff"):
-        return NO_SIGNATURE
-    if len(block) < SIGNATURE_BLOCK:
-        return f"its signature block is cut short ({len(block)} of {SIGNATURE_BLOCK} bytes)"
-    if block[0] != 0xE7 or block[1] != 2:
-        return "its signature block isn't a Secure Boot V2 RSA block"
-    if struct.unpack_from("<I", block, SIGNATURE_CRC_AT)[0] != binascii.crc32(block[:SIGNATURE_CRC_AT]):
-        return "its signature block is incomplete or damaged (its CRC doesn't match)"
-    if block[4:36] != hashlib.sha256(image[:at]).digest():
-        return "its signature block is for other contents"
+    digest = hashlib.sha256(image[:at]).digest()
+    for n in range(SIGNATURE_BLOCKS):
+        block = image[at + n * SIGNATURE_BLOCK:at + (n + 1) * SIGNATURE_BLOCK]
+        which = "its signature block" if n == 0 else f"its signature block {n + 1}"
+        if not block.strip(b"\xff"):
+            if n == 0:
+                return NO_SIGNATURE
+            continue   # an unused one
+        if len(block) < SIGNATURE_BLOCK:
+            return f"{which} is cut short ({len(block)} of {SIGNATURE_BLOCK} bytes)"
+        if block[0] != 0xE7 or block[1] != 2:
+            return f"{which} isn't a Secure Boot V2 RSA block"
+        if struct.unpack_from("<I", block, SIGNATURE_CRC_AT)[0] != binascii.crc32(block[:SIGNATURE_CRC_AT]):
+            return f"{which} is incomplete or damaged (its CRC doesn't match)"
+        if block[4:36] != digest:
+            return f"{which} is for other contents"
     return None
 
 
@@ -206,7 +212,7 @@ def completeness_problem(image: bytes, signature_required: bool = True) -> str |
     """None if the ESP-IDF app image at the start of image is all there: its segments,
     its checksum, the SHA-256 its header says is appended, then a whole signature block
     (without signature_required it may have none, but never part of one)."""
-    hashed = image[23] == 1
+    hashed = image[23] != 0   # as ESP-IDF reads hash_appended
     end = image_length(image)
     if end > len(image):
         return f"it is cut short ({len(image)} of {end} bytes)"
@@ -236,7 +242,7 @@ def image_problem(image: bytes) -> str | None:
         return f"its header names {project or 'no app'}, not {MUSE_PROJECT}"
     if struct.unpack_from("<H", image, 12)[0] != ESP32_S3_CHIP_ID:
         return "it isn't built for the ESP32-S3"
-    if image[23] != 1:
+    if image[23] == 0:
         return "it has no appended SHA-256"
     return completeness_problem(image)
 
@@ -384,7 +390,7 @@ class Unit:
         while (end := image_length(image)) > len(image) and len(image) < APP_SIZE:
             image += self.read(offset + len(image), min(end, APP_SIZE) - len(image), what)
         if image_length(image) <= len(image):
-            end = min(signature_at(image) + SIGNATURE_BLOCK, APP_SIZE)
+            end = min(signature_at(image) + SIGNATURE_BLOCKS * SIGNATURE_BLOCK, APP_SIZE)
             if end > len(image):
                 image += self.read(offset + len(image), end - len(image), what)
         return image
