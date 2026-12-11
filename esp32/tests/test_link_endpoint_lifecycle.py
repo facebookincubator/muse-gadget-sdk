@@ -96,7 +96,6 @@ class LinkEndpointLifecycleTest(unittest.TestCase):
 typedef int esp_partition_t;
 typedef int esp_ota_img_states_t;
 static atomic_bool s_ota_pending_verify;
-static atomic_bool s_setup_held;   /* app.c's: a setup this boot kept for the next one */
 static bool commit_pending_image_on_this_stack(const char *why) { (void)why; return true; }   /* test_setup_ota_round.py */
 static char stored[5][256];
 static bool complete, provisioned, booting, checked_setup;
@@ -137,11 +136,6 @@ static bool config_set_str(const char *key, const char *value) {
 static bool config_erase_key(const char *key) { return config_set_str(key, ""); }
 static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_get_str(const char *key, char *value, size_t cap) {
-    if (!strcmp(key, "setup_complete")) {   /* the setup marker */
-        checked_setup = true;
-        snprintf(value, cap, "%s", complete ? "1" : "");
-        return complete;
-    }
     if (!strcmp(key, "setup_wifi")) {   /* the Wi-Fi skip mark */
         snprintf(value, cap, "%s", skipped ? "skipped" : "");
         return skipped;
@@ -151,7 +145,7 @@ static bool config_get_str(const char *key, char *value, size_t cap) {
     snprintf(value, cap, "%s", stored[index]);
     return stored[index][0] != '\0';
 }
-
+static bool config_setup_complete(void) { checked_setup = true; return complete; }
 static bool config_is_provisioned(void) { return provisioned; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
 static bool config_wifi_skipped(void) { return skipped; }
@@ -204,14 +198,10 @@ static bool clear_setup_credentials(setup_reset_scope_t scope) {
 typedef int config_key_lookup_t;
 static config_key_lookup_t config_key_lookup(const char *key) {
     if (!strcmp(key, "ssid")) return stored[0][0] ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
-    if (!strcmp(key, "setup_complete")) {
-        checked_setup = true;
-        return complete ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
-    }
     if (!strcmp(key, "setup_wifi")) return skipped ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
-/* app.c's: the saved network verifiably gone. */
+/* app.c's: a boot key read once, and the saved network verifiably gone. */
 @GONE@
 static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
@@ -443,9 +433,9 @@ int main(void) {
 """
         unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
-        gone = "static bool saved_wifi_gone(void)"
-        boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
+        boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
+        gone = "static bool saved_wifi_gone(void)"
         harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n"
                                   + gone + " {" + _function_body(app, gone) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)

@@ -1716,6 +1716,10 @@ static void send_chat(const char *text, const char *modality, bool spoken, cJSON
     const char *node = muse_chat_node_id();
     if (!node || !node[0]) {
         cJSON_Delete(provided);
+        if (s_option_sending) {   // never sent: the answer can be given again
+            muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse isn't reachable yet. Try again.");
+            s_option_sending = false;
+        }
         turn_fail("CAN'T REACH MUSE");
         return;
     }

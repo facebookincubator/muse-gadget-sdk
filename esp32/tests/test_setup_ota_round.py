@@ -703,7 +703,7 @@ class SetupOtaRoundTest(unittest.TestCase):
 
     def test_app_run_follows_the_boot_decision(self) -> None:
         run = function_source(APP.read_text(), "void app_run(void)")
-        decide = run.index("setup_boot_action(setup_complete, provisioned, have_wifi,")
+        decide = run.index("switch (setup_boot_action(setup_complete, provisioned, have_wifi,")
         self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF))", run[decide:decide + 320])
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]

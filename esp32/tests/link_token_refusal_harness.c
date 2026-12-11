@@ -384,7 +384,6 @@ static atomic_bool s_setup_reset_pending;
 static atomic_bool s_unpair_pending;
 static atomic_bool s_token_revoked_reset_pending;
 static atomic_bool s_ota_pending_verify;
-static atomic_bool s_setup_held;   /* app.c's: a setup this boot kept for the next one */
 /* The running image's commit (app.c commit_pending_image_on_this_stack(), run by test_setup_ota_round.py): an update
  * still to be verified, kept unless the commit fails. */
 static bool s_image_pending, s_commit_fails;
@@ -582,7 +581,6 @@ static void app_tick(void) {
 static bool s_boot_setup_complete, s_boot_provisioned;
 static void boot(void) {
     CHECK(config_resume_owner_reset(), "boot owner-reset resume");
-    atomic_store(&s_setup_held, false);   /* a restart */
     s_vm_auth_refusals = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_last_vm_auth_refresh_attempt_us = 0;
@@ -1514,61 +1512,7 @@ static void reboot_handles_each_state(void) {
             if (k == 0) expect_wifi_kept(unreadable[k]);
             else CHECK(has("setup_wifi"), "a token-only setup's skip mark was erased");
         }
-        // A setup marker that can't be read is neither set up nor unset: everything kept, the boot unset with its
-        // tokens withheld and no setup window, the next boot deciding. Set up (over Wi-Fi, then token-only: an
-        // unfinished token-only setup would be cleared), then unpaired with an owner's data (no marker, no tokens: an
-        // unpair to finish would wipe it).
-        for (int kind = 0; kind < 3; kind++) {
-            int paired = kind < 2;
-            if (!paired && times == 2) continue;   // no marker to find: its absence reads
-            paired_device();
-            if (kind == 1) CHECK(config_erase_key("ssid") && config_set_str("setup_wifi", "skipped"), "fixture");
-            if (!paired) {
-                CHECK(config_clear_setup_complete() && config_erase_key("access_token")
-                      && config_erase_key("refresh_token") && config_erase_key("auth_token"), "fixture");
-            }
-            int keys = nvs_used();
-            reset_counters();
-            unreadable_reads("setup_complete", times);
-            boot();
-            unreadable_reads(NULL, 0);
-            CHECK(!s_boot_setup_complete && !s_boot_provisioned && nvs_used() == keys && s_owner_wipes == 0
-                  && s_passcode_forgets == 0 && s_restarts == 0 && config_credentials_withheld(),
-                  "an unreadable marker (%d, kind %d) was decided on", times, kind);
-            CHECK(s_windows_opened == 0 && !logged("advertising"), "an unreadable marker opened a setup window");
-            reset_counters();
-            boot();   // it reads now
-            CHECK(s_boot_setup_complete == paired && !config_credentials_withheld() && s_owner_wipes == 0,
-                  "the next boot didn't decide (kind %d)", kind);
-        }
     }
-    // The owner's reset still goes through on such a boot, and restarts (the next boot opens setup).
-    paired_device();
-    reset_counters();
-    unreadable_reads("setup_complete", 0);
-    boot();
-    unreadable_reads(NULL, 0);
-    CHECK(s_windows_opened == 0, "a held setup opened a window");
-    on_unpair();
-    CHECK(!has("access_token"), "the owner's reset of a held setup didn't go through");
-    CHECK(s_restarts == 1 && s_windows_opened == 0, "the owner's reset of a held setup didn't restart");
-#if !GADGET_PROOF
-    // A pair from before the marker whose network can't be read: no proof it's half written, so it isn't cleared;
-    // nor marked set up on an unknown. Kept whole for the next boot, this one unset with its tokens withheld.
-    paired_device();
-    CHECK(config_clear_setup_complete(), "fixture");
-    reset_counters();
-    s_read_fails = "ssid";
-    boot();
-    s_read_fails = NULL;
-    CHECK(!s_boot_setup_complete && has("access_token") && !has("setup_complete") && s_restarts == 0
-          && config_credentials_withheld(), "a legacy pair whose network didn't read was cleared or marked");
-    CHECK(s_windows_opened == 0 && !logged("advertising"), "a legacy pair kept for the next boot opened setup");
-    expect_wifi_kept("a legacy pair whose network didn't read");
-    reset_counters();
-    boot();   // it reads now: the legacy pair is marked complete as before
-    CHECK(s_boot_setup_complete && has("setup_complete") && !config_credentials_withheld(), "the next boot didn't take it");
-#endif
 }
 
 // A first Wi-Fi setup forgets the Muse account set by hand, on every image (a

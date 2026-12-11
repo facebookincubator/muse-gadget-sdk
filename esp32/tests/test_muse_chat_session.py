@@ -118,6 +118,8 @@ bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
+static muse_options_t *s_option_send;   /* the picker answer being sent (muse_chat_session.cpp's) */
+static bool s_option_sending;
 static int fail_events;
 static char fail_text[EV_TEXT];
 static void turn_fail(const char *text) {
@@ -901,6 +903,25 @@ int main(int argc, char **argv) {
     case 22: chat_request(false); break;
     case 44: no_turn_without_a_node(true); break;
     case 45: no_turn_without_a_node(false); break;
+    case 46: {
+        /* A picker answer with no node: never sent, so it can be given again (never "check the Muse app"). */
+        muse_options_clear();
+        s_turn.phase = P_IDLE;
+        cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"question","widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}]}})");
+        on_event(line); cJSON_Delete(line);
+        muse_options_t q;
+        static muse_options_t sending;
+        assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1) && muse_options_take(&sending));
+        chat_node = "";
+        chat_body[0] = '\0';
+        assert(turn_start(s_turn.gen + 1, false));
+        s_option_send = &sending;
+        s_option_sending = true;
+        send_chat(sending.labels[sending.selected], "text", false, muse_options_chat_body(&sending, "interaction"));
+        assert(!chat_body[0] && !s_option_sending);
+        assert(muse_options_snapshot(&q) && q.status == MUSE_OPTIONS_READY && muse_options_request(q.generation, 0));
+        break;
+    }
     case 23: detaches_only_while_muse_works(); break;
     case 24: late_reply_matched_by_its_request(); break;
     case 25: pending_is_forgotten(); break;
@@ -1135,7 +1156,7 @@ int main(int argc, char **argv) {
                     self.run_case(case, watcher=watcher)
 
     def test_no_turn_without_a_node_id(self):
-        for name, case in [('dictated', 44), ('typed', 45)]:
+        for name, case in [('dictated', 44), ('typed', 45), ('picker answer', 46)]:
             with self.subTest(turn=name):
                 self.run_case(case)
 

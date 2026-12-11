@@ -258,11 +258,6 @@ static bool s_ble_started = false;
 // The running image is a fresh OTA image the bootloader will revert unless it
 // is marked valid (PENDING_VERIFY).
 static atomic_bool s_ota_pending_verify = ATOMIC_VAR_INIT(false);
-// A setup this boot kept undecided for the next one, one it can't tell from unset (its marker unreadable, or a pair
-// from before the marker whose network didn't read): no new setup lands on it (open_setup_window()) until a restart
-// decides it (an owner's reset restarts: owner_data_restart_owed()). A deferred unpair keeps its marker, so it's set up
-// to open_setup_window() already.
-static atomic_bool s_setup_held = ATOMIC_VAR_INIT(false);
 static uint32_t s_confirm_generation = 0;
 static uint32_t s_confirm_session_generation = 0;
 // The setup confirmation's two timeouts (the press window, then the confirmed
@@ -4572,14 +4567,11 @@ static const ble_commands_ops_t s_ble_cmd_ops = {
 };
 #endif
 
-// True: opened. False: set up, or a setup this boot kept for the next one (s_setup_held).
+// True: opened. False: set up, or a setup a boot left for the next one (its marker kept, its tokens withheld).
 static bool open_setup_window(const char *reason) {
-    if (atomic_load(&s_setup_held)) {
-        ESP_LOGI(TAG, "%s ignored; the setup waits for the next boot", reason);
-        return false;
-    }
     if (config_setup_complete()) {
-        ESP_LOGI(TAG, "%s ignored; setup already complete", reason);
+        ESP_LOGI(TAG, "%s ignored; %s", reason,
+                 config_credentials_withheld() ? "the setup waits for the next boot" : "setup already complete");
         return false;
     }
 
@@ -5414,23 +5406,13 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     // midway, a setup from Wi-Fi firmware, which left no key, or one from
     // before ids were stored, whose tokens are another id's: identity.h)
     // can't pass the token proof or would go by the wrong id, so start over.
-    // A marker that can't be read is neither: nothing is cleared on it, and the boot runs unset, its tokens withheld
-    // (app_run()'s rule), until a boot reads it.
-    char marker[2];
-    config_key_lookup_t marker_entry = boot_key("setup_complete", marker, sizeof(marker));
-    bool setup_complete = marker_entry == CONFIG_KEY_FOUND && marker[0] == '1';
-    bool undecided = marker_entry == CONFIG_KEY_LOOKUP_ERROR;
-    if (undecided) {
-        ESP_LOGW(TAG, "the setup marker can't be read at boot; nothing decided until it reads");
-        config_withhold_credentials();
-        atomic_store(&s_setup_held, true);
-    }
+    bool setup_complete = config_setup_complete();
     config_key_lookup_t key = config_key_lookup("mg_proof_k");
     bool have_key = key == CONFIG_KEY_FOUND;
     bool no_id = !identity_unstored_id_usable() && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
-    bool partial = !undecided && (setup_complete
+    bool partial = setup_complete
         ? key == CONFIG_KEY_NOT_FOUND || no_id   // a read error never clears an owner's setup
-        : have_key || config_is_provisioned() || config_wifi_skipped());
+        : have_key || config_is_provisioned() || config_wifi_skipped();
     if (partial) {
         ESP_LOGW(TAG, "partial gadget setup at boot (setup=%d key=%d id=%d); clearing for a fresh setup",
                  setup_complete, have_key, !no_id);
@@ -5794,14 +5776,7 @@ void app_run(void) {
     }
     xTaskCreate(ota_verify_task, "ota_verify", 4096, NULL, 4, NULL);
 
-    // Nothing is decided on a read error. A setup marker that can't be read is neither set up nor unset (an unpair
-    // to finish, or an owner's data, could follow either guess): this boot keeps everything, runs unset with any
-    // tokens withheld and opens no setup window, and the next boot decides. Nor is a saved network that can't be read
-    // taken for none (saved_wifi_gone()), nor a Wi-Fi skip mark that can't be read for no skip.
-    char marker[2];
-    config_key_lookup_t marker_entry = boot_key("setup_complete", marker, sizeof(marker));
-    bool setup_complete = marker_entry == CONFIG_KEY_FOUND && marker[0] == '1';
-    bool undecided = marker_entry == CONFIG_KEY_LOOKUP_ERROR;
+    bool setup_complete = config_setup_complete();
     bool provisioned = config_is_provisioned();
     char probe_ssid[33] = {0};
     bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
@@ -5813,19 +5788,14 @@ void app_run(void) {
     // keeps it).
     // A gadget's token-only setup skipped Wi-Fi on purpose (written before its
     // tokens, so a partial one never looks like a Wi-Fi pair).
+    // Read once as there, absent or neither (boot_key()): a mark that can't be read never unpairs a token-only setup
+    // for having no network (SETUP_BOOT_CLEAR_NO_WIFI).
     char skip[8];
     config_key_lookup_t skip_entry = boot_key("setup_wifi", skip, sizeof(skip));
     bool wifi_skipped = skip_entry == CONFIG_KEY_FOUND && !strcmp(skip, "skipped");
-    if (undecided) {
-        ESP_LOGW(TAG, "the setup marker can't be read at boot; nothing decided until it reads (unset, tokens withheld)");
-        config_withhold_credentials();
-        atomic_store(&s_setup_held, true);
-        provisioned = false;
-    }
-    switch (undecided ? SETUP_BOOT_KEEP
-                      : setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
-                                          CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
-                                          atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)) {
+    switch (setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
+                              CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
+                              atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)) {
         case SETUP_BOOT_MARK_COMPLETE:
             setup_complete = config_mark_setup_complete();
             break;
@@ -5848,14 +5818,6 @@ void app_run(void) {
             provisioned = false;
             break;
         case SETUP_BOOT_CLEAR_PARTIAL:
-            if (!GADGET_PROOF && !saved_wifi_gone()) {
-                // A pair whose network didn't read, not one half written: kept, unset for this boot only.
-                ESP_LOGW(TAG, "a pair whose saved wifi didn't read at boot; kept for the next boot, unset until then");
-                config_withhold_credentials();
-                atomic_store(&s_setup_held, true);
-                provisioned = false;
-                break;
-            }
             ESP_LOGW(TAG, "partial setup at boot (wifi=%d token=%d); clearing for clean pair",
                      have_wifi, provisioned);
             if (!config_clear_pairing()) {

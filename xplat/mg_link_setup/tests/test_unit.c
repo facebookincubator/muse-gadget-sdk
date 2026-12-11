@@ -1157,6 +1157,10 @@ static void test_init_hooks(void)
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
 	c.node_id = "n123456789012345678901234567890123";   /* 34 > MGLS_ID_MAX */
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
+	c.node_id = "caf\xc3\xa9";   /* not printable ASCII: the device session couldn't send it */
+	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
+	c.node_id = "acme\"1";
+	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
 	c.node_id = "acme-123";
 	CHECK(mgls_init(&s, &c) == MGLS_OK);
 	c.node_id = NULL;
