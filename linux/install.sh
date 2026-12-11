@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Install the Linux Device SDK.
+# Install the Linux Device SDK (on Linux, or as a LaunchAgent on macOS).
 #
 #   curl -fsSL <url>/install.sh | bash
 #   bash install.sh [--from SOURCE] [--run-as USER] [--sdk-token TOKEN] [--yes] [--no-pair]
@@ -24,6 +24,8 @@
 # checksum-verified uv, and musegadget into /opt/musegadget;
 # sets BlueZ's GATT MTU for the Android app; installs and starts the
 # musegadget service; then opens Bluetooth pairing for the Muse app.
+# On macOS it installs for the account running it, without root: see
+# macos_main.
 
 set -euo pipefail
 
@@ -132,6 +134,9 @@ Usage: install.sh [options]
   --uninstall       Remove musegadget. Keeps the device identity and pairing
                     in $STATE_DIR unless --purge is also given.
   -h, --help        Show this help.
+
+On macOS it installs for the account running it, without sudo, into
+~/Library/Application Support/musegadget; --run-as and --proxy are Linux only.
 EOF
 }
 
@@ -361,7 +366,7 @@ save_proxy() {
 # --- Checks ------------------------------------------------------------------
 
 check_system() {
-    [ "$(uname -s)" = Linux ] || die "The Linux Device SDK runs on Linux."
+    [ "$(uname -s)" = Linux ] || die "The Linux Device SDK runs on Linux and macOS."
     [ -r /etc/os-release ] || die "cannot identify this Linux distribution (/etc/os-release missing)."
     # shellcheck disable=SC1091
     . /etc/os-release
@@ -1572,6 +1577,12 @@ sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pai
         say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
         return
     fi
+    pair_steps
+    as_root "$VENV/bin/musegadget" pair ${force:+--force} \
+        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
+}
+
+pair_steps() {
     cat <<EOF
 
 Pair with your Muse:
@@ -1580,8 +1591,6 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
-    as_root "$VENV/bin/musegadget" pair ${force:+--force} \
-        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
 }
 
 summary() {
@@ -1665,6 +1674,92 @@ uninstall() {
     fi
 }
 
+# --- macOS -------------------------------------------------------------------
+
+# A Mac runs musegadget as the account that installs it, as a LaunchAgent,
+# from one folder in that account's Library (config.MACOS_DIR): no root,
+# nothing system-wide, and commands run with that account's permissions.
+# Pairing builds its Bluetooth helper app with the Xcode Command Line Tools,
+# which also bring SYSTEM_PYTHON and git.
+macos_main() {
+    MACOS_DIR="$HOME/Library/Application Support/musegadget"
+    LAUNCH_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
+    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" problem
+    agent="gui/$(id -u)/musegadget"
+    [ "$(id -u)" -ne 0 ] || die "on macOS, run the installer as the account musegadget runs as, without sudo."
+    [ -z "$RUN_AS" ] || die "--run-as isn't used on macOS: commands run as the account that installs musegadget."
+    if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
+    if [ "$UNINSTALL" = 1 ]; then
+        say "Removing musegadget"
+        launchctl bootout "$agent" 2>/dev/null || true
+        rm -rf "$LAUNCH_AGENT" "$venv" "$MACOS_DIR/Muse Gadget.app"
+        if [ "$PURGE" = 1 ]; then
+            rm -rf "$MACOS_DIR"
+            tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
+            say "Removed the device identity and pairing too. Remove the device in the Muse app as well."
+        else
+            say "Kept the device identity and pairing in $MACOS_DIR/state (use --purge to remove them)."
+        fi
+        return
+    fi
+    xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
+    prompt_sdk_token
+    if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
+        die "that SDK token is not valid; copy it again from gadgets.muse.ai."
+    fi
+    say "Your Muse will be able to run any command on this Mac as '$(id -un)', with that account's permissions."
+    ask "Continue?" || die "cancelled."
+
+    say "Installing musegadget from $SOURCE into $venv"
+    mkdir -p "$MACOS_DIR"
+    rm -rf "$venv.new"
+    "$SYSTEM_PYTHON" -m venv "$venv.new" || die "couldn't create a virtual environment with $SYSTEM_PYTHON."
+    "$venv.new/bin/python" -m pip install --quiet --disable-pip-version-check "$SOURCE" ||
+        die "couldn't install musegadget from $SOURCE."
+    rm -rf "$venv"
+    mv "$venv.new" "$venv"
+    problem="$("$venv/bin/python" -c 'from musegadget import tls; print(tls.trust_store_problem() or "")')" ||
+        die "couldn't check the system trust store."
+    [ -z "$problem" ] || die_trust_store "musegadget won't connect: $problem."
+    if [ -n "$SDK_TOKEN" ]; then
+        say "Saving your SDK token"
+        mkdir -p -m 0700 "$MACOS_DIR/state"
+        (umask 077 && printf '%s\n' "$SDK_TOKEN" >"$MACOS_DIR/state/sdk_token")
+    fi
+
+    say "Starting the musegadget LaunchAgent"
+    mkdir -p "${LAUNCH_AGENT%/*}" "${log%/*}"
+    "$venv/bin/python" - "$LAUNCH_AGENT" "$venv/bin/musegadget" "$log" <<'PLIST' || die "couldn't write $LAUNCH_AGENT."
+import plistlib, sys
+agent, program, log = sys.argv[1:]
+with open(agent, "wb") as f:
+    plistlib.dump({"Label": "musegadget", "ProgramArguments": [program, "run"], "RunAtLoad": True,
+                   "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}, f)
+PLIST
+    launchctl bootout "$agent" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT" ||
+        die "couldn't start the LaunchAgent: log in to this Mac's desktop as $(id -un), then run the installer again."
+
+    if [ -s "$MACOS_DIR/state/pairing.json" ]; then
+        say "Already paired; the service will reconnect to your Muse."
+    elif [ "$NO_PAIR" = 1 ]; then
+        say "Skipping pairing. Run \"$venv/bin/musegadget\" pair when you're ready."
+    else
+        pair_steps
+        echo "If macOS asks, allow Muse Gadget to use Bluetooth."
+        "$venv/bin/musegadget" pair || warn "not paired. Run \"$venv/bin/musegadget\" pair to try again."
+    fi
+    echo
+    "$venv/bin/musegadget" info
+    cat <<EOF
+
+Command:   "$venv/bin/musegadget"
+Service:   launchctl print $agent
+Logs:      tail -f "$log"
+Remove:    bash install.sh --uninstall
+EOF
+}
+
 main() {
     SOURCE="$DEFAULT_SOURCE" RUN_AS="" SDK_TOKEN="" ASSUME_YES=0 NO_PAIR=0 UNINSTALL=0 PURGE=0 UV_TMP=""
     PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
@@ -1697,6 +1792,7 @@ main() {
     if [ -n "$NO_PROXY_HOSTS" ] && ! plain_value "$NO_PROXY_HOSTS"; then
         die "--no-proxy needs a comma-separated host list without spaces or quotes."
     fi
+    if [ "$(uname -s)" = Darwin ]; then macos_main; return; fi
     if [ "$(id -u)" -ne 0 ]; then
         pick_elevate
         if ! command -v sudo >/dev/null && ! command -v doas >/dev/null; then

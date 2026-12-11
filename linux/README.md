@@ -16,9 +16,9 @@ limitations under the License.
 
 # Linux Device SDK
 
-This turns any Linux computer, like a Raspberry Pi, into a Muse gadget.
-Install it, pair it with the Muse app, and Muse can run commands and move
-files on the machine.
+This turns any Linux computer, like a Raspberry Pi, into a Muse gadget. It
+runs on a Mac too ([On a Mac](#on-a-mac)). Install it, pair it with the Muse
+app, and Muse can run commands and move files on the machine.
 
 Then make it your own: wire up a sensor, bridge a webhook, or give Muse a new
 command.
@@ -93,6 +93,36 @@ sudo --preserve-env=https_proxy,no_proxy musegadget pair
 Only HTTP proxies that support `CONNECT` work, given with their port; SOCKS
 proxies don't. Video
 calls send their media directly, not through the proxy.
+
+## On a Mac
+
+The same installer sets up a Mac, for your own account and without sudo. It
+needs macOS 12 or later and the Xcode Command Line Tools
+(`xcode-select --install`), which bring the Python and git it uses:
+
+```sh
+bash install.sh --sdk-token mgst_…
+```
+
+It installs into `~/Library/Application Support/musegadget` and runs
+`musegadget run` as a LaunchAgent, so Muse's commands run as you, while you're
+logged in. The log is `~/Library/Logs/musegadget.log`, and
+`bash install.sh --uninstall` removes it all.
+
+Pairing builds a small helper app, Muse Gadget, from the package's source,
+signed for your Mac alone. macOS asks once to let it use Bluetooth (System
+Settings > Privacy & Security > Bluetooth), and asks again after an update
+changes the helper. What's different from Linux:
+
+- The Mac advertises its setup name and service but no paired flag: macOS
+  doesn't let apps add manufacturer data, and the Muse app reads a missing
+  flag as an unpaired device.
+- macOS can't make a phone disconnect. After an error the Mac resets setup,
+  and the Muse app hangs up by itself.
+- The phone may show the Mac's own name for it outside the Muse app. If the
+  app can't find the setup service, turn the phone's Bluetooth off and on:
+  iOS keeps an old copy of a device's services.
+- `--run-as` and `--proxy` are for Linux only.
 
 ## Set it up with Muse
 

@@ -28,6 +28,7 @@ import datetime
 import hashlib
 import io
 import os
+import plistlib
 import pty
 import pwd
 import re
@@ -1927,7 +1928,7 @@ def test_openrc_install_stops_before_changing_anything(tmp_path, host_checks_out
     if confd is not None:
         confd_path.write_text(confd)
     before = written(tmp_path)
-    result, changes = run_main(tmp_path, args, uname="Darwin" if refusal == "runs on Linux" else None)
+    result, changes = run_main(tmp_path, args, uname="FreeBSD" if refusal == "runs on Linux" else None)
     assert result.returncode != 0 and "carried on" not in result.stdout
     assert refusal in result.stderr
     assert changes == []
@@ -2320,3 +2321,73 @@ def test_every_init_starts_musegadget_after_bluez():
     assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
     assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
                      (data / "musegadget.dinit").read_text(), re.M)
+
+
+# --- macOS ---------------------------------------------------------------------
+
+def run_mac(tmp_path, args):
+    """Runs install.sh's main() as a user on a Mac, under tmp_path.
+
+    HOME is tmp_path/home. The system Python makes a venv whose pip and
+    musegadget only note how they were run, in ``log``; launchctl and tccutil
+    do too. Returns the result, the log and HOME.
+    """
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    log = tmp_path / "log"
+    (tmp_path / "venv-python").write_text(
+        f'#!/bin/sh\nif [ "$1" = -m ]; then echo "python $*" >>"{log}"; exit 0; fi\n'
+        f'PYTHONPATH="{INSTALL_SH.parent / "src"}" exec "{sys.executable}" "$@"\n')
+    (tmp_path / "venv-musegadget").write_text(f'#!/bin/sh\necho "musegadget $*" >>"{log}"\n')
+    system_python = tmp_path / "python3"
+    system_python.write_text(
+        f'#!/bin/sh\n[ "$1 $2" = "-m venv" ] || exit 1\nmkdir -p "$3/bin"\n'
+        f'cp "{tmp_path}/venv-python" "$3/bin/python"\ncp "{tmp_path}/venv-musegadget" "$3/bin/musegadget"\n'
+        'chmod +x "$3/bin/python" "$3/bin/musegadget"\n')
+    system_python.chmod(0o755)
+    script = f"""
+source "{INSTALL_SH}"
+uname() {{ echo Darwin; }}
+id() {{ if [ "$1" = -u ]; then echo 501; else command id "$@"; fi; }}
+xcode-select() {{ echo /Library/Developer/CommandLineTools; }}
+launchctl() {{ echo "launchctl $*" >>"{log}"; }}
+tccutil() {{ echo "tccutil $*" >>"{log}"; }}
+SYSTEM_PYTHON="{system_python}" HOME="{home}"
+main {" ".join(shlex.quote(arg) for arg in args)}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    return result, log.read_text().splitlines() if log.exists() else [], home
+
+
+def test_a_mac_gets_a_launch_agent_that_runs_musegadget_as_the_installing_user(tmp_path):
+    token = "mgst_" + "A" * 42 + "w"
+    result, log, home = run_mac(tmp_path, ["--yes", "--from", "musegadget==0.1.0", "--sdk-token", token])
+
+    assert result.returncode == 0, result.stderr
+    folder = home / "Library" / "Application Support" / "musegadget"
+    agent = home / "Library" / "LaunchAgents" / "musegadget.plist"
+    plist = plistlib.loads(agent.read_bytes())
+    assert plist["ProgramArguments"] == [str(folder / "venv" / "bin" / "musegadget"), "run"]
+    assert plist["KeepAlive"] and plist["RunAtLoad"] and "UserName" not in plist
+    assert "python -m pip install --quiet --disable-pip-version-check musegadget==0.1.0" in log
+    assert f"launchctl bootstrap gui/501 {agent}" in log
+    assert log[-2:] == ["musegadget pair", "musegadget info"]
+    token_file = folder / "state" / "sdk_token"
+    assert token_file.read_text() == token + "\n" and token_file.stat().st_mode & 0o077 == 0
+
+
+def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(tmp_path):
+    run_mac(tmp_path, ["--yes", "--no-pair"])
+    folder = tmp_path / "home" / "Library" / "Application Support" / "musegadget"
+    (folder / "state").mkdir(parents=True)
+
+    result, log, home = run_mac(tmp_path, ["--uninstall"])
+    assert result.returncode == 0, result.stderr
+    assert "launchctl bootout gui/501/musegadget" in log
+    assert not (home / "Library" / "LaunchAgents" / "musegadget.plist").exists()
+    assert not (folder / "venv").exists() and (folder / "state").exists()
+
+    result, log, home = run_mac(tmp_path, ["--uninstall", "--purge"])
+    assert result.returncode == 0, result.stderr
+    assert not folder.exists()
+    assert "tccutil reset BluetoothAlways musegadget.ble" in log

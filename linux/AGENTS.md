@@ -35,6 +35,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
+| `ble_macos.py` | The same on macOS, through the CoreBluetooth helper app `data/ble_helper.swift` over a Unix socket |
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
@@ -226,6 +227,28 @@ never has a command's parameters, output or error message.
   restarts a handshake on the same connection.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
+
+## macOS
+
+- `install.sh` installs for the account running it, without root: a venv and
+  the state under `~/Library/Application Support/musegadget`
+  (`config.MACOS_DIR`), and a LaunchAgent, `musegadget`, that runs
+  `musegadget run` and logs to `~/Library/Logs/musegadget.log`. Only
+  `pair` uses Bluetooth.
+- `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
+  into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
+  changes. `open` starts it, so macOS asks for Bluetooth for that app (bundle
+  id `musegadget.ble`, which `install.sh --uninstall --purge` resets). The
+  helper only moves bytes: setup and pairing stay in Python.
+- It advertises the name and the setup service only. Never add the
+  musegadgets service or the `0x02` flag: the iOS app would list the Mac as
+  a Bluetooth gadget and refuse `confirm_app` with "needs a firmware update",
+  as it does a `MuseGadget…` name seen without the setup service.
+- CoreBluetooth can't drop a central, so `disconnect()` resets the setup
+  session after the delay instead.
+- `tests/test_ble_macos.py` runs the transport against a stand-in for the
+  helper over the real socket; its last test builds the real helper (macOS
+  only). Bluetooth itself needs a phone.
 
 ## Talking to the Muse
 

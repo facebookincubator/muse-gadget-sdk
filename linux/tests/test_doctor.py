@@ -252,6 +252,41 @@ def test_bluetooth_execution_errors_are_reported(
     assert "secret" not in doctor.format_check(result)
 
 
+@pytest.mark.parametrize("code,output,status", [(0, "\tstate = running\n", "OK"),
+                                              (0, "\tstate = not running\n", "FAIL"),
+                                              (113, "", "FAIL")])
+def test_mac_service_is_the_launch_agent(
+    monkeypatch: pytest.MonkeyPatch, code: int, output: str, status: str,
+) -> None:
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, output, "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_launch_agent()
+    assert result["status"] == status
+    assert "secret" not in doctor.format_check(result)
+    assert run.call_args.args[0][:2] == ["launchctl", "print"]
+    assert run.call_args.args[0][2].endswith("/musegadget")
+
+
+def test_a_mac_without_the_command_line_tools_is_warned_it_cant_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor.subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 2, b"", b"")))
+    result: doctor.CheckResult = doctor.check_developer_tools()
+    assert result["status"] == "WARN"
+    assert "xcode-select --install" in result["hint"]
+
+
+def test_doctor_on_a_mac_checks_the_launch_agent_and_build_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(doctor.platform, "system", Mock(return_value="Darwin"))
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(doctor, "check_service", Mock(side_effect=AssertionError("no systemd on a Mac")))
+    monkeypatch.setattr(doctor, "check_bluetooth", Mock(side_effect=AssertionError("no BlueZ on a Mac")))
+    monkeypatch.setattr(doctor.subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, "", "")))
+    monkeypatch.setattr(doctor.network, "is_online", Mock(return_value=True))
+    results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
+    assert [(result["name"], result["status"]) for result in results][2:4] == [("Service", "FAIL"), ("Bluetooth", "OK")]
+
+
 @pytest.mark.parametrize("online,status", [(True, "OK"), (False, "FAIL")])
 def test_network_reuses_setup_probe_with_timeout(
     monkeypatch: pytest.MonkeyPatch, online: bool, status: str,

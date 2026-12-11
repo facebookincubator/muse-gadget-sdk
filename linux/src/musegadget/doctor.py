@@ -213,6 +213,42 @@ def check_bluetooth() -> CheckResult:
             "hint": "Check bluetoothctl show and rfkill list before pairing; existing sessions use the network."}
 
 
+# The LaunchAgent install.sh sets up on macOS.
+LAUNCH_AGENT = "musegadget"
+
+
+def check_launch_agent() -> CheckResult:
+    """Inspect the macOS LaunchAgent without starting or restarting it."""
+    target: str = f"gui/{os.getuid()}/{LAUNCH_AGENT}"
+    hint: str = f"Inspect launchctl print {target} and ~/Library/Logs/musegadget.log."
+    try:
+        result: subprocess.CompletedProcess[str] = subprocess.run(
+            ["launchctl", "print", target], capture_output=True, text=True, errors="replace", timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"name": "Service", "status": "FAIL", "detail": "Could not run launchctl.", "hint": hint}
+    if result.returncode == 0 and any(line.strip() == "state = running" for line in result.stdout.splitlines()):
+        return {"name": "Service", "status": "OK", "detail": "The musegadget LaunchAgent is running.",
+                "hint": "A running process does not confirm a connected Muse session."}
+    return {"name": "Service", "status": "FAIL",
+            "detail": f"The musegadget LaunchAgent is not running (launchctl exit {result.returncode}).",
+            "hint": hint}
+
+
+def check_developer_tools() -> CheckResult:
+    """On macOS, pairing builds its Bluetooth helper app with the Xcode Command Line Tools."""
+    try:
+        found: bool = subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=5,
+                                     check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        found = False
+    if found:
+        return {"name": "Bluetooth", "status": "OK", "detail": "The Xcode Command Line Tools are installed.",
+                "hint": "Pairing builds its Bluetooth helper with them; macOS asks once to allow Muse Gadget."}
+    return {"name": "Bluetooth", "status": "WARN", "detail": "The Xcode Command Line Tools are missing.",
+            "hint": "Pairing needs them: run xcode-select --install. An already-paired Mac can still connect."}
+
+
 def check_network() -> CheckResult:
     """Use the setup TCP probe; this does not test TLS, credentials, or a VM session."""
     proxy: str | None = network.api_proxy()
@@ -266,10 +302,16 @@ def check_trust_store() -> CheckResult:
 
 def run_checks() -> tuple[CheckResult, ...]:
     """Collect independent checks, leaving device files and services unchanged."""
-    if platform.system() != "Linux":
-        return ({"name": "Platform", "status": "FAIL", "detail": "Doctor requires Linux.",
-                 "hint": "Run sudo musegadget doctor on the Linux gadget itself."},)
+    system: str = platform.system()
+    if system not in ("Linux", "Darwin"):
+        return ({"name": "Platform", "status": "FAIL", "detail": "Doctor requires Linux or macOS.",
+                 "hint": "Run musegadget doctor on the gadget itself."},)
     directory: Path = config.state_dir()
+    if system == "Darwin":
+        # A Mac runs musegadget as its own account, never with sudo.
+        own: tuple[CheckResult, ...] = tuple({**result, "hint": result["hint"].replace("sudo ", "")}
+                                             for result in (check_pairing(directory), check_sdk_token(directory)))
+        return (*own, check_launch_agent(), check_developer_tools(), check_network(), check_trust_store())
     return (check_pairing(directory), check_sdk_token(directory), check_service(),
             check_bluetooth(), check_network(), check_trust_store())
 
