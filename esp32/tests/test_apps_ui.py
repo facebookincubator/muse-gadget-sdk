@@ -120,7 +120,7 @@ class ApiCoverage(unittest.TestCase):
             body, out = bodies[name], set()
             out |= set(re.findall(r"\b(?:return|err =)\s*GADGET_ERR_(\w+)", body))
             out |= set(re.findall(r"\?\s*GADGET_ERR_(\w+)\s*:", body)) | set(re.findall(r":\s*GADGET_ERR_(\w+)\s*;", body))
-            passed = set(re.findall(r"\breturn\s+(\w+)\(", body))
+            passed = {f for ret in re.findall(r"\breturn\s+([^;]+);", body) for f in re.findall(r"\b(\w+)\(", ret)}
             for var, rhs in re.findall(r"\b(\w+)\s*=\s*([^;=][^;]*);", body):
                 if re.search(r"\breturn\s+%s\s*;" % var, body):
                     passed |= set(re.findall(r"\b(\w+)\(", rhs))
