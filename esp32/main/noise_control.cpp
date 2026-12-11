@@ -186,7 +186,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 
 // The smallest buffers: the boards that cannot allocate the session with the
 // larger inbound buffers and the usual outbound buffers together (the
-// Cardputer ADV, the ESP32-C3 AI Passport, the AtomS3).
+// Cardputer ADV and v1.1, the ESP32-C3 AI Passport, the AtomS3).
 // Keep this reduction local to the profiles that need it.
 #if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
                               CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \

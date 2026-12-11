@@ -125,6 +125,9 @@ static int gpio_get_level(int pin)
     return 1;
 }
 static void esp_rom_delay_us(int us) { (void)us; }
+typedef enum { ESP_LOG_NONE, ESP_LOG_ERROR } esp_log_level_t;
+static esp_log_level_t esp_log_level_get(const char *tag) { (void)tag; return ESP_LOG_ERROR; }
+static void esp_log_level_set(const char *tag, esp_log_level_t l) { (void)tag; (void)l; }
 
 typedef struct { bool pressed; } muse_gpio_button_t;
 static void muse_gpio_button_poll(muse_gpio_button_t *b) { (void)b; }
@@ -135,7 +138,7 @@ static int the_mutex, mutex_held_elsewhere;
 #define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
 static SemaphoreHandle_t xSemaphoreCreateMutex(void) { return &the_mutex; }
-static int xSemaphoreTake(SemaphoreHandle_t m, int ticks) { (void)m; (void)ticks; return !mutex_held_elsewhere; }
+static int xSemaphoreTake(SemaphoreHandle_t m, int ticks) { (void)ticks; assert(m); return !mutex_held_elsewhere; }   /* configASSERT */
 static void xSemaphoreGive(SemaphoreHandle_t m) { (void)m; }
 
 /* I2S as ESP-IDF v6.0.3 routes it. */
@@ -276,6 +279,25 @@ static void busy_lock_switches_next_poll(void)
     assert(mic()->enabled && pin_signal[43] == I2S0I_WS_OUT_IDX);
 }
 
+/* GO and Space work before audio_init() has made the audio lock, or if it never does. */
+static void keys_before_audio(void)
+{
+    assert(press(3, 13, true) == MUSE_BTN_TALK_PRESS);
+    assert(press(3, 13, false) == MUSE_BTN_TALK_RELEASE);
+}
+
+/* A speaker esp_codec_dev closed to rest stays closed after a talk, and still gets GPIO43 back. */
+static void resting_speaker_stays_closed(void)
+{
+    start();
+    speaker()->enabled = false;   /* esp_codec_dev_close() */
+    assert(press(3, 13, true) == MUSE_BTN_TALK_PRESS);
+    assert(mic()->enabled && pin_signal[43] == I2S0I_WS_OUT_IDX);
+    assert(press(3, 13, false) == MUSE_BTN_TALK_RELEASE);
+    assert(!speaker()->enabled && !mic()->enabled);
+    assert(pin_signal[43] == I2S1O_WS_OUT_IDX);
+}
+
 /* Each menu legend gives its button once, on its press, with Fn held or not. */
 static void menu_keys(void)
 {
@@ -322,6 +344,8 @@ int main(int argc, char **argv)
     case 3: busy_lock_switches_next_poll(); break;
     case 4: menu_keys(); break;
     case 5: go_and_space(); break;
+    case 6: keys_before_audio(); break;
+    case 7: resting_speaker_stays_closed(); break;
     default: return 2;
     }
     return 0;
@@ -369,6 +393,12 @@ class CardputerV11(unittest.TestCase):
 
     def test_go_and_space_are_one_talk_control(self):
         self.run_case(5)
+
+    def test_talk_keys_work_before_audio_starts(self):
+        self.run_case(6)
+
+    def test_a_resting_speaker_stays_closed_after_a_talk(self):
+        self.run_case(7)
 
 
 if __name__ == '__main__':
