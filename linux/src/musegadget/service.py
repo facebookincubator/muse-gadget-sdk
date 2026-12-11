@@ -28,6 +28,7 @@ import base64
 import json
 import logging
 import os
+import queue
 import re
 import signal
 import socket
@@ -61,6 +62,7 @@ MAX_WAIT_S = 600
 REPLY_POLL_S = 0.5
 CLEANUP_S = 2.0
 OWNER_CHECK_S = 5.0   # at most, for a write's owner check to read the pairing (a stalled mount refuses it)
+REMOVAL_WAIT_S = 5.0   # at most, at shutdown, for a pending removal's mark and cleanup
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -85,21 +87,15 @@ def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
     return next((v for v in vms if v.get("is_default")), vms[0] if vms else None)
 
 
-GONE, VALID, UNCLEAR = "gone", "valid", "unclear"
+GONE, VALID, INVALID, UNCLEAR, REJECTED = (config.GONE, config.VALID, config.INVALID, config.UNCLEAR,
+                                           config.REJECTED)
 
 
 def _pairing_state() -> tuple[str, dict | None]:
-    """The saved pairing, classified one way for every reader: (VALID, the
-    pairing); (GONE, None) when it is confirmed absent; (UNCLEAR, the record
-    or None) when it can't be told: a failed read, a partial write, a record
-    that isn't a pairing. An unclear read changes nothing."""
-    try:
-        pairing = config.load_json(config.PAIRING_FILE)
-    except OSError:
-        return UNCLEAR, None
-    if pairing is None:
-        return (GONE, None) if _pairing_gone() else (UNCLEAR, None)
-    return (VALID, pairing) if config.pairing_problem(pairing) is None else (UNCLEAR, pairing)
+    """config.pairing_state(), with content that isn't a record (a partial
+    write) taken as can't tell: read again, nothing changed."""
+    state, pairing = config.pairing_state()
+    return (UNCLEAR, None) if state == INVALID and pairing is None else (state, pairing)
 
 
 def _still(pairing: dict) -> bool:
@@ -108,28 +104,6 @@ def _still(pairing: dict) -> bool:
     state, current = _pairing_state()
     return state == UNCLEAR or current == pairing
 
-
-def _pairing_gone() -> bool:
-    """Whether the pairing file is confirmed absent (not merely unreadable)."""
-    try:
-        os.stat(config.state_dir() / config.PAIRING_FILE)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return False
-
-
-def forget_owner_of(pairing: dict) -> None:
-    """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
-    while the session that heard it ran, whose new owner's state stays."""
-    try:   # without waiting for the owner lock: called on the event loop
-        if not config.forget_owner(pairing=pairing, blocking=False):
-            log.warning("paired again meanwhile: the new pairing and its state stay")
-    except BlockingIOError:   # a write's owner check, a pairing being saved: tried again later
-        log.info("the owner lock is busy; the last owner's state goes on the next try")
-    except OSError as exc:   # tried again the next time the owner is found gone
-        log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
 
 @dataclass
 class Backoff:
@@ -177,6 +151,10 @@ class Service:
     # through: never connected with again while it is the one saved.
     _rejected: dict | None = field(default=None, init=False, repr=False)
     _owner_reader: threading.Thread | None = field(default=None, init=False, repr=False)   # one at a time
+    # Removals for the cleanup worker (_clean_up), and the worker.
+    _cleanups: queue.Queue = field(default_factory=queue.Queue, init=False, repr=False)
+    _cleaner: threading.Thread | None = field(default=None, init=False, repr=False)
+    _unqueued: dict | None = field(default=None, init=False, repr=False)   # its worker couldn't start
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -188,13 +166,20 @@ class Service:
         try:
             await self._run()
         finally:
-            # Writes in progress can't go on in another process: their files go.
-            close = getattr(self.executor, "close", None)
-            if callable(close):
-                try:
-                    await asyncio.to_thread(close)
-                except Exception as exc:  # noqa: BLE001 - stopping anyway
-                    log.warning("couldn't remove unfinished writes (%s)", type(exc).__name__)
+            try:
+                cleaner = self._cleaner
+                if cleaner is not None and cleaner.is_alive():   # a removal still pending is written first
+                    self._cleanups.put(None)
+                    await asyncio.to_thread(cleaner.join, REMOVAL_WAIT_S)
+                elif self._unqueued is not None:   # no worker: here, without waiting on the owner lock
+                    await self._remove_before_stopping(self._unqueued)
+            finally:   # writes in progress can't go on in another process: their files go, whatever happened
+                close = getattr(self.executor, "close", None)
+                if callable(close):
+                    try:
+                        await asyncio.to_thread(close)
+                    except Exception as exc:  # noqa: BLE001 - stopping anyway
+                        log.warning("couldn't remove unfinished writes (%s)", type(exc).__name__)
 
     async def _run(self) -> None:
         try:
@@ -209,22 +194,24 @@ class Service:
             state, pairing = _pairing_state()
             # Another owner only when the pairing is gone or a valid one names
             # another: an unclear read changes nothing.
-            if state != UNCLEAR and pairing != self._pairing_seen:
+            if state in (GONE, VALID) and pairing != self._pairing_seen:
                 if self._pairing_seen is not _UNSEEN:
                     # Paired after being unpaired too: a write an old command
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
+            if state == REJECTED:   # marked removed (before a restart, too), its cleanup not done
+                self._rejected = pairing
             if self._rejected is not None:
                 if state == GONE or (state == VALID and pairing != self._rejected):
                     self._rejected = None
                 else:   # still the removed one, or can't tell: cleaned up again, never connected with
-                    if pairing == self._rejected:
-                        forget_owner_of(pairing)
+                    if pairing == self._rejected and not self._cleanups.unfinished_tasks:
+                        self._clean_up(pairing)
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
-            if state == UNCLEAR and pairing is None:
-                log.warning("couldn't read the pairing; trying again")
+            if state == UNCLEAR:
+                log.warning("couldn't read the pairing or its removal mark; trying again")
                 await self._sleep(UNPAIRED_POLL_S)
                 continue
             if not pairing:
@@ -276,10 +263,9 @@ class Service:
             if outcome is Outcome.STOPPED:
                 return
             if outcome is Outcome.UNPAIRED:
-                await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
-                if self._rejected is not pairing:   # not cleaned up already, as the session ended
-                    self._rejected = pairing
-                    forget_owner_of(pairing)
+                if self._rejected is not pairing:   # not queued already, as the session ended; first, so a
+                    self._reject(pairing)           # cancel during the executor's hook can't skip it
+                await self._owner_changed()   # at once, whatever the cleanup on disk manages
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -369,21 +355,85 @@ class Service:
         if not snapshot:   # stalled, or the lock held: refused, to be sent again
             return False
         state, pairing, seen = snapshot[0]
-        if state == UNCLEAR:   # refused for now, the write kept
+        if state in (UNCLEAR, INVALID):   # refused for now, the write kept
             return False
-        if pairing == seen:
+        if state == VALID and pairing == seen:
             return True
-        self.executor.release(admitted)   # gone, or another owner's
+        self.executor.release(admitted)   # gone, removed, or another owner's
         return False
 
     def _save_rotated(self, pairing: dict, rotated: dict) -> bool:
         with config.owner_lock():
             state, current = _pairing_state()
-            if state == UNCLEAR or current != pairing:
+            if state != VALID or current != pairing:
                 return False
             config.save_json(config.PAIRING_FILE, rotated)
             self._pairing_seen = rotated   # the same owner
         return True
+
+    def _reject(self, pairing: dict) -> None:
+        """A pairing the Muse removed or revoked: never connected with again,
+        here at once, and (once the worker marks it, config.reject) after a
+        restart, until its cleanup goes through or another one is saved."""
+        self._rejected = pairing
+        self._clean_up(pairing)
+
+    def _clean_up(self, pairing: dict) -> None:
+        """The mark and the owner's state on disk, in the cleanup worker: the
+        event loop never waits on the owner lock or the disk."""
+        if self._cleaner is None or not self._cleaner.is_alive():
+            cleaner = threading.Thread(target=self._cleaning, name="musegadget-cleanup", daemon=True)
+            try:
+                cleaner.start()
+            except RuntimeError as exc:   # no thread for now: still rejected here, tried again from the loop
+                log.warning("couldn't start the cleanup (%s)", type(exc).__name__)
+                self._unqueued = pairing   # and at the end
+                return
+            self._cleaner = cleaner
+        self._unqueued = None
+        self._cleanups.put(pairing)
+
+    def _cleaning(self) -> None:
+        pending = None   # a removal whose pairing couldn't be read: tried again, and until the deadline at the end
+        while True:
+            pairing = self._cleanups.get()
+            try:
+                if pairing is None:
+                    deadline = time.monotonic() + REMOVAL_WAIT_S
+                    while pending is not None and self._remove(pending) is None and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    return
+                pending = pairing if self._remove(pairing) is None else None
+            finally:
+                self._cleanups.task_done()
+
+    @staticmethod
+    async def _remove_before_stopping(pairing: dict) -> None:
+        deadline, failed = time.monotonic() + REMOVAL_WAIT_S, None
+        while True:
+            try:   # the lock held elsewhere, or any other error: tried again until the deadline
+                if config.reject(pairing, blocking=False) is not None:
+                    return
+            except OSError as exc:
+                failed = exc
+            if time.monotonic() >= deadline:
+                log.warning("the last removal didn't finish before the service stopped (%s)",
+                            type(failed).__name__ if failed is not None else "not read")
+                return
+            await asyncio.sleep(0.1)
+
+    @staticmethod
+    def _remove(pairing: dict) -> bool | None:
+        try:
+            done = config.reject(pairing)
+        except OSError as exc:   # tried again the next time the owner is found gone
+            log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
+            return None
+        if done is False:
+            log.warning("paired again meanwhile: the new pairing and its state stay")
+        elif done is None:
+            log.warning("couldn't read the pairing to remove it; trying again")
+        return done
 
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:
         """Run one session until it ends or ``stop`` is set, and return how it ended.
@@ -402,6 +452,7 @@ class Service:
 
         def on_unpaired():   # its writes go at once, unless a newer owner's are already current
             heard.append(True)
+            self._reject(pairing)   # marked as soon as it is heard, first: nothing after it can skip it
             if generation is not None and callable(release):
                 release(generation)
         session = LinkSession(
@@ -420,14 +471,13 @@ class Service:
         reporter = asyncio.ensure_future(self._report_crash(session, crash)) if crash else None
         try:
             outcome = await self.serve(session, vm, self._stop)
+            if outcome is Outcome.UNPAIRED and self._rejected is not pairing:   # queued before any teardown
+                self._reject(pairing)
         except Exception as exc:
             log.warning("session failed: %s: %s", type(exc).__name__, exc)
             outcome = Outcome.CLOSED
         finally:
             self._current = None
-            if heard:   # first, before anything awaits (a cancellation): a removal heard is acted on
-                self._rejected = pairing
-                forget_owner_of(pairing)
             if reporter is not None:
                 reporter.cancel()
                 await asyncio.gather(reporter, return_exceptions=True)
@@ -497,9 +547,8 @@ class Service:
             log.info("device token rotated")
             return rotated
         if status == 401:
-            await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
-            self._rejected = pairing
-            forget_owner_of(pairing)
+            self._reject(pairing)   # queued first: a cancel during the executor's hook can't skip it
+            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk manages
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

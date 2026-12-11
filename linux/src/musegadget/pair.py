@@ -61,7 +61,7 @@ class _SystemNetwork:
 
 
 def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bool]], bool],
-                     node_id: str, sdk_token: str | None = None) -> None:
+                     node_id: str, sdk_token: str | None = None, replacing: object = config.ANY) -> None:
     api_url = credentials.api_url if credentials.api_url.startswith("https://") else ""
     api_url_v2 = credentials.api_url_v2 if credentials.api_url_v2.startswith("https://") else ""
     vms, status = muse_api.fetch_vms_with_status(
@@ -93,7 +93,14 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
         record["preferred_vm_id"] = preferred_vm_id
 
     def save() -> bool:
-        config.save_pairing(record)   # the earlier owner's files go first, under the unpair's lock
+        try:   # the earlier owner's files go first, under the unpair's lock
+            config.save_pairing(record, replacing=replacing)
+        except config.PairedMeanwhile:   # another setup saved one since this one opened (or it can't be read)
+            log.warning("paired meanwhile; this setup's pairing isn't saved")
+            return False
+        except OSError as exc:   # nothing saved: the app is told
+            log.warning("couldn't save the pairing (%s)", type(exc).__name__)
+            return False
         return True
 
     if not commit(save):
@@ -114,7 +121,12 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     # BleServer needs D-Bus, which only a device that pairs has to install.
     from musegadget.ble_server import BleServer
 
-    if config.load_json(config.PAIRING_FILE) and not force:
+    # Setup opens only with no pairing, one the Muse removed or revoked, or
+    # content that isn't a record; any other (or one that can't be read) stays.
+    state, saved = config.pairing_state()
+    if not force and state == config.UNCLEAR:   # read as main did: no access is the caller's to hear (sudo)
+        config.load_json(config.PAIRING_FILE)
+    if not force and not (state in (config.GONE, config.REJECTED) or (state == config.INVALID and saved is None)):
         return PairResult(PairOutcome.ALREADY_PAIRED)
 
     try:
@@ -149,7 +161,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         transport=server,
         network=_SystemNetwork(),
         provision=lambda credentials, commit: _verify_and_save(
-            credentials, commit, ident.setup_node_id, sdk_token),
+            credentials, commit, ident.setup_node_id, sdk_token, config.ANY if force else saved),
         on_complete=finish,
     )
     window = threading.Timer(timeout_s, server.stop)

@@ -116,25 +116,34 @@ Add Device**, pick
 shown when asked for Wi-Fi. If the window closes, reopen it with
 `sudo musegadget pair`.
 
-Confirm, then stop the pairing machine so only one host holds the identity:
+Stop the pairing machine first, so only one host holds the identity and its
+service changes nothing more, then confirm:
 
 ```sh
-sudo musegadget info                    # paired: yes
 sudo systemctl disable --now musegadget
+sudo musegadget info                    # paired: yes
 ```
 
 ## Move the pairing to the Pi
 
-On the Pi, pull the three state files and restart the service:
+On the Pi, stop the service, pull the state files (with the removal mark,
+`rejected.json`, if there is one) into a fresh root-only directory, check them
+there, then install them and start the service:
 
 ```sh
-ssh USER@PAIRING-HOST 'sudo tar -C /var/lib/musegadget -cf - identity.json pairing.json sdk_token' \
-  | sudo tar -C /var/lib/musegadget -xf -
-sudo systemctl restart musegadget
+sudo systemctl stop musegadget
+tmp=$(sudo mktemp -d)
+ssh USER@PAIRING-HOST "sudo sh -c 'cd /var/lib/musegadget && exec tar -cf - identity.json pairing.json sdk_token \$(ls rejected.json 2>/dev/null)'" \
+  | sudo tar -C "$tmp" -xf - \
+  && sudo sh -c "cd '$tmp' && test -s identity.json && test -s pairing.json && test -s sdk_token && install -m 0600 ./*.json sdk_token /var/lib/musegadget/" \
+  && sudo systemctl start musegadget
+sudo rm -rf "$tmp"
 ```
 
-Run as root, the extract keeps `0600 root:root` inside a `0700` directory, and
-no archive is left behind. Both `ssh ... sudo tar` pipelines run sudo on the
+Run as root, the files stay `0600 root:root` inside `0700` directories, and
+no archive is left behind; a copy that fails or misses a file installs nothing.
+If `musegadget info` then says the removal mark can't be read, remove
+`/var/lib/musegadget/rejected.json` after copying a fresh pairing. Both `ssh ... sudo tar` pipelines run sudo on the
 remote host without a terminal, so they need passwordless sudo there.
 
 A community script that does the same transfer with extra checks (token
