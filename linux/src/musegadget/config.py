@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 from pathlib import Path
 
 STATE_DIR_ENV = "MUSEGADGET_STATE_DIR"
@@ -153,29 +154,28 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     """
     directory = directory or state_dir()
     _make_dir(directory)
-    path = directory / name
-    tmp = _tmp_path(path)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-
-
-def _tmp_path(path: Path) -> Path:
-    """Where save_json() writes a file before it takes the file's place: a cut in between leaves it there."""
-    return path.with_suffix(path.suffix + ".tmp")
+    # A copy of its own (NAME.<random>.tmp), so writers at once never share one; a cut in between leaves it there.
+    fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, directory / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _drop_pairing_copies(directory: Path) -> None:
     """The copies of a pairing a cut left mid-write (save_json()), the new pairing's and the saved one's: in a
-    directory this package didn't make, which no sweep empties, they'd keep the tokens."""
+    directory this package didn't make, which no sweep empties, they'd keep the tokens. NAME.tmp is an earlier
+    version's copy."""
     for name in (_NEXT_PAIRING_FILE, PAIRING_FILE):
-        try:
-            _tmp_path(directory / name).unlink()
-        except FileNotFoundError:
-            pass
+        for copy in [directory / (name + ".tmp"), *directory.glob(name + ".*.tmp")]:
+            with contextlib.suppress(FileNotFoundError):
+                copy.unlink()
 
 
 def _make_dir(directory: Path) -> None:

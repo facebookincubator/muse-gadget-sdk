@@ -270,7 +270,8 @@ def test_a_pairing_a_cut_left_mid_write_goes_from_a_directory_this_package_didnt
     # holds tokens: an unpair takes it, and a new pairing takes the earlier owner's.
     (tmp_path / "project.json").write_text("{}")
     config.save_json(config.PAIRING_FILE, {"access_token": "a", "refresh_token": "r"}, tmp_path)
-    for name in (".pairing.next.tmp", config.PAIRING_FILE + ".tmp"):
+    for name in (".pairing.next.tmp", config.PAIRING_FILE + ".tmp", ".pairing.next.k3x9q1.tmp",
+                 config.PAIRING_FILE + ".a8f2zq.tmp"):
         (tmp_path / name).write_text('{"access_token": "cut", "refresh_token": "cut"}')
     if change == "unpair":
         config.forget_owner(tmp_path)
@@ -280,3 +281,27 @@ def test_a_pairing_a_cut_left_mid_write_goes_from_a_directory_this_package_didnt
     assert not any(name.endswith(".tmp") for name in left), left
     assert (tmp_path / "project.json").exists()
 
+
+
+def test_writers_saving_one_file_at_once_each_land_whole(tmp_path):
+    # Two processes starting at once (the installer's service and its pairing) both save; each save is atomic.
+    import threading
+
+    errors, records = [], [{"writer": n, "pad": "x" * 4096} for n in range(4)]
+    start = threading.Barrier(len(records))
+
+    def writer(record):
+        try:
+            start.wait()
+            for _ in range(200):
+                config.save_json("shared.json", record, tmp_path)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=writer, args=(r,)) for r in records]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert config.load_json("shared.json", tmp_path) in records
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []

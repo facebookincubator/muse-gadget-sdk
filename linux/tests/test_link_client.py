@@ -1560,3 +1560,32 @@ def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
     assert asyncio.run(scenario()) == "ws"
     assert seen["ssl"] is context
     assert seen["url"].startswith("wss://gw.example/")
+
+
+def test_a_session_whose_pairing_is_gone_sends_neither_its_bearer_nor_a_handshake():
+    # Unpaired (or paired again) after the service read the pairing: the old owner's VM bearer never goes, and a
+    # pairing gone right after the upgrade gets no Noise handshake.
+    async def scenario():
+        connects = []
+        session, _ = make_session(lambda *a: {"ok": True}, connects, owner_guard=lambda: False)
+        with pytest.raises((ConnectionError, asyncio.TimeoutError)):
+            await asyncio.wait_for(session.run(asyncio.Event()), 1)
+        assert connects == []
+
+        owned = [True]
+        session, vm = make_session(lambda *a: {"ok": True}, connects, owner_guard=lambda: owned[0])
+        upgrade = session._connect
+
+        async def connect(url, headers):
+            ws = await upgrade(url, headers)
+            owned[0] = False   # musegadget unpair, right then
+            return ws
+        session._connect = connect
+        with pytest.raises((ConnectionError, asyncio.TimeoutError)):
+            await asyncio.wait_for(session.run(asyncio.Event()), 1)
+        sent = []
+        while not vm.ws._inbox.empty():
+            sent.append(vm.ws._inbox.get_nowait())
+        assert [frame for frame in sent if frame is not None] == []
+
+    asyncio.run(scenario())

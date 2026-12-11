@@ -340,6 +340,8 @@ class LinkSession:
     # -- Connection setup -----------------------------------------------------
 
     async def _open(self):
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; its bearer isn't sent")
         connect = self._connect
         headers = {"Authorization": f"Bearer {self._token}"}
         if connect is not None:
@@ -365,6 +367,8 @@ class LinkSession:
             raise
 
     async def _handshake(self, ws) -> NoiseTransport:
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; no handshake for it")
         initiator = NoiseXXInitiator()
         initiator.initialize()
         await ws.send(initiator.write_message1())
