@@ -105,7 +105,7 @@ class Device:
                 raise ProvisionFailed("error_storage")
 
         self.server = ble_macos.BleServer(
-            "MuseGadgetABCDEF",
+            "MuseGadget-ABCDEF",
             on_write=lambda packet: self.controller.on_write(packet),
             on_disconnect=lambda: self.controller.on_disconnect(),
         )
@@ -144,7 +144,7 @@ def device(monkeypatch):
 def test_the_muse_app_sets_up_the_mac_through_the_helper(device):
     d = device()
     assert d.phone.args[:6] == ["open", "-W", "-n", "-g", "-a", "/Applications/Muse Gadget.app"]
-    assert d.phone.args[-1] == "MuseGadgetABCDEF"
+    assert d.phone.args[-1] == "MuseGadget-ABCDEF"
     d.phone.say("state poweredOn")
     d.phone.say("advertising")
     d.phone.say("subscribed 185")

@@ -80,7 +80,7 @@ Note the identity:
 ```sh
 sudo musegadget info
 # node id:   gadget-XXXXXX (when paired)
-# BLE name:  MuseGadgetXXXXXX
+# BLE name:  MuseGadget-XXXXXX
 # paired:    no
 ```
 
@@ -112,7 +112,7 @@ bash install.sh --from . --yes
 In the Muse app, within the ten-minute window, turn on **Allow community
 devices** (**Settings > Devices > Developer mode**), then **Settings > Devices >
 Add Device**, pick
-`MuseGadgetXXXXXX`, accept the community-device warning, and pick the network
+`MuseGadget-XXXXXX`, accept the community-device warning, and pick the network
 shown when asked for Wi-Fi. If the window closes, reopen it with
 `sudo musegadget pair`.
 

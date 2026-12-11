@@ -38,7 +38,7 @@ from typing import Callable
 from musegadget import config
 
 NODE_ID_PREFIX = "gadget-"
-BLE_NAME_PREFIX = "MuseGadget"
+BLE_NAME_PREFIX = "MuseGadget-"
 _MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 
@@ -79,8 +79,8 @@ class Identity:
 
     @property
     def ble_name(self) -> str:
-        # No separator: the apps compare the text after the prefix with the
-        # six hex digits that end the node id.
+        # The protocol's name for a device without a catalog product code (protocols/README.md), as the
+        # ESP32 SDK boards advertise it: the same six digits as the node id, in uppercase.
         return BLE_NAME_PREFIX + self.suffix.upper()
 
 

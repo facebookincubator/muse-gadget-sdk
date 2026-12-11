@@ -25,7 +25,7 @@ def test_names_share_the_suffix():
     assert ident.node_id == "gadget-abcdef"   # not paired: a new pairing's
     assert ident.setup_node_id == "gadget-abcdef"
     assert ident.device_id == "hatch-link:02:00:00:ab:cd:ef"
-    assert ident.ble_name == "MuseGadgetABCDEF"
+    assert ident.ble_name == "MuseGadget-ABCDEF"
 
 
 def test_generated_mac_is_locally_administered_unicast():

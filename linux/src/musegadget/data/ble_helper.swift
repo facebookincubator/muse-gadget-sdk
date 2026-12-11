@@ -82,36 +82,15 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd _: CBService, error: Error?) {
         if let error = error { fail("adding the setup service", error) }
-        advertise()
-    }
-
-    // macOS puts a 128-bit service UUID in the advertisement and the name only in
-    // the scan response, which an iPhone was seen never to read. So it takes turns,
-    // from one address: the setup service (with the name), then the name in the
-    // advertisement itself, with Generic Access (0x1800, which every peripheral
-    // serves): the iOS app lists a Muse Gadget name seen with no service as a
-    // Bluetooth gadget. The apps put the two together. CoreBluetooth has no
-    // manufacturer data for peripherals: the apps read a missing paired flag as 0,
-    // as BlueZ advertises it while unpaired.
-    var named = true
-    var turns: DispatchSourceTimer?
-
-    func advertise() {
-        named.toggle()
-        manager.stopAdvertising()
-        manager.startAdvertising(
-            named ? [CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [CBUUID(string: "1800")]]
-                : [CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [setupService]])
+        // Link setup as the ESP32 advertises it before setup: the setup service, and
+        // the name in the scan response (macOS puts it there). CoreBluetooth has no
+        // manufacturer data for peripherals: the apps read a missing flags byte as 0.
+        peripheral.startAdvertising([CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [setupService]])
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
         if let error = error { fail("advertising", error) }
-        guard turns == nil else { return }
         send("advertising")
-        turns = DispatchSource.makeTimerSource(queue: .main)
-        turns?.schedule(deadline: .now() + 0.5, repeating: 0.5)
-        turns?.setEventHandler { [self] in if manager.state == .poweredOn { advertise() } }
-        turns?.resume()
     }
 
     func peripheralManager(
