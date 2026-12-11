@@ -515,7 +515,8 @@ class Executor:
                 keys = [k for k, u in self._uploads.items()
                         if k == key or (fileops.caseless(os.path.basename(u["path"])) == fileops.caseless(name)
                                         and (u.get("parent") == parent if record is not None
-                                             else os.path.dirname(u["path"]) == os.path.dirname(path)))]
+                                             else os.path.dirname(_upload_key(u["path"]))
+                                             == os.path.dirname(_upload_key(path))))]
             # Removed through this path's directory when it is theirs (as the child found it).
             gone = [{**self._uploads.pop(k), **({"path": path} if record is not None else {})}
                     for k in keys if k != keep]

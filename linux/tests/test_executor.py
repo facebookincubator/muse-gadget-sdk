@@ -666,6 +666,25 @@ def test_a_one_chunk_write_that_died_unheard_leaves_another_directory_s_upload(e
     assert going_on["ok"] and (tmp_path / "local" / "index.json").read_bytes() == b"old"
 
 
+def test_a_one_chunk_write_that_died_unheard_retires_its_case_variant_under_any_dot_spelling(ex, tmp_path,
+                                                                                           monkeypatch):
+    import subprocess
+
+    assert ex.run("file.write", chunk(tmp_path / "Report.txt", b"o"))["ok"]   # going on
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            raise subprocess.TimeoutExpired("write", 60)
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(f"{tmp_path}/./report.txt", b"NEW", final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    late = ex.run("file.write", chunk(tmp_path / "Report.txt", b"ld", offset=1, final=True))
+    assert not late["ok"]
+
+
 def test_a_name_the_child_couldn_t_remove_after_publishing_is_removed(ex, tmp_path, monkeypatch):
     target = tmp_path / "f"
     real = ex.file_op
