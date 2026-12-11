@@ -233,10 +233,22 @@ static void cache_ap_locked(const char *ssid, const uint8_t bssid[6], int8_t rss
 // very event) and wifi_mgr_has_cached_ap. Held for copies only, never a log.
 static portMUX_TYPE s_bssid_lock = portMUX_INITIALIZER_UNLOCKED;
 // The access points the last scan that named no network heard broadcasting a
-// name (a probe that names a network is answered by one hiding its name too):
+// name (a probe that names a network is answered by one hiding its name too),
+// each with the name it broadcast (hashed): an AP since renamed and hidden on
+// the same BSSID says nothing of its new name.
 // wifi_mgr_joined_ap_broadcasts(). Under s_bssid_lock.
-static uint8_t s_named_bssids[SCAN_MAX_RECORDS][6];
+typedef struct {
+    uint8_t bssid[6];
+    uint32_t name;   // name_hash() of the SSID it broadcast
+} named_ap_t;
+static named_ap_t s_named_aps[SCAN_MAX_RECORDS];
 static int s_named_count;
+
+static uint32_t name_hash(const char *ssid, size_t max) {   // FNV-1a
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < max && ssid[i]; i++) h = (h ^ (uint8_t)ssid[i]) * 16777619u;
+    return h;
+}
 // What scans heard of a network: one bit per kind of access point.
 #define HEARD_OPEN    0x01
 #define HEARD_OWE     0x02
@@ -1002,11 +1014,12 @@ bool wifi_mgr_require_wpa3(void) {
 
 bool wifi_mgr_joined_ap_broadcasts(void) {
     wifi_ap_record_t ap;
-    if (!wifi_mgr_is_connected() || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    if (!wifi_mgr_is_connected() || esp_wifi_sta_get_ap_info(&ap) != ESP_OK || !ap.ssid[0]) return false;
+    uint32_t name = name_hash((const char *)ap.ssid, SSID_MAX);
     bool named = false;
     portENTER_CRITICAL(&s_bssid_lock);
     for (int i = 0; i < s_named_count && !named; i++) {
-        named = memcmp(s_named_bssids[i], ap.bssid, sizeof(ap.bssid)) == 0;
+        named = memcmp(s_named_aps[i].bssid, ap.bssid, sizeof(ap.bssid)) == 0 && s_named_aps[i].name == name;
     }
     portEXIT_CRITICAL(&s_bssid_lock);
     return named;
@@ -1280,7 +1293,10 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         s_named_count = 0;
         for (int pass = 0; pass < 2; pass++) {
             for (int i = 0; i < held && s_named_count < SCAN_MAX_RECORDS; i++) {
-                if ((recs[i].kept >= 0) == (pass == 0)) memcpy(s_named_bssids[s_named_count++], recs[i].bssid, 6);
+                if ((recs[i].kept >= 0) != (pass == 0) || !recs[i].ssid[0]) continue;   // a hidden one broadcasts no name
+                named_ap_t *ap = &s_named_aps[s_named_count++];
+                memcpy(ap->bssid, recs[i].bssid, 6);
+                ap->name = name_hash(recs[i].ssid, SSID_MAX);
             }
         }
         portEXIT_CRITICAL(&s_bssid_lock);

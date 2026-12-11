@@ -564,6 +564,25 @@ static int owe_floor(void) {
     provision("", NULL, NULL);
     EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OWE && g_saved_kind == WIFI_KNOWN_AUTH_OWE && has("setup_complete"),
            "saved OWE, an open lookalike heard: OWE");
+    // OWE heard: OWE, as for any network.
+    reset();
+    g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+    g_network_auth = WIFI_KNOWN_AUTH_OWE;
+    provision("", NULL, NULL);
+    EXPECT(g_join_kind == WIFI_KNOWN_AUTH_OWE && has("setup_complete"), "saved OWE, OWE heard: OWE");
+    // But an access point by its name that asks for a password refuses it, as
+    // for any network sent with no password (the app sends the password, or
+    // names the kind); as does none heard.
+    const wifi_known_auth_t refused[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_SAE, WIFI_KNOWN_AUTH_UNKNOWN };
+    for (int i = 0; i < 3; i++) {
+        reset();
+        g_saved_auth = WIFI_KNOWN_AUTH_OWE;
+        g_network_auth = refused[i];
+        provision("", NULL, NULL);
+        EXPECT(has("network_auth") && !has("wifi_connect") && !has("setup_complete")
+               && (has("reason:unsupported_security") || has("reason:not_found")),
+               "saved OWE, a password asked for (or nothing heard): refused");
+    }
     // The app naming it open changes it.
     reset();
     g_saved_auth = WIFI_KNOWN_AUTH_OWE;

@@ -1135,6 +1135,15 @@ int main(int argc, char **argv) {
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) >= 1 && wifi_mgr_joined_ap_broadcasts());
         for (int i = 0; i < s_nap; i++) s_aps[i].present = false;   // nothing answers now
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 0 && on(home) && !wifi_mgr_joined_ap_broadcasts());
+        // An AP heard broadcasting another name, since renamed and hidden on
+        // the same BSSID (no scan since): what it broadcast says nothing of
+        // the name it hides now.
+        int moved = add_ap("old", 4, -45, WIFI_AUTH_WPA2_PSK, "longpassword");
+        for (int i = 0; i < s_nap; i++) s_aps[i].present = i == moved;
+        CHECK(wifi_mgr_scan(seen, 8, 0, NULL) == 1);
+        s_aps[moved].ssid = "new";
+        s_aps[moved].hidden = true;
+        CHECK(join("new", "longpassword") && on(moved) && !wifi_mgr_joined_ap_broadcasts());
         printf("PASS broadcasts\n");
     } else if (!strcmp(which, "owe_shadow")) {
         // An OWE AP never hides an AP that asks for a password under the same

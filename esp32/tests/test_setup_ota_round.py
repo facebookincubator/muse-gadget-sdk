@@ -50,6 +50,7 @@ FUNCTIONS = (
     "static bool save_setup_wifi(",
     "static void commit_setup_wifi(",
     "static void give_back_trial(",
+    "static wifi_known_auth_t owe_kept(",
     "static wifi_known_auth_t joined_kind(",
     "static bool put_back_setup_wifi(",
     "static bool start_wifi_join_ota_if_requested(",

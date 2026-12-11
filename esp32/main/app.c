@@ -646,6 +646,14 @@ static int find_saved_network(const wifi_known_list_t *list, const char *ssid) {
     return -1;
 }
 
+// A network sent with no password and no kind is what the scan shows it as
+// (one an access point by its name asks a password of, or none heard, is
+// refused: protocols/README.md), but one saved as OWE stays OWE where the scan
+// shows it open: never joined or saved as open.
+static wifi_known_auth_t owe_kept(wifi_known_auth_t saved, wifi_known_auth_t heard) {
+    return saved == WIFI_KNOWN_AUTH_OWE && heard == WIFI_KNOWN_AUTH_OPEN ? WIFI_KNOWN_AUTH_OWE : heard;
+}
+
 // The kind a network just joined is saved as, raising the connection in use
 // with it: one joined with a password at an access point that speaks WPA3
 // alone, which the scans (a picker's, the join's own) heard asking for a
@@ -2815,8 +2823,9 @@ static void on_provision(const char *ssid, const char *password,
     // scan doesn't show open (a join without one takes an open access point
     // named like a secured network too): not joined, and the phone hears why.
     // A network saved as secured, or OWE, stays so: one sent with no password
-    // and no kind is refused (OWE: joined as OWE), not joined as whatever open
-    // access point has its name; with a password, one saved as WPA3, or whose
+    // and no kind is refused (OWE: joined as OWE, unless an access point by its
+    // name asks for a password, as for any network), not joined as whatever
+    // open access point has its name; with a password, one saved as WPA3, or whose
     // access points the scan list shows all speak WPA3 alone, is WPA3 (the app
     // names the kind to change it). Saved networks that can't be read can't
     // say: nothing is joined.
@@ -2830,8 +2839,8 @@ static void on_provision(const char *ssid, const char *password,
     wifi_known_auth_t kind = auth != WIFI_KNOWN_AUTH_UNKNOWN ? auth
                              : *password ? (saved == WIFI_KNOWN_AUTH_SAE || wifi_mgr_heard_network_auth(ssid, true) == WIFI_KNOWN_AUTH_SAE
                                                 ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
-                             : saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE || saved == WIFI_KNOWN_AUTH_OWE ? saved
-                             : wifi_mgr_network_auth(ssid);
+                             : saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE ? saved
+                             : owe_kept(saved, wifi_mgr_network_auth(ssid));
     if (!wifi_known_auth_fits(kind, password) || !wifi_mgr_joins(kind)) {
         ESP_LOGW(TAG, "%s: not joining it", kind == WIFI_KNOWN_AUTH_UNKNOWN ? "no network by that name heard"
                                             : !wifi_mgr_joins(kind) ? "this build can't join that kind of network"
