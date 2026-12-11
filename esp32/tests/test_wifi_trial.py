@@ -926,6 +926,9 @@ class WifiTrialTest(unittest.TestCase):
         fetch = run.index('operation_gate_take(portMAX_DELAY, "boot VM connect")')
         decided = run.find("wifi_trial_tick();", join)
         self.assertTrue(join < decided < fetch, "the trial's decision between the boot's join and its VM fetch")
+        # A revert there leaves the network: no VM fetch offline after it.
+        still = run.find("wifi_joined = wifi_mgr_is_connected();", decided)
+        self.assertTrue(decided < still < fetch, "the join counted again after the decision, before the fetch")
 
     def test_a_resetup_cut_short_puts_the_networks_back(self) -> None:
         compiler = shlex.split(os.environ.get("CC", "cc"))

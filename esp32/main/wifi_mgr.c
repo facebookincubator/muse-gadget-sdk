@@ -1091,6 +1091,31 @@ typedef struct {
     uint8_t kinds;
 } scan_heard_t;
 
+// The auth mode a listed network's entry takes from kinds heard (the
+// strongest: secured over OWE over open), for heard_into_cache().
+static uint8_t heard_authmode(uint8_t kinds) {
+    return kinds & HEARD_WPA2 ? WIFI_AUTH_WPA2_PSK : kinds & HEARD_OTHER ? WIFI_AUTH_WEP
+           : kinds & HEARD_WPA3 ? WIFI_AUTH_WPA3_PSK : kinds & HEARD_OWE ? WIFI_AUTH_OWE : WIFI_AUTH_OPEN;
+}
+
+// What a scan naming no network heard of the networks already in the cached
+// scan list, the scan's own list's cap or not: into their entries as the scan
+// completes, before what scans heard makes room for others (a refresh's merge
+// sees only the networks the scan lists). Every kind heard; secured stays
+// secured, and one heard asking for a password now does.
+static void heard_into_cache(const scan_heard_t *heard, int n_heard) {
+    xSemaphoreTake(s_cache_mutex, portMAX_DELAY);
+    for (int j = 0; j < s_cache_count; j++) {
+        for (int i = 0; i < n_heard; i++) {
+            if (strcmp(heard[i].ssid, s_cache[j].ssid) != 0) continue;
+            s_cache[j].kinds |= heard[i].kinds;
+            uint8_t mode = heard_authmode(heard[i].kinds);
+            if (auth_rank(mode) > auth_rank(s_cache[j].auth_mode)) s_cache[j].auth_mode = mode;
+        }
+    }
+    xSemaphoreGive(s_cache_mutex);
+}
+
 static void scan_heard_add(scan_heard_t *h, int *n, const char *ssid, uint8_t bit) {
     for (int i = 0; i < *n; i++) {
         if (strcmp(h[i].ssid, ssid) == 0) {
@@ -1382,6 +1407,7 @@ int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max_entries, uint8_t chann
         }
         portEXIT_CRITICAL(&s_bssid_lock);
     }
+    if (!target_ssid) heard_into_cache(heard, n_heard);
     for (int pass = 0; pass < 3; pass++) {
         for (int i = 0; i < n_heard; i++) {
             bool listed = false;
@@ -1560,16 +1586,6 @@ int wifi_mgr_scan_and_merge_cache(void) {
         if (!merged && s_cache_count < MAX_CACHED_SCANS) {
             s_cache[s_cache_count++] = fresh[i];
         }
-    }
-    // Every kind this scan heard of a network already listed, the fresh list's
-    // cap or not (what scans heard holds them all, just now): a listed
-    // network's entry never misses a kind its refresh heard.
-    for (int j = 0; j < s_cache_count; j++) {
-        portENTER_CRITICAL(&s_bssid_lock);
-        for (int i = 0; i < s_heard_count; i++) {
-            if (strcmp(s_heard[i].ssid, s_cache[j].ssid) == 0) s_cache[j].kinds |= s_heard[i].kinds;
-        }
-        portEXIT_CRITICAL(&s_bssid_lock);
     }
     int total = s_cache_count;
     xSemaphoreGive(s_cache_mutex);

@@ -6073,8 +6073,11 @@ void app_run(void) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_glue_start();
     // A setup committed but cut short before the last owner's clips went:
-    // they go now, before Bluetooth starts.
-    if (config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND && mg_glue_queue_forget("setup commit cut short")) {
+    // they go now, before Bluetooth starts. Only once it's known committed
+    // (its journal closed): with one open, or unread, the mark may be a
+    // setup's that never committed, and the clips its owner's still.
+    if (!rolled_back && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
+        && mg_glue_queue_forget("setup commit cut short")) {
         (void)config_erase_key("mg_q_forget");
     }
 #endif
@@ -6507,6 +6510,16 @@ void app_run(void) {
             atomic_store(&s_background_join, false);
             operation_gate_give();
         }
+        // The trial's decision before anything goes over the network: a
+        // network on trial past its budget (joins across restarts that never
+        // got an answer, a restart in the VM fetch below among them) goes
+        // now, never kept by restarting before the heartbeat's first tick. A
+        // revert leaves it: then as for no join (no VM fetch offline; the
+        // keeper joins the saved ones again).
+        if (wifi_joined) {
+            wifi_trial_tick();
+            wifi_joined = wifi_mgr_is_connected();
+        }
         if (wifi_joined) {
             ui_set_wifi(joined);
             ui_set_status("wifi_connected");
@@ -6514,11 +6527,6 @@ void app_run(void) {
             if (!ovr_ssid[0]) {
                 persist_connected_wifi_channel();
             }
-            // The trial's decision before the VM fetch: a network on trial
-            // past its budget (joins across restarts that never got an
-            // answer, a restart in this very fetch among them) goes now,
-            // never kept by restarting before the heartbeat's first tick.
-            wifi_trial_tick();
             if (config_is_provisioned()) {
                 ESP_LOGI(TAG, "found device credentials in NVS, fetching leased VM");
                 bool connected = false;

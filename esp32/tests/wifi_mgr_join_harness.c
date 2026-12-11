@@ -1093,6 +1093,31 @@ int main(int argc, char **argv) {
         }
         CHECK(wifi_mgr_scan(seen, 8, 0, NULL) > 0);   // 200 other networks heard since
         CHECK(wifi_mgr_heard_network_auth("mix", true) == WIFI_KNOWN_AUTH_PSK);
+        // The same with the refresh itself hearing more networks than what
+        // scans heard holds (its WPA2 AP heard first, made room for before
+        // the refresh merges): into the list as the scan completes.
+        s_nap = 0;
+        add_ap("mix", 40, -40, WIFI_AUTH_WPA3_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_cache() == 1);
+        s_nap = 0;
+        add_ap("mix", 41, -95, WIFI_AUTH_WPA2_PSK, "longpassword");   // read first, the weakest
+        for (int k = 0; k < 200; k++) {
+            add_ap(flood[k], (uint8_t)k, (int8_t)(-30 - k % 60), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
+        CHECK(wifi_mgr_heard_network_auth("mix", true) == WIFI_KNOWN_AUTH_PSK);
+        // One listed open whose refresh hears its secured AP past the cap:
+        // the list says it asks for a password (the phone's secure).
+        s_nap = 0;
+        add_ap("cafe", 50, -40, WIFI_AUTH_OPEN, NULL);
+        CHECK(wifi_mgr_scan_and_cache() == 1 && cached_auth("cafe") == WIFI_AUTH_OPEN);
+        s_nap = 0;
+        for (int k = 0; k < 25; k++) {
+            add_ap(crowd[k], (uint8_t)(140 + k), (int8_t)(-20 - k), WIFI_AUTH_WPA2_PSK, "longpassword");
+        }
+        add_ap("cafe", 51, -90, WIFI_AUTH_WPA2_PSK, "longpassword");
+        CHECK(wifi_mgr_scan_and_merge_cache() >= 1);
+        CHECK(cached_auth("cafe") == WIFI_AUTH_WPA2_PSK);
         printf("PASS cached_kinds\n");
     } else if (!strcmp(which, "records_bound")) {
         // A count past what any driver holds (a coprocessor's word for it):

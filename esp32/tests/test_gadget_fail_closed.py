@@ -279,6 +279,9 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
         self.assertLess(rc.index("put_back_cut_resetup_wifi("), rc.index("config_reprovision_recover()"))
         self.assertIn("if (owner_wipe && !rolled_back) {", run)
+        # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
+        # left by a setup that never committed, with recovery pending, never erases the current owner's.
+        self.assertIn('if (!rolled_back && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND', run)
         # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
         due = run[run.index("if (owner_wipe && !rolled_back) {"):]
         self.assertLess(due.index("s_owner_wipe_due = true;"), due.index("owner_wipe_replay();"))
