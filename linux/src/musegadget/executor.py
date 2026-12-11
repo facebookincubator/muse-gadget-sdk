@@ -500,8 +500,8 @@ class Executor:
         of it) and those the child found the filesystem takes for it;
         possibly published, not knowing what the filesystem took it for, the
         same path's and those of the same name in any case, in the same
-        directory (in any one when even that is unknown). ``keep``: the key
-        of the write that is still going on."""
+        directory (through the same spelling of it when even that is
+        unknown). ``keep``: the key of the write that is still going on."""
         name = os.path.basename(path)
         parent = record.get("parent") if record is not None else None
         with self._table:
@@ -514,7 +514,8 @@ class Executor:
             else:
                 keys = [k for k, u in self._uploads.items()
                         if k == key or (fileops.caseless(os.path.basename(u["path"])) == fileops.caseless(name)
-                                        and (record is None or u.get("parent") == parent))]
+                                        and (u.get("parent") == parent if record is not None
+                                             else os.path.dirname(u["path"]) == os.path.dirname(path)))]
             # Removed through this path's directory when it is theirs (as the child found it).
             gone = [{**self._uploads.pop(k), **({"path": path} if record is not None else {})}
                     for k in keys if k != keep]

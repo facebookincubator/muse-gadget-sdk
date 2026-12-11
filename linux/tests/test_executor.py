@@ -646,6 +646,26 @@ def test_a_one_chunk_replacement_that_died_unheard_retires_the_old_write(ex, tmp
     assert not late["ok"] and target.read_bytes() == b"NEW"
 
 
+def test_a_one_chunk_write_that_died_unheard_leaves_another_directory_s_upload(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    (tmp_path / "local").mkdir()
+    (tmp_path / "card").mkdir()
+    assert ex.run("file.write", chunk(tmp_path / "local" / "index.json", b"o"))["ok"]   # going on
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            raise subprocess.TimeoutExpired("write", 60)
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(tmp_path / "card" / "index.json", b"NEW", final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    going_on = ex.run("file.write", chunk(tmp_path / "local" / "index.json", b"ld", offset=1, final=True))
+    assert going_on["ok"] and (tmp_path / "local" / "index.json").read_bytes() == b"old"
+
+
 def test_a_name_the_child_couldn_t_remove_after_publishing_is_removed(ex, tmp_path, monkeypatch):
     target = tmp_path / "f"
     real = ex.file_op
@@ -682,27 +702,6 @@ def test_a_first_chunk_waits_out_a_cleanup_backlog(ex, tmp_path, monkeypatch):
     unhung.set()
     removed(ex)
     assert ex.run("file.write", chunk(tmp_path / "g"))["ok"]
-
-
-def test_an_unheard_replacement_through_another_spelling_retires_the_old_write(ex, tmp_path, monkeypatch):
-    import subprocess
-
-    real_dir = tmp_path / "real"
-    real_dir.mkdir()
-    (tmp_path / "alias").symlink_to(real_dir)
-    assert ex.run("file.write", chunk(tmp_path / "alias" / "f", b"o"))["ok"]   # an older write, unfinished
-    real = ex.file_op
-
-    def died_unheard(op, params, *args, **kwargs):
-        result = real(op, params, *args, **kwargs)
-        if op == "write" and params.get("final") and not params.get("offset"):
-            raise subprocess.TimeoutExpired("write", 60)   # published, then killed before its reply
-        return result
-    monkeypatch.setattr(ex, "file_op", died_unheard)
-    assert not ex.run("file.write", chunk(real_dir / "f", b"NEW", final=True))["ok"]
-    monkeypatch.setattr(ex, "file_op", real)
-    late = ex.run("file.write", chunk(tmp_path / "alias" / "f", b"ld", offset=1, final=True))
-    assert not late["ok"] and (real_dir / "f").read_bytes() == b"NEW"
 
 
 def test_a_replacement_that_can_t_tell_whether_it_published_retires_the_old_write(ex, tmp_path, monkeypatch):

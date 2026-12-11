@@ -1521,6 +1521,39 @@ def test_a_failed_rename_after_a_backup_linked_the_file_leaves_the_backup_whole(
     assert target.read_bytes() == b"old" and not leftovers(tmp_path)
 
 
+@pytest.mark.parametrize("where", ["private", "shared"])
+def test_a_create_whose_reply_is_lost_leaves_no_staging_entry(tmp_path, monkeypatch, where):
+    # A network file system makes the file (or the write's subdirectory) and
+    # then reports ETIMEDOUT.
+    target_dir = tmp_path if where == "private" else shared(tmp_path / "drop", 0o777)
+    real_open, real_mkdir = os.open, os.mkdir
+
+    def made_then_lost(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if str(path).startswith(".musegadget-") and flags & os.O_CREAT:
+            os.close(fd)
+            raise TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+        return fd
+
+    def mkdir_then_lost(path, *args, **kwargs):
+        real_mkdir(path, *args, **kwargs)
+        if str(path).startswith(".musegadget-"):
+            raise TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+    monkeypatch.setattr(fileops.os, "open", made_then_lost)
+    monkeypatch.setattr(fileops.os, "mkdir", mkdir_then_lost)
+    with pytest.raises(OSError):
+        fileops.write(request_for(target_dir / "out"))
+    assert not leftovers(target_dir)
+
+
+def test_a_name_too_long_for_the_file_system_is_refused_once(tmp_path, service):
+    target = tmp_path / ("n" * 256)
+    service.send(request_for(target, final=False))
+    with pytest.raises(fileops.FileOpError, match="too long") as raised:
+        service.send(request_for(target, offset=8))
+    assert not isinstance(raised.value, fileops.NotWritten) and not leftovers(tmp_path)
+
+
 def test_the_alias_check_never_looks_up_a_name_that_can_t_be_this_one_s(tmp_path, monkeypatch):
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
     real_stat, looked = os.stat, []

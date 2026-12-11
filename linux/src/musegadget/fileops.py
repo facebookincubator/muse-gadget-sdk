@@ -223,7 +223,14 @@ def _start(parent: int, info, name: str) -> tuple:
         except OSError as exc:
             raise FileOpError(f"the target directory is shared and its default ACL couldn't be read "
                               f"({type(exc).__name__})") from None
-        os.mkdir(name, 0o700, dir_fd=parent)
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            raise
+        except OSError:   # it may have been made all the same (a lost reply): the random name is only ours
+            with contextlib.suppress(OSError):
+                os.rmdir(name, dir_fd=parent)
+            raise
         directory = -1
         try:
             directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -271,6 +278,9 @@ def _start(parent: int, info, name: str) -> tuple:
             except OSError:
                 removed = False
             os.close(fd)
+        elif not isinstance(exc, FileExistsError):   # it may have been made all the same (a lost reply)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=directory)
         if sub:
             try:
                 _rmdir(parent, sub, _identity(os.fstat(directory)))
@@ -568,6 +578,8 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         # back to owner-only.
         os.fchmod(fd, mode)
     except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:   # it never fits: refused for good, not sent again
+            raise FileOpError("the file name is too long") from None
         _roll_back(directory, record, offset, exc, held)
     try:
         _publish(request, parent, directory, tail, record["name"], fd)
