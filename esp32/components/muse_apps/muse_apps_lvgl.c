@@ -444,15 +444,21 @@ static const char *grow_text(lv_obj_t *o)
     return NULL;
 }
 
-/* add: the text, or the character (lv_textarea_add_char's c). A dropdown's
- * new option comes with a newline. */
+/* add: the text, or the character (lv_textarea_add_char's c), counted as
+ * LVGL takes it: a text area keeps what its max length and accepted
+ * characters let in. A dropdown's new option comes with a newline. */
 static bool grows_too_far(lv_obj_t *o, const char *add, uint32_t c)
 {
     const char *now = grow_text(o);
     char ch[5] = {0};
     memcpy(ch, &c, 4);
-    bool newline = lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o);   /* not the first */
-    return (now ? strlen(now) : 0) + strlen(add ? add : ch) + newline > MAX_TEXT;
+    size_t n, chars, last;
+    if (lv_obj_has_class(o, &lv_textarea_class)) {
+        n = add ? muse_apps_text_takes(o, add, &chars, &last, false) : muse_apps_text_char_takes(o, ch, &chars);
+    } else {
+        n = strlen(add ? add : ch) + (lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o));
+    }
+    return (now ? strlen(now) : 0) + n > MAX_TEXT;
 }
 
 /* The flag a dedicated setter sets or clears (its bool), or 0. */

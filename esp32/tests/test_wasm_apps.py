@@ -187,6 +187,8 @@ class WasmAppsTest(unittest.TestCase):
                                 "GADGET_EXPORT(on_start) void on_start(void) { my_log(1, 2); }\n", "the API's is"),
             "no on_start": ('GADGET_MANIFEST("{\\"api\\":\\"1.0\\",\\"name\\":\\"t\\"}");\n'
                             "GADGET_EXPORT(on_frame) void on_frame(int32_t t) { (void)t; }\n", "exports no on_start"),
+            "int on_start": ('GADGET_MANIFEST("{\\"api\\":\\"1.0\\",\\"name\\":\\"t\\"}");\n'
+                             "GADGET_EXPORT(on_start) int on_start(void) { return 1; }\n", "the gadget calls it as"),
             "another major API": ('GADGET_MANIFEST("{\\"api\\":\\"2.0\\",\\"name\\":\\"t\\"}");\n'
                                   "GADGET_EXPORT(on_start) void on_start(void) {}\n", "asks for API 2.0"),
             "bad name": ('GADGET_MANIFEST("{\\"api\\":\\"1.0\\",\\"name\\":\\"My App\\"}");\n'
@@ -233,7 +235,7 @@ class WasmAppsTest(unittest.TestCase):
                     r = build(path, "-o", out)
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertNotIn("warning", r.stderr)
-                    imports, _, customs = read_module(out.read_bytes())
+                    imports, _, customs, _ = read_module(out.read_bytes())
                     manifest = json.loads(customs["gadget.manifest"].rstrip(b"\0"))
                     required_api = tuple(map(int, manifest["api"].split(".")))
                     served_api = tuple(map(int, capabilities()["api"].split(".")))
@@ -543,6 +545,65 @@ class WasmAppsTest(unittest.TestCase):
         for call in ["callback_is(on_start, 0)", "callback_is(init, 0)", "callback_is(s_app.on_frame, 1)",
                      "callback_is(s_app.on_event, 3)", "callback_is(s_app.on_stop, 1)"]:
             self.assertLess(run.index(call), run.index("muse_app_view_open(&cbs)"), call)
+
+    def test_build_checks_callbacks_as_the_gadget_does(self):
+        """build.py refuses the callback signatures, start function and exports the loader refuses, and
+        holds the same contract: callback_is's parameter counts, api.json's exports."""
+        sys.path.insert(0, str(APPS))
+        try:
+            import build
+        finally:
+            sys.path.remove(str(APPS))
+        apps = read("components/muse_apps/muse_apps.c")
+        run = function(apps, "static void run(")
+        names = {"on_start": "on_start", "_initialize": "init"}
+        for name, params in build.CALLBACKS.items():
+            self.assertIn("callback_is(%s, %d)" % (names.get(name, "s_app." + name), len(params)), run)
+            self.assertEqual(params, "i" * len(params), name)
+        api = json.loads((APPS / "api" / "api.json").read_text())
+        self.assertEqual({e["name"]: "i" * len(e["args"]) for e in api["exports"]},
+                         {n: p for n, p in build.CALLBACKS.items() if n != "_initialize"})
+        itself = function(apps, "static const char *runs_itself(")
+        for name in build.RUNS_ITSELF:
+            self.assertIn('"%s"' % name, itself)
+
+        def module(funcs, exports, start=None):
+            """A module of funcs (params, results as "i"s), exporting (name, index) pairs."""
+            def vec(items):
+                return bytes([len(items)]) + b"".join(items)
+            def section(sid, body):
+                return bytes([sid, len(body)]) + body
+            types = vec([b"\x60" + vec([b"\x7f"] * len(p)) + vec([b"\x7f"] * len(r)) for p, r in funcs])
+            body = [vec([]) + (b"\x41\x00" * len(r)) + b"\x0b" for _, r in funcs]
+            out = b"\0asm\x01\0\0\0" + section(1, types) + section(3, vec([bytes([i]) for i in range(len(funcs))]))
+            out += section(7, vec([vec([bytes([c]) for c in n.encode()]) + bytes([0, i]) for n, i in exports]))
+            if start is not None:
+                out += section(8, bytes([start]))
+            return out + section(10, vec([bytes([len(b)]) + b for b in body]))
+
+        api = build.Api()
+        cases = {
+            "int on_start(void)": (module([("", "i")], [("on_start", 0)]), "exports on_start as ()i"),
+            "on_frame(void)": (module([("", ""), ("", "")], [("on_start", 0), ("on_frame", 1)]),
+                               "void on_frame(int32_t)"),
+            "on_event with two": (module([("", ""), ("ii", "")], [("on_start", 0), ("on_event", 1)]),
+                                  "void on_event(int32_t, int32_t, int32_t)"),
+            "int _initialize(void)": (module([("", ""), ("", "i")], [("on_start", 0), ("_initialize", 1)]),
+                                      "exports _initialize as ()i"),
+            "a start function": (module([("", "")], [("on_start", 0)], start=0), "has a start function"),
+            "__wasm_call_ctors": (module([("", "")], [("on_start", 0), ("__wasm_call_ctors", 0)]),
+                                  "has __wasm_call_ctors"),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.wasm"
+            for what, (data, message) in cases.items():
+                with self.subTest(what):
+                    path.write_bytes(data)
+                    errors, _ = build.check(str(path), api)
+                    self.assertTrue(any(message in e for e in errors), errors)
+            path.write_bytes(module([("", ""), ("i", ""), ("iii", ""), ("i", "")],
+                                    [("on_start", 0), ("on_frame", 1), ("on_event", 2), ("on_stop", 3)]))
+            self.assertEqual(build.check(str(path), api)[0], [])
 
     def test_nothing_runs_before_the_instruction_limit(self):
         """A start function, __post_instantiate or __wasm_call_ctors would run

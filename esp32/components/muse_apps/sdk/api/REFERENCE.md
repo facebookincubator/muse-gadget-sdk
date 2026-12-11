@@ -250,7 +250,7 @@ int32_t ui_set(int32_t obj, int32_t prop, int32_t value);
 Sets a property that isn't text.
 
 - `prop`: A P_ constant.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`, `ERR_NO_MEMORY`
 - WAMR signature: `(iii)i`
 
 #### `ui_get`
@@ -294,10 +294,10 @@ Reads a text property, such as what was typed into a text area.
 int32_t ui_on(int32_t obj, int32_t events);
 ```
 
-Chooses which events of this object come to on_event as EV_UI. Replaces the earlier choice.
+Chooses which events of this object come to on_event as EV_UI. Replaces the earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice stays.
 
 - `events`: UI_ bits, 0 for none.
-- Errors: `ERR_HANDLE`
+- Errors: `ERR_HANDLE`, `ERR_NO_MEMORY`
 - WAMR signature: `(ii)i`
 
 #### `ui_align`
@@ -307,7 +307,7 @@ int32_t ui_align(int32_t obj, int32_t align, int32_t dx, int32_t dy);
 ```
 
 Places an object in its parent, offset by dx, dy.
-- Errors: `ERR_HANDLE`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiii)i`
 
 #### `ui_align_to`
@@ -320,7 +320,7 @@ Places an object relative to another, once (it doesn't follow base later).
 
 - `base`: Another object.
 - `align`: ALIGN_OUT_ puts it outside base.
-- Errors: `ERR_HANDLE`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiiii)i`
 
 #### `ui_set_parent`
@@ -345,7 +345,7 @@ Lays out the object's children in a grid. Sizes are space-separated: pixels, "au
 
 - `columns`: Column sizes.
 - `rows`: Row sizes.
-- Errors: `ERR_HANDLE`, `ERR_ARG`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_NO_MEMORY`
 - WAMR signature: `(i$$)i`
 
 #### `ui_grid_cell`
@@ -399,6 +399,7 @@ int32_t ui_navigation(int32_t on);
 ```
 
 On boards without touch: buttons and the knob move focus between the app's buttons, sliders and other inputs (UP and DOWN, or the knob), ENTER presses or edits, BACK sends UI_CANCEL. Buttons it uses don't come as EV_BUTTON while it's on.
+- Errors: `ERR_NO_MEMORY`, `ERR_UNSUPPORTED`
 - WAMR signature: `(i)i`
 
 #### `ui_text_width`
@@ -409,6 +410,7 @@ int32_t ui_text_width(int32_t font, const char *text);
 
 How wide a line of text is.
 - Returns: Pixels.
+- Errors: `ERR_ARG`
 - WAMR signature: `(i$)i`
 
 #### `ui_text_height`
@@ -421,6 +423,7 @@ How tall text is, wrapped at width.
 
 - `width`: Wrap width.
 - Returns: Pixels.
+- Errors: `ERR_ARG`
 - WAMR signature: `(ii$)i`
 
 #### `ui_span`
@@ -461,7 +464,7 @@ Loads a PNG or JPEG into an image object, from the VM or from the gadget's own f
 
 - `obj`: An image object.
 - `path`: In the app's folder on the VM, or from "/" on the gadget (files.gadget).
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_OFFLINE`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_OFFLINE`, `ERR_NO_MEMORY`
 - WAMR signature: `(i$)i`
 
 #### `ui_image_set`
@@ -487,7 +490,7 @@ Sets a line's points.
 
 - `obj`: A line object.
 - `xy`: int32_t x, y pairs.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_TOO_LARGE`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_TOO_LARGE`, `ERR_NO_MEMORY`
 - WAMR signature: `(i*~)i`
 
 #### `ui_chart_series`
@@ -540,7 +543,7 @@ int32_t ui_table_column_width(int32_t table, int32_t col, int32_t width);
 ```
 
 
-- Errors: `ERR_HANDLE`, `ERR_ARG`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_NO_MEMORY`
 - WAMR signature: `(iii)i`
 
 #### `ui_scale_needle`
@@ -553,7 +556,7 @@ Points a line at a value on a round scale.
 
 - `line`: A line object, child of the scale.
 - `length`: Pixels from the centre.
-- Errors: `ERR_HANDLE`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_BUSY`
 - WAMR signature: `(iiii)i`
 
 ### Styles
@@ -618,11 +621,11 @@ Animating a property to a value.
 int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 ```
 
-Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on. A new animation of the same property replaces the old one.
+Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A new animation of the same property replaces the old one.
 
 - `prop`: A property that isn't text.
 - `easing`: An EASE_ plus ANIM_ flags.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`, `ERR_NO_MEMORY`
 - WAMR signature: `(iiiii)i`
 
 #### `ui_animate_stop`
@@ -1266,7 +1269,7 @@ A device with one of these names has exactly these fields, actions and events, s
 - **chat_event**: `CHAT_MESSAGE`, `CHAT_TEXT`, `CHAT_DONE`, `CHAT_BUSY`, `CHAT_CONNECTED`. What changed in the chat (EV_CHAT's a).
 - **chat_info**: `CHAT_INFO_ROLE`, `CHAT_INFO_LENGTH`, `CHAT_INFO_DONE`, `CHAT_INFO_TRUNCATED`. What chat_info reports about a message.
 - **chat_role**: `ROLE_USER`, `ROLE_MUSE`, `ROLE_APP`. Who wrote a message.
-- **ui_event**: `UI_CLICKED`, `UI_PRESSED`, `UI_RELEASED`, `UI_LONG_PRESSED`, `UI_VALUE_CHANGED`, `UI_FOCUSED`, `UI_DEFOCUSED`, `UI_READY`, `UI_CANCEL`, `UI_SCROLL_END`, `UI_ANIM_DONE`, `UI_LOADED`, `UI_LOAD_FAILED`. Object events, as bits for ui_on; EV_UI's b holds one.
+- **ui_event**: `UI_CLICKED`, `UI_PRESSED`, `UI_RELEASED`, `UI_LONG_PRESSED`, `UI_VALUE_CHANGED`, `UI_FOCUSED`, `UI_DEFOCUSED`, `UI_READY`, `UI_CANCEL`, `UI_SCROLL_END`, `UI_ANIM_DONE`, `UI_LOADED`, `UI_LOAD_FAILED`, `UI_ANIM_FAILED`. Object events, as bits for ui_on; EV_UI's b holds one.
 - **part**: `PART_MAIN`, `PART_SCROLLBAR`, `PART_INDICATOR`, `PART_KNOB`, `PART_SELECTED`, `PART_ITEMS`, `PART_CURSOR`. Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
 - **state**: `STATE_DEFAULT`, `STATE_CHECKED`, `STATE_FOCUSED`, `STATE_PRESSED`, `STATE_DISABLED`, `STATE_EDITED`. States, for ui_style and ui_style_add.
 - **align**: `ALIGN_DEFAULT`, `ALIGN_TOP_LEFT`, `ALIGN_TOP_MID`, `ALIGN_TOP_RIGHT`, `ALIGN_BOTTOM_LEFT`, `ALIGN_BOTTOM_MID`, `ALIGN_BOTTOM_RIGHT`, `ALIGN_LEFT_MID`, `ALIGN_RIGHT_MID`, `ALIGN_CENTER`, `ALIGN_OUT_TOP_LEFT`, `ALIGN_OUT_TOP_MID`, `ALIGN_OUT_TOP_RIGHT`, `ALIGN_OUT_BOTTOM_LEFT`, `ALIGN_OUT_BOTTOM_MID`, `ALIGN_OUT_BOTTOM_RIGHT`, `ALIGN_OUT_LEFT_TOP`, `ALIGN_OUT_LEFT_MID`, `ALIGN_OUT_LEFT_BOTTOM`, `ALIGN_OUT_RIGHT_TOP`, `ALIGN_OUT_RIGHT_MID`, `ALIGN_OUT_RIGHT_BOTTOM`. Where to put an object, as in LVGL.

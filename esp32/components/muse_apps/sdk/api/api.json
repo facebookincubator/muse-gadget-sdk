@@ -429,7 +429,7 @@
       "group": "ui",
       "args": [["obj", "handle", ""], ["prop", "prop", "A P_ constant."], ["value", "int", ""]],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "UNSUPPORTED"],
+      "errors": ["HANDLE", "ARG", "UNSUPPORTED", "NO_MEMORY"],
       "doc": "Sets a property that isn't text."
     },
     {
@@ -468,15 +468,15 @@
       "group": "ui",
       "args": [["obj", "handle", ""], ["events", "ui_event", "UI_ bits, 0 for none."]],
       "ret": ["result", ""],
-      "errors": ["HANDLE"],
-      "doc": "Chooses which events of this object come to on_event as EV_UI. Replaces the earlier choice."
+      "errors": ["HANDLE", "NO_MEMORY"],
+      "doc": "Chooses which events of this object come to on_event as EV_UI. Replaces the earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice stays."
     },
     {
       "name": "ui_align",
       "group": "ui",
       "args": [["obj", "handle", ""], ["align", "align", ""], ["dx", "int", ""], ["dy", "int", ""]],
       "ret": ["result", ""],
-      "errors": ["HANDLE"],
+      "errors": ["HANDLE", "ARG", "UNSUPPORTED"],
       "doc": "Places an object in its parent, offset by dx, dy."
     },
     {
@@ -490,7 +490,7 @@
         ["dy", "int", ""]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE"],
+      "errors": ["HANDLE", "ARG", "UNSUPPORTED"],
       "doc": "Places an object relative to another, once (it doesn't follow base later)."
     },
     {
@@ -509,7 +509,7 @@
       "group": "ui",
       "args": [["obj", "handle", ""], ["columns", "str", "Column sizes."], ["rows", "str", "Row sizes."]],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG"],
+      "errors": ["HANDLE", "ARG", "NO_MEMORY"],
       "doc": "Lays out the object's children in a grid. Sizes are space-separated: pixels, \"auto\" (fits the content) or \"Nfr\" (N shares of what's left), up to 8 each: ui_grid(obj, \"1fr 1fr 1fr\", \"auto 1fr\"). Place children with ui_grid_cell."
     },
     {
@@ -559,20 +559,23 @@
       "group": "ui",
       "args": [["on", "bool", ""]],
       "ret": ["result", ""],
+      "errors": ["NO_MEMORY", "UNSUPPORTED"],
       "doc": "On boards without touch: buttons and the knob move focus between the app's buttons, sliders and other inputs (UP and DOWN, or the knob), ENTER presses or edits, BACK sends UI_CANCEL. Buttons it uses don't come as EV_BUTTON while it's on."
     },
     {
       "name": "ui_text_width",
       "group": "ui",
       "args": [["font", "font", ""], ["text", "str", ""]],
-      "ret": ["int", "Pixels."],
+      "ret": ["result", "Pixels."],
+      "errors": ["ARG"],
       "doc": "How wide a line of text is."
     },
     {
       "name": "ui_text_height",
       "group": "ui",
       "args": [["font", "font", ""], ["width", "int", "Wrap width."], ["text", "str", ""]],
-      "ret": ["int", "Pixels."],
+      "ret": ["result", "Pixels."],
+      "errors": ["ARG"],
       "doc": "How tall text is, wrapped at width."
     },
     {
@@ -606,7 +609,7 @@
         ]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT", "OFFLINE"],
+      "errors": ["HANDLE", "ARG", "LIMIT", "OFFLINE", "NO_MEMORY"],
       "doc": "Loads a PNG or JPEG into an image object, from the VM or from the gadget's own files (which work offline). EV_UI with UI_LOADED or UI_LOAD_FAILED says when it's done. The decoded image counts against the budget."
     },
     {
@@ -622,7 +625,7 @@
       "group": "ui",
       "args": [["obj", "handle", "A line object."], ["xy", "bytes", "int32_t x, y pairs."]],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "TOO_LARGE"],
+      "errors": ["HANDLE", "ARG", "TOO_LARGE", "NO_MEMORY"],
       "doc": "Sets a line's points."
     },
     {
@@ -666,7 +669,7 @@
       "group": "ui",
       "args": [["table", "handle", ""], ["col", "int", ""], ["width", "int", ""]],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG"],
+      "errors": ["HANDLE", "ARG", "NO_MEMORY"],
       "doc": ""
     },
     {
@@ -679,7 +682,7 @@
         ["value", "int", ""]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE"],
+      "errors": ["HANDLE", "ARG", "BUSY"],
       "doc": "Points a line at a value on a round scale."
     },
     {
@@ -734,8 +737,8 @@
         ["easing", "int", "An EASE_ plus ANIM_ flags."]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED"],
-      "doc": "Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on. A new animation of the same property replaces the old one."
+      "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED", "NO_MEMORY"],
+      "doc": "Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on; if a step can't be set (past the memory budget, say), the animation stops there and UI_ANIM_FAILED follows instead. A new animation of the same property replaces the old one."
     },
     {
       "name": "ui_animate_stop",
@@ -1134,7 +1137,8 @@
         ["SCROLL_END", 512, "Scrolling stopped."],
         ["ANIM_DONE", 1024, "An animation on the object finished."],
         ["LOADED", 2048, "ui_image_load finished. Sent without ui_on."],
-        ["LOAD_FAILED", 4096, "ui_image_load failed; the log says why. Sent without ui_on."]
+        ["LOAD_FAILED", 4096, "ui_image_load failed; the log says why. Sent without ui_on."],
+        ["ANIM_FAILED", 8192, "An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on."]
       ]
     },
     {

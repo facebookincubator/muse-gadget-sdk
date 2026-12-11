@@ -33,7 +33,9 @@ any, runs before on_start).
 
 Then it checks the module as the gadget will, and deletes it if the gadget would
 refuse it: an import from any module but "gadget", or one the API doesn't have or
-with another signature; no on_start export; a manifest (GADGET_MANIFEST) that
+with another signature; no on_start export, or a callback (on_start, on_frame,
+on_event, on_stop, _initialize) with another signature; a start function,
+__post_instantiate or __wasm_call_ctors; a manifest (GADGET_MANIFEST) that
 isn't JSON or has a wrong api or name; more than 256 KB. It warns when there's no
 manifest (the app then gets no permissions and no devices) and when the app calls
 something whose permission the manifest doesn't ask for.
@@ -71,6 +73,12 @@ FEATURES = ["-mcpu=mvp", "-mbulk-memory", "-msign-ext", "-mmutable-globals", "-m
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 LIST_MAX, ENTRY_MAX = 16, 31   # a manifest's requires or uses: entries, characters each
 VALTYPES = {0x7F: "i", 0x7E: "I", 0x7D: "f", 0x7C: "F"}
+# The callbacks the gadget calls, as it checks them before running an app (muse_apps.c's callback_is):
+# i32 parameters, no results. _initialize is a reactor's, run before on_start.
+CALLBACKS = {"_initialize": "", "on_start": "", "on_frame": "i", "on_event": "iii", "on_stop": "i"}
+# What WAMR would run itself while instantiating, before the gadget's instruction limit applies
+# (muse_apps.c's runs_itself): the gadget refuses an app with one.
+RUNS_ITSELF = ("__post_instantiate", "__wasm_call_ctors")
 LVGL_URL = "https://raw.githubusercontent.com/lvgl/lvgl/v%s/%s"   # a release's file
 
 
@@ -101,10 +109,12 @@ def limits_at(b, i):
 
 
 def read_module(data):
-    """Imports as (module, name, kind, params, results), exported functions, custom sections."""
+    """Imports as (module, name, kind, params, results); exports as {name: (params, results)}, None for
+    one that isn't a function; custom sections; whether it has a start function."""
     if data[:8] != b"\0asm\x01\0\0\0":
         raise ValueError("not a WebAssembly module")
-    types, imports, exports, customs = [], [], set(), {}
+    types, imports, exports, customs = [], [], {}, {}
+    funcs, start = [], False   # each function's type, imported ones first, as export indices count them
     i = 8
     while i < len(data):
         sid = data[i]
@@ -135,6 +145,7 @@ def read_module(data):
                 if kind == 0:                            # function: its type
                     t, k = leb(data, k)
                     params, results = types[t]
+                    funcs.append(types[t])
                 elif kind == 1:                          # table: element type, limits
                     k = limits_at(data, k + 1)
                 elif kind == 2:                          # memory: limits
@@ -142,16 +153,22 @@ def read_module(data):
                 else:                                    # global: type, mutability
                     k += 2
                 imports.append((mod, name, kind, params, results))
+        elif sid == 3:
+            count, k = leb(data, j)
+            for _ in range(count):
+                t, k = leb(data, k)
+                funcs.append(types[t])
         elif sid == 7:
             count, k = leb(data, j)
             for _ in range(count):
                 name, k = name_at(data, k)
                 kind = data[k]
-                _, k = leb(data, k + 1)
-                if kind == 0:
-                    exports.add(name)
+                index, k = leb(data, k + 1)
+                exports[name] = funcs[index] if kind == 0 else None
+        elif sid == 8:
+            start = True
         i = end
-    return imports, exports, customs
+    return imports, exports, customs, start
 
 
 # ---- The API ----
@@ -386,7 +403,7 @@ def check(path, api):
     data = open(path, "rb").read()
     errors, warnings = [], []
     try:
-        imports, exports, customs = read_module(data)
+        imports, exports, customs, start = read_module(data)
     except (ValueError, IndexError) as e:
         return ["%s isn't a module the gadget can read: %s" % (path, e)], []
     if len(data) > api.module_bytes:
@@ -417,8 +434,17 @@ def check(path, api):
                           % (name, params, results, want[0], want[1]))
         else:
             called.append(name)
-    if "on_start" not in exports:
+    if exports.get("on_start") is None:
         errors.append("exports no on_start: GADGET_EXPORT(on_start) void on_start(void) { ... }")
+    for name, want in CALLBACKS.items():
+        got = exports.get(name)
+        if got is not None and got != (want, ""):
+            errors.append("exports %s as (%s)%s, but the gadget calls it as void %s(%s): declare it as gadget.h does"
+                          % (name, got[0], got[1], name, ", ".join(["int32_t"] * len(want)) or "void"))
+    itself = (["a start function"] if start else []) + [n for n in RUNS_ITSELF if n in exports]
+    if itself:
+        errors.append("has %s, which would run before the gadget's instruction limit: build it as a reactor, "
+                      "as build.py does" % " and ".join(itself))
 
     raw = customs.get("gadget.manifest")
     if raw is None:

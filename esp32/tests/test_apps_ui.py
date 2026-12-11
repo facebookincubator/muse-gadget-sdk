@@ -99,10 +99,39 @@ class ApiCoverage(unittest.TestCase):
         table = re.search(r"s_events\[\] = \{(.*?)\};", UI, re.S).group(1)
         for name, _, _ in ui_enum("ui_event")["values"]:
             const = "GADGET_UI_" + name
-            if name in ("ANIM_DONE", "LOADED", "LOAD_FAILED"):
+            if name in ("ANIM_DONE", "ANIM_FAILED", "LOADED", "LOAD_FAILED"):
                 self.assertRegex(UI, r"muse_apps_post\(GADGET_EV_UI, [^;]*%s" % const, const)
             else:
                 self.assertRegex(table, r"\{%s, LV_EVENT_%s\}" % (const, name), const)
+
+    def test_documented_errors_cover_what_ui_functions_return(self):
+        """Each ERR_ a ui_ function returns, itself or through a call whose result it returns, is in its
+        api.json errors."""
+        bodies = {}
+        for m in re.finditer(r"^(?:static\s+)?[\w\s\*]+?\b(\w+)\([^;{]*?\)\s*\{", UI, re.M):
+            depth, i = 1, m.end()
+            while depth:
+                depth += (UI[i] == "{") - (UI[i] == "}")
+                i += 1
+            bodies[m.group(1)] = UI[m.end():i]
+
+        def returned(name, seen=()):
+            body, out = bodies[name], set()
+            out |= set(re.findall(r"\b(?:return|err =)\s*GADGET_ERR_(\w+)", body))
+            out |= set(re.findall(r"\?\s*GADGET_ERR_(\w+)\s*:", body)) | set(re.findall(r":\s*GADGET_ERR_(\w+)\s*;", body))
+            passed = set(re.findall(r"\breturn\s+(\w+)\(", body))
+            passed |= {f for var, f in re.findall(r"\b(\w+)\s*=\s*(\w+)\(", body)
+                       if re.search(r"\breturn\s+%s\s*;" % var, body)}
+            for f in passed - set(seen):
+                if f in bodies:
+                    out |= returned(f, seen + (name,))
+            return out
+
+        documented = {f["name"]: set(f.get("errors", [])) for f in API["functions"]}
+        for name in bodies:
+            if name.startswith("gadget_ui_") and name[7:] in documented:
+                missing = returned(name) - documented[name[7:]]
+                self.assertFalse(missing, "%s can return %s" % (name[7:], sorted(missing)))
 
     def test_easings_and_flags(self):
         paths = re.search(r"s_paths\[\] = \{(.*?)\};", UI, re.S).group(1)
