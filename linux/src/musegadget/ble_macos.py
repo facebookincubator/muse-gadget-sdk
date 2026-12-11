@@ -94,7 +94,8 @@ def helper_app() -> Path:
         for command in (
             ["xcrun", "swiftc", "-O", "-swift-version", "5",
              "-o", str(built / "Contents" / "MacOS" / EXECUTABLE), str(SOURCE)],
-            ["codesign", "--force", "--sign", "-", str(built)],   # ad hoc: built here, for this Mac
+            # Ad hoc, for this Mac; the hardened runtime keeps other code out of the app macOS lets use Bluetooth.
+            ["codesign", "--force", "--sign", "-", "--options", "runtime", str(built)],
         ):
             result = subprocess.run(command, capture_output=True, text=True, errors="replace")
             if result.returncode:
@@ -123,6 +124,7 @@ class BleServer:
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
         self._session_lock = threading.Lock()   # writes and resets reach setup one at a time, as on GLib's thread
+        self._session = 0   # counts phones and resets, so a delayed reset ends only the session it was for
         self._link: socket.socket | None = None
         self._stopped = threading.Event()
 
@@ -141,7 +143,7 @@ class BleServer:
     def disconnect(self, delay: float) -> None:
         # CoreBluetooth can't drop a central: reset the session as a disconnect
         # would. The app hangs up after the error status it got first.
-        timer = threading.Timer(delay, self._reset)
+        timer = threading.Timer(delay, self._reset, args=(self._session,))
         timer.daemon = True
         timer.start()
 
@@ -166,8 +168,6 @@ class BleServer:
     # -- Internals --------------------------------------------------------------
 
     def _serve(self) -> None:
-        if os.geteuid() == 0:
-            raise _Fatal("on macOS, pair as the account musegadget runs as, not as root")
         app = helper_app()
         with tempfile.TemporaryDirectory(prefix="musegadget-") as tmp, \
                 socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -193,6 +193,7 @@ class BleServer:
         finally:
             with self._lock:
                 self._link = None
+            self._reset()   # no phone can finish this setup now
             try:
                 opener.wait(timeout=5)   # the helper quits once the socket closes
             except subprocess.TimeoutExpired:
@@ -210,8 +211,11 @@ class BleServer:
                     raise _Fatal("the Bluetooth helper didn't start in time")
         return None
 
-    def _reset(self) -> None:
+    def _reset(self, session: int | None = None) -> None:
         with self._session_lock:
+            if session not in (None, self._session):
+                return   # that phone is gone already
+            self._session += 1
             self._on_disconnect()
 
     def _send(self, line: bytes) -> None:
@@ -232,6 +236,8 @@ class BleServer:
             with self._session_lock:
                 self._on_write(base64.b64decode(value))
         elif kind == "subscribed":
+            with self._session_lock:
+                self._session += 1
             with self._lock:
                 self._mtu = int(value)
             log.info("client subscribed (ATT MTU %d)", int(value))

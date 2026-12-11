@@ -69,6 +69,7 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         let state = peripheral.state.rawValue
         send("state \(states.indices.contains(state) ? states[state] : "unknown")")
+        if central != nil { send("unsubscribed") }  // the radio went: so did the phone
         central = nil
         queue.removeAll()
         if peripheral.state == .poweredOn {
@@ -138,8 +139,8 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
     }
 
     func notify(_ value: Data) {
-        guard central != nil else {
-            last = value  // nobody subscribed: nothing to send, as with BlueZ
+        guard central != nil, queue.count < 256 else {
+            last = value  // nobody subscribed (or nobody reading): nothing to send, as with BlueZ
             return
         }
         queue.append(value)

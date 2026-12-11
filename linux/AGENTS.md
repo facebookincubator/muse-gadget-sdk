@@ -56,7 +56,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` (and `requirements-macos.lock`), the macOS Bluetooth helper `ble_helper.swift` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -234,7 +234,15 @@ never has a command's parameters, output or error message.
   the state under `~/Library/Application Support/musegadget`
   (`config.MACOS_DIR`), and a LaunchAgent, `musegadget`, that runs
   `musegadget run` and logs to `~/Library/Logs/musegadget.log`. Only
-  `pair` uses Bluetooth.
+  `pair` uses Bluetooth. Muse's commands run as that account, which holds the
+  device's credentials too; the installer says so.
+- It keeps the Linux path's guarantees: the trust store is checked with the
+  system Python before any download (`check_trust_store_before_downloads`,
+  which reads keys without cryptography on a Mac), pip and git use only the
+  bundle it checked, `--from` goes through `resolve_source`, and dependencies
+  come hash-pinned (`requirements-macos.lock` adds cryptography). The venv is
+  built where it runs, since pip writes that path into the `musegadget`
+  command.
 - `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
   into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
   changes. `open` starts it, so macOS asks for Bluetooth for that app (bundle

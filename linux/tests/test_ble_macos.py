@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import plistlib
 import shutil
 import socket
@@ -35,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-from musegadget import ble_macos, config
+from musegadget import ble_macos, cli, config
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.pairing import PairingState
@@ -207,6 +208,51 @@ def test_after_a_failed_setup_the_session_resets_though_macos_cant_hang_up(devic
         time.sleep(0.01)
 
 
+def test_a_late_reset_leaves_the_next_phones_session_alone(device):
+    def reject(credentials, commit):
+        raise ProvisionFailed("auth_failed")
+
+    d = device(provision=reject)
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    d.phone.receive()
+    d.phone.write(client_finished_record())
+    mobile = Mobile(APP)
+    mobile.open(d.phone.receive())
+    mobile.tx_counter = 1
+    d.phone.write(mobile.seal(PROVISION))
+    assert [mobile.open(d.phone.receive())["status"] for _ in range(3)][-1] == "auth_failed"
+    d.phone.say("unsubscribed")
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    assert d.phone.receive()["type"] == "pairing_ready"
+
+    time.sleep(1)   # past the reset the failed setup asked for
+    assert d.pairing.state is not PairingState.IDLE
+
+
+def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
+    d = device()
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    d.phone.receive()
+    d.phone.sock.shutdown(socket.SHUT_RDWR)   # the helper app quits
+    d.thread.join(5)
+
+    assert not d.thread.is_alive()
+    assert d.pairing.state is PairingState.IDLE
+
+
+def test_musegadget_on_a_mac_refuses_sudo_so_its_state_stays_the_accounts(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+
+    assert cli.main(["info"]) == 1
+    assert "without sudo" in capsys.readouterr().err
+    assert not (tmp_path / "state").exists()
+
+
 def test_refused_bluetooth_ends_setup_and_says_where_to_allow_it(device, caplog):
     d = device()
     with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
@@ -240,6 +286,8 @@ def test_the_helper_app_asks_for_bluetooth_and_is_kept_until_its_source_changes(
 
     assert info["NSBluetoothAlwaysUsageDescription"]
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+    signature = subprocess.run(["codesign", "-dv", str(app)], capture_output=True, text=True).stderr
+    assert "runtime" in signature   # the hardened runtime: no other code in the app macOS lets use Bluetooth
     assert ble_macos.helper_app() == app and binary.stat().st_mtime_ns == built
 
     changed = tmp_path / "ble_helper.swift"

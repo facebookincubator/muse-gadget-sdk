@@ -24,6 +24,7 @@ uv archive is a fake served by a fake curl, so no network is needed.
 
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import io
@@ -38,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 import time
 from pathlib import Path
 
@@ -2325,25 +2327,50 @@ def test_every_init_starts_musegadget_after_bluez():
 
 # --- macOS ---------------------------------------------------------------------
 
-def run_mac(tmp_path, args):
-    """Runs install.sh's main() as a user on a Mac, under tmp_path.
+def toy_musegadget(tmp_path, log):
+    """A wheel named musegadget whose command notes how it was run, in ``log``, with the files the installer reads."""
+    files = {
+        "musegadget/__init__.py": "",
+        "musegadget/cli.py": f"import sys\ndef main():\n    open({str(log)!r}, 'a').write(' '.join(['musegadget'] + sys.argv[1:]) + '\\n')\n",
+        "musegadget/tls.py": "def trust_store_problem():\n    return None\ndef trust_store_warning():\n    return None\n",
+        "musegadget/data/requirements.lock": "# nothing to install\n",
+        "musegadget/data/requirements-macos.lock": "# nothing to install\n",
+        "musegadget-0.1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: musegadget\nVersion: 0.1.0\n",
+        "musegadget-0.1.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        "musegadget-0.1.0.dist-info/entry_points.txt": "[console_scripts]\nmusegadget = musegadget.cli:main\n",
+    }
 
-    HOME is tmp_path/home. The system Python makes a venv whose pip and
-    musegadget only note how they were run, in ``log``; launchctl and tccutil
-    do too. Returns the result, the log and HOME.
+    def digest(text):
+        return base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=").decode()
+
+    record = "".join(f"{name},sha256={digest(text)},{len(text.encode())}\n" for name, text in files.items())
+    files["musegadget-0.1.0.dist-info/RECORD"] = record + "musegadget-0.1.0.dist-info/RECORD,,\n"
+    wheel = tmp_path / "musegadget-0.1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return wheel
+
+
+# Without the test runner's own module path, which the installed command would read.
+MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+
+
+def run_mac(tmp_path, args):
+    """Runs install.sh's main() as a user on a Mac, with HOME under tmp_path and no network.
+
+    The system Python is this test's, with a clean trust store of its own; it
+    makes a real venv, and pip installs ``--from`` into it. launchctl and
+    tccutil note how they were run in ``log``, as the toy musegadget does.
+    Returns the result, the log and HOME.
     """
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     log = tmp_path / "log"
-    (tmp_path / "venv-python").write_text(
-        f'#!/bin/sh\n[ "$1" = -I ] && shift\nif [ "$1" = -m ]; then echo "python $*" >>"{log}"; exit 0; fi\n'
-        f'PYTHONPATH="{INSTALL_SH.parent / "src"}" exec "{sys.executable}" "$@"\n')
-    (tmp_path / "venv-musegadget").write_text(f'#!/bin/sh\necho "musegadget $*" >>"{log}"\n')
     system_python = tmp_path / "python3"
     system_python.write_text(
-        f'#!/bin/sh\n[ "$1 $2 $3" = "-I -m venv" ] || exit 1\nmkdir -p "$4/bin"\n'
-        f'cp "{tmp_path}/venv-python" "$4/bin/python"\ncp "{tmp_path}/venv-musegadget" "$4/bin/musegadget"\n'
-        'chmod +x "$4/bin/python" "$4/bin/musegadget"\n')
+        f"#!/bin/sh\nexport SSL_CERT_FILE={shlex.quote(str(bundle(tmp_path, 'cert.pem', self_signed_ca('Mac'))))}\n"
+        f'exec {shlex.quote(sys.executable)} "$@"\n')
     system_python.chmod(0o755)
     script = f"""
 source "{INSTALL_SH}"
@@ -2355,39 +2382,68 @@ tccutil() {{ echo "tccutil $*" >>"{log}"; }}
 SYSTEM_PYTHON="{system_python}" HOME="{home}"
 main {" ".join(shlex.quote(arg) for arg in args)}
 """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300, env=MAC_ENV)
     return result, log.read_text().splitlines() if log.exists() else [], home
 
 
-def test_a_mac_gets_a_launch_agent_that_runs_musegadget_as_the_installing_user(tmp_path):
+def test_a_mac_gets_a_launch_agent_whose_musegadget_runs(tmp_path):
     token = "mgst_" + "A" * 42 + "w"
-    result, log, home = run_mac(tmp_path, ["--yes", "--from", "musegadget==0.1.0", "--sdk-token", token])
+    wheel = toy_musegadget(tmp_path, tmp_path / "log")
+    result, log, home = run_mac(tmp_path, ["--yes", "--from", str(wheel), "--sdk-token", token])
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     folder = home / "Library" / "Application Support" / "musegadget"
     agent = home / "Library" / "LaunchAgents" / "musegadget.plist"
     plist = plistlib.loads(agent.read_bytes())
     assert plist["ProgramArguments"] == [str(folder / "venv" / "bin" / "musegadget"), "run"]
     assert plist["KeepAlive"] and plist["RunAtLoad"] and "UserName" not in plist
-    assert "python -m pip install --quiet --disable-pip-version-check musegadget==0.1.0" in log
     assert f"launchctl bootstrap gui/501 {agent}" in log
-    assert log[-2:] == ["musegadget pair", "musegadget info"]
+    assert log[-2:] == ["musegadget pair --force", "musegadget info"]
+    started = subprocess.run(plist["ProgramArguments"], capture_output=True, text=True, timeout=60, env=MAC_ENV)
+    assert started.returncode == 0, started.stderr
+    assert (tmp_path / "log").read_text().splitlines()[-1] == "musegadget run"
     token_file = folder / "state" / "sdk_token"
     assert token_file.read_text() == token + "\n" and token_file.stat().st_mode & 0o077 == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["ca-bundle.crt", "no-ca-dir", "state", "venv"]
+
+
+def test_a_mac_install_refuses_what_linux_refuses_before_downloading(tmp_path):
+    result, log, home = run_mac(tmp_path, ["--yes", "--from", "musegadget==0.1.0"])
+
+    assert result.returncode != 0
+    assert "--from takes a local linux/ checkout" in result.stderr
+    assert not (home / "Library").exists()
 
 
 def test_removing_musegadget_from_a_mac_stops_it_and_purge_forgets_the_device(tmp_path):
-    run_mac(tmp_path, ["--yes", "--no-pair"])
+    run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(toy_musegadget(tmp_path, tmp_path / "log"))])
     folder = tmp_path / "home" / "Library" / "Application Support" / "musegadget"
-    (folder / "state").mkdir(parents=True)
+    (folder / "state").mkdir(parents=True, exist_ok=True)
 
     result, log, home = run_mac(tmp_path, ["--uninstall"])
     assert result.returncode == 0, result.stderr
     assert "launchctl bootout gui/501/musegadget" in log
+    assert "tccutil reset BluetoothAlways musegadget.ble" in log
     assert not (home / "Library" / "LaunchAgents" / "musegadget.plist").exists()
     assert not (folder / "venv").exists() and (folder / "state").exists()
 
     result, log, home = run_mac(tmp_path, ["--uninstall", "--purge"])
     assert result.returncode == 0, result.stderr
     assert not folder.exists()
-    assert "tccutil reset BluetoothAlways musegadget.ble" in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's Python has no cryptography until musegadget brings it")
+@pytest.mark.parametrize("name", ["emSign ECC Root CA - G3", "Comodo AAA Services root"])
+def test_a_mac_finds_a_compromised_key_before_it_has_cryptography(tmp_path, name):
+    key = x509.load_pem_x509_certificate(published_roots()[name].encode()).public_key()
+    bare = tmp_path / "bare"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(bare)], check=True)
+    python = tmp_path / "python-without-cryptography"
+    python.write_text(
+        f"#!/bin/sh\nexport SSL_CERT_FILE={shlex.quote(str(bundle(tmp_path, 'ca.pem', self_signed_ca('Reissue', key))))}\n"
+        f'exec {shlex.quote(str(bare / "bin" / "python"))} "$@"\n')
+    python.chmod(0o755)
+
+    result = check_before_downloads(tmp_path, python=python, family="macos")
+    assert result.returncode == 78, result.stderr
+    assert f"still trusts {name}. Update macOS, then run this installer again." in result.stderr

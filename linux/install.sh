@@ -827,6 +827,8 @@ trust_store_fix() {
         printf 'Stop trusting them on this machine with these commands (see "Root CAs" in the musegadget README), then run this installer again:\n%s\n' "$fix"
     elif [ "$DISTRO_FAMILY" = debian ]; then
         echo "Update your ca-certificates package, or put '!' in front of its line in /etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" in the musegadget README), then run this installer again."
+    elif [ "$DISTRO_FAMILY" = macos ]; then
+        echo "Update macOS, then run this installer again."
     else
         echo "Update your ca-certificates package, then run this installer again."
     fi
@@ -846,12 +848,30 @@ check_trust_store_before_downloads() {
         "$PREFIX/ca-bundle.crt" "${COMPROMISED_ROOTS[@]}" -- "${CA_BUNDLES[@]}" <<'EOF'
 import base64, hashlib, os, re, ssl, sys, tempfile, warnings
 
-try:    # python3-cryptography, which install_packages installs
+try:    # python3-cryptography, which install_packages installs; a Mac has none until musegadget brings it
     from cryptography import x509
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 except ImportError:
-    print("python3-cryptography is missing")
-    sys.exit(1)
+    if sys.platform != "darwin":
+        print("python3-cryptography is missing")
+        sys.exit(1)
+    x509 = None
+
+
+def der_spki(der):
+    # Without cryptography: the SubjectPublicKeyInfo as encoded, the field of
+    # tbsCertificate after its optional [0] version and five others.
+    def element(i):     # (where the value of the element at i starts, where the element ends)
+        size, i = der[i + 1], i + 2
+        if size & 0x80:
+            size, i = int.from_bytes(der[i:i + (size & 0x7F)], "big"), i + (size & 0x7F)
+        return i, i + size
+    i = element(element(0)[0])[0]
+    if der[i] == 0xA0:
+        i = element(i)[1]
+    for _ in range(5):  # serialNumber, signature, issuer, validity, subject
+        i = element(i)[1]
+    return der[i:element(i)[1]]
 
 
 def stop(status, message):
@@ -863,6 +883,8 @@ def stop(status, message):
 
 def spki_sha256(der):
     try:
+        if x509 is None:
+            return hashlib.sha256(der_spki(der)).hexdigest()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             key = x509.load_der_x509_certificate(der).public_key()
@@ -1677,14 +1699,15 @@ uninstall() {
 # --- macOS -------------------------------------------------------------------
 
 # A Mac runs musegadget as the account that installs it, as a LaunchAgent,
-# from one folder in that account's Library (config.MACOS_DIR): no root,
-# nothing system-wide, and commands run with that account's permissions.
-# Pairing builds its Bluetooth helper app with the Xcode Command Line Tools,
-# which also bring SYSTEM_PYTHON and git.
+# from one folder in that account's Library (config.MACOS_DIR): no root and
+# nothing system-wide. Muse's commands run as that account, which also holds
+# the device's credentials. Pairing builds its Bluetooth helper app with the
+# Xcode Command Line Tools, which also bring SYSTEM_PYTHON and git. The trust
+# store is checked, and downloads confined to the bundle checked, as on Linux.
 macos_main() {
     MACOS_DIR="$HOME/Library/Application Support/musegadget"
     LAUNCH_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
-    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" problem
+    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" data
     agent="gui/$(id -u)/musegadget"
     [ "$(id -u)" -ne 0 ] || die "on macOS, run the installer as the account musegadget runs as, without sudo."
     [ -z "$RUN_AS" ] || die "--run-as isn't used on macOS: commands run as the account that installs musegadget."
@@ -1693,9 +1716,9 @@ macos_main() {
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
         rm -rf "$LAUNCH_AGENT" "$venv" "$MACOS_DIR/Muse Gadget.app"
+        tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
         if [ "$PURGE" = 1 ]; then
-            rm -rf "$MACOS_DIR"
-            tccutil reset BluetoothAlways musegadget.ble >/dev/null 2>&1 || true
+            rm -rf "$MACOS_DIR" "$log"
             say "Removed the device identity and pairing too. Remove the device in the Muse app as well."
         else
             say "Kept the device identity and pairing in $MACOS_DIR/state (use --purge to remove them)."
@@ -1703,24 +1726,33 @@ macos_main() {
         return
     fi
     xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
+    # The Linux steps below run as this account: nothing on a Mac runs as root.
+    as_root() { "$@"; }
+    DISTRO_FAMILY=macos PREFIX="$MACOS_DIR" VENV="$venv" CA_BUNDLES=(/etc/ssl/cert.pem) NO_CA_DIR="$MACOS_DIR/no-ca-dir"
+    resolve_source
     prompt_sdk_token
     if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
         die "that SDK token is not valid; copy it again from gadgets.muse.ai."
     fi
-    say "Your Muse will be able to run any command on this Mac as '$(id -un)', with that account's permissions."
+    say "Your Muse will be able to run any command on this Mac as '$(id -un)', with that account's permissions, including reading the device's own credentials."
     ask "Continue?" || die "cancelled."
 
+    mkdir -p "$NO_CA_DIR"
+    check_trust_store_before_downloads
+    # Built where it runs (pip writes that path into the musegadget command);
+    # the earlier venv comes back if this fails.
     say "Installing musegadget from $SOURCE into $venv"
-    mkdir -p "$MACOS_DIR"
-    rm -rf "$venv.new"
-    "$SYSTEM_PYTHON" -I -m venv "$venv.new" || die "couldn't create a virtual environment with $SYSTEM_PYTHON."
-    "$venv.new/bin/python" -I -m pip install --quiet --disable-pip-version-check "$SOURCE" ||
+    rm -rf "$venv.old"
+    if [ -d "$venv" ]; then mv "$venv" "$venv.old"; fi
+    if ! { "$SYSTEM_PYTHON" -I -m venv "$venv" && macos_pip --no-deps -- "${LOCAL_SOURCE:-$SOURCE_URL}" &&
+        data="$(data_dir "$venv")" &&
+        macos_pip --require-hashes --only-binary :all: -r "$data/requirements.lock" -r "$data/requirements-macos.lock"; }; then
+        rm -rf "$venv"
+        if [ -d "$venv.old" ]; then mv "$venv.old" "$venv"; fi
         die "couldn't install musegadget from $SOURCE."
-    rm -rf "$venv"
-    mv "$venv.new" "$venv"
-    problem="$("$venv/bin/python" -I -c 'from musegadget import tls; print(tls.trust_store_problem() or "")')" ||
-        die "couldn't check the system trust store."
-    [ -z "$problem" ] || die_trust_store "musegadget won't connect: $problem."
+    fi
+    rm -rf "$venv.old"
+    check_trust_store
     if [ -n "$SDK_TOKEN" ]; then
         say "Saving your SDK token"
         mkdir -p "$MACOS_DIR/state" && chmod 0700 "$MACOS_DIR/state"
@@ -1740,14 +1772,17 @@ PLIST
     launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT" ||
         die "couldn't start the LaunchAgent: log in to this Mac's desktop as $(id -un), then run the installer again."
 
-    if [ -s "$MACOS_DIR/state/pairing.json" ]; then
+    # Paired with a pairing the service uses (config.pairing_problem()); anything else pairs again.
+    if "$venv/bin/python" -I -c 'import sys; from musegadget import config
+p = config.load_json(config.PAIRING_FILE)
+sys.exit(0 if p and config.pairing_problem(p) is None else 1)' 2>/dev/null; then
         say "Already paired; the service will reconnect to your Muse."
     elif [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run \"$venv/bin/musegadget\" pair when you're ready."
+        say "Skipping pairing. Run \"$venv/bin/musegadget\" pair --force when you're ready."
     else
         pair_steps
         echo "If macOS asks, allow Muse Gadget to use Bluetooth."
-        "$venv/bin/musegadget" pair || warn "not paired. Run \"$venv/bin/musegadget\" pair to try again."
+        "$venv/bin/musegadget" pair --force || warn "not paired. Run \"$venv/bin/musegadget\" pair --force to try again."
     fi
     echo
     "$venv/bin/musegadget" info
@@ -1758,6 +1793,16 @@ Service:   launchctl print $agent
 Logs:      tail -f "$log"
 Remove:    bash install.sh --uninstall
 EOF
+}
+
+# pip in the new venv, as run_uv runs uv: only the CA bundle that
+# check_trust_store_before_downloads checked, for pip and for git, and no pip
+# configuration of this account's.
+macos_pip() {
+    env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u PIP_TRUSTED_HOST -u PIP_INDEX_URL -u PIP_EXTRA_INDEX_URL \
+        PIP_CONFIG_FILE=/dev/null PIP_CERT="${CA_FILE:?the trust store is not checked}" SSL_CERT_FILE="$CA_FILE" \
+        GIT_SSL_CAINFO="$CA_FILE" GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify \
+        GIT_CONFIG_VALUE_0=true "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check "$@"
 }
 
 main() {

@@ -104,10 +104,12 @@ needs macOS 12 or later and the Xcode Command Line Tools
 bash install.sh --sdk-token mgst_…
 ```
 
-It installs into `~/Library/Application Support/musegadget` and runs
-`musegadget run` as a LaunchAgent, so Muse's commands run as you, while you're
-logged in. The log is `~/Library/Logs/musegadget.log`, and
-`bash install.sh --uninstall` removes it all.
+It checks the trust store and downloads as it does on Linux, installs into
+`~/Library/Application Support/musegadget` and runs `musegadget run` as a
+LaunchAgent while you're logged in. Muse's commands run as you, so they can
+also read this Mac's own Muse credentials, which are yours too. The log is
+`~/Library/Logs/musegadget.log`, and `bash install.sh --uninstall` removes it
+all.
 
 Pairing builds a small helper app, Muse Gadget, from the package's source,
 signed for your Mac alone. macOS asks once to let it use Bluetooth (System
