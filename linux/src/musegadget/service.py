@@ -197,8 +197,8 @@ class Service:
                         forget_owner_of(pairing)
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
-            if state == UNCLEAR and pairing is None:
-                log.warning("couldn't read the pairing; trying again")
+            if state == UNCLEAR and (pairing is None or config.pairing_problem(pairing) is None):
+                log.warning("couldn't read the pairing or its removal mark; trying again")
                 await self._sleep(UNPAIRED_POLL_S)
                 continue
             if not pairing:
@@ -330,12 +330,9 @@ class Service:
             return False
         if state == UNCLEAR:   # refused for now, the write kept
             return False
-        if state == REJECTED:   # removed or revoked: the owner is gone
-            self.executor.release(admitted)
-            return False
-        if pairing == seen:
+        if state == VALID and pairing == seen:
             return True
-        self.executor.release(admitted)   # gone, or another owner's
+        self.executor.release(admitted)   # gone, removed, or another owner's
         return False
 
     def _save_rotated(self, pairing: dict, rotated: dict) -> bool:
@@ -358,19 +355,6 @@ class Service:
         except OSError as exc:   # a read-only state directory: kept in memory only
             log.warning("couldn't save the removed pairing's mark (%s)", type(exc).__name__)
 
-    def _unpaired_hook(self, generation):
-        """For a session admitted at ``generation``: once the Muse says it
-        removed the device, its writes go at once, not after the session
-        winds down, unless a newer owner's are already current."""
-        release = getattr(self.executor, "release", None)
-        if generation is None or not callable(release):
-            return None
-        return lambda: release(generation)
-
-    def _executor_generation(self):
-        generation = getattr(self.executor, "generation", None)
-        return generation if isinstance(generation, int) and not isinstance(generation, bool) else None
-
     async def serve(self, session: LinkSession, vm: dict, stop: asyncio.Event) -> Outcome:
         """Run one session until it ends or ``stop`` is set, and return how it ended.
 
@@ -381,13 +365,15 @@ class Service:
         return await session.run(stop)
 
     async def _session(self, vm: dict, pairing: dict) -> tuple[Outcome, float]:
-        generation = self._executor_generation()
-        release, heard = self._unpaired_hook(generation), []
+        generation = getattr(self.executor, "generation", None)
+        if not isinstance(generation, int) or isinstance(generation, bool):
+            generation = None
+        release, heard = getattr(self.executor, "release", None), []
 
-        def on_unpaired():
+        def on_unpaired():   # its writes go at once, unless a newer owner's are already current
             heard.append(True)
-            if release is not None:
-                release()
+            if generation is not None and callable(release):
+                release(generation)
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=vm["vm_id"] or vm["vm_name"],

@@ -232,7 +232,8 @@ def save_pairing(record: dict, directory: Path | None = None) -> None:
         if _owned(directory):
             _forget_owner_locked(directory, keep_pairing=True)   # replaced in one step below, never lost first
         save_json(PAIRING_FILE, record, directory)
-        delete_json(REJECTED_FILE, directory)
+        if _owned(directory):   # elsewhere the file isn't this package's
+            delete_json(REJECTED_FILE, directory)
 
 
 def _forget_owner_locked(directory: Path, keep_pairing: bool = False) -> None:
@@ -263,8 +264,8 @@ def pairing_fingerprint(pairing: dict) -> str:
 def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
     """The saved pairing as every reader takes it: (VALID, the pairing); (GONE, None) when it is confirmed
     absent; (REJECTED, the pairing) when the Muse removed or revoked it and its cleanup hasn't gone through
-    (its mark matches, or is there but can't be read); (UNCLEAR, the record or None) when it can't be told: a
-    failed read, a partial write, a record that isn't a pairing."""
+    (its mark matches); (UNCLEAR, the record or None) when it can't be told: a failed read, a partial write, a
+    record that isn't a pairing, a mark that can't be read. Only REJECTED is reason to remove anything."""
     directory = directory or state_dir()
     try:
         pairing = load_json(PAIRING_FILE, directory)
@@ -280,25 +281,24 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
         return UNCLEAR, None
     if pairing_problem(pairing) is not None:
         return UNCLEAR, pairing
-    return (REJECTED if _rejected(pairing, directory) else VALID), pairing
+    rejected = _rejected(pairing, directory)
+    return {True: REJECTED, False: VALID, None: UNCLEAR}[rejected], pairing
 
 
-def _rejected(pairing: dict, directory: Path) -> bool:
+def _rejected(pairing: dict, directory: Path) -> bool | None:
+    """Whether the mark names this pairing; None when the mark can't be read."""
     if not _owned(directory):   # the mark is kept only where this package keeps its state
         return False
     try:
-        text = (directory / REJECTED_FILE).read_text(encoding="utf-8")
+        mark = json.loads((directory / REJECTED_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
-    except OSError:
-        return True   # there, but unreadable: counted as rejected
-    try:
-        mark = json.loads(text)
-    except ValueError:
-        return True
-    if not isinstance(mark, dict) or not isinstance(mark.get("pairing"), str):
-        return True
-    return mark["pairing"] == pairing_fingerprint(pairing)
+    except (OSError, ValueError):   # unreadable, not UTF-8, not JSON
+        return None
+    digest = mark.get("pairing") if isinstance(mark, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    return digest == pairing_fingerprint(pairing)
 
 
 def mark_rejected(pairing: dict, directory: Path | None = None) -> bool:

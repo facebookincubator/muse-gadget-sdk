@@ -1848,17 +1848,8 @@ def test_a_removal_cleanup_cut_short_by_a_shutdown_is_kept_for_the_next_start(tm
     assert config.load_json(config.REJECTED_FILE) is None   # and the mark with it
 
 
-@pytest.mark.parametrize("mark", ["unreadable", '{"x": 1}', '{"pairing": "ab'])
-def test_a_removal_mark_that_can_t_be_read_still_keeps_the_pairing_unused(tmp_path, monkeypatch, mark):
-    if mark == "unreadable" and os.geteuid() == 0:
-        pytest.skip("root reads any file")
-    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.IDENTITY_FILE, {})
-    config.save_json(config.PAIRING_FILE, fresh_pairing())
-    path = tmp_path / "state" / config.REJECTED_FILE
-    path.write_text("{}" if mark == "unreadable" else mark)
-    if mark == "unreadable":
-        path.chmod(0)
+def _start_once(monkeypatch):
+    """Run a fresh service until it first waits; the sessions it opened."""
     sessions = []
 
     class Session:
@@ -1883,8 +1874,45 @@ def test_a_removal_mark_that_can_t_be_read_still_keeps_the_pairing_unused(tmp_pa
                         lambda token, api: ([{"vm_id": "v", "vm_name": "v", "vm_auth_token": "t"}], 200))
     monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
     asyncio.run(asyncio.wait_for(scenario(), 30))
-    assert sessions == []   # never connected with it
-    assert config.load_json(config.PAIRING_FILE) is None and not path.exists()   # its cleanup was retried
+    return sessions
+
+
+@pytest.mark.parametrize("mark", ["unreadable", '{"x": 1}', '{"pairing": "ab', '{"pairing": ""}', b"\xff\xfe"])
+def test_a_removal_mark_that_can_t_be_read_keeps_the_pairing_unused_and_removes_nothing(tmp_path, monkeypatch,
+                                                                                        mark):
+    if mark == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    config.save_json("owner-notes.json", {"kept": True})
+    path = tmp_path / "state" / config.REJECTED_FILE
+    if isinstance(mark, bytes):
+        path.write_bytes(mark)   # not UTF-8
+    else:
+        path.write_text("{}" if mark == "unreadable" else mark)
+    if mark == "unreadable":
+        path.chmod(0)
+    assert _start_once(monkeypatch) == []   # never connected with it
+    assert config.load_json(config.PAIRING_FILE) is not None and path.exists()   # nor anything removed
+    assert config.load_json("owner-notes.json") == {"kept": True}
+
+
+def test_a_failed_look_for_an_absent_removal_mark_removes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    config.save_json("owner-notes.json", {"kept": True})
+    real_read = Path.read_text
+
+    def eio(self, *args, **kwargs):
+        if self.name == config.REJECTED_FILE:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_read(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", eio)
+    assert _start_once(monkeypatch) == []
+    assert config.load_json(config.PAIRING_FILE) is not None
+    assert config.load_json("owner-notes.json") == {"kept": True}
 
 
 def test_a_removal_in_a_state_directory_the_package_didn_t_make_leaves_the_user_s_file(tmp_path, monkeypatch):

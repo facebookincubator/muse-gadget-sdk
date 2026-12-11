@@ -224,3 +224,9 @@ def test_info_says_a_pairing_the_muse_removed_isn_t_paired(state, capsys):
     assert cli.main(["info"]) == 0
     assert "paired:    no. The Muse removed this device" in capsys.readouterr().out
 
+
+def test_a_forced_pairing_isn_t_stopped_by_a_removal_mark_that_isn_t_text(state, monkeypatch):
+    _removed_pairing(state)
+    (state / config.REJECTED_FILE).write_bytes(b"\xff\xfe")
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    assert pair(on_open=lambda window: None, force=True, timeout_s=120) == PairResult(PairOutcome.PAIRED)

@@ -313,7 +313,7 @@ def test_a_directory_swapped_in_before_its_first_use_is_refused(tmp_path, monkey
     with pytest.raises(fileops.FileOpError, match="shared"):
         fileops.write(request_for(drop / "new"))
     assert not (drop / "new").exists()
-    assert len(leftovers(drop)) == 1   # not known to be the one made: left alone
+    assert not leftovers(drop)   # this account's and empty: removed
 
 
 def _acl(*named_users):
@@ -347,7 +347,7 @@ def test_a_directory_swapped_in_with_another_default_acl_is_refused(tmp_path, mo
     monkeypatch.setattr(fileops.os, "mkdir", swapped)
     with pytest.raises(fileops.FileOpError, match="default ACL"):
         fileops.write(request_for(drop / "new"))
-    assert not (drop / "new").exists() and len(leftovers(drop)) == 1
+    assert not (drop / "new").exists() and not leftovers(drop)
 
 
 def test_a_shared_directory_with_a_default_acl_still_takes_writes(tmp_path, service):
@@ -1020,6 +1020,7 @@ def test_the_child_reports_a_name_left_behind_with_a_failed_mode(tmp_path, monke
 
 
 def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
     real_stat = os.stat
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
 
@@ -1032,6 +1033,7 @@ def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_f
 
 
 def test_the_child_names_a_write_under_another_unicode_form_on_a_folding_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
     real_stat = os.stat
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
     nfc, nfd = "CAF\u00c9", "Cafe\u0301"
@@ -1044,6 +1046,7 @@ def test_the_child_names_a_write_under_another_unicode_form_on_a_folding_directo
 
 
 def test_a_lookup_that_can_t_tell_counts_when_publishing_under_the_same_name_in_any_case(tmp_path, monkeypatch):
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: None)   # can't tell whether it folds names
     real_stat = os.stat
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
 
@@ -1164,6 +1167,7 @@ def test_a_published_alias_a_consumer_took_at_once_is_still_found(tmp_path, monk
     # A case-insensitive directory (simulated) with Report.txt already there:
     # before publishing, report.txt is that entry; a consumer then takes the
     # replacement before the comparison after publishing.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
     (tmp_path / "Report.txt").write_bytes(b"old")
     here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
     real_stat, real_replace = os.stat, os.replace
@@ -1219,6 +1223,37 @@ def test_a_published_file_moved_onto_a_case_variant_write_s_name_isn_t_that_writ
     result = fileops.write({**request_for(tmp_path / "Report.txt", overwrite=True),
                             fileops.VARIANTS: [[here, "report.txt"]]})
     assert result["complete"] and result[fileops.ALIASES] == []
+
+
+def test_two_new_case_variant_names_stay_two_writes_when_a_consumer_renames_the_first(tmp_path, monkeypatch):
+    # Neither Report.txt nor report.txt is there yet; a consumer lowercases
+    # the published Report.txt at once. The directory keeps case apart.
+    (tmp_path / "probe").write_bytes(b"")
+    if (tmp_path / "PROBE").exists():
+        pytest.skip("the test directory ignores case")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_link = os.link
+
+    def linked_then_lowercased(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(tmp_path / "Report.txt", tmp_path / "report.txt")
+    monkeypatch.setattr(fileops.os, "link", linked_then_lowercased)
+    result = fileops.write({**request_for(tmp_path / "Report.txt"), fileops.VARIANTS: [[here, "report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == []
+
+
+def test_a_mount_that_forces_directories_open_keeps_no_directory_per_refused_write(tmp_path, monkeypatch):
+    drop = shared(tmp_path / "drop")
+    real_mkdir = os.mkdir
+
+    def forced(name, mode=0o777, *, dir_fd=None):   # vfat or CIFS with dir_mode=0777
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        os.chmod(name, 0o777, dir_fd=dir_fd)
+    monkeypatch.setattr(fileops.os, "mkdir", forced)
+    for _ in range(3):
+        with pytest.raises(fileops.FileOpError, match="shared"):
+            fileops.write(request_for(drop / "new"))
+    assert not leftovers(drop)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
@@ -1421,8 +1456,9 @@ def test_a_write_s_file_opened_to_other_accounts_is_given_up(tmp_path, service):
 
 
 def test_a_start_that_can_t_tell_counts_a_write_of_the_name_in_another_case(tmp_path, monkeypatch):
-    # A case-insensitive directory whose existing target has another link: the
-    # inode can't say whether Report.txt is the same entry, so it counts.
+    # A case-insensitive directory whose existing target has another link:
+    # Report.txt is that entry, so it counts.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
     (tmp_path / "report.txt").write_bytes(b"there")
     os.link(tmp_path / "report.txt", tmp_path / "backup")
     real_stat = os.stat

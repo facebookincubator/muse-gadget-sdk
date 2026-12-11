@@ -115,7 +115,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     from musegadget.ble_server import BleServer
 
     # One the Muse removed or revoked is no pairing to keep.
-    if config.pairing_state()[0] in (config.VALID, config.UNCLEAR) and not force:
+    if not force and config.pairing_state()[0] in (config.VALID, config.UNCLEAR):
         return PairResult(PairOutcome.ALREADY_PAIRED)
 
     try:

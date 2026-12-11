@@ -40,7 +40,8 @@ gets (the parent's under a setgid parent, else this account's) and the
 parent's default ACL, which mkdir copies. So the published file gets the group
 and ACL it would get if written in place. Where new files take their
 directory's group without setgid (a grpid mount) and that group isn't this
-account's, or a default ACL can't be read, the write is refused.
+account's, or a default ACL can't be read, the write is refused; a refused
+subdirectory of this account's is removed while it is empty.
 
 Between chunks the service keeps which file the write's is (``UPLOAD``) and
 holds nothing open. Each chunk opens it by name again, checks it is that same
@@ -148,10 +149,6 @@ def _same(directory: int, name: str, fd: int) -> bool | None:
         return None
 
 
-def _is(directory: int, name: str, fd: int) -> bool:
-    return _same(directory, name, fd) is True
-
-
 def new_name() -> str:
     return _PREFIX + secrets.token_hex(8)
 
@@ -247,8 +244,10 @@ def _start(parent: int, info, name: str) -> tuple:
             same_acl = False
         if (made.st_uid != os.geteuid() or stat.S_IMODE(made.st_mode) != 0o700 | setgid or made.st_gid != group
                 or not same_acl):
-            # Not known to be the one made here: left alone.
             os.close(directory)
+            if made.st_uid == os.geteuid():   # this account's, while still the one made and empty
+                with contextlib.suppress(OSError):
+                    _rmdir(parent, name, _identity(made))
             raise FileOpError("the target directory is shared and no private directory could be made there "
                               "for the write (its group, mode or default ACL wasn't the expected one)")
     fd = -1
@@ -266,7 +265,7 @@ def _start(parent: int, info, name: str) -> tuple:
     except BaseException:
         if fd >= 0:
             with contextlib.suppress(OSError):
-                if _is(directory, name, fd):
+                if _same(directory, name, fd):
                     os.unlink(name, dir_fd=directory)
             os.close(fd)
         if sub:
@@ -392,17 +391,18 @@ def write(request: dict) -> dict:
         variants = request.get(VARIANTS)
         # Before publishing too, against what is at the name now: a consumer
         # may take the published file before it is compared.
+        folds = _folds(directory, record) if variants else None
         before = _verdicts(parent, info, tail, variants, None) if variants and request.get("final") else None
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
             if variants:
                 published = held[-1] if result.get("complete") else None
                 result[ALIASES] = _aliases(tail, _verdicts(parent, info, tail, variants, published),
-                                           before if published is not None else None)
+                                           before if published is not None else None, folds)
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1]), before)
+                exc.aliases = _aliases(tail, _verdicts(parent, info, tail, variants, held[-1]), before, folds)
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 if not _remove(parent, directory, record) and isinstance(exc, Exception):
                     exc.left_record = record   # for the service to remove
@@ -416,6 +416,22 @@ def write(request: dict) -> dict:
         os.close(parent)
 
 
+def _folds(directory: int, record: dict) -> bool | None:
+    """Whether this directory takes names that differ only in case for one
+    entry: a lookup of the write's own random name in upper case, creating
+    nothing. None when that can't be told."""
+    probe = record["name"].upper()
+    if probe == record["name"]:
+        return None
+    try:
+        found = os.stat(probe, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return None
+    return True if _identity(found) == record["file"] else None
+
+
 def caseless(name: str) -> str:
     """A name as compared ignoring case, by Unicode's canonical rule."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
@@ -425,10 +441,10 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
     """Of ``variants`` (the service's other writes in progress), in this
     directory, whether each name is the same entry as this write's: compared
     with the published file itself (``published``, its descriptor) or, before
-    publishing, with what is at ``tail``. True: that inode, with one link (two
-    links may be two names); False: different; None: can't tell. Nothing at
-    ``tail`` while a name exists is different (a lookup that folds names would
-    have found it); nothing at either leaves the name out. Never raises."""
+    publishing, with what is at ``tail``. True: that inode; False: different;
+    None: can't tell. Nothing at ``tail`` while a name exists is different (a
+    lookup that folds names would have found it); nothing at either leaves the
+    name out. Never raises."""
     try:
         if not isinstance(variants, list):
             return {}
@@ -463,22 +479,23 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
                 verdicts[name] = False
             elif target is None:
                 verdicts[name] = None
-            elif _identity(other) != _identity(target):
-                verdicts[name] = False
             else:
-                verdicts[name] = True if target.st_nlink == 1 else None
+                verdicts[name] = _identity(other) == _identity(target)
         return verdicts
     except Exception:  # noqa: BLE001 - the aliases are advice; the write's own outcome stands
         return {}
 
 
-def _aliases(tail: str, verdicts: dict, before: dict | None = None) -> list:
-    """The names the filesystem takes for this write's (whatever it folds):
-    the same entry, or one that can't be told, under a name that folds to this
-    one (a file moved onto another write's name isn't that write's). With
-    ``before`` (the verdicts before publishing), one found different there
-    stays different, one found the same stays the same, and only what couldn't
-    be told then goes by ``verdicts``."""
+def _aliases(tail: str, verdicts: dict, before: dict | None = None, folds: bool | None = None) -> list:
+    """The names the filesystem takes for this write's: the same entry, or one
+    that can't be told, under a name that folds to this one (a file moved onto
+    another write's name isn't that write's); none in a directory that keeps
+    names differing in case apart (``folds`` False). With ``before`` (the
+    verdicts before publishing), one found different there stays different,
+    one found the same stays the same, and only what couldn't be told then
+    goes by ``verdicts``."""
+    if folds is False:
+        return []
     try:
         before = before or {}
         found = []
@@ -783,10 +800,8 @@ def _drop_known(parent: int, info, record: object) -> dict:
     if record.get("parent") not in (None, _identity(info)):   # the path leads elsewhere now
         raise FileOpError("the target directory isn't the write's")
     if not sub:
-        if _private(info):
-            with contextlib.suppress(FileNotFoundError):
-                if _identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) == record["file"]:
-                    os.unlink(name, dir_fd=parent)
+        if _private(info) and not _remove(parent, parent, record):
+            raise FileOpError("couldn't remove the write's file")
         return {}
     try:
         directory = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -800,10 +815,8 @@ def _drop_known(parent: int, info, record: object) -> dict:
         held = os.fstat(directory)
         if _identity(held) != record["sub"] or held.st_uid != os.geteuid() or held.st_mode & 0o777 != 0o700:
             return {}
-        with contextlib.suppress(FileNotFoundError):
-            if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == record["file"]:
-                os.unlink(name, dir_fd=directory)
-        _rmdir(parent, sub, record["sub"])
+        if not _remove(parent, directory, record):
+            raise FileOpError("couldn't remove the write's file")
     finally:
         os.close(directory)
     return {}

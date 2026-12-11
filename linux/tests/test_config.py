@@ -235,3 +235,12 @@ def test_a_state_directory_this_package_didn_t_make_takes_no_removal_mark(tmp_pa
     assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
     assert config.pairing_state() == (config.VALID, pairing)   # nor is that file read as one
 
+
+def test_a_new_pairing_leaves_a_user_s_rejected_json_in_a_directory_the_package_didn_t_make(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / config.REJECTED_FILE).write_text("the user's own")
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(custom))
+    config.save_pairing(_a_pairing())
+    assert (custom / config.REJECTED_FILE).read_text() == "the user's own"
+

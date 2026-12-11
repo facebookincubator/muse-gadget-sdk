@@ -88,11 +88,6 @@ def _upload_key(path) -> str | None:
     return "/" + "/".join(part for part in path.split("/") if part not in ("", "."))
 
 
-def _never_started(exc: BaseException) -> bool:
-    """Whether a failed chunk's child never started (it couldn't be made, or
-    its gate refused), so nothing was written."""
-    return isinstance(exc, (reaper.SpawnRefused, reaper.SpawnFailed))
-
 COMMAND_SPECS = {
     "system.run": {
         "description": (
@@ -387,7 +382,8 @@ class Executor:
 
     def _write_chunk(self, params: dict, admitted: int | None) -> dict:
         key = _upload_key(params.get("path"))
-        request = {k: v for k, v in params.items() if k != fileops.UPLOAD}   # Muse's own never stands in
+        # Muse's own record, name or candidates never stand in for the service's.
+        request = {k: v for k, v in params.items() if k not in (fileops.UPLOAD, fileops.NAME, fileops.VARIANTS)}
         try:   # as the child reads it: "0" starts a write too
             first = int(params.get("offset") or 0) == 0
         except (TypeError, ValueError):
@@ -399,8 +395,6 @@ class Executor:
                 return error("the device's owner changed; start the write again at offset 0")
             current = self._uploads.get(key)
             generation = self._generation
-        request.pop(fileops.NAME, None)
-        request.pop(fileops.VARIANTS, None)
         if not first:
             if current is None:
                 return error(fileops.NO_WRITE)
@@ -437,7 +431,8 @@ class Executor:
         try:
             result = self.file_op("write", request, options, gate)
         except Exception as exc:
-            if not _never_started(exc):   # stopped unheard
+            # Unless its child never started (couldn't be made, or its gate refused):
+            if not isinstance(exc, (reaper.SpawnRefused, reaper.SpawnFailed)):   # stopped unheard
                 if first:
                     self._drop_later([unknown])   # before saying which file it made
                 else:
