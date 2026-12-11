@@ -112,7 +112,9 @@ with that account's permissions: it sees what the command would see, and its
 answers say nothing about files that account can't reach. The service won't
 start when that account could change the guard's code, the musegadget
 package, the Python running them or the policy file: one `file.write` would
-undo the guard. Install them where it can't write, as `install.sh` installs
+undo the guard. For the Python and the policy file, that means the name as
+given, each link on the way, the file they lead to and every directory above
+them. Install them where it can't write, as `install.sh` installs
 musegadget under `/opt/musegadget`. The check sees the file
 system as it is when the command arrives: a file another local account
 moves into place before the command runs is not seen.
@@ -203,8 +205,11 @@ sudo PYTHONPATH=linux/examples \
 ```
 
 Both environment paths are optional (defaults: the `policy.json` next to the
-package, and `/var/lib/musegadget-guard/ledger.jsonl`). To use the guard
-from your own code:
+package, and `/var/lib/musegadget-guard/ledger.jsonl`). With no
+`MUSEGADGET_GUARD_POLICY` and no `policy.json` there, the guard uses its
+built-in policy. A `MUSEGADGET_GUARD_POLICY` that names a missing file stops
+the service with an error: the built-in policy never replaces yours. To use
+the guard from your own code:
 
 ```python
 from command_guard.service import GuardedService

@@ -94,7 +94,7 @@ class GuardedService(Service):
         if self.guard.evaluate is None:
             problems = install_problems(account, self.guard.policy.path or None)
             if problems:
-                raise ValueError(_install_message(problems[0], account))
+                raise ValueError(_install_message(problems, account))
             self._evaluate = AccountEvaluator(account)
 
     def run_command(self, name: str, params: dict, timeout_ms: int | None = None) -> dict:
@@ -136,11 +136,12 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     groups = set(os.getgrouplist(account.name, account.gid))
     here = os.path.dirname(os.path.abspath(__file__))
     package = os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))
-    # The interpreter as launched and where its links lead (the evaluator
-    # runs the latter, _python()), and the standard library it imports.
+    # The interpreter as launched (with each link it goes through; the
+    # evaluator runs where they lead, _python()), the standard library it
+    # imports, and the policy file as named (configured or packaged).
     roots = [here, package, sys.executable, _python(),
              os.path.dirname(os.path.abspath(os.__file__)),
-             _policy_location(policy_path or policy_module.default_policy_path())]
+             policy_path or policy_module.default_policy_path()]
     problems = []
     for root in roots:
         paths = [root]
@@ -154,23 +155,52 @@ def install_problems(account: Account, policy_path: str | None = None) -> list:
     return problems
 
 
-def _policy_location(path: str) -> str:
-    """What decides the policy the guard loads: the file, where its links
-    lead, or, while there is none (the built-in policy is in use), the
-    nearest directory that exists on its way, where one could be made."""
-    path = os.path.realpath(path)
-    while not os.path.lexists(path) and os.path.dirname(path) != path:
-        path = os.path.dirname(path)
-    return path
-
-
 def _changeable_by(path: str, uid: int, groups: set) -> bool:
-    """Whether ``uid`` could change ``path``, as written or where its links
-    lead: it, or a directory above it, is the account's own; it is writable
-    by the account; or a directory above it is (a sticky one protects the
-    entries that aren't the account's)."""
-    return any(_chain_changeable(candidate, uid, groups)
-               for candidate in {os.path.abspath(path), os.path.realpath(path)})
+    """Whether ``uid`` could change what opening ``path`` finds: the file,
+    or a link on the way to it (the name as written, each link and where it
+    leads), is the account's own or writable by it, or a directory above
+    one is (a sticky one protects the entries that aren't the account's).
+    Where a name on the way doesn't exist: whether it could make it there."""
+    entries = _entries(path)
+    return entries is None or any(_chain_changeable(entry, uid, groups) for entry in entries)
+
+
+def _entries(path: str):
+    """What the kernel reaches opening ``path``, each where it really is:
+    every link on the way (its own entry), then the file, or, where a name
+    doesn't exist, the directory it would be made in. Every directory it
+    looks a name up in is above one of these. None when it can't be
+    followed (a link loop, a name under a file, an error)."""
+    todo = [name for name in reversed(policy_module._absolute(path).split("/"))
+            if name not in ("", ".")]
+    here, links, hops = "/", [], 0
+    while todo:
+        name = todo.pop()
+        if name == "..":
+            here = os.path.dirname(here)
+            continue
+        entry = os.path.join(here, name)
+        try:
+            info = os.lstat(entry)
+        except FileNotFoundError:
+            return links + [here]
+        except OSError:
+            return None
+        if not stat.S_ISLNK(info.st_mode):
+            here = entry
+            continue
+        hops += 1
+        if hops > 40:
+            return None
+        try:
+            target = os.readlink(entry)
+        except OSError:
+            return None
+        links.append(entry)
+        if target.startswith("/"):
+            here = "/"
+        todo += [name for name in reversed(target.split("/")) if name not in ("", ".")]
+    return links + [here]
 
 
 def _python() -> str:
@@ -179,10 +209,10 @@ def _python() -> str:
     return os.path.realpath(sys.executable)
 
 
-def _install_message(path: str, account: Account) -> str:
-    return (f"{path} can be changed by {account.name}, whose commands the guard checks. Install "
-            f"the guard and its policy where {account.name} can't write (as install.sh installs "
-            f"musegadget under /opt/musegadget).")
+def _install_message(problems: list, account: Account) -> str:
+    return (f"{', '.join(problems)} can be changed by {account.name}, whose commands the guard "
+            f"checks. Install the guard and its policy where {account.name} can't write (as "
+            f"install.sh installs musegadget under /opt/musegadget).")
 
 
 def _chain_changeable(path: str, uid: int, groups: set) -> bool:
@@ -305,10 +335,13 @@ def main(argv: list | None = None) -> int:
         log.warning("running without an SDK token: %s", exc)
         sdk_token = None
 
-    guard = build_guard(home=account.home)
+    try:
+        guard = build_guard(home=account.home)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Can't load the guard's policy: {exc}")
     problems = install_problems(account, guard.policy.path or None)
     if problems:
-        raise SystemExit(_install_message(problems[0], account))
+        raise SystemExit(_install_message(problems, account))
     log.info("musegadget %s (command guard enabled): commands run as %s",
              __version__, account.name)
     drop_ins = commands.load(config.commands_dir())

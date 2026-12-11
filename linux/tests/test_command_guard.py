@@ -632,7 +632,100 @@ def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appea
     drop = tmp_path / "drop"
     drop.mkdir()
     drop.chmod(0o777)
-    assert str(drop) in install_problems(other, str(drop / "policy.json"))
+    assert str(drop / "policy.json") in install_problems(other, str(drop / "policy.json"))
+
+
+_NOBODY = 2 ** 31 - 7   # an account that owns nothing here and is in no group of ours
+
+
+def _guarded_as_nobody(guard):
+    from musegadget.executor import Account, Executor
+
+    account = Account("nobody-guard-test", _NOBODY, _NOBODY, guard.home)
+    return GuardedService(identity=object(), executor=Executor(account), guard=guard)
+
+
+@pytest.mark.parametrize("through", ["a link", "a linked directory"])
+def test_a_policy_named_through_an_entry_the_account_can_replace_won_t_start(tmp_path, monkeypatch,
+                                                                           through):
+    from command_guard.guard import build_guard
+
+    home = tmp_path / "pi"
+    home.mkdir()
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "policy.json").write_text("{}")
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    drop.chmod(0o777)   # the account can delete or replace what's in here
+    (drop / "policy.json").symlink_to(kept / "policy.json")
+    configured = drop / "policy.json"
+    if through == "a linked directory":
+        (kept / "via").symlink_to(drop)
+        configured = kept / "via" / "policy.json"
+    monkeypatch.setenv("MUSEGADGET_GUARD_POLICY", str(configured))
+    with pytest.raises(ValueError, match="can be changed by") as refused:
+        _guarded_as_nobody(build_guard(home=str(home)))
+    assert str(configured) in str(refused.value)
+    # The file it leads to, named as it is, is one the account can't change.
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    nobody = Account("nobody-guard-test", _NOBODY, _NOBODY, str(home))
+    assert not [p for p in install_problems(nobody, str(kept / "policy.json"))
+                if p.startswith(str(tmp_path))]
+
+
+@pytest.mark.parametrize("gone", ["a missing file", "a link to a deleted file"])
+def test_a_configured_policy_that_is_gone_stops_the_service(tmp_path, monkeypatch, gone):
+    import pwd
+
+    from command_guard import service as service_module
+    from command_guard.guard import build_guard
+
+    configured = tmp_path / "policy.json"
+    if gone == "a link to a deleted file":
+        configured.symlink_to(tmp_path / "deleted.json")
+    monkeypatch.setenv("MUSEGADGET_GUARD_POLICY", str(configured))
+    monkeypatch.setenv("MUSEGADGET_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("MUSEGADGET_SDK_TOKEN", raising=False)
+    with pytest.raises(FileNotFoundError, match="built-in policy"):
+        build_guard(home=str(tmp_path))
+    with pytest.raises(SystemExit) as stopped:
+        service_module.main(["run", "--run-as", pwd.getpwuid(os.getuid()).pw_name])
+    assert str(configured) in str(stopped.value.code)
+    assert "built-in policy" in str(stopped.value.code)
+
+
+@pytest.mark.parametrize("setting", ["unset", "empty"])
+def test_with_no_policy_configured_the_built_in_policy_runs(tmp_path, monkeypatch, setting):
+    from command_guard.guard import build_guard
+
+    if setting == "unset":
+        monkeypatch.delenv("MUSEGADGET_GUARD_POLICY", raising=False)
+    else:
+        monkeypatch.setenv("MUSEGADGET_GUARD_POLICY", "")
+    monkeypatch.setattr(policy_module, "default_policy_path", lambda: str(tmp_path / "policy.json"))
+    guard = build_guard(home=str(tmp_path))
+    assert guard.policy == policy_module.Policy.from_dict({}, home=str(tmp_path))
+
+
+def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_path, monkeypatch):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    kept = tmp_path / "kept" / "bin"
+    kept.mkdir(parents=True)
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    drop.chmod(0o777)   # the account can replace the link in here
+    (drop / "python").symlink_to(os.path.realpath(sys.executable))
+    (kept / "python").symlink_to(drop / "python")
+    monkeypatch.setattr(sys, "executable", str(kept / "python"))
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    assert str(kept / "python") in install_problems(other)
 
 
 def test_the_evaluator_ignores_the_account_s_python_startup(lpol, home, tmp_path, monkeypatch):

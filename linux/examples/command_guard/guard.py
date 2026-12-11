@@ -154,8 +154,9 @@ def build_guard(home: str = "") -> Guard:
     """Build a guard from the environment, for the service entry point.
 
     MUSEGADGET_GUARD_POLICY: path to a policy.json (default: the one next
-    to this package). MUSEGADGET_GUARD_LEDGER: ledger path (default:
-    /var/lib/musegadget-guard/ledger.jsonl).
+    to this package, or the built-in policy when there is none). A path to
+    nothing raises FileNotFoundError. MUSEGADGET_GUARD_LEDGER: ledger path
+    (default: /var/lib/musegadget-guard/ledger.jsonl).
     """
     home = home or os.path.expanduser("~")
     policy = load_policy(path=os.environ.get("MUSEGADGET_GUARD_POLICY") or None, home=home)

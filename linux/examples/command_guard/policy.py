@@ -151,7 +151,7 @@ class Policy:
     default_shell_action: str = CONFIRM
     max_command_chars: int = DEFAULT_MAX_COMMAND_CHARS
     home: str = ""
-    path: str = ""   # the policy file it was loaded from, if any
+    path: str = ""   # the policy file it was loaded from, as named, if any
 
     @classmethod
     def from_dict(cls, data: dict, home: str = "") -> "Policy":
@@ -356,18 +356,22 @@ def default_policy_path() -> str:
 
 
 def load_policy(path: str | None = None, home: str = "") -> Policy:
-    """Load policy.json (next to this module by default); fall back to the
-    built-in defaults when no file exists. JSON is used so the guard needs
-    no dependency beyond the standard library."""
-    data = {}
+    """Load the policy file ``path`` names or, when it names none, the
+    policy.json next to this module; with neither, the built-in defaults.
+    A named file that doesn't exist raises FileNotFoundError: the built-in
+    defaults never stand in for the owner's own rules. JSON is used so the
+    guard needs no dependency beyond the standard library."""
     candidate = path or default_policy_path()
-    loaded = ""
-    if candidate and os.path.exists(candidate):
+    if not path and not os.path.exists(candidate):
+        return Policy.from_dict({}, home=home)
+    try:
         with open(candidate, encoding="utf-8") as fh:
             data = json.load(fh)
-        loaded = os.path.realpath(candidate)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"the policy file {candidate} doesn't exist; the guard won't "
+                                "use its built-in policy in its place") from exc
     policy = Policy.from_dict(data, home=home)
-    policy.path = loaded
+    policy.path = _absolute(candidate)   # as named: the install check follows it
     return policy
 
 
