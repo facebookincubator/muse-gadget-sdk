@@ -96,16 +96,19 @@ def _strip_comments(src: str) -> str:
 
 
 def _firmware_sources():
-    # The BLE core the firmware builds from xplat/ too.
+    # The BLE core the firmware builds from xplat/ too. A root with no sources
+    # fails, so moving code can't take it out of the scan unnoticed.
     for top in ("main", "components", "components_mosaico", "../xplat/mg_ble_core", "../xplat/muse_vstream"):
         base = ROOT / top
-        if not base.is_dir():
-            continue
+        found = 0
         for path in sorted(base.rglob("*")):
             rel = Path(os.path.relpath(path, ROOT)).as_posix()
             if path.suffix not in (".c", ".cpp", ".h", ".hpp") or rel.startswith(THIRD_PARTY):
                 continue
+            found += 1
             yield rel, path
+        if not found:
+            raise AssertionError(f"{top}: nothing to scan")
 
 
 def _function_body(src: str, signature: str) -> str:

@@ -46,7 +46,8 @@ REFRESH = "RfZt5Hj8Kd2Qw6Er9Ty0Ui4OpA7sS1dF3"
 CREDENTIAL_PARTS = {"token", "key", "secret", "password", "passphrase", "pass", "psk", "passcode", "private",
                     "priv", "scalar", "seed", "credential", "credentials", "creds"}
 FIELD_SOURCES = ["protocols", "esp32/main", "esp32/components", "linux/src", "zephyr/src",
-                 "xplat/mg_link_setup", "xplat/mg_device_session", "xplat/mg_rng", "web-flasher"]
+                 "xplat/mg_ble_core", "xplat/muse_vstream", "xplat/mg_link_setup", "xplat/mg_device_session",
+                 "xplat/mg_rng", "web-flasher"]
 FIELD_NAMES = [
     re.compile(r"""["']([a-z][a-z0-9_]*)["']\s*:"""),                                  # JSON, dicts, objects
     re.compile(r'cJSON_\w*(?:Get|Add|Has|Delete|Detach|Replace)\w*\(\s*[^,()]+,\s*"([a-z][a-z0-9_]*)"'),
