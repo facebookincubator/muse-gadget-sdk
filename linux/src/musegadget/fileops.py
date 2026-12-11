@@ -105,6 +105,10 @@ class Published(FileOpError):
         self.record = record
 
 
+class _Unsure(Exception):
+    """Whether the write's file was published couldn't be looked at."""
+
+
 class MaybePublished(Published):
     """Whether the write was published can't be told: final, nothing rolled back."""
 
@@ -128,12 +132,19 @@ def _identity(info) -> list:
     return [info.st_dev, info.st_ino]
 
 
-def _is(directory: int, name: str, fd: int) -> bool:
-    """Whether ``name`` in ``directory`` is the file open at ``fd``."""
+def _same(directory: int, name: str, fd: int) -> bool | None:
+    """Whether ``name`` in ``directory`` is the file open at ``fd``: True;
+    False (another file, or none); None (it couldn't be looked at)."""
     try:
         return _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == _identity(os.fstat(fd))
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        return None
+
+
+def _is(directory: int, name: str, fd: int) -> bool:
+    return _same(directory, name, fd) is True
 
 
 def new_name() -> str:
@@ -436,19 +447,23 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
             raise MaybePublished(record) from None
         if not published:
             _roll_back(directory, record, offset, exc.cause, held)
+    except _Unsure:
+        raise MaybePublished(record) from None
     except FileOpError:   # a definite collision (the name is taken): refused
         with contextlib.suppress(OSError):
             os.fchmod(fd, 0o600)
         raise
     except BaseException:
         # A definite error (an ambiguous one is reconciled above): refused for
-        # good, unless the target is the write's file after all.
-        if not _is(parent, tail, fd):
-            if _is(directory, record["name"], fd):   # nobody else's to read while it goes
-                with contextlib.suppress(OSError):
+        # good, unless the target is the write's file after all; can't tell
+        # if neither name, looked at, is.
+        target = _same(parent, tail, fd)
+        if target is not True:
+            if target is False and _same(directory, record["name"], fd) is True:
+                with contextlib.suppress(OSError):   # nobody else's to read while it goes
                     os.fchmod(fd, 0o600)
                 raise
-            raise MaybePublished(record) from None   # neither name is the write's file
+            raise MaybePublished(record) from None
     left = False
     if not request.get("overwrite", True):
         try:   # the link left the write's own name too
@@ -542,8 +557,11 @@ def _publish(request: dict, parent: int, directory: int, tail: str, name: str, f
                 raise
             _publish_without_link(parent, directory, tail, name)
     except FileExistsError:
-        if _is(parent, tail, fd):   # a replayed link whose first reply was lost: it is the write's
+        same = _same(parent, tail, fd)
+        if same:   # a replayed link whose first reply was lost: it is the write's
             return
+        if same is None:
+            raise _Unsure from None
         raise FileOpError("file exists and overwrite is false") from None
 
 
@@ -583,27 +601,20 @@ def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_li
     file anyway; None when that can't be told. Published only if the target
     is the write's file; not published if the write's own name still is (its
     only name, after a link); anything else can't be told."""
-    try:
-        info = os.fstat(fd)
+    target = _same(parent, tail, fd)
+    if target is not False:
+        return target
+    if by_link:
+        # Another link to the file (made, then moved by a consumer, or
+        # someone's backup), or an I/O error that may hide a link already
+        # taken away: can't tell. A full disk, quota or read-only file
+        # system made nothing.
         try:
-            if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info):
-                return True
-        except FileNotFoundError:
-            pass
-        if by_link:
-            # Another link to the file (made, then moved by a consumer, or
-            # someone's backup), or an I/O error that may hide a link already
-            # taken away: can't tell. A full disk, quota or read-only file
-            # system made nothing.
-            return None if info.st_nlink > 1 or error in (errno.EIO, errno.ETIMEDOUT, errno.ESTALE) else False
-        try:
-            if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == _identity(info):
-                return False
-        except FileNotFoundError:
-            pass
-        return None
-    except OSError:
-        return None
+            linked = os.fstat(fd).st_nlink > 1
+        except OSError:
+            return None
+        return None if linked or error in (errno.EIO, errno.ETIMEDOUT, errno.ESTALE) else False
+    return False if _same(directory, name, fd) else None
 
 
 def _drop_unknown(parent: int, info, name: object) -> dict:
@@ -643,6 +654,8 @@ def _drop_known(parent: int, info, record: object) -> dict:
         sub, name = _names(record)
     except FileOpError:
         return {}
+    if record.get("parent") not in (None, _identity(info)):   # the path leads elsewhere now
+        raise FileOpError("the target directory isn't the write's")
     if not sub:
         if _private(info):
             with contextlib.suppress(FileNotFoundError):

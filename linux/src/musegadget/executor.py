@@ -408,7 +408,14 @@ class Executor:
         # directory service) before the last check, which the reaper asks
         # right before the child starts: an owner change meanwhile starts none.
         options = self._child_options()
-        gate = None if admitted is None else (lambda: self._may_start(admitted))
+        # The owner check reads the state directory: here, after every wait
+        # but the spawn's own, never under the process-wide spawn lock, where
+        # a stalled mount would hold up every child. The gate under it checks
+        # only the generation the check bumps when the owner is gone.
+        check = self.owner_check
+        if admitted is not None and check is not None and not check(admitted):
+            return error("the device's owner couldn't be confirmed; send the chunk again")
+        gate = None if admitted is None else (lambda: self.generation == admitted)
         unknown = {"dir": "", "name": request.get(fileops.NAME), "file": None, "path": params.get("path")}
         try:
             result = self.file_op("write", request, options, gate)
@@ -447,7 +454,8 @@ class Executor:
                         target = (record.get("parent"), os.path.basename(params["path"]))
                         for other in [k for k, u in self._uploads.items()
                                       if (u.get("parent"), os.path.basename(u["path"])) == target]:
-                            gone.append(self._uploads.pop(other))
+                            # removed through this path: the same directory, as the child found it
+                            gone.append({**self._uploads.pop(other), "path": params["path"]})
                         if payload.get("complete") is False:   # written in one chunk: nothing to keep
                             self._uploads[key] = {**record, "path": params["path"]}
                         while len(self._uploads) > _MAX_UPLOADS:
@@ -475,14 +483,6 @@ class Executor:
             old = [self._uploads.pop(k) for k, u in list(self._uploads.items())
                    if k == key or os.path.basename(u["path"]) == basename]
         self._drop_later(old)
-
-    def _may_start(self, admitted: int) -> bool:
-        """The gate the reaper asks under its lock right before a write's child
-        starts, after every wait: the write's owner is still the device's."""
-        check = self.owner_check
-        if check is not None and not check(admitted):
-            return False
-        return self.generation == admitted
 
     def _let_go(self, key, upload: dict, drop: bool = True) -> None:
         with self._table:
@@ -512,14 +512,11 @@ class Executor:
             self.release()
             return
         deadline = time.monotonic() + _CLOSE_S
-        # A chunk in flight finishes first, so whatever it leaves is let go
-        # of too; then the removals go to the worker.
-        held = _FILE_WRITES.acquire(timeout=_CLOSE_S)
-        try:
-            self.release()
-        finally:
-            if held:
-                _FILE_WRITES.release()
+        self.release()   # first: a chunk in flight can no longer start its child
+        # Then it finishes, so whatever it leaves is let go of too, before the
+        # removals are waited for.
+        if _FILE_WRITES.acquire(timeout=_CLOSE_S):
+            _FILE_WRITES.release()
         self._start_dropper()   # one that couldn't start before
         with self._drops.all_tasks_done:
             self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks,

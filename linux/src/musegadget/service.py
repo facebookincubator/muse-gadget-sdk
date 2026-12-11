@@ -108,8 +108,11 @@ def _pairing_gone() -> bool:
 def forget_owner_of(pairing: dict) -> None:
     """The owner of `pairing` is gone: their state goes (config.forget_owner), unless the device was paired again
     while the session that heard it ran, whose new owner's state stays."""
-    if not config.forget_owner(pairing=pairing):
-        log.warning("paired again meanwhile: the new pairing and its state stay")
+    try:
+        if not config.forget_owner(pairing=pairing):
+            log.warning("paired again meanwhile: the new pairing and its state stay")
+    except OSError as exc:   # tried again the next time the owner is found gone
+        log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
 
 @dataclass
 class Backoff:
@@ -248,8 +251,8 @@ class Service:
             if outcome is Outcome.STOPPED:
                 return
             if outcome is Outcome.UNPAIRED:
+                await self._owner_changed()   # first: at once, whatever the cleanup on disk manages
                 forget_owner_of(pairing)
-                await self._owner_changed()   # at once, whatever the cleanup on disk managed
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
             healthy = lasted >= HEALTHY_SESSION_S
@@ -433,8 +436,8 @@ class Service:
             log.info("device token rotated")
             return rotated
         if status == 401:
+            await self._owner_changed()   # revoked, first: at once, whatever the cleanup on disk manages
             forget_owner_of(pairing)
-            await self._owner_changed()   # revoked: at once, whatever the cleanup on disk managed
             log.error("pairing revoked; run `musegadget pair` to set up again")
             return None
         # Transient failure: keep using the current token while it still works.

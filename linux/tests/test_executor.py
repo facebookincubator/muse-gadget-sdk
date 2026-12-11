@@ -796,3 +796,41 @@ def test_writes_queued_behind_one_that_hangs_give_their_command_slots_back(ex, t
     finally:
         unhang.set()
         stuck.join(10)
+
+
+def test_close_stops_a_chunk_in_flight_from_starting_and_removes_its_write(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    assert ex.run("file.write", chunk(target), generation=ex.generation)["ok"]
+    real_options = ex._child_options
+    reached, go = threading.Event(), threading.Event()
+
+    def held_options(*args, **kwargs):   # the final chunk, still before its child starts
+        if threading.current_thread() is worker:
+            reached.set()
+            go.wait(10)
+        return real_options(*args, **kwargs)
+    monkeypatch.setattr(ex, "_child_options", held_options)
+    result = []
+    admitted = ex.generation
+    worker = threading.Thread(target=lambda: result.append(ex.run(
+        "file.write", chunk(target, offset=2, final=True), generation=admitted)))
+    worker.start()
+    assert reached.wait(10)
+    threading.Timer(0.2, go.set).start()
+    ex.close()
+    worker.join(10)
+    assert not result[0]["ok"] and not target.exists() and not leftovers(tmp_path)
+
+
+def test_a_write_retired_after_its_directory_link_moved_is_removed_where_it_is(ex, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    current = tmp_path / "current"
+    current.symlink_to(a)
+    assert ex.run("file.write", chunk(current / "f", b"o"))["ok"]   # its file made in a
+    current.unlink()
+    current.symlink_to(b)   # the link now leads elsewhere
+    assert ex.run("file.write", chunk(a / "f", b"NEW", final=True))["ok"]   # replaced where it is
+    removed(ex)
+    assert not leftovers(a) and (a / "f").read_bytes() == b"NEW"

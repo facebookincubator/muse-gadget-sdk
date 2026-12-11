@@ -1360,6 +1360,62 @@ def test_a_revocation_ends_the_session_s_writes_even_if_its_cleanup_couldn_t_rea
     assert not done["ok"] and not (files / "f").exists()
 
 
+def test_a_revocation_whose_cleanup_fails_partway_still_ends_the_session_s_writes(tmp_path, monkeypatch):
+    import contextlib
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    pairing = config.load_json(config.PAIRING_FILE)
+
+    def fails_partway(*args, **kwargs):   # an entry of the owner's state that can't be removed
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
+    monkeypatch.setattr(config, "forget_owner", fails_partway)
+    with contextlib.suppress(OSError):
+        asyncio.run(service._maybe_refresh(pairing, force=True))
+    assert config.load_json(config.PAIRING_FILE) == pairing   # still on disk
+    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    assert not done["ok"] and not (files / "f").exists()
+
+
+def test_a_stalled_state_directory_doesn_t_hold_up_other_commands(tmp_path, monkeypatch):
+    # The owner check of a write waits on a pairing read that doesn't come
+    # back (a stalled mount); file.read and system.run still start children.
+    import threading
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    (files / "g").write_bytes(b"there")
+    real_load, stalled, unstall = config.load_json, threading.Event(), threading.Event()
+
+    def stalls(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and threading.current_thread() is writer:
+            stalled.set()
+            unstall.wait(20)
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", stalls)
+    writer = threading.Thread(target=callback, args=("file.write", {
+        "path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True}))
+    writer.start()
+    try:
+        assert stalled.wait(10)
+        results = []
+        others = [threading.Thread(target=lambda: results.append(executor.run(
+                      "file.read", {"path": str(files / "g")}))),
+                  threading.Thread(target=lambda: results.append(executor.run(
+                      "system.run", {"command": "true"})))]
+        for thread in others:
+            thread.start()
+        for thread in others:
+            thread.join(10)
+        assert len(results) == 2 and all(r["ok"] for r in results), results
+    finally:
+        unstall.set()
+        writer.join(20)
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

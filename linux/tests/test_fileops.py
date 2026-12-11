@@ -928,6 +928,27 @@ def test_the_child_reports_a_publication_it_can_t_tell_with_the_write_s_record(t
     assert result[fileops.UPLOAD]["name"].startswith(".musegadget-")
 
 
+def test_a_replayed_link_whose_target_can_t_be_looked_at_can_t_be_told(tmp_path, monkeypatch):
+    target = tmp_path / "new"
+    real_link, real_stat = os.link, os.stat
+    linked = []
+
+    def linked_then_replayed(*args, **kwargs):   # the first reply lost; the replay finds the name taken
+        real_link(*args, **kwargs)
+        linked.append(True)
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+
+    def eio_on_target(path, *args, **kwargs):
+        if linked and path == "new":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", linked_then_replayed)
+    monkeypatch.setattr(fileops.os, "stat", eio_on_target)
+    with pytest.raises(fileops.MaybePublished):   # not "file exists"
+        fileops.write(request_for(target))
+    assert target.read_bytes() == b"contents"
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
