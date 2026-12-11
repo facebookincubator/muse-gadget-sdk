@@ -347,7 +347,7 @@ def write(request: dict) -> dict:
         if offset < 0:
             raise FileOpError("offset must be >= 0")
         head, tail = os.path.split(path)
-        if tail in ("", ".", ".."):
+        if tail in ("", ".", "..") or "\0" in path:
             raise FileOpError("path must name a file")
     except (FileOpError, ValueError, TypeError) as exc:   # nothing touched: the write in progress goes on
         raise NotWritten(str(exc) or type(exc).__name__) from None
@@ -380,11 +380,12 @@ def write(request: dict) -> dict:
         try:
             result = _write(request, path, tail, parent, directory, held, record, offset, data)
             if request.get(VARIANTS):
-                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS], bool(result.get("complete")))
+                result[ALIASES] = _aliases(parent, info, tail, request[VARIANTS],
+                                           held[-1] if result.get("complete") else None)
             return result
         except BaseException as exc:
             if isinstance(exc, Published):
-                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS), True)
+                exc.aliases = _aliases(parent, info, tail, request.get(VARIANTS), held[-1])
             if not offset or not isinstance(exc, NotWritten):   # over: nothing of it stays
                 with contextlib.suppress(OSError):
                     _remove(parent, directory, record)
@@ -403,46 +404,53 @@ def caseless(name: str) -> str:
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
-def _aliases(parent: int, info, tail: str, variants: object, publishing: bool) -> list:
+def _aliases(parent: int, info, tail: str, variants: object, published: int | None) -> list:
     """Of ``variants`` (the service's other writes in progress), the names the
-    filesystem takes for ``tail``: in this directory, the same entry, whatever
-    it folds (case, Unicode forms, short names). An equal inode is the same
-    entry only while it has one link (two links may be two names). What can't
-    be told counts if the names match ignoring case; at a start, nothing at
-    the name yet can't be compared."""
-    if not isinstance(variants, list):
-        return []
-    names = [item[1] for item in variants
-             if isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
-             and isinstance(item[1], str) and item[1] not in ("", ".", "..", tail) and "/" not in item[1]]
-    if not names:
-        return []
+    filesystem takes for this write's: in this directory, the same entry,
+    whatever it folds (case, Unicode forms, short names). Compared with the
+    published file itself (``published``, its descriptor) or, at a start, with
+    what is at ``tail`` (nothing there yet: nothing to compare). An equal inode
+    is the same entry only while it has one link (two links may be two
+    names); what can't be told counts if the names match ignoring case. Never
+    raises: a publication's outcome doesn't depend on it."""
     try:
-        target = os.stat(tail, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        if not publishing:
+        if not isinstance(variants, list):
             return []
-        target = None
-    except OSError:
-        target = None
-    found = []
-    for name in names:
-        same = None   # can't tell
-        if target is not None:
-            try:
-                other = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            except FileNotFoundError:
-                same = False
-            except OSError:
-                pass
-            else:
-                if _identity(other) != _identity(target):
+        names = [item[1] for item in variants
+                 if isinstance(item, list) and len(item) == 2 and item[0] == _identity(info)
+                 and isinstance(item[1], str) and item[1] not in ("", ".", "..", tail)
+                 and "/" not in item[1] and "\0" not in item[1]]
+        if not names:
+            return []
+        try:
+            target = os.fstat(published) if published is not None \
+                else os.stat(tail, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            target = None
+        found = []
+        for name in names:
+            same = None   # can't tell
+            if target is not None:
+                try:
+                    other = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
                     same = False
-                elif target.st_nlink == 1:
-                    same = True
-        if same or (same is None and caseless(name) == caseless(tail)):
-            found.append(name)
-    return found
+                except OSError:
+                    pass
+                except ValueError:   # a name that can't be looked up
+                    continue
+                else:
+                    if _identity(other) != _identity(target):
+                        same = False
+                    elif target.st_nlink == 1:
+                        same = True
+            if same or (same is None and caseless(name) == caseless(tail)):
+                found.append(name)
+        return found
+    except Exception:  # noqa: BLE001 - the aliases are advice; the write's own outcome stands
+        return []
 
 
 def _write(request, path, tail, parent, directory, held, record, offset, data) -> dict:
@@ -532,15 +540,10 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         except OSError:
             left = True
     if mode != early:
-        # While the target still is this file, or its mode is still the one
-        # set here: a consumer may have moved it, and set its own (left alone).
+        # Only while its mode is still the one set here, wherever the file is
+        # now: a consumer may have moved it, or set its own (left alone).
         try:
-            try:
-                named = _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False))
-            except FileNotFoundError:
-                named = None
-            info = os.fstat(fd)
-            if named == _identity(info) or stat.S_IMODE(info.st_mode) == early:
+            if stat.S_IMODE(os.fstat(fd).st_mode) == early:
                 os.fchmod(fd, mode)
         except OSError as exc:
             raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record, left) \

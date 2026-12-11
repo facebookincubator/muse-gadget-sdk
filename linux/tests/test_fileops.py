@@ -593,21 +593,25 @@ def umask022():
     os.umask(old)
 
 
-def test_an_error_checking_the_target_before_its_last_mode_is_reported(tmp_path, monkeypatch, umask022):
-    real_stat = os.stat
+def _mode_fails_after_link(monkeypatch):
+    real_fchmod, real_link = os.fchmod, os.link
     linked = []
-    real_link = os.link
 
     def link(*args, **kwargs):
         linked.append(True)
         return real_link(*args, **kwargs)
 
-    def eio(path, *args, **kwargs):
-        if linked and path == "new":
+    def eio(fd, mode):   # the last mode, once published
+        if linked:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_stat(path, *args, **kwargs)
+        return real_fchmod(fd, mode)
     monkeypatch.setattr(fileops.os, "link", link)
-    monkeypatch.setattr(fileops.os, "stat", eio)
+    monkeypatch.setattr(fileops.os, "fchmod", eio)
+    return linked
+
+
+def test_an_error_setting_the_last_mode_is_reported(tmp_path, monkeypatch, umask022):
+    _mode_fails_after_link(monkeypatch)
     with pytest.raises(fileops.FileOpError, match="published, but couldn't give it its mode"):
         fileops.write(request_for(tmp_path / "new"))
 
@@ -764,20 +768,7 @@ def test_a_backup_link_doesn_t_make_a_failed_link_a_publication(tmp_path, monkey
 
 
 def test_an_error_after_publication_says_the_file_was_published(tmp_path, monkeypatch, umask022):
-    real_stat = os.stat
-    linked = []
-    real_link = os.link
-
-    def link(*args, **kwargs):
-        linked.append(True)
-        return real_link(*args, **kwargs)
-
-    def eio(path, *args, **kwargs):
-        if linked and path == "new":
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_stat(path, *args, **kwargs)
-    monkeypatch.setattr(fileops.os, "link", link)
-    monkeypatch.setattr(fileops.os, "stat", eio)
+    _mode_fails_after_link(monkeypatch)
     with pytest.raises(fileops.Published) as raised:
         fileops.write(request_for(tmp_path / "new"))
     assert raised.value.record["name"].startswith(".musegadget-")
@@ -1014,25 +1005,14 @@ def test_a_reserved_rename_that_took_effect_unseen_can_t_be_told(tmp_path, monke
 def test_the_child_reports_a_name_left_behind_with_a_failed_mode(tmp_path, monkeypatch, capsys, umask022):
     import io
 
-    real_unlink, real_stat, real_link = os.unlink, os.stat, os.link
-    linked = []
-
-    def link(*args, **kwargs):
-        linked.append(True)
-        return real_link(*args, **kwargs)
+    real_unlink = os.unlink
+    linked = _mode_fails_after_link(monkeypatch)   # nor can it be given its mode
 
     def stuck(path, *args, dir_fd=None, **kwargs):
         if linked and str(path).startswith(".musegadget-"):   # its own name won't go
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
-
-    def eio_on_target(path, *args, **kwargs):   # nor can the target be looked at for its mode
-        if linked and path == "new":
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
-        return real_stat(path, *args, **kwargs)
-    monkeypatch.setattr(fileops.os, "link", link)
     monkeypatch.setattr(fileops.os, "unlink", stuck)
-    monkeypatch.setattr(fileops.os, "stat", eio_on_target)
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"op": "write", **request_for(tmp_path / "new")})))
     assert fileops.main() == 0
     result = json.loads(capsys.readouterr().out)
@@ -1047,7 +1027,7 @@ def test_the_child_names_the_writes_a_case_insensitive_directory_takes_for_its_f
         return real_stat("report.txt" if path == "Report.txt" else path, *args, **kwargs)
     monkeypatch.setattr(fileops.os, "stat", case_insensitive)
     result = fileops.write({**request_for(tmp_path / "report.txt"),
-                            fileops.VARIANTS: [[here, "Report.txt"], [here, "REPORT.TXT"], [[0, 0], "Report.txt"]]})
+                            fileops.VARIANTS: [[here, "Report.txt"], [here, "unrelated.txt"], [[0, 0], "Report.txt"]]})
     assert result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
 
 
@@ -1085,6 +1065,63 @@ def test_a_symlink_planted_at_the_write_s_name_is_never_followed(tmp_path):
     with pytest.raises(OSError):
         fileops.write({**request_for(tmp_path / "new", final=False), fileops.NAME: name})
     assert private.read_bytes() == b"secret" and (tmp_path / name).is_symlink() and not (tmp_path / "new").exists()
+
+
+def test_a_published_file_moved_before_the_alias_check_leaves_an_independent_write(tmp_path, monkeypatch):
+    # Compared with the published file itself, not whatever its name holds now.
+    (tmp_path / "probe").write_bytes(b"")
+    if (tmp_path / "PROBE").exists():
+        pytest.skip("the test directory ignores case")
+    (tmp_path / "Report.txt").write_bytes(b"its own")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_link = os.link
+
+    def consumed(*args, **kwargs):   # a consumer takes it at once
+        real_link(*args, **kwargs)
+        os.rename(tmp_path / "report.txt", tmp_path / "taken")
+    monkeypatch.setattr(fileops.os, "link", consumed)
+    result = fileops.write({**request_for(tmp_path / "report.txt"), fileops.VARIANTS: [[here, "Report.txt"]]})
+    assert result["complete"] and result[fileops.ALIASES] == []
+
+
+def test_a_path_with_a_nul_is_refused_before_anything_is_made(tmp_path):
+    with pytest.raises(fileops.NotWritten):
+        fileops.write(request_for(Path(str(tmp_path / "a") + "\0b"), final=False))
+    assert not leftovers(tmp_path)
+
+
+def test_an_alias_check_that_fails_leaves_the_publication_as_it_is(tmp_path, monkeypatch):
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat = os.stat
+
+    def eio(path, *args, **kwargs):
+        if path == "New":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+
+    def broken(name):   # the check itself fails
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(fileops.os, "stat", eio)
+    monkeypatch.setattr(fileops, "caseless", broken)
+    result = fileops.write({**request_for(tmp_path / "new"), fileops.VARIANTS: [[here, "New"]]})
+    assert result["complete"] and (tmp_path / "new").read_bytes() == b"contents"
+
+
+def test_a_consumer_s_mode_right_after_a_sticky_rename_is_kept(tmp_path, monkeypatch, umask022):
+    drop = tmp_path / "tmp"
+    drop.mkdir()
+    drop.chmod(0o1777)
+    target = drop / "out"
+    target.write_bytes(b"old")
+    target.chmod(0o644)
+    real_replace = os.replace
+
+    def replaced_then_consumer(*args, **kwargs):
+        real_replace(*args, **kwargs)
+        target.chmod(0o640)   # in place, at once
+    monkeypatch.setattr(fileops.os, "replace", replaced_then_consumer)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
