@@ -452,11 +452,12 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
     directory, whether each name is the same entry as this write's: compared
     with the published file itself (``published``, its descriptor) or, before
     publishing, with what is at ``tail``. True: that inode; False: different;
-    None: can't tell. Nothing at ``tail`` while a name exists is different (a
-    lookup that folds names would have found it). Nothing at either is the
-    same on a directory that folds case (``folds``) for names that match under
-    ASCII case folding, all the probe shows; otherwise the name is left out.
-    Never raises."""
+    None: can't tell. On a directory that folds case (``folds``), a name that
+    differs only in ASCII case, all the probe shows, is the same entry
+    whatever the lookups see (two of them can straddle a replacement).
+    Otherwise nothing at ``tail`` while a name exists is different (a lookup
+    that folds names would have found it), and nothing at either leaves the
+    name out. Never raises."""
     try:
         if not isinstance(variants, list):
             return {}
@@ -475,6 +476,9 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
             target = None
         verdicts = {}
         for name in names:
+            if folds and _ascii_fold(name) == _ascii_fold(tail):
+                verdicts[name] = True
+                continue
             try:
                 other = os.stat(name, dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
@@ -487,8 +491,6 @@ def _verdicts(parent: int, info, tail: str, variants: object, published: int | N
             if target is False:
                 if other is not False:
                     verdicts[name] = False
-                elif folds and _ascii_fold(name) == _ascii_fold(tail):
-                    verdicts[name] = True
             elif other is False:
                 verdicts[name] = False
             elif target is None:

@@ -1202,6 +1202,29 @@ def test_a_staging_directory_its_owner_can_t_open_isn_t_left_behind(tmp_path, mo
     assert not leftovers(drop)
 
 
+def test_a_replacement_between_the_alias_lookups_on_a_folding_directory_still_retires_the_case_variant(tmp_path,
+                                                                                                      monkeypatch):
+    # Report.txt's write is pending; report.txt is replaced by another
+    # process between the two lookups before publishing, so they see two
+    # inodes for one entry: it is still the same entry.
+    monkeypatch.setattr(fileops, "_folds", lambda directory, record: True)   # folds names (simulated)
+    (tmp_path / "report.txt").write_bytes(b"old")
+    here = [os.stat(tmp_path).st_dev, os.stat(tmp_path).st_ino]
+    real_stat, replaced = os.stat, []
+
+    def case_insensitive(path, *args, **kwargs):   # Report.txt is report.txt here
+        result = real_stat("report.txt" if path == "Report.txt" else path, *args, **kwargs)
+        if path == "report.txt" and kwargs.get("dir_fd") is not None and not replaced:
+            (tmp_path / "other").write_bytes(b"someone else's")
+            os.replace(tmp_path / "other", tmp_path / "report.txt")   # atomically, meanwhile
+            replaced.append(True)
+        return result
+    monkeypatch.setattr(fileops.os, "stat", case_insensitive)
+    result = fileops.write({**request_for(tmp_path / "report.txt", overwrite=True),
+                            fileops.VARIANTS: [[here, "Report.txt"]]})
+    assert replaced and result["complete"] and result[fileops.ALIASES] == ["Report.txt"]
+
+
 def test_a_new_name_published_and_taken_at_once_on_a_folding_directory_retires_its_case_variant(tmp_path,
                                                                                                  monkeypatch):
     # Nothing at Report.txt (its write pending) or report.txt; the one-chunk
