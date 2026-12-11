@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Client for the Muse device API: leased VM lookup."""
+"""Client for the Muse device API: leased VM lookup and wake."""
 
 from __future__ import annotations
 
@@ -35,7 +35,9 @@ log = logging.getLogger(__name__)
 API_BASE = "https://api.muse.ai"
 FETCH_PATH = "/fetch_vms"
 REFRESH_PATH = "/device_token/refresh"
+WAKE_PATH = "/vm/wake"
 FETCH_TIMEOUT_S = 15   # the VM lookup's socket timeout (callers may bound the whole lookup by it)
+WAKE_TIMEOUT_S = 10
 MAX_REDIRECTS = 5      # followed within the origin, as on the ESP32
 _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 
@@ -239,6 +241,32 @@ def fetch_vms_with_status(
             })
     log.info("VM fetch: %d VMs", len(vms))
     return vms, status
+
+
+def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> int | None:
+    """Ask the Muse API to start a suspended VM, as the Muse app does before it connects.
+
+    Returns the HTTP status, or ``None`` when no response arrived; 200 also
+    answers for a VM that is already up. Never raises. A refusal says nothing
+    about the device token: only ``fetch_vms`` decides whether it still works.
+    """
+    req = urllib.request.Request(
+        root + WAKE_PATH,
+        data=json.dumps({"vm_id": vm_id}).encode(),
+        method="POST",
+    )
+    req.add_header("Authorization", f"Bearer {access_token}")
+    req.add_header("X-API-Version", "1.0.0")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", user_agent())
+    try:
+        with _open(req, WAKE_TIMEOUT_S) as resp:
+            return resp.getcode()
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        log.warning("VM wake failed: %s", exc)
+        return None
 
 
 def _post_refresh(
