@@ -288,6 +288,7 @@ if (pacing) {
   // the site again (a later deploy or rollback may have removed it), and the button opens
   // the port before it loads the dialog, which is what closes the port.
   import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch(() => {});
+  customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
     getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes, erase: board.erase ?? true }),
     onErase: () => {
@@ -502,7 +503,8 @@ const renderSettings = () => {
   // (Closing first on their click wouldn't do: the port picker needs the
   // click's user activation, and closing can take a moment.)
   const holding = Boolean(settings || settingsClosing);
-  $("install-activate").disabled = holding || tokenSending || !minFlashBytes;
+  // The button opens the port before the dialog that closes it: on only once the dialog is defined.
+  $("install-activate").disabled = holding || tokenSending || !minFlashBytes || !customElements.get("ewt-install-dialog");
   $("send-token").disabled = !pacing || holding || tokenSending;
   // Check version opens a port too, and while a version read holds one
   // the installer and the token step wait as well.

@@ -221,6 +221,8 @@ def write_flash(esp, addr_data, **kwargs):
     log("write_flash", *entry)
     if os.environ.get("STUB_FAIL_WRITE"):
         raise RuntimeError("the port went away")
+    if os.environ.get("STUB_INTERRUPT_WRITE"):
+        raise KeyboardInterrupt   # Ctrl-C mid-write
 
 
 def reset_chip(esp, reset_mode="hard-reset"):
@@ -670,6 +672,18 @@ class Wg1200DualbootTest(unittest.TestCase):
                 self.assertIn("failed partway", result.stderr)
                 self.assertNotIn("nothing written", result.stderr)
                 # Left in download mode, as esptool leaves it: a restart would boot the half-written flash.
+                ops = [c[0] for c in self.calls("esptool")]
+                self.assertNotIn("reset_chip", ops)
+                self.assertEqual(ops[-2:], ["write_flash", "close"])
+
+    def test_ctrl_c_during_a_write_leaves_the_unit_in_download_mode(self) -> None:
+        self.table.write_bytes(partition_table(DUAL_BOOT))
+        for command in ("install", "boot-weatherxm", "boot-muse"):
+            with self.subTest(command=command):
+                self.log.write_text("")
+                result = self.run_script(command, PORT, STUB_INTERRUPT_WRITE="1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("may be partly written", result.stderr)
                 ops = [c[0] for c in self.calls("esptool")]
                 self.assertNotIn("reset_chip", ops)
                 self.assertEqual(ops[-2:], ["write_flash", "close"])

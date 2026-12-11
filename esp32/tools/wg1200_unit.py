@@ -311,14 +311,15 @@ class Unit:
     def write(self, regions: list[tuple[int, bytes | str]]) -> None:
         """Writes the regions, then restarts the unit. A failure here can leave them partly written."""
         from esptool.cmds import reset_chip, write_flash
+        # Until the write returns, the unit is left in download mode if anything stops it
+        # (an error, Ctrl-C), as esptool leaves it: a restart would boot the half-done flash.
+        self.partly_written = True
         try:
             write_flash(self.esp, regions)
+            self.partly_written = False
             reset_chip(self.esp, "hard-reset")
             self.restarted = True
         except Exception as e:
-            # Left in download mode, as esptool leaves a unit a write failed on: a restart
-            # would boot whatever the write left half done.
-            self.partly_written = True
             raise Stop(f"writing to {self.port} failed partway ({e}); run the command again", written=True) from e
 
     def close(self) -> None:
@@ -498,6 +499,11 @@ def main(argv: list[str]) -> int:
     except Stop as e:
         print(f"Error: {e}{'' if e.written else '; nothing written'}.", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        written = unit is not None and unit.partly_written
+        print(f"Interrupted{'; the unit may be partly written: run the command again' if written else ''}.",
+              file=sys.stderr)
+        return 130
     finally:
         if unit is not None:
             unit.close()

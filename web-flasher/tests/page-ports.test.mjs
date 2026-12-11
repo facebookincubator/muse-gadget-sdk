@@ -197,7 +197,11 @@ for (const name of ["_state", "_installState"]) {
     configurable: true, get() { return this[slot]; }, set(value) { this[slot] = value; },
   });
 }
-globalThis.customElements = { whenDefined: async () => {}, get: (n) => (n === "ewt-install-dialog" ? InstallDialog : undefined) };
+let dialogDefined = true;   // whether ESP Web Tools' dialog module has defined its element
+globalThis.customElements = {
+  whenDefined: async () => {},
+  get: (n) => (n === "ewt-install-dialog" && dialogDefined ? InstallDialog : undefined),
+};
 
 // Lets the page's promises and streams run until `cond` holds.
 const until = async (cond, what) => {
@@ -299,6 +303,22 @@ test("the card can't take a port while the token goes out", async (t) => {
   port.opening.reject(new Error("unplugged"));
   await sending;
   assert.equal(el("settings-connect").disabled, false);
+});
+
+test("the installer stays off until ESP Web Tools' install dialog is defined", async (t) => {
+  // The button opens the port before the dialog that closes it: a dialog module that
+  // didn't load (a deploy or rollback took it away) must not leave a port held open.
+  const select = el("board");
+  t.after(async () => {
+    dialogDefined = true;
+    await select.dispatch("change");
+  });
+  dialogDefined = false;
+  await select.dispatch("change");
+  assert.equal(el("install-activate").disabled, true, "off without the dialog");
+  dialogDefined = true;
+  await select.dispatch("change");
+  assert.equal(el("install-activate").disabled, false, "on once it is defined");
 });
 
 test("the installer stays off until the selected board's manifest is in, and off without its minimum", async (t) => {
