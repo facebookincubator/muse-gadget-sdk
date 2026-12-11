@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "Muse gadget apps API",
   "module": "gadget",
-  "version": [1, 3],
+  "version": [1, 4],
   "status": "draft",
   "lvgl": "9.6",
   "doc": "What a WebAssembly app on a Muse gadget can call, the events it gets and the constants it uses. The firmware embeds its machine-readable projection and serves it in parts with app.api; gen_api.py makes the C header apps include, the reference, and the firmware's import table from it.",
@@ -609,7 +609,7 @@
         ]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT", "OFFLINE", "NO_MEMORY"],
+      "errors": ["HANDLE", "ARG", "LIMIT", "OFFLINE", "NO_MEMORY", "DENIED", "UNSUPPORTED"],
       "doc": "Loads a PNG or JPEG into an image object, from the VM or from the gadget's own files (which work offline). EV_UI with UI_LOADED or UI_LOAD_FAILED says when it's done. The decoded image counts against the budget."
     },
     {
@@ -633,7 +633,7 @@
       "group": "ui",
       "args": [["chart", "handle", ""], ["color", "rgb", ""]],
       "ret": ["result", "The series, 1 to 4."],
-      "errors": ["HANDLE", "LIMIT"],
+      "errors": ["HANDLE", "LIMIT", "NO_MEMORY"],
       "doc": "Adds a series to a chart."
     },
     {

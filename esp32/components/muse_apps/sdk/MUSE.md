@@ -29,7 +29,7 @@ My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.4. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -221,7 +221,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.4"` (older apps can retain `"1.3"`, `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -683,7 +683,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.4 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -709,7 +709,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 4
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))

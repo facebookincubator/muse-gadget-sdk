@@ -1,4 +1,4 @@
-# Muse gadget apps API 1.3 (draft)
+# Muse gadget apps API 1.4 (draft)
 
 <!-- Generated from api.json by gen_api.py. Don't edit: change api.json. -->
 
@@ -464,7 +464,7 @@ Loads a PNG or JPEG into an image object, from the VM or from the gadget's own f
 
 - `obj`: An image object.
 - `path`: In the app's folder on the VM, or from "/" on the gadget (files.gadget).
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_OFFLINE`, `ERR_NO_MEMORY`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_OFFLINE`, `ERR_NO_MEMORY`, `ERR_DENIED`, `ERR_UNSUPPORTED`
 - WAMR signature: `(i$)i`
 
 #### `ui_image_set`
@@ -501,7 +501,7 @@ int32_t ui_chart_series(int32_t chart, int32_t color);
 
 Adds a series to a chart.
 - Returns: The series, 1 to 4.
-- Errors: `ERR_HANDLE`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_LIMIT`, `ERR_NO_MEMORY`
 - WAMR signature: `(ii)i`
 
 #### `ui_chart_set`

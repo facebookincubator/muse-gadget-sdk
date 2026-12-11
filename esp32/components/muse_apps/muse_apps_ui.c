@@ -1390,7 +1390,7 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
         int32_t row = lv_font_get_line_height(f) + lv_obj_get_style_text_line_space(o, LV_PART_MAIN);
         lv_obj_update_layout(o);
         int32_t h = lv_obj_get_height(o) - 2 * lv_obj_get_style_border_width(o, LV_PART_MAIN);
-        *out = row > 0 ? (h + row / 2) / row : 0;
+        *out = clamp(row > 0 ? (h + row / 2) / row : 0, 1, 32);   /* as ui_set takes it back */
         return 0;
     }
     case GADGET_P_INFINITE: ONLY(GADGET_W_ROLLER); *out = roller_infinite(o); return 0;
@@ -1423,7 +1423,10 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
     case GADGET_P_VER_DIV_LINES: ONLY(GADGET_W_CHART); *out = (int32_t)lv_chart_get_ver_div_line_count(o); return 0;
     case GADGET_P_ROW_COUNT: ONLY(GADGET_W_TABLE); *out = (int32_t)lv_table_get_row_count(o); return 0;
     case GADGET_P_COLUMN_COUNT: ONLY(GADGET_W_TABLE); *out = (int32_t)lv_table_get_column_count(o); return 0;
-    case GADGET_P_IMAGE_SCALE: ONLY(GADGET_W_IMAGE); *out = (lv_image_get_scale(o) * 100 + 128) / 256; return 0;
+    case GADGET_P_IMAGE_SCALE:   /* as ui_set takes it back, whatever LVGL's own calls set */
+        ONLY(GADGET_W_IMAGE);
+        *out = clamp((int32_t)(((int64_t)lv_image_get_scale(o) * 100 + 128) / 256), 1, 10000);
+        return 0;
     case GADGET_P_OFFSET_X: ONLY(GADGET_W_IMAGE); *out = lv_image_get_offset_x(o); return 0;
     case GADGET_P_OFFSET_Y: ONLY(GADGET_W_IMAGE); *out = lv_image_get_offset_y(o); return 0;
     case GADGET_P_INNER_ALIGN:

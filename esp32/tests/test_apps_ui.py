@@ -105,23 +105,28 @@ class ApiCoverage(unittest.TestCase):
                 self.assertRegex(table, r"\{%s, LV_EVENT_%s\}" % (const, name), const)
 
     def test_documented_errors_cover_what_ui_functions_return(self):
-        """Each ERR_ a ui_ function returns, itself or through a call whose result it returns, is in its
-        api.json errors."""
+        """Each ERR_ a ui_ function returns, itself or through a call whose result it returns (directly, through
+        a variable or an out parameter, in this module or muse_apps.c), is in its api.json errors."""
         bodies = {}
-        for m in re.finditer(r"^(?:static\s+)?[\w\s\*]+?\b(\w+)\([^;{]*?\)\s*\{", UI, re.M):
-            depth, i = 1, m.end()
-            while depth:
-                depth += (UI[i] == "{") - (UI[i] == "}")
-                i += 1
-            bodies[m.group(1)] = UI[m.end():i]
+        for source in (UI, (APPS / "muse_apps.c").read_text()):
+            for m in re.finditer(r"^(?:static\s+)?[\w\s\*]+?\b(\w+)\([^;{]*?\)\s*\{", source, re.M):
+                depth, i = 1, m.end()
+                while depth:
+                    depth += (source[i] == "{") - (source[i] == "}")
+                    i += 1
+                bodies.setdefault(m.group(1), source[m.end():i])
 
         def returned(name, seen=()):
             body, out = bodies[name], set()
             out |= set(re.findall(r"\b(?:return|err =)\s*GADGET_ERR_(\w+)", body))
             out |= set(re.findall(r"\?\s*GADGET_ERR_(\w+)\s*:", body)) | set(re.findall(r":\s*GADGET_ERR_(\w+)\s*;", body))
             passed = set(re.findall(r"\breturn\s+(\w+)\(", body))
-            passed |= {f for var, f in re.findall(r"\b(\w+)\s*=\s*(\w+)\(", body)
-                       if re.search(r"\breturn\s+%s\s*;" % var, body)}
+            for var, rhs in re.findall(r"\b(\w+)\s*=\s*([^;=][^;]*);", body):
+                if re.search(r"\breturn\s+%s\s*;" % var, body):
+                    passed |= set(re.findall(r"\b(\w+)\(", rhs))
+            for call, var in re.findall(r"\b(\w+)\([^;]*&(err)\)", body):   # an error out parameter
+                if re.search(r"\breturn\s+%s\s*;" % var, body):
+                    passed.add(call)
             for f in passed - set(seen):
                 if f in bodies:
                     out |= returned(f, seen + (name,))

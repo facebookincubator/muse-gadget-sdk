@@ -653,6 +653,37 @@ int main(void)
     assert(gadget_ui_get_text(NULL, rs, GADGET_P_OPTIONS, got, sizeof(got)) == 5 && !strcmp(got, "m\nn\no"));
     assert(gadget_ui_delete(NULL, rs) == 0 && s_charged == base);
 
+    /* Every readable, writable number reads back as ui_set takes it, so an animation can start from it:
+     * on every widget as created, and on an image whose scale LVGL's own calls set past ui_set's range.
+     * A canvas's size is its buffer's, none at first, and isn't animated. */
+    for (int32_t w = GADGET_W_OBJ; w <= GADGET_W_CANVAS; w++) {
+        int32_t h = make(w);
+        for (int32_t prop = 1; prop < 400; prop++) {
+            int info = prop_info(prop), type = info & 0xFF;
+            if ((info & PA_rw) != PA_rw || type == PT_text ||
+                (w == GADGET_W_CANVAS && (prop == GADGET_P_WIDTH || prop == GADGET_P_HEIGHT))) {
+                continue;
+            }
+            int32_t v = gadget_ui_get(NULL, h, prop);
+            if (v != GADGET_UI_INVALID && gadget_ui_set(NULL, h, prop, v) != 0) {
+                printf("widget %d property %d reads %d, which ui_set refuses\n", (int)w, (int)prop, (int)v);
+                assert(0);
+            }
+        }
+        assert(gadget_ui_delete(NULL, h) == 0);
+    }
+    int32_t zoom = make(GADGET_W_IMAGE);
+    assert(gadget_ui_on(NULL, zoom, GADGET_UI_ANIM_DONE) == 0);
+    lv_image_set_scale(muse_apps_ui_obj(zoom), 1);   /* 1/256, as lv_image_set_scale */
+    assert(gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 1);
+    assert(gadget_ui_animate(NULL, zoom, GADGET_P_IMAGE_SCALE, 100, 100, GADGET_EASE_LINEAR) == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && lv_image_get_scale(muse_apps_ui_obj(zoom)) == 256);
+    lv_image_set_scale(muse_apps_ui_obj(zoom), 60000);
+    assert(gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 10000);
+    assert(gadget_ui_delete(NULL, zoom) == 0);
+
     /* An animation whose step can't be set stops there and says so, rather than that it's done. */
     int32_t tbl = make(GADGET_W_TABLE);
     assert(gadget_ui_set(NULL, tbl, GADGET_P_ROW_COUNT, 1) == 0 && gadget_ui_on(NULL, tbl, GADGET_UI_ANIM_DONE) == 0);
