@@ -444,6 +444,13 @@ const char *mg_app_version(void)
 }
 
 int host_adv_boosts; /* mg_transport_adv_boost */
+int host_owner_forgets;
+
+void mg_app_owner_forget(void)
+{
+	host_owner_forgets++;
+}
+
 
 void mg_transport_adv_boost(void)
 {

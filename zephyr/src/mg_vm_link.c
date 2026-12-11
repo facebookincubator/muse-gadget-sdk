@@ -26,6 +26,8 @@
 #include <zephyr/sys/util.h>
 
 #include "mg_envelope.h"
+#include "mg_setup.h"
+#include "mg_setup_store.h"
 #include "mg_transport.h"
 #include "mg_vm_session.h"
 
@@ -64,7 +66,12 @@ static struct {
 	bool failed;     /* the VM refused or reset /link-control */
 	size_t ctrl_len; /* bytes in ctrl_in */
 	uint32_t skip;   /* bytes left of a control message too long to keep */
+	uint32_t setup;  /* the setup it opened on (mg_setup_store_generation()) */
 } l;
+/* The VM unpaired this gadget (link.unpaired, node.unpaired): the setup the session opened on goes as at any unpair,
+ * on the app's queue (the session ends with it). A setup committed since, which ended that session, stays. */
+static struct k_work_delayable unpaired_work;
+static uint32_t unpaired_setup;
 static int64_t registered_at; /* when link.register was answered registered (0: not) */
 
 /* The buffers (struct mg_vm_link_mem) are the session's: the link runs only
@@ -418,6 +425,7 @@ void mg_vm_link_open(void)
 
 	mg_vm_link_close();
 	l.open = true;
+	l.setup = mg_setup_store_generation();
 	/* What a Wi-Fi gadget does once its Noise session is up. */
 	n = mg_env_encode_request_message(MG_ENV_DAEMON, &f, msg, sizeof(msg));
 	if (n > 0) {
@@ -665,9 +673,11 @@ static void on_control(char *json, size_t len)
 	id = mg_json_str(&msg_obj, "id");
 	if (type != NULL && strcmp(type, "event") == 0) {
 		event = mg_json_str(&msg_obj, "event");
-		if (event != NULL &&
+		if (event != NULL && l.open &&
 		    (strcmp(event, "link.unpaired") == 0 || strcmp(event, "node.unpaired") == 0)) {
 			LOG_WRN("mg.link: the VM unpaired this gadget");
+			unpaired_setup = l.setup;
+			k_work_reschedule_for_queue(mg_app_wq(), &unpaired_work, K_NO_WAIT);
 		}
 		return;
 	}
@@ -753,8 +763,13 @@ void mg_vm_link_rx(const uint8_t *msg, size_t len)
 		if (f.status == 200 && f.end_body) {
 			/* As the ESP32 (noise_control.cpp): a 200 that ends
 			 * the body ends the control stream; the client reports
-			 * closed and the session's re-ask reopens. */
+			 * closed and the session's re-ask reopens. Its inline
+			 * body's control messages count first (a last
+			 * link.unpaired among them). */
 			LOG_INF("mg.link: /link-control open");
+			if (f.body.n) {
+				ctrl_feed(f.body.p, f.body.n);
+			}
 			LOG_WRN("mg.link: the VM ended /link-control in its response");
 		} else if (f.status == 200) {
 			LOG_INF("mg.link: /link-control open");
@@ -806,8 +821,21 @@ int mg_vm_link_send_test(void)
 	return err;
 }
 
+static void unpaired_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (unpaired_setup != mg_setup_store_generation() || !mg_setup_store_complete()) {
+		LOG_INF("mg.link: the VM's unpair was for a setup since replaced or erased; nothing to do");
+		return;
+	}
+	if (mg_setup_factory_reset("the VM unpaired this gadget")) {
+		LOG_ERR("mg.link: the VM unpaired this gadget, but the setup didn't erase (the next session hears it again)");
+	}
+}
+
 void mg_vm_link_init(void)
 {
+	k_work_init_delayable(&unpaired_work, unpaired_fn);
 	k_work_init_delayable(&heartbeat_work, heartbeat_fn);
 	k_work_init_delayable(&reopen_work, reopen_fn);
 	k_work_init_delayable(&keepalive_work, keepalive_fn);

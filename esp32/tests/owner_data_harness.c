@@ -687,6 +687,41 @@ static void the_restart_erases_what_was_written_back(void) {
     printf("the restart erases what was written back\n");
 }
 
+/* A re-setup's sweep of what was written back goes before the new owner's answer: what that owner's phone writes once
+ * it has auth_ok (its clock, say) outlives the restart. A boot that finishes an owner change a power cut stopped
+ * takes what was written back before the cut. */
+static void the_new_owners_writes_outlive_the_restart(void) {
+    owned();
+    s_pre = NULL;
+    assert(owner_data_forget("Link setup", false));
+    put_u8("mg", "settings", 7);                 /* written back from the last owner's RAM */
+    owner_data_sweep_before_answer();
+    assert(!find("mg", "settings"));
+    owner_data_sweep_at_restart();
+    put_u8("muse_clock", "offset", 9);           /* the new owner's phone, after auth_ok */
+    if (s_pre) s_pre();
+    assert(find("muse_clock", "offset"));
+    /* That sweep failing (NVS won't erase): the restart sweeps after all, so nothing of the last owner's stays. */
+    owned();
+    s_pre = NULL;
+    assert(owner_data_forget("Link setup", false));
+    put_u8("mg", "settings", 7);
+    s_erase_fails = true;
+    owner_data_sweep_before_answer();
+    s_erase_fails = false;
+    owner_data_sweep_at_restart();
+    assert(s_pre && find("mg", "settings"));
+    s_pre();
+    assert(!find("mg", "settings"));
+    /* A power cut after an unpair's forget, before its restart: the boot's finish takes what came back. */
+    owned();
+    assert(owner_data_forget("BLE unpair", false));
+    put_u8("mg", "settings", 7);
+    put_u8("phy", "cal_data", 1);                /* the unit's: kept */
+    assert(owner_data_sweep_early() && !find("mg", "settings") && find("phy", "cal_data"));
+    printf("the new owner's writes outlive the restart\n");
+}
+
 /* NVS that can't be listed, or a table that can't be read, stops the reset: nothing tells what's the owner's. */
 static void what_cant_be_read_stops_the_reset(void) {
     owned();
@@ -1129,6 +1164,7 @@ int main(int argc, char **argv) {
     an_unpair_during_a_wipe_joins_it();
 #endif
     a_boot_wipes_only_what_is_marked();
+    the_new_owners_writes_outlive_the_restart();
     a_table_without_them_has_nothing_to_wipe();
     an_unrecorded_wipe_says_so();
     a_boot_without_a_mark_erases_nothing();

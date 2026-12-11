@@ -117,6 +117,7 @@ static atomic_bool s_forgot;                    /* an owner's forget this run: w
 static atomic_bool s_files_closed;              /* a forget closed the avatar's files until the next boot */
 static atomic_bool s_forgot_wifi;               /* ... one that forgot Wi-Fi */
 static atomic_bool s_late_done;                 /* ... and its late part, once the pairing's erase was verified */
+static atomic_bool s_swept_for_answer;          /* ... and its restart's sweep went before a new owner's first answer */
 static atomic_bool s_short_of_room;             /* the last forget failed only for a mark NVS had no room for */
 
 /* ESP_ERR_NOT_FOUND only when the table has no such partition; any other error (an allocation that failed) is
@@ -447,6 +448,7 @@ static bool mark_raw(bool *any, bool *full)
 
 static bool forget(const char *why, bool forget_wifi, bool owned)
 {
+    atomic_store(&s_swept_for_answer, false);   /* this owner change sweeps for itself */
     if (owned) atomic_store(&s_forgot, true);
     if (owned && forget_wifi) atomic_store(&s_forgot_wifi, true);
     /* The microphone and the camera stop now, not at the restart: the owner's opt-ins are theirs alone. */
@@ -595,14 +597,32 @@ bool owner_data_restart_owed(void)
     return atomic_load(&s_forgot) || atomic_load(&s_files_closed);
 }
 
-/* The restart's own step (muse_restart_set_pre()): whatever a component wrote back since the forget (a setting saved
- * from what it held in RAM) goes before the RAM does, in each part this run did. Its own failure changes nothing: the
- * forget's marks, not this, carry what a power cut stopped. */
+/* Whatever a component wrote back since the forget (a setting saved from what it held in RAM) goes, in each part this
+ * run did. Its own failure changes nothing: the forget's marks, not this, carry what a power cut stopped. */
+static bool sweep_written_back(void)
+{
+    if (!atomic_load(&s_forgot)) return true;
+    bool ok = sweep(EARLY, atomic_load(&s_forgot_wifi));
+    if (atomic_load(&s_late_done)) ok = sweep(LATE, false) && ok;   /* never the bonds: a new owner's phone may keep its own */
+    return ok;
+}
+
+/* The restart's own step (muse_restart_set_pre()), before the RAM goes; not again once it went before a new owner's
+ * answer (owner_data_sweep_before_answer()), whose phone may have written since. */
 static void sweep_at_restart(void)
 {
-    if (!atomic_load(&s_forgot)) return;
-    (void)sweep(EARLY, atomic_load(&s_forgot_wifi));
-    if (atomic_load(&s_late_done)) (void)sweep(LATE, false);   /* never the bonds: a new owner's phone may keep its own */
+    if (!atomic_load(&s_swept_for_answer)) (void)sweep_written_back();
+}
+
+void owner_data_sweep_before_answer(void)
+{
+    /* Not all erased: the restart sweeps again (the new phone's writes go with it, the last owner's never stay). */
+    if (atomic_load(&s_forgot) && sweep_written_back()) atomic_store(&s_swept_for_answer, true);
+}
+
+bool owner_data_sweep_early(void)
+{
+    return sweep(EARLY, false);
 }
 
 void owner_data_sweep_at_restart(void)

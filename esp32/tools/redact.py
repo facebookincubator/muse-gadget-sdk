@@ -30,11 +30,24 @@ import json
 import re
 
 # JSON keys whose values are secrets, in Link setup records, device status and
-# the bench tools' own records.
-SECRET_KEYS = frozenset({
-    "sdk_token", "access_token", "refresh_token", "auth_token", "device_token", "token",
-    "hatch_token", "password", "passphrase", "psk", "wifi_password", "proof_key", "secret",
-})
+# the bench tools' own records, by how the protocols name them: a token, secret,
+# password, passphrase or PSK (sdk_token, vm_auth_token, wifi_password,
+# session_secret), or a named key or scalar (device_key, proof_key, mac_key,
+# device_private_scalar), any of them with _hex. A bare "key" names a setting or a
+# button, not a secret. web-flasher/flasher-core.js uses this same pattern, and
+# test_redact.py checks it against every credential-like field the protocols and
+# the firmware use.
+SECRET_KEY_PATTERN = (
+    "(?:[a-z0-9]+_)*(?:token|secret|password|passphrase|psk)(?:_hex)?"
+    "|(?:[a-z0-9]+_)+(?:key|scalar)(?:_hex)?"
+)
+_SECRET_KEY = re.compile(SECRET_KEY_PATTERN, re.I)
+
+
+def is_secret_key(key) -> bool:
+    """Whether a record's value under this key is a secret."""
+    return isinstance(key, str) and _SECRET_KEY.fullmatch(key) is not None
+
 
 # An SDK token (mgst_ and base64url), however much of it is there.
 _SDK_TOKEN = re.compile(r"mgst_[A-Za-z0-9_-]{4,}")
@@ -45,7 +58,7 @@ _BEARER = re.compile(r"\b(Bearer\s+(?:hatch_refresh:)?|hatch_refresh:)([A-Za-z0-
 # one never closed is masked to the end of its line.
 _JSON_FIELD = re.compile(
     r"""(["'](?:%s)["']\s*:\s*)(?:"((?:[^"\\\r\n]|\\.)*)("?)|'((?:[^'\\\r\n]|\\.)*)('?))"""
-    % "|".join(sorted(SECRET_KEYS)), re.I)
+    % SECRET_KEY_PATTERN, re.I)
 # Console commands that carry one: >sdk_token=..., hatch.token=..., hatch.token+=...
 _CONSOLE_SET = re.compile(r"((?:^|[>\s])(?:sdk_token|hatch\.token\+?|token)=)(\S+)", re.I)
 # ...and a Wi-Fi password, which may hold spaces: the rest of the line after
@@ -91,8 +104,8 @@ def redact_bytes(data: bytes) -> bytes:
 def redact_record(obj):
     """A copy of a record (dicts, lists, strings) with secret values masked."""
     if isinstance(obj, dict):
-        return {k: (_mask(v) if isinstance(k, str) and k.lower() in SECRET_KEYS and isinstance(v, (str, bytes))
-                    and v else redact_record(v)) for k, v in obj.items()}
+        return {k: (_mask(v) if is_secret_key(k) and isinstance(v, (str, bytes)) and v else redact_record(v))
+                for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return type(obj)(redact_record(v) for v in obj)
     if isinstance(obj, str):

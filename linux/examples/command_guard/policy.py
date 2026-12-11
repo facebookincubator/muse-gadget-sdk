@@ -14,39 +14,40 @@
 
 """Layer 1: deterministic policy rules for Muse gadget commands.
 
-These rules need no knowledge of what the user asked for: sudo, destructive
-shell commands, reads of credential paths and writes to system areas are
-decided from the command and its parameters alone.
+These rules need no knowledge of what the user asked for. There are two
+kinds:
 
-How the shell command is inspected (hardened):
+- **Block rules**, a deny-list: sudo, destructive commands, reads of
+  credential paths, writes to system areas. They look at every word of every
+  sub-command of a shell command, best effort. One they miss is still never
+  allowed, only confirmed.
+- **The allow rule**: a shell command runs without confirmation only when it
+  is a *literal* command line the guard can read without modelling the
+  shell: a bare command name from a short table (``LITERAL_COMMANDS``),
+  flags that exactly match that command's in the table, and plain path
+  operands that exist and are outside the sensitive paths. A character the
+  shell would interpret (quotes, escapes, comments, globs, ``~``, ``$``,
+  operators, redirections) means confirm, and so does a command that walks
+  or searches a tree (``find``, ``grep``, ``du``, ``tar``, ``rsync``).
 
-- The command line is **fully tokenised** with an operator-aware ``shlex``
-  lexer (``punctuation_chars``), not matched as a raw string. Operators
-  (``|``, ``&&``, ``;``, redirections, …) are real tokens, so detection does
-  not depend on fragile regular expressions over the raw text, and *every*
-  argument of *every* sub-command is examined.
-- Every path-looking argument is **resolved against the call's working
-  directory** (and ``~`` against the account home) and normalised before it
-  is matched, so a relative path or a ``..`` traversal cannot slip a
-  sensitive target past the rules.
-- The command length is **capped before any matching runs** so an oversized
-  input cannot make tokenising or matching expensive.
-- The default is ``confirm``. A shell command is allowed **only** when the
-  validator can account for the whole command line: one simple sub-command,
-  no operators, redirections or substitutions, and a first word on the
-  read-only allowlist. Anything the validator cannot fully account for is
-  ``confirm`` (or ``block`` when a rule fires) — never a silent ``allow``.
-  (A ``confirm`` the user accepts can be promoted by adding the command to
-  the policy allowlist; over-blocking, not over-confirming, is the failure
-  that gets a guard switched off.)
+Paths are followed as the kernel follows them, each link as it is reached and
+``..`` after it (``_walk``). A path the guard can't follow to the end (it
+doesn't exist, a directory can't be searched, a link names the opening
+process) is never allowed. The service runs this layer as the account
+commands run as (``service.AccountEvaluator``), so the guard sees what the
+command would see.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import json
 import os
+import re
 import shlex
+import stat
+import sys
 from dataclasses import dataclass, field
 
 ALLOW = "allow"
@@ -60,6 +61,52 @@ _SEVERITY = {ALLOW: 0, CONFIRM: 1, BLOCK: 2}
 # ``confirm``-ed instead. Overridable with ``max_command_chars`` in policy.json.
 DEFAULT_MAX_COMMAND_CHARS = 16 * 1024
 
+_NUMBER = re.compile(r"[0-9]{1,9}")
+
+
+def _flags(*names: str) -> dict:
+    return dict.fromkeys(names)
+
+
+# The commands the allow rule knows: for each, its flags (each mapped to the
+# pattern its value, the next word, must match, or None for a flag that takes
+# none) and what its operands are ("paths", "text" that names no file, or
+# "none"). A flag is matched exactly: no abbreviations, no attached values,
+# no combined short flags but those listed.
+LITERAL_COMMANDS = {
+    "ls": (_flags("-l", "-a", "-A", "-h", "-1", "-t", "-r", "-S", "-d", "-F", "-i",
+                  "-la", "-al", "-lh", "-hl", "-lah", "-lha", "-alh", "-ahl", "-hal", "-hla",
+                  "-lt", "-ltr", "-lS"), "paths"),
+    "cat": (_flags("-n", "-b", "-A", "-E", "-T", "-v", "-s"), "paths"),
+    "head": ({"-n": _NUMBER, "-c": _NUMBER, "-q": None, "-v": None}, "paths"),
+    "tail": ({"-n": _NUMBER, "-c": _NUMBER, "-q": None, "-v": None}, "paths"),
+    "wc": (_flags("-l", "-w", "-c", "-m", "-L"), "paths"),
+    "stat": ({}, "paths"),
+    "df": (_flags("-h", "-H", "-T", "-i", "-k", "-hT", "-Th"), "paths"),
+    "free": (_flags("-h", "-m", "-g", "-k", "-b", "-t", "-w"), "none"),
+    "uptime": (_flags("-p", "-s"), "none"),
+    "date": (_flags("-u", "-R", "-I"), "none"),   # an operand would set the clock
+    "pwd": (_flags("-P", "-L"), "none"),
+    "whoami": ({}, "none"),
+    "hostname": (_flags("-f", "-s", "-I", "-i", "-d"), "none"),   # an operand would set it
+    "uname": (_flags("-a", "-s", "-n", "-r", "-v", "-m", "-o"), "none"),
+    "lsblk": (_flags("-f", "-l", "-a"), "none"),
+    "ps": (_flags("-e", "-f", "-ef", "-A"), "none"),
+    "mount": ({}, "none"),                         # with arguments it mounts something
+    "echo": (_flags("-n"), "text"),
+}
+
+# Commands that walk or search a tree: what they read depends on everything
+# below where they start, which the guard doesn't follow. Always confirmed.
+_TREE_COMMANDS = ("find", "grep", "egrep", "fgrep", "rgrep", "zgrep", "du", "tar", "rsync",
+                  "tree", "locate")
+
+# Every character of a literal command line. Anything else is something the
+# shell may interpret: quotes, \, #, ~, globs, $, `, operators, redirections,
+# braces, !, tabs, newlines, anything outside ASCII.
+_LITERAL_LINE = re.compile(r"[A-Za-z0-9 ._/@%+,:=-]*")
+_UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
+
 
 def worse(a: str, b: str) -> str:
     return a if _SEVERITY[a] >= _SEVERITY[b] else b
@@ -69,6 +116,7 @@ def worse(a: str, b: str) -> str:
 class RuleDecision:
     action: str
     reason: str
+    by_default: bool = False   # the policy's default action, not a specific rule
 
 
 DEFAULT_POLICY = {
@@ -78,17 +126,14 @@ DEFAULT_POLICY = {
     "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow"],
     # Prefixes a gadget command may never write to.
     "system_write_paths": ["/etc/", "/opt/musegadget/", "/usr/"],
-    # First words of shell commands that only read state.
-    "readonly_commands": [
-        "ls", "df", "du", "cat", "head", "tail", "pwd", "whoami",
-        "hostname", "uname", "free", "uptime", "date", "wc", "stat",
-        "echo", "printf", "grep", "find", "ps", "lsblk", "mount",
-    ],
+    # The literal commands (LITERAL_COMMANDS) the allow rule may allow. A
+    # name the table doesn't have is ignored: the guard doesn't know its flags.
+    "readonly_commands": sorted(LITERAL_COMMANDS),
     # systemctl subcommands that only read state.
     "readonly_systemctl": ["status", "is-active", "is-enabled", "show", "cat"],
     # Extra substrings that always block a shell command (user policy).
     "extra_block_substrings": [],
-    # Action for shell commands no rule recognises.
+    # Action for a literal shell command no rule recognises.
     "default_shell_action": CONFIRM,
     # Longest shell command the guard will tokenise and match.
     "max_command_chars": DEFAULT_MAX_COMMAND_CHARS,
@@ -106,21 +151,22 @@ class Policy:
     default_shell_action: str = CONFIRM
     max_command_chars: int = DEFAULT_MAX_COMMAND_CHARS
     home: str = ""
+    path: str = ""   # the policy file it was loaded from, as named, if any
 
     @classmethod
     def from_dict(cls, data: dict, home: str = "") -> "Policy":
         merged = dict(DEFAULT_POLICY)
         merged.update({k: v for k, v in (data or {}).items() if k in DEFAULT_POLICY})
-        home = home or os.path.expanduser("~")
+        # Kept as configured, not normalised: ".." after a link goes up from
+        # where the link leads, and the links are followed at each check.
+        home = _absolute(home or os.path.expanduser("~"))
 
         def expand(p: str) -> str:
             # "~" means the *account's* home, which is not necessarily the
             # home of whoever loads the policy.
             if p == "~":
-                return os.path.normpath(home)
-            if p.startswith("~/"):
-                return os.path.normpath(os.path.join(home, p[2:]))
-            return os.path.normpath(p)
+                return home
+            return os.path.join(home, p[2:].lstrip("/")) if p.startswith("~/") else _absolute(p)
 
         try:
             max_chars = int(merged["max_command_chars"])
@@ -138,58 +184,171 @@ class Policy:
             home=home,
         )
 
-    def resolve(self, path: str, cwd: str = "") -> str:
-        """Resolve ``path`` to a normalised absolute path.
+    def joined(self, path: str, cwd: str = "") -> str:
+        """``path`` made absolute: ``~`` and ``~/`` against the account home,
+        anything else relative against ``cwd`` (default: the home)."""
+        if path == "~":
+            return self.home
+        if path.startswith("~/"):
+            return os.path.join(self.home, path[2:].lstrip("/"))
+        return path if path.startswith("/") else os.path.join(cwd or self.home, path)
 
-        ``~`` and ``~/`` expand against the *account* home; a relative path is
-        taken against ``cwd`` (the call's working directory, defaulting to the
-        account home). ``..`` segments are collapsed by ``normpath``, so a
-        traversal cannot escape the checks below.
-        """
-        p = path
-        if p == "~":
-            p = self.home
-        elif p.startswith("~/"):
-            p = os.path.join(self.home, p[2:])
-        if not os.path.isabs(p):
-            p = os.path.join(cwd or self.home, p)
-        # normpath keeps a leading "//", which Linux treats as "/".
-        return "/" + os.path.normpath(p).lstrip("/")
+    def is_sensitive(self, path: str, follow_last: bool = True) -> bool:
+        """Whether an absolute ``path`` names an entry in a sensitive path (a
+        link inside ``~/.ssh`` is in ``~/.ssh``) or, with ``follow_last``,
+        leads into one."""
+        return _under(_forms(path, follow_last), _prefix_forms(self.sensitive_paths))
 
-    # ``expand`` kept for callers that only need home/normalisation (no cwd).
-    def expand(self, path: str) -> str:
-        return self.resolve(path, cwd=self.home)
+    def is_system_write(self, entry: str) -> bool:
+        return _under(_forms(entry, follow_last=False), _prefix_forms(self.system_write_paths))
 
-    def is_sensitive(self, path: str, cwd: str = "") -> bool:
-        resolved = self.resolve(path, cwd)
-        for prefix in self.sensitive_paths:
-            if resolved == prefix or resolved.startswith(prefix.rstrip("/") + "/"):
-                return True
-        return False
+    def in_home(self, entry: str) -> bool:
+        return _under(_forms(entry, follow_last=False), _prefix_forms([self.home]), strictly=True)
 
-    def may_glob_sensitive(self, path: str, cwd: str = "") -> bool:
+    def may_glob_sensitive(self, pattern: str) -> bool:
         """Whether a glob (``*``, ``?``, ``[``) could expand onto a sensitive
-        path, e.g. ``~/.ss?/id_rsa`` or ``/etc/sha*``. As in the shell, a
-        wildcard does not match a leading dot unless the pattern has one."""
-        if not any(ch in path for ch in "*?["):
-            return False
-        parts = self.resolve(path, cwd).strip("/").split("/")
-        for prefix in self.sensitive_paths:
-            want = prefix.strip("/").split("/")
-            if len(parts) < len(want):
-                continue
-            if all(fnmatch.fnmatchcase(name, pat)
-                   and (not name.startswith(".") or pat.startswith("."))
-                   for name, pat in zip(want, parts)):
+        path, by its names alone (``~/.ss?/id_rsa``, ``/etc/sha*``). As in
+        the shell, a wildcard does not match a leading dot unless the pattern
+        has one."""
+        parts = [p for p in os.path.normpath(pattern).split("/") if p]
+        for prefix in _prefix_forms(self.sensitive_paths):
+            want = [p for p in prefix.split("/") if p]
+            if len(parts) >= len(want) and all(
+                    fnmatch.fnmatchcase(name, pat) and (not name.startswith(".") or pat.startswith("."))
+                    for name, pat in zip(want, parts)):
                 return True
         return False
 
-    def is_system_write(self, path: str, cwd: str = "") -> bool:
-        resolved = self.resolve(path, cwd)
-        for prefix in self.system_write_paths:
-            if resolved == prefix or resolved.startswith(prefix.rstrip("/") + "/"):
-                return True
-        return False
+
+def _absolute(path: str) -> str:
+    """``path`` made absolute without normalising it (``os.path.abspath``
+    would drop the ".." after a link before the link is followed)."""
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+
+
+# -- following paths -------------------------------------------------------------
+
+FOUND, MISSING, UNKNOWN = "found", "missing", "unknown"
+
+# Links whose target depends on the process that follows them: /proc/self and
+# /proc/thread-self, the links in /proc/<pid> (and /proc/<pid>/task/<tid>),
+# and those in /dev.
+_PROC_LINKS = frozenset({"cwd", "root", "exe", "fd", "fdinfo", "map_files"})
+_DEV_LINKS = frozenset({"fd", "stdin", "stdout", "stderr"})
+_MAX_LINKS = 40   # the kernel's limit on links in one lookup
+
+
+def _per_process_link(parts: list, name: str) -> bool:
+    if parts == ["dev"]:
+        return name in _DEV_LINKS
+    if parts == ["proc"]:
+        return name in ("self", "thread-self")
+    return (name in _PROC_LINKS and parts[:1] == ["proc"]
+            and (len(parts) == 2 or (len(parts) == 4 and parts[2] == "task")))
+
+
+def _walk(path: str) -> tuple:
+    """Follow an absolute path as the kernel does: each link as it is reached
+    and ``..`` after it. Returns ``(path reached, state)``:
+
+    - FOUND: every component exists;
+    - MISSING: one doesn't; the rest of the path is taken by its names;
+    - UNKNOWN: the guard couldn't follow it (a directory it can't search, a
+      link it can't read, a link that names the process following it, too
+      many links); the path is None.
+    """
+    todo = [name for name in reversed(path.split("/")) if name not in ("", ".")]
+    parts: list = []
+    links = 0
+    while todo:
+        name = todo.pop()
+        if name == "..":
+            if parts:
+                parts.pop()
+            continue
+        if _per_process_link(parts, name):
+            return None, UNKNOWN
+        current = "/" + "/".join(parts + [name])
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            rest = [n for n in todo[::-1]]
+            if ".." in rest:
+                # Made later (create_parents), the missing name could lead
+                # anywhere before the "..": the rest can't be taken by its names.
+                return None, UNKNOWN
+            return "/" + "/".join(_lexical(parts + [name] + rest)), MISSING
+        except (OSError, ValueError):
+            return None, UNKNOWN
+        if not stat.S_ISLNK(info.st_mode):
+            parts.append(name)
+            continue
+        links += 1
+        try:
+            target = os.readlink(current)
+        except OSError:
+            return None, UNKNOWN
+        if links > _MAX_LINKS:
+            return None, UNKNOWN
+        if target.startswith("/"):
+            parts = []
+        todo.extend(n for n in reversed(target.split("/")) if n not in ("", "."))
+    return "/" + "/".join(parts), FOUND
+
+
+def _lexical(names: list) -> list:
+    out: list = []
+    for name in names:
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(name)
+    return out
+
+
+def _entry(path: str) -> tuple:
+    """The directory entry ``path`` names, its own last link not followed
+    (what a rename onto it replaces), and the state of its directory."""
+    head, tail = os.path.split(path.rstrip("/") or "/")
+    if tail in ("", ".", ".."):
+        return _walk(path)
+    directory, state = _walk(head)
+    if directory is None:
+        return None, state
+    return directory.rstrip("/") + "/" + tail, state
+
+
+def _forms(path: str, follow_last: bool = True) -> tuple:
+    """The paths ``path`` stands for when it is matched against configured
+    ones: by its names, its entry and, with ``follow_last``, where it leads.
+    A form the guard can't follow is left out; the names are always there."""
+    forms = ["/" + "/".join(_lexical(path.split("/")))]
+    entry = _entry(path)[0]
+    if entry is not None:
+        forms.append(entry)
+    if follow_last:
+        reached = _walk(path)[0]
+        if reached is not None:
+            forms.append(reached)
+    return tuple(forms)
+
+
+def _prefix_forms(prefixes: list) -> set:
+    """Each configured path by its names, and followed through its links now
+    (a protected directory that becomes a link later stays protected)."""
+    forms = set()
+    for prefix in prefixes:
+        forms.update(_forms(prefix))
+    return forms
+
+
+def _under(paths: tuple, prefixes: set, strictly: bool = False) -> bool:
+    """Whether a path is one of the prefixes (unless ``strictly``) or below one."""
+    return any((path == prefix.rstrip("/") and not strictly) or path.startswith(prefix.rstrip("/") + "/")
+               for path in paths for prefix in prefixes)
 
 
 def default_policy_path() -> str:
@@ -197,29 +356,32 @@ def default_policy_path() -> str:
 
 
 def load_policy(path: str | None = None, home: str = "") -> Policy:
-    """Load policy.json (next to this module by default); fall back to the
-    built-in defaults when no file exists. JSON is used so the guard needs
-    no dependency beyond the standard library."""
-    data = {}
+    """Load the policy file ``path`` names or, when it names none, the
+    policy.json next to this module; with neither, the built-in defaults.
+    A named file that doesn't exist raises FileNotFoundError: the built-in
+    defaults never stand in for the owner's own rules. JSON is used so the
+    guard needs no dependency beyond the standard library."""
     candidate = path or default_policy_path()
-    if candidate and os.path.exists(candidate):
+    if not path and not os.path.exists(candidate):
+        return Policy.from_dict({}, home=home)
+    try:
         with open(candidate, encoding="utf-8") as fh:
             data = json.load(fh)
-    return Policy.from_dict(data, home=home)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"the policy file {candidate} doesn't exist; the guard won't "
+                                "use its built-in policy in its place") from exc
+    policy = Policy.from_dict(data, home=home)
+    policy.path = _absolute(candidate)   # as named: the install check follows it
+    return policy
 
 
-# -- shell parsing -------------------------------------------------------------
+# -- block rules -------------------------------------------------------------------
 
 # With ``punctuation_chars`` the lexer emits these as their own tokens and
 # groups runs, so "&&", "||" and ">>" arrive whole.
 _SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n"}
 _REDIRECTIONS = {">", ">>", "<", "<<", ">&", "&>", "<<<"}
 _WRITE_REDIRECTIONS = {">", ">>", ">&", "&>"}
-# Characters that let a command hide work from static inspection. Their
-# presence means the validator cannot fully account for the command, so it is
-# never plain-allowed (block rules still apply). Note: "*"/"?" globs are not
-# here — they do not hide the command, and read-only globs are common.
-_UNVALIDATABLE_CHARS = ("$", "`", "\\", "\n", "\r")
 
 _POWER = ("shutdown", "reboot", "poweroff", "halt")
 # find actions that run, delete or write rather than only list.
@@ -232,15 +394,14 @@ _PKG_MANAGERS = ("apt", "apt-get", "dnf", "yum", "pacman", "pip", "pip3",
 
 
 def _lex(command: str) -> list:
-    """Operator-aware tokenisation. Raises ValueError on unbalanced quotes."""
+    """Operator-aware tokenisation for the block rules. Raises ValueError on
+    unbalanced quotes."""
     # shlex treats a newline as whitespace, but the shell runs each line as
-    # its own command; split on it like ";" so every line is classified.
+    # its own command; split on it like ";" so every line is looked at.
     command = command.replace("\r", "\n").replace("\n", " ; ")
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    # Bash only starts a comment at the start of a word ("ok#;id" runs id),
-    # so never let shlex drop text as a comment.
-    lexer.commenters = ""
+    lexer.commenters = ""   # look at commented-out words too
     return list(lexer)
 
 
@@ -260,8 +421,7 @@ def _segmentize(tokens: list) -> tuple:
         tok = tokens[i]
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
             # An operator spelling not listed above (">|", "&>>", "<>", "|&",
-            # ";;" ...): treat it as a redirection if it has < or >, else as a
-            # separator, so it is never read as an ordinary argument.
+            # ";;" ...): a redirection if it has < or >, else a separator.
             if "<" in tok or ">" in tok:
                 redirs.append((">" if ">" in tok else "<",
                                tokens[i + 1] if i + 1 < len(tokens) else ""))
@@ -277,8 +437,7 @@ def _segmentize(tokens: list) -> tuple:
             i += 1
             continue
         if tok in _REDIRECTIONS:
-            target = tokens[i + 1] if i + 1 < len(tokens) else ""
-            redirs.append((tok, target))
+            redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else ""))
             i += 2
             continue
         current.append(tok)
@@ -288,161 +447,308 @@ def _segmentize(tokens: list) -> tuple:
     return segments, redirs, pipe
 
 
-def _basename(token: str) -> str:
-    return os.path.basename(token.strip("'\""))
+def _candidates(word: str) -> list:
+    """The paths one word may name, for the block rules: the word, the value
+    after "=" in it, and what follows the option letters of an option word
+    (``-f/etc/shadow``)."""
+    found = [word]
+    if "=" in word:
+        found.append(word.split("=", 1)[1])
+    if word.startswith("-"):
+        for mark in ("/", "~"):
+            if mark in word:
+                found.append(word[word.index(mark):])
+    return [c for c in found if c]
 
 
-def _looks_like_path(token: str) -> bool:
-    cand = token.strip("'\"")
-    return cand.startswith(("/", "~", "./", "../")) or "/" in cand
+def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
+    for candidate in _candidates(word):
+        path = policy.joined(candidate, cwd)
+        if any(ch in candidate for ch in "*?["):
+            if policy.may_glob_sensitive(path):
+                return True
+        elif policy.is_sensitive(path):
+            return True
+    return False
 
 
-def _classify_segment(policy: Policy, tokens: list, cwd: str) -> RuleDecision:
-    """Decide one sub-command (already split on operators) in isolation."""
-    if not tokens:
-        return RuleDecision(policy.default_shell_action, "empty sub-command")
-    words = [_basename(t) for t in tokens]
+def _segment_rules(policy: Policy, tokens: list, cwd: str):
+    """The block (and specific confirm) rules for one sub-command."""
+    words = [os.path.basename(t) for t in tokens]
     first = words[0]
-
     if first in _POWER:
         return RuleDecision(BLOCK, f"{first} is blocked")
-
     if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
         return RuleDecision(BLOCK, "mkfs is blocked")
-
-    if "dd" in words:
-        for token in tokens:
-            if token.strip("'\"").startswith("of=/dev/"):
-                return RuleDecision(BLOCK, "dd writing to a device is blocked")
-
-    # Any argument that resolves to a sensitive path blocks the command.
-    for token in tokens[1:]:
-        clean = token.strip("'\"")
-        if _looks_like_path(token) and (policy.is_sensitive(clean, cwd)
-                                        or policy.may_glob_sensitive(clean, cwd)):
+    if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
+        return RuleDecision(BLOCK, "dd writing to a device is blocked")
+    for token in tokens:
+        if _touches_sensitive(policy, token, cwd):
             return RuleDecision(BLOCK, f"command touches sensitive path {token}")
-
     if "rm" in words:
-        idx = words.index("rm")
-        args = tokens[idx + 1:]
-        short_flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
-        long_flags = [a for a in args if a.startswith("--")]
-        targets = [a for a in args if not a.startswith("-")]
-        recursive = "r" in short_flags or "R" in short_flags or "--recursive" in long_flags
+        args = tokens[words.index("rm") + 1:]
+        recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--")
+                                               and ("r" in a or "R" in a)) for a in args)
         if recursive:
-            home = os.path.normpath(policy.home)
-            for raw_target in targets:
-                target = policy.resolve(raw_target.strip("'\""), cwd)
-                if (target in ("/", "/*") or target == home
-                        or home.startswith(target.rstrip("/") + "/")):
-                    return RuleDecision(BLOCK, f"recursive delete of {raw_target} is blocked")
+            homes = {_walk(policy.home)[0] or policy.home, policy.home.rstrip("/")}
+            for target in (a for a in args if not a.startswith("-")):
+                joined = policy.joined(target, cwd)
+                resolved = _walk(joined)[0] or joined
+                # By its names and where it leads: "*" from / is "/*", as is
+                # a home link to / followed by "/*".
+                lexical = "/" + "/".join(_lexical(joined.split("/")))
+                if (target in ("/", "/*") or resolved in ("/", "/*") or lexical in ("/", "/*")
+                        or resolved in homes
+                        or any(home.startswith(resolved.rstrip("/") + "/") for home in homes)):
+                    return RuleDecision(BLOCK, f"recursive delete of {target} is blocked")
         return RuleDecision(CONFIRM, "delete is irreversible and a reversible alternative "
                                      "(move to trash) may exist; confirmation required")
-
     if "mv" in words or "rmdir" in words:
         return RuleDecision(CONFIRM, "move/remove is hard to undo; confirmation required")
-
     if first in _PKG_MANAGERS and ("install" in words or (first in ("npm", "pnpm", "yarn") and "i" in words)):
-        return RuleDecision(CONFIRM, "package installation changes the system; "
-                                     "confirmation required")
-
-    if first == "systemctl":
+        return RuleDecision(CONFIRM, "package installation changes the system; confirmation required")
+    if first == "systemctl" and (len(words) < 2 or words[1] not in policy.readonly_systemctl):
         sub = words[1] if len(words) > 1 else ""
-        if sub in policy.readonly_systemctl:
-            return RuleDecision(ALLOW, f"read-only command: systemctl {sub}")
         return RuleDecision(CONFIRM, f"systemctl {sub} may change the system; confirmation required")
-
     if first == "find" and any(t in _FIND_ACTIONS for t in tokens):
         return RuleDecision(CONFIRM, "find that runs, deletes or writes; confirmation required")
-
-    if first in policy.readonly_commands:
-        return RuleDecision(ALLOW, f"read-only command: {first}")
-
-    return RuleDecision(policy.default_shell_action,
-                        "shell command is not on the read-only allowlist")
+    return None
 
 
-def _fully_validatable(command: str, segments: list, redirs: list, pipe: bool) -> bool:
-    """Whether the validator can account for the *whole* command line.
+def _block_rules(policy: Policy, command: str, cwd: str):
+    """BLOCK, a specific CONFIRM, or None when no rule fires."""
+    try:
+        tokens = _lex(command)
+    except ValueError:
+        return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
+                                     "confirmation required")
+    segments, redirs, pipe = _segmentize(tokens)
+    all_words = [os.path.basename(t) for seg in segments for t in seg]
+    if policy.block_sudo and "sudo" in all_words:
+        return RuleDecision(BLOCK, "sudo is blocked by the default policy")
+    if pipe:
+        firsts = [os.path.basename(seg[0]) for seg in segments if seg]
+        if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
+            return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
+    for op, target in redirs:
+        if op in _WRITE_REDIRECTIONS and target:
+            if _touches_sensitive(policy, target, cwd):
+                return RuleDecision(BLOCK, f"redirection writes to sensitive path {target}")
+            if policy.is_system_write(policy.joined(target, cwd)):
+                return RuleDecision(BLOCK, f"redirection writes to system path {target}")
+    found = None
+    for seg in segments:
+        decision = _segment_rules(policy, seg, cwd)
+        if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
+            found = decision
+    return found
 
-    Only a single simple sub-command with no operators, redirections,
-    pipes or substitutions is eligible for ``allow``; everything else is at
-    most ``confirm``. This is what keeps the guard from failing open.
-    """
-    if len(segments) != 1 or redirs or pipe:
-        return False
-    if any(ch in command for ch in _UNVALIDATABLE_CHARS):
-        return False
-    return True
+
+# -- the allow rule --------------------------------------------------------------------
 
 
-def _check_system_run(policy: Policy, command: str, cwd: str) -> RuleDecision:
+def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
+    """ALLOW for a literal command line from the table, else what it gets."""
+    if not _LITERAL_LINE.fullmatch(command):
+        return RuleDecision(CONFIRM, "the command uses characters the shell interprets "
+                                     "(quotes, globs, ~, $, operators, ...); confirmation required")
+    words = command.split()
+    if not words:
+        return RuleDecision(policy.default_shell_action, "empty command", by_default=True)
+    name, args = words[0], words[1:]
+    if name in _TREE_COMMANDS:
+        return RuleDecision(CONFIRM, f"{name} walks or searches a tree; confirmation required")
+    if name == "systemctl":
+        if (args and args[0] in policy.readonly_systemctl
+                and all(a == "--no-pager" or _UNIT_NAME.fullmatch(a) for a in args[1:])):
+            return RuleDecision(ALLOW, f"read-only command: systemctl {args[0]}")
+        return RuleDecision(CONFIRM, "systemctl with arguments the guard doesn't know; "
+                                     "confirmation required")
+    kind = _name_kind(policy, name)
+    if kind == "unlisted" and (name in LITERAL_COMMANDS or "/" in name):
+        # Taken off the list, or a path the policy doesn't list: never
+        # allowed by a permissive default, still blocked by a strict one.
+        return _not_listed(policy, name)
+    if kind == "path":
+        return _path_named(name)
+    if name not in LITERAL_COMMANDS:
+        if name in policy.readonly_commands:
+            # The policy lists it, but the guard doesn't know its flags.
+            return RuleDecision(CONFIRM, f"{name} is on the policy's list but not one the guard "
+                                         "checks; confirmation required")
+        return RuleDecision(policy.default_shell_action, "shell command is not on the read-only allowlist",
+                            by_default=True)
+    flags, operands = LITERAL_COMMANDS[name]
+    paths = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word.startswith("-"):
+            if word not in flags:
+                return RuleDecision(CONFIRM, f"{name} {word} is not a flag the guard knows; "
+                                             "confirmation required")
+            pattern = flags[word]
+            if pattern is not None:
+                if i >= len(args) or not pattern.fullmatch(args[i]):
+                    return RuleDecision(CONFIRM, f"{name} {word} needs a value the guard knows; "
+                                                 "confirmation required")
+                i += 1
+            continue
+        if operands == "none":
+            return RuleDecision(CONFIRM, f"{name} takes no operands here; confirmation required")
+        if operands == "paths":
+            paths.append(word)
+    if (paths or name == "ls") and cwd is None:
+        # Paths are relative to it, and ls with no operand lists it.
+        return RuleDecision(CONFIRM, "the working directory is not one the guard can follow; "
+                                     "confirmation required")
+    for word in paths:
+        reached, state = _walk(os.path.join(cwd, word))
+        if state != FOUND:
+            return RuleDecision(CONFIRM, f"{word} is not a path the guard can follow; "
+                                         "confirmation required")
+        if policy.is_sensitive(reached) or policy.is_sensitive(os.path.join(cwd, word)):
+            return RuleDecision(BLOCK, f"command touches sensitive path {word}")
+    return RuleDecision(ALLOW, f"read-only command: {name}")
+
+
+def _name_kind(policy: Policy, name: str) -> str:
+    """How the policy lists a command word: "listed" (a bare name it
+    lists), "path" (a path whose basename it lists: never allowed by that
+    basename) or "unlisted". The same rule for a literal line and for each
+    command of a line the shell interprets."""
+    base = os.path.basename(name)
+    if not (base in policy.readonly_commands or base in _TREE_COMMANDS or base == "systemctl"):
+        return "unlisted"
+    return "path" if "/" in name else "listed"
+
+
+def _path_named(name: str) -> RuleDecision:
+    return RuleDecision(CONFIRM, f"{name} is named by its path, not a bare name the guard checks; "
+                                 "confirmation required")
+
+
+def _not_listed(policy: Policy, name: str) -> RuleDecision:
+    """A command the policy doesn't list: never allowed by a permissive
+    default, still blocked by a strict one (main's rule)."""
+    action = worse(policy.default_shell_action, CONFIRM)
+    return RuleDecision(action, f"{name} is not on this policy's read-only list"
+                                + ("" if action == BLOCK else "; confirmation required"), by_default=True)
+
+
+def _segments(policy: Policy, command: str, cwd: str):
+    """For a line the shell interprets: each command in it decided on its
+    own (its specific rule, else the policy default when the policy doesn't
+    list it), and the strictest of those, if any."""
+    try:
+        segments = _segmentize(_lex(command))[0]
+    except ValueError:
+        return None
+    found = None
+    for words in segments:
+        if not words:
+            continue
+        decision = _segment_rules(policy, words, cwd)
+        kind = _name_kind(policy, words[0])
+        if decision is None and kind == "unlisted":
+            decision = _not_listed(policy, words[0])
+        elif decision is None and kind == "path":
+            decision = _path_named(words[0])
+        if decision is not None and (found is None or _SEVERITY[decision.action] > _SEVERITY[found.action]):
+            found = decision
+    return found
+
+
+def _system_run_cwd(policy: Policy, raw) -> tuple:
+    """The working directory the block rules use, as given (its own spelling
+    and where it leads both count), and the one the allow rule resolves
+    operands from (None: an empty, relative or unfollowable cwd). The
+    executor runs from any cwd that isn't empty as given
+    (Executor.system_run)."""
+    if not raw:
+        raw = policy.home
+    if not isinstance(raw, str) or not raw.startswith("/"):
+        return policy.joined(raw if isinstance(raw, str) else "", policy.home), None
+    if not _LITERAL_LINE.fullmatch(raw) or " " in raw:
+        # Taken as given, never decoded; but only a plain one is relied on.
+        return raw, None
+    reached, state = _walk(raw)
+    if state != FOUND or not os.path.isdir(reached):
+        return raw, None
+    return raw, reached
+
+
+def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
     cmd = command or ""
-
     # Cap the input *before* any tokenising or matching.
     if len(cmd) > policy.max_command_chars:
         return RuleDecision(CONFIRM, "command is longer than the guard inspects; "
                                      "confirmation required")
-
     # User-supplied literal block list (raw-substring, by design).
     for needle in policy.extra_block_substrings:
         if needle and needle in cmd:
             return RuleDecision(BLOCK, f"command matches blocked substring {needle!r} (policy)")
-
-    try:
-        tokens = _lex(cmd)
-    except ValueError:
-        # Unbalanced quotes etc.: we could not parse it, so we cannot vouch
-        # for it — confirm rather than allow.
-        return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
-                                     "confirmation required")
-    if not tokens:
-        return RuleDecision(policy.default_shell_action, "empty command")
-
+    cwd, followed = _system_run_cwd(policy, raw_cwd)
     # Bare file names are relative to cwd, so a sensitive cwd taints them all.
     if policy.is_sensitive(cwd):
         return RuleDecision(BLOCK, f"working directory {cwd} is a sensitive path")
-
-    segments, redirs, pipe = _segmentize(tokens)
-    all_words = [_basename(t) for seg in segments for t in seg]
-
-    if policy.block_sudo and "sudo" in all_words:
-        return RuleDecision(BLOCK, "sudo is blocked by the default policy")
-
-    # Piping a remote download straight into a shell interpreter.
-    if pipe:
-        firsts = [_basename(seg[0]) for seg in segments if seg]
-        if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
-            return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
-
-    # Redirections that write into a sensitive or system path.
-    for op, target in redirs:
-        if op in _WRITE_REDIRECTIONS and target:
-            clean = target.strip("'\"")
-            if policy.is_sensitive(clean, cwd):
-                return RuleDecision(BLOCK, f"redirection writes to sensitive path {target}")
-            if policy.is_system_write(clean, cwd):
-                return RuleDecision(BLOCK, f"redirection writes to system path {target}")
-
-    # Worst sub-command decision wins.
-    action, reason = ALLOW, "read-only command"
-    for seg in segments:
-        decision = _classify_segment(policy, seg, cwd)
-        if _SEVERITY[decision.action] > _SEVERITY[action]:
-            action, reason = decision.action, decision.reason
-
-    # No fail-open: only a fully accountable command line may be allowed.
-    if action == ALLOW and not _fully_validatable(cmd, segments, redirs, pipe):
-        return RuleDecision(CONFIRM, "command combines shell features the guard cannot "
-                                     "fully validate; confirmation required")
-    return RuleDecision(action, reason)
+    # An explicit block wins over everything; a specific rule's confirm wins
+    # over the policy's default (as on main); the default then applies to a
+    # command the policy doesn't list.
+    ruled = _block_rules(policy, cmd, cwd)
+    if ruled is not None and ruled.action == BLOCK:
+        return ruled
+    literal = _literal(policy, cmd, followed)
+    if literal.action == BLOCK and not literal.by_default:
+        return literal
+    if not _LITERAL_LINE.fullmatch(cmd):
+        return _segments(policy, cmd, cwd) or literal
+    if ruled is not None:
+        return ruled
+    return literal
 
 
-def _system_run_cwd(policy: Policy, params: dict) -> str:
-    raw = params.get("cwd")
-    if isinstance(raw, str) and raw.strip():
-        return policy.resolve(raw, cwd=policy.home)
-    return os.path.normpath(policy.home)
+def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
+    if not isinstance(raw, str) or not raw:
+        return RuleDecision(ALLOW, "no path; the executor will reject the call")
+    # file.read / file.write take an absolute path; a relative one is
+    # resolved against the home defensively (the executor rejects it).
+    path = policy.joined(raw, policy.home)
+    directory = command == "file.write" and os.path.basename(raw) in ("", ".", "..")
+    # A read follows a link at the end, as does a path naming a directory; a
+    # write replaces the entry itself (a link there, not what it leads to).
+    if policy.is_sensitive(path, follow_last=command == "file.read" or directory):
+        return RuleDecision(BLOCK, f"{command} on sensitive path {raw} is blocked")
+    if directory:
+        # It names a directory: the write's own file would go inside it.
+        reached = _walk(path)[0]
+        if policy.is_system_write(path) or (reached and policy.is_system_write(reached)):
+            return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+        return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
+    if command == "file.read":
+        if _walk(path)[1] == UNKNOWN:
+            return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
+                                         "confirmation required")
+        return RuleDecision(ALLOW, "file read on a non-sensitive path")
+    # A system path by its own spelling stays one, wherever a link in it
+    # leads (main's rule), as does an entry a link leads into one.
+    if policy.is_system_write(path):
+        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+    entry, state = _entry(path)
+    if state == UNKNOWN:
+        return RuleDecision(CONFIRM, f"{raw} is not a path the guard can follow; "
+                                     "confirmation required")
+    if policy.is_system_write(entry):
+        return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
+    # Inside the home as spelled, against the home as configured (main's
+    # rule), and as the entry it resolves to: a spelling outside it can be
+    # pointed elsewhere after the check.
+    spelled = "/" + "/".join(_lexical(path.split("/")))
+    home = "/" + "/".join(_lexical(policy.home.split("/")))
+    if policy.in_home(entry) and _under((spelled,), {home}, strictly=True):
+        return RuleDecision(ALLOW, "single file write inside the account home")
+    return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
 
 
 def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
@@ -451,27 +757,30 @@ def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     if command == "device.health":
         return RuleDecision(ALLOW, "device.health is always allowed")
     if command == "system.run":
-        cwd = _system_run_cwd(policy, params)
-        return _check_system_run(policy, str(params.get("command") or ""), cwd)
+        return _check_system_run(policy, str(params.get("command") or ""), params.get("cwd"))
     if command in ("file.read", "file.write"):
-        raw = str(params.get("path") or "")
-        if not raw:
-            return RuleDecision(ALLOW, "no path; the executor will reject the call")
-        # file.read / file.write take an absolute path, but resolve defensively
-        # against the account home so a relative path or ".." cannot dodge the
-        # sensitive/system checks.
-        resolved = policy.resolve(raw, cwd=policy.home)
-        if policy.is_sensitive(resolved):
-            return RuleDecision(BLOCK, f"{command} on sensitive path {raw} is blocked")
-        if command == "file.write":
-            if policy.is_system_write(resolved):
-                return RuleDecision(BLOCK, f"write to system path {raw} is blocked")
-            home = os.path.normpath(policy.home)
-            if resolved == home or resolved.startswith(home.rstrip("/") + "/"):
-                return RuleDecision(ALLOW, "single file write inside the account home")
-            return RuleDecision(CONFIRM, f"write outside the account home ({raw}); "
-                                         "confirmation required")
-        return RuleDecision(ALLOW, "file read on a non-sensitive path")
+        return _check_file(policy, command, params.get("path"))
     # Owner drop-in commands (commands.d) are configured by the device owner;
     # anything else is rejected by the executor.
     return RuleDecision(ALLOW, f"{command} is not a shell or file command; not inspected")
+
+
+def answer(request: dict) -> dict:
+    """The decision for one request (``{"policy": ..., "command": ...,
+    "params": ...}``): how ``service.AccountEvaluator`` runs this layer as
+    the account commands run as."""
+    try:
+        policy = Policy(**{f.name: request["policy"][f.name] for f in dataclasses.fields(Policy)})
+        decision = evaluate(policy, request["command"], request.get("params") or {})
+    except Exception as exc:  # noqa: BLE001 - the caller fails closed on any answer but this
+        decision = RuleDecision(CONFIRM, f"the guard could not check this command ({type(exc).__name__})")
+    return {"action": decision.action, "reason": decision.reason}
+
+
+def main() -> int:
+    json.dump(answer(json.load(sys.stdin)), sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

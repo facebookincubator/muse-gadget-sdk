@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/util.h>
@@ -50,6 +51,10 @@ LOG_MODULE_REGISTER(mg_setup_store, CONFIG_MG_LOG_LEVEL);
 /* A re-setup's mark that the earlier owner's offline clips must go, durable
  * with the new set; cleared once they are erased. */
 #define FLAG_CLIPS        0x20
+/* A re-setup's mark that what the earlier owner left beside the set (their
+ * settings: mg_setup.c forget_owner_settings()) must go, durable with the new
+ * set; cleared once it has. */
+#define FLAG_OWNER        0x40
 
 /* The two slots' entries: slot 0 keeps the names a single-slot store used,
  * so a gadget set up by earlier firmware loads unchanged. */
@@ -392,10 +397,20 @@ bool mg_setup_store_gadget_node(void)
 	return complete && (found.done.flags & FLAG_GADGET_NODE);
 }
 
+/* Bumped by every setup's commit and every erase, never a token refresh (in RAM, from 0 at boot): who acted for one
+ * setup tells a newer one from it (mg_vm_link.c: the VM's unpair). */
+static atomic_t generation;
+
+uint32_t mg_setup_store_generation(void)
+{
+	return (uint32_t)atomic_get(&generation);
+}
+
 int mg_setup_store_erase(void)
 {
 	int first = settings_delete(KEY_DONE);
 
+	atomic_inc(&generation);
 	if (first == -ENOENT) {
 		first = 0;
 	}
@@ -597,7 +612,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 	again = complete;
 	err = commit_set(access, access_len, refresh, refresh_len, k, dk,
 			 FLAG_COMPLETE | FLAG_WIFI_SKIPPED |
-				 FLAG_GADGET_NODE |
+				 FLAG_GADGET_NODE | (again ? FLAG_OWNER : 0) |
 				 (again && IS_ENABLED(CONFIG_MG_CLIP_STORE) ? FLAG_CLIPS : 0),
 			 0);
 	if (err) {
@@ -613,6 +628,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 		dk ? ", device key" : "");
 	/* A setup (an ownership change), never a token refresh (commit_set is
 	 * shared with credentials_update). */
+	atomic_inc(&generation);
 	mg_setup_store_committed();
 	if (dk) {
 		LOG_INF("device key bound to vm_id %u B, vm_kind %d",
@@ -788,6 +804,29 @@ int mg_setup_store_mark_clips(void)
 		return err;
 	}
 	clips_mark = true;
+	return 0;
+}
+
+bool mg_setup_store_owner_due(void)
+{
+	return complete && (found.done.flags & FLAG_OWNER);
+}
+
+int mg_setup_store_owner_gone(void)
+{
+	struct done_rec d = found.done;
+	int err;
+
+	if (!mg_setup_store_owner_due()) {
+		return 0;
+	}
+	d.flags &= ~FLAG_OWNER;
+	err = settings_save_one(KEY_DONE, &d, sizeof(d));
+	if (err) {
+		LOG_WRN("the last owner's settings' erase stays owed (%d)", err);
+		return err;
+	}
+	found.done = d;
 	return 0;
 }
 

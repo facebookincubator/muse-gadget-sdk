@@ -306,7 +306,7 @@ typedef struct {
      * sizes), or NULL. Needs the session ops and the token proof. */
     const mg_session_config_t *session;
     /* Without the VM session (cfg.session NULL): a credentials-only device
-     * session (portable/mg_device_session layer 2), the
+     * session (xplat/mg_device_session layer 2), the
      * Wi-Fi gadgets': hello, sealed credentials and credentials_update, every
      * VM-session part refused; caps sealed only (they refresh their own pair
      * over Wi-Fi). Needs the token proof and session_credentials and

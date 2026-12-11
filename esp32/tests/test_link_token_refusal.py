@@ -57,6 +57,7 @@ FUNCTIONS = (
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
     "static bool owner_data_forget_making_room(",
+    "static bool finish_staged_commit(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
@@ -90,6 +91,8 @@ FUNCTIONS = (
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static bool boot_forget_owner(",
+    "static unusable_setup_t unusable_setup_at_boot(",
+    "static const char *paired_node_id(",
     "static void boot_finish_late(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
@@ -129,6 +132,9 @@ class LinkTokenRefusalTest(unittest.TestCase):
         defines += "\n" + re.search(
             r"^typedef struct \{[^}]*\} list_vms_request_t;$", app, re.MULTILINE
         ).group(0)
+        defines += "\n" + re.search(
+            r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE
+        ).group(0)
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
         app_run = _function_body(app, "void app_run(")
@@ -144,7 +150,8 @@ class LinkTokenRefusalTest(unittest.TestCase):
             (generated / "app_token_paths.inc").write_text(paths)
             (generated / "app_boot_setup.inc").write_text(boot)
             (generated / "app_heartbeat.inc").write_text(heartbeat)
-            for name, muse, unpaired_wifi in (("link", 0, 0), ("muse", 1, 1)):
+            # gadget: a Muse Gadgets build's boot, whose setup needs the token proof's key too (app.c GADGET_PROOF).
+            for name, muse, unpaired_wifi, proof in (("link", 0, 0, 0), ("muse", 1, 1, 0), ("gadget", 1, 1, 1)):
                 with self.subTest(profile=name):
                     binary = generated / name
                     compiled = subprocess.run(
@@ -152,7 +159,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
                         # logging and NVS encryption, which link_fakes compile out.
                         [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
                          f"-DMUSE_BUILD={muse}", "-DCONFIG_HOMEHUB_DEVICE_KEY_AUTH=1",
-                         f"-DWIFI_WITHOUT_PAIRING={unpaired_wifi}",
+                         f"-DWIFI_WITHOUT_PAIRING={unpaired_wifi}", f"-DGADGET_PROOF={proof}",
                          "-I", str(generated),
                          "-I", str(ROOT / "tests" / "link_fakes"),
                          "-I", str(ROOT / "main"),

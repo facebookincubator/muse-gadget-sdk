@@ -94,6 +94,13 @@ bool owner_data_restart_owed(void);
 /* That restart, asked for: once a forget ran, the restart's last step erases again whatever a component wrote back
  * meanwhile from what it held in RAM (a setting saved whole), before the RAM goes. */
 void owner_data_sweep_at_restart(void);
+/* A re-setup that restarts once a new owner has its answer (auth_ok): what was written back since the forget goes now,
+ * before that answer, and the restart doesn't sweep again, so what the new owner's phone writes in the meantime (its
+ * clock, its keymap) stays. */
+void owner_data_sweep_before_answer(void);
+/* A boot that finishes an owner change a power cut stopped (app.c boot_finish_late()): what a component wrote back
+ * after its forget, before the cut, goes as the restart would have taken it (Wi-Fi kept). False: not all erased. */
+bool owner_data_sweep_early(void);
 
 #if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
 /* True while the avatar may not mount or read "files": from a forget until the next boot, and during a boot's

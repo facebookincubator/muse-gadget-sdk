@@ -67,6 +67,11 @@ class LinkTransportContractTest(unittest.TestCase):
         refuse = _function_body(connect, "if (binding == CONFIG_DEVICE_KEY_UNUSABLE")
         self.assertIn("return false;", refuse)
         self.assertIn("strcmp(vm_id, bound_vm_id) != 0", connect)
+        # No id the credentials are for (identity.h): no session under another, on any path (link.register itself
+        # refuses too: test_link_device_description.py).
+        unknown = connect.index("if (!paired_node_id()[0]) {")
+        self.assertLess(unknown, connect.index("noise_ctrl_connect("))
+        self.assertIn("return false;", _function_body(connect, "if (!paired_node_id()[0]) {"))
 
         unusable = _function_body(preferred, "if (binding == CONFIG_DEVICE_KEY_UNUSABLE)")
         self.assertIn("return false;", unusable)

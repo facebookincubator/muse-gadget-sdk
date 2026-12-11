@@ -78,13 +78,13 @@ target_sources_ifdef(CONFIG_MG_VM_SESSION app PRIVATE
   src/mg_vm_commands.c
   # Sealed credentials: the shared seal, vendored
   # unchanged, on this app's PSA Crypto.
-  ../portable/mg_device_session/src/mg_session_seal.c
+  ${MG_XPLAT}/mg_device_session/src/mg_session_seal.c
   src/mg_seal_crypto.c
 )
 if(CONFIG_MG_VM_SESSION)
   # After src: this app's own mg_token_proof.h comes first.
   target_include_directories(app PRIVATE
-    ../portable/mg_device_session/include ../portable/mg_link_setup/include)
+    ${MG_XPLAT}/mg_device_session/include ${MG_XPLAT}/mg_link_setup/include)
   # mgls_crypto.h's PSA types. MGSEAL_EXT_SHA stays 0 here: the seal's own
   # SHA-256 is smaller on this app than PSA's multipart hash, which nothing
   # else links (MGSEAL_EXT_SHA=1 measured +1,252 B of flash).
