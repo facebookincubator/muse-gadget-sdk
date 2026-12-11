@@ -345,8 +345,8 @@ def test_a_chunk_that_fails_after_its_handoff_leaves_nothing_behind(ex, tmp_path
 
     real = ex._file_op
 
-    def stopped(op, params, pass_fds=()):
-        result = real(op, params, pass_fds)
+    def stopped(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
         if op != "write":
             return result
         if how == "raised":
@@ -368,8 +368,8 @@ def test_a_replacement_stopped_after_its_handoff_leaves_the_old_write_to_go_on(e
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    def stopped(op, params, pass_fds=()):
-        result = real(op, params, pass_fds)
+    def stopped(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
         if op == "write" and not params.get("offset"):
             raise subprocess.TimeoutExpired("fileops", 60)
         return result
@@ -398,10 +398,10 @@ def test_a_failed_cleanup_is_logged_and_tried_again(ex, tmp_path, monkeypatch, c
     assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    def failing(op, params, pass_fds=()):
+    def failing(op, params, pass_fds=(), **kwargs):
         if op == "drop":
             raise OSError(errno.EMFILE, "Too many open files")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", failing)
     ex.close()   # doesn't raise
     assert "couldn't remove" in caplog.text
@@ -416,10 +416,10 @@ def test_a_removal_that_reports_failure_is_tried_again(ex, tmp_path, monkeypatch
     assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    def read_only(op, params, pass_fds=()):
+    def read_only(op, params, pass_fds=(), **kwargs):
         if op == "drop":
             return executor.error("couldn't remove the write's directory")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", read_only)
     ex.close()
     assert "couldn't remove" in caplog.text
@@ -439,14 +439,14 @@ def test_an_nfs_removal_lets_go_of_the_file_and_retries_only_the_directory(ex, t
     real = ex._file_op
     held = upload.file
 
-    def nfs(op, params, pass_fds=()):
+    def nfs(op, params, pass_fds=(), **kwargs):
         if op == "drop" and held in pass_fds:
             (staging / "partial").rename(staging / ".nfs0001")
             return {"ok": False, "error": "couldn't remove the write's directory", "file_removed": True}
         if op == "drop":
             for leftover in staging.glob(".nfs*"):
                 leftover.unlink()
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", nfs)
     ex.close()
     assert upload.file == -1   # the service let go of the file
@@ -472,18 +472,21 @@ def test_a_new_owner_doesn_t_wait_for_hung_removals(ex, tmp_path, monkeypatch):
     for i in range(10):
         assert ex.run("file.write", {"path": str(tmp_path / f"old{i}"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
-    unhung = threading.Event()
+    unhung, entered, left = threading.Event(), threading.Event(), threading.Event()
 
-    def hung(op, params, pass_fds=()):
+    def hung(op, params, pass_fds=(), **kwargs):
         if op == "drop":   # a hung mount, until the test lets it go
+            entered.set()
             unhung.wait(30)
+            left.set()
             raise OSError(errno.ETIMEDOUT, "timed out")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", hung)
     ex.release()   # an owner change
     assert not ex._uploads   # nothing of the last owner's stays
+    assert entered.wait(10)   # a removal is hanging now
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
-    assert not unhung.is_set()   # written while the removals still hang
+    assert not left.is_set()   # written while that removal still hangs
     unhung.set()
     _settled(ex, tmp_path, real)
 
@@ -519,12 +522,12 @@ def test_a_release_during_a_chunk_never_hands_its_child_another_descriptor(ex, t
     real = ex._file_op
     opened, given = [], []
 
-    def racing(op, params, pass_fds=()):
+    def racing(op, params, pass_fds=(), **kwargs):
         if op == "write" and params.get("offset"):
             ex.release()   # the owner changes now
             opened.extend(os.open(secret, os.O_RDONLY) for _ in range(4))   # root reuses the numbers
             given.extend(os.fstat(fd) for fd in pass_fds)
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", racing)
     try:
         ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
@@ -538,8 +541,8 @@ def test_a_release_during_a_chunk_never_hands_its_child_another_descriptor(ex, t
 def test_a_first_chunk_that_started_before_an_owner_change_isn_t_kept(ex, tmp_path, monkeypatch):
     real = ex._file_op
 
-    def racing(op, params, pass_fds=()):
-        result = real(op, params, pass_fds)
+    def racing(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
         if op == "write" and not params.get("offset"):
             ex.release()   # the owner changes while the chunk runs
         return result
@@ -592,10 +595,10 @@ def test_an_owner_change_retries_earlier_removals_with_nothing_in_progress(ex, t
     assert ex.run("file.write", {"path": str(tmp_path / "f"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    def failing(op, params, pass_fds=()):
+    def failing(op, params, pass_fds=(), **kwargs):
         if op == "drop":
             raise OSError(errno.EMFILE, "Too many open files")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", failing)
     ex.release()   # the removal fails and is kept for later
     deadline = time.monotonic() + 10
@@ -645,14 +648,51 @@ def test_a_continuation_whose_child_dies_without_a_word_leaves_nothing_behind(ex
     assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    def dies(op, params, pass_fds=()):
+    def dies(op, params, pass_fds=(), **kwargs):
         if op == "write":   # killed before it could say anything or clean up
             return executor.error("file operation failed")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", dies)
     assert not ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})["ok"]
     assert not ex._uploads
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".musegadget-")]
+
+
+def test_a_continuation_whose_child_never_started_can_be_sent_again(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+    armed = [True]
+
+    def no_process(op, params, pass_fds=(), **kwargs):
+        if op == "write" and armed[0]:
+            armed[0] = False
+            raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")   # fork failed
+        return real(op, params, pass_fds, **kwargs)
+    monkeypatch.setattr(ex, "_file_op", no_process)
+    chunk = {"path": target, "data_b64": "aGk=", "offset": 2, "final": True}
+    assert not ex.run("file.write", chunk)["ok"]
+    assert ex.run("file.write", chunk)["ok"]   # the same chunk again
+    assert (tmp_path / "f").read_bytes() == b"hihi"
+
+
+def test_a_staging_directory_left_after_publication_is_removed_later(ex, tmp_path, monkeypatch):
+    target = str(tmp_path / "f")
+    assert ex.run("file.write", {"path": target, "data_b64": "aGk="})["ok"]
+    real = ex._file_op
+
+    def left(op, params, pass_fds=(), **kwargs):
+        result = real(op, params, pass_fds, **kwargs)
+        if op == "write" and isinstance(result.get("payload"), dict):
+            result["payload"][fileops.STAGING_LEFT] = {"file_removed": True}   # its rmdir failed
+        return result
+    monkeypatch.setattr(ex, "_file_op", left)
+    done = ex.run("file.write", {"path": target, "data_b64": "aGk=", "offset": 2, "final": True})
+    assert done["ok"] and fileops.STAGING_LEFT not in done["payload"]
+    assert not ex._uploads and [u.file for u in ex._discards] == [-1]   # its directory, to remove later
+    monkeypatch.setattr(ex, "_file_op", real)
+    ex.close()
+    assert not ex._discards
 
 
 def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
@@ -661,20 +701,24 @@ def test_a_hung_removal_doesn_t_hold_up_other_writes(ex, tmp_path, monkeypatch):
     assert ex.run("file.write", {"path": str(tmp_path / "old"), "data_b64": "aGk="})["ok"]
     real = ex._file_op
 
-    unhung, failed_once = threading.Event(), []
+    unhung, entered, left, failed_once = threading.Event(), threading.Event(), threading.Event(), []
 
-    def hung(op, params, pass_fds=()):
+    def hung(op, params, pass_fds=(), **kwargs):
         if op == "drop":   # a hung mount: the first removal fails, the retry hangs
             if failed_once:
+                entered.set()
                 unhung.wait(30)
+                left.set()
             failed_once.append(True)
             raise OSError(errno.ETIMEDOUT, "timed out")
-        return real(op, params, pass_fds)
+        return real(op, params, pass_fds, **kwargs)
     monkeypatch.setattr(ex, "_file_op", hung)
     ex.close()   # the removal fails and is kept for later
     monkeypatch.setattr(executor, "_RETRY_S", 0.0, raising=False)   # due again at once
     assert ex.run("file.write", {"path": str(tmp_path / "new"), "data_b64": "aGk=", "final": True})["ok"]
-    assert not unhung.is_set()   # written while the retried removal still hangs
+    assert entered.wait(10)   # the retried removal started (in the background) and hangs
+    assert ex.run("file.write", {"path": str(tmp_path / "newer"), "data_b64": "aGk=", "final": True})["ok"]
+    assert not left.is_set()   # written while it still hangs
     unhung.set()
     _settled(ex, tmp_path, real)
 
@@ -781,7 +825,7 @@ def test_file_write_chunks_run_one_at_a_time(ex, monkeypatch):
     running, most = [0], [0]
     gate = threading.Lock()
 
-    def file_op(self, op, params, pass_fds=()):
+    def file_op(self, op, params, pass_fds=(), options=None):
         with gate:
             running[0] += 1
             most[0] = max(most[0], running[0])

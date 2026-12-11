@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import json
 import logging
 import os
@@ -167,6 +168,12 @@ def _receive(channel: socket.socket, box: list) -> None:
         return
     if upload is not None:
         box.append(upload)
+
+
+def _never_started(exc: BaseException) -> bool:
+    """Whether a failed chunk's child never started (no process or pipe to be
+    had), so nothing was written."""
+    return isinstance(exc, OSError) and exc.errno in (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 
 
 # Room for the staging name, "/" and any file name a file system allows.
@@ -472,6 +479,9 @@ class Executor:
             current = self._uploads.get(key)
             generation = self._generation
         self._make_room(keep=current)
+        # Everything that can take time (the account's groups can come from a
+        # directory service) before the last check: after it, only the spawn.
+        options = self._child_options()
         try:
             with self._table:
                 if admitted is not None and admitted != self._generation:
@@ -485,12 +495,13 @@ class Executor:
         except OSError:
             return error("out of descriptors for the write; send the chunk again")
         try:
-            return self._run_chunk(params, key, first, current, held, generation)
+            return self._run_chunk(params, key, first, current, held, generation, options)
         finally:
             if held is not None:
                 held.close()
 
-    def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int) -> dict:
+    def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int,
+                   options: dict | None = None) -> dict:
         clean = {k: v for k, v in params.items()
                  if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
         # Only a first chunk that isn't the last hands back descriptors.
@@ -506,7 +517,7 @@ class Executor:
             request = {**clean, fileops.KEEP_SOCKET: theirs.fileno() if theirs else None,
                        fileops.UPLOAD: held.message() if held else None}
             passed = ((theirs.fileno(),) if theirs else ()) + (held.fds() if held else ())
-            result = self._file_op("write", request, pass_fds=passed)
+            result = self._file_op("write", request, pass_fds=passed, options=options)
         except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
             failure = exc   # such as a timeout that stopped the child
         finally:
@@ -523,7 +534,7 @@ class Executor:
             self._discard(kept)
             kept = None
         if failure is not None:
-            if held is not None:
+            if held is not None and not _never_started(failure):
                 self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
             raise failure
         retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
@@ -543,7 +554,20 @@ class Executor:
                     return error("the write could not be kept for its next chunk; start again at offset 0")
             # Refused: the write in progress, if any, goes on.
         elif held is not None and not retry and result.get("ok") and params.get("final"):
-            self._forget(key, current)   # published: the child removed its directory
+            left = (result.get("payload") or {}).pop(fileops.STAGING_LEFT, None) \
+                if isinstance(result.get("payload"), dict) else None
+            if left is None:
+                self._forget(key, current)   # published: the child removed its directory
+            else:
+                # Published, but its staging directory stayed (an I/O error, an
+                # NFS client holding the removed file): removed later, by the
+                # same retries as any other.
+                with self._table:
+                    if self._uploads.get(key) is current:
+                        del self._uploads[key]
+                if isinstance(left, dict) and left.get("file_removed"):
+                    current.release_file()
+                self._keep_for_retry(current)
         elif held is not None and not retry and not result.get("ok"):
             # Failed for good. The child removes the write's directory when it
             # can say so; one that died without a word didn't, so the removal
@@ -699,9 +723,9 @@ class Executor:
         if self._discards and time.monotonic() - self._retried >= _RETRY_S:
             threading.Thread(target=self._retry_discards, daemon=True).start()
 
-    def _file_op(self, op: str, params: dict, pass_fds: tuple = ()) -> dict:
+    def _file_op(self, op: str, params: dict, pass_fds: tuple = (), options: dict | None = None) -> dict:
         request = json.dumps({**params, "op": op})
-        options = self._child_options()
+        options = options if options is not None else self._child_options()
         # The child runs in isolated mode (-I): the account's own Python
         # startup files (user site-packages, a .pth file there) and PYTHON*
         # variables don't run in it, so nothing the account wrote decides

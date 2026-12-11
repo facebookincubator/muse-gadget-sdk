@@ -67,6 +67,7 @@ _NO_HARD_LINKS = frozenset(
 UPLOAD = "_upload"          # a write in progress: {"parent", "dir", "file" (read-only): fds, "name", "tail"}
 KEEP_SOCKET = "_keep_socket"   # where a first chunk hands its descriptors back
 RETRY = "_retry"            # in a result: refused before anything was written
+STAGING_LEFT = "_staging_left"   # in a published write's payload: its staging directory couldn't be removed
 
 # A write's own directory in the target's, and its file there: short, fixed
 # names, whatever the target is called.
@@ -839,11 +840,12 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
                     raise
                 # Not there or not readable (a symlink into a directory this
                 # account can't search): the new file's mode, as before.
-        # Made in the target itself, it takes no group or other write bit
-        # before it is the target, so nobody else can change the bytes between
-        # their hash and the rename; it is runnable the instant it lands. In
-        # its own 0700 directory, out of everyone's reach, it takes all of it.
-        os.fchmod(fd, mode & ~0o022 if _flat(name) else mode)
+        # Made in the target itself, where other accounts can reach it, it
+        # keeps only the owner's bits until it is published (nobody else can
+        # read or change it, even through a handle taken earlier, and it is
+        # runnable by its owner the instant it lands); the rest follows. In its
+        # own 0700 directory, out of everyone's reach, it takes all of it.
+        os.fchmod(fd, mode & 0o700 if _flat(name) else mode)
     except OSError as exc:
         _roll_back(directory, fd, writer, name, size, exc)
     try:
@@ -857,14 +859,18 @@ def _write_data(request: dict, parent: int, directory: int, fd: int, writer: lis
                 from None
         if not published:
             _roll_back(directory, fd, writer, name, size, exc.cause)
-    if _flat(name) and mode & 0o022:
+    if _flat(name) and mode & 0o077:
         try:
             os.fchmod(fd, mode)
         except OSError as exc:
-            raise FileOpError(f"published, but couldn't give it the target's group or other write permission "
+            raise FileOpError(f"published, but couldn't give it the target's group or other permissions "
                               f"({type(exc).__name__})") from None
-    _remove_directory(parent, name, directory, fd)
-    return {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
+    result = {"path": path, "size": written, "sha256": digest.hexdigest(), "complete": True}
+    file_removed, directory_removed = _remove_parts(parent, name, directory, fd, True)
+    if not (file_removed and directory_removed):
+        # Published; its staging directory is left for the service to remove.
+        result[STAGING_LEFT] = {"file_removed": file_removed}
+    return result
 
 
 OPERATIONS = {"read": read, "write": write}

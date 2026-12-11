@@ -1422,6 +1422,45 @@ def test_a_lost_link_reply_then_a_name_taken_by_someone_else_touches_nothing(tmp
             os.close(fd)
 
 
+def test_a_file_made_in_the_target_stays_its_owner_s_until_published(tmp_path, service, monkeypatch):
+    # No overwrite onto an existing private file: the publication fails, and
+    # until then the file in the target (which other accounts can reach and
+    # hold a handle to) was never readable by anyone else.
+    victim = tmp_path / "secret"
+    victim.write_bytes(b"victim")
+    victim.chmod(0o600)
+
+    def no_directories(path, mode=0o777, *, dir_fd=None):
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+    monkeypatch.setattr(fileops.os, "mkdir", no_directories)
+    real_link = os.link
+    modes = []
+
+    def link(src, dst, *args, src_dir_fd=None, **kwargs):
+        modes.append(stat.S_IMODE(os.stat(src, dir_fd=src_dir_fd, follow_symlinks=False).st_mode))
+        return real_link(src, dst, *args, src_dir_fd=src_dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "link", link)
+    with pytest.raises(fileops.FileOpError, match="exists"):
+        service.send(request_for(victim))
+    assert modes and not modes[0] & 0o077
+    assert victim.read_bytes() == b"victim" and not leftovers(tmp_path)
+
+
+def test_a_published_write_whose_staging_directory_stays_says_so(tmp_path, service, monkeypatch):
+    target = tmp_path / "new"
+    service.send(request_for(target, final=False))
+    real_rmdir = os.rmdir
+
+    def busy(path, *args, **kwargs):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+    monkeypatch.setattr(fileops.os, "rmdir", busy)
+    result = service.send(request_for(target, offset=8))
+    assert result["complete"] and result[fileops.STAGING_LEFT] == {"file_removed": True}
+    assert target.read_bytes() == b"contentscontents"
+    monkeypatch.setattr(fileops.os, "rmdir", real_rmdir)
+    assert leftovers(tmp_path)   # left for the service to remove
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))
