@@ -798,6 +798,12 @@ static int crash_load_cb(const char *key, size_t len, settings_read_cb read_cb, 
 	return 0;
 }
 
+void mg_health_forget_crash(void)
+{
+	have_new_crash = false;
+	memset(last_crash, 0, sizeof(last_crash));
+}
+
 void mg_health_persist(void)
 {
 	if (have_new_crash) {

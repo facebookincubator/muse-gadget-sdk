@@ -51,6 +51,10 @@ LOG_MODULE_REGISTER(mg_setup_store, CONFIG_MG_LOG_LEVEL);
 /* A re-setup's mark that the earlier owner's offline clips must go, durable
  * with the new set; cleared once they are erased. */
 #define FLAG_CLIPS        0x20
+/* A re-setup's mark that what the earlier owner left beside the set (their
+ * settings: mg_setup.c forget_owner_settings()) must go, durable with the new
+ * set; cleared once it has. */
+#define FLAG_OWNER        0x40
 
 /* The two slots' entries: slot 0 keeps the names a single-slot store used,
  * so a gadget set up by earlier firmware loads unchanged. */
@@ -608,7 +612,7 @@ int mg_setup_store_commit_device_key(const char *access, size_t access_len, cons
 	again = complete;
 	err = commit_set(access, access_len, refresh, refresh_len, k, dk,
 			 FLAG_COMPLETE | FLAG_WIFI_SKIPPED |
-				 FLAG_GADGET_NODE |
+				 FLAG_GADGET_NODE | (again ? FLAG_OWNER : 0) |
 				 (again && IS_ENABLED(CONFIG_MG_CLIP_STORE) ? FLAG_CLIPS : 0),
 			 0);
 	if (err) {
@@ -800,6 +804,29 @@ int mg_setup_store_mark_clips(void)
 		return err;
 	}
 	clips_mark = true;
+	return 0;
+}
+
+bool mg_setup_store_owner_due(void)
+{
+	return complete && (found.done.flags & FLAG_OWNER);
+}
+
+int mg_setup_store_owner_gone(void)
+{
+	struct done_rec d = found.done;
+	int err;
+
+	if (!mg_setup_store_owner_due()) {
+		return 0;
+	}
+	d.flags &= ~FLAG_OWNER;
+	err = settings_save_one(KEY_DONE, &d, sizeof(d));
+	if (err) {
+		LOG_WRN("the last owner's settings' erase stays owed (%d)", err);
+		return err;
+	}
+	found.done = d;
 	return 0;
 }
 

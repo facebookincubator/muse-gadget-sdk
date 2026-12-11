@@ -992,6 +992,11 @@ static void restart_after_setup_reset(void) {
 static bool forget_owner_live(bool keep_phone) {
     bool bonds = keep_phone && ble_server_forget_bonds_but_connected();
     if (!bonds) bonds = ble_server_forget_bonds();
+#if CONFIG_HOMEHUB_ERROR_REPORT
+    // A crash report waiting to be sent (retained RAM, kept by the restart that follows) is the last owner's: it
+    // never reaches the next one's VM. The old owner's control session has ended or ends with this change.
+    error_report_discard();
+#endif
 #if CONFIG_MUSE_ENABLED
     muse_settings_forget_owner();
     muse_account_forget();
@@ -1464,6 +1469,19 @@ static bool gadget_commit_prepare(bool token_only, const char *access_token,
 }
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A Wi-Fi setup's commit from its staged mark's "commit" on (commit_setup(), or a boot that finds it cut short): what
+// was set by hand goes, then the setup marker, then the staged mark. False: not all of it, and the mark stays for the
+// next boot to finish.
+static bool finish_staged_commit(const char *why) {
+    if (!owner_change_forget(why, true, false)) return false;   // no phone connected at boot: all bonds go
+    if (!config_mark_setup_complete()) return false;
+    (void)config_erase_key(SETUP_STAGED_KEY);   // committed: the marker wins over it at boot
+    passcode_forget(why);
+    return true;
+}
+#endif
+
 // Runs under the pairing lock (link_pairing_commit_provisioning). The setup
 // marker goes last, so a power cut midway leaves a partial setup that boot
 // recovery erases; token-only setup writes its Wi-Fi-skipped marker first so
@@ -1528,11 +1546,13 @@ static bool commit_setup(void) {
     }
     return true;
 #else
-    // What was set by hand went before the setup stored its device key and
-    // tokens (on_provision).
-    if (!config_mark_setup_complete()) return false;
-    passcode_forget("Link setup");
-    return true;
+    // The setup's credentials are staged (on_provision) and its VM checked where the board checks one: what was set
+    // by hand on the unset gadget goes now, on every image, then the marker. Its staged mark says the commit began
+    // first: a cut before that, the boot drops the staged credentials (setup_boot.h); a cut after it, what was set by
+    // hand is going and can't come back, so the boot finishes the setup (finish_staged_commit()). A failed erase
+    // fails the setup.
+    if (!config_mark_setup_committing()) return false;
+    return finish_staged_commit("Link setup");
 #endif
 }
 
@@ -1707,6 +1727,12 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
+    // A Wi-Fi setup's staged credentials refused before its commit (its VM check): nobody was set up, so nothing set
+    // by hand goes; only what it staged does (the setup's failure clears it too).
+    if (!config_setup_complete_or_unreadable() && config_setup_staged_or_unreadable()) {
+        if (!config_clear_pairing()) ESP_LOGE(TAG, "%s: the staged setup's deletion could not be verified", context);
+        return;
+    }
     // Before the pairing's erase: the deferred unpair may not come before a restart. Not recorded: the pairing stays
     // for the deferred unpair, which asks again.
     if (!owner_data_forget_making_room(context, false, true)) {
@@ -2547,6 +2573,9 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     led_status_set_state(LED_STATE_AUTH_OK);
     mg_glue_setup_changed();   // also drops a token proof made with the old key
     session_tokens_release();  // the old setup's device session has ended
+    // An owner change's sweep of what was written back goes now, not at the restart: what the new owner's phone
+    // writes once it has auth_ok stays (owner_data_sweep_before_answer()).
+    if (owner_data_restart_owed()) owner_data_sweep_before_answer();
     ble_server_send_pairing_status("auth_ok", session_generation);
     // Link setup advertising stops; musegadgets advertising goes on.
     stop_setup_ble("token-only provision");
@@ -2744,11 +2773,10 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
-    // What was set by hand on the unset gadget goes, on every image, before the setup stores its device key or
-    // tokens: boot takes saved tokens and Wi-Fi without the marker as a pair from older firmware (app_run), so a cut
-    // after them would keep it beside the new setup. Not sooner: a setup that stops at its Wi-Fi, or at an update
-    // round, keeps it. A gadget does it at its commit (commit_setup). A failed erase fails the setup.
-    if (!owner_change_forget("Link setup", true, false)) {
+    // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
+    // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
+    // stays until the commit (commit_setup), so a setup that fails its VM check, or any step, keeps it.
+    if (!config_mark_setup_staged()) {
         setup_fail_for_session("storage", "error_storage", "", session_generation);
         goto done;
     }
@@ -2787,6 +2815,11 @@ static void on_provision(const char *ssid, const char *password,
 #endif
     if (check_vm) {
         setup_stage_set("vm");
+#if CONFIG_HOMEHUB_ERROR_REPORT
+        // A crash report from before this setup is nobody's to send: the check opens the new owner's session, which
+        // would send it once registered. Every build that checks (a re-setup never does: check_vm).
+        error_report_discard();
+#endif
         // The new tokens are for the id this setup offered: register with it.
         // Until the commit it isn't the id in use; done: puts that back if the
         // setup fails.
@@ -2836,6 +2869,7 @@ static void on_provision(const char *ssid, const char *password,
     led_status_set_state(LED_STATE_AUTH_OK);
     mg_glue_setup_changed();
     session_tokens_release();  // the old setup's device session has ended
+    if (owner_data_restart_owed()) owner_data_sweep_before_answer();   // as token-only provisioning does
     ble_server_send_pairing_status("auth_ok", session_generation);
     stop_setup_ble("provision");
     (void)complete_setup_and_stop_ble;   // the flow without gadget support
@@ -3005,8 +3039,12 @@ static void set_vm_with_gate_held(const char *url) {
         goto done;
     }
     const vm_info_t *target = vm_find_by_url(vms, count, url);
-    if (!target) {
-        ESP_LOGE(TAG, "VM not found: %s", url);
+    // A listed VM this device can't name or has no token for (vm_connect.h) is refused as one not listed, before
+    // anything changes: the session on the VM in use stays, and no choice it could never connect to is kept.
+    char target_id[128];
+    const char *target_token = NULL;
+    if (!target || !vm_connect_params(target, target_id, sizeof(target_id), &target_token)) {
+        ESP_LOGE(TAG, "VM not found or not usable: %s", url);
         vm_list_free(vms, count);
         ble_server_send_status("vm_failed");
         ui_set_status("vm_failed");
@@ -3014,6 +3052,9 @@ static void set_vm_with_gate_held(const char *url) {
         goto done;
     }
     config_set_str("vm_url", url);
+    // The last VM's session goes with nothing kept to resume after a nap (noise_ctrl_reconnect()): the next
+    // session is the one chosen here.
+    forget_vm_session();
     const char *name = (target->vm_name && *target->vm_name) ? target->vm_name : target->vm_url;
     ui_set_vm(name);
     if (!connect_vm_target(target)) {
@@ -3067,12 +3108,12 @@ static bool reset_setup_with_gate_held(const char *source,
         return false;
     }
 #if CONFIG_HOMEHUB_ERROR_REPORT
-    // A factory reset or an unpair: the device may change hands, so a waiting
-    // crash report doesn't go to whoever pairs it next, even if the cleanup
-    // below fails. A refused token's reset keeps it, since the device stays
-    // with its owner. The wipe has stopped the control task, so nothing is
+    // Every reset: the device may change hands (a refused token's reset forgets
+    // its owner's data too), so a waiting crash report doesn't go to whoever
+    // pairs it next, even if the cleanup below fails (forget_owner_live() drops
+    // it as well). The wipe has stopped the control task, so nothing is
     // sending it.
-    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) error_report_discard();
+    error_report_discard();
 #endif
     bool forgot = passcode_forget("setup reset");
     bool links = forget_owner_live(false);
@@ -3155,6 +3196,12 @@ static void boot_finish_late(bool setup_complete) {
     // A marker that can't be read counts as set up: a still-paired owner keeps their lock.
     if (setup_complete || config_setup_complete_or_unreadable() || !owner_data_late_owed()) return;
     ESP_LOGW(TAG, "an owner change's last part was cut short: finishing it");
+    // What a component wrote back between its forget and the cut goes too, as its restart would have taken it; not
+    // all erased, the late part stays owed for the next boot to try both again.
+    if (!owner_data_sweep_early()) {
+        ESP_LOGE(TAG, "what was written back after the last owner's forget wasn't all erased: the next boot tries again");
+        return;
+    }
     if (!passcode_forget("an owner change cut short")) {
         ESP_LOGE(TAG, "the last owner's passcode, face or settings weren't all erased: the next boot tries again");
     }
@@ -3539,6 +3586,7 @@ static void reset_default_vm_with_gate_held(void) {
 #endif
     config_erase_key("vm_url");
     config_erase_key("setup_vm");   // back to the account's default VM
+    forget_vm_session();            // and nothing of the last one's session resumed after a nap
     ble_server_send_status("vm_switching");
     ui_set_status("vm_switching");
     led_status_set_state(LED_STATE_VM_SWITCHING);
@@ -5793,9 +5841,38 @@ void app_run(void) {
     char skip[8];
     config_key_lookup_t skip_entry = boot_key("setup_wifi", skip, sizeof(skip));
     bool wifi_skipped = skip_entry == CONFIG_KEY_FOUND && !strcmp(skip, "skipped");
-    switch (setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
-                              CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
-                              atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)) {
+    // A Wi-Fi setup's staged mark that can't be read: the pair is neither promoted (it may be staged) nor cleared (it
+    // may be a pair from older firmware); the next boot reads the mark again.
+    config_key_lookup_t staged = config_key_lookup(SETUP_STAGED_KEY);
+    // A Wi-Fi setup cut short once its commit began (its mark says "commit": commit_setup()): what was set by hand
+    // was going, so the setup is finished here, never dropped. Not finished (a failed erase), or a mark whose value
+    // can't be read, it's neither finished nor dropped; the next boot tries again.
+    bool commit_owed = false;
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (!setup_complete && staged == CONFIG_KEY_FOUND) {
+        char mark[8] = {0};
+        commit_owed = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
+        if (commit_owed && !strcmp(mark, SETUP_STAGED_COMMITTING)) {
+            ESP_LOGW(TAG, "a setup's commit was cut short; finishing it");
+            if (finish_staged_commit("a setup's commit cut short")) {
+                // Its wipe closed the avatar's files until a restart (owner_data_restart_owed()), as the setup's own
+                // restart would have taken them: the restart now, before anyone uses the gadget (as
+                // boot_forget_owner() does). It boots set up.
+                if (owner_data_restart_owed()) restart_after_setup_reset();
+                setup_complete = true;
+                commit_owed = false;
+                staged = config_key_lookup(SETUP_STAGED_KEY);
+            }
+        }
+    }
+#endif
+    setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
+                                                        CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
+                                                        atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,
+                                                        staged == CONFIG_KEY_FOUND && !commit_owed);
+    if (staged == CONFIG_KEY_LOOKUP_ERROR && boot_action == SETUP_BOOT_MARK_COMPLETE) boot_action = SETUP_BOOT_KEEP;
+    if (commit_owed) boot_action = SETUP_BOOT_KEEP;   // its tokens stay unused until it's finished (below)
+    switch (boot_action) {
         case SETUP_BOOT_MARK_COMPLETE:
             setup_complete = config_mark_setup_complete();
             break;
@@ -5872,6 +5949,15 @@ void app_run(void) {
             mg_glue_setup_changed();
 #endif
         }
+    }
+    // A gadget this boot leaves unset uses no token still in NVS: a Wi-Fi setup's staged pair whose mark can't be read
+    // (it may be staged, or a pair from older firmware; the next boot reads the mark again) or that couldn't be
+    // dropped, or a pair whose setup marker wouldn't write. Nothing connects with it until the restart, and its
+    // endpoints stay for the next boot to decide; a setup on this boot stores its own pair (config_store.h).
+    if (!setup_complete && config_is_provisioned()) {
+        ESP_LOGW(TAG, "device tokens without a finished setup at boot; unused until the next boot");
+        config_withhold_credentials();
+        provisioned = false;
     }
     boot_finish_late(setup_complete);
 

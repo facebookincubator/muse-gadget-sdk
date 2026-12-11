@@ -406,6 +406,10 @@ static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool
 static int restarts, restart_events;
 static bool owner_data_restart_owed(void) { return restart_owed; }
 static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+/* An owner change's sweep of what was written back (owner_data.h): before the new owner's auth_ok, so what its phone
+ * writes once it has it outlives the restart. */
+static int swept_before_answer = -1;   /* events out when it ran; -1: it didn't */
+static void owner_data_sweep_before_answer(void) { swept_before_answer = nevents; }
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #ifndef pdMS_TO_TICKS
@@ -448,6 +452,7 @@ static void reset(void) {
     journal_fails = NULL;
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
+    swept_before_answer = -1;
     owner_forget_fails = false;
     files_close = restart_owed = false;
     restarts = restart_events = 0;
@@ -502,7 +507,7 @@ int main(void) {
      * setup on the unset gadget), on every image, the setting-up phone's kept, with no owner-change mark; nobody
      * owned it before, so it runs on with no restart. */
     assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
-    assert(!owned_forgets && !restarts);
+    assert(!owned_forgets && !restarts && swept_before_answer == -1);   /* no owner before it: nothing to sweep */
     /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
      * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
     reset();
@@ -633,8 +638,10 @@ int main(void) {
      * until then (true). A first setup runs on (set_up_first). */
     set_up_first(LINK_WIFI_OPTIONAL);
     assert(provision_gate(10));
+    swept_before_answer = -1;
     assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    assert(swept_before_answer == 0);   /* before auth_ok: the restart doesn't take what the new phone wrote since */
     /* A boot's replay of a cut-short owner change: the restart comes once its mark is retired, never while the
      * cleanup still fails (it would restart in a loop). */
     reset();

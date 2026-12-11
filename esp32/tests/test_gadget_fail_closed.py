@@ -58,7 +58,7 @@ class SetUpWithNoKeyFailsClosed(unittest.TestCase):
         # The legacy pair (no marker) is promoted only where there's no proof key to have (setup_boot.h).
         decide = (ROOT / "main" / "setup_boot.h").read_text()
         self.assertIn("return have_wifi && !gadget_proof ? SETUP_BOOT_MARK_COMPLETE : SETUP_BOOT_CLEAR_PARTIAL;", decide)
-        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF)", APP)
+        self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", APP)
         boot = APP[APP.index("    xTaskCreate(ota_verify_task, \"ota_verify\", 4096, NULL, 4, NULL);\n\n    bool setup_complete = config_setup_complete();"):]
         boot = boot[:boot.index("bool skip_boot_scan = false;")]
         clear = boot.index('bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;')   # a read error never clears
@@ -250,7 +250,11 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         wifi_commit = provision[provision.index('stop_setup_ble("provision");'):]
         self.assertLess(wifi_commit.index("if (owner_data_restart_owed()) {"),
                         wifi_commit.index("restart_after_setup_reset();"))
-        self.assertEqual(APP.count("owner_change_forget(\""), 4)   # a re-setup's commit, its replay, a first setup's two
+        # A re-setup's commit, its replay, a gadget first setup's; a Wi-Fi first setup's goes through its staged commit
+        # (finish_staged_commit(), which a boot that finds the commit cut short runs too).
+        self.assertEqual(APP.count("owner_change_forget(\""), 3)
+        self.assertIn("if (!owner_change_forget(why, true, false)) return false;",
+                      fn(APP, "static bool finish_staged_commit(const char *why) {"))
         # A first setup's runs on every image: neither call is under a Muse-only #if.
         first = commit[:commit.index("if (!config_mark_setup_complete()) return false;")]
         self.assertIn('if (!resetup && !owner_change_forget("Link setup", true, false)) return false;', first)

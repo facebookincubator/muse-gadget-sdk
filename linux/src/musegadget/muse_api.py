@@ -169,6 +169,24 @@ def user_agent() -> str:
     )
 
 
+_VM_LABEL = re.compile(r"[A-Za-z0-9-]+")
+
+
+def vm_session_id(vm: dict) -> str:
+    """The VM id a session names for this fetch_vms entry: its vm_id, else the first host label of its vm_url
+    (wss://<id>.<domain>/: letters, digits and dashes only), as the ESP32 derives it (esp32/main/vm_connect.h). A
+    VM's name is never an id. "": none to take, so no session can name it."""
+    vm_id = vm.get("vm_id")
+    if isinstance(vm_id, str) and vm_id:
+        return vm_id
+    url = vm.get("vm_url")
+    if not isinstance(url, str) or "://" not in url:
+        return ""
+    host = url.split("://", 1)[1]
+    label, dot, _ = host.partition(".")
+    return label if dot and _VM_LABEL.fullmatch(label) else ""
+
+
 def fetch_vms_with_status(
     access_token: str, root: str = api_root()
 ) -> tuple[list[dict], int | None]:

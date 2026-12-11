@@ -31,6 +31,9 @@ int mg_app_usb_present(void);
  * enters System OFF; the button wakes the gadget (a reset). Returns at once;
  * the rest runs on the app work queue. */
 void mg_app_power_off(const char *why);
+/* An owner change (mg_setup.c, once what the owner left under mg/ is erased): the live copies of it, the gadget's
+ * settings, the phone's clock offset and the last crash's breadcrumb, back to what a boot with none stored has. */
+void mg_app_owner_forget(void);
 /* Before Bluetooth: stays off after an unplug that followed a power
  * off on USB, or with a low cell off USB; charges dark on USB with a low
  * cell until it reaches CONFIG_MG_BATTERY_RESUME_MV (or a key press).

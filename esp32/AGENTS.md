@@ -734,7 +734,7 @@ The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
-with their data), asked again once the old session is gone, erased a sector at a
+with their data; a gadget nobody set up keeps its face, set by hand), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short; a mark that can't be read is a wipe owed. On avatar builds without apps
 the files close to the avatar until the next boot (erased at once unless it has
@@ -744,23 +744,36 @@ reads. Freed flash (erased NVS entries, those LittleFS blocks) stays until
 reused: an owner change doesn't encrypt or scrub it. A first Link setup forgets
 all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
-phone's bond: on a gadget before its setup marker, on the Wi-Fi build just before
-the setup stores its device key and tokens, so a setup that stops at its Wi-Fi
-or an update round keeps them, and one that fails after that has forgotten them
-(set the hand-set account again by phone setup or the console). With no pairing
+phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
+stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
+credentials, never taking them for a pair from older firmware,
+`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+report from before the setup goes just before that check, on every build that
+checks), so a setup
+that fails anywhere before its commit (a captive portal, refused tokens, an
+update round, a power cut) keeps what was set by hand. Its commit marks itself
+first (`SETUP_STAGED_COMMITTING`), so a boot that finds it cut short once what
+was set by hand began to go finishes it rather than drop it. With no pairing
 to erase first, its late part goes at once, and with no owner before it, it
-restarts only if it closed the avatar's files
+restarts only if it closed the avatar's files, the boot that finishes it too
 (`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
 `tests/test_link_token_refusal.py`, `tests/test_setup_ota_round.py`). What an
 owner change drops beside the records goes in one place on every path
 (`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
 the bonded phones, Muse's hand-set account and session, the voice notes saved to
-send later, the latest reply, the clock's offset and the BLE gadget's HID keymap
-and settings; the VM session and
+send later, the latest reply, the clock's offset, the BLE gadget's HID keymap
+and settings, and a crash report waiting to be sent (retained RAM, which the
+restart keeps); the VM session and
 what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
-Another hand-set token (Settings, phone setup) or none drops the saved voice
-notes and the latest reply too, before the new token can be read
-(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`). Settings' "Forget paired
+Another hand-set token, server or VM (Settings, phone setup) or no token drops
+the saved voice notes and the latest reply too, before the new one can be read
+(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`); `device.set_vm` and
+`device.reset_vm` leave nothing of the last VM's session to resume after a nap.
+A re-setup sweeps what was written back before its `auth_ok`, not at its
+restart, so what the new owner's phone writes meanwhile stays
+(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+power cut stopped sweeps what was written back before the cut
+(`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
 (`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
