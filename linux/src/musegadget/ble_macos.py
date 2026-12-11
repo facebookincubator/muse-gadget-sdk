@@ -57,6 +57,7 @@ BUNDLE_ID = "musegadget.ble"
 EXECUTABLE = "musegadget-ble"
 # For LaunchServices to start the helper; the Bluetooth prompt comes after it connects.
 START_TIMEOUT_S = 30
+MAX_REFUSED = 8   # connections from other programs before setup gives up
 REFUSED = {
     "unauthorized": "macOS doesn't let Muse Gadget use Bluetooth. Allow it in System Settings > "
                     "Privacy & Security > Bluetooth, then pair again",
@@ -91,8 +92,9 @@ def _helper_token(link: socket.socket, app: Path) -> bytes | None:
             ctypes.byref((ctypes.c_char * 32).from_buffer_copy(token)), path, ctypes.c_uint32(len(path)))
     except (AttributeError, ValueError):
         return None
-    helper = size > 0 and os.path.realpath(os.fsdecode(path.value)) == os.path.realpath(
-        app / "Contents" / "MacOS" / EXECUTABLE)
+    # The kernel's path is already resolved: compared as it is, never resolved again, so the
+    # caller can't swap a directory of its own for a link while the check runs.
+    helper = size > 0 and os.fsdecode(path.value) == os.path.realpath(app / "Contents" / "MacOS" / EXECUTABLE)
     return token if helper and not select.select([link], [], [], 0)[0] else None
 
 
@@ -266,14 +268,17 @@ class BleServer:
                 helper: Path | None) -> tuple[socket.socket | None, bytes | None]:
         # As root, only the helper itself: another of the account's programs could otherwise speak for it.
         deadline = time.monotonic() + START_TIMEOUT_S
+        refused = 0
         while not self._stopped.is_set():
+            if opener.poll() is not None:
+                raise _Fatal(f"the Bluetooth helper didn't start (open exit {opener.returncode})")
+            if refused >= MAX_REFUSED:
+                raise _Fatal("other programs keep connecting to the Bluetooth helper's socket")
+            if time.monotonic() > deadline:
+                raise _Fatal("the Bluetooth helper didn't start in time")
             try:
                 link = listener.accept()[0]
             except socket.timeout:
-                if opener.poll() is not None:
-                    raise _Fatal(f"the Bluetooth helper didn't start (open exit {opener.returncode})")
-                if time.monotonic() > deadline:
-                    raise _Fatal("the Bluetooth helper didn't start in time")
                 continue
             token = _helper_token(link, helper) if helper else None
             if helper is None or token:
@@ -281,6 +286,7 @@ class BleServer:
                 return link, token
             log.warning("refused a connection from a program other than the Bluetooth helper")
             link.close()
+            refused += 1
         return None, None
 
     def _reset(self, session: int | None = None) -> None:

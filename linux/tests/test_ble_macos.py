@@ -308,6 +308,26 @@ def test_as_root_only_the_helper_itself_gets_in(device, monkeypatch):
     assert d.phone.receive()["type"] == "pairing_ready"
 
 
+def test_as_root_setup_gives_up_on_programs_that_keep_connecting(device, monkeypatch, caplog):
+    as_root_at_the_screen(monkeypatch)
+    monkeypatch.setattr(ble_macos, "_helper_token", lambda link, app: None)   # none of them is the helper
+    rogues = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(ble_macos.MAX_REFUSED - 1)]
+    start = Device._start
+
+    def rogues_first(self, args):
+        for rogue in rogues:
+            rogue.connect(args[-2])
+        return start(self, args)
+
+    monkeypatch.setattr(Device, "_start", rogues_first)
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        d = device()
+        d.thread.join(5)
+
+    assert not d.thread.is_alive()
+    assert "keep connecting" in caplog.text
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS audit tokens")
 def test_the_helper_is_told_from_other_programs_by_its_binary(tmp_path):
     # nc stands in for the helper's binary; this test's Python is any other program.
