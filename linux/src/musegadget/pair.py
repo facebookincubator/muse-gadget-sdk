@@ -99,6 +99,7 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
 
     if not commit(save):
         raise ProvisionFailed("error_storage")
+    log.info("device token received; the service registers with it")
 
 
 def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,

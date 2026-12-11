@@ -134,6 +134,16 @@ def test_the_pairing_remembers_the_sdk_token_it_presented(state, monkeypatch):
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "none"
 
 
+def test_the_device_token_setup_provisions_is_saved_and_said_so_without_its_value(state, monkeypatch, caplog):
+    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status", lambda *args: ([{"vm_id": "vm"}], 200))
+    with caplog.at_level("INFO", logger="musegadget"):
+        pair_module._verify_and_save(_credentials("device-access"), lambda save: save(), "gadget-abcdef")
+    saved = config.load_json(config.PAIRING_FILE)
+    assert saved["access_token"] == "device-access" and saved["token_type"] == "device"
+    assert any("device token received" in r.getMessage() for r in caplog.records)
+    assert not any("device-access" in r.getMessage() for r in caplog.records)
+
+
 @pytest.mark.parametrize("preferred", ["vm-setup", ""])
 def test_the_pairing_keeps_the_vm_setup_named(state, monkeypatch, preferred):
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",

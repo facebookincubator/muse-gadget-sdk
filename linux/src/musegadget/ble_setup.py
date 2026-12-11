@@ -26,13 +26,14 @@ import json
 import logging
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from musegadget import server_hosts
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.identity import Identity
-from musegadget.pairing import PairingError, PairingSession
+from musegadget.pairing import CONFIRMED_TIMEOUT_S, PROVISIONING_TIMEOUT_S, PairingError, PairingSession
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,19 @@ PLAINTEXT_STATUSES = frozenset({
     "error_pairing_decrypt",
 })
 DISCONNECT_AFTER_ERROR_S = 0.3
+# A session that runs out of time waiting on the phone ends as the firmware ends it: an encrypted
+# pairing_confirm_timeout, then the link drops.
+TIMEOUT_STATUS = "pairing_confirm_timeout"
+DISCONNECT_AFTER_TIMEOUT_S = 0.1
+# Provisioning checks the device is online (it joins nothing) a few times, a little apart.
+REACH_ATTEMPTS = 3
+REACH_RETRY_S = 2.0
+
+
+def _after(seconds: float, action: Callable[[], None]) -> None:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    timer.start()
 
 
 class Transport(Protocol):
@@ -125,6 +139,7 @@ class SetupController:
         network: Network,
         provision: Callable[[Credentials, Callable[[Callable[[], bool]], bool]], None],
         on_complete: Callable[[], None] = lambda: None,
+        schedule: Callable[[float, Callable[[], None]], None] = _after,
     ) -> None:
         self._pairing = pairing
         self._identity = identity
@@ -133,6 +148,7 @@ class SetupController:
         self._network = network
         self._provision = provision
         self._on_complete = on_complete
+        self._schedule = schedule
         self._assembler = ChunkAssembler()
         self._inbox: queue.Queue[bytes | None] = queue.Queue()
         self._tx_lock = threading.Lock()
@@ -259,10 +275,35 @@ class SetupController:
             return
         log.info("pairing confirmed (app consent)")
         self.send_status("pairing_confirmed", generation)
+        self._watch(generation, CONFIRMED_TIMEOUT_S)
 
     def _handle_wifi_scan(self) -> None:
-        networks = [self._network.current_connection_entry()] if self._network.is_online() else []
-        self.send_encrypted_json({"type": "wifi_scan_result", "networks": networks})
+        # At once, whatever the network does: this device joins nothing, and provisioning checks it is online.
+        self.send_encrypted_json({"type": "wifi_scan_result", "networks": [self._network.current_connection_entry()]})
+
+    def _watch(self, generation: int, seconds: float) -> None:
+        """Ends the session if it is still waiting on the phone once its ``seconds`` pass."""
+        self._schedule(seconds + 0.1, lambda: self._session_ran_out(generation))
+
+    def _session_ran_out(self, generation: int) -> None:
+        with self._state_lock:
+            if self._provisioning:
+                return   # a run is using the session; it ends it itself
+        with self._tx_lock:
+            envelope = self._pairing.seal_expired(generation, TIMEOUT_STATUS)
+            if envelope is None:
+                return   # the phone went on, or left
+            self._send_locked(_compact(envelope))
+        log.info("setup ran out of time waiting on the phone: TX status %s, disconnecting", TIMEOUT_STATUS)
+        self._transport.disconnect(DISCONNECT_AFTER_TIMEOUT_S)
+
+    def _reachable(self) -> bool:
+        for attempt in range(REACH_ATTEMPTS):
+            if attempt:
+                time.sleep(REACH_RETRY_S)
+            if self._network.is_online():
+                return True
+        return False
 
     def _handle_provision(self, command: dict) -> None:
         def text(key: str) -> str:
@@ -318,11 +359,14 @@ class SetupController:
 
     def _run_provision(self, credentials: Credentials, generation: int) -> None:
         try:
+            self._pairing.extend_provisioning(generation)   # a retry gets a window of its own
             self.send_status("wifi_connecting", generation)
-            if not self._network.is_online():
+            if not self._reachable():
                 # Stay in provisioning so the app can retry, as the firmware does.
+                log.warning("not online: provisioning can't reach Muse")
                 self._pairing.extend_provisioning(generation)
                 self.send_status("wifi_failed", generation)
+                self._watch(generation, PROVISIONING_TIMEOUT_S)
                 return
             self.send_status("wifi_connected", generation)
 

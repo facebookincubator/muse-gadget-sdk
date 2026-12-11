@@ -126,6 +126,9 @@ again after an update changes the helper. What's different from Linux:
 - The phone may show the Mac's own name for it outside the Muse app. If the
   app can't find the setup service, turn the phone's Bluetooth off and on:
   iOS keeps an old copy of a device's services.
+- iOS keeps a device's name too: after the name changes (a new version), the
+  Muse app can list the Mac under its old name, or as the Mac's own, until
+  iOS sees it advertise again.
 - `--run-as`, `--sdk-token` and `--proxy` are for Linux only.
 
 ## Set it up with Muse

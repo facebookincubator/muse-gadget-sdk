@@ -434,20 +434,34 @@ class PairingSession:
                 or self._state is PairingState.IDLE
             ):
                 return None
-            counter = self._tx_counter
-            sealed = self._tx.encrypt(
-                record_nonce(_FROM_DEVICE, counter),
-                plaintext.encode("utf-8"),
-                record_aad(self._session_id_b64, _FROM_DEVICE, counter),
-            )
-            self._tx_counter += 1
-            return {
-                "type": "pairing_encrypted",
-                "session_id": self._session_id_b64,
-                "counter": str(counter),
-                "ciphertext": b64url_encode(sealed[:-_TAG_BYTES]),
-                "tag": b64url_encode(sealed[-_TAG_BYTES:]),
-            }
+            return self._seal_locked(plaintext)
+
+    def seal_expired(self, generation: int, status: str) -> dict | None:
+        """``status``, sealed as the keys of a session whose time ran out are cleared, as the firmware
+        does (link_pairing.c seal_timeout_status_locked()); None if the session was renewed, replaced
+        or closed meanwhile."""
+        with self._lock:
+            if generation != self._generation or self._state is PairingState.IDLE or self._clock() <= self._deadline:
+                return None
+            envelope = self._seal_locked(json.dumps({"type": "status", "status": status}, separators=(",", ":")))
+            self._clear_locked()
+            return envelope
+
+    def _seal_locked(self, plaintext: str) -> dict:
+        counter = self._tx_counter
+        sealed = self._tx.encrypt(
+            record_nonce(_FROM_DEVICE, counter),
+            plaintext.encode("utf-8"),
+            record_aad(self._session_id_b64, _FROM_DEVICE, counter),
+        )
+        self._tx_counter += 1
+        return {
+            "type": "pairing_encrypted",
+            "session_id": self._session_id_b64,
+            "counter": str(counter),
+            "ciphertext": b64url_encode(sealed[:-_TAG_BYTES]),
+            "tag": b64url_encode(sealed[-_TAG_BYTES:]),
+        }
 
     def encrypt_status(self, status: str, generation: int = 0) -> dict | None:
         message = {"type": "status", "status": status}

@@ -208,9 +208,19 @@ never has a command's parameters, output or error message.
   (`load_or_create()` reads it from the pairing, and `Service` follows the
   pairing it connects with), or, while not paired, the one a new pairing
   offers. Never rename a stored id.
-- The apps always scan Wi-Fi and send `provision_v2` with an SSID. When the
-  device is online it offers one open network, "the current connection", and
-  ignores the Wi-Fi fields it gets back. It never stores them.
+- The apps always scan Wi-Fi and send `provision_v2` with an SSID. The
+  device answers the scan at once with one open network, "the current
+  connection" (never an empty list: it joins nothing), and ignores the Wi-Fi
+  fields it gets back. It never stores them. `provision_v2` checks that the
+  device can reach Muse (`network.is_online()`, a few tries; each failure is
+  logged with the address family, the error and the time taken), and answers
+  `wifi_failed` if not, staying in provisioning for a retry, as firmware does.
+- A setup that runs out of time waiting on the phone (no `provision_v2`
+  within 120 s of `pairing_confirmed`, or no retry within 120 s of
+  `wifi_failed`; each retry gets a window of its own) ends as firmware ends
+  it: an encrypted `pairing_confirm_timeout`, sealed as the session's keys go
+  (`PairingSession.seal_expired()`), then the link drops. A saved pairing
+  logs `device token received`, never the token.
 - `provision_v2` carries `api_url`, which only older firmware reads (it adds
   `/hatch/`). This client ignores it and uses `api_url_v2` when newer apps
   send it, or `https://api.muse.ai`, with bare API paths either way.
