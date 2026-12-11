@@ -243,11 +243,14 @@ never has a command's parameters, output or error message.
   come hash-pinned (`requirements-macos.lock` adds cryptography). The venv is
   built where it runs, since pip writes that path into the `musegadget`
   command.
+- The local socket is in the account's own cache folder
+  (`getconf DARWIN_USER_CACHE_DIR`): a path under `~/Library` can pass the
+  104 bytes a socket's path may have.
 - `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
   into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
   changes. `open` starts it, so macOS asks for Bluetooth for that app (bundle
-  id `musegadget.ble`, which `install.sh --uninstall --purge` resets). The
-  helper only moves bytes: setup and pairing stay in Python.
+  id `musegadget.ble`, which `install.sh --uninstall` resets). The helper only
+  moves bytes: setup and pairing stay in Python.
 - It advertises the name and the setup service only. Never add the
   musegadgets service or the `0x02` flag: the iOS app would list the Mac as
   a Bluetooth gadget and refuse `confirm_app` with "needs a firmware update",

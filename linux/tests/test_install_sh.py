@@ -2398,13 +2398,37 @@ def test_a_mac_gets_a_launch_agent_whose_musegadget_runs(tmp_path):
     assert plist["ProgramArguments"] == [str(folder / "venv" / "bin" / "musegadget"), "run"]
     assert plist["KeepAlive"] and plist["RunAtLoad"] and "UserName" not in plist
     assert f"launchctl bootstrap gui/501 {agent}" in log
-    assert log[-2:] == ["musegadget pair --force", "musegadget info"]
+    assert log[-2:] == ["musegadget pair", "musegadget info"]
     started = subprocess.run(plist["ProgramArguments"], capture_output=True, text=True, timeout=60, env=MAC_ENV)
     assert started.returncode == 0, started.stderr
     assert (tmp_path / "log").read_text().splitlines()[-1] == "musegadget run"
     token_file = folder / "state" / "sdk_token"
     assert token_file.read_text() == token + "\n" and token_file.stat().st_mode & 0o077 == 0
     assert sorted(path.name for path in folder.iterdir()) == ["ca-bundle.crt", "no-ca-dir", "state", "venv"]
+
+
+def test_a_mac_installs_the_very_checkout_named_though_pip_would_misread_its_path(tmp_path):
+    # pip reads "lab/sdk[x]" as lab/sdk with the extra x. Its sibling lab/sdk must not be what gets built.
+    backend = ("import os, shutil\n"
+               "def build_wheel(directory, *args, **kwargs):\n"
+               "    {}\n")
+    project = '[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n'
+    named, sibling = tmp_path / "lab" / "sdk[x]", tmp_path / "lab" / "sdk"
+    for folder in (named, sibling):
+        folder.mkdir(parents=True)
+        (folder / "pyproject.toml").write_text(project)
+    wheel = toy_musegadget(tmp_path, tmp_path / "log")
+    shutil.copy(wheel, named)
+    (named / "backend.py").write_text(backend.format(
+        "shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), {0!r}), directory); return {0!r}"
+        .format(wheel.name)))
+    (sibling / "backend.py").write_text(backend.format(
+        "open({!r}, 'w').close(); raise SystemExit('built the sibling')".format(str(tmp_path / "sibling-built"))))
+
+    result, log, home = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(named)])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "sibling-built").exists()
+    assert log[-1] == "musegadget info"
 
 
 def test_a_mac_install_refuses_what_linux_refuses_before_downloading(tmp_path):

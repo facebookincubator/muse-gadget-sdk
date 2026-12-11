@@ -326,7 +326,8 @@ class SetupController:
             except ProvisionFailed as err:
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
-                self._transport.disconnect(0.5)
+                if self._pairing.is_current(generation):   # else that phone is gone, and another may be here
+                    self._transport.disconnect(0.5)
                 return
             self.send_status("auth_ok", generation)
             log.info("setup complete")

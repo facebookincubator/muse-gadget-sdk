@@ -143,7 +143,9 @@ class BleServer:
     def disconnect(self, delay: float) -> None:
         # CoreBluetooth can't drop a central: reset the session as a disconnect
         # would. The app hangs up after the error status it got first.
-        timer = threading.Timer(delay, self._reset, args=(self._session,))
+        with self._session_lock:
+            session = self._session
+        timer = threading.Timer(delay, self._reset, args=(session,))
         timer.daemon = True
         timer.start()
 

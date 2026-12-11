@@ -34,7 +34,9 @@ DEFAULT_STATE_DIR = Path("/var/lib/musegadget")
 if sys.platform == "darwin":
     # A Mac runs musegadget as the account that installed it (a LaunchAgent), from one folder of its own.
     MACOS_DIR = Path.home() / "Library" / "Application Support" / "musegadget"
-    DEFAULT_SOCKET = MACOS_DIR / "musegadget.sock"
+    # The account's own cache folder (_CS_DARWIN_USER_CACHE_DIR), short enough for a socket's 104 bytes
+    # however long the home folder's path.
+    DEFAULT_SOCKET = Path(os.confstr(65538) or MACOS_DIR) / "musegadget.sock"
     DEFAULT_STATE_DIR = MACOS_DIR / "state"
 IDENTITY_FILE = "identity.json"
 PAIRING_FILE = "pairing.json"

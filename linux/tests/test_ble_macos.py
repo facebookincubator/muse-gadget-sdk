@@ -22,6 +22,7 @@ pairing crypto. The last test builds the real helper app.
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 import logging
 import os
@@ -231,6 +232,33 @@ def test_a_late_reset_leaves_the_next_phones_session_alone(device):
     assert d.pairing.state is not PairingState.IDLE
 
 
+def test_a_failure_after_the_phone_left_leaves_the_next_phone_alone(device):
+    release = threading.Event()
+
+    def reject_later(credentials, commit):
+        release.wait(5)
+        raise ProvisionFailed("error_storage")   # its session is gone, so nothing can be saved
+
+    d = device(provision=reject_later)
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    d.phone.receive()
+    d.phone.write(client_finished_record())
+    mobile = Mobile(APP)
+    mobile.open(d.phone.receive())
+    mobile.tx_counter = 1
+    d.phone.write(mobile.seal(PROVISION))
+    assert [mobile.open(d.phone.receive())["status"] for _ in range(2)] == ["wifi_connecting", "wifi_connected"]
+    d.phone.say("unsubscribed")
+    d.phone.say("subscribed 185")
+    d.phone.write(hello())
+    assert d.phone.receive()["type"] == "pairing_ready"
+
+    release.set()
+    time.sleep(1)   # past any reset the failure could ask for
+    assert d.pairing.state is not PairingState.IDLE
+
+
 def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
     d = device()
     d.phone.say("subscribed 185")
@@ -241,6 +269,21 @@ def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
 
     assert not d.thread.is_alive()
     assert d.pairing.state is PairingState.IDLE
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS paths")
+def test_the_service_socket_fits_however_long_the_home_folder(tmp_path, monkeypatch):
+    home = tmp_path / ("h" * 90)
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    try:
+        importlib.reload(config)
+        assert len(os.fsencode(config.DEFAULT_SOCKET)) < 104   # sockaddr_un.sun_path, with its NUL
+        folder = config.DEFAULT_SOCKET.parent.stat()
+        assert folder.st_uid == os.getuid() and folder.st_mode & 0o077 == 0
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
 
 
 def test_musegadget_on_a_mac_refuses_sudo_so_its_state_stays_the_accounts(tmp_path, monkeypatch, capsys):

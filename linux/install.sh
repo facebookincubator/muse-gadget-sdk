@@ -34,6 +34,7 @@ PREFIX="/opt/musegadget"
 VENV="$PREFIX/venv"
 UNIT="/etc/systemd/system/musegadget.service"
 STATE_DIR="/var/lib/musegadget"
+MUSEGADGET="sudo musegadget"    # as pair()'s messages tell the user to run it
 BLUEZ_CONF="/etc/bluetooth/main.conf"
 BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
@@ -106,6 +107,9 @@ refuse_trust_store() {
     fi
     if dinit_running && [ -e "$DINIT_UNIT" ]; then
         as_root dinitctl stop musegadget >/dev/null 2>&1 || true
+    fi
+    if [ "${DISTRO_FAMILY:-}" = macos ]; then
+        launchctl bootout "gui/$(id -u)/musegadget" >/dev/null 2>&1 || true
     fi
     die_trust_store "$1 $(trust_store_fix "${2:-}")"
 }
@@ -1589,19 +1593,19 @@ sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pai
             return
         fi
         if [ "$checked" != 3 ]; then
-            warn "couldn't check the saved pairing; 'sudo musegadget info' shows whether it's used."
+            warn "couldn't check the saved pairing; '$MUSEGADGET info' shows whether it's used."
             return
         fi
         say "The saved pairing can't be used; pair again."
         force=1
     fi
     if [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
+        say "Skipping pairing. Run '$MUSEGADGET pair${force:+ --force}' when you're ready."
         return
     fi
     pair_steps
     as_root "$VENV/bin/musegadget" pair ${force:+--force} \
-        || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
+        || warn "not paired. Run '$MUSEGADGET pair${force:+ --force}' to try again."
 }
 
 pair_steps() {
@@ -1613,6 +1617,7 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
+    if [ "${DISTRO_FAMILY:-}" = macos ]; then echo "If macOS asks, allow Muse Gadget to use Bluetooth."; fi
 }
 
 summary() {
@@ -1707,8 +1712,10 @@ uninstall() {
 macos_main() {
     MACOS_DIR="$HOME/Library/Application Support/musegadget"
     LAUNCH_AGENT="$HOME/Library/LaunchAgents/musegadget.plist"
-    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" data
+    local agent venv="$MACOS_DIR/venv" log="$HOME/Library/Logs/musegadget.log" data src
     agent="gui/$(id -u)/musegadget"
+    # The LaunchAgent has neither, so nor does anything the installer runs (sudo clears them on Linux).
+    unset MUSEGADGET_STATE_DIR MUSEGADGET_SDK_TOKEN
     [ "$(id -u)" -ne 0 ] || die "on macOS, run the installer as the account musegadget runs as, without sudo."
     [ -z "$RUN_AS" ] || die "--run-as isn't used on macOS: commands run as the account that installs musegadget."
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
@@ -1728,7 +1735,8 @@ macos_main() {
     xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
     # The Linux steps below run as this account: nothing on a Mac runs as root.
     as_root() { "$@"; }
-    DISTRO_FAMILY=macos PREFIX="$MACOS_DIR" VENV="$venv" CA_BUNDLES=(/etc/ssl/cert.pem) NO_CA_DIR="$MACOS_DIR/no-ca-dir"
+    DISTRO_FAMILY=macos PREFIX="$MACOS_DIR" VENV="$venv" STATE_DIR="$MACOS_DIR/state" MUSEGADGET="\"$venv/bin/musegadget\""
+    CA_BUNDLES=(/etc/ssl/cert.pem) NO_CA_DIR="$MACOS_DIR/no-ca-dir"
     resolve_source
     prompt_sdk_token
     if [ -n "$SDK_TOKEN" ] && ! [[ "$SDK_TOKEN" =~ ^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$ ]]; then
@@ -1742,15 +1750,23 @@ macos_main() {
     # Built where it runs (pip writes that path into the musegadget command);
     # the earlier venv comes back if this fails.
     say "Installing musegadget from $SOURCE into $venv"
+    src="$SOURCE_URL"
+    if [ -n "$LOCAL_SOURCE" ]; then
+        # As install_musegadget gives uv one: a link with a name pip can't misread.
+        src="$(mktemp -d)/$LOCAL_NAME"
+        ln -s -- "$LOCAL_SOURCE" "$src"
+    fi
     rm -rf "$venv.old"
     if [ -d "$venv" ]; then mv "$venv" "$venv.old"; fi
-    if ! { "$SYSTEM_PYTHON" -I -m venv "$venv" && macos_pip --no-deps -- "${LOCAL_SOURCE:-$SOURCE_URL}" &&
+    if ! { "$SYSTEM_PYTHON" -I -m venv "$venv" && macos_pip --no-deps -- "$src" &&
         data="$(data_dir "$venv")" &&
         macos_pip --require-hashes --only-binary :all: -r "$data/requirements.lock" -r "$data/requirements-macos.lock"; }; then
         rm -rf "$venv"
         if [ -d "$venv.old" ]; then mv "$venv.old" "$venv"; fi
+        if [ -n "$LOCAL_SOURCE" ]; then rm -rf "${src%/*}"; fi
         die "couldn't install musegadget from $SOURCE."
     fi
+    if [ -n "$LOCAL_SOURCE" ]; then rm -rf "${src%/*}"; fi
     rm -rf "$venv.old"
     check_trust_store
     if [ -n "$SDK_TOKEN" ]; then
@@ -1772,18 +1788,7 @@ PLIST
     launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT" ||
         die "couldn't start the LaunchAgent: log in to this Mac's desktop as $(id -un), then run the installer again."
 
-    # Paired with a pairing the service uses (config.pairing_problem()); anything else pairs again.
-    if "$venv/bin/python" -I -c 'import sys; from musegadget import config
-p = config.load_json(config.PAIRING_FILE)
-sys.exit(0 if p and config.pairing_problem(p) is None else 1)' 2>/dev/null; then
-        say "Already paired; the service will reconnect to your Muse."
-    elif [ "$NO_PAIR" = 1 ]; then
-        say "Skipping pairing. Run \"$venv/bin/musegadget\" pair --force when you're ready."
-    else
-        pair_steps
-        echo "If macOS asks, allow Muse Gadget to use Bluetooth."
-        "$venv/bin/musegadget" pair --force || warn "not paired. Run \"$venv/bin/musegadget\" pair --force to try again."
-    fi
+    pair
     echo
     "$venv/bin/musegadget" info
     cat <<EOF
