@@ -103,11 +103,11 @@ sub-command (after an operator-aware `shlex` split), with `~`, `~user` and
 `~+` expanded and links followed, and block sudo, destructive commands,
 sensitive paths (including a glob that could match one by its names, and a
 redirection from one) and writes into system paths or places code runs from.
-Each rule takes the command a sub-command actually runs, resolved once
+Each rule takes the command a sub-command actually runs, from one resolver
 (`policy._runs`): past assignments (`FOO=1`), the shell's reserved words
 (`if`, `{`, `!`) and commands that run another (`env`, `nice`, `nohup`,
 `timeout`, `xargs`, ...), and into `sh -c`, `eval`, `env -S` and
-`find -exec`. A command with an assignment or one of those before it is
+`find -exec`, up to 8 levels deep (deeper is confirmed). A command with an assignment or one of those before it is
 never allowed. A command the rules miss is still never allowed. The command
 length is **capped before any matching runs**.
 
@@ -163,10 +163,12 @@ invent an out-of-band one.
 **In this example, `confirm` therefore behaves exactly like `block`: the
 command does not run.** The two are kept as distinct decisions on purpose:
 `confirm` marks "a human could reasonably approve this" (and the ledger
-records it as `confirm`), whereas `block` marks "never". `policy.json` can
-only narrow the allowlist; to allow another command, add it with its flags to
-`policy.LITERAL_COMMANDS`, or build a genuine approval channel on top of the
-`Decision` the guard returns. This choice — document the current
+records it as `confirm`), whereas `block` marks "never". `readonly_commands`
+in `policy.json` can only narrow the table of literal commands; to allow
+another one, add it with its flags to `policy.LITERAL_COMMANDS` and to
+`readonly_commands`, or build a genuine approval channel on top of the
+`Decision` the guard returns. (`default_shell_action: allow` allows every
+literal command line no rule recognises.) This choice — document the current
 equivalence rather than fake an approval step — is also noted in
 `service.py`.
 
@@ -185,9 +187,9 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | `sudo …` in `system.run` | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt`, also through `env`, `nice`, `sh -c`, ... | block |
 | `curl … \| sh`, `wget … \| bash`, also through `env`, `nice`, `sh -c`, ... | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one) | block |
+| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
 | `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
-| `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.config/systemd/`, the desktop's autostart, `~/bin/`, `~/.local/bin/`, `~/.ssh/`, any Python `site-packages` or `dist-packages` (`policy.CODE_PATHS`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy and code) | block |
+| `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.config/systemd/`, the desktop's autostart, `~/bin/`, `~/.local/bin/`, `~/.ssh/`, any Python `site-packages` or `dist-packages` (`policy.CODE_PATHS`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy, the directories the guard and musegadget are imported from) | block |
 | `file.write` into any other hidden file or directory of the home, at any depth (`~/.config/...`, a project's `.git`) | confirm |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
 | Deletes and moves (irreversible, where a reversible alternative such as trash may exist) | confirm |

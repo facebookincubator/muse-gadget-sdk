@@ -83,7 +83,6 @@ class GuardedService(Service):
         account = self.executor.account
         if self.guard is None:
             return
-        self.guard.policy = _with_own_files(self.guard.policy, self.guard.ledger)
         for home in (self.guard.home, self.guard.policy.home):
             if os.path.normpath(home) != os.path.normpath(account.home):
                 raise ValueError(f"the guard was built for the home {home}, but commands run "
@@ -94,6 +93,7 @@ class GuardedService(Service):
             raise ValueError(f"commands would run as {account.name}, but this service runs as "
                              f"uid {os.geteuid()} and can't switch to it: run it as root or as "
                              f"{account.name}")
+        self.guard.policy = _with_own_files(self.guard.policy, self.guard.ledger, account)
         # Layer 1 follows paths as this service's command account, unless
         # the caller gave the guard an evaluator of its own (and with it, the
         # responsibility for what that account can change).
@@ -129,29 +129,38 @@ class GuardedService(Service):
             return error(f"guard: block: internal error ({type(exc).__name__})")
 
 
-def _with_own_files(policy, ledger):
+def _with_own_files(policy, ledger, account: Account):
     """``policy`` protecting the gadget's own files wherever they are
     configured: its state (the pairing's tokens) and the guard's ledger,
     never read or written; what it loads (the owner's drop-in commands, the
-    guard's policy and code, the musegadget package), never written."""
-    state = policy_module._absolute(str(config.state_dir()))
-    home = policy.home.rstrip("/") + "/"
-    if home.startswith(state.rstrip("/") + "/"):
-        # A state directory holding the home: its files, not all of it.
-        secret = [os.path.join(state, name) for name in
-                  (config.PAIRING_FILE, config.SDK_TOKEN_FILE, config.IDENTITY_FILE, config.ERROR_REPORT_FILE)]
-    else:
-        secret = [state.rstrip("/") + "/"]
+    guard's policy, and the import roots of the guard and musegadget, where
+    a sitecustomize.py would run too), never written. A state directory
+    that holds the home can't be protected without the home: refused."""
+    state = _own_state_dir(policy, account)
+    secret = [state.rstrip("/") + "/"]
     if ledger is not None:
-        secret.append(os.path.abspath(ledger.path))
+        secret.append(policy_module._absolute(ledger.path))
+    roots = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+             os.path.dirname(os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))))
     code = [policy_module._absolute(str(config.commands_dir())).rstrip("/") + "/",
-            os.path.dirname(os.path.abspath(__file__)) + "/",
-            os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__)) + "/",
+            *(root.rstrip("/") + "/" for root in roots),
             policy.path or policy_module.default_policy_path()]
     return dataclasses.replace(
         policy,
         sensitive_paths=policy.sensitive_paths + [p for p in secret if p not in policy.sensitive_paths],
         code_paths=policy.code_paths + [p for p in code if p not in policy.code_paths])
+
+
+def _own_state_dir(policy, account: Account) -> str:
+    """The client's state directory, refused when it holds the account's home."""
+    state = policy_module._absolute(str(config.state_dir()))
+    states = {os.path.normpath(state), os.path.realpath(state)}
+    homes = {os.path.normpath(policy.home), os.path.realpath(policy.home)}
+    if any(home == held or home.startswith(held.rstrip("/") + "/") for home in homes for held in states):
+        raise ValueError(f"the client's state directory {state} holds {account.name}'s home {policy.home}, so "
+                         f"the guard can't keep the pairing from its commands: point {config.STATE_DIR_ENV} at a "
+                         "directory of its own")
+    return state
 
 
 # The evaluator child: runs the policy code it is given on the request.
@@ -427,6 +436,10 @@ def main(argv: list | None = None) -> int:
         guard = build_guard(home=account.home)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Can't load the guard's policy: {exc}")
+    try:
+        _own_state_dir(guard.policy, account)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     problems = install_problems(account, guard.policy.path or None) if os.geteuid() == 0 else []
     if problems:
         raise SystemExit(_install_message(problems, account))

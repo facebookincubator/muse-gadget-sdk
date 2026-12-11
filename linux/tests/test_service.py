@@ -1021,6 +1021,50 @@ def test_a_pairing_replaced_while_its_vms_are_fetched_is_never_connected_with(tm
     asyncio.run(scenario())
 
 
+def test_a_pairing_replaced_while_the_old_one_s_lookup_fails_connects_without_waiting(tmp_path, monkeypatch):
+    # The old pairing's lookup answers 401 after `pair --force` saved a new one: the service doesn't refresh or back
+    # off for the old owner; it reads the new pairing at once.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    sessions, refreshed = [], []
+
+    class LocalSession:
+        def __init__(self, **kwargs):
+            sessions.append(kwargs["vm_auth_token"])
+            self.registered_at = None
+            self.registered = asyncio.Event()
+            self.muse_name = None
+
+        async def run(self, stop):
+            await stop.wait()
+            return Outcome.STOPPED
+
+    def fetched(access, api):
+        if access == "synthetic-1":
+            config.save_pairing(_owner_record(2))
+            return [], 401
+        return [{"vm_id": "vm", "is_default": True, "vm_auth_token": f"bearer-for-{access}", "vm_name": "vm"}], 200
+
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", fetched)
+    monkeypatch.setattr(service_module.muse_api, "refresh_device_token",
+                        lambda *args, **kwargs: refreshed.append(args) or None)
+    monkeypatch.setattr(service_module, "LinkSession", LocalSession)
+
+    async def scenario():
+        config.save_pairing(_owner_record(1))
+        daemon = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        task = asyncio.create_task(daemon.run())
+        for _ in range(300):
+            if sessions:
+                break
+            await asyncio.sleep(0.01)
+        daemon.stop()
+        await asyncio.wait_for(task, 3)
+        assert sessions == ["bearer-for-synthetic-2"] and refreshed == []
+
+    asyncio.run(scenario())
+
+
 def test_the_vm_chosen_and_its_session_id_match_the_esp32():
     # protocols/test-vectors/vm-select-v1.json, which esp32/tests/test_vm_select_vectors.py runs too: the same
     # account entries and setup hint pick the same VM, named by the same id, on both clients.

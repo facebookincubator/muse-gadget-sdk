@@ -175,6 +175,8 @@ class Service:
             vms, status = await asyncio.to_thread(
                 muse_api.fetch_vms_with_status, pairing["access_token"], api,
             )
+            if not config.pairing_is(config.pairing_owner(pairing)):
+                continue   # removed or replaced during the lookup: read the one there is now, whatever it answered
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
@@ -192,10 +194,8 @@ class Service:
                 await self._sleep(backoff.next_delay())
                 continue
 
-            if not config.pairing_is(config.pairing_owner(pairing)):
-                continue   # removed or replaced while the VMs were fetched: never connect with it
             outcome, lasted = await self._session(vm, pairing)
-            if self._owner_gone and not self._stop.is_set():
+            if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
                 continue   # the pairing was removed or replaced: read the one there is now
             if outcome is Outcome.STOPPED:
                 return

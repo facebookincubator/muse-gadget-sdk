@@ -120,7 +120,8 @@ CODE_PATHS = (
     "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
     "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout",
     "~/.xinitrc", "~/.xsession", "~/.xsessionrc", "~/.xprofile", "~/.pam_environment",
-    "~/.config/systemd/", "~/.config/environment.d/", "~/.config/autostart/", "~/.config/lxsession/",
+    "~/.config/systemd/", "~/.local/share/systemd/", "~/.config/environment.d/", "~/.config/autostart/",
+    "~/.config/lxsession/",
     "~/.config/labwc/", "~/.config/wayfire.ini", "~/.config/fish/",
     "~/.local/bin/", "~/bin/", "~/.ssh/",
 )
@@ -465,7 +466,7 @@ _WRAPPERS = {
     "ionice": ({"-c", "--class", "-n", "--classdata"}, 0),
     "chrt": ((), 1),
     "taskset": ((), 1),
-    "flock": ({"-w", "--timeout", "-E", "--conflict-exit-code"}, 1),
+    "flock": ({"-w", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"}, 1),
     "xargs": ({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n", "--max-args",
                "-P", "--max-procs", "-s", "--max-chars"}, 0),
     "doas": ({"-u", "-C"}, 0),
@@ -476,9 +477,12 @@ _WRAPPERS = {
 # Options whose value is a script a shell runs.
 _SCRIPT_OPTIONS = {("env", "-S"), ("env", "--split-string"), ("flock", "-c"), ("flock", "--command"),
                    ("su", "-c"), ("su", "--command"), ("runuser", "-c"), ("runuser", "--command")}
+_SU_VALUED = {"-c", "--command", "-s", "--shell", "-g", "--group", "-G", "--supp-group",
+              "-w", "--whitelist-environment"}
 _SHELL_VALUED = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 _FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
 _MAX_NESTING = 8
+_TOO_DEEP = object()   # a nested command past _MAX_NESTING, in place of its script
 
 
 def _lex(command: str) -> list:
@@ -535,8 +539,8 @@ def _segmentize(tokens: list) -> tuple:
     return segments, redirs, pipe
 
 
-def _runs(words: list) -> tuple:
-    """What one sub-command runs, resolved once for every rule: the word
+def _runs(words: list, depth: int = 0) -> tuple:
+    """What one sub-command runs, by one resolver for every rule: the word
     lists of the commands it runs (its own first, past what comes before it;
     then what find -exec runs) and the scripts it hands a shell (sh -c,
     eval, env -S, ...). Its own list is empty when it runs nothing."""
@@ -555,17 +559,15 @@ def _runs(words: list) -> tuple:
         valued, operands = _WRAPPERS[base]
         i += 1
         while i < len(words) and len(words[i]) > 1 and words[i].startswith("-"):
-            option, eq, value = words[i].partition("=")
-            i += 1
-            if option == "--":
-                break
-            if option in valued and not eq:
-                value = words[i] if i < len(words) else ""
+            if words[i] == "--":
                 i += 1
-            if (base, option) in _SCRIPT_OPTIONS:
-                scripts.append(value)
-            if base == "command" and option in ("-v", "-V"):
-                return [[]], scripts   # only says what the name is
+                break
+            options, i = _options(words, i, valued)
+            for option, value in options:
+                if (base, option) in _SCRIPT_OPTIONS:
+                    scripts.append(value)
+                if base == "command" and option in ("-v", "-V"):
+                    return [[]], scripts   # only says what the name is
         i += operands
         if base == "flock" and i < len(words) and words[i] in ("-c", "--command"):
             scripts.append(" ".join(words[i + 1:i + 2]))
@@ -584,18 +586,55 @@ def _runs(words: list) -> tuple:
     elif base == "eval":
         scripts.append(" ".join(args))
     elif base in ("su", "runuser"):
-        for j, arg in enumerate(args):
-            option, eq, value = arg.partition("=")
-            if (base, option) in _SCRIPT_OPTIONS:
-                scripts.append(value if eq else " ".join(args[j + 1:j + 2]))
+        j = 0
+        while j < len(args):   # options may follow the user too: they go to its shell
+            if len(args[j]) > 1 and args[j].startswith("-"):
+                options, j = _options(args, j, _SU_VALUED)
+                scripts.extend(value for option, value in options if (base, option) in _SCRIPT_OPTIONS)
+            else:
+                j += 1
     elif base == "find":
-        for j, arg in enumerate(args):
-            if arg in _FIND_RUNS:
-                end = next((k for k in range(j + 1, len(args)) if args[k] in ("+", ";")), len(args))
-                nested, nested_scripts = _runs(args[j + 1:end])
+        j = 0
+        while j < len(args):   # each action's words once: a nested find's own are its call's
+            if args[j] not in _FIND_RUNS:
+                j += 1
+                continue
+            end = next((k for k in range(j + 1, len(args)) if args[k] in ("+", ";")), len(args))
+            if depth >= _MAX_NESTING:
+                scripts.append(_TOO_DEEP)
+            else:
+                nested, nested_scripts = _runs(args[j + 1:end], depth + 1)
                 runs.extend(nested)
                 scripts.extend(nested_scripts)
+            j = end + 1
     return runs, scripts
+
+
+def _options(words: list, i: int, valued) -> tuple:
+    """The options in ``words[i]`` as ``(option, value)`` pairs, and where
+    the next word is: ``--name=value``, ``--name value``, or a cluster of
+    short options where one that takes a value takes the rest of the word or
+    the next one (``-n5``, ``-iS cmd``)."""
+    word = words[i]
+    i += 1
+    if word.startswith("--"):
+        option, eq, value = word.partition("=")
+        if option in valued and not eq:
+            value = words[i] if i < len(words) else ""
+            i += 1
+        return [(option, value)], i
+    options = []
+    for k, letter in enumerate(word[1:], 2):
+        option = "-" + letter
+        if option in valued:
+            value = word[k:]
+            if not value:
+                value = words[i] if i < len(words) else ""
+                i += 1
+            options.append((option, value))
+            break
+        options.append((option, ""))
+    return options, i
 
 
 def _shell_script(args: list):
@@ -657,7 +696,7 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
             return RuleDecision(BLOCK, f"command touches sensitive path {token}")
     nested = None
     for script in scripts:
-        decision = (_block_rules(policy, script, cwd, depth + 1) if depth < _MAX_NESTING
+        decision = (_block_rules(policy, script, cwd, depth + 1) if depth < _MAX_NESTING and script is not _TOO_DEEP
                     else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
         if decision is not None and decision.action == BLOCK:
             return decision
@@ -710,15 +749,18 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
             return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
     for op, target in redirs:
-        if not target:
-            continue
+        if not target or (op in (">&", "<&") and (target.isdigit() or target == "-")):
+            continue   # none, or another file descriptor (2>&1)
         # Reading (<, <<<, <>) as much as writing.
         if _touches_sensitive(policy, target, cwd):
             return RuleDecision(BLOCK, f"redirection touches sensitive path {target}")
         if op in _WRITE_REDIRECTIONS:
-            refused = _refused_write(policy, policy.joined(target, cwd), target, "redirection writes to")
-            if refused is not None:
-                return refused
+            # The shell opens it through a link at its end, as a write by name doesn't.
+            joined = policy.joined(target, cwd)
+            for path in (joined, _walk(joined)[0]):
+                refused = _refused_write(policy, path, target, "redirection writes to") if path else None
+                if refused is not None:
+                    return refused
     found = None
     for seg in segments:
         decision = _segment_rules(policy, seg, cwd, depth)
@@ -921,8 +963,8 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
         # It names a directory: the write's own file would go inside it.
         reached = _walk(path)[0]
         for target in (path, reached):
-            refused = target and _refused_write(policy, target, raw)
-            if refused:
+            refused = _refused_write(policy, target, raw) if target else None
+            if refused is not None:
                 return refused
         return RuleDecision(CONFIRM, f"{raw} names a directory, not a file; confirmation required")
     if command == "file.read":

@@ -1589,3 +1589,32 @@ def test_a_session_whose_pairing_is_gone_sends_neither_its_bearer_nor_a_handshak
         assert [frame for frame in sent if frame is not None] == []
 
     asyncio.run(scenario())
+
+
+def test_a_pairing_gone_while_the_connection_opens_sends_no_upgrade(monkeypatch):
+    # Unpaired during the TCP/TLS setup, after the session's first check: the upgrade request, which carries the
+    # bearer, never goes.
+    from websockets.asyncio.server import serve
+
+    from musegadget import link_client
+
+    async def scenario():
+        requests = []
+
+        def record(connection, request):
+            requests.append(dict(request.headers))
+
+        async with serve(lambda ws: ws.wait_closed(), "127.0.0.1", 0, process_request=record) as server:
+            port = server.sockets[0].getsockname()[1]
+            checks = []
+            session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="old-owner-bearer",
+                                  device=DEVICE, run_command=lambda *a: {"ok": True},
+                                  owner_guard=lambda: checks.append(1) or len(checks) == 1)
+            session._url = f"ws://127.0.0.1:{port}/v1/noise?vm_id=vm"
+            monkeypatch.setattr(link_client.tls, "client_context", lambda: None)
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(session.run(asyncio.Event()), 5)
+            await asyncio.sleep(0.1)
+        assert requests == []
+
+    asyncio.run(scenario())
