@@ -22,13 +22,12 @@ the device credentials. A command gets exactly the access that account has.
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
-import errno
 import json
 import logging
 import os
 import pwd
+import queue
 import select
 import shutil
 import signal
@@ -37,12 +36,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Iterable
 
-from musegadget import __version__, device_guide, reaper
-from musegadget import fileops
+from musegadget import __version__, device_guide, fileops, reaper
 from musegadget.commands import DropInCommand, InvalidCommand
 from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, DeviceDescription, MAX_CONTROL_MESSAGE_BYTES,
@@ -63,111 +60,16 @@ READ_SLICE_S = 0.01
 # room for the JSON envelope and escaping.
 MAX_OUTPUT_BYTES = 96 * 1024
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-# Held while a file.write chunk runs (Executor.file_op).
+# One write chunk at a time: two at once could append to a file the other has
+# just hashed or published.
 _FILE_WRITES = threading.Lock()
 # The executor's generation when the running command's session began, set by
 # the session's callback (Service): whatever the command waits for after that,
 # a write it carries touches nothing of a later owner's. None outside one.
 ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None)
-# Writes one Executor keeps in progress at once; past this, the oldest is
-# discarded (fileops removes its directory). Each holds 3 descriptors, so
-# fewer under a low descriptor limit (_upload_cap).
+# Writes in progress kept at once (a record each, nothing held open); past
+# that the oldest is let go of.
 _MAX_UPLOADS = 64
-# Descriptors a chunk needs while it runs (its socket pair, the child's
-# pipes, the drop child for an eviction), kept free for any write to finish.
-_CHUNK_FDS = 16
-# How often removals that failed are tried again, besides close and owner change.
-_RETRY_S = 60.0
-
-
-def _upload_cap() -> int:
-    """Uploads to hold at once: at most half the descriptor limit, so the
-    rest of the service and the next chunk always have descriptors."""
-    try:
-        import resource
-        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-    except (ImportError, OSError, ValueError):
-        return _MAX_UPLOADS
-    if soft < 0 or soft == getattr(resource, "RLIM_INFINITY", -1):
-        return _MAX_UPLOADS
-    return max(1, min(_MAX_UPLOADS, soft // 2 // 3))
-
-
-def _free_fds() -> int | None:
-    """Descriptors this process can still open, where it can tell."""
-    try:
-        import resource
-        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-        if soft < 0 or soft == resource.RLIM_INFINITY:
-            return None
-        return soft - len(os.listdir("/proc/self/fd"))
-    except (ImportError, OSError, ValueError):
-        return None
-
-
-@dataclass
-class _Upload:
-    parent: int
-    directory: int
-    file: int
-    name: str
-    tail: str
-
-    def fds(self) -> tuple:
-        return (self.parent, self.directory) + ((self.file,) if self.file >= 0 else ())
-
-    def message(self) -> dict:
-        return {"parent": self.parent, "dir": self.directory, "file": self.file if self.file >= 0 else None,
-                "name": self.name, "tail": self.tail}
-
-    def borrow(self) -> "_Upload":
-        """A copy with descriptors of its own (dup), for one chunk's child:
-        closing this upload meanwhile can't change what the child gets."""
-        fds: list = []
-        try:
-            for fd in (self.parent, self.directory, self.file):
-                fds.append(os.dup(fd) if fd >= 0 else -1)
-        except OSError:
-            for fd in fds:
-                if fd >= 0:
-                    os.close(fd)
-            raise
-        return _Upload(fds[0], fds[1], fds[2], self.name, self.tail)
-
-    def release_file(self) -> None:
-        """Let go of the file once it is removed: an NFS client keeps a
-        removed file (.nfs…) in the directory while a descriptor holds it."""
-        if self.file >= 0:
-            fd, self.file = self.file, -1
-            os.close(fd)
-
-    def close(self) -> None:
-        """Close its descriptors, once: each is -1 after."""
-        self.release_file()
-        for field in ("directory", "parent"):
-            fd = getattr(self, field)
-            if fd >= 0:
-                setattr(self, field, -1)
-                os.close(fd)
-
-
-def _receive(channel: socket.socket, box: list) -> None:
-    """Take the descriptors a first chunk hands back and tell it whether they
-    arrived (it removes the write itself otherwise). Ends when the channel
-    is shut down."""
-    try:
-        message, fds, flags, _ = socket.recv_fds(channel, _HANDOFF_BYTES, 3)
-    except OSError:
-        return
-    upload = _handoff(message, fds, flags)
-    try:
-        channel.send(b"ok" if upload is not None else b"no")
-    except OSError:
-        if upload is not None:
-            upload.close()
-        return
-    if upload is not None:
-        box.append(upload)
 
 
 def _upload_key(path) -> str | None:
@@ -186,26 +88,6 @@ def _never_started(exc: BaseException) -> bool:
     """Whether a failed chunk's child never started (it couldn't be made, or
     its gate refused), so nothing was written."""
     return isinstance(exc, (reaper.SpawnRefused, reaper.SpawnFailed))
-
-
-# Room for the staging name, "/" and any file name a file system allows.
-_HANDOFF_BYTES = 8192
-
-
-def _handoff(message: bytes, fds: list, flags: int):
-    """The write a first chunk handed back, if all of it arrived (its
-    descriptors and its whole message: a cut file name would publish
-    elsewhere)."""
-    name, slash, tail = message.partition(b"/")
-    if len(fds) == 3 and slash and not flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC):
-        try:
-            return _Upload(fds[0], fds[1], fds[2], name.decode("ascii"), os.fsdecode(tail))
-        except UnicodeDecodeError:
-            pass
-    for fd in fds:
-        os.close(fd)
-    return None
-
 
 COMMAND_SPECS = {
     "system.run": {
@@ -292,25 +174,14 @@ class Executor:
         self._drop_ins = {c.name: c for c in drop_ins
                           if c.name not in COMMAND_SPECS and c.name != device_guide.COMMAND}
         self.drop_ins = dict(self._drop_ins)
-        # Each write in progress, by path: the target's directory and the
-        # directory and file its first chunk made, held open for its later
-        # chunks (fileops).
-        self._uploads: OrderedDict = OrderedDict()
-        # Writes let go of whose directories couldn't be removed yet (the
-        # drop child couldn't start): tried again at the next cleanup.
-        self._discards: list = []
-        # Writes let go of on the write path (replaced or evicted), removed by
-        # one background worker that runs until none is left (_draining).
-        self._fresh: list = []
-        self._draining = False
-        self._drainer = None
-        self._discards_lock = threading.Lock()
-        # Guards the table of uploads against release() and close() from
-        # other threads; a chunk borrows its upload's descriptors under it.
+        # Writes in progress, by path: which file each is (fileops.UPLOAD),
+        # nothing held open. Guarded against release() from other threads.
+        self._uploads: dict = {}
         self._table = threading.Lock()
         self._generation = 0   # one more at each release (an owner change)
-        self._retried = 0.0
-        self._retrying = threading.Lock()
+        # Writes let go of, whose files one background worker removes.
+        self._drops: queue.Queue = queue.Queue()
+        self._dropper: threading.Thread | None = None
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -343,8 +214,7 @@ class Executor:
 
     @property
     def generation(self) -> int:
-        """One more at each owner change (release). Read when a command is
-        admitted, it fences the command from the next owner's writes."""
+        """One more at each owner change (release)."""
         with self._table:
             return self._generation
 
@@ -357,8 +227,11 @@ class Executor:
         try:
             if command == "system.run":
                 return self.system_run(params, timeout_ms)
-            if command in ("file.read", "file.write"):
-                return self.file_op(command.split(".")[1], params, generation=generation)
+            if command == "file.read":
+                return self.file_op("read", params)
+            if command == "file.write":
+                with _FILE_WRITES:
+                    return self._write_chunk(params, generation)
             if command == "device.health":
                 return ok(device_health())
             if command in self.drop_ins:
@@ -469,372 +342,7 @@ class Executor:
                 if pipe is not None:
                     pipe.close()
 
-    def file_op(self, op: str, params: dict, generation: int | None = None) -> dict:
-        if op != "write":
-            return self._file_op(op, params)
-        # One chunk at a time: two at once could append to a file the other
-        # has just hashed or published.
-        with _FILE_WRITES:
-            return self._write_chunk(params, generation)
-
-    def _write_chunk(self, params: dict, admitted: int | None = None) -> dict:
-        key = _upload_key(params.get("path"))
-        # Each chunk runs in a new child. The first hands back descriptors
-        # for the target's directory and the directory and file it made,
-        # which this process keeps open and passes to the path's later
-        # chunks. Muse's own values for these never stand in.
-        try:   # as the child reads it: "0" starts a write too
-            first = int(params.get("offset") or 0) == 0
-        except (TypeError, ValueError):
-            first = False   # the child refuses it
-        with self._table:
-            if admitted is not None and admitted != self._generation:
-                # Admitted for the last owner (a command still running after
-                # an unpair): nothing of it touches the next owner's writes.
-                return error("the device's owner changed; start the write again at offset 0")
-            current = self._uploads.get(key)
-            generation = self._generation
-        if first:
-            with self._discards_lock:
-                backlog = len(self._fresh) >= _upload_cap()
-            if backlog:
-                # As many writes as can be held are still waiting to be
-                # removed (a hung mount): a new one, which could push out
-                # another, waits until they are.
-                return error("cleanup backlog; send the chunk again")
-        if not self._make_room(keep=current):
-            return error("out of descriptors; send the chunk again")
-        # Everything that can take time (the account's groups can come from a
-        # directory service) before the last check: after it, only the spawn.
-        options = self._child_options()
-        try:
-            with self._table:
-                if admitted is not None and admitted != self._generation:
-                    # The owner changed while it waited for room: no child
-                    # starts for it (between here and the child's start there
-                    # is no I/O for a release to fall into but a few steps).
-                    return error("the device's owner changed; start the write again at offset 0")
-                # Its own copies: a release meanwhile closes only the table's.
-                held = None if first or current is None or self._uploads.get(key) is not current \
-                    else current.borrow()
-        except OSError:
-            return error("out of descriptors for the write; send the chunk again")
-        # Asked last, under the reaper's lock right before the child starts:
-        # whatever this chunk waited for (that lock too), an owner change
-        # meanwhile starts no child. Only the fork and exec themselves follow.
-        gate = None if admitted is None else (lambda: self.generation == admitted)
-        try:
-            return self._run_chunk(params, key, first, current, held, generation, options, gate)
-        finally:
-            if held is not None:
-                held.close()
-
-    def _run_chunk(self, params: dict, key, first: bool, current, held, generation: int,
-                   options: dict | None = None, gate=None) -> dict:
-        clean = {k: v for k, v in params.items()
-                 if k not in (fileops.UPLOAD, fileops.KEEP_SOCKET, fileops.RETRY)}
-        # Only a first chunk that isn't the last hands back descriptors.
-        handoff = first and not params.get("final")
-        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM) if handoff else (None, None)
-        box: list = []
-        receiver = threading.Thread(target=_receive, args=(ours, box), daemon=True) if handoff else None
-        if receiver is not None:
-            receiver.start()
-        failure = None
-        result = None
-        try:
-            request = {**clean, fileops.KEEP_SOCKET: theirs.fileno() if theirs else None,
-                       fileops.UPLOAD: held.message() if held else None}
-            passed = ((theirs.fileno(),) if theirs else ()) + (held.fds() if held else ())
-            result = self._file_op("write", request, pass_fds=passed, options=options, gate=gate)
-        except Exception as exc:  # noqa: BLE001 - raised again below, after the cleanup
-            failure = exc   # such as a timeout that stopped the child
-        finally:
-            if receiver is not None:
-                with contextlib.suppress(OSError):
-                    ours.shutdown(socket.SHUT_RDWR)
-                receiver.join()
-                theirs.close()
-                ours.close()
-        kept = box[0] if box else None
-        if kept is not None and (failure is not None or not (isinstance(result, dict) and result.get("ok"))):
-            # The chunk failed after the handoff (the child removed the write,
-            # or was stopped before it could): make sure it is gone.
-            self._discard(kept)
-            kept = None
-        if failure is not None:
-            if held is not None and not _never_started(failure):
-                self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
-            raise failure
-        retry = result.pop(fileops.RETRY, False) if isinstance(result, dict) else False
-        payload = result.get("payload") if isinstance(result, dict) else None
-        left = payload.pop(fileops.STAGING_LEFT, None) if isinstance(payload, dict) else None
-        published = payload.pop(fileops.PUBLISHED, None) if isinstance(payload, dict) else None
-        if published is not None and isinstance(result, dict) and result.get("ok"):
-            self._retire_aliases(key, published)
-        if kept is not None:
-            self._discard_soon(self._install(key, kept, generation))
-        elif first:
-            if left is not None:
-                # Written in one chunk: no descriptors to remove it with later.
-                log.warning("a published write's staging directory couldn't be removed")
-            if isinstance(result, dict) and result.get("ok"):
-                with self._table:   # written in one chunk, over the old write
-                    replaced = self._uploads.pop(key, None) if self._generation == generation else None
-                if replaced is not None:
-                    self._discard_soon([replaced])
-                payload = result.get("payload")
-                if isinstance(payload, dict) and payload.get("complete") is False:
-                    # Started, but its descriptors never came back: its next
-                    # chunk would find no write.
-                    return error("the write could not be kept for its next chunk; start again at offset 0")
-            # Refused: the write in progress, if any, goes on.
-        elif held is not None and not retry and result.get("ok") and params.get("final"):
-            if left is None:
-                self._forget(key, current)   # published: the child removed its directory
-            else:
-                # Published, but its staging directory stayed (an I/O error, an
-                # NFS client holding the removed file): removed later, by the
-                # same retries as any other. Only if this chunk still owns the
-                # write: one an owner change took is its new owner's to dispose of.
-                with self._table:
-                    claimed = self._uploads.get(key) is current
-                    if claimed:
-                        del self._uploads[key]
-                if claimed:
-                    if isinstance(left, dict) and left.get("file_removed"):
-                        current.release_file()
-                    self._keep_for_retry(current)
-        elif held is not None and not retry and not result.get("ok"):
-            # Failed for good. The child removes the write's directory when it
-            # can say so; one that died without a word didn't, so the removal
-            # goes the way of any other (retried if it fails). Refused before
-            # writing (a wrong offset, bad data): it can be sent again.
-            self._let_go(key, current)
-        return result
-
-    def _install(self, key, kept: _Upload, generation: int) -> list:
-        """Make ``kept`` the path's write; the writes to discard. A new write
-        takes over the path: the old one goes only now that this one
-        succeeded (a failed one leaves it to go on). One that started before
-        an owner change goes to nobody: checked and installed under one hold
-        of the lock, so a release can't come in between."""
-        with self._table:
-            if key is None or self._generation != generation:
-                return [kept]
-            replaced = self._uploads.pop(key, None)
-            self._uploads[key] = kept
-            gone = [replaced] if replaced is not None else []
-            while len(self._uploads) > _upload_cap():
-                gone.append(self._uploads.popitem(last=False)[1])
-            return gone
-
-    def _make_room(self, keep) -> bool:
-        """Whether the chunk may run now. Short of descriptors, the oldest
-        upload (not ``keep``) is let go of, its removal in the background, and
-        the chunk is refused, to be sent again: nothing here waits on a disk.
-        With none to let go of, it runs."""
-        self._retry_later()
-        free = _free_fds()
-        if free is None or free >= _CHUNK_FDS:
-            return True
-        wanted = -(-(_CHUNK_FDS - free) // 3)   # each holds three: enough for the chunk to run once they go
-        with self._table:
-            oldest = [key for key, upload in self._uploads.items() if upload is not keep][:wanted]
-            gone = [self._uploads.pop(key) for key in oldest]
-        if not gone:
-            return True   # nothing to let go of: the chunk tries (a child that can't start keeps its write)
-        self._discard_soon(gone)
-        return False
-
-    def close(self, wait: bool = True) -> None:
-        """Let go of every write in progress: their descriptors are closed and
-        their directories removed. Without ``wait``, when another thread is
-        writing, only the descriptors are closed."""
-        if not _FILE_WRITES.acquire(blocking=wait):
-            with self._table:
-                old, self._uploads = self._uploads, OrderedDict()
-                self._generation += 1
-            for upload in old.values():   # a chunk in flight has its own copies
-                upload.close()
-            return
-        try:
-            self._retry_discards(force=True)
-            with self._table:
-                old, self._uploads = self._uploads, OrderedDict()
-            with self._discards_lock:   # those the worker hasn't taken yet
-                fresh, self._fresh = self._fresh, []
-            for upload in [*fresh, *old.values()]:
-                self._discard(upload)
-            drainer = self._drainer   # and the one it has: its removal finishes first
-            if drainer is not None and drainer is not threading.current_thread():
-                drainer.join(60)
-        finally:
-            _FILE_WRITES.release()
-
-    def __del__(self) -> None:
-        if getattr(self, "_uploads", None) or getattr(self, "_discards", None) or getattr(self, "_fresh", None):
-            with contextlib.suppress(Exception):
-                self.close(wait=False)
-                with self._discards_lock:
-                    pending, self._discards = self._discards + self._fresh, []
-                    self._fresh = []
-                for upload in pending:
-                    upload.close()
-
-    def _retire_aliases(self, key, published) -> None:
-        """A write was published: any other write in progress whose target
-        name, in the same held directory, now is that very file (another
-        spelling of it on a case-insensitive volume) goes, so it can't
-        publish over the newer file. Names are compared by what they are, not
-        by spelling."""
-        try:
-            parent, made = tuple(published["parent"]), tuple(published["file"])
-        except (KeyError, TypeError):
-            return
-        with self._table:
-            others = [(k, u) for k, u in self._uploads.items() if k != key]
-        for other_key, upload in others:
-            try:
-                held = os.fstat(upload.parent)
-                if (held.st_dev, held.st_ino) != parent:
-                    continue
-                named = os.stat(upload.tail, dir_fd=upload.parent, follow_symlinks=False)
-            except (OSError, ValueError):
-                continue
-            if (named.st_dev, named.st_ino) == made:
-                self._let_go(other_key, upload)
-
-    def _let_go(self, key, upload) -> None:
-        """Take a write that won't go on out of the table and discard it."""
-        with self._table:
-            if self._uploads.get(key) is not upload:
-                return
-            del self._uploads[key]
-        self._discard_soon([upload])
-
-    def _forget(self, key, upload) -> None:
-        """Close a write that is over, if the table still holds it."""
-        with self._table:
-            if self._uploads.get(key) is not upload:
-                return
-            del self._uploads[key]
-        upload.close()
-
-    def _discard(self, upload: _Upload) -> bool:
-        """Let go of a write that won't go on, removing its directory. Never
-        raises: if the child that removes it can't start (out of
-        descriptors), the write is kept to try again at the next cleanup."""
-        try:
-            result = self._file_op("drop", {fileops.UPLOAD: upload.message()}, pass_fds=upload.fds())
-        except Exception as exc:  # noqa: BLE001 - cleanup must not end the caller
-            log.warning("couldn't remove an unfinished write's directory (%s); trying again later",
-                        type(exc).__name__)
-            self._keep_for_retry(upload)
-            return False
-        if not (isinstance(result, dict) and result.get("ok")):
-            log.warning("couldn't remove an unfinished write's directory; trying again later")
-            if isinstance(result, dict) and result.get("file_removed"):
-                upload.release_file()   # only the directory is left to remove
-            self._keep_for_retry(upload)
-            return False
-        upload.close()
-        return True
-
-    def _keep_for_retry(self, upload: _Upload) -> None:
-        """Keep a write whose directory couldn't be removed, to try again."""
-        with self._discards_lock:
-            self._discards.append(upload)
-            self._bound_removals()
-
-    def _bound_removals(self) -> None:
-        """Writes waiting for removal hold about as many descriptors as
-        uploads: past that, the oldest whose removal already failed are given
-        up. One not yet tried is never given up (new writes wait instead, as
-        a backlog). Called holding _discards_lock."""
-        while self._discards and len(self._discards) + len(self._fresh) > _upload_cap():
-            self._discards.pop(0).close()
-            log.warning("gave up removing an unfinished write's directory")
-
-    def release(self) -> None:
-        """Let go of every write in progress at once (an owner change): they
-        leave this executor now, and their directories are removed in the
-        background, so nothing waits on the disk."""
-        with self._table:
-            old, self._uploads = self._uploads, OrderedDict()
-            self._generation += 1
-        if not old and not self._discards and not self._fresh:
-            return
-        try:
-            threading.Thread(target=self._discard_all, args=(list(old.values()),), daemon=True).start()
-        except RuntimeError:   # no thread to be had: tried again later
-            for upload in old.values():
-                self._keep_for_retry(upload)
-
-    def _discard_all(self, uploads: list) -> None:
-        with self._discards_lock:   # any the worker couldn't be started for
-            fresh = [] if self._draining else self._fresh
-            if not self._draining:
-                self._fresh = []
-        for upload in [*fresh, *uploads]:
-            self._discard(upload)
-        self._retry_discards(force=True)   # an owner change retries earlier removals too
-
-    def _discard_soon(self, uploads: list) -> None:
-        """Let go of writes from the write path (a replaced or evicted one):
-        queued for one background worker, which removes them until none is
-        left, so a hung mount holds up neither this chunk nor any other write.
-        Their descriptors count against the removals' bound; one that fails
-        goes to the retries."""
-        if not uploads:
-            return
-        with self._discards_lock:
-            self._fresh.extend(uploads)
-            self._bound_removals()
-            start, self._draining = not self._draining, True
-        if start:
-            try:
-                drainer = threading.Thread(target=self._drain_fresh, daemon=True)
-                drainer.start()
-                self._drainer = drainer
-            except RuntimeError:   # no thread to be had: removed at close or an owner change
-                with self._discards_lock:
-                    self._draining = False
-
-    def _drain_fresh(self) -> None:
-        while True:
-            with self._discards_lock:
-                if not self._fresh:
-                    self._draining = False
-                    return
-                upload = self._fresh.pop(0)
-            self._discard(upload)   # a failure goes to the retries
-
-    def _retry_discards(self, force: bool = False) -> None:
-        """Try again to remove the directories of writes let go of earlier:
-        at close and owner change (``force``), otherwise at most once a
-        minute."""
-        if not self._discards or not self._retrying.acquire(blocking=force):
-            return
-        try:
-            if not force and time.monotonic() - self._retried < _RETRY_S:
-                return
-            self._retried = time.monotonic()
-            with self._discards_lock:
-                pending, self._discards = self._discards, []
-            for upload in pending:
-                self._discard(upload)
-        finally:
-            self._retrying.release()
-
-    def _retry_later(self) -> None:
-        """Retry earlier removals off the write path (a hung one can take the
-        whole timeout), at most once a minute."""
-        if self._discards and time.monotonic() - self._retried >= _RETRY_S:
-            threading.Thread(target=self._retry_discards, daemon=True).start()
-
-    def _file_op(self, op: str, params: dict, pass_fds: tuple = (), options: dict | None = None,
-                 gate=None) -> dict:
+    def file_op(self, op: str, params: dict, options: dict | None = None, gate=None) -> dict:
         request = json.dumps({**params, "op": op})
         options = options if options is not None else self._child_options()
         # The child runs in isolated mode (-I): the account's own Python
@@ -848,15 +356,144 @@ class Executor:
                   "from musegadget.fileops import main; sys.exit(main())" % package_root)
         proc = reaper.run(
             [sys.executable, "-I", "-c", launch], input=request.encode(),
-            capture_output=True, timeout=60, cwd="/", pass_fds=pass_fds, gate=gate, **options,
+            capture_output=True, timeout=60, cwd="/", gate=gate, **options,
         )
         try:
-            result = json.loads(proc.stdout)
+            return json.loads(proc.stdout)
         except json.JSONDecodeError:
             return error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed")
-        if isinstance(result, dict) and result.pop(fileops.PROBES_LEFT, None):
-            log.warning("a file the write made to learn its group couldn't be removed")
+
+    # -- Writes in progress ---------------------------------------------------
+
+    def _write_chunk(self, params: dict, admitted: int | None) -> dict:
+        key = _upload_key(params.get("path"))
+        request = {k: v for k, v in params.items() if k != fileops.UPLOAD}   # Muse's own never stands in
+        try:   # as the child reads it: "0" starts a write too
+            first = int(params.get("offset") or 0) == 0
+        except (TypeError, ValueError):
+            first = False   # the child refuses it
+        with self._table:
+            if admitted is not None and admitted != self._generation:
+                # Admitted for the last owner (a command still running after
+                # an unpair): nothing of it touches the next owner's writes.
+                return error("the device's owner changed; start the write again at offset 0")
+            current = self._uploads.get(key)
+            generation = self._generation
+        if not first:
+            if current is None:
+                return error(fileops.NO_WRITE)
+            request[fileops.UPLOAD] = current
+        # Everything that can take time (the account's groups can come from a
+        # directory service) before the last check, which the reaper asks
+        # right before the child starts: an owner change meanwhile starts none.
+        options = self._child_options()
+        gate = None if admitted is None else (lambda: self.generation == admitted)
+        try:
+            result = self.file_op("write", request, options, gate)
+        except Exception as exc:
+            if not first and not _never_started(exc):
+                self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
+            raise
+        if not isinstance(result, dict):
+            return error("file operation failed")
+        retry = result.pop(fileops.RETRY, False)
+        payload = result.get("payload")
+        record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else None
+        if first and result.get("ok"):
+            gone = []
+            with self._table:
+                if self._generation == generation:
+                    replaced = self._uploads.pop(key, None)   # a new write takes over the path
+                    if replaced is not None:
+                        gone.append(replaced)
+                    if record is not None:
+                        self._uploads[key] = {**record, "path": params["path"]}
+                        while len(self._uploads) > _MAX_UPLOADS:
+                            gone.append(self._uploads.pop(next(iter(self._uploads))))
+                elif record is not None:   # started before an owner change: goes to nobody
+                    gone.append({**record, "path": params["path"]})
+            self._drop_later(gone)
+        elif not first and not retry and (params.get("final") or not result.get("ok")):
+            # Published, or over: the child removed its file, or, if it died
+            # without a word, the removal makes sure. Refused before writing
+            # (a wrong offset, bad data): it can be sent again.
+            self._let_go(key, current, drop=not result.get("ok"))
         return result
+
+    def _let_go(self, key, upload: dict, drop: bool = True) -> None:
+        with self._table:
+            if self._uploads.get(key) is not upload:
+                return
+            del self._uploads[key]
+        if drop:
+            self._drop_later([upload])
+
+    def release(self) -> None:
+        """Let go of every write in progress at once (an owner change): they
+        leave this executor now, and their files are removed in the
+        background, so nothing waits on the disk."""
+        with self._table:
+            old, self._uploads = self._uploads, {}
+            self._generation += 1
+        self._drop_later(list(old.values()))
+
+    def close(self, wait: bool = True) -> None:
+        """Let go of every write in progress and remove their files; with
+        ``wait``, until they are removed (60 s at most)."""
+        self.release()
+        if not wait:
+            return
+        while True:   # those the worker hasn't taken: here
+            try:
+                upload = self._drops.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._drop(upload)
+            finally:
+                self._drops.task_done()
+        with self._drops.all_tasks_done:   # and the one it has
+            self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks, timeout=60)
+
+    def _drop_later(self, uploads: list) -> None:
+        """Queue writes let go of for the worker, which removes their files off
+        the write path; started if none is running."""
+        for upload in uploads:
+            self._drops.put(upload)
+        if not uploads:
+            return
+        with self._table:
+            if self._dropper is not None:
+                return
+            try:
+                self._dropper = threading.Thread(target=self._drain, daemon=True)
+                self._dropper.start()
+            except RuntimeError:   # no thread to be had: the next one, or close, removes them
+                self._dropper = None
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                upload = self._drops.get(timeout=1)
+            except queue.Empty:
+                with self._table:   # a write queued after this check starts another worker
+                    if self._drops.empty():
+                        self._dropper = None
+                        return
+                continue
+            try:
+                self._drop(upload)
+            finally:
+                self._drops.task_done()
+
+    def _drop(self, upload: dict) -> None:
+        try:
+            result = self.file_op("drop", {"path": upload["path"], fileops.UPLOAD: upload})
+        except Exception as exc:  # noqa: BLE001 - cleanup must not end the worker
+            log.warning("couldn't remove an unfinished write (%s)", type(exc).__name__)
+            return
+        if not (isinstance(result, dict) and result.get("ok")):
+            log.warning("couldn't remove an unfinished write")
 
 
 def _read_available(pipe, deadline: float) -> tuple[bytes, bool]:

@@ -235,8 +235,8 @@ class Service:
 
     async def _owner_changed(self) -> None:
         """Another owner, or none: nothing of the last one's stays with the
-        executor. Its unfinished uploads go at once; their directories are
-        removed in the background, so the next session never waits on disk."""
+        executor. Its unfinished uploads go at once; their files are removed
+        in the background, so the next session never waits on disk."""
         release = getattr(self.executor, "release", None)
         close = getattr(self.executor, "close", None)
         try:

@@ -18,6 +18,7 @@ import asyncio
 import base64
 import dataclasses
 import json
+import errno
 import os
 import re
 import stat
@@ -1121,9 +1122,8 @@ def test_a_paired_start_lets_go_of_nothing(tmp_path, monkeypatch):
     assert calls == []
 
 
-@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts descriptors through /proc")
-def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypatch):
-    import resource
+def test_a_cleanup_that_can_t_start_keeps_the_service_running(tmp_path, monkeypatch, caplog):
+    from musegadget import reaper
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
@@ -1133,26 +1133,13 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
     account = Account.current()
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
     assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    real_close, real_release = executor.close, executor.release
+    real = executor.file_op
 
-    class Inline:   # the background removal, run in place to bound the low limit
-        def __init__(self, target, args=(), daemon=None):
-            self.target, self.args = target, args
-
-        def start(self):
-            self.target(*self.args)
-
-    def release_out_of_descriptors():
-        # No descriptor left for the cleanup's child, only during the cleanup.
-        resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/proc/self/fd")), hard))
-        try:
-            return real_release()
-        finally:
-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-    monkeypatch.setattr(executor_module, "threading",
-                        SimpleNamespace(Thread=Inline, Lock=threading.Lock))
-    monkeypatch.setattr(executor, "release", release_out_of_descriptors)
+    def no_child(op, params, *args, **kwargs):
+        if op == "drop":   # out of descriptors or processes: its child can't start
+            raise reaper.SpawnFailed(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real(op, params, *args, **kwargs)
+    monkeypatch.setattr(executor, "file_op", no_child)
     sessions = []
 
     async def scenario():
@@ -1175,10 +1162,10 @@ def test_cleanup_out_of_descriptors_keeps_the_service_running(tmp_path, monkeypa
         await service.run()   # the cleanup's failure doesn't end it
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
-    assert len(sessions) == 1
-    assert [p for p in files.iterdir() if p.name.startswith(".musegadget-")]   # its child couldn't start
-    real_close()   # the next cleanup removes what was left
-    assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
+    with executor._drops.all_tasks_done:
+        assert executor._drops.all_tasks_done.wait_for(lambda: not executor._drops.unfinished_tasks, timeout=30)
+    assert len(sessions) == 1 and not executor._uploads
+    assert "couldn't remove an unfinished write" in caplog.text
 
 
 @pytest.mark.parametrize("read", [None, {}, {"access_token": "a"}])
