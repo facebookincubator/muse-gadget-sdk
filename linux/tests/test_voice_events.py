@@ -801,15 +801,19 @@ class DeviceOutput:
     `stall_at`, or just before write number `late_at` (playback wakes late for
     it), for `stall` s; pulls during a stall don't count as short, since nothing
     can be written then. With a `capacity` in frames, a write that would hold
-    more is refused, as LiveAudio refuses one past eight frames.
+    more is refused, as LiveAudio refuses one past eight frames; with `room`, the
+    output says so (`queue_bytes`), as LiveAudio does. Its first pull comes
+    `first_pull` s after it starts (default: a period).
     """
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
-                 prebuffer=0, stall=0.1, capacity=None):
+                 prebuffer=0, stall=0.1, capacity=None, room=False, first_pull=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
-        self.stall_seconds = stall
+        self.stall_seconds, self.first_pull = stall, first_pull
         self.capacity = capacity * voice.FRAME_BYTES if capacity else None
+        if room:
+            self.queue_bytes = self.capacity
         self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
@@ -825,7 +829,8 @@ class DeviceOutput:
         self.writes.append(self.clock[0])
         self.queued += len(pcm)
         if self.next_pull is None and self.queued >= self.prebuffer:
-            self.started, self.next_pull = self.clock[0], self.clock[0] + self.period
+            self.started = self.clock[0]
+            self.next_pull = self.clock[0] + (self.first_pull or self.period)
         self.most = max(self.most, self.queued)
         if len(self.writes) == self.stall_at:
             self.stall()
@@ -900,10 +905,13 @@ def device_call(monkeypatch, output):
     return call
 
 
-def play_reply(monkeypatch, output, frames):
+def play_reply(monkeypatch, output, frames, delta=None):
+    """Plays a reply of ``frames`` frames, arriving as audio deltas of ``delta`` bytes if given."""
     async def scenario():
         call = device_call(monkeypatch, output)
-        call._queue_pcm(TONE * frames, "r1")
+        pcm = TONE * frames
+        for offset in range(0, len(pcm), delta or len(pcm)):
+            call._queue_pcm(pcm[offset:offset + (delta or len(pcm))], "r1")
         task = asyncio.create_task(call._play())
 
         async def drained():
@@ -1011,6 +1019,20 @@ def test_a_late_wake_never_overfills_an_output_that_holds_80_ms(monkeypatch, sta
     chunks = [TONE] * 10 + [TONE, TONE[:len(TONE) // 2], TONE] + [TONE] * 5
     output = DeviceOutput([1000.0], 0.04, 1, late_at=11, stall=stall, capacity=2)
     assert play_chunks(monkeypatch, output, chunks) == (len(chunks), None)
+
+
+@pytest.mark.parametrize("delta_ms", [25, 50])
+def test_audio_deltas_shorter_or_longer_than_a_frame_keep_a_frame_callback_fed(monkeypatch, delta_ms):
+    output = DeviceOutput([1000.0], 0.04, 1, first_pull=0.038)
+    play_reply(monkeypatch, output, 125, delta=delta_ms * voice.SAMPLE_RATE * 2 // 1000)
+    assert output.short_pulls == 0  # no empty callback while the reply still has audio
+
+
+@pytest.mark.parametrize("first_pull", [0.300, 0.305, 0.310, 0.315, 0.318])
+def test_an_output_with_room_for_its_pull_is_never_overfilled(monkeypatch, first_pull):
+    # Room for eight frames, pulling eight every 320 ms, and saying how much room it has.
+    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=True, first_pull=first_pull)
+    assert play_chunks(monkeypatch, output, [TONE] * 125) == (125, None)
 
 
 def test_a_device_that_pulls_eight_frames_at_once_stays_fed(monkeypatch):

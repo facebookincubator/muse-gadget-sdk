@@ -178,6 +178,8 @@ class LiveAudio:
     playback. frames() and write() always speak 24 kHz.
     """
 
+    queue_bytes = PLAYBACK_QUEUE_BYTES  # what write() queues before it refuses more
+
     def __init__(self) -> None:
         try:
             import sounddevice

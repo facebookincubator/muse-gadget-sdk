@@ -72,7 +72,8 @@ PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 # How much a buffered output that is playing may hold before playback waits
 # for it, unless it has been seen pulling more at once (then a frame more than
 # that): five frames, room for a device that pulls four per callback, under
-# PLAYBACK_QUEUE_BYTES.
+# PLAYBACK_QUEUE_BYTES. Never more than a frame under what the output says it
+# can hold (its queue_bytes, as LiveAudio has).
 MAX_OUTPUT_LEAD_BYTES = PLAYBACK_QUEUE_BYTES - 3 * FRAME_BYTES
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
@@ -306,6 +307,7 @@ class VoiceCall:
         self._output_playing = False  # seen playing since playback last went idle
         self._wrote_at = 0.0
         self._largest_pull = 0  # the most it has played between writes a frame or two apart
+        self._caught_up = False  # this write was a catch-up, written at once
         self._flushes = 0  # counts flushes, so a wait for the output can end on one
         self._activity = time.monotonic()
         self._used = False
@@ -831,7 +833,7 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = self._output_until = self._next_write = 0
         self._output_queued = 0
-        self._output_playing = False
+        self._output_playing = self._caught_up = False
         self._flushes += 1
         error = None
         try:
@@ -951,7 +953,7 @@ class VoiceCall:
         while True:
             if not self._playback:
                 self._next_write = 0.0   # the next write starts the clock again
-                self._output_queued, self._output_playing = 0, False
+                self._output_queued, self._output_playing, self._caught_up = 0, False, False
                 await asyncio.sleep(0.01)
                 continue
             pcm, audible, response_id = self._playback[0]
@@ -976,27 +978,33 @@ class VoiceCall:
                 self._activity = now
             if reported:
                 # Seen playing once what it holds grew by less than this chunk. What it played
-                # between writes a frame or two apart is a pull; the largest sizes the lead.
+                # between writes a frame or two apart is a pull; the largest sizes the lead, which
+                # stays a frame under what the output says it can hold.
                 played = self._output_queued + len(pcm) - pending
                 if played > 0:
                     self._output_playing = True
                     if now - self._wrote_at <= 2 * FRAME_SECONDS:
                         self._largest_pull = max(self._largest_pull, played)
                 self._output_queued, self._wrote_at = pending, now
-                if self._output_playing and pending <= len(pcm):
+                lead = max(MAX_OUTPUT_LEAD_BYTES, self._largest_pull + FRAME_BYTES)
+                room = getattr(self._output, "queue_bytes", None)
+                if isinstance(room, Integral) and not isinstance(room, bool) and room > FRAME_BYTES:
+                    lead = min(lead, int(room) - FRAME_BYTES)
+                caught_up, self._caught_up = self._caught_up, False
+                if self._output_playing and pending <= len(pcm) and played <= lead:
                     # It holds just this chunk: write the next at once rather than let it run
-                    # dry, as it would once passes run late (a slow single core).
-                    self._next_write = now
+                    # dry, as it would once passes run late (a slow single core). Not right after
+                    # a pull bigger than the lead allows: its next pull is a whole lead away.
+                    self._next_write, self._caught_up = now, True
+                elif caught_up and pending > FRAME_BYTES:
+                    # After the chunk written at once, at least a frame's time, so a short chunk
+                    # doesn't bring the next one in before it has played any more.
+                    self._next_write = now + max(duration, FRAME_SECONDS)
                 else:
-                    # A chunk's time after this one, as before; while it holds more than a frame,
-                    # at least a frame's time, so a short chunk never brings the next one in
-                    # before it has played any more.
-                    wait = max(duration, FRAME_SECONDS) if pending > FRAME_BYTES else duration
-                    self._next_write = now + wait
+                    self._next_write = now + duration  # a chunk's time after this one, as before
                 # Once it is playing, it also waits while it holds more than the lead, until it
                 # has played the excess. Until then, one that fills a prebuffer before it plays
                 # is fed a chunk's time apart.
-                lead = max(MAX_OUTPUT_LEAD_BYTES, self._largest_pull + FRAME_BYTES)
                 excess = (min(pending, MAX_PLAYBACK_BYTES) - lead) / (SAMPLE_RATE * 2)
                 if self._output_playing and excess > 0:
                     self._next_write = max(self._next_write, now + duration + excess)

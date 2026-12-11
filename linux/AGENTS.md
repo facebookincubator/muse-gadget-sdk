@@ -309,19 +309,21 @@ never has a command's parameters, output or error message.
   within a quarter frame of its slot and its send ends before the next one, so
   slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
   it restarts, so it never bunches up. Playback to an output that queues
-  (`write()` returns a count) writes each chunk a chunk's time after the last
-  (at least a frame's while the output holds more than a frame), and once the
-  output is playing, writes the next one at once whenever it holds just the
-  chunk written, so late passes never let it run dry. Once the output has been
-  seen playing (what it holds grew by less than the chunk) since playback went
-  idle, playback also waits while it holds more than the lead, until it has
-  played the excess, and a flush ends that wait: the lead is
-  `MAX_OUTPUT_LEAD_BYTES` (five frames, under `LiveAudio`'s
+  (`write()` returns a count) writes each chunk a chunk's time after the last,
+  and once the output is playing, writes the next one at once whenever it
+  holds just the chunk written (unless that write followed a pull bigger than
+  the lead), so late passes never let it run dry; the write after that one
+  waits at least a frame while the output holds more than a frame. Once the
+  output has been seen playing (what it holds grew by less than the chunk)
+  since playback went idle, playback also waits while it holds more than the
+  lead, until it has played the excess, and a flush ends that wait: the lead
+  is `MAX_OUTPUT_LEAD_BYTES` (five frames, under `LiveAudio`'s
   `PLAYBACK_QUEUE_BYTES`), or a frame more than the most it was seen to play
-  between writes a frame or two apart. Before that, an output that fills a
-  prebuffer before it plays is fed a chunk's time apart. Live capture isn't
-  paced: it goes out as it arrives, so what `LiveAudio` buffered during a
-  stall (at most eight frames) goes back to back. Queued wake-word capture
+  between writes a frame or two apart, but never more than a frame under what
+  the output says it can hold (`queue_bytes`). Before that, an output that
+  fills a prebuffer before it plays is fed a chunk's time apart. Live capture
+  isn't paced: it goes out as it arrives, so what `LiveAudio` buffered during
+  a stall (at most eight frames) goes back to back. Queued wake-word capture
   (`backlog_bytes`) keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
@@ -652,9 +654,11 @@ run_command=...)` is one encrypted session with a Muse VM.
   `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
   count. One that plays at once returns None. Any other `write()` return
   value counts as None, any other `flush()` return value as nothing
-  discarded by the output. A `write()` count always paces playback (once the
-  output is seen playing, it waits while the output holds more than the
-  lead) and holds the
+  discarded by the output. An output can also say how much it can hold,
+  as an integer `queue_bytes` attribute (`LiveAudio` does); the lead stays a
+  frame under it. A `write()` count always paces playback (once the output
+  is seen playing, it waits while the output holds more than the lead) and
+  holds the
   half-duplex mic gate until the queued audio has played; without
   `on_event`, it feeds no events and `flush()`'s return value is
   ignored. If `flush()` raises, the event still reports
