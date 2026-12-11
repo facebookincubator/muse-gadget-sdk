@@ -557,3 +557,50 @@ def test_a_replacement_through_another_spelling_of_the_directory_retires_the_old
     assert not late["ok"] and (real / "f").read_bytes() == b"NEW"
     removed(ex)
     assert not leftovers(real)
+
+
+def test_a_late_release_for_an_earlier_owner_leaves_the_next_one_s_writes(ex, tmp_path):
+    earlier = ex.generation
+    ex.release()   # the owner changed
+    assert ex.run("file.write", chunk(tmp_path / "f"))["ok"]   # the next owner's write
+    ex.release(earlier)   # a check that started before the change, finishing late
+    assert ex._uploads
+    assert ex.run("file.write", chunk(tmp_path / "f", offset=2, final=True))["ok"]
+
+
+def test_a_first_chunk_s_explicit_refusal_leaves_what_it_left_alone(ex, tmp_path, monkeypatch):
+    drop = tmp_path / "drop"
+    drop.mkdir()
+    drop.chmod(0o775)
+    made = []
+
+    def refused(op, params, *args, **kwargs):   # it found a directory it couldn't vouch for, and said so
+        if op == "write":
+            name = params[fileops.NAME]
+            os.mkdir(drop / name, 0o700)
+            made.append(name)
+            return executor.error("the target directory is shared and no private directory could be made")
+        return real(op, params, *args, **kwargs)
+    real = ex.file_op
+    monkeypatch.setattr(ex, "file_op", refused)
+    assert not ex.run("file.write", chunk(drop / "f"))["ok"]
+    removed(ex)
+    assert (drop / made[0]).is_dir()
+
+
+def test_close_starts_a_removal_worker_that_couldn_t_start_before(ex, tmp_path, monkeypatch):
+    for n in range(2):
+        assert ex.run("file.write", chunk(tmp_path / f"f{n}"))["ok"]
+    real_thread = threading.Thread
+    broken = [True]
+
+    def no_thread_yet(*args, target=None, **kwargs):
+        if broken[0] and target == ex._drain:
+            raise RuntimeError("can't start new thread")
+        return real_thread(*args, target=target, **kwargs)
+    monkeypatch.setattr(executor.threading, "Thread", no_thread_yet)
+    ex.release()   # its worker can't start: removals wait
+    assert len(leftovers(tmp_path)) == 2
+    broken[0] = False
+    ex.close()
+    assert not leftovers(tmp_path)

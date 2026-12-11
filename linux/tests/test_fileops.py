@@ -330,6 +330,8 @@ def test_a_directory_swapped_in_with_another_default_acl_is_refused(tmp_path, mo
     # One of our own directories, made where a default ACL names another
     # account, put where the write's directory was just made: its file would
     # inherit that entry, and publication would widen it. Refused.
+    if not hasattr(os, "setxattr"):
+        pytest.skip("no extended attributes here")
     drop = shared(tmp_path / "drop")
     real_mkdir = os.mkdir
 
@@ -349,6 +351,8 @@ def test_a_directory_swapped_in_with_another_default_acl_is_refused(tmp_path, mo
 
 
 def test_a_shared_directory_with_a_default_acl_still_takes_writes(tmp_path, service):
+    if not hasattr(os, "setxattr"):
+        pytest.skip("no extended attributes here")
     drop = shared(tmp_path / "drop")
     try:
         os.setxattr(drop, "system.posix_acl_default", _acl(65534))
@@ -716,6 +720,19 @@ def test_a_drop_box_others_can_write_but_not_read_takes_writes(tmp_path, service
     finally:
         drop.chmod(0o755)
     assert target.read_bytes() == b"contentscontents" and not leftovers(drop)
+
+
+def test_a_link_a_consumer_moved_before_its_late_error_completes(tmp_path, monkeypatch):
+    target = tmp_path / "new"
+    real_link = os.link
+
+    def linked_moved_then_timeout(*args, **kwargs):
+        real_link(*args, **kwargs)
+        os.rename(target, tmp_path / "taken")   # a consumer took it at once
+        raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+    monkeypatch.setattr(fileops.os, "link", linked_moved_then_timeout)
+    assert fileops.write(request_for(target))["complete"]
+    assert (tmp_path / "taken").read_bytes() == b"contents" and not leftovers(tmp_path)
 
 
 def test_a_checksum_failure_discards_the_write(tmp_path, service):

@@ -406,8 +406,13 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
     except BaseException:
         # Published despite the error (a link or rename that took effect and
         # then reported a timeout, a lost reply after the rename that fills a
-        # reservation): finished as any other.
-        if not _is(parent, tail, fd):
+        # reservation): finished as any other. A link left the file a second
+        # name, even if a consumer has already moved it.
+        try:
+            linked = not request.get("overwrite", True) and os.fstat(fd).st_nlink > 1
+        except OSError:
+            linked = False
+        if not linked and not _is(parent, tail, fd):
             if _is(directory, record["name"], fd):   # refused for good: nobody else's to read while it goes
                 with contextlib.suppress(OSError):
                     os.fchmod(fd, 0o600)

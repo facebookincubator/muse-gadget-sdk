@@ -71,6 +71,7 @@ ADMITTED = contextvars.ContextVar("musegadget_admitted_generation", default=None
 # that the oldest is let go of.
 _MAX_UPLOADS = 64
 _CLOSE_S = 60.0   # close() waits this long at most for the files to go
+_NO_REPLY = "_no_reply"   # in file_op's result: the child said nothing (it died, or was killed)
 
 
 def _upload_key(path) -> str | None:
@@ -183,6 +184,9 @@ class Executor:
         # Writes let go of, whose files one background worker removes.
         self._drops: queue.Queue = queue.Queue()
         self._dropper: threading.Thread | None = None
+        # The service's check, asked right before a write's child starts, that
+        # the write's owner is still the device's (Service sets it).
+        self.owner_check = None
 
     def specs(self, *, node_id: str = "", display_name: str = "", version: str = __version__,
               model_id: str = DEFAULT_MODEL_ID, model_name: str = DEFAULT_MODEL_NAME,
@@ -363,7 +367,7 @@ class Executor:
         try:
             return json.loads(proc.stdout)
         except json.JSONDecodeError:
-            return error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed")
+            return {**error(proc.stderr.decode(errors="replace")[-2000:] or "file operation failed"), _NO_REPLY: True}
 
     # -- Writes in progress ---------------------------------------------------
 
@@ -392,7 +396,7 @@ class Executor:
         # directory service) before the last check, which the reaper asks
         # right before the child starts: an owner change meanwhile starts none.
         options = self._child_options()
-        gate = None if admitted is None else (lambda: self.generation == admitted)
+        gate = None if admitted is None else (lambda: self._may_start(admitted))
         unknown = {"dir": "", "name": request.get(fileops.NAME), "file": None, "path": params.get("path")}
         try:
             result = self.file_op("write", request, options, gate)
@@ -404,11 +408,12 @@ class Executor:
             raise
         if not isinstance(result, dict):
             return error("file operation failed")
+        no_reply = result.pop(_NO_REPLY, False)
         retry = result.pop(fileops.RETRY, False)
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else None
-        if first and not result.get("ok") and record is None and not retry:
-            self._drop_later([unknown])   # it may have died before cleaning up after itself
+        if first and no_reply:
+            self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
         if first and result.get("ok"):
             gone = []
             with self._table:
@@ -437,6 +442,14 @@ class Executor:
             self._let_go(key, current, drop=not result.get("ok"))
         return result
 
+    def _may_start(self, admitted: int) -> bool:
+        """The gate the reaper asks under its lock right before a write's child
+        starts, after every wait: the write's owner is still the device's."""
+        check = self.owner_check
+        if check is not None and not check(admitted):
+            return False
+        return self.generation == admitted
+
     def _let_go(self, key, upload: dict, drop: bool = True) -> None:
         with self._table:
             if self._uploads.get(key) is not upload:
@@ -445,11 +458,15 @@ class Executor:
         if drop:
             self._drop_later([upload])
 
-    def release(self) -> None:
+    def release(self, only: int | None = None) -> None:
         """Let go of every write in progress at once (an owner change): they
         leave this executor now, and their files are removed in the
-        background, so nothing waits on the disk."""
+        background, so nothing waits on the disk. With ``only``, only while
+        the generation still is that one: a late check doesn't undo a newer
+        owner's writes."""
         with self._table:
+            if only is not None and self._generation != only:
+                return
             old, self._uploads = self._uploads, {}
             self._generation += 1
         self._drop_later(list(old.values()))
@@ -460,6 +477,7 @@ class Executor:
         self.release()   # their removals go to the worker
         if not wait:
             return
+        self._start_dropper()   # one that couldn't start before
         with self._drops.all_tasks_done:
             self._drops.all_tasks_done.wait_for(lambda: not self._drops.unfinished_tasks, timeout=_CLOSE_S)
 
@@ -468,7 +486,11 @@ class Executor:
         the write path; started if none is running."""
         for upload in uploads:
             self._drops.put(upload)
-        if not uploads:
+        if uploads:
+            self._start_dropper()
+
+    def _start_dropper(self) -> None:
+        if self._drops.empty():
             return
         with self._table:
             if self._dropper is not None:

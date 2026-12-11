@@ -1174,6 +1174,50 @@ def test_a_local_unpair_ends_the_session_s_writes_at_once(tmp_path, monkeypatch)
     assert not done["ok"] and not (files / "f").exists() and not executor._uploads
 
 
+def test_a_local_unpair_while_a_write_waits_its_turn_stops_it(tmp_path, monkeypatch):
+    # The write passed admission, then waits behind another; the owner
+    # unpairs meanwhile: checked again right before its child starts.
+    import threading
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_lock, waiting, result = executor_module._FILE_WRITES, threading.Event(), []
+
+    class Watched:
+        def __enter__(self):
+            if threading.current_thread() is worker:
+                waiting.set()
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+    monkeypatch.setattr(executor_module, "_FILE_WRITES", Watched())
+    real_lock.acquire()   # another write is running
+    try:
+        worker = threading.Thread(target=lambda: result.append(callback(
+            "file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})))
+        worker.start()
+        assert waiting.wait(10)
+        config.forget_owner()   # `musegadget unpair`
+    finally:
+        real_lock.release()
+    worker.join(10)
+    assert not result[0]["ok"] and not (files / "f").exists() and not executor._uploads
+
+
+def test_a_write_while_the_pairing_is_being_saved_is_refused_and_kept(tmp_path, monkeypatch):
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    chunk = {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True}
+    with config.owner_lock():   # a token rotation (or a pairing) in progress
+        assert not callback("file.write", chunk)["ok"]   # refused for now
+    assert executor._uploads   # nothing lost
+    assert callback("file.write", chunk)["ok"]   # sent again
+    assert (files / "f").read_bytes() == b"hihi"
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)
