@@ -185,8 +185,9 @@ class BleServer:
             path = os.path.join(tmp, "ble")
             listener.bind(path)
             if as_user:
-                os.chown(tmp, user, -1)
-                os.chown(path, user, -1)
+                # The directory stays root's (0711 lets the account reach the socket it alone owns).
+                os.chown(path, user, -1, follow_symlinks=False)
+                os.chmod(tmp, 0o711)
             listener.listen(1)
             listener.settimeout(1)
             log.info("starting Bluetooth; if macOS asks, allow %s to use it", APP_NAME)
@@ -246,15 +247,20 @@ class BleServer:
     def _event(self, words: list[bytes]) -> None:
         kind = words[0].decode(errors="replace") if words else ""
         value = words[1].decode(errors="replace") if len(words) > 1 else ""
+        try:
+            data, mtu = (base64.b64decode(value, validate=True) if kind == "write" else b"",
+                         max(int(value), DEFAULT_ATT_MTU) if kind == "subscribed" else 0)
+        except ValueError:
+            raise _Fatal(f"the Bluetooth helper sent a bad {kind} line") from None
         if kind == "write":
             with self._session_lock:
-                self._on_write(base64.b64decode(value))
+                self._on_write(data)
         elif kind == "subscribed":
             with self._session_lock:
                 self._session += 1
             with self._lock:
-                self._mtu = int(value)
-            log.info("client subscribed (ATT MTU %d)", int(value))
+                self._mtu = mtu
+            log.info("client subscribed (ATT MTU %d)", mtu)
         elif kind == "unsubscribed":
             with self._lock:
                 self._mtu = DEFAULT_ATT_MTU

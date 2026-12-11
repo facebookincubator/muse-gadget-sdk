@@ -108,6 +108,13 @@ jobs:
       - name: Install
         run: python -m pip install pytest .
 
+      # The lock the installer uses, with the Python it uses (the Command Line Tools').
+      - name: Install requirements-macos.lock
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/locked"
+          "$RUNNER_TEMP/locked/bin/python" -m pip install --require-hashes --only-binary :all: \
+            -r src/musegadget/data/requirements.lock -r src/musegadget/data/requirements-macos.lock
+
       # Includes building the Bluetooth helper app with the runner's Xcode.
       - name: Run tests
         run: python -m pytest -q

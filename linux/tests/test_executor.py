@@ -241,3 +241,14 @@ def test_file_write_without_overwrite_uses_the_child_protocol(ex, tmp_path, monk
     assert result == {"ok": False, "error": "file exists and overwrite is false"}
     assert target.read_bytes() == b"hi"
     assert not (tmp_path / ".new.musegadget-partial").exists()
+
+
+def test_commands_start_for_an_account_in_more_groups_than_setgroups_takes(monkeypatch):
+    # A macOS admin account can be in more than the 16 groups macOS lets a process carry.
+    monkeypatch.setattr(executor.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(executor.os, "getgrouplist", lambda name, gid: list(range(gid, gid + 40)))
+    sysconf = os.sysconf
+    monkeypatch.setattr(executor.os, "sysconf", lambda name: 16 if name == "SC_NGROUPS_MAX" else sysconf(name))
+    options = executor.Executor(executor.Account("someone", 501, 20, "/Users/someone"))._child_options()
+
+    assert options["user"] == 501 and options["extra_groups"] == list(range(20, 36))

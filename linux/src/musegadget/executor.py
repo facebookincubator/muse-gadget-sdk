@@ -200,8 +200,9 @@ class Executor:
         }
         options: dict = {"env": env, "start_new_session": True}
         if os.geteuid() == 0 and self.account.uid != 0:
-            options.update(user=self.account.uid, group=self.account.gid,
-                           extra_groups=os.getgrouplist(self.account.name, self.account.gid))
+            # At most what setgroups takes: 16 on macOS, where an admin account can be in more.
+            groups = os.getgrouplist(self.account.name, self.account.gid)[:os.sysconf("SC_NGROUPS_MAX")]
+            options.update(user=self.account.uid, group=self.account.gid, extra_groups=groups)
         return options
 
     def system_run(self, params: dict, timeout_ms: int | None) -> dict:

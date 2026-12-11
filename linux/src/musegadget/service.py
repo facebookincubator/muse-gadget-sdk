@@ -31,6 +31,7 @@ import os
 import re
 import signal
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -405,7 +406,9 @@ class Service:
         server = await asyncio.start_unix_server(self._handle_local, str(path),
                                                  limit=MAX_LOCAL_REQUEST)
         if os.geteuid() == 0:
-            os.chown(path, 0, self.executor.account.gid)
+            # A Mac's accounts share one primary group (staff), so there it's the account's, with group wheel.
+            account = self.executor.account
+            os.chown(path, *((account.uid, 0) if sys.platform == "darwin" else (0, account.gid)))
         os.chmod(path, 0o660)
         log.info("accepting messages on %s", path)
         return server

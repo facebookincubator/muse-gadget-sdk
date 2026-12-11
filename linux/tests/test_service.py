@@ -21,6 +21,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -80,6 +81,19 @@ def run_with_socket(check) -> None:
                 server.close()
 
     asyncio.run(scenario())
+
+
+def test_on_a_mac_the_root_service_socket_is_the_accounts_alone(monkeypatch):
+    owners = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: owners.append((uid, gid)))
+
+    async def check(service, path):
+        # Not the account's primary group, which every account on a Mac shares, but wheel: root's.
+        assert owners == [(service.executor.account.uid, 0)]
+
+    run_with_socket(check)
 
 
 def test_local_message_is_forwarded_to_the_live_session():

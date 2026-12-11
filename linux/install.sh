@@ -1705,7 +1705,7 @@ uninstall() {
 # compiler for the Bluetooth helper; pip, under the same trust store check
 # and CA bundle as uv, takes uv's place.
 macos_main() {
-    local new old
+    local new old attempt
     if [ -n "$PROXY" ] || [ "$REMOVE_PROXY" = 1 ]; then die "--proxy isn't supported on macOS."; fi
     as_root true || die "this installer needs sudo."
     if [ "$UNINSTALL" = 1 ]; then
@@ -1757,9 +1757,6 @@ macos_main() {
     as_root "$SYSTEM_PYTHON" -I -c 'import os, sys
 os.symlink(sys.argv[1], sys.argv[2] + ".new")
 os.replace(sys.argv[2] + ".new", sys.argv[2])' "${new##*/}" "$VENV"
-    for old in "$PREFIX"/venv-*; do
-        if [ "$old" != "$new" ]; then as_root rm -rf -- "$old"; fi
-    done
     as_root mkdir -p /usr/local/bin
     as_root ln -sf "$VENV/bin/musegadget" /usr/local/bin/musegadget
     check_prefix
@@ -1774,7 +1771,16 @@ sys.stdout.buffer.write(plistlib.dumps({
     "RunAtLoad": True, "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log}))
 PLIST
     as_root launchctl bootout system/musegadget 2>/dev/null || true
-    as_root launchctl bootstrap system "$MACOS_DAEMON" || die "couldn't start the musegadget LaunchDaemon."
+    # launchd can still be letting go of the old one for a moment.
+    for attempt in 1 2 3 4 5; do
+        if as_root launchctl bootstrap system "$MACOS_DAEMON" 2>/dev/null; then break; fi
+        [ "$attempt" -lt 5 ] || die "couldn't start the musegadget LaunchDaemon."
+        sleep 1
+    done
+    # Only now, with nothing running from them.
+    for old in "$PREFIX"/venv-*; do
+        if [ "$old" != "$new" ]; then as_root rm -rf -- "$old"; fi
+    done
     pair
     echo
     as_root "$VENV/bin/musegadget" info
@@ -1787,15 +1793,15 @@ EOF
 }
 
 # pip as root's uv runs (run_uv): from /, in the installer's work directory,
-# with only the CA bundle check_trust_store_before_downloads checked, for pip
-# and for git, and no pip configuration. $1 is the venv.
+# with none of the caller's environment, PyPI as its index, and only the CA
+# bundle check_trust_store_before_downloads checked, for pip and for git.
+# $1 is the venv.
 macos_pip() (
     cd /
-    as_root env -u SSL_CERT_DIR -u GIT_SSL_NO_VERIFY -u REQUESTS_CA_BUNDLE -u CURL_CA_BUNDLE \
-        PIP_CONFIG_FILE=/dev/null PIP_NO_CACHE_DIR=1 PIP_ROOT_USER_ACTION=ignore \
+    as_root env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${UV_TMP:?pip has no work directory}" TMPDIR="$UV_TMP" \
+        PIP_CONFIG_FILE=/dev/null PIP_INDEX_URL=https://pypi.org/simple PIP_NO_CACHE_DIR=1 PIP_ROOT_USER_ACTION=ignore \
         PIP_CERT="${CA_FILE:?the trust store is not checked}" SSL_CERT_FILE="$CA_FILE" GIT_SSL_CAINFO="$CA_FILE" \
         GIT_SSL_CAPATH="$NO_CA_DIR" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.sslVerify GIT_CONFIG_VALUE_0=true \
-        TMPDIR="${UV_TMP:?pip has no work directory}" HOME="$UV_TMP" \
         "$1/bin/python" -I -m pip install --quiet --disable-pip-version-check "${@:2}"
 )
 

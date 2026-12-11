@@ -234,7 +234,9 @@ never has a command's parameters, output or error message.
   `/opt/musegadget` with the state in `/var/lib/musegadget`, and a
   LaunchDaemon, `/Library/LaunchDaemons/musegadget.plist`, runs
   `musegadget run --run-as USER` (log `/var/log/musegadget.log`). The local
-  socket is `/var/run/musegadget/musegadget.sock`: macOS has no `/run`.
+  socket is `/var/run/musegadget/musegadget.sock` (macOS has no `/run`), owned
+  by the run-as account and group wheel: a Mac's accounts all share their
+  primary group, staff.
 - `macos_main` reuses the Linux steps (`choose_account`, `prepare_prefix`,
   `check_trust_store_before_downloads`, `check_prefix`, `save_sdk_token`,
   `pair`); the trust check reads keys without cryptography, which the system
@@ -247,9 +249,9 @@ never has a command's parameters, output or error message.
   the source changes. Root opens it as the account logged in at the screen
   (`launchctl asuser` and `sudo -u`), since macOS asks that account for
   Bluetooth for that app (bundle id `musegadget.ble`, which
-  `install.sh --uninstall` resets). Its socket is in a directory under `/tmp`
-  that account owns. The helper only moves bytes: setup and pairing stay in
-  Python.
+  `install.sh --uninstall` resets). Its socket, which that account owns, is in
+  a root-owned directory under `/tmp`. The helper only moves bytes: setup and
+  pairing stay in Python.
 - It advertises the name and the setup service only. Never add the
   musegadgets service or the `0x02` flag: the iOS app would list the Mac as
   a Bluetooth gadget and refuse `confirm_app` with "needs a firmware update",

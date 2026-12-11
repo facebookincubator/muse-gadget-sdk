@@ -2361,7 +2361,7 @@ MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONP
 MAC_ENV = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
 
 
-def run_mac(env, tmp_path, args, *, after=""):
+def run_mac(env, tmp_path, args, *, before="", after="", launchctl='echo "$*" >> /mnt/marks/launchctl'):
     """Runs install.sh's main() on a Mac, as root in the namespace, with an
     empty /opt and /usr/local/bin and no network. The system Python is this
     test's, with a clean trust store of its own; it makes real venvs, and pip
@@ -2369,7 +2369,7 @@ def run_mac(env, tmp_path, args, *, after=""):
     note how they ran in /mnt/marks; ``after`` runs once main returns."""
     bin_dir = env["work"] / "bin"
     for name, body in (("uname", "echo Darwin"), ("xcode-select", "echo /Library/Developer/CommandLineTools"),
-                       ("launchctl", 'echo "$*" >> /mnt/marks/launchctl'),
+                       ("launchctl", launchctl),
                        ("tccutil", 'echo "$*" >> /mnt/marks/tccutil')):
         (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
         (bin_dir / name).chmod(0o755)
@@ -2384,6 +2384,7 @@ install -d /mnt/LaunchDaemons
 unset PYTHONPATH
 SYSTEM_PYTHON={python} STATE_DIR=/mnt/state MACOS_DAEMON=/mnt/LaunchDaemons/musegadget.plist
 MACOS_LOG=/mnt/musegadget.log MACOS_CA_BUNDLE=/mnt/no-such-bundle
+{before}
 (main {" ".join(shlex.quote(arg) for arg in args)}) && echo "installed" || echo "not installed"
 {after}
 """)
@@ -2422,6 +2423,28 @@ def test_a_mac_gets_a_root_launch_daemon_that_runs_commands_as_the_chosen_accoun
     assert f"bootstrap system {DAEMON}" in ran(result, "launchctl")
     assert ran(result, "musegadget") == ["musegadget pair", "musegadget info", "musegadget run"]
     assert "daemon program ran" in result.stdout
+
+
+@needs_namespace
+def test_a_mac_reinstall_waits_for_launchd_to_let_go_of_the_old_daemon(env, tmp_path):
+    # The first bootstrap fails as launchd does while it still holds the job it was told to boot out.
+    launchctl = ('echo "$*" >> /mnt/marks/launchctl\n'
+                 'if [ "$1" = bootstrap ] && [ ! -e /mnt/once ]; then touch /mnt/once; exit 5; fi')
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
+                     launchctl=launchctl)
+    assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
+    assert [call.split()[0] for call in ran(result, "launchctl")] == ["bootout", "bootstrap", "bootstrap"]
+
+
+@needs_namespace
+def test_root_pip_on_a_mac_takes_nothing_from_the_callers_environment(env, tmp_path):
+    wheel = toy_musegadget(tmp_path, "/mnt/marks/musegadget")
+    result = run_mac(env, tmp_path, ["--yes", "--no-pair", "--run-as", "nobody", "--from", str(wheel)],
+                     before="export PIP_TARGET=/mnt/pip-target PIP_INDEX_URL=http://127.0.0.1:9/simple",
+                     after="[ -e /mnt/pip-target ] && echo 'pip took the caller environment'")
+    assert "installed" in result.stdout.splitlines(), result.stdout + result.stderr
+    assert "pip took the caller environment" not in result.stdout
 
 
 @needs_namespace
@@ -2498,6 +2521,6 @@ def test_a_mac_finds_a_compromised_key_before_it_has_cryptography(tmp_path, name
         f'exec {shlex.quote(str(bare / "bin" / "python"))} "$@"\n')
     python.chmod(0o755)
 
-    result = check_before_downloads(tmp_path, python=python, family="macos")
+    result = check_before_downloads(tmp_path, python=python, family="macos", prelude="launchctl() { :; }; ")
     assert result.returncode == 78, result.stderr
     assert f"still trusts {name}. Update macOS, then run this installer again." in result.stderr

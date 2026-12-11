@@ -272,16 +272,20 @@ def test_setup_in_flight_ends_when_the_helper_app_goes_away(device):
 
 
 def test_root_opens_the_helper_as_the_account_at_the_screen(device, monkeypatch):
-    stat, owners = os.stat, {}
+    real_stat, owners = os.stat, {}
     monkeypatch.setattr(ble_macos.os, "geteuid", lambda: 0)
     monkeypatch.setattr(ble_macos.os, "stat", lambda path, *a, **k: (
-        types.SimpleNamespace(st_uid=501) if path == "/dev/console" else stat(path, *a, **k)))
-    monkeypatch.setattr(ble_macos.os, "chown", lambda path, uid, gid: owners.__setitem__(path, uid))
+        types.SimpleNamespace(st_uid=501) if path == "/dev/console" else real_stat(path, *a, **k)))
+    monkeypatch.setattr(ble_macos.os, "chown", lambda path, uid, gid, **kw: owners.__setitem__(path, uid))
+    real_chmod, modes = os.chmod, {}
+    monkeypatch.setattr(ble_macos.os, "chmod", lambda path, mode, **kw: (
+        modes.__setitem__(path, mode), real_chmod(path, mode, **kw)))
     d = device()
 
     assert d.phone.args[:7] == ["launchctl", "asuser", "501", "sudo", "-u", "#501", "open"]
     socket_path = d.phone.args[-2]
-    assert owners == {os.path.dirname(socket_path): 501, socket_path: 501}
+    assert owners == {socket_path: 501}   # the directory stays root's: nothing in it can be swapped
+    assert modes == {os.path.dirname(socket_path): 0o711}
 
 
 def test_with_nobody_at_the_screen_pairing_says_to_log_in(monkeypatch, caplog):
@@ -295,6 +299,16 @@ def test_with_nobody_at_the_screen_pairing_says_to_log_in(monkeypatch, caplog):
         server.run()
 
     assert "log in to this Mac's desktop" in caplog.text and not opened
+
+
+def test_a_garbled_line_from_the_helper_ends_setup_with_an_error(device, caplog):
+    d = device()
+    with caplog.at_level(logging.ERROR, logger=ble_macos.__name__):
+        d.phone.say("subscribed many")
+        d.thread.join(5)
+
+    assert not d.thread.is_alive()
+    assert "bad subscribed line" in caplog.text and d.phone.closed()
 
 
 def test_refused_bluetooth_ends_setup_and_says_where_to_allow_it(device, caplog):
