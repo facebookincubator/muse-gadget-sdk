@@ -254,23 +254,58 @@ def _install_message(problems: list, account: Account) -> str:
 
 
 def _chain_changeable(path: str, uid: int, groups: set, leaf: bool = True) -> bool:
+    """Whether ``uid`` could change the entry ``path`` names: it, or a
+    directory above it, is the account's own; it is writable by the account;
+    or a directory above it is (a sticky one protects the entries that
+    aren't the account's). Below a directory the account can't search it
+    reaches nothing, so nothing there counts, but a file with other names."""
     path = "/" + os.path.normpath(path).lstrip("/")   # "//x" is "/x"
+    chain = []
     while True:
         try:
-            info = os.lstat(path)
+            chain.append((path, os.lstat(path)))
         except OSError:
             return True   # can't tell: count it
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    # From the root down, the first directory the account can't search.
+    reach = next((i for i in range(len(chain) - 1, 0, -1)
+                  if not _searchable(*chain[i], uid, groups)), 0)
+    for i, (path, info) in enumerate(chain):
+        if i < reach and not (i == 0 and stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+            continue
         if info.st_uid == uid:
             return True
         writable = bool(info.st_mode & stat.S_IWOTH) or (
             bool(info.st_mode & stat.S_IWGRP) and info.st_gid in groups)
-        if writable and not stat.S_ISLNK(info.st_mode) and (leaf or not info.st_mode & stat.S_ISVTX):
+        if writable and not stat.S_ISLNK(info.st_mode) and (
+                (i == 0 and leaf) or not info.st_mode & stat.S_ISVTX):
             return True
-        parent = os.path.dirname(path)
-        if parent == path:
-            return False
-        leaf = False
-        path = parent
+    return False
+
+
+def _searchable(path: str, info, uid: int, groups: set) -> bool:
+    """Whether ``uid`` may look names up in ``path`` (anything but a
+    directory, or an access ACL that may grant more than the mode bits,
+    counts as yes)."""
+    if uid == 0 or not stat.S_ISDIR(info.st_mode):
+        return True
+    if info.st_uid == uid:
+        bit = stat.S_IXUSR
+    elif info.st_gid in groups:
+        bit = stat.S_IXGRP
+    else:
+        bit = stat.S_IXOTH
+    if info.st_mode & bit:
+        return True
+    listxattr = getattr(os, "listxattr", None)
+    try:
+        return listxattr is None or "system.posix_acl_access" in listxattr(
+            path, follow_symlinks=False)
+    except OSError:
+        return True
 
 
 class AccountEvaluator:

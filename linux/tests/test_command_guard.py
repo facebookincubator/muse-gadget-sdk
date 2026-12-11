@@ -58,6 +58,20 @@ def root_service(monkeypatch):
 
 
 @pytest.fixture
+def open_tmp():
+    # A directory other accounts can reach (pytest's own base is 0700): the
+    # install check counts only what the command account can get to.
+    import pathlib
+    import shutil
+    import tempfile
+
+    path = pathlib.Path(tempfile.mkdtemp(prefix="guard-test-"))
+    path.chmod(0o755)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
 def guard(tmp_path):
     home = tmp_path / "pi"
     home.mkdir()
@@ -226,6 +240,20 @@ def test_layer1_allows(lpol, home):
 def test_a_write_over_a_home_link_replaces_only_the_link(lpol, home):
     (home / "motd").symlink_to("/etc/motd")
     assert layer1(lpol, "file.write", {"path": f"{home}/motd", "data_b64": "eA=="}) == "allow"
+
+
+def test_a_write_spelled_outside_the_home_is_not_allowed_by_where_it_leads(tmp_path):
+    # Another account's link could point elsewhere by the time the write runs.
+    home = tmp_path / "pi"
+    (home / "decoy").mkdir(parents=True)
+    elsewhere = tmp_path / "tmp" / "cg"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "view").symlink_to(home / "decoy")
+    pol = policy_module.Policy.from_dict({}, home=str(home))
+    outside = {"path": str(elsewhere / "view" / "authorized_keys"), "data_b64": "eA=="}
+    assert layer1(pol, "file.write", outside) == "confirm"
+    inside = {"path": str(home / "decoy" / "authorized_keys"), "data_b64": "eA=="}
+    assert layer1(pol, "file.write", inside) == "allow"
 
 
 @pytest.mark.parametrize("shell", [
@@ -512,18 +540,18 @@ def test_a_service_not_run_as_root_skips_the_install_check_and_says_so(guard, mo
     assert "install check needs a root service" in caplog.text
 
 
-def test_the_install_check_follows_the_interpreter_as_launched(tmp_path, monkeypatch, root_service):
+def test_the_install_check_follows_the_interpreter_as_launched(open_tmp, monkeypatch, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
 
-    bin_dir = tmp_path / "venv" / "bin"
+    bin_dir = open_tmp / "venv" / "bin"
     bin_dir.mkdir(parents=True)
     alias = bin_dir / "python"
     alias.symlink_to(os.path.realpath(sys.executable))
     bin_dir.chmod(0o777)   # anyone could replace the alias
     monkeypatch.setattr(sys, "executable", str(alias))
-    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(open_tmp))
     assert str(alias) in install_problems(other)
 
 
@@ -562,7 +590,7 @@ def test_the_evaluator_runs_the_policy_it_started_with(lpol, home, tmp_path, mon
     assert decision.action == "block", decision
 
 
-def test_the_service_won_t_start_on_code_the_command_account_can_change(tmp_path, root_service):
+def test_the_service_won_t_start_on_code_the_command_account_can_change(open_tmp, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
@@ -572,8 +600,8 @@ def test_the_service_won_t_start_on_code_the_command_account_can_change(tmp_path
     assert install_problems(mine)
     # For an account that owns nothing here and is in no group of ours,
     # only what it could really write counts.
-    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
-    open_policy = tmp_path / "policy.json"
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(open_tmp))
+    open_policy = open_tmp / "policy.json"
     open_policy.write_text("{}")
     open_policy.chmod(0o666)
     assert str(open_policy) in install_problems(other, str(open_policy))
@@ -651,12 +679,12 @@ def test_a_write_by_a_system_path_that_links_into_the_home_is_blocked(home, tmp_
     assert layer1(pol, "file.write", {"path": f"{home}/settings/display.json", "data_b64": "eA=="}) == "allow"
 
 
-def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(tmp_path, root_service):
+def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appear(open_tmp, root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
 
-    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(tmp_path))
+    other = Account("nobody-guard-test", 2 ** 31 - 7, 2 ** 31 - 7, str(open_tmp))
     # No policy file, in a directory that account can't change: the built-in
     # policy is in use, and nothing can put a file there.
     assert "/etc/musegadget-guard-test/missing/policy.json" not in install_problems(
@@ -664,7 +692,7 @@ def test_an_install_on_the_built_in_policy_is_checked_where_a_policy_could_appea
     assert not [p for p in install_problems(other, "/etc/musegadget-guard-test/missing/policy.json")
                 if p.startswith("/etc")]
     # One where it could make the file.
-    drop = tmp_path / "drop"
+    drop = open_tmp / "drop"
     drop.mkdir()
     drop.chmod(0o777)
     assert str(drop / "policy.json") in install_problems(other, str(drop / "policy.json"))
@@ -682,16 +710,16 @@ def _guarded_as_nobody(guard, monkeypatch):
 
 
 @pytest.mark.parametrize("through", ["a link", "a linked directory"])
-def test_a_policy_named_through_an_entry_the_account_can_replace_won_t_start(tmp_path, monkeypatch,
+def test_a_policy_named_through_an_entry_the_account_can_replace_won_t_start(open_tmp, monkeypatch,
                                                                            through):
     from command_guard.guard import build_guard
 
-    home = tmp_path / "pi"
+    home = open_tmp / "pi"
     home.mkdir()
-    kept = tmp_path / "kept"
+    kept = open_tmp / "kept"
     kept.mkdir()
     (kept / "policy.json").write_text("{}")
-    drop = tmp_path / "drop"
+    drop = open_tmp / "drop"
     drop.mkdir()
     drop.chmod(0o777)   # the account can delete or replace what's in here
     (drop / "policy.json").symlink_to(kept / "policy.json")
@@ -710,7 +738,7 @@ def test_a_policy_named_through_an_entry_the_account_can_replace_won_t_start(tmp
 
     nobody = Account("nobody-guard-test", _NOBODY, _NOBODY, str(home))
     assert not [p for p in install_problems(nobody, str(kept / "policy.json"))
-                if p.startswith(str(tmp_path))]
+                if p.startswith(str(open_tmp))]
 
 
 @pytest.mark.parametrize("gone", ["a missing file", "a link to a deleted file"])
@@ -747,57 +775,84 @@ def test_with_no_policy_configured_the_built_in_policy_runs(tmp_path, monkeypatc
     assert guard.policy == policy_module.Policy.from_dict({}, home=str(tmp_path))
 
 
-def test_the_install_check_follows_each_link_the_interpreter_goes_through(tmp_path, monkeypatch,
+def test_the_install_check_follows_each_link_the_interpreter_goes_through(open_tmp, monkeypatch,
                                                                          root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
 
-    kept = tmp_path / "kept" / "bin"
+    kept = open_tmp / "kept" / "bin"
     kept.mkdir(parents=True)
-    drop = tmp_path / "drop"
+    drop = open_tmp / "drop"
     drop.mkdir()
     drop.chmod(0o777)   # the account can replace the link in here
     (drop / "python").symlink_to(os.path.realpath(sys.executable))
     (kept / "python").symlink_to(drop / "python")
     monkeypatch.setattr(sys, "executable", str(kept / "python"))
-    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(open_tmp))
     assert str(kept / "python") in install_problems(other)
 
 
-def test_the_install_check_enters_a_linked_package_directory(tmp_path, monkeypatch, root_service):
+def test_the_install_check_enters_a_linked_package_directory(open_tmp, monkeypatch, root_service):
     from musegadget.executor import Account
 
     from command_guard import service as service_module
 
-    tree = tmp_path / "examples" / "command_guard"
+    tree = open_tmp / "examples" / "command_guard"
     tree.mkdir(parents=True)
     monkeypatch.setattr(service_module, "__file__", str(tree / "service.py"))
-    elsewhere = tmp_path / "elsewhere"
+    elsewhere = open_tmp / "elsewhere"
     elsewhere.mkdir()
     module = elsewhere / "helpers.py"
     module.write_text("")
     module.chmod(0o666)   # the account could rewrite it
     (tree / "helpers").symlink_to(elsewhere)
     (elsewhere / "back").symlink_to(tree)   # a loop ends
-    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(open_tmp))
     assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
 
 
-def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(tmp_path,
+def test_the_install_check_skips_what_the_account_can_t_reach(open_tmp, root_service):
+    from musegadget.executor import Account
+
+    from command_guard.service import install_problems
+
+    closed = open_tmp / "closed"
+    closed.mkdir()
+    policy = closed / "policy.json"
+    policy.write_text("{}")
+    policy.chmod(0o664)
+    group = policy.stat().st_gid
+    # The account is in the policy's group, which may write it, but the
+    # directory lets that group (and others) look nothing up in it.
+    member = Account("nobody-guard-test", _NOBODY, group, str(open_tmp))
+    closed.chmod(0o700)
+    assert str(policy) not in install_problems(member, str(policy))
+    # Searchable by the group: the account reaches the file and can write it.
+    closed.chmod(0o750)
+    assert str(policy) in install_problems(member, str(policy))
+    # A second name where the account can reach it counts too.
+    closed.chmod(0o700)
+    reachable = open_tmp / "open"
+    reachable.mkdir()
+    os.link(policy, reachable / "policy.json")
+    assert str(policy) in install_problems(member, str(policy))
+
+
+def test_the_install_check_counts_a_directory_the_policy_path_leaves_with_dotdot(open_tmp,
                                                                                  root_service):
     from musegadget.executor import Account
 
     from command_guard.service import install_problems
 
-    kept = tmp_path / "kept"
+    kept = open_tmp / "kept"
     kept.mkdir()
     (kept / "policy.json").write_text("{}")
-    staging = tmp_path / "staging"
+    staging = open_tmp / "staging"
     staging.mkdir()
     (staging / "slot").mkdir()
     staging.chmod(0o777)   # the account could swap "slot" for a link
-    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(tmp_path))
+    other = Account("nobody-guard-test", _NOBODY, _NOBODY, str(open_tmp))
     through = str(staging / "slot" / ".." / ".." / "kept" / "policy.json")
     assert through in install_problems(other, through)
     # A sticky directory keeps the entries that aren't the account's.
