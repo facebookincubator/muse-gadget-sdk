@@ -1614,17 +1614,25 @@ static uint32_t align8(uint32_t n) { return (n + 7u) & ~7u; }
 static uint32_t state_size(const mg_smp_env_t *e) { return align8(sizeof(mg_smp_t)) + align8(e->cfg->be_scratch); }
 static uint32_t bufs_size(const mg_smp_env_t *e) { return (uint32_t)e->cfg->rx_slots * e->cfg->slot_size; }
 
+/* A port's build (no MG_NO_PORT) can't leave the update checks out by leaving may_change NULL (VENDORED.md, local
+ * changes); the host tests' servers build with MG_NO_PORT and set it only where they test it. */
+#if defined(MG_NO_PORT)
+#define MG_SMP_NEED_MAY_CHANGE 0
+#else
+#define MG_SMP_NEED_MAY_CHANGE 1
+#endif
+
 int mg_smp_check(const mg_smp_env_t *env)
 {
 #if MG_SMP_TRUSTED_CFG
-    return env ? MG_SMP_EOK : MG_SMP_EINVAL;
+    return env && !(MG_SMP_NEED_MAY_CHANGE && (!env->pf || !env->pf->may_change)) ? MG_SMP_EOK : MG_SMP_EINVAL;
 #else
     const mg_smp_config_t *cfg = env ? env->cfg : 0;
     const mg_smp_platform_t *pf = env ? env->pf : 0;
     const mg_smp_backend_t *be = env ? env->be : 0;
     if (!cfg || !pf || !be || cfg->slot_size < MG_SMP_MIN_SLOT || !cfg->rx_slots || cfg->rx_slots > MG_SMP_MAX_SLOTS ||
         cfg->buf_size > cfg->slot_size || (cfg->buf_size && cfg->buf_size < 64) || (cfg->max_writes && !pf->mtu) ||
-        !pf->send || !pf->mem_get ||
+        (MG_SMP_NEED_MAY_CHANGE && !pf->may_change) || !pf->send || !pf->mem_get ||
         !pf->mem_put || !pf->record_get || !pf->record_put || !pf->running_id || !pf->reset || !be->begin ||
         !be->write || !be->finish || !be->commit || !be->abort ||
         ((be->flags & MG_SMP_BE_CAN_REVERT) && (!MG_SMP_REVERT || !pf->boot_healthy || !be->confirm)) ||

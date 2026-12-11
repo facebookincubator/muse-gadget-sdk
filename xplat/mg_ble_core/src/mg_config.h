@@ -35,6 +35,10 @@
 #if !defined(MG_PORT) && !defined(MG_NO_PORT)
 #error "mg_port.h not found: see xplat/mg_ble_core/README.md, Porting"
 #endif
+/* MG_NO_PORT also lifts the gate checks (mg_proto_init): never beside a port. */
+#if defined(MG_PORT) && defined(MG_NO_PORT)
+#error "MG_NO_PORT is for builds with no mg_port.h (the host tests' fakes)"
+#endif
 
 /* A BLE-only gadget: no Wi-Fi path to route to. */
 #ifndef MG_STANDALONE

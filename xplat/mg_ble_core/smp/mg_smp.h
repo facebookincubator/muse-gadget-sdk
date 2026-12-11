@@ -77,7 +77,8 @@ extern "C" {
                                    pf->log is never called */
 #endif
 #ifndef MG_SMP_TRUSTED_CFG
-#define MG_SMP_TRUSTED_CFG 0    /* 1: mg_smp_check only rejects a NULL env: for a
+#define MG_SMP_TRUSTED_CFG 0    /* 1: mg_smp_check only rejects a NULL env (and,
+                                   without MG_NO_PORT, a NULL may_change): for a
                                    port whose const config, platform and backend
                                    tables are covered by its own host tests */
 #endif
@@ -157,8 +158,9 @@ typedef struct mg_smp_env {
  * reset is remembered in the pointer itself, with nothing allocated.
  */
 
-/* Checks the env (sizes, mandatory hooks): MG_SMP_EOK or MG_SMP_EINVAL. No
- * memory, no I/O. Optional: every allocation checks it too. */
+/* Checks the env (sizes, mandatory hooks, and may_change unless the build
+ * defines MG_NO_PORT): MG_SMP_EOK or MG_SMP_EINVAL. No memory, no I/O.
+ * Optional: every allocation checks it too. */
 int mg_smp_check(const mg_smp_env_t *env);
 
 /* One ATT write on the SMP characteristic: a whole request, part of one, or

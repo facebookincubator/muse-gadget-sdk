@@ -33,6 +33,9 @@
 #if !defined(MG_PORT) && !defined(MG_NO_PORT)
 #error "mg_port.h not found: see xplat/mg_ble_core/README.md, Porting"
 #endif
+#if defined(MG_PORT) && defined(MG_NO_PORT)
+#error "MG_NO_PORT is for builds with no mg_port.h (the host tests' fakes)"
+#endif
 
 #ifdef __cplusplus
 extern "C" {

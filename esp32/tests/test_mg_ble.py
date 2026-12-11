@@ -641,13 +641,37 @@ class MgBleTest(unittest.TestCase):
                 extra=[*sanitizer_flags(), "-g"], vendor=srcs)
             self.assertIn("PASS no over-read", out)
 
+    def test_a_port_that_leaves_a_gate_hook_out_is_refused(self) -> None:
+        # mg_gates_harness on the BLE core's host port: a config without the token proof's hooks, or with press_gate
+        # and no mono_ms, is refused (mg_proto_init), answers no client and closes every gate it exports, and an SMP
+        # env without may_change fails mg_smp_check, MG_SMP_TRUSTED_CFG too. (Every other host test builds with
+        # MG_NO_PORT and partial hooks: they show that escape still runs.)
+        for trusted in (False, True):
+            with self.subTest(trusted=trusted), tempfile.TemporaryDirectory(prefix="mg-gen-") as gen:
+                proof_vectors_header(Path(gen))
+                srcs, defs, incs = codec_build(False)
+                defs = [d for d in defs if d != "MG_NO_PORT"]
+                incs = [CORE / "tests/host", *incs]
+                if trusted:
+                    defs = [*defs, "MG_SMP_TRUSTED_CFG=1"]
+                out = compile_and_run(
+                    self,
+                    [ROOT / "tests/mg_gates_harness.c", CORE / "src/mg_proto.c", CORE / "src/mg_session.c",
+                     CORE / "src/mg_ui.c", CORE / "src/mg_queue.c", CORE / "src/mg_route.c", CORE / "src/mg_codec.c",
+                     CORE / "src/mg_play.c", CORE / "src/mg_resample.c", CORE / "smp/mg_smp.c",
+                     CORE / "smp/mg_smp_sha256.c", ROOT.parent / "xplat/muse_vstream/src/muse_vstream.c",
+                     ROOT / "tests/mg_token_proof_ref.c"],
+                    defs, [Path(gen), MG, MG / "include", CORE / "src", CORE / "include", CORE / "smp",
+                           ROOT.parent / "xplat/muse_vstream/include", PROTOCOLS, *incs], vendor=srcs)
+                self.assertIn("PASS gates (trusted SMP config)" if trusted else "PASS gates\n", out)
+
     def test_output_proof_wiring(self) -> None:
         # The output proof's gate is on in every firmware build (mg_ble sets
         # cfg.output_proof outside any #if or proof-key condition, before the proto's init), so
         # no release image differs from a bench one; the harness covers the protocol side.
         ble = (MG / "mg_ble.c").read_text()
         init = ble[ble.index("mg_proto_config_t cfg = {"):]
-        init = init[:init.index("mg_proto_init(&s_proto, &cfg, &ops, &settings);")]
+        init = init[:init.index("mg_proto_init(&s_proto, &cfg, &ops, &settings)")]
         at = init.index("cfg.output_proof = true;")
         self.assertEqual(init[:at].count("#if") - init[:at].count("#endif"), 0, "set under an #if")
         line_start = init.rfind("\n", 0, at) + 1

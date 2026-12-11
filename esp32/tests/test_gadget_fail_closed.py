@@ -173,7 +173,7 @@ class NoSecondProtoInit(unittest.TestCase):
         # With no memory for the player, mg_ble_init() called mg_proto_init() again, wiping what the first
         # allocated (the credentials session) while the worker ran on it.
         ble = (MG / "mg_ble.c").read_text()
-        self.assertEqual(ble.count("mg_proto_init(&s_proto, &cfg, &ops, &settings);"), 1)
+        self.assertEqual(ble.count("mg_proto_init(&s_proto, &cfg, &ops, &settings)"), 1)
         fb = ble[ble.index('ESP_LOGE(TAG, "no memory for the player");'):]
         fb = fb[:fb.index("\n    }\n")]
         self.assertIn("mg_lock();\n        mg_proto_drop_play(&s_proto);\n        mg_unlock();", fb)

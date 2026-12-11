@@ -70,7 +70,7 @@ this note and the hashes below. `esp32/tests/test_mg_smp.py` runs the ESP32 conf
 
 ## Local changes
 
-Two local changes, until a release of the core carries them:
+Three local changes, until a release of the core carries them:
 
 - `mg_smp.c` `h_upload`: a request the `may_change`/`may_upload` hooks allowed marks the transfer as this
   connection's (`F_XAUTH`, after which its chunks, the state write and the reset ask no hook) only once the core
@@ -85,6 +85,11 @@ Two local changes, until a release of the core carries them:
   such a request differently; the front now refuses the same requests (rc 11 on a link that needs the press), as
   Zephyr's gate does (`zephyr/src/mg_ota_policy.h` `mg_upd_parse`). Carry this into the smp-v12.1 re-vendor unless
   that release refuses the same requests.
+- `mg_smp.c` `mg_smp_check`: an env whose platform leaves `may_change` NULL is `MG_SMP_EINVAL` unless the build
+  defines `MG_NO_PORT` (the host tests' servers), `MG_SMP_TRUSTED_CFG` builds included, so a port can't leave every
+  update change unchecked by leaving the hook out (`mg_smp_backend.h` and `mg_smp.h` say so); smp-v11 took a NULL
+  `may_change` as everything allowed.
+  `esp32/components/muse_gadget_ble/mg_ble.c` sets it.
 
 The smuggling fix here is a local change until the smp-v12.1 re-vendor: the core's smp-v12.1 release fixes
 the same reports in the core itself (it carries only the upload an allowed request starts, and never parses the rest

@@ -119,6 +119,7 @@ class Server:
             sanitize = sanitizer_flags()
             r = subprocess.run([*cc(), "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", *sanitize,
                                 "-DMG_SMP_TEST_HOOKS",
+                                "-DMG_NO_PORT",   # a test server: may_change only where it tests it (mg_smp_check)
                                 "-I", str(ROOT / "tests" / "smp_esp_fakes"), "-I", str(MG), "-I", str(SMP),
                                 "-I", str(ROOT / "components" / "muse_image_id" / "include"),
                                 "-I", str(ROOT / "components" / "muse_restart" / "include"),

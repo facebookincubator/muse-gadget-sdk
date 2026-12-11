@@ -73,9 +73,10 @@ A platform supplies:
   [`tests/host/mg_port.h`](tests/host/mg_port.h) is the smallest port, and
   `esp32/components/muse_gadget_ble/port/mg_port.h` the ESP-IDF one.
 - **A BLE layer**: the services in `mgcommands.h`; one `mg_proto_t`, set up
-  once with `mg_proto_init()` (it allocates state it never frees) and reused
-  for every connection, `mg_proto_connect()` when a client's link comes up
-  and `mg_proto_disconnect()` when it ends, as `mg_ble.c` does; its
+  once with `mg_proto_init()` (it allocates state it never frees; on false,
+  below, the layer starts nothing) and reused for every connection,
+  `mg_proto_connect()` when a client's link comes up and
+  `mg_proto_disconnect()` when it ends, as `mg_ble.c` does; its
   `mg_proto_ops_t` with both its clocks: `now_ms`, milliseconds in 32 bits
   (wrapping), which the core's timers read (the held turn's move to the clip
   queue, the output's staleness, the proof's answer time, the call's tail and
@@ -98,9 +99,17 @@ A platform supplies:
   libopus's CELT layer for Opus) and [`xplat/muse_vstream`](../muse_vstream)
   for video.
 
-Left zeroed, the core's config, ops and SMP platform keep the proof, press
-and update gates off, as the host tests run them. A shipped build sets, as
-`esp32/components/muse_gadget_ble/mg_ble.c` does:
+A port's build can't leave a gate open by leaving its hook out:
+`mg_proto_init()` returns false without the token proof's hooks
+(`proof_key`, `proof_clear`, `set_up`, `random`) or with `press_gate` on and
+no `mono_ms` (`mg_proto_config_gap()` says which, for the platform's log), and
+the refused `mg_proto_t` takes no connection and answers no from every gate;
+`mg_smp_check()` fails an env without `may_change`, `MG_SMP_TRUSTED_CFG`
+builds too. Only a build that defines `MG_NO_PORT` (the host tests) may leave
+them out, which keeps the proof, press and update gates off; one that defines
+it beside a port's `mg_port.h` stops with an `#error`.
+
+A shipped build sets, as `esp32/components/muse_gadget_ble/mg_ble.c` does:
 
 - `mg_proto_config_t`'s `output_proof`, `press_gate` and `proof_inputs`
   true;
