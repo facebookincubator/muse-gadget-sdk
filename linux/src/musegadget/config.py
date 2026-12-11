@@ -271,8 +271,9 @@ def pairing_fingerprint(pairing: dict) -> str:
 def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
     """The saved pairing as every reader takes it: (VALID, the pairing); (GONE, None) when it is confirmed
     absent; (REJECTED, the record) when the Muse removed or revoked it and its cleanup hasn't gone through
-    (its mark matches); (INVALID, the record) for one the service doesn't use (pairing_problem()); (UNCLEAR,
-    the record or None) when it can't be told: a failed read, a partial write, a mark that can't be read.
+    (its mark matches); (INVALID, the record) for one the service doesn't use (pairing_problem()), or (INVALID,
+    None) for content that was read but isn't a JSON object (empty, partial); (UNCLEAR, the record or None)
+    when it can't be told: a failed read, a mark that can't be read.
     Only REJECTED is reason to remove anything. The mark is read first: cleanup removes the pairing before
     it, and a new pairing is saved before it goes, so a matching mark is never missed."""
     directory = directory or state_dir()
@@ -281,14 +282,19 @@ def pairing_state(directory: Path | None = None) -> tuple[str, dict | None]:
         pairing = load_json(PAIRING_FILE, directory)
     except OSError:
         return UNCLEAR, None
-    if pairing is None:
+    if pairing is None:   # gone, unreadable, or not a record: told apart by reading it as it is
         try:
-            os.stat(directory / PAIRING_FILE)
+            raw = (directory / PAIRING_FILE).read_bytes()
         except FileNotFoundError:
             return GONE, None
         except OSError:
-            pass
-        return UNCLEAR, None
+            return UNCLEAR, None
+        try:
+            record = json.loads(raw)
+        except ValueError:   # empty, partial, not UTF-8
+            return INVALID, None
+        # A record after all: the first read failed, so what it holds can't be told.
+        return (UNCLEAR if isinstance(record, dict) else INVALID), None
     if mark is None:
         return UNCLEAR, pairing
     if mark == pairing_fingerprint(pairing):

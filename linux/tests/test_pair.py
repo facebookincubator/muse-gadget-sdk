@@ -249,3 +249,22 @@ def test_plain_pair_leaves_a_pairing_whose_removal_mark_can_t_be_read(state, mon
     assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
     assert config.load_json(config.PAIRING_FILE) == pairing
     assert config.load_json("owner-notes.json") == {"kept": True}
+
+
+def test_plain_pair_leaves_a_pairing_it_couldn_t_read_for_a_moment(state, monkeypatch):
+    (state / config.OWNED_MARK_FILE).touch()
+    pairing = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
+    config.save_json(config.PAIRING_FILE, pairing)
+    config.save_json("owner-notes.json", {"kept": True})
+    real_load, denied = config.load_json, []
+
+    def once_denied(name, *args, **kwargs):   # a transient EACCES
+        if name == config.PAIRING_FILE and not denied:
+            denied.append(True)
+            raise PermissionError(13, "Permission denied")
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", once_denied)
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    assert pair(on_open=lambda window: None, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
+    assert config.load_json(config.PAIRING_FILE) == pairing
+    assert config.load_json("owner-notes.json") == {"kept": True}

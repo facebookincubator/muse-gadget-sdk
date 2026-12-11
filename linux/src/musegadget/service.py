@@ -87,10 +87,17 @@ GONE, VALID, INVALID, UNCLEAR, REJECTED = (config.GONE, config.VALID, config.INV
                                            config.REJECTED)
 
 
+def _pairing_state() -> tuple[str, dict | None]:
+    """config.pairing_state(), with content that isn't a record (a partial
+    write) taken as can't tell: read again, nothing changed."""
+    state, pairing = config.pairing_state()
+    return (UNCLEAR, None) if state == INVALID and pairing is None else (state, pairing)
+
+
 def _still(pairing: dict) -> bool:
     """Whether the saved pairing is still this one; an unclear read counts as
     unchanged, and it is read again after the wait."""
-    state, current = config.pairing_state()
+    state, current = _pairing_state()
     return state == UNCLEAR or current == pairing
 
 
@@ -179,7 +186,7 @@ class Service:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
-            state, pairing = config.pairing_state()
+            state, pairing = _pairing_state()
             # Another owner only when the pairing is gone or a valid one names
             # another: an unclear read changes nothing.
             if state in (GONE, VALID) and pairing != self._pairing_seen:
@@ -325,7 +332,7 @@ class Service:
             return True
         try:
             with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
-                state, pairing = config.pairing_state()
+                state, pairing = _pairing_state()
                 seen = self._pairing_seen
         except OSError:   # held elsewhere: can't tell now, refused to be sent again
             return False
@@ -338,7 +345,7 @@ class Service:
 
     def _save_rotated(self, pairing: dict, rotated: dict) -> bool:
         with config.owner_lock():
-            state, current = config.pairing_state()
+            state, current = _pairing_state()
             if state != VALID or current != pairing:
                 return False
             config.save_json(config.PAIRING_FILE, rotated)

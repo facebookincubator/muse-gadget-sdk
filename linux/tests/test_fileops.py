@@ -1313,6 +1313,41 @@ def test_composed_and_decomposed_new_names_on_a_non_normalizing_folding_director
     assert result[fileops.ALIASES] == []
 
 
+def test_a_staging_directory_that_can_t_be_looked_at_once_made_isn_t_left_behind(tmp_path, monkeypatch):
+    drop = shared(tmp_path / "drop")
+    real_mkdir, real_fstat, made = os.mkdir, os.fstat, []
+
+    def mkdir(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        made.append(True)
+
+    def fstat(fd):   # an EIO on the directory just made
+        info = real_fstat(fd)
+        if made and stat.S_ISDIR(info.st_mode):
+            made.clear()
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return info
+    monkeypatch.setattr(fileops.os, "mkdir", mkdir)
+    monkeypatch.setattr(fileops.os, "fstat", fstat)
+    with pytest.raises(OSError):
+        fileops.write(request_for(drop / "new"))
+    assert not leftovers(drop)
+
+
+def test_overwriting_a_path_that_is_a_directory_never_gives_the_file_its_mode(tmp_path, monkeypatch, umask022):
+    (tmp_path / "target").mkdir(mode=0o755)
+    os.chmod(tmp_path / "target", 0o755)
+    real_fchmod, modes = os.fchmod, []
+
+    def fchmod(fd, mode):
+        modes.append(mode)
+        return real_fchmod(fd, mode)
+    monkeypatch.setattr(fileops.os, "fchmod", fchmod)
+    with pytest.raises(OSError):
+        fileops.write(request_for(tmp_path / "target", overwrite=True))
+    assert 0o755 not in modes
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

@@ -418,6 +418,10 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
     good = {"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, "node_id": "gadget-abcdef"}
     (state / "rejected.json").write_text(json.dumps({"pairing": config.pairing_fingerprint(good)}))
     assert "musegadget pair --force" in pair(json.dumps(good))   # ... where the Muse removed this one
+    # The service removes the rejected pairing between the installer's look and its read: paired as new.
+    python.write_text(f'#!/bin/sh\nrm -f "{state / "pairing.json"}"\nexec "{sys.executable}" "$@"\n')
+    output = pair(json.dumps(good))
+    assert "Skipping pairing" in output and "--force" not in output
     python.write_text('#!/bin/sh\nexit 1\n')   # the check itself fails
     output = pair('{' + tokens + '}')
     assert "couldn't check the saved pairing" in output and "--force" not in output

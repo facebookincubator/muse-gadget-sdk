@@ -234,15 +234,18 @@ def _start(parent: int, info, name: str) -> tuple:
             raise FileOpError(f"the target directory is shared and its default ACL couldn't be read "
                               f"({type(exc).__name__})") from None
         os.mkdir(name, 0o700, dir_fd=parent)
+        directory = -1
         try:
             directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-        except OSError:   # can't be opened (a default ACL without read for its owner): removed if ours
+            made, sub = os.fstat(directory), name
+        except OSError:   # can't be opened (a default ACL without read for its owner) or looked at: removed if ours
+            if directory >= 0:
+                os.close(directory)
             with contextlib.suppress(OSError):
                 found = os.stat(name, dir_fd=parent, follow_symlinks=False)
                 if stat.S_ISDIR(found.st_mode) and found.st_uid == os.geteuid():
                     _rmdir(parent, name, _identity(found))
             raise
-        made, sub = os.fstat(directory), name
         setgid = info.st_mode & stat.S_ISGID
         group = info.st_gid if setgid else os.getegid()
         try:
@@ -644,7 +647,9 @@ def _mode(request: dict, parent: int, tail: str) -> int:
     mode = 0o644 & ~umask
     if request.get("overwrite", True):   # without overwrite, nothing is there to keep
         try:
-            mode = stat.S_IMODE(os.stat(tail, dir_fd=parent).st_mode) & 0o777
+            replaced = os.stat(tail, dir_fd=parent)
+            if stat.S_ISREG(replaced.st_mode):   # a directory's bits aren't a file's
+                mode = stat.S_IMODE(replaced.st_mode) & 0o777
         except OSError as exc:
             if exc.errno in _MAY_PASS:
                 raise
