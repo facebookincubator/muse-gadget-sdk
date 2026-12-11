@@ -183,19 +183,26 @@ def signature_at(image: bytes) -> int:
 
 
 def signature_problem(image: bytes) -> str | None:
-    """None if whole Secure Boot V2 signature blocks (RSA, as the ESP32-S3 signs)
-    follow the app image: the first, and any other the sector holds, each with magic
-    0xE7, version 2, the SHA-256 of everything before the sector and its CRC; unused
-    ones erased. This checks the blocks are all there, not the signatures, which take
-    the unit's key (it may trust any one of them); NO_SIGNATURE if there are none."""
+    """None if a whole Secure Boot V2 signature sector (RSA, as the ESP32-S3 signs)
+    follows the app image: all 4 KB of it, its first block and any other it holds each
+    with magic 0xE7, version 2, the SHA-256 of everything before the sector and its CRC,
+    unused ones erased. This checks the blocks are all there, not the signatures, which
+    take the unit's key (it may trust any one of them); NO_SIGNATURE if the sector is
+    erased or absent."""
     at = signature_at(image)
+    blocks = [image[at + n * SIGNATURE_BLOCK:at + (n + 1) * SIGNATURE_BLOCK] for n in range(SIGNATURE_BLOCKS)]
+    if not any(block.strip(b"\xff") for block in blocks):
+        return NO_SIGNATURE
+    if not blocks[0].strip(b"\xff"):
+        return "its first signature block is erased, but not the rest of its signature sector"
+    # The signer writes the whole sector: one cut short may have lost a later key's block.
+    if len(image) < at + SIGNATURE_ALIGN:
+        return (f"its signature blocks are cut short ({len(image) - at} of the {SIGNATURE_ALIGN} bytes "
+                "of their sector)")
     digest = hashlib.sha256(image[:at]).digest()
-    for n in range(SIGNATURE_BLOCKS):
-        block = image[at + n * SIGNATURE_BLOCK:at + (n + 1) * SIGNATURE_BLOCK]
+    for n, block in enumerate(blocks):
         which = "its signature block" if n == 0 else f"its signature block {n + 1}"
         if not block.strip(b"\xff"):
-            if n == 0:
-                return NO_SIGNATURE
             continue   # an unused one
         if len(block) < SIGNATURE_BLOCK:
             return f"{which} is cut short ({len(block)} of {SIGNATURE_BLOCK} bytes)"
@@ -385,12 +392,12 @@ class Unit:
 
     def read_image(self, offset: int, what: str) -> bytes:
         """The app image at offset, read whole as its segment headers say, with its
-        signature block (at most ota_1's size; image_problem says if it is cut short)."""
+        signature sector (at most ota_1's size; image_problem says if it is cut short)."""
         image = self.read(offset, HEADER_SIZE, what)
         while (end := image_length(image)) > len(image) and len(image) < APP_SIZE:
             image += self.read(offset + len(image), min(end, APP_SIZE) - len(image), what)
         if image_length(image) <= len(image):
-            end = min(signature_at(image) + SIGNATURE_BLOCKS * SIGNATURE_BLOCK, APP_SIZE)
+            end = min(signature_at(image) + SIGNATURE_ALIGN, APP_SIZE)
             if end > len(image):
                 image += self.read(offset + len(image), end - len(image), what)
         return image

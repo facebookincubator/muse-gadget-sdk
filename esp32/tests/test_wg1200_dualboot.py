@@ -754,6 +754,9 @@ class Wg1200DualbootTest(unittest.TestCase):
             "an image whose SHA-256 doesn't match": (partition_table(DUAL_BOOT), sign(app_image("muse-gadget")[:-1] + b"\0")),
             "an image without its signature block": (partition_table(DUAL_BOOT), app_image("muse-gadget")),
             "an image whose signature block is cut": (partition_table(DUAL_BOOT), muse_image()[:-0x1000 + 600]),
+            # A file cut right after its first key's block: a unit may trust only the second key.
+            "a two-key image cut between its blocks": (partition_table(DUAL_BOOT),
+                                                       sign(app_image("muse-gadget"), keys=2)[:-0x1000 + 1216]),
             "another image's signature block": (partition_table(DUAL_BOOT),
                                                 app_image("muse-gadget", b"v2").ljust(0x1000, b"\xff")
                                                 + muse_image()[-0x1000:]),
