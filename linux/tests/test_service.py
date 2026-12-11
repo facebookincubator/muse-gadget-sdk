@@ -1256,6 +1256,44 @@ def test_a_pairing_that_can_t_be_read_refuses_the_write_and_keeps_it(tmp_path, m
     assert callback("file.write", chunk)["ok"] and (files / "f").read_bytes() == b"hihi"
 
 
+def test_a_pairing_that_can_t_be_read_at_reconnect_keeps_the_writes(tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    config.save_json(config.IDENTITY_FILE, {})
+    config.save_json(config.PAIRING_FILE, fresh_pairing())
+    files = tmp_path / "files"
+    files.mkdir()
+    account = Account.current()
+    executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load, denied, held = config.load_json, [], []
+
+    def once_unreadable(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and not denied:
+            denied.append(True)
+            raise PermissionError(13, "Permission denied")
+        return real_load(name, *args, **kwargs)
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+
+        async def session(vm, current):
+            held.append(dict(executor._uploads))   # read again, still running
+            service.stop()
+            return Outcome.STOPPED, 0.0
+
+        async def sleep(delay):
+            pass
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([{"vm_id": "v"}], 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        monkeypatch.setattr(config, "load_json", once_unreadable)
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert denied and held and held[0]
+
+
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):
     service, executor, files = _paired_service(tmp_path, monkeypatch)
     callback = service._bound_run_command(executor.generation)

@@ -171,7 +171,12 @@ class Service:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
-            pairing = config.load_json(config.PAIRING_FILE)
+            try:
+                pairing = config.load_json(config.PAIRING_FILE)
+            except OSError as exc:   # can't tell now: nothing changes, and it is read again
+                log.warning("couldn't read the pairing (%s); trying again", type(exc).__name__)
+                await self._sleep(UNPAIRED_POLL_S)
+                continue
             # Another owner only when the pairing is gone or a valid one names
             # another: a read that failed (an I/O error, a partial write) or
             # a record that isn't a pairing changes nothing.

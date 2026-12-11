@@ -838,6 +838,37 @@ def test_a_write_an_interrupted_final_chunk_left_behind_is_removed(tmp_path, ser
     assert not leftovers(drop)
 
 
+def test_a_failed_rename_whose_own_name_is_gone_can_t_be_told(tmp_path, monkeypatch):
+    target = tmp_path / "out"
+    target.write_bytes(b"old")
+
+    def gone_then_eio(src, dst, *args, src_dir_fd=None, **kwargs):
+        os.unlink(src, dir_fd=src_dir_fd)   # its own name taken away; the target untouched
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(fileops.os, "replace", gone_then_eio)
+    with pytest.raises(fileops.FileOpError, match="couldn't tell"):
+        fileops.write(request_for(target, overwrite=True))
+    assert target.read_bytes() == b"old"
+
+
+def test_a_name_left_after_the_link_is_handed_to_the_service(tmp_path, monkeypatch):
+    target = tmp_path / "new"
+    real_unlink = os.unlink
+    armed = [True]
+
+    def eio_once(path, *args, dir_fd=None, **kwargs):
+        if armed[0] and dir_fd is not None and str(path).startswith(".musegadget-"):
+            armed[0] = False
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(path, *args, dir_fd=dir_fd, **kwargs)
+    monkeypatch.setattr(fileops.os, "unlink", eio_once)
+    result = fileops.write(request_for(target))
+    assert result["complete"] and result[fileops.LEFT]
+    monkeypatch.setattr(fileops.os, "unlink", real_unlink)
+    fileops.drop({"path": str(target), fileops.UPLOAD: result[fileops.UPLOAD]})
+    assert not leftovers(tmp_path) and target.stat().st_nlink == 1
+
+
 def test_a_checksum_failure_discards_the_write(tmp_path, service):
     target = tmp_path / "new"
     service.send(request_for(target, final=False))

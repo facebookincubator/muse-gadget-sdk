@@ -64,6 +64,7 @@ MAX_CHUNK_BYTES = 64 * 1024
 UPLOAD = "_upload"   # the write's file between chunks, kept by the service: {"dir", "name", "file", "sub"}
 NAME = "_name"       # the name a first chunk makes its file (and subdirectory) under, chosen by the service
 PUBLISHED = "_published"   # in a failed result: the file was published before the error (UPLOAD says which)
+LEFT = "_left"       # in a completed result: the write's own name couldn't be removed; the service removes it
 RETRY = "_retry"     # in a result: nothing changed; the same chunk can be sent again
 NO_WRITE = "no write in progress; start at offset 0"
 
@@ -446,9 +447,14 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
                     os.fchmod(fd, 0o600)
                 raise
             raise FileOpError("publication couldn't be confirmed") from None
+    left = False
     if not request.get("overwrite", True):
-        with contextlib.suppress(OSError):   # the link left the write's own name too
+        try:   # the link left the write's own name too
             os.unlink(record["name"], dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left = True
     if mode != early:
         try:   # only while the target still is this file: a consumer may have moved it and set its own
             try:
@@ -460,9 +466,15 @@ def _write(request, path, tail, parent, directory, held, record, offset, data) -
         except OSError as exc:
             raise Published(f"published, but couldn't give it its mode ({type(exc).__name__})", record) from None
     if record["dir"]:
-        with contextlib.suppress(OSError):
+        try:
             _rmdir(parent, record["dir"], record["sub"])
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left = True
     result = {"path": path, "size": offset + len(data), "sha256": digest.hexdigest(), "complete": True}
+    if left:
+        result[LEFT] = True
     return {**result, UPLOAD: record} if not offset else result   # which file it was, for the service
 
 
@@ -566,27 +578,28 @@ def _publish_without_link(parent: int, directory: int, tail: str, name: str) -> 
 
 def _published(parent: int, directory: int, tail: str, name: str, fd: int, by_link: bool, error: int):
     """Whether a rename or link that reported an error published the write's
-    file anyway; None when that can't be told. Told by the file itself, not
-    only the target's name, which a consumer can move at once: a link left it
-    a second name; a rename took its own name."""
+    file anyway; None when that can't be told. Published only if the target
+    is the write's file; not published if the write's own name still is (its
+    only name, after a link); anything else can't be told."""
     try:
         info = os.fstat(fd)
+        try:
+            if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info):
+                return True
+        except FileNotFoundError:
+            pass
         if by_link:
-            try:
-                if _identity(os.stat(tail, dir_fd=parent, follow_symlinks=False)) == _identity(info):
-                    return True
-            except FileNotFoundError:
-                pass
             # Another link to the file (made, then moved by a consumer, or
             # someone's backup), or an I/O error that may hide a link already
             # taken away: can't tell. A full disk, quota or read-only file
             # system made nothing.
             return None if info.st_nlink > 1 or error == errno.EIO else False
         try:
-            named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if _identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) == _identity(info):
+                return False
         except FileNotFoundError:
-            return True
-        return False if _identity(named) == _identity(info) else None
+            pass
+        return None
     except OSError:
         return None
 

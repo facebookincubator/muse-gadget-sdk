@@ -642,3 +642,60 @@ def test_a_replacement_published_before_its_error_still_retires_the_old_write(ex
     assert not ex.run("file.write", chunk(target, b"NEW", final=True))["ok"]
     late = ex.run("file.write", chunk(target, b"ld", offset=1, final=True))
     assert not late["ok"] and target.read_bytes() == b"NEW"
+
+
+def test_a_one_chunk_replacement_that_died_unheard_retires_the_old_write(ex, tmp_path, monkeypatch):
+    import subprocess
+
+    target = tmp_path / "f"
+    assert ex.run("file.write", chunk(target, b"o"))["ok"]   # an older write, unfinished
+    real = ex.file_op
+
+    def died_unheard(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write" and params.get("final") and not params.get("offset"):
+            raise subprocess.TimeoutExpired("write", 60)   # published, then killed before its reply
+        return result
+    monkeypatch.setattr(ex, "file_op", died_unheard)
+    assert not ex.run("file.write", chunk(target, b"NEW", final=True))["ok"]
+    monkeypatch.setattr(ex, "file_op", real)
+    late = ex.run("file.write", chunk(target, b"ld", offset=1, final=True))
+    assert not late["ok"] and target.read_bytes() == b"NEW"
+
+
+def test_a_name_the_child_couldn_t_remove_after_publishing_is_removed(ex, tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    real = ex.file_op
+
+    def left_behind(op, params, *args, **kwargs):
+        result = real(op, params, *args, **kwargs)
+        if op == "write":   # its own name's unlink failed after the link: still there
+            payload = result["payload"]
+            os.link(target, tmp_path / payload[fileops.UPLOAD]["name"])
+            payload[fileops.LEFT] = True
+        return result
+    monkeypatch.setattr(ex, "file_op", left_behind)
+    assert ex.run("file.write", chunk(target, b"NEW", final=True, overwrite=False))["ok"]
+    removed(ex)
+    assert not leftovers(tmp_path) and target.stat().st_nlink == 1
+
+
+def test_a_first_chunk_waits_out_a_cleanup_backlog(ex, tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "_MAX_UPLOADS", 2)
+    real = ex.file_op
+    unhung = threading.Event()
+
+    def hung(op, params, *args, **kwargs):   # a hung mount: removals don't come back
+        if op == "drop":
+            unhung.wait(10)
+        return real(op, params, *args, **kwargs)
+    monkeypatch.setattr(ex, "file_op", hung)
+    for round_ in range(2):   # writes started and let go of, as restarts do
+        for n in range(2):
+            assert ex.run("file.write", chunk(tmp_path / f"f{round_}{n}"))["ok"]
+        ex.release()
+    refused = ex.run("file.write", chunk(tmp_path / "g"))
+    assert not refused["ok"] and "cleanup backlog" in refused["error"]
+    unhung.set()
+    removed(ex)
+    assert ex.run("file.write", chunk(tmp_path / "g"))["ok"]

@@ -390,6 +390,8 @@ class Executor:
             if current is None:
                 return error(fileops.NO_WRITE)
             request[fileops.UPLOAD] = current
+        elif self._drops.qsize() >= _MAX_UPLOADS:   # removals stalled (a hung mount): no more files for now
+            return error("cleanup backlog; send the chunk again")
         else:   # its name is chosen here, so a first chunk that fails unseen can still be removed
             request[fileops.NAME] = fileops.new_name()
         # Everything that can take time (the account's groups can come from a
@@ -405,6 +407,8 @@ class Executor:
                 self._let_go(key, current)   # stopped mid-chunk: its file can't be trusted
             elif first and not _never_started(exc):
                 self._drop_later([unknown])   # stopped before saying which file it made
+                if params.get("final"):
+                    self._retire(key, generation)
             raise
         if not isinstance(result, dict):
             return error("file operation failed")
@@ -414,8 +418,11 @@ class Executor:
         payload = result.get("payload")
         record = payload.pop(fileops.UPLOAD, None) if isinstance(payload, dict) else result.pop(fileops.UPLOAD, None)
         payload = payload if isinstance(payload, dict) else {}
+        left = payload.pop(fileops.LEFT, False)   # published, but its own name is still there
         if first and no_reply:
             self._drop_later([unknown])   # it died before cleaning up after itself; a refusal cleaned up
+            if params.get("final"):
+                self._retire(key, generation)
         if first and (result.get("ok") or published):
             gone = []
             with self._table:
@@ -436,13 +443,23 @@ class Executor:
                             gone.append(self._uploads.pop(next(iter(self._uploads))))
                 elif record is not None and payload.get("complete") is False:
                     gone.append({**record, "path": params["path"]})   # started before an owner change: nobody's
+            if left and record is not None:
+                gone.append({**record, "path": params["path"]})
             self._drop_later(gone)
         elif not first and not retry and (params.get("final") or not result.get("ok")):
             # Published, or over: the child removed its file, or, if it died
             # without a word, the removal makes sure. Refused before writing
             # (a wrong offset, bad data): it can be sent again.
-            self._let_go(key, current, drop=not result.get("ok"))
+            self._let_go(key, current, drop=left or not result.get("ok"))
         return result
+
+    def _retire(self, key, generation: int) -> None:
+        """A final first chunk whose child said nothing may have published: an
+        older write of the same path can't be let finish over it."""
+        with self._table:
+            old = self._uploads.pop(key, None) if self._generation == generation else None
+        if old is not None:
+            self._drop_later([old])
 
     def _may_start(self, admitted: int) -> bool:
         """The gate the reaper asks under its lock right before a write's child
