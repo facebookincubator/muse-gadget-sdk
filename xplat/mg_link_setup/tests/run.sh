@@ -15,7 +15,8 @@
 #
 # Host tests for the portable Muse Link setup core, with plain cc:
 #   tests/run.sh            everything (strict build, unit tests in four
-#                           builds, end-to-end with ASan/UBSan)
+#                           builds, end-to-end with ASan/UBSan, without and
+#                           with the Wi-Fi option)
 #   tests/run.sh unit|e2e
 # Needs python3; the end-to-end tests need `cryptography` (a venv is made at
 # the repository root's .venv if none is active). PSA tests run when
@@ -67,6 +68,10 @@ build() {
 	fi
 	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_LOG=0 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
 	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_SIMULATED_PRESS "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 -DMGLS_ENABLE_LOG=0 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 -DMGLS_CUSTOM_SERVER_HOSTS=1 -DMGLS_RELEASE=0 "${INC[@]}" -Os \
+		-c src/mg_link_setup.c -o "$B/strict.o"
 	step "every exported symbol carries a prefix (no clash with a vendor's micro-ecc or crypto)"
 	local objs=()
 	for f in "${CORE[@]}" "${BUILTIN[@]}"; do
@@ -133,10 +138,15 @@ unit() {
 		exit 1
 	fi
 	echo "  ok"
-	step "the simulated press doesn't build into a release build (MGLS_RELEASE=1)"
+	step "the simulated press and any server's endpoints don't build into a release build (MGLS_RELEASE=1)"
 	if "$CC" -std=c99 -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_RELEASE=1 "${INC[@]}" -c src/mg_link_setup.c \
 		-o "$B/sim_release.o" 2>/dev/null; then
 		echo "MGLS_ENABLE_SIMULATED_PRESS built with MGLS_RELEASE=1" >&2
+		exit 1
+	fi
+	if "$CC" -std=c99 -DMGLS_ENABLE_WIFI=1 -DMGLS_CUSTOM_SERVER_HOSTS=1 "${INC[@]}" -c src/mg_link_setup.c \
+		-o "$B/sim_release.o" 2>/dev/null; then
+		echo "MGLS_CUSTOM_SERVER_HOSTS built into a release build" >&2
 		exit 1
 	fi
 	"$CC" -std=c99 -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_RELEASE=0 "${INC[@]}" -c src/mg_link_setup.c \
@@ -165,6 +175,11 @@ e2e() {
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS "${INC[@]}" \
 		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim"
 	MGLS_SIM="$B/sim" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	step "end-to-end: the Wi-Fi option compiled in (wifi none: every test above; then the Wi-Fi step)"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_ENABLE_WIFI=1 "${INC[@]}" \
+		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim_wifi"
+	MGLS_SIM="$B/sim_wifi" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	MGLS_SIM="$B/sim_wifi" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e_wifi.py"
 	if pkg-config --exists mbedcrypto 2>/dev/null; then
 		step "end-to-end with the PSA backend"
 		# shellcheck disable=SC2046

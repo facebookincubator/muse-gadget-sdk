@@ -40,7 +40,8 @@ def token(n: int, seed: int) -> str:
     return "".join(r.choice(B64STD) for _ in range(n))
 
 
-IOS_EXTRA = {"username": "someone@example.com", "api_url": "https://api.muse.ai/hatch",
+# What the apps send beyond the tokens.
+IOS_EXTRA = {"username": "someone@example.com", "api_url": "https://hatch-api.meta.ai",
              "api_url_v2": "https://api.muse.ai", "noise_host": "hatch.metaaivm.com"}
 
 
@@ -1299,6 +1300,100 @@ class Errors(Base):
         p.poll()
         self.assertEqual(self.sim.disconnects, 1)
         self.assertEqual(self.sim.state()["ws"], 0)
+
+    def test_a_record_that_cannot_go_out_ends_its_session(self):
+        # A record that can't go out (notify() < 0) spent a counter the phone never saw: whatever session runs ends
+        # at once and the link drops at the next poll, nothing committed behind it, and nothing moves or cancels the
+        # drop. A failed commit's error_storage (a retry would send an auth_ok the phone can't open), any other
+        # answer, and a timeout's status: lost with a hello behind it, or held back (MGLS_AGAIN) past its session's
+        # end and then lost, a hello right after it. Another connection's write before the drop is busy and doesn't
+        # take the core, and mgls_abort() doesn't cancel the drop.
+        self.sim.cmd("multiconn")
+
+        def error_storage(p):
+            self.sim.cmd("flashfail 1")
+            self.sim.cmd("notifyfail 1")
+            p.write(p.seal({"action": "provision_v2", "access_token": token(600, 151),
+                            "refresh_token": token(1300, 152), "token_type": "device"}))
+
+        def unknown_action(p):
+            self.sim.cmd("notifyfail 1")
+            p.write(p.seal({"action": "nope"}))
+
+        def timeout_with_a_hello_behind_it(p):
+            p.write(p.hello(), poll=False)
+            self.sim.cmd("notifyfail 1")
+            p.poll(120_000)
+            self.assertEqual(p.recv()["type"], "pairing_ready")
+
+        def timeout_held_back_then_lost(p):
+            self.sim.cmd("again 1")
+            self.sim.cmd("notifyfail 1")
+            p.poll(120_000)
+            p.write(p.hello())
+            self.assertEqual(p.recv()["type"], "pairing_ready")
+
+        def another_connection_before_the_drop(p):
+            unknown_action(p)
+            b = Phone2(self.sim, 247, t0=p.t)
+            b.connect()
+            b.write(b.hello(), poll=False)
+            self.assertEqual(b.recv(), "error_operation_in_progress")
+
+        def aborted_before_the_drop(p):
+            unknown_action(p)
+            self.sim.cmd("abort")  # the firmware takes the workspace back (for media): the drop still comes
+            b = Phone2(self.sim, 247, t0=p.t)
+            b.connect()
+            b.write(b.hello(), poll=False)
+            self.assertEqual(b.recv(), "error_operation_in_progress")
+
+        for lose in (error_storage, unknown_action, timeout_with_a_hello_behind_it,
+                     timeout_held_back_then_lost, another_connection_before_the_drop, aborted_before_the_drop):
+            with self.subTest(record=lose.__name__):
+                p = self.phone()
+                p.pair()
+                self.sim.events.clear()
+                before = self.sim.disconnects
+                lose(p)
+                self.assertIn("session_ended", self.sim.events)
+                p.write(p.seal({"action": "provision_v2", "access_token": token(600, 153),
+                                "refresh_token": token(1300, 154), "token_type": "device"}))
+                self.assertIsNone(p.recv())
+                self.assertEqual(self.sim.disconnects, before + 1)
+                self.assertEqual(self.sim.state()["setup"], 0)
+
+    def test_a_terminal_message_held_back_drops_the_link(self):
+        # No phase deadline runs behind auth_ok (after the commit) or a timeout's status (after its session ended):
+        # one the stack never takes (MGLS_AGAIN) is given up 120 s after it was queued and the link drops; the commit
+        # that succeeded stays.
+        a = token(600, 155)
+
+        def auth_ok(p):
+            self.sim.cmd("again 1000000")
+            p.write(p.seal({"action": "provision_v2", "access_token": a, "refresh_token": token(1300, 156),
+                            "token_type": "device"}))
+            self.assertIn("provisioned", self.sim.events)
+
+        def pairing_confirm_timeout(p):
+            self.sim.cmd("again 1000000")
+            p.poll(120_000)
+            self.assertIn("session_ended", self.sim.events)
+
+        for held in (auth_ok, pairing_confirm_timeout):
+            with self.subTest(message=held.__name__):
+                p = self.phone()
+                p.pair()
+                self.sim.events.clear()
+                held(p)
+                before = self.sim.disconnects
+                p.poll(119_990)
+                self.assertEqual((self.sim.disconnects, self.sim.state()["ws"]), (before, 1))
+                p.poll(20)
+                p.poll()
+                self.assertEqual((self.sim.disconnects, self.sim.state()["ws"]), (before + 1, 0))
+                self.sim.cmd("again 0")
+                self.assertEqual(self.sim.dump()["access"], a.encode())
 
     def test_hello_restarts(self):
         p = self.phone()
