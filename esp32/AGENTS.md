@@ -629,11 +629,12 @@ but its whole setup goes, Wi-Fi with it (a setup from before ids had neither
 field, so on a Muse Gadgets build that's the case).
 A stored id that can't be read is never taken for none: no mint, refresh,
 VM list, chat turn or `link.register` goes out until it reads
-(`tests/test_link_node_id.py`). Nor does boot take a setup marker or a saved
-network that can't be read for absent: the setup is kept, never cleared on a
-read error (a pair from before the marker whose network can't be read runs
-that boot unset, its tokens withheld; `tests/test_link_token_refusal.py`). A
-boot that leaves its setup for the next one opens no setup window and says
+(`tests/test_link_node_id.py`). Boot decides nothing on a read error
+(`tests/test_link_token_refusal.py`): a setup marker that can't be read is
+neither set up nor unset, so that boot keeps everything and runs unset with
+its tokens withheld; a saved network or Wi-Fi skip mark that can't be read
+keeps the setup (a pair from before the marker runs that boot unset, tokens
+withheld). A boot that withholds its tokens opens no setup window and says
 none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses

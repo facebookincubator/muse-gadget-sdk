@@ -66,6 +66,7 @@
 
 /* The longest identity string (node_id, device_id, mac, firmware version);
  * "hatch-link:aa:bb:cc:dd:ee:ff" is 28. */
+/* 13 to 64: a derived node id is 13 bytes, and the device session reads at most 64 (checked at build). */
 #ifndef MGLS_ID_MAX
 #define MGLS_ID_MAX 32
 #endif

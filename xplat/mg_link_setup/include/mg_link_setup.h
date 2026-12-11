@@ -94,8 +94,8 @@ extern "C" {
 /* Return codes of the platform callbacks. */
 #define MGLS_OK    0
 #define MGLS_AGAIN 1 /* notify(): no buffer free right now; retried at the next poll */
-#define MGLS_E_CONFIG (-2) /* mgls_init(): a required hook is missing (set_up; may_prompt in a release build), or the
-                            * board's node_id is empty or longer than MGLS_ID_MAX */
+#define MGLS_E_CONFIG (-2) /* mgls_init(): a required hook is missing (set_up; may_prompt in a release build), or no
+                            * node id (neither node_id nor bd_addr), or a node_id empty or longer than MGLS_ID_MAX */
 
 /* ---- Platform interface ------------------------------------------------ */
 

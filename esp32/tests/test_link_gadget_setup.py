@@ -199,6 +199,7 @@ int main(void) {
 
 TOKEN_ONLY = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -240,7 +241,17 @@ static bool config_erase_key(const char *k) {
     return true;
 }
 static const char *get(const char *k) { int i = find(k); return i < 0 ? NULL : vals[i]; }
-static config_key_lookup_t config_key_lookup(const char *k) { return find(k) < 0 ? CONFIG_KEY_NOT_FOUND : CONFIG_KEY_FOUND; }
+static int marker_unreadable;   /* the setup marker can't be read: 1, its value (it's there); 2, its lookup too */
+static config_key_lookup_t config_key_lookup(const char *k) {
+    if (marker_unreadable == 2 && !strcmp(k, "setup_complete")) return CONFIG_KEY_LOOKUP_ERROR;
+    return find(k) < 0 ? CONFIG_KEY_NOT_FOUND : CONFIG_KEY_FOUND;
+}
+static bool config_get_str(const char *k, char *out, size_t cap) {
+    const char *v = get(k);
+    if ((marker_unreadable && !strcmp(k, "setup_complete")) || !v || strlen(v) >= cap) return false;
+    snprintf(out, cap, "%s", v);
+    return true;
+}
 /* The re-provisioning journal (config_store.c, tested on its own against
  * link_reprovision_journal_harness.c): here a snapshot of the store. */
 static char saved_keys[32][16], saved_vals[32][128];
@@ -298,11 +309,9 @@ static void disconnect_vm_transports(void) {}
 static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
-static bool marker_unreadable;   /* the setup marker is there but can't be read */
 static bool config_setup_complete(void) {
     return !marker_unreadable && get("setup_complete") && !strcmp(get("setup_complete"), "1");
 }
-static bool config_setup_complete_or_unreadable(void) { return marker_unreadable || config_setup_complete(); }
 static bool config_mark_wifi_skipped(void) { return config_set_str("setup_wifi", "skipped"); }
 static bool config_wifi_skipped(void) { return get("setup_wifi") && !strcmp(get("setup_wifi"), "skipped"); }
 static bool config_is_provisioned(void) { return get("access_token") != NULL; }
@@ -433,6 +442,7 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
+static atomic_bool s_setup_held;   /* app.c's: a setup this boot kept for the next one */
 @UNUSABLE@
 static bool standalone_boot(void) {
 @STANDALONE@
@@ -586,15 +596,29 @@ int main(void) {
     commit_fails = true;
     assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
     commit_fails = withheld = false;
-    /* A marker that can't be read is no proof the setup is unfinished: kept whole, set up. */
+    /* A marker that can't be read is neither set up nor unset: nothing cleared, the boot unset with its tokens
+     * withheld, the next boot deciding once it reads. A complete setup, then one cut short (no marker, its lookup
+     * failing too). */
+    for (int mode = 1; mode <= 2; mode++) {
+        reset();
+        config_set_str("setup_complete", "1");
+        config_set_str("mg_proof_k", "@K@");
+        config_set_str("node_id", "@NODE@");
+        config_set_str("access_token", "a");
+        marker_unreadable = mode;
+        assert(!standalone_boot() && count() == 4 && owner_wipes == 0 && updates_kept == 0 && withheld);
+        marker_unreadable = 0;
+        withheld = false;
+        assert(standalone_boot() && count() == 4 && !withheld);   /* it reads: set up */
+    }
     reset();
-    config_set_str("setup_complete", "1");
     config_set_str("mg_proof_k", "@K@");
-    config_set_str("node_id", "@NODE@");
     config_set_str("access_token", "a");
-    marker_unreadable = true;
-    assert(standalone_boot() && count() == 4 && owner_wipes == 0 && !withheld);
-    marker_unreadable = false;
+    marker_unreadable = 2;
+    assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && withheld);
+    marker_unreadable = 0;
+    withheld = false;
+    assert(!standalone_boot() && count() == 0);   /* it reads: absent, the unfinished setup cleared */
     /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
     reset();
     config_set_str("setup_complete", "1");
@@ -1529,7 +1553,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
                      "static void noise_ctrl_set_host(const char *host) { (void)host; }\n"
                      + save_signature + " {" + _function_body(app, save_signature) + "}\n"
                      + save_vm + " {" + _function_body(app, save_vm) + "}\n")
-        standalone = _between(app, "    bool setup_complete = config_setup_complete_or_unreadable();\n    config_key_lookup_t key",
+        standalone = _between(app, "    char marker[2];\n    config_key_lookup_t marker_entry",
                               '    s_setup_stage = setup_complete ? "done" : "idle";\n    ui_set_ble("musegadgets");')
         gate = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // A set-up gadget being set up again",
                         "#if CONFIG_MUSE_GADGET_BLE_STANDALONE\n    // wifi \"none\"")
@@ -1544,9 +1568,11 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
         unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
         source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
                                                          re.MULTILINE).group(0)
-                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}")
+                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}"
+                                + "\n" + boot_key + " {" + _function_body(app, boot_key) + "}")
         for muse in (1, 0):   # a Muse UI image, and a Link-only one
             with self.subTest(muse=muse):
                 out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])

@@ -1138,13 +1138,20 @@ static void test_init_hooks(void)
 	mgls_t s;
 	mgls_config_t c;
 
+	static const uint8_t addr[6] = {0x02, 0, 0, 0, 0, 0x01};
+
 	memset(&c, 0, sizeof(c));
 	c.random = host_rng;
+	c.bd_addr = addr;
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG); /* no set_up, no may_prompt */
 	c.may_prompt = hook_may_prompt;
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG); /* no set_up */
 	c.set_up = hook_set_up;
 	CHECK(mgls_init(&s, &c) == MGLS_OK);
+	/* No node id at all (neither node_id nor bd_addr to derive one from): nothing a setup could name. */
+	c.bd_addr = NULL;
+	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);
+	c.bd_addr = addr;
 	/* The board's own node id: never empty, never longer than an identity string. */
 	c.node_id = "";
 	CHECK(mgls_init(&s, &c) == MGLS_E_CONFIG);

@@ -91,6 +91,7 @@ FUNCTIONS = (
     "static bool reset_setup_with_gate_held(",
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
+    "static config_key_lookup_t boot_key(",
     "static bool saved_wifi_gone(",
     "static bool open_setup_window(const char *reason) {",
     "static const char *paired_node_id(",
@@ -139,7 +140,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
         app_run = _function_body(app, "void app_run(")
-        boot = app_run[app_run.index("bool setup_complete = config_setup_complete_or_unreadable();\n    bool provisioned"):]
+        boot = app_run[app_run.index("char marker[2];\n    config_key_lookup_t marker_entry"):]
         boot = boot.split("bool skip_boot_scan", 1)[0]
         # The boot's setup window while unset: what it opens and what it says (app_run()'s own branch).
         window = app_run[app_run.index("        // Unpaired devices advertise automatically"):]

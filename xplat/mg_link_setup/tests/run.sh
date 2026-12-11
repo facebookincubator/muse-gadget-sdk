@@ -106,12 +106,16 @@ unit() {
 		fi
 	done
 	echo "  ok"
-	step "an MGLS_ID_MAX too short for a derived node id doesn't build"
-	"$CC" -std=c99 -DMGLS_ID_MAX=13 "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o"   # the shortest that holds one
-	if "$CC" -std=c99 -DMGLS_ID_MAX=12 "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o" 2>/dev/null; then
-		echo "mg_link_setup.c built with MGLS_ID_MAX=12" >&2
-		exit 1
-	fi
+	step "an MGLS_ID_MAX too short for a derived node id, or longer than the device session reads, doesn't build"
+	for max in 13 64; do   # the shortest that holds a derived id, the longest the device session reads
+		"$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o"
+	done
+	for max in 12 65; do
+		if "$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o" 2>/dev/null; then
+			echo "mg_link_setup.c built with MGLS_ID_MAX=$max" >&2
+			exit 1
+		fi
+	done
 	echo "  ok"
 	step "unit tests: a test build (MGLS_RELEASE=0: the hooks' test defaults)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_RELEASE=0 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \
