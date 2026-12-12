@@ -142,6 +142,7 @@ class SetupController:
         self._plaintext_blocked = False
         self._provisioning = False
         self._committed = False   # a pairing was saved; written under the pairing lock
+        self._said_closed = False   # a provisioning cut short was logged; under _state_lock
         self._complete_lock = threading.Lock()
         self._worker: threading.Thread | None = None
 
@@ -169,18 +170,26 @@ class SetupController:
         """Close setup and say whether a pairing was saved.
 
         Once this returns no pairing is saved, and ``on_complete`` doesn't run.
-        A provisioning cut short is logged here: its thread is a daemon, and
-        the process may exit before it runs again.
+        A provisioning cut short is logged, once, before this returns: its
+        thread is a daemon, and the process may exit before it runs again.
         """
         with self._complete_lock:
             first = not self._pairing.closed
             self._pairing.close()
-        with self._state_lock:
-            cut_short = first and self._provisioning and not self._committed
-        if cut_short:
-            log.info("setup closed before the pairing was saved")
+        if first and not self._committed:
+            with self._state_lock:
+                provisioning = self._provisioning
+            if provisioning:   # else its thread has ended, and said so if it was cut short
+                self._say_closed()
         self._inbox.put(None)
         return self._committed
+
+    def _say_closed(self) -> None:
+        """Log a provisioning cut short: once, by stop() or its thread, whichever comes first."""
+        with self._state_lock:
+            say, self._said_closed = not self._said_closed, True
+        if say:
+            log.info("setup closed before the pairing was saved")
 
     def _run(self) -> None:
         while (message := self._inbox.get()) is not None:
@@ -347,7 +356,8 @@ class SetupController:
                 self._provision(credentials, commit)
             except ProvisionFailed as err:
                 if self._pairing.closed:
-                    return   # stop() has said so
+                    self._say_closed()
+                    return
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
                 self._transport.disconnect(0.5)

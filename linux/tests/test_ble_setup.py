@@ -391,6 +391,36 @@ def test_setup_stopped_while_the_pairing_is_checked_says_so_before_stop_returns(
     assert [r.getMessage() for r in caplog.records].count(closed) == 1
 
 
+def test_a_check_that_ends_while_setup_stops_is_still_said_once_before_stop_returns(caplog):
+    # The token check ends between stop() closing setup and looking at it:
+    # one of them still says so, once, before stop() returns.
+    checking, release = threading.Event(), threading.Event()
+    closed = "setup closed before the pairing was saved"
+
+    def verify(credentials, commit):
+        checking.set()
+        assert release.wait(5)
+        if not commit(lambda: True):
+            raise ProvisionFailed("error_storage")
+
+    h = Harness(provision=verify)
+    close = h.pairing.close
+
+    def close_then_let_the_check_end():
+        close()
+        release.set()
+        _provisioning_ends(h)
+    h.pairing.close = close_then_let_the_check_end
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert checking.wait(5)
+    with caplog.at_level(logging.INFO, logger="musegadget.ble_setup"):
+        assert h.controller.stop() is False
+        assert [r.getMessage() for r in caplog.records].count(closed) == 1
+        h.controller.stop()
+    assert [r.getMessage() for r in caplog.records].count(closed) == 1
+
+
 def test_a_pairing_saved_before_stop_is_reported():
     saved, release = threading.Event(), threading.Event()
 
