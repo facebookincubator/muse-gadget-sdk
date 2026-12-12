@@ -92,6 +92,8 @@ FUNCTIONS = (
     "static bool reset_setup_with_gate_held(",
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
+    "static config_key_lookup_t boot_key(",
+    "static bool open_setup_window(const char *reason) {",
     "static const char *paired_node_id(",
     "static void boot_finish_late(",
     "static void on_unpair(",
@@ -140,6 +142,9 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app_run = _function_body(app, "void app_run(")
         boot = app_run[app_run.index("bool setup_complete = config_setup_complete();"):]
         boot = boot.split("bool skip_boot_scan", 1)[0]
+        # The boot's setup window while unset: what it opens and what it says (app_run()'s own branch).
+        window = app_run[app_run.index("        // Unpaired devices advertise automatically"):]
+        window = window[:window.index("    } else {\n        ui_set_ble(\"off\");")]
         # The heartbeat's deferred resets and Link's disconnected retry.
         heartbeat = app_run[app_run.index("while (1) {") + len("while (1) {"):]
         heartbeat = heartbeat.split("        // Runs on every heartbeat tick", 1)[0]
@@ -149,6 +154,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
             (generated / "app_defines.inc").write_text(defines + "\n")
             (generated / "app_token_paths.inc").write_text(paths)
             (generated / "app_boot_setup.inc").write_text(boot)
+            (generated / "app_boot_window.inc").write_text(window)
             (generated / "app_heartbeat.inc").write_text(heartbeat)
             # gadget: a Muse Gadgets build's boot, whose setup needs the token proof's key too (app.c GADGET_PROOF).
             for name, muse, unpaired_wifi, proof in (("link", 0, 0, 0), ("muse", 1, 1, 0), ("gadget", 1, 1, 1)):

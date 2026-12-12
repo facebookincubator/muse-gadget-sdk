@@ -106,16 +106,21 @@ unit() {
 		fi
 	done
 	echo "  ok"
-	step "a short MGLS_ID_MAX: a derived id that can't fit is refused, nothing written past the buffer"
-	printf '%s\n' '#include <string.h>' '#include "mg_link_setup.h"' 'int main(void)' '{' \
-		'	static const uint8_t a[6] = {2, 0, 0, 0xab, 0xcd, 0xef};' '	mgls_config_t c;' \
-		'	char out[MGLS_ID_MAX + 1 + 8];' '	memset(&c, 0, sizeof(c));' '	c.bd_addr = a;' \
-		'	memset(out, 0x55, sizeof(out));' '	if (mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, out) >= 0)' '		return 1;' \
-		'	for (size_t i = MGLS_ID_MAX + 1; i < sizeof(out); i++)' '		if (out[i] != 0x55)' '			return 2;' \
-		'	return 0;' '}' > "$B/small_id.c"
-	"$CC" -std=c99 "${SAN[@]}" -DMGLS_ID_MAX=12 "${INC[@]}" "$B/small_id.c" "${CORE[@]}" "${BUILTIN[@]}" -o "$B/small_id"
-	"$B/small_id"
+	step "an MGLS_ID_MAX too short for a derived identity, or longer than the device session reads, doesn't build"
+	for max in 28 64; do   # the shortest that holds every derived identity string, the longest the device session reads
+		"$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o"
+	done
+	for max in 27 65; do
+		if "$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o" 2>/dev/null; then
+			echo "mg_link_setup.c built with MGLS_ID_MAX=$max" >&2
+			exit 1
+		fi
+	done
 	echo "  ok"
+	step "unit tests at the shortest MGLS_ID_MAX (28): derived identities pair"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_ID_MAX=28 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \
+		-o "$B/test_unit_id28"
+	"$B/test_unit_id28"
 	step "unit tests: a test build (MGLS_RELEASE=0: the hooks' test defaults)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_RELEASE=0 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \
 		-o "$B/test_unit_test"
@@ -164,7 +169,9 @@ e2e() {
 	step "end-to-end: phone (Python, cryptography) vs the gadget (ASan + UBSan)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS "${INC[@]}" \
 		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim"
-	MGLS_SIM="$B/sim" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_ID_MAX=28 "${INC[@]}" \
+		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim_id28"
+	MGLS_SIM="$B/sim" MGLS_SIM_ID28="$B/sim_id28" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
 	if pkg-config --exists mbedcrypto 2>/dev/null; then
 		step "end-to-end with the PSA backend"
 		# shellcheck disable=SC2046

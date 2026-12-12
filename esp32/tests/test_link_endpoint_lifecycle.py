@@ -134,7 +134,12 @@ static bool config_set_str(const char *key, const char *value) {
     return true;
 }
 static bool config_erase_key(const char *key) { return config_set_str(key, ""); }
+static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_get_str(const char *key, char *value, size_t cap) {
+    if (!strcmp(key, "setup_wifi")) {   /* the Wi-Fi skip mark */
+        snprintf(value, cap, "%s", skipped ? "skipped" : "");
+        return skipped;
+    }
     int index = key_index(key);
     if (booting && index != 0) assert(checked_setup && complete && provisioned);
     snprintf(value, cap, "%s", stored[index]);
@@ -147,7 +152,6 @@ static void config_withhold_credentials(void) { withheld = true; }
 static bool config_credentials_withheld(void) { return withheld; }
 static bool config_is_provisioned(void) { return provisioned && !withheld; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
-static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_wifi_skipped(void) { return skipped; }
 /* A community build (identity.h); config_key_lookup() finds node_id whenever provisioned. */
 static bool identity_unstored_id_usable(void) { return false; }
@@ -199,10 +203,14 @@ static bool finish_staged_commit(const char *why) { (void)why; return false; }
 static bool owner_data_restart_owed(void) { return false; }
 static void restart_after_setup_reset(void) {}
 #define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
-static int config_key_lookup(const char *key) {
+static config_key_lookup_t config_key_lookup(const char *key) {
     if (!strcmp(key, SETUP_STAGED_KEY)) return CONFIG_KEY_NOT_FOUND;   /* a Wi-Fi setup's staged mark: none here */
+    if (!strcmp(key, "ssid")) return stored[0][0] ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
+    if (!strcmp(key, "setup_wifi")) return skipped ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
+/* app.c's: a boot key read once. */
+@GONE@
 static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
     assert(disconnects > log_clears);
@@ -435,6 +443,8 @@ int main(void) {
         unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
+        boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
+        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

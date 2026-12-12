@@ -89,7 +89,8 @@ const char *muse_chat_node_id(void);
 #define MUSE_CHAT_NODE_MAX 64
 /* "node_id":"<id>", for a JSON body built as text: only a node id's own
  * characters (letters, digits, - _ . :) are kept, so nothing needs escaping.
- * Returns the length, 0 if it doesn't fit cap. */
+ * Returns the length, 0 if it doesn't fit cap or names no node ("": none the
+ * device's credentials are for, identity.h; no turn goes under none). */
 static inline size_t muse_chat_node_field(char *out, size_t cap, const char *node)
 {
     static const char head[] = "\"node_id\":\"";
@@ -105,6 +106,7 @@ static inline size_t muse_chat_node_field(char *out, size_t cap, const char *nod
             k++;
         }
     }
+    if (!k) return 0;
     out[o++] = '"';
     out[o++] = ',';
     out[o] = '\0';

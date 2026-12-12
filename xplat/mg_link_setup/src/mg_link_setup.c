@@ -230,6 +230,22 @@ static const char *id_node(const mgls_t *s)
 	return s->cfg->node_id ? s->cfg->node_id : s->ws->id_node;
 }
 
+/* Every derived identity string fits (the longest, device_id "hatch-link:" and the mac, is 28 bytes: the transcript
+ * and pairing_ready are sized by MGLS_ID_MAX per string), and no node id is longer than the device session reads
+ * (mg_device_session's MGDS_NODE_MAX, 64). A build outside that doesn't build. */
+typedef char mgls_check_id_max[(MGLS_ID_MAX >= 28 && MGLS_ID_MAX <= 64) ? 1 : -1];
+
+/* A node id's own characters: printable ASCII, no quote or backslash (what the device session sends it as). */
+static bool node_id_chars_ok(const char *id)
+{
+	for (; *id; id++) {
+		if ((unsigned char)*id < 0x20u || (unsigned char)*id > 0x7Eu || *id == '"' || *id == '\\') {
+			return false;
+		}
+	}
+	return true;
+}
+
 int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[MGLS_ID_MAX + 1])
 {
 	static const char prefix[] = "gadget-";
@@ -245,7 +261,7 @@ int mgls_stored_node_id(const mgls_config_t *cfg, uint8_t cred_flags, char out[M
 		return (int)n;
 	}
 	n = sizeof(prefix) - 1;
-	if (cfg->bd_addr == NULL || n + 6 > MGLS_ID_MAX) {
+	if (cfg->bd_addr == NULL) {
 		return -1;
 	}
 	memcpy(out, prefix, n);
@@ -1441,6 +1457,17 @@ int mgls_init(mgls_t *s, const mgls_config_t *cfg)
 	if (cfg->bd_addr == NULL && (cfg->node_id == NULL || cfg->mac == NULL ||
 				     cfg->device_id == NULL)) {
 		LOG(s, "no identity");
+	}
+	/* Every set a setup commits names its node id (MGLS_CRED_OWN_NODE: the board's; MGLS_CRED_GADGET_NODE: derived
+	 * from bd_addr): with neither, or one empty or too long to send, it would be committed under an id its readers
+	 * refuse. */
+	if (cfg->node_id == NULL ? cfg->bd_addr == NULL
+				 : cfg->node_id[0] == '\0' || strlen(cfg->node_id) > MGLS_ID_MAX ||
+					   !node_id_chars_ok(cfg->node_id)) {
+		LOG(s, "config refused: no node id (node_id or bd_addr), or one empty, longer than MGLS_ID_MAX or not "
+		       "printable ASCII");
+		s->refused = 1;
+		return MGLS_E_CONFIG;
 	}
 	/* Fail closed: without set_up() a re-setup would pass for a first setup (the talk key confirming it); in a
 	 * release build without may_prompt() the re-setup prompt would have no rate. */

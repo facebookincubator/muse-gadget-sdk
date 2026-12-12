@@ -96,6 +96,7 @@ size_t simg_chat_body(char *out, size_t cap, const char *gadget_name, const char
         }
     }
     node[k] = '\0';
+    if (!k) return 0;   /* no node id (none the credentials are for): no request names none */
     int n = snprintf(out, cap,
                      "{\"node_id\":\"%s\",\"message\":\"Please make a random picture (any subject you like) and "
                      "show it on my gadget %s for 5 seconds.\",\"output_modality\":\"text\"}",

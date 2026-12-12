@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from phone import Phone, Sim, b64u, proof_key, unb64u  # noqa: E402
 
 SIM = os.environ.get("MGLS_SIM", os.path.join(os.path.dirname(__file__), "build", "sim"))
+SIM_ID28 = os.environ.get("MGLS_SIM_ID28")  # the same sim at the shortest MGLS_ID_MAX (run.sh builds it)
 REPO = os.environ.get("MGLS_REPO",
                       os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 SDK = "mgst_" + "T" * 43  # synthetic, the shape of a real one
@@ -313,6 +314,23 @@ class StoredNodeId(Base):
         self.assertEqual(info["node_id"], NODE)
         self.assertEqual(self.sim.stored_node(), NODE)
         self.assertEqual(p.proof(proof_key(a1, self.sim.stored_node())), 1)
+
+
+class ShortestIdMax(Base):
+    """At the shortest MGLS_ID_MAX (28), every derived identity string and a firmware version as long as it allows
+    still make a hello and a setup."""
+    sim_args = ("--sdk", SDK, "--fw", "v" * 28)
+
+    def setUp(self):
+        if not SIM_ID28:
+            self.skipTest("MGLS_SIM_ID28 not built")
+        self.sim = Sim(SIM_ID28, *self.sim_args)
+        self.closed = []
+
+    def test_derived_identities_pair(self):
+        p, info, _, a1, _ = self.setup_device()
+        self.assertEqual((info["node_id"], self.sim.stored_node()), (NODE, NODE))
+        self.assertEqual(p.proof(proof_key(a1, NODE)), 1)
 
 
 class StoredOwnNodeId(Base):

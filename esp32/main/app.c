@@ -371,7 +371,7 @@ static BaseType_t start_confirm_timeout(confirm_to_t kind, uint32_t generation, 
     return rc;
 }
 
-static void open_setup_window(const char *reason);
+static bool open_setup_window(const char *reason);
 static void heap_snapshot(const char *label);
 
 // ---- Helpers ---------------------------------------------------------------
@@ -2140,6 +2140,12 @@ done:
 }
 
 static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
+    // No id the stored tokens are for (identity.h): the device's bearer goes nowhere, so no VM list (nor the
+    // Muse VM's token for chat) under none.
+    if (!paired_node_id()[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; no VM list");
+        return VM_API_ERR_FAILED;
+    }
     if (!ensure_access_token_ready_with_gate_held(false, true)) {
         return VM_API_ERR_FAILED;
     }
@@ -3319,6 +3325,18 @@ static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole) {
     }
     return boot_forget_owner(why, whole ? config_clear_unfinished_setup : config_unpair, whole)
         ? UNUSABLE_SETUP_UNPAIRED : UNUSABLE_SETUP_KEPT;
+}
+
+// A key boot decides on, read once: there (its value in `value`), verifiably absent, or neither (CONFIG_KEY_LOOKUP_ERROR:
+// its lookup failed, or it's there and its value doesn't read). Boot never clears a setup on "neither".
+static config_key_lookup_t boot_key(const char *key, char *value, size_t cap) {
+    value[0] = '\0';
+    config_key_lookup_t entry = config_key_lookup(key);
+    if (entry == CONFIG_KEY_FOUND && !config_get_str(key, value, cap)) {
+        value[0] = '\0';
+        return CONFIG_KEY_LOOKUP_ERROR;
+    }
+    return entry;
 }
 
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
@@ -4746,14 +4764,17 @@ static const ble_commands_ops_t s_ble_cmd_ops = {
 };
 #endif
 
-static void open_setup_window(const char *reason) {
+// True: opened. False: set up, or a setup a boot left for the next one (its marker kept, its tokens withheld).
+static bool open_setup_window(const char *reason) {
     if (config_setup_complete()) {
-        ESP_LOGI(TAG, "%s ignored; setup already complete", reason);
-        return;
+        ESP_LOGI(TAG, "%s ignored; %s", reason,
+                 config_credentials_withheld() ? "the setup waits for the next boot" : "setup already complete");
+        return false;
     }
 
     start_ble_setup_server_if_needed();
     enter_advertising_state(reason);
+    return true;
 }
 
 static void on_button_short_press(void) {
@@ -5896,8 +5917,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     }
 #endif
     if (!setup_complete) {
-        open_setup_window("boot: not set up");
-        ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        if (open_setup_window("boot: not set up")) {
+            ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        }
     } else {
         ESP_LOGI(TAG, "set up; long-press reset (or the token proof's clear) to set up again");
     }
@@ -6218,8 +6240,11 @@ void app_run(void) {
 
     bool setup_complete = config_setup_complete();
     bool provisioned = config_is_provisioned();
-    char probe_ssid[33] = {0};
-    bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
+    // A saved network that can't be read (boot_key()) is taken as there: no decision below clears a setup for it, and
+    // a pair from before the marker is still taken as the setup it was.
+    char probe_ssid[33];
+    config_key_lookup_t ssid_entry = boot_key("ssid", probe_ssid, sizeof(probe_ssid));
+    bool have_wifi = (ssid_entry == CONFIG_KEY_FOUND && probe_ssid[0]) || ssid_entry == CONFIG_KEY_LOOKUP_ERROR;
     bool credentials_absent = setup_complete && !provisioned
         && config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND
         && config_key_lookup("auth_token") == CONFIG_KEY_NOT_FOUND;
@@ -6228,7 +6253,11 @@ void app_run(void) {
     // keeps it).
     // A gadget's token-only setup skipped Wi-Fi on purpose (written before its
     // tokens, so a partial one never looks like a Wi-Fi pair).
-    bool wifi_skipped = config_wifi_skipped();
+    // Read once as there, absent or neither (boot_key()): a mark that can't be read never unpairs a token-only setup
+    // for having no network (SETUP_BOOT_CLEAR_NO_WIFI).
+    char skip[8];
+    config_key_lookup_t skip_entry = boot_key("setup_wifi", skip, sizeof(skip));
+    bool wifi_skipped = skip_entry == CONFIG_KEY_FOUND && !strcmp(skip, "skipped");
     // A Wi-Fi setup's staged mark that can't be read: the pair is neither promoted (it may be staged) nor cleared (it
     // may be a pair from older firmware); the next boot reads the mark again.
     config_key_lookup_t staged = config_key_lookup(SETUP_STAGED_KEY);
@@ -6296,6 +6325,11 @@ void app_run(void) {
             setup_complete = unusable_setup_at_boot("an unpair cut short", false) == UNUSABLE_SETUP_KEPT;
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
+            // Only on a setup that verifiably didn't skip Wi-Fi: one whose skip mark can't be read keeps its setup.
+            if (skip_entry == CONFIG_KEY_LOOKUP_ERROR) {
+                ESP_LOGW(TAG, "setup done but its Wi-Fi skip mark didn't read; keeping it");
+                break;
+            }
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
             if (unusable_setup_at_boot("no saved Wi-Fi", false) != UNUSABLE_SETUP_KEPT) {
                 setup_complete = false;
@@ -6427,8 +6461,10 @@ void app_run(void) {
     if (!setup_complete) {
         // Unpaired devices advertise automatically — no button press is needed
         // to become discoverable. Pairing enforces the configured confirmation policy.
-        open_setup_window("boot: unpaired");
-        ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        // Said only when it does: a setup left for the next boot opens no window.
+        if (open_setup_window("boot: unpaired")) {
+            ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        }
         vTaskDelay(pdMS_TO_TICKS(500));
         if (!schedule_scan_refresh(false, NULL)) {
             ESP_LOGW(TAG, "background boot scan unavailable");
@@ -6628,6 +6664,9 @@ void app_run(void) {
 #endif
 
         wifi_trial_tick();
+        // A node id that couldn't be read (identity.h): read again here, where flash reads are safe, so what can't
+        // read flash (chat) has one once it reads.
+        if (!identity_node_id()[0]) (void)identity_paired_node_id();
 #if CONFIG_MUSE_ENABLED
         muse_keep_vm_session();
 #else

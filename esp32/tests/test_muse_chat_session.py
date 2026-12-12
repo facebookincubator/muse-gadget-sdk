@@ -41,6 +41,7 @@ class ChatSession(unittest.TestCase):
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         handlers = source[source.index('static int find_msg('):source.index('static void on_chat_ack(')]
         reset = source[source.index('static bool turn_start('):source.index('static void turn_begin(')]
+        begin_turn = source[source.index('static void turn_begin('):source.index('/* Moves mic audio to the dictation')]
         done = source[source.index('static void turn_done('):source.index('/* Ends any turn')]
         check = source[source.index('static void check_turn('):source.index('/* ---- Inbound dispatch')]
         chat = source[source.index('static void send_chat('):source.index('static void on_dictation_line(')]
@@ -118,6 +119,8 @@ bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
+static muse_options_t *s_option_send;   /* the picker answer being sent (muse_chat_session.cpp's) */
+static bool s_option_sending;
 static int fail_events;
 static char fail_text[EV_TEXT];
 static void turn_fail(const char *text) {
@@ -146,11 +149,14 @@ static int64_t open_stream(kind_t kind, const char *verb, const char *path, cons
     return 7;
 }
 static bool send_body(int64_t, const uint8_t *, size_t, bool) { return true; }
-/* The app's: Link's node id, which every chat body names (muse_chat_priv.h). */
-const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
-static void disconnect(const char *) {}
+/* The app's: Link's node id, which every chat body names (muse_chat_priv.h); "" when there's none to use. */
+static const char *chat_node = "gadget-0a1b2c";
+const char *muse_chat_node_id(void) { return chat_node; }
+static int disconnects, note_opens;
+static void disconnect(const char *) { disconnects++; }
+static bool open_note(void) { note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
 static bool send_reset(int64_t) { return true; }
-''' + done + reset + handlers + start_tts + check + chat + r'''
+''' + done + reset + handlers + start_tts + check + chat + begin_turn + r'''
 static void begin(bool typed = false) {
     clock_us = 12345;
     assert(turn_start(s_turn.gen + 1, typed));
@@ -382,6 +388,19 @@ static void chat_request(bool spoken) {
     assert(!strcmp(chat_body, spoken ? "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\","
                                        "\"device\":\"mcu-wearable\"}"
                                      : "{\"node_id\":\"gadget-0a1b2c\",\"message\":\"Hi\",\"output_modality\":\"text\"}"));
+}
+/* No node id the device's credentials are for (identity.h): no turn goes, dictated or typed, and none is left
+ * waiting. */
+static void no_turn_without_a_node(bool spoken) {
+    chat_node = "";
+    chat_body[0] = '\0';
+    if (spoken) {
+        assert(turn_start(s_turn.gen + 1, false));
+        post_chat(" Hi");
+    } else {
+        text_begin("Hi");
+    }
+    assert(!chat_body[0] && s_turn.phase != P_WAIT_REPLY && !s_turn.chat_id);
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 static char review[40000];
@@ -885,6 +904,45 @@ int main(int argc, char **argv) {
     case 17: typed_reply_at_cap(false, false); break;
     case 21: chat_request(true); break;
     case 22: chat_request(false); break;
+    case 44: no_turn_without_a_node(true); break;
+    case 45: no_turn_without_a_node(false); break;
+    case 47: {
+        /* A voice note with no node: nothing goes out and nothing is torn down (the question waiting for an
+         * answer stays answerable), the turn fails. Then, with one, the note opens. */
+        muse_options_clear();
+        s_turn.phase = P_IDLE;
+        cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"question","widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}]}})");
+        on_event(line); cJSON_Delete(line);
+        chat_node = "";
+        int failed = fail_events;
+        turn_begin(s_turn.gen + 1);
+        assert(note_opens == 0 && disconnects == 0 && fail_events == failed + 1 && s_turn.phase != P_LISTEN);
+        muse_options_t q;
+        assert(muse_options_snapshot(&q) && q.status == MUSE_OPTIONS_READY && muse_options_request(q.generation, 0));
+        chat_node = "gadget-0a1b2c";
+        turn_begin(s_turn.gen + 1);
+        assert(note_opens == 1 && disconnects == 0 && s_turn.phase == P_LISTEN);
+        break;
+    }
+    case 46: {
+        /* A picker answer with no node: never sent, so it can be given again (never "check the Muse app"). */
+        muse_options_clear();
+        s_turn.phase = P_IDLE;
+        cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"question","widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}]}})");
+        on_event(line); cJSON_Delete(line);
+        muse_options_t q;
+        static muse_options_t sending;
+        assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1) && muse_options_take(&sending));
+        chat_node = "";
+        chat_body[0] = '\0';
+        assert(turn_start(s_turn.gen + 1, false));
+        s_option_send = &sending;
+        s_option_sending = true;
+        send_chat(sending.labels[sending.selected], "text", false, muse_options_chat_body(&sending, "interaction"));
+        assert(!chat_body[0] && !s_option_sending);
+        assert(muse_options_snapshot(&q) && q.status == MUSE_OPTIONS_READY && muse_options_request(q.generation, 0));
+        break;
+    }
     case 23: detaches_only_while_muse_works(); break;
     case 24: late_reply_matched_by_its_request(); break;
     case 25: pending_is_forgotten(); break;
@@ -1117,6 +1175,11 @@ int main(int argc, char **argv) {
             for name, case in [('dictated', 21), ('typed', 22)]:
                 with self.subTest(turn=name, watcher=watcher):
                     self.run_case(case, watcher=watcher)
+
+    def test_no_turn_without_a_node_id(self):
+        for name, case in [('dictated', 44), ('typed', 45), ('picker answer', 46), ('voice note', 47)]:
+            with self.subTest(turn=name):
+                self.run_case(case)
 
     def test_slow_reply_detaches_only_while_muse_says_it_is_working(self):
         self.run_case(23)
