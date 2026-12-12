@@ -36,11 +36,23 @@ def test_cli_audiosocket_mode_rejects_other_io_and_video_options(capsys):
     assert "voice-only" in errors
 
 
-def test_cli_audiosocket_port_must_be_valid():
+def test_cli_audiosocket_port_must_be_valid(capsys):
     import pytest
 
     with pytest.raises(SystemExit):
-        cli.main(["voice-call", "--audiosocket", "--audiosocket-port", "0"])
+        cli.main(["voice-call", "--vm-id", "target", "--audiosocket",
+                  "--audiosocket-port", "0"])
+    assert "port must be between 1 and 65535" in capsys.readouterr().err
+
+
+def test_audiosocket_uuid_reads_secret_file(tmp_path, monkeypatch):
+    secret = tmp_path / "audiosocket.uuid"
+    secret.write_text("12345678-1234-5678-1234-567812345678\n")
+    secret.chmod(0o640)
+    monkeypatch.delenv(cli.AUDIO_SOCKET_UUID_ENV, raising=False)
+    monkeypatch.delenv(cli.AUDIO_SOCKET_SECRET_ENV, raising=False)
+    monkeypatch.setenv(cli.AUDIO_SOCKET_SECRET_FILE_ENV, str(secret))
+    assert cli._audiosocket_uuid() == uuid.UUID("12345678-1234-5678-1234-567812345678")
 
 
 def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monkeypatch, capsys):
@@ -50,6 +62,7 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
     from musegadget.voice_call import FRAME_BYTES
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(cli.AUDIO_SOCKET_UUID_ENV, "12345678-1234-5678-1234-567812345678")
     ident = identity.load_or_create()
     config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": ident.setup_node_id})
     monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda *a: (
@@ -104,7 +117,7 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
 
         async def serve_forever(self):
             reader = asyncio.StreamReader()
-            stream_id = uuid.uuid4()
+            stream_id = uuid.UUID("12345678-1234-5678-1234-567812345678")
 
             def packet(kind, payload=b""):
                 return struct.pack("!BH", kind, len(payload)) + payload
@@ -125,7 +138,7 @@ def test_cli_runs_realtime_voice_call_for_audiosocket_connection(tmp_path, monke
                       "mic_threshold": 0, "idle_timeout": 45, "overall_timeout": 300}]
     output = capsys.readouterr().out
     assert "Listening for Asterisk AudioSocket" in output
-    assert "Voice call ended: remote_end." in output
+    assert "Voice call ended: asterisk_hangup." in output
 
 
 def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monkeypatch, capsys, caplog):

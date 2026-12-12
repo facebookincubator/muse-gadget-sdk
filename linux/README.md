@@ -249,6 +249,7 @@ To bridge an Asterisk call to Muse, run the TCP listener instead of opening a
 local microphone or WAV file:
 
 ```sh
+export MUSEGADGET_AUDIOSOCKET_UUID=12345678-1234-5678-1234-567812345678
 musegadget voice-call --vm-id YOUR_VM_ID --audiosocket
 ```
 
@@ -260,24 +261,26 @@ extension like this to `extensions.conf`:
 ```ini
 [from-internal]
 exten => 700,1,Answer()
- same => n,Set(MUSE_UUID=${UUID()})
- same => n,Dial(AudioSocket/127.0.0.1:9019/${MUSE_UUID}/c(slin24))
+same => n,Dial(AudioSocket/127.0.0.1:9019/12345678-1234-5678-1234-567812345678/c(slin24))
  same => n,Hangup()
 ```
 
 Do not use the `AudioSocket()` dialplan application for this setup: that
 application sets the channel to `slin` (8 kHz), which this listener rejects.
 The channel driver's `c(slin24)` option selects the 24 kHz format. The
-AudioSocket UUID identifies the stream, and Asterisk hangup ends the Muse
+fixed UUID must match `MUSEGADGET_AUDIOSOCKET_UUID` (or a UUID read from
+`MUSEGADGET_AUDIOSOCKET_SECRET_FILE`, default `/etc/musegadget/audiosocket.uuid`);
+protect the file with permissions appropriate for the listener account (prefer
+owner-only or restricted group access). Asterisk hangup ends the Muse
 call. DTMF events are ignored. See Asterisk's
 [AudioSocket application documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Applications/AudioSocket/)
 and [`UUID()` function documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Functions/UUID/).
 
 For Asterisk on another host, bind to a private interface, for example
 `--audiosocket-host 192.168.1.20`, and restrict the port with your firewall.
-AudioSocket has no authentication or encryption; do not expose this listener
-to an untrusted network. Only one Asterisk call is handled at a time; while it
-is active, additional connections are closed.
+The loopback listener is reachable by every local account, so keep the UUID
+secret and do not use a predictable value. Only one Asterisk call is handled
+at a time; while it is active, additional connections are closed.
 
 ### Video calls
 

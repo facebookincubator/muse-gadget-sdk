@@ -86,8 +86,14 @@ class AudioSocketAudio:
         self._reader, self._writer = reader, writer
         self.uuid: uuid.UUID | None = None
         self._audio_type: int | None = None
-        self._first_audio: bytes | None = None
         self._pending_audio = bytearray()
+        self._ready = False
+        self._setup_done = asyncio.Event()
+        self._first_audio_received = False
+        self._frame_event = asyncio.Event()
+        self._hangup: BaseException | None = None
+        self._hangup_event = asyncio.Event()
+        self._pump_task: asyncio.Task | None = None
 
     async def read_uuid(self) -> uuid.UUID:
         kind, payload = await self._read_packet()
@@ -99,40 +105,63 @@ class AudioSocketAudio:
     async def start(self) -> None:
         if self.uuid is None:
             raise AudioSocketError("read the AudioSocket UUID before audio")
-        while self._first_audio is None:
-            kind, payload = await self._read_packet()
-            if kind == self._AUDIO_TYPE:
-                if len(payload) % 2:
-                    raise AudioSocketError("AudioSocket PCM payload has an incomplete sample")
-                self._audio_type = kind
-                self._first_audio = payload
-            else:
-                self._non_audio(kind, payload)
+        self._pump_task = asyncio.create_task(self._pump())
+        await self._setup_done.wait()
+        if self._hangup is not None and not self._first_audio_received:
+            raise self._hangup
+
+    async def wait_hangup(self) -> None:
+        await self._hangup_event.wait()
+        if isinstance(self._hangup, BaseException):
+            raise self._hangup
+
+    def cancel_setup(self) -> None:
+        if self._pump_task is not None and not self._pump_task.done():
+            self._pump_task.cancel()
+
+    async def _pump(self) -> None:
+        try:
+            while True:
+                kind, payload = await self._read_packet()
+                if kind == self._AUDIO_TYPE:
+                    if len(payload) % 2:
+                        raise AudioSocketError("AudioSocket PCM payload has an incomplete sample")
+                    self._audio_type = kind
+                    first_audio = not self._first_audio_received
+                    self._first_audio_received = True
+                    self._setup_done.set()
+                    if self._ready or first_audio:
+                        self._pending_audio.extend(payload)
+                        self._frame_event.set()
+                else:
+                    self._non_audio(kind, payload)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            self._hangup = exc
+            self._setup_done.set()
+            self._hangup_event.set()
+            self._frame_event.set()
 
     async def frames(self):
-        if self._first_audio is None:
+        if self._pump_task is None:
             raise AudioSocketError("start the AudioSocket stream before reading audio")
-        self._pending_audio.extend(self._first_audio)
-        self._first_audio = None
+        self._ready = True
         while True:
             while len(self._pending_audio) >= FRAME_BYTES:
                 frame = bytes(self._pending_audio[:FRAME_BYTES])
                 del self._pending_audio[:FRAME_BYTES]
                 yield frame
-            try:
-                kind, payload = await self._read_packet()
-                if kind == self._AUDIO_TYPE:
-                    if len(payload) % 2:
-                        raise AudioSocketError("AudioSocket PCM payload has an incomplete sample")
-                    self._pending_audio.extend(payload)
-                else:
-                    self._non_audio(kind, payload)
-            except AudioSocketHangup:
+            if self._hangup is not None:
                 if self._pending_audio:
                     frame = bytes(self._pending_audio).ljust(FRAME_BYTES, b"\0")
                     self._pending_audio.clear()
                     yield frame
-                raise
+                raise self._hangup
+            self._frame_event.clear()
+            if self._hangup is not None:
+                continue
+            await self._frame_event.wait()
 
     async def _read_packet(self) -> tuple[int, bytes]:
         try:
