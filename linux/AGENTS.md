@@ -655,11 +655,18 @@ run_command=...)` is one encrypted session with a Muse VM.
   callback also raises, the output's error wins and the callback's error type
   is logged. An output that queues can also declare how much it can hold, as
   an integer `queue_bytes` attribute of at least two frames, and what it holds
-  now, as a `queued_bytes` property (`LiveAudio` has both): playback then
-  writes each chunk as soon as it fits. Without both, or with less than two
+  now, as a `queued_bytes` property defined on its class (an instance
+  attribute is ignored) returning a non-negative int: every byte written and
+  not yet played (`LiveAudio` has both). Playback then writes each chunk as
+  soon as it fits; if the output hasn't made room within the time
+  `queue_bytes` takes to play plus a frame, the write goes anyway and fails as
+  it would have, and a wait that wakes more than a frame late (the whole board
+  was stopped) starts that time again. Without both, or with less than two
   frames of room, or when reading `queue_bytes` raises, it gets chunks a
   chunk's time apart, as before; `queued_bytes` raising (a stopped device)
-  ends the call as a failed `write()` does.
+  ends the call as a failed `write()` does. At the end of a call, the drain
+  also waits while a declared output still holds audio, and audible audio
+  still queued counts as activity for the idle timeout until it has played.
 
 ## Say Muse, never Hatch
 

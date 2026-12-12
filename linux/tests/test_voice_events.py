@@ -808,10 +808,13 @@ class DeviceOutput:
     """
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
-                 prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None):
+                 prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
         self.stall_seconds, self.first_pull = stall, first_pull
+        # (seconds, n): on the n-th read of queued_bytes while full, the whole board stops
+        # for that long, the device's callback included, and playback wakes first.
+        self.freeze, self.full_reads = freeze, 0
         self.capacity = int(capacity * voice.FRAME_BYTES) if capacity else None
         self.refused = 0
         if room:
@@ -825,6 +828,13 @@ class DeviceOutput:
 
     @property
     def queued_bytes(self):
+        if self.freeze and self.capacity and self.queued + voice.FRAME_BYTES > self.capacity:
+            self.full_reads += 1
+            seconds, nth = self.freeze
+            if self.full_reads == nth:
+                self.clock[0] += seconds
+                if self.next_pull is not None:
+                    self.next_pull += seconds
         return self.queued
 
     def write(self, pcm):
@@ -981,14 +991,15 @@ def test_a_flush_lets_a_declared_output_take_the_next_reply_at_once(monkeypatch)
         call._queue_pcm(TONE * 12, "r1")
         task = asyncio.create_task(call._play())
         try:
-            while len(output.writes) < 8:  # it's full, and playback waits for room
-                await asyncio.sleep(0)
+            async def writes(n):
+                while len(output.writes) < n:
+                    await asyncio.sleep(0)
+            await asyncio.wait_for(writes(8), 10)  # it's full, and playback waits for room
             await voice.asyncio.sleep(0.01)
             call._flush()  # a barge-in, with the next reply already queued
             flushed = output.clock[0]
             call._queue_pcm(TONE * 3, "r2")
-            while len(output.writes) < 11:
-                await asyncio.sleep(0)
+            await asyncio.wait_for(writes(11), 10)
             return output.writes[-3] - flushed, output.writes[-1] - output.writes[-3]
         finally:
             task.cancel()
@@ -1053,6 +1064,51 @@ def test_an_output_with_room_for_its_pull_is_never_overfilled(monkeypatch, first
 def test_an_output_with_room_for_one_frame_is_never_overfilled(monkeypatch, first_pull, room):
     output = DeviceOutput([1000.0], 0.04, 1, capacity=1, room=room, first_pull=first_pull)
     assert play_chunks(monkeypatch, output, [TONE] * 25) == (25, None)
+
+
+def test_a_whole_board_freeze_does_not_end_the_call_on_a_full_output(monkeypatch):
+    # The loop and the device callback stop together for 0.5 s while the output is
+    # full; the loop wakes before the next callback.
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, freeze=(0.5, 2))
+    assert play_chunks(monkeypatch, output, [TONE] * 25) == (25, None)
+
+
+def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatch):
+    # Eight frames of room, the first pull 310 ms after the first write.
+    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=8, first_pull=0.31)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * 2, "r1")  # then the remote stops
+        task = asyncio.create_task(call._play())
+        try:
+            await asyncio.wait_for(call._drain_playback(), 20)
+            return output.queued
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert asyncio.run(scenario()) == 0  # both frames played before the hangup
+
+
+def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]  # as run() sets it
+        call.ready.set()
+        call._queue_pcm(TONE * 8, "r1")  # an eight-frame tail, written at once
+        player = asyncio.create_task(call._play())
+        try:
+            await asyncio.wait_for(call._watchdog(), 20)
+            return call.reason, output.queued
+        finally:
+            player.cancel()
+            await asyncio.gather(player, return_exceptions=True)
+
+    assert asyncio.run(scenario()) == ("idle_timeout", 0)  # it played out first
 
 
 class BrokenRoom(DeviceOutput):

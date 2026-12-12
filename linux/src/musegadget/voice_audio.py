@@ -28,7 +28,10 @@ from contextlib import ExitStack
 from operator import mul
 from pathlib import Path
 
-from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, PLAYBACK_QUEUE_BYTES, SAMPLE_RATE
+from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
+
+# What LiveAudio queues for its sound device before write() refuses more.
+PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 
 
 class WavAudio:
