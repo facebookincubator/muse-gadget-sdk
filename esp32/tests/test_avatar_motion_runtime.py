@@ -65,7 +65,7 @@ HARNESS = r'''
 #include <assert.h>
 #include <string.h>
 #include "motion.c"
-static int64_t clock_us=1000000,decode_cost=20000,starts[64];
+static int64_t clock_us=1000000,decode_cost=20000,starts[64],pause_start;
 static int scenario,phase,pause_ticks,allocations,opens,closes,decoded;
 static unsigned frozen_revision;
 static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
@@ -75,7 +75,7 @@ struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
 bool muse_state_asleep(void) {return false;}
-bool muse_voice_in_call(void) {return false;}
+bool muse_voice_in_call(void) {return scenario==7;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
 bool muse_avatar_personal_allowed(void) {return selected==MUSE_AVATAR_PERSONAL;}
@@ -85,7 +85,8 @@ bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=malloc(bytes);if(p)allocations++;if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;void *p=calloc(n,bytes);if(p)allocations++;return p;}
 void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
-size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return scenario==4 && phase==1?32*1024:64*1024*1024;}
+/* Scenario 9: what a Waveshare 1.75C with the wake word has free once online. */
+size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
     (void)name;(void)arg;(void)priority;(void)task;(void)stack;(void)core;assert((caps&MALLOC_CAP_INTERNAL) && !queued);queued=fn;return pdPASS;
@@ -104,18 +105,21 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
 void vTaskDelay(TickType_t ticks) {
     clock_us+=(int64_t)ticks*1000;
     if(!phase && atomic_load(&s_frames)==3) {
-        frozen_revision=s_frame->view.revision;phase=1;
-        if(scenario==3)mode=MUSE_MODE_SPEAKING;
+        frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
+        if(scenario==3 || scenario==7)mode=MUSE_MODE_SPEAKING;
         if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
-    if(phase==1 && scenario!=2 && scenario!=6) {
+    if(phase==1 && scenario!=2 && scenario!=6 && scenario!=8 && scenario!=9) {
         assert(s_frame && s_frame->view.revision==frozen_revision);
         if(ticks==40 && scenario==0 && ++pause_ticks==3)phase=2;
+        /* A voice call's speaking pause, well past the 5 s Settings hold: the
+         * pack and decoder are still loaded, so a working turn starts at once. */
+        if(scenario==7 && clock_us-pause_start>10000000) {assert(atomic_load(&s_loaded)>0 && opens==1);mode=MUSE_MODE_IDLE;phase=3;}
     }
-    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6)atomic_store(&s_last_ui,clock_us);
+    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9)atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
-    if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
+    if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
 }
 static void start_worker(void) {
     muse_pose_t pose={.mode=mode,.happy=1};muse_avatar_motion_tick(&pose);
@@ -123,11 +127,17 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2)decode_cost=70000;
+    if(scenario==8)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
     start_worker();assert(opens==closes && !atomic_load(&s_running));
     if(scenario==0) {assert(pause_ticks==3 && opens==1 && decoded==6 && !s_frame && !allocations);}
     if(scenario==2) {assert(decoded==6 && starts[1]-starts[0]<80000 && atomic_load(&s_late)>0 && !allocations);}
     if(scenario==6) {assert(decoded>6 && atomic_load(&s_skipped)>0 && !allocations);}
+    if(scenario==7) {assert(opens==1 && decoded==6 && !s_frame && !allocations);}
+    /* Still shows pictures, every other one here, instead of skipping them all. */
+    if(scenario==8) {assert(atomic_load(&s_frames)>=6 && atomic_load(&s_skipped)>0 && decoded<20 && !allocations);}
+    /* 1.3 MB free: room for a 240 px decoder above the reserve, so it plays. */
+    if(scenario==9) {assert(atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);}
     if(scenario==4) {
         assert(s_frame && atomic_load(&s_retry_after)>clock_us && decoded==3);
         muse_avatar_motion_enable(false);assert(!s_frame && !allocations);
@@ -146,7 +156,7 @@ int main(int argc,char **argv) {
             muse_avatar_release(held);assert(!allocations); /* pinned reader outlives invalidation */
         }
     }
-    puts("PASS motion worker: continuity, bounded retention, pinned lifetime, voice suspension, no added late-frame delay");
+    puts("PASS motion worker: continuity, bounded retention, pinned lifetime, voice suspension, call hold, slow-decode output, no added late-frame delay");
 }
 '''
 
@@ -231,7 +241,7 @@ class AvatarMotionRuntime(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in range(7):
+            for scenario in range(10):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
