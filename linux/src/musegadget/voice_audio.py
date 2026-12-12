@@ -22,6 +22,7 @@ import queue
 import struct
 import sys
 import threading
+import uuid
 import wave
 from collections import deque
 from contextlib import ExitStack
@@ -66,6 +67,148 @@ class WavAudio:
 
     def close(self) -> None:
         self._files.close()
+
+
+class AudioSocketError(ConnectionError):
+    pass
+
+
+class AudioSocketHangup(AudioSocketError):
+    pass
+
+
+class AudioSocketAudio:
+    """24 kHz voice-call audio adapted to Asterisk's AudioSocket TCP protocol."""
+
+    _AUDIO_TYPE = 0x13
+
+    def __init__(self, reader, writer) -> None:
+        self._reader, self._writer = reader, writer
+        self.uuid: uuid.UUID | None = None
+        self._audio_type: int | None = None
+        self._pending_audio = bytearray()
+        self._ready = False
+        self._setup_done = asyncio.Event()
+        self._first_audio_received = False
+        self._frame_event = asyncio.Event()
+        self._hangup: BaseException | None = None
+        self._hangup_event = asyncio.Event()
+        self._pump_task: asyncio.Task | None = None
+
+    async def read_uuid(self) -> uuid.UUID:
+        kind, payload = await self._read_packet()
+        if kind != 0x01 or len(payload) != 16:
+            raise AudioSocketError("expected an AudioSocket UUID packet")
+        self.uuid = uuid.UUID(bytes=payload)
+        return self.uuid
+
+    async def start(self) -> None:
+        if self.uuid is None:
+            raise AudioSocketError("read the AudioSocket UUID before audio")
+        self._pump_task = asyncio.create_task(self._pump())
+        await self._setup_done.wait()
+        if self._hangup is not None and not self._first_audio_received:
+            raise self._hangup
+
+    async def wait_hangup(self) -> None:
+        await self._hangup_event.wait()
+        if isinstance(self._hangup, BaseException):
+            raise self._hangup
+
+    def cancel_setup(self) -> None:
+        if self._pump_task is not None and not self._pump_task.done():
+            self._pump_task.cancel()
+
+    async def _pump(self) -> None:
+        try:
+            while True:
+                kind, payload = await self._read_packet()
+                if kind == self._AUDIO_TYPE:
+                    if len(payload) % 2:
+                        raise AudioSocketError("AudioSocket PCM payload has an incomplete sample")
+                    self._audio_type = kind
+                    first_audio = not self._first_audio_received
+                    self._first_audio_received = True
+                    self._setup_done.set()
+                    if self._ready or first_audio:
+                        self._pending_audio.extend(payload)
+                        self._frame_event.set()
+                else:
+                    self._non_audio(kind, payload)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            self._hangup = exc
+            self._setup_done.set()
+            self._hangup_event.set()
+            self._frame_event.set()
+
+    async def frames(self):
+        if self._pump_task is None:
+            raise AudioSocketError("start the AudioSocket stream before reading audio")
+        self._ready = True
+        while True:
+            while len(self._pending_audio) >= FRAME_BYTES:
+                frame = bytes(self._pending_audio[:FRAME_BYTES])
+                del self._pending_audio[:FRAME_BYTES]
+                yield frame
+            if self._hangup is not None:
+                if self._pending_audio:
+                    frame = bytes(self._pending_audio).ljust(FRAME_BYTES, b"\0")
+                    self._pending_audio.clear()
+                    yield frame
+                raise self._hangup
+            self._frame_event.clear()
+            if self._hangup is not None:
+                continue
+            await self._frame_event.wait()
+
+    async def _read_packet(self) -> tuple[int, bytes]:
+        try:
+            header = await self._reader.readexactly(3)
+        except asyncio.IncompleteReadError as exc:
+            if not exc.partial:
+                raise AudioSocketHangup("Asterisk closed the AudioSocket connection") from None
+            raise AudioSocketError("truncated AudioSocket packet header") from None
+        kind, length = struct.unpack("!BH", header)
+        try:
+            payload = await self._reader.readexactly(length)
+        except asyncio.IncompleteReadError:
+            raise AudioSocketError("truncated AudioSocket packet payload") from None
+        return kind, payload
+
+    @staticmethod
+    def _non_audio(kind: int, payload: bytes) -> None:
+        if kind == 0x00 and not payload:
+            raise AudioSocketHangup("Asterisk hung up")
+        if kind == 0x03 and len(payload) == 1:
+            return
+        if kind == 0xFF:
+            raise AudioSocketError("Asterisk reported an AudioSocket error")
+        if 0x10 <= kind <= 0x18:
+            raise AudioSocketError("only 24 kHz AudioSocket PCM is supported")
+        raise AudioSocketError("unexpected AudioSocket packet")
+
+    def write(self, pcm: bytes) -> None:
+        if len(pcm) % 2:
+            raise ValueError("AudioSocket output must contain whole PCM16LE samples")
+        if self._audio_type is None:
+            raise AudioSocketError("AudioSocket sample rate is not available yet")
+        if len(pcm) > 65535:
+            raise ValueError("AudioSocket output packet is too large")
+        if pcm:
+            packet = struct.pack("!BH", self._audio_type, len(pcm)) + pcm
+            limit = 8 * (FRAME_BYTES + 3)
+            if (self._writer.is_closing()
+                    or self._writer.transport.get_write_buffer_size() + len(packet) > limit):
+                raise OSError("AudioSocket output buffer full or closed")
+            self._writer.write(packet)
+
+    def flush(self) -> None:
+        pass
+
+    def terminate(self) -> None:
+        self._writer.write(b"\x00\x00\x00")
 
 
 # PortAudio opens hardware devices directly and never resamples, so each
