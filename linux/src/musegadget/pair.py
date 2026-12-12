@@ -129,17 +129,16 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         firmware_version=__version__,
         sdk_token=sdk_token,
     )
-    completed = threading.Event()
     controller: SetupController | None = None
 
     server = BleServer(
         ident.ble_name,
         on_write=lambda packet: controller.on_write(packet),
         on_disconnect=lambda: controller.on_disconnect(),
+        on_stop=lambda: controller.stop(),   # before Bluetooth is torn down
     )
 
     def finish() -> None:
-        completed.set()
         threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop).start()
 
     controller = SetupController(
@@ -164,6 +163,6 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         pass
     finally:
         window.cancel()
-        controller.stop()
+        paired = controller.stop()   # nothing is saved after this
 
-    return PairResult(PairOutcome.PAIRED if completed.is_set() else PairOutcome.WINDOW_CLOSED)
+    return PairResult(PairOutcome.PAIRED if paired else PairOutcome.WINDOW_CLOSED)

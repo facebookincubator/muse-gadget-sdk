@@ -357,6 +357,7 @@ class LinkSession:
                 ping_timeout=PING_INTERVAL_S,
                 max_size=128 * 1024,
                 ssl=tls.client_context(),
+                logger=_WEBSOCKET_LOGGER,   # never the upgrade's headers
             )
         except InvalidStatus as exc:
             status = exc.response.status_code
@@ -1134,6 +1135,25 @@ class _NoRequest:
 
 
 _NO_REQUEST = _NoRequest()
+
+
+class _NoDebugLogger(logging.LoggerAdapter):
+    """websockets' client logger without its DEBUG level.
+
+    At DEBUG, websockets logs every header of the upgrade request, the
+    Authorization header with the VM bearer included. This logger passes
+    INFO and above on to ``websockets.client`` and never has DEBUG enabled, so
+    websockets doesn't make those lines, whatever the logging configuration.
+    """
+
+    def isEnabledFor(self, level: int) -> bool:
+        return level >= logging.INFO and self.logger.isEnabledFor(level)
+
+    def process(self, msg, kwargs):
+        return msg, kwargs   # keep the extra websockets attaches (its connection)
+
+
+_WEBSOCKET_LOGGER = _NoDebugLogger(logging.getLogger("websockets.client"), None)
 
 
 @functools.lru_cache(maxsize=None)

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 
 from musegadget import config, identity
 
@@ -77,3 +79,25 @@ def test_load_reads_the_pairings_node_id(tmp_path):
     assert identity.load_or_create(tmp_path).node_id == "homelink-abcdef"
     config.save_json(config.PAIRING_FILE, {"access_token": "a", "node_id": first.setup_node_id}, tmp_path)
     assert identity.load_or_create(tmp_path).node_id == first.setup_node_id
+
+
+def test_two_first_starts_make_one_identity(tmp_path):
+    # The installer starts the service, then pairing: both can find no identity yet.
+    making, release = threading.Event(), threading.Event()
+
+    def slow_random(n):
+        making.set()
+        assert release.wait(5)
+        return bytes([2, 0, 0, 0, 0, 2])
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(identity.load_or_create, tmp_path, slow_random)
+        assert making.wait(5)
+        second = pool.submit(identity.load_or_create, tmp_path, lambda n: bytes([2, 0, 0, 0, 0, 1]))
+        try:
+            second.result(timeout=0.3)   # it returns at once unless it waits for the first
+        except TimeoutError:
+            pass
+        release.set()
+        made = {first.result(5), second.result(5)}
+    assert made == {identity.load_or_create(tmp_path)}

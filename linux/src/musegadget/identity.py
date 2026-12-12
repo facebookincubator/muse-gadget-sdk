@@ -94,12 +94,21 @@ def load_or_create(
     directory: Path | None = None,
     random_bytes: Callable[[int], bytes] = os.urandom,
 ) -> Identity:
-    """The device's identity, with the node id of its current pairing, if any."""
-    stored = config.load_json(config.IDENTITY_FILE, directory) or {}
-    mac = stored.get("mac")
-    if isinstance(mac, str) and _MAC_RE.fullmatch(mac):
-        identity = Identity(mac)
-    else:
-        identity = Identity(generate_mac(random_bytes))
-        config.save_json(config.IDENTITY_FILE, {"mac": identity.mac}, directory)
+    """The device's identity, with the node id of its current pairing, if any.
+
+    The first one is made under the state directory's lock and read again
+    there, so two processes starting at once (the installer's service and
+    its pairing) never make two."""
+    identity = _stored(directory)
+    if identity is None:
+        with config.owner_lock(directory):
+            identity = _stored(directory)
+            if identity is None:
+                identity = Identity(generate_mac(random_bytes))
+                config.save_json(config.IDENTITY_FILE, {"mac": identity.mac}, directory)
     return identity.for_pairing(config.load_json(config.PAIRING_FILE, directory))
+
+
+def _stored(directory: Path | None) -> Identity | None:
+    mac = (config.load_json(config.IDENTITY_FILE, directory) or {}).get("mac")
+    return Identity(mac) if isinstance(mac, str) and _MAC_RE.fullmatch(mac) else None

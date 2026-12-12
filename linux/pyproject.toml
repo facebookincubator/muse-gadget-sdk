@@ -19,7 +19,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "musegadget"
 version = "0.1.0"
-description = "Make any Linux computer into a Muse Home Link that pairs with the Muse app"
+description = "Make any Linux computer into a Muse Gadget that pairs with the Muse app"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.9"

@@ -17,7 +17,7 @@
 # credentials); commands run as MUSEGADGET_RUN_AS, which the installer sets
 # to the account that installed the device.
 
-description="Muse Home Link (Linux Device SDK)"
+description="Muse Gadget (Linux Device SDK)"
 
 command="/opt/musegadget/venv/bin/musegadget"
 command_args="run"

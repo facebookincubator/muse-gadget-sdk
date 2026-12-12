@@ -197,7 +197,8 @@ def _owned(directory: Path) -> bool:
 
 @contextlib.contextmanager
 def owner_lock(directory: Path | None = None):
-    """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other."""
+    """Held while a pairing is saved or its owner forgotten, or the identity first made, by every process: one never
+    runs inside another."""
     directory = directory or state_dir()
     _make_dir(directory)
     fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
