@@ -333,3 +333,29 @@ def test_flush_clears_48k_interpolation_history(monkeypatch):
         assert struct.unpack("<4h", playback(audio)[:8]) == (1000, 2000, 1000, 0)
     finally:
         audio.close()
+
+
+def test_stream_latency_and_playback_queue_are_configurable(monkeypatch):
+    monkeypatch.setenv("MUSE_PA_LATENCY", "0.2")
+    monkeypatch.setenv("MUSE_PLAYBACK_QUEUE_FRAMES", "40")
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    try:
+        assert audio._input_stream.options["latency"] == 0.2
+        for _ in range(40):
+            audio.write(b"\0" * FRAME_BYTES)
+        with pytest.raises(OSError, match="playback queue full"):
+            audio.write(b"\0" * FRAME_BYTES)
+    finally:
+        audio.close()
+
+
+@pytest.mark.parametrize("latency, frames", [("", ""), ("fast", "0"), ("-1", "-3"), ("nan", "x")])
+def test_bad_audio_env_values_keep_defaults(monkeypatch, latency, frames):
+    monkeypatch.setenv("MUSE_PA_LATENCY", latency)
+    monkeypatch.setenv("MUSE_PLAYBACK_QUEUE_FRAMES", frames)
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    try:
+        assert "latency" not in audio._input_stream.options
+        assert audio._playback_limit == 8 * FRAME_BYTES
+    finally:
+        audio.close()
