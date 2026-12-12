@@ -50,13 +50,13 @@ pairing and control protocols, so the same app pairs either.
 | `error_report.py` | Notes how `musegadget run` ended and reports a crash to Muse on the next registration |
 | `terminal_chat.py`, `terminal_chat_ui.py` | Interactive terminal chat over the service socket, curses UI and plain-text fallback |
 | `muse_turn.py` | Follows one request through Muse's chat events to its replies |
-| `executor.py`, `fileops.py` | The commands Muse can run, as the chosen account |
+| `executor.py`, `fileops.py` | The commands Muse can run, as the service's account |
 | `commands.py` | The owner's own commands, from `/etc/musegadget/commands.d/*.json` |
 | `device_guide.py` | `device.guide`'s spec and the Linux client's own guide |
-| `config.py` | Device state: the state directory, its JSON files and the SDK token |
+| `config.py` | Device state: the state directory, its JSON files, and the SDK token in a credential store |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` (and `requirements-macos.lock`), the macOS Bluetooth helper `ble_helper.swift` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd user unit, the hash-pinned `requirements.lock` (and `requirements-macos.lock`), the macOS Bluetooth helper `ble_helper.swift` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -108,42 +108,136 @@ To install a wheel you built, give it to the installer:
 ```sh
 uv build --wheel
 # on the device:
-bash install.sh --from musegadget-*.whl --run-as USER --yes   # copy just one wheel
+bash install.sh --from musegadget-*.whl --yes   # copy just one wheel
 ```
 
-Pass the same `--run-as` as before: without it, commands run as the account
-running the installer.
+It installs in the account that runs it, which must not be root
+(`main`): the program, its venv and a pinned, checksum-verified uv in
+`~/.local/share/musegadget` (`PREFIX`, `config.LINUX_HOME`), the state in
+`state` there, the command link `~/.local/bin/musegadget`, and a systemd user
+unit, `~/.config/systemd/user/musegadget.service`. Muse's commands run as that
+account, so they can read the device's own credentials: the owner's choice
+(removing the device in the Muse app revokes a stolen device token). The
+installer uses root (`as_root`, sudo or doas) only for what's missing, each
+step checked as the user first and explained before the sudo: system packages
+(`install_packages`), BlueZ's service (`enable_bluez`), its ExchangeMTU and
+battery plugin (`system_edit`, which runs each Python edit as the user to see
+whether the file needs it, as root when only root can read it, then as root to
+make it), lingering where logind
+refuses it (`start_at_boot`), and moving an earlier root install
+(`migrate_root_install`). BlueZ's D-Bus policy lets any account register a
+GATT service and advertisement (every supported distro's `bluetooth.conf`
+allows `send_destination="org.bluez"` in its default context), so there's no
+group to join. Without systemd (OpenRC, dinit) there's no service: the summary
+says how to start musegadget, and gives an `@reboot` crontab line.
 
-Upgrade through the installer only. It checks `/opt/musegadget/bin/uv`
-against a pinned checksum, and builds a new venv, before running anything there
-as root. Don't run that uv with `sudo` yourself.
+The unit goes where the user manager looks for the user's units
+(`locate_unit`, from its `UnitPath`: the first in the home, else the first of
+the user's own). A move under way notes the receiving account beside the old
+install (`/var/lib/musegadget.moved-to`), so no other account moves the same
+device meanwhile. `start_at_boot` asks "Start automatically at boot? [y/N]" (`--yes` keeps no,
+`--start-at-boot` says yes) and turns on lingering
+(`loginctl --no-ask-password enable-linger`), which polkit allows a user for
+themselves; without polkit, logind refuses, and it takes sudo. Without
+lingering, the service stops with the user's last session.
+
+The SDK token: `store_sdk_token` takes it from `MUSEGADGET_SDK_TOKEN` or a
+hidden prompt, on a Mac too (never a command line: `--sdk-token` is refused,
+as `--run-as` is), and hands it to `config.save_sdk_token()`, which checks it.
+`main` checks a `MUSEGADGET_SDK_TOKEN`'s form before anything changes and takes
+it out of its environment, so only that step
+sees it, not uv, git or a build backend, and drops every other `MUSEGADGET_*`
+setting (state, socket, server hosts), which the service doesn't have. The prompt asks three times at most, warning after each token
+that isn't valid; Enter alone keeps a valid one saved already. With no valid
+token (three replacements that aren't tokens included) the service is still
+installed but the install stops before pairing; `--no-pair`, or a device paired
+already with no token ever saved, carries on.
+`config.save_sdk_token()` keeps it in a
+Secret Service keyring when the user's bus has an unlocked one, else with
+`systemd-creds --user` (systemd 256 and later; first when the user lingers,
+as a login keyring stays locked until a login), else in `state/sdk_token`,
+saying so. The keyring counts only on the user's own bus
+(`bus` in `XDG_RUNTIME_DIR`, `/run/user/UID`, which the service shares; not a
+session's own, as without systemd), the token is read from its default
+collection, where it was saved, and systemd-creds that can't encrypt, or a
+keyring that asks first, hands over to the next store. A rerun moves a saved token into the best store there is; a keyring
+copy it can't remove then (locked) is noted (`sdk_token.keyring-old`), and a
+later save or `--purge` removes it (one collection a line: each copy left
+behind when the default keyring changed stays noted until it's gone). Only the default state directory touches
+the keyring: a copy of it elsewhere drops its marks, never the account's item. A service whose keyring is locked or out of reach
+(one that starts at login) logs a warning once and waits for it.
+
+An earlier install ran musegadget as root (`ROOT_*`: `/opt/musegadget`, a
+system service on systemd, OpenRC or dinit, `/var/lib/musegadget`); its
+service, `/opt/musegadget/venv`, the note a plain `--uninstall` of it leaves
+with the state and command account it keeps (`/var/lib/musegadget.run-as`), or
+the note of an unfinished move marks one (`root_install`); a service is the
+installer's only by its command line (what systemd runs, drop-ins included),
+and one that isn't is never stopped or removed, nor the old venv it runs from.
+A `/var/lib/musegadget` alone (an older installer's plain `--uninstall`) is
+only offered: the summary says to `sudo touch /var/lib/musegadget.run-as` to
+move its device. A user unit at the unit's path that isn't the installer's
+(`our_unit`) stops the install before anything changes, and `--uninstall`
+leaves it. Root's commands run with the usual umask, not the installer's 077. The user manager is checked before anything changes.
+`confirm_migration` asks, refuses a service that runs a command of its own (the
+command guard) or keeps its state elsewhere, sends an OpenRC or dinit one
+through `--uninstall` first (which keeps its state, moved by the next run), and
+says when the service has settings of the administrator's
+or Muse's commands change account (what systemd runs, drop-ins included;
+`--yes` refuses either); `migrate_root_install` stops its service first (two
+services would rotate the same device token) and goes on only once no old
+`musegadget run` is left, copies `identity.json` and `pairing.json` into new
+files in the user's state, each checked with `cmp` before it takes its name
+(a different one of the user's stops the move, leaving both) and moves the SDK
+token into the store; `retire_root_install` removes the old install only once
+the new service is in place, leaving any file in its
+state it didn't write (an old command guard ledger) and an administrator's
+drop-ins beside its proxy files; `load_saved_proxy` reads
+the proxy its service kept. `use_proxy` exports the proxy for the installer's
+own steps that run as the user (curl, uv, git, pairing); `as_root` hands it
+to sudo. `--uninstall` removes the
+user's install with no sudo (an old root install's with sudo, once no old
+`musegadget run` is left, keeping its state and saved proxy for a later move
+unless `--purge`), keeping `state` unless `--purge`, which also
+deletes the token from its store (`config.delete_sdk_token()`); it leaves
+lingering and the BlueZ settings, and removes a leftover root install with
+sudo.
+
+Every directory from the home down to `PREFIX`, its `bin`, `run` and `state`,
+the unit and the command link must be the user's (or root's), not a link, and
+not writable by anyone else but a user private group (the user's own by name,
+no one else's; `prepare_prefix`): another account that
+could rename one could swap in what runs as the user. A unit path with `*`,
+`?` or `[` is refused, as systemd reads `EnvironmentFile=` as a pattern.
+
+Upgrade through the installer only. It checks `~/.local/share/musegadget/bin/uv`
+against a pinned checksum, and builds a new venv, before running anything there.
 
 Before it downloads uv or musegadget, the installer checks the system trust
 store with the system Python, as `tls.py` does, and stops with exit code 78
 while it can't be read or still has a compromised root CA. Then curl, git and
-root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
-`/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
+uv use only the copy of the CA bundle it checked (`CA_FILE`, in `PREFIX`).
+The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
 `tests/test_install_sh.py` checks that, and that it refuses every store
 `tls.py` refuses. On Debian, when `/etc/ca-certificates.conf` still selects
 a compromised root the store has (Debian 11 gets no more `ca-certificates`
 updates), the check's message gives the exact commands that deselect it; the
 installer itself never changes that file. On Debian it also installs
 `python3-distutils` when uv needs it for the system Python (before 3.10).
-Root's uv runs in `/`, with a new cache, temporary and home directory under
-`/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
-in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
+uv runs in `/`, with a new cache, temporary and home directory under `PREFIX`
+(`run_uv`): through distutils, uv also reads a `setup.cfg` in the current
+directory and `~/.pydistutils.cfg`, and its cache keeps that.
 `--from` takes a local checkout, a wheel file or a URL (alone or as
 `NAME @ URL`), and refuses anything else (`resolve_source`). A URL goes to uv
 as given; a local source goes as a link under that work directory, so uv
 never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
-Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
-`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
-keep it that way. It writes files from a pipe with `write_root_file` (a new
-root-only file beside the target, then a rename), never `install /dev/stdin`,
-which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
-everything under `/opt/musegadget`, so the installer never runs a file there
-that another account could have changed.
+Installer flags: `--no-pair`, `--yes`, `--start-at-boot`, `--from SOURCE`,
+`--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is
+ShellCheck-clean; keep it that way. It writes files from a pipe with
+`write_file` (a new file beside the target, then a rename), never
+`install /dev/stdin`, which uutils' install (Ubuntu 26.04) refuses over an
+existing file.
 To move to a new uv, update `UV_VERSION` and both checksums for each target
 in `uv_release`, from the release's `.sha256` files and the binaries in the
 archives. `tests/test_install_sh.py` checks that each target has both.
@@ -151,12 +245,17 @@ archives. `tests/test_install_sh.py` checks that each target has both.
 ## Run and debug
 
 ```sh
-sudo journalctl -u musegadget -f     # service log
-sudo musegadget -v pair              # pairing, verbose
-sudo musegadget info                 # identity and pairing state
+journalctl --user -u musegadget -f   # service log
+musegadget -v pair                   # pairing, verbose
+musegadget info                      # identity and pairing state
 ```
 
-State lives in `/var/lib/musegadget` (mode 0700): `identity.json` survives
+Where the journal isn't persistent, a user service's lines go to the system
+journal (`sudo journalctl _SYSTEMD_USER_UNIT=musegadget.service`).
+`musegadget` refuses to run as root unless `MUSEGADGET_STATE_DIR` names a state
+directory: its default one is the account's own.
+
+State lives in `~/.local/share/musegadget/state` (mode 0700): `identity.json` survives
 unpairing, `pairing.json` holds the device tokens, and `error_report.json`
 exists only while the service runs or a crash report waits to be sent.
 Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
@@ -176,7 +275,7 @@ a new pairing, first or forced, starts from those files alone
 (`config.save_pairing()`, which writes the new pairing before anything of the
 old owner's goes, so a failed write keeps both). Only the default state directory, or one this package
 made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
-`/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
+`~/.local/share/musegadget/run/musegadget.sock`, in a directory only the account can enter.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
 until the service has read it.
@@ -253,13 +352,11 @@ never has a command's parameters, output or error message.
   `sdk_token`), read and written only by `config.sdk_token()` and
   `config.save_sdk_token()`, through `/usr/bin/security`: written through its
   input, never on a command line or in a file. The installer asks for it with
-  a hidden prompt. A `MUSEGADGET_STATE_DIR` other than the default keeps a
-  file there, as on Linux. The installer's `as_root` drops this shell's
-  `MUSEGADGET_*` settings, as sudo does on Linux, since the agent doesn't have
-  them.
-- `macos_main` reuses the Linux steps that fit (`resolve_source`,
-  `check_trust_store_before_downloads`, `check_trust_store`, `pair`, with
-  `as_root` running commands as the user); the trust check reads keys without
+  a hidden prompt, as on Linux (`store_sdk_token`). A `MUSEGADGET_STATE_DIR`
+  other than the default keeps a file there, as on Linux.
+- `macos_main` reuses the Linux steps that fit (`resolve_source`, `check_bin`,
+  `prepare_prefix`, `check_trust_store_before_downloads`, `check_trust_store`,
+  `store_sdk_token`, `pair`), none of which needs root; the trust check reads keys without
   cryptography, which the system Python lacks. pip takes uv's place
   (`macos_pip`, run as `run_uv` runs uv), with dependencies hash-pinned
   (`requirements-macos.lock` adds cryptography). The venv isn't relocatable,
@@ -429,7 +526,8 @@ commands" in `README.md`. To add a built-in command to the package itself:
    `timeout_ms` if the default 30 seconds is too short.
 2. Handle it in `Executor.run`. Return `ok(payload)` or `error(message)`.
 3. Anything that touches the machine should run in a child process with
-   `self._child_options()`, so it runs as the chosen account and not as root.
+   `self._child_options()`, so it runs as the executor's account (a root
+   service's, such as the command guard example's, drops to it).
 4. Add a test in `tests/test_executor.py`.
 
 Muse sees the new command after the service restarts and re-registers.
@@ -457,9 +555,14 @@ listed here. Everything else is internal and can change.
   its owner. Unpairing removes every file there but `config.KEEP_FILES`
   (`config.forget_owner()`): keep what belongs to the device rather than its
   owner somewhere else.
-- `config.sdk_token()` returns the SDK token from `MUSEGADGET_SDK_TOKEN` or the
-  state directory, or `None`. It raises `ValueError` for a token that
-  gadgets.muse.ai could not have issued.
+- `config.sdk_token()` returns the SDK token from `MUSEGADGET_SDK_TOKEN` or
+  where `config.save_sdk_token(token)` put it (`config.sdk_token_store()`: the
+  login Keychain on a Mac; a Secret Service keyring or systemd-creds on Linux,
+  else a file in the state directory, as in any state directory but the
+  default one), or `None`. It raises `ValueError` for a token that
+  gadgets.muse.ai could not have issued or that can't be read, and
+  `config.SdkTokenLocked`, a `ValueError`, while the login keyring holding it
+  is locked (`musegadget run` waits for it then: a boot start before a login).
 - `config.PAIRING_FILE` is the file that holds the pairing.
 - `config.STATE_DIR_ENV` and `config.SDK_TOKEN_ENV` hold the names of the two
   environment variables, `MUSEGADGET_STATE_DIR` and `MUSEGADGET_SDK_TOKEN`.
@@ -472,7 +575,7 @@ listed here. Everything else is internal and can change.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
-  when neither the environment nor the state directory provides an SDK token.
+  when neither the environment nor the credential store provides an SDK token.
 - It returns a `PairResult`. `PairResult.outcome` is a `PairOutcome`:
   `PAIRED`, `ALREADY_PAIRED`, `INVALID_SDK_TOKEN` or `WINDOW_CLOSED`. For
   `INVALID_SDK_TOKEN`, `PairResult.sdk_token_problem` says what is wrong.

@@ -106,11 +106,12 @@ def test_non_ascii_token_is_rejected_not_crashed(server):
     assert status == 401 and sent == []
 
 
-def test_bad_content_length_gets_a_400(server):
+@pytest.mark.parametrize("length", [b"abc", b"-1"])
+def test_bad_content_length_gets_a_400(server, length):
     url, sent = server
     host, port = urllib.parse.urlsplit(url).netloc.split(":")
     with socket.create_connection((host, int(port)), timeout=5) as sock:
-        sock.sendall(b"POST /ingest HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n"
+        sock.sendall(b"POST /ingest HTTP/1.1\r\nHost: x\r\nContent-Length: " + length + b"\r\n"
                      b"Content-Type: application/json\r\nX-Pebble-Token: s3\r\n\r\n")
         status_line = sock.makefile("rb").readline()
     assert status_line.split()[1] == b"400" and sent == []

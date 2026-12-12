@@ -161,6 +161,15 @@ def test_layer1_blocks_paths(lpol, home):
         assert layer1(lpol, command, {"path": path, "data_b64": "eA=="}) == "block", (command, path)
 
 
+def test_layer1_blocks_the_per_user_installs_credentials_and_service(lpol, home):
+    # install.sh's per-user install: its state (pairing, SDK token) and its systemd user unit.
+    for command, path in (("file.read", f"{home}/.local/share/musegadget/state/pairing.json"),
+                          ("file.write", f"{home}/.local/share/musegadget/venv/bin/musegadget"),
+                          ("file.write", f"{home}/.config/systemd/user/musegadget.service.d/x.conf"),
+                          ("file.write", "/opt/musegadget-guard/bin/python")):
+        assert layer1(lpol, command, {"path": path, "data_b64": "eA=="}) == "block", (command, path)
+
+
 def test_a_sensitive_working_directory_blocks_bare_names(lpol, home):
     assert run(lpol, "cat id_rsa", cwd=f"{home}/.ssh") == "block"
     assert run(lpol, "cat ../sdk_token", cwd="/var/lib/musegadget/sub") == "block"

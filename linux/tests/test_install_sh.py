@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""install.sh never runs a uv, or anything else under /opt/musegadget, that
-another account could have changed.
+"""install.sh installs musegadget in your own account, with sudo only for
+system settings that are missing, and never runs a uv it hasn't checked.
 
-Each test runs install.sh's functions as root in a private mount namespace,
-with tmpfs over /opt and /mnt (where any uid may leave a mark) and uid 1001
-as the other account: as real root when
-the tests run as root, otherwise in a `podman unshare` user namespace. The
-uv archive is a fake served by a fake curl, so no network is needed.
+Each test runs install.sh's functions as you, with a new home; stand-ins for
+curl, sudo, systemctl, loginctl and the like note what they're asked. The uv
+archive is a fake served by the fake curl, so no network is needed.
 """
 
 from __future__ import annotations
@@ -58,37 +56,8 @@ TARGET = "x86_64-unknown-linux-gnu"
 OTHER_UID = 1001
 
 
-def _namespace_command():
-    if not sys.platform.startswith("linux") or not all(map(os.path.isdir, ("/opt", "/mnt"))):
-        return None
-    if shutil.which("unshare") is None or shutil.which("setpriv") is None:
-        return None
-    if os.geteuid() == 0:
-        command = ["unshare", "-m", "--propagation", "private"]
-    elif shutil.which("podman"):
-        command = ["podman", "unshare", "unshare", "-m", "--propagation", "private"]
-    else:
-        return None
-    probe = (
-        "mount -t tmpfs -o mode=0755 tmpfs /opt && "
-        f"setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups true"
-    )
-    try:
-        result = subprocess.run(command + ["bash", "-c", probe], capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return command if result.returncode == 0 else None
-
-
-NAMESPACE = _namespace_command()
-needs_namespace = pytest.mark.skipif(
-    NAMESPACE is None,
-    reason="needs Linux, and root or podman for a mount namespace with another uid",
-)
-
-
 def _uv_archive(binary: bytes) -> bytes:
-    """A uv release archive as the real ones are packed: owned by uid 1001."""
+    """A uv release archive as the real ones are packed."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
         for name, data in (("uv", binary), ("uvx", b"#!/bin/sh\nexit 0\n")):
@@ -100,10 +69,14 @@ def _uv_archive(binary: bytes) -> bytes:
 
 @pytest.fixture
 def env(tmp_path):
+    if sys.platform == "darwin":
+        pytest.skip("uv installs on Linux")
     work = tmp_path
     (work / "bin").mkdir()
     (work / "tmp").mkdir()
-    marks = Path("/mnt/marks")   # inside the namespace; any uid may write
+    (work / "home").mkdir()
+    marks = work / "marks"
+    marks.mkdir()
 
     good_uv = (
         "#!/bin/sh\n"
@@ -138,6 +111,7 @@ def env(tmp_path):
     return {
         "work": work,
         "marks": marks,
+        "prefix": f"{work}/home/.local/share/musegadget",
         "good": good,
         "bad": bad,
         "good_uv": work / "good-uv",
@@ -147,24 +121,19 @@ def env(tmp_path):
 
 
 def run(env, scenario, *, archive="good"):
-    """Runs `scenario` after sourcing install.sh, as root with an empty /opt."""
+    """Runs `scenario` after sourcing install.sh, as you, with an empty home (so PREFIX is env["prefix"])."""
     work = env["work"]
     script = f"""
 set -u
-mount -t tmpfs -o mode=0755 tmpfs /opt
-mount -t tmpfs -o mode=1777 tmpfs /mnt
-install -d -m 1777 /mnt/marks
 (
-export PATH="{work}/bin:$PATH" TMPDIR="{work}/tmp" FAKE_ARCHIVE="{env[archive]}"
+export PATH="{work}/bin:$PATH" TMPDIR="{work}/tmp" FAKE_ARCHIVE="{env[archive]}" HOME="{work}/home"
 source "{INSTALL_SH}"
 ARCH=amd64 UV_TMP="" CA_FILE=/checked/ca-bundle.crt
 uv_release() {{ UV_ARCHIVE_SHA256={env["archive_sha"]}; UV_BINARY_SHA256={env["binary_sha"]}; }}
-as_other() {{ setpriv --reuid={OTHER_UID} --regid={OTHER_UID} --clear-groups "$@"; }}
 openrc_running() {{ false; }}  # never the host's own OpenRC services
 dinit_running() {{ false; }}  # nor its dinit services
-show() {{ stat -c '%n uid=%u mode=%a ino=%i type=%F' "$@"; }}
-# A helper planted by the other account: it answers --version like uv, and
-# records any other run.
+show() {{ stat -c '%n mode=%a ino=%i type=%F' "$@"; }}
+# A helper planted there: it answers --version like uv, and records any other run.
 probe() {{
     printf '#!/bin/sh\\necho "$(id -u) $*" >> {env["marks"]}/probe\\n'
     printf '[ "$1" = --version ] && echo "uv 0.9.9" && exit 0\\nexit 1\\n'
@@ -172,20 +141,17 @@ probe() {{
 {scenario}
 )
 status=$?
-for f in /mnt/marks/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
+for f in {env["marks"]}/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
 exit $status
 """
-    result = subprocess.run(
-        NAMESPACE + ["bash", "-c", script], capture_output=True, text=True, timeout=120
-    )
-    return result
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120)
 
 
 def stat_of(output, path):
     for line in output.splitlines():
-        if line.startswith(path + " uid="):
+        if line.startswith(path + " mode="):
             head, kind = line.split(" type=", 1)
-            fields = dict(field.split("=", 1) for field in head.split()[1:])
+            fields = dict(field.split("=", 1) for field in head[len(path):].split())
             fields["type"] = kind
             return fields
     raise AssertionError(f"no stat for {path} in:\n{output}")
@@ -203,61 +169,39 @@ def curl_calls(env):
 
 def assert_installed_uv(env, result):
     assert result.returncode == 0, result.stdout + result.stderr
-    uv = stat_of(result.stdout, "/opt/musegadget/bin/uv")
-    assert uv["uid"] == "0" and uv["mode"] == "755" and uv["type"] == "regular file"
+    uv = stat_of(result.stdout, env["prefix"] + "/bin/uv")
+    assert uv["mode"] == "755" and uv["type"] == "regular file"
     assert "sha=" + env["binary_sha"] in result.stdout
-    assert "uvx gone" in result.stdout
     return uv
 
 
 AFTER = """
-show /opt/musegadget/bin/uv
-echo "sha=$(sha256sum /opt/musegadget/bin/uv | cut -d' ' -f1)"
-[ -e /opt/musegadget/bin/uvx ] || echo "uvx gone"
+show "$PREFIX/bin/uv"
+echo "sha=$(sha256sum "$PREFIX/bin/uv" | cut -d' ' -f1)"
 """
 
 
-@needs_namespace
-def test_fresh_install_is_root_owned_and_never_run(env):
-    result = run(env, "prepare_prefix\ninstall_uv\nshow /opt/musegadget /opt/musegadget/bin /opt/musegadget/no-ca-dir\n"
-                 "echo \"no-ca-dir entries: $(ls -A /opt/musegadget/no-ca-dir | wc -l)\"\n" + AFTER)
+def test_fresh_install_is_checked_and_never_run(env):
+    result = run(env, 'prepare_prefix\ninstall_uv\nshow "$PREFIX/no-ca-dir"\n'
+                 'echo "no-ca-dir entries: $(ls -A "$PREFIX/no-ca-dir" | wc -l)"\n' + AFTER)
     assert_installed_uv(env, result)
-    for path in ("/opt/musegadget", "/opt/musegadget/bin", "/opt/musegadget/no-ca-dir"):
-        made = stat_of(result.stdout, path)
-        assert made["uid"] == "0" and made["mode"] == "755" and made["type"] == "directory"
     calls = curl_calls(env)
     assert len(calls) == 1 and calls[0].startswith("https://github.com/astral-sh/uv/releases/download/")
     assert calls[0].endswith(f"/uv-{TARGET}.tar.gz")
     # It uses only the bundle check_trust_store_before_downloads checked: no CA directory.
-    assert (env["work"] / "curl-cas").read_text().split() == ["/checked/ca-bundle.crt", "/opt/musegadget/no-ca-dir"]
+    assert (env["work"] / "curl-cas").read_text().split() == ["/checked/ca-bundle.crt", env["prefix"] + "/no-ca-dir"]
     assert re.search(r"no-ca-dir entries: *0\n", result.stdout)
     assert ran(result, "good-uv") == []
 
 
-@needs_namespace
-def test_planted_helper_is_never_run_and_is_replaced(env):
-    """uid 1001 owns uv and swaps in a helper that answers --version."""
-    result = run(env, f"""
-prepare_prefix
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 /dev/null /opt/musegadget/bin/uv
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 /dev/null /opt/musegadget/bin/uvx
-probe | as_other sh -c 'cat > /opt/musegadget/bin/uv'
-prepare_prefix
-install_uv
-{AFTER}""")
-    assert_installed_uv(env, result)
-    assert ran(result, "probe") == []
-    assert len(curl_calls(env)) == 1
-
-
-@needs_namespace
 @pytest.mark.parametrize("mode", ["0755", "0644"])
 def test_wrong_bytes_are_never_run(env, mode):
-    """A root-owned uv with other bytes, executable or not, is replaced unrun."""
+    """A uv with other bytes, executable or not, is replaced unrun."""
     result = run(env, f"""
 prepare_prefix
-probe > /opt/musegadget/bin/uv
-chmod {mode} /opt/musegadget/bin/uv
+mkdir -p "$PREFIX/bin"
+probe > "$PREFIX/bin/uv"
+chmod {mode} "$PREFIX/bin/uv"
 install_uv
 {AFTER}""")
     assert_installed_uv(env, result)
@@ -265,46 +209,29 @@ install_uv
     assert len(curl_calls(env)) == 1
 
 
-@needs_namespace
 def test_pinned_uv_is_reused_as_a_new_file(env):
-    """The right bytes, even owned by uid 1001, are copied to a new root-owned
-    inode without a download, so the old inode stops mattering."""
+    """The right bytes are copied to a new file without a download."""
     result = run(env, f"""
 prepare_prefix
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 {env["good_uv"]} /opt/musegadget/bin/uv
-show /opt/musegadget/bin/uv | sed 's/^/before /'
+mkdir -p "$PREFIX/bin"
+install -m 0755 {env["good_uv"]} "$PREFIX/bin/uv"
+show "$PREFIX/bin/uv" | sed 's/ mode=/ before=1 mode=/'
 install_uv
 {AFTER}""")
     uv = assert_installed_uv(env, result)
-    before = stat_of(result.stdout.replace("before ", ""), "/opt/musegadget/bin/uv")
-    assert before["uid"] == str(OTHER_UID) and before["ino"] != uv["ino"]
+    before = stat_of(result.stdout.replace(" before=1", ""), env["prefix"] + "/bin/uv")
+    assert before["ino"] != uv["ino"]
     assert curl_calls(env) == []
     assert ran(result, "good-uv") == []
 
 
-@needs_namespace
-def test_open_descriptor_on_the_old_file_cannot_change_the_new_one(env):
-    result = run(env, f"""
-prepare_prefix
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 {env["good_uv"]} /opt/musegadget/bin/uv
-mkfifo -m 0666 /mnt/go
-as_other sh -c 'exec 3>>/opt/musegadget/bin/uv; read x < /mnt/go; echo changed >&3' &
-holder=$!
-sleep 0.5
-install_uv
-echo go > /mnt/go
-wait $holder
-{AFTER}""")
-    assert_installed_uv(env, result)
-
-
-@needs_namespace
 def test_symlinked_uv_is_not_followed(env):
     result = run(env, f"""
 prepare_prefix
 probe > {env["work"]}/tmp/target
 chmod 0755 {env["work"]}/tmp/target
-ln -s {env["work"]}/tmp/target /opt/musegadget/bin/uv
+mkdir -p "$PREFIX/bin"
+ln -s {env["work"]}/tmp/target "$PREFIX/bin/uv"
 install_uv
 {AFTER}""")
     assert_installed_uv(env, result)
@@ -312,12 +239,12 @@ install_uv
     assert (env["work"] / "tmp" / "target").read_text().startswith("#!/bin/sh")
 
 
-@needs_namespace
 def test_bad_download_stops_before_running_anything(env):
-    result = run(env, f"""
+    result = run(env, """
 prepare_prefix
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 /dev/null /opt/musegadget/bin/uv
-probe | as_other sh -c 'cat > /opt/musegadget/bin/uv'
+mkdir -p "$PREFIX/bin"
+probe > "$PREFIX/bin/uv"
+chmod 0755 "$PREFIX/bin/uv"
 install_uv
 echo "not reached"
 """, archive="bad")
@@ -327,58 +254,32 @@ echo "not reached"
     assert ran(result, "probe") == []
 
 
-@needs_namespace
 def test_untrusted_uv_is_removed_even_when_the_download_fails(env):
-    result = run(env, f"""
+    result = run(env, """
 prepare_prefix
-install -o {OTHER_UID} -g {OTHER_UID} -m 0755 /dev/null /opt/musegadget/bin/uv
+mkdir -p "$PREFIX/bin"
+install -m 0755 /dev/null "$PREFIX/bin/uv"
 ( install_uv ) || true
-[ -e /opt/musegadget/bin/uv ] && echo "uv still there" || echo "uv removed"
+[ -e "$PREFIX/bin/uv" ] && echo "uv still there" || echo "uv removed"
 """, archive="bad")
     assert "uv removed" in result.stdout, result.stdout + result.stderr
 
 
-@needs_namespace
-@pytest.mark.parametrize(
-    "setup",
-    [
-        f"install -d -o {OTHER_UID} -m 0755 /opt/musegadget",
-        "install -d -m 0755 /opt/musegadget && install -d -m 0777 /opt/musegadget/bin",
-        "install -d -m 0775 /opt/musegadget",
-        f"install -d -o {OTHER_UID} -m 0755 /opt/elsewhere && ln -s /opt/elsewhere /opt/musegadget",
-        "chmod 0777 /opt",
-    ],
-    ids=["prefix-owner", "bin-writable", "prefix-group-writable", "prefix-symlink", "parent-writable"],
-)
-def test_unsafe_directories_are_refused(env, setup):
+def test_temp_dir_is_the_installers_own(env):
+    """uv is fetched and checked in a directory of the installer's own, never $TMPDIR."""
     result = run(env, f"""
-{setup}
-prepare_prefix
-echo "not reached"
-""")
-    assert result.returncode != 0
-    assert "must be a directory that only root can change" in result.stderr
-    assert "not reached" not in result.stdout
-    assert curl_calls(env) == []
-
-
-@needs_namespace
-def test_temp_dir_ignores_tmpdir(env):
-    """Another account owning $TMPDIR can't swap uv after it is checked."""
-    result = run(env, f"""
-install -d -o {OTHER_UID} -m 0755 /mnt/other-tmp
-export TMPDIR=/mnt/other-tmp
 prepare_prefix
 install_uv
 {AFTER}""")
     assert_installed_uv(env, result)
     outs = (env["work"] / "curl-outs").read_text().split()
-    assert outs and all(out.startswith("/opt/musegadget/.uv.") for out in outs)
+    assert outs and all(out.startswith(env["prefix"] + "/.uv.") for out in outs)
 
 
 def fake_uv(marks, fail_pip=False):
-    """A uv that records its calls and makes just enough of a venv."""
-    return f"""cat > /opt/musegadget/bin/uv <<'UV'
+    """A uv that records its calls and makes just enough of a venv, beside an earlier venv."""
+    return f"""mkdir -p "$PREFIX/bin"
+cat > "$PREFIX/bin/uv" <<'UV'
 #!/bin/sh
 echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
 pwd >> {marks}/uv-cwd
@@ -393,9 +294,9 @@ case "$1" in
     pip) {"exit 1" if fail_pip else ":"} ;;
 esac
 UV
-chmod 0755 /opt/musegadget/bin/uv
-install -d -m 0755 /opt/musegadget/venv
-install -o {OTHER_UID} -m 0644 /dev/null /opt/musegadget/venv/planted.pth
+chmod 0755 "$PREFIX/bin/uv"
+install -d -m 0755 "$PREFIX/venv"
+install -m 0644 /dev/null "$PREFIX/venv/planted.pth"
 """
 
 
@@ -428,35 +329,35 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
 
 
 def test_every_python_the_installer_runs_is_isolated():
-    """Each Python the installer runs as root ignores the current directory
-    and the environment (-I), so a module planted there never runs as root."""
+    """Each Python the installer runs, as you or as root, ignores the current
+    directory and the environment (-I), so a module planted there never runs."""
     text = INSTALL_SH.read_text()
     calls = re.findall(r'(?:(?<!--python )"\$(?:VENV|1)/bin/python"|(?<!--python )"\$SYSTEM_PYTHON"|as_root python3)[ \t]+(\S+)',
                        text)
     assert len(calls) >= 7 and all(arg == "-I" for arg in calls), calls
 
 
-@needs_namespace
 def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
-    """install_musegadget swaps in a new venv, and root's uv and python ignore
-    settings and modules in the current directory (UV_NO_CONFIG, python -I)."""
-    marks = env["marks"]
+    """install_musegadget swaps in a new venv, links your command to it, and uv
+    and python ignore settings and modules in the current directory
+    (UV_NO_CONFIG, python -I)."""
+    marks, work = env["marks"], env["work"]
     result = run(env, f"""
-mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
-install -d -o {OTHER_UID} -m 0755 /mnt/cwd /mnt/other-tmp /mnt/other-home
-printf '[install]\\ninstall_lib = /etc\\n' | tee /mnt/cwd/setup.cfg > /mnt/other-home/.pydistutils.cfg
-export TMPDIR=/mnt/other-tmp HOME=/mnt/other-home
-cd /mnt/cwd
+mkdir -p {work}/cwd {work}/other-home
+printf '[install]\\ninstall_lib = /etc\\n' | tee {work}/cwd/setup.cfg > {work}/other-home/.pydistutils.cfg
+cd {work}/cwd
 SOURCE=/src.whl
-install_musegadget
-[ -e /opt/musegadget/venv/planted.pth ] && echo "planted kept" || echo "planted gone"
-[ -x /opt/musegadget/venv/bin/python ] && echo "new venv in place"
-echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
+HOME={work}/other-home install_musegadget
+[ -e "$PREFIX/venv/planted.pth" ] && echo "planted kept" || echo "planted gone"
+[ -x "$PREFIX/venv/bin/python" ] && echo "new venv in place"
+echo "command: $(readlink "$BIN")"
+echo "leftovers: $(ls -A "$PREFIX" | grep -c '^\\.')"
 """)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "planted gone" in result.stdout and "new venv in place" in result.stdout
+    assert f"command: {env['prefix']}/venv/bin/musegadget" in result.stdout
     assert "leftovers: 0" in result.stdout
     calls = ran(result, "uv")
     assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
@@ -466,7 +367,7 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     # uv's own files stay out of $TMPDIR.
     assert set(ran(result, "uv-cwd")) == {"/"}
     work = {line.split()[0] for line in ran(result, "uv-tmp")}
-    assert len(work) == 1 and work.pop().startswith("/opt/musegadget/.uv.")
+    assert len(work) == 1 and work.pop().startswith(env["prefix"] + "/.uv.")
     assert all(line.split()[1:] == [line.split()[0] + "/cache", line.split()[0]] for line in ran(result, "uv-tmp"))
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
 
@@ -563,40 +464,27 @@ def test_other_sources_are_refused(tmp_path):
     assert "odd name.whl is not a wheel's file name" in result.stdout
 
 
-@needs_namespace
 def test_install_gives_uv_a_link_to_a_local_source_under_its_own_directory(env):
     # The caller's directory has ${PROJECT_ROOT} in it, which uv would expand to its own, /.
-    marks = env["marks"]
+    marks, work = env["marks"], env["work"]
     result = run(env, f"""
-mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
-install -d '/mnt/lab/${{PROJECT_ROOT}}/safe' /mnt/lab/safe
-echo genuine > '/mnt/lab/${{PROJECT_ROOT}}/safe/m-0.1-py3-none-any.whl'
-echo planted > /mnt/lab/safe/m-0.1-py3-none-any.whl
-cd '/mnt/lab/${{PROJECT_ROOT}}/safe'
+mkdir -p '{work}/lab/${{PROJECT_ROOT}}/safe' {work}/lab/safe
+echo genuine > '{work}/lab/${{PROJECT_ROOT}}/safe/m-0.1-py3-none-any.whl'
+echo planted > {work}/lab/safe/m-0.1-py3-none-any.whl
+cd '{work}/lab/${{PROJECT_ROOT}}/safe'
 SOURCE=./m-0.1-py3-none-any.whl
 resolve_source
 install_musegadget
-echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
+echo "leftovers: $(ls -A "$PREFIX" | grep -c '^\\.')"
 """)
     assert result.returncode == 0, result.stdout + result.stderr
     [link] = ran(result, "uv-link")
-    assert re.fullmatch(r"/opt/musegadget/\.uv\.\w+/source/m-0\.1-py3-none-any\.whl -> "
-                        r"/mnt/lab/\$\{PROJECT_ROOT\}/safe/\./m-0\.1-py3-none-any\.whl \(genuine\)", link), link
+    assert re.fullmatch(re.escape(env["prefix"]) + r"/\.uv\.\w+/source/m-0\.1-py3-none-any\.whl -> " +
+                        re.escape(os.path.realpath(work)) + r"/lab/\$\{PROJECT_ROOT\}/safe/\./m-0\.1-py3-none-any\.whl"
+                        r" \(genuine\)", link), link
     assert "leftovers: 0" in result.stdout
-
-
-@needs_namespace
-def test_root_commands_never_get_the_callers_temporary_directory(env):
-    # Run as root, as_root hands on what sudo would: no TMPDIR, TMP or TEMP.
-    result = run(env, """
-export TMP=/mnt/other-tmp TEMP=/mnt/other-tmp
-as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
-PROXY=http://proxy.example:3128 as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
-""")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.split()[:2] == ["0", "0"]
 
 
 def test_a_prompt_without_a_terminal_asks_for_yes(tmp_path):
@@ -644,7 +532,6 @@ def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
     assert answer.rstrip().endswith(b"NO") and b"YES" not in answer
 
 
-@needs_namespace
 def test_failed_install_keeps_the_old_venv(env):
     result = run(env, f"""
 prepare_prefix
@@ -654,27 +541,27 @@ set +e
 (set -e; install_musegadget)
 [ $? -ne 0 ] && echo "install failed"
 set -e
-[ -e /opt/musegadget/venv/planted.pth ] && echo "old venv kept"
+[ -e "$PREFIX/venv/planted.pth" ] && echo "old venv kept"
 prepare_prefix
-echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
+echo "leftovers: $(ls -A "$PREFIX" | grep -c '^\\.')"
 """)
     assert "install failed" in result.stdout and "old venv kept" in result.stdout
     assert "leftovers: 0" in result.stdout, result.stdout + result.stderr
 
 
-@needs_namespace
-def test_root_python_ignores_modules_in_the_current_directory(env):
-    marks = env["marks"]
+def test_python_ignores_modules_in_the_current_directory(env):
+    marks, work = env["marks"], env["work"]
     result = run(env, f"""
-install -d -o {OTHER_UID} -m 0755 /mnt/cwd
+mkdir -p {work}/cwd
 for module in re shutil sys_hook; do
-    printf 'open("{marks}/cwd-import", "a").write("%s\\n")\\n' "$module" > /mnt/cwd/$module.py
+    printf 'open("{marks}/cwd-import", "a").write("%s\\n")\\n' "$module" > {work}/cwd/$module.py
 done
 systemd_running() {{ false; }}
-BLUEZ_CONF=/mnt/main.conf
-cd /mnt/cwd
+as_root() {{ "$@"; }}
+BLUEZ_CONF={work}/main.conf
+cd {work}/cwd
 configure_bluez
-cat /mnt/main.conf
+cat {work}/main.conf
 """)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ExchangeMTU = 256" in result.stdout
@@ -686,21 +573,9 @@ def test_main_never_runs_uv_first():
     text = INSTALL_SH.read_text()
     assert "--version" not in text.split("install_uv() {", 1)[1].split("\n}\n", 1)[0]
     main = text.split("\nmain() {", 1)[1]
-    steps = ("check_system", "prepare_prefix", "install_uv", "install_musegadget", "check_prefix")
+    steps = ("check_system", "prepare_prefix", "install_uv", "install_musegadget", "check_trust_store\n")
     order = [main.index(step) for step in steps]
     assert order == sorted(order)
-
-
-@needs_namespace
-def test_check_prefix_refuses_group_writable_files(env):
-    result = run(env, """
-prepare_prefix
-install -m 0664 /dev/null /opt/musegadget/bin/extra
-check_prefix
-echo "not reached"
-""")
-    assert result.returncode != 0
-    assert "/opt/musegadget/bin/extra can be changed" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -886,6 +761,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
         f'openrc_running() {{ false; }}; dinit_running() {{ false; }}; '
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
+        f'ROOT_UNITS=({shlex.quote(str(tmp_path / "no-root-unit"))}); '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
         f'{prelude}check_trust_store_before_downloads; echo "carried on with CA_FILE=$CA_FILE"'
     )
@@ -935,7 +811,7 @@ def test_a_compromised_root_stops_the_installer_and_the_service(tmp_path, name, 
             "Update your ca-certificates package, or put '!' in front of its line in "
             "/etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" "
             "in the musegadget README), then run this installer again.") in result.stderr
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    assert systemctl_calls(tmp_path) == ["systemctl --user stop musegadget.service"]
 
 
 def test_a_compromised_root_in_a_ca_bundle_stops_only_the_installer(tmp_path):
@@ -955,7 +831,7 @@ def test_the_service_store_is_judged_before_the_ca_bundle(tmp_path):
     result = check_before_downloads(tmp_path, cert_file=False, cert_dir=tmp_path / "certs", unit=True)
     assert result.returncode == 78, result.stderr
     assert "still trusts Comodo AAA Services root." in result.stderr
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    assert systemctl_calls(tmp_path) == ["systemctl --user stop musegadget.service"]
 
 
 def test_the_installer_points_suse_at_the_blocklist_before_downloading(tmp_path):
@@ -1044,7 +920,7 @@ def test_an_unreadable_service_store_stops_the_installer_and_the_service(tmp_pat
     assert "carried on" not in result.stdout
     assert f"not installing: can't read the system trust store: {reason}" in result.stderr
     assert "Update your ca-certificates package" in result.stderr
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    assert systemctl_calls(tmp_path) == ["systemctl --user stop musegadget.service"]
 
 
 @pytest.mark.parametrize("case", ["no bundle", "unreadable bundle"])
@@ -1155,7 +1031,7 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
 def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
-    steps = ("install_packages", "update_ca_certificates", "prepare_prefix",
+    steps = ("install_packages", "prepare_prefix",
              "check_trust_store_before_downloads", "install_distutils", "install_uv", "install_musegadget",
              "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
@@ -1282,7 +1158,7 @@ def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(t
     assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
     assert "then run this installer again" in result.stderr
     assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    assert systemctl_calls(tmp_path) == ["systemctl --user stop musegadget.service"]
     follow(tmp_path, printed_commands(result))
     assert conf.read_text() == BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
         "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
@@ -1398,7 +1274,7 @@ def test_the_service_is_stopped_before_the_fix_is_worked_out(tmp_path):
         f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
         f"compromised_conf_lines() {{ echo working-out-the-fix >> {shlex.quote(str(calls))}; }}; "))
     assert result.returncode == 78
-    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service", "working-out-the-fix"]
+    assert systemctl_calls(tmp_path) == ["systemctl --user stop musegadget.service", "working-out-the-fix"]
 
 
 def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):
@@ -1590,38 +1466,19 @@ PROXY = "http://user:p%40ss@proxy.example:3128"
 
 
 def run_proxy(tmp_path, body, *, openrc=False, dinit=False, fail=None):
-    """Run install.sh's proxy and SDK token functions with their files under tmp_path.
-
-    as_root runs commands directly, so this needs no root: install drops -o/-g
-    and chown does nothing, each noting what it was asked in ``owners``, and
-    tee notes the mode of the file it writes, before writing, in ``modes``.
-    install can't copy /dev/stdin over an existing file, like uutils' (Ubuntu
-    26.04). With ``openrc``, the proxy goes to the OpenRC conf.d file,
-    ``conf.d-musegadget`` under tmp_path; with ``dinit``, to the dinit env
-    file, ``etc-musegadget/proxy.env`` under tmp_path; the SDK token goes to
-    ``state``. ``fail`` names a command that fails.
-    """
+    """Run install.sh's functions as you, with their files under tmp_path: the service's (the unit and its proxy)
+    in ``musegadget.service.d``, the state in ``state``, an earlier root install's under ``root``. as_root runs
+    commands directly and notes each in ``root-commands``. ``fail`` names a command that fails."""
     folder = tmp_path / "musegadget.service.d"
+    root = tmp_path / "root"
     script = f"""
 source "{INSTALL_SH}"
-as_root() {{ "$@"; }}
+as_root() {{ echo "$*" >>"{tmp_path}/root-commands"; "$@"; }}
 openrc_running() {{ {"true" if openrc else "false"}; }}
 dinit_running() {{ {"true" if dinit else "false"}; }}
-PROXY_CONFD="{tmp_path}/conf.d-musegadget" STATE_DIR="{tmp_path}/state"
-PROXY_DINIT_ENV="{tmp_path}/etc-musegadget/proxy.env"
-install() {{
-    local args=()
-    while [ $# -gt 0 ]; do
-        case "$1" in -o|-g) echo "install $1 $2" >>"{tmp_path}/owners"; shift 2 ;; *) args+=("$1"); shift ;; esac
-    done
-    if [ "${{args[${{#args[@]}}-2]}}" = /dev/stdin ] && [ -e "${{args[${{#args[@]}}-1]}}" ]; then
-        echo "install: cannot stat '/dev/stdin': No such file or directory" >&2
-        return 1
-    fi
-    command install "${{args[@]}}"
-}}
-chown() {{ echo "chown $1 ${{2##*/}}" >>"{tmp_path}/owners"; }}
-tee() {{ ls -ln -- "$2" | cut -c1-10 >>"{tmp_path}/modes"; command tee "$@"; }}
+STATE_DIR="{tmp_path}/state" UNIT="{tmp_path}/musegadget.service"
+ROOT_PROXY_DIR="{root}/musegadget.service.d" ROOT_PROXY_CONFD="{root}/conf.d-musegadget"
+ROOT_PROXY_DINIT_ENV="{root}/etc-musegadget/proxy.env"
 {f'{fail}() {{ return 1; }}' if fail else ''}
 PROXY_DIR="{folder}" PROXY_DROPIN="{folder}/proxy.conf" PROXY_ENV="{folder}/proxy.env"
 PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
@@ -1630,7 +1487,12 @@ PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
 
 
-def test_proxy_is_saved_for_the_service_in_a_root_only_file(tmp_path):
+def root_commands(tmp_path):
+    path = tmp_path / "root-commands"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_proxy_is_saved_for_the_service_in_a_file_only_you_can_read(tmp_path):
     result = run_proxy(tmp_path, f'PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy')
     assert result.returncode == 0, result.stderr
     folder = tmp_path / "musegadget.service.d"
@@ -1640,114 +1502,78 @@ def test_proxy_is_saved_for_the_service_in_a_root_only_file(tmp_path):
                                   f"[Service]\nEnvironmentFile={env_file}\n")
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert dropin.stat().st_mode & 0o777 == 0o644
-    owners = (tmp_path / "owners").read_text().splitlines()
-    assert owners[:2] == ["install -o 0", "install -g 0"]   # the folder
-    assert [line.rsplit(".", 1)[0] for line in owners[2:]] == ["chown 0:0 .proxy.env", "chown 0:0 .proxy.conf"]
+    assert root_commands(tmp_path) == []
     assert "http://proxy.example:3128" in result.stdout
     assert "p%40ss" not in result.stdout + result.stderr
 
 
-def prompt_for_token(tmp_path, answers, saved=False):
-    state = tmp_path / "state"
-    state.mkdir()
-    if saved:
-        (state / "sdk_token").write_text("mgst_" + "B" * 42 + "w\n")
-    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{state}"; SDK_TOKEN=""; NO_PAIR=0; '
-              'ASSUME_YES=0; prompt_sdk_token; echo "kept: ${SDK_TOKEN:-the saved one}"')
-    return in_a_terminal(script, [("SDK token", answer) for answer in answers]).stdout
-
-
-def test_an_sdk_token_that_isnt_one_is_asked_for_again(tmp_path):
-    token = "mgst_" + "A" * 42 + "w"
-    output = prompt_for_token(tmp_path, ["0513bfaa8a79ab50542a5850a0e88c0a0b3c9a69", token])
-    assert output.count("not valid") == 1 and f"kept: {token}" in output
-
-
-def test_three_answers_without_a_valid_sdk_token_stop_the_install(tmp_path):
-    output = prompt_for_token(tmp_path, ["", "nope", "0513bfaa"])
-    assert output.count("not valid") == 3 and "no SDK token, so no pairing" in output and "kept:" not in output
-
-
-def test_enter_keeps_the_saved_sdk_token(tmp_path):
-    assert "kept: the saved one" in prompt_for_token(tmp_path, [""], saved=True)
-
-
-def test_a_rerun_replaces_the_saved_proxy_and_sdk_token(tmp_path):
-    # Each file is written to a new file beside it, readable only by its owner
-    # until it's complete, then renamed over the old one: no /dev/stdin copy
-    # (uutils' install refuses one over an existing file), nothing left behind.
-    for openrc in (False, True):
-        result = run_proxy(tmp_path, f"""
-PROXY="{PROXY}"; save_proxy; SDK_TOKEN=mgst_first; save_sdk_token
-PROXY="http://other.example:8080"; save_proxy; SDK_TOKEN=mgst_second; save_sdk_token
-""", openrc=openrc)
-        assert result.returncode == 0, result.stderr
-        token = tmp_path / "state" / "sdk_token"
-        assert token.read_text() == "mgst_second\n" and token.stat().st_mode & 0o777 == 0o600
-        if openrc:
-            confd = tmp_path / "conf.d-musegadget"
-            assert sourced(confd, "https_proxy") == ["http://other.example:8080"]
-            assert confd.stat().st_mode & 0o777 == 0o600
-        else:
-            env_file = tmp_path / "musegadget.service.d" / "proxy.env"
-            assert env_file.read_text() == "https_proxy=http://other.example:8080\n"
-        assert set((tmp_path / "modes").read_text().split()) == {"-rw-------"}
-        leftovers = [p.name for p in tmp_path.rglob(".*") if p.is_file()]
-        assert leftovers == []
-        assert "mgst_" not in result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("init", ["systemd", "openrc", "dinit"])
-def test_a_rerun_replaces_the_service_file(tmp_path, init):
-    unit, template, mode = {
-        "systemd": ("musegadget.service", "musegadget.service", 0o644),
-        "openrc": ("init.d-musegadget", "musegadget.openrc", 0o755),
-        "dinit": ("dinit.d-musegadget", "musegadget.dinit", 0o644),
-    }[init]
-    unit = tmp_path / unit
-    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
-    result = run_proxy(tmp_path, f"""
-DATA_DIR="{data}" UNIT="{tmp_path}/musegadget.service" OPENRC_UNIT="{tmp_path}/init.d-musegadget"
-DINIT_UNIT="{tmp_path}/dinit.d-musegadget"
-systemd_running() {{ false; }}
-rc-update() {{ :; }}
-rc-service() {{ :; }}
-dinitctl() {{ echo "$*" >>"{tmp_path}/dinitctl"; }}
-RUN_AS=alice; install_service; RUN_AS=bob; install_service
-""", openrc=init == "openrc", dinit=init == "dinit")
+def test_a_rerun_replaces_the_saved_proxy(tmp_path):
+    # Each file is written to a new file beside it, then renamed over the old one: nothing left behind.
+    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="http://other.example:8080"; save_proxy')
     assert result.returncode == 0, result.stderr
-    text = unit.read_text()
-    assert "bob" in text and "alice" not in text and "@RUN_AS@" not in text
-    assert unit.stat().st_mode & 0o777 == mode
-    assert text == (data / template).read_text().replace("@RUN_AS@", "bob")
+    env_file = tmp_path / "musegadget.service.d" / "proxy.env"
+    assert env_file.read_text() == "https_proxy=http://other.example:8080\n"
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in tmp_path.rglob(".*") if p.is_file()] == []
+
+
+def install_service(tmp_path, body):
+    """install_service with a stand-in systemctl, which notes each command line in ``systemctl``."""
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
+    return run_proxy(tmp_path, f"""
+DATA_DIR="{data}" VENV="{tmp_path}/venv"
+systemd_running() {{ true; }}
+systemctl() {{ echo "$*" >>"{tmp_path}/systemctl"; }}
+{body}
+""")
+
+
+def test_the_service_is_a_systemd_user_unit_that_runs_the_installed_musegadget(tmp_path):
+    result = install_service(tmp_path, 'install_service; VENV="$VENV-2"; install_service')
+    assert result.returncode == 0, result.stderr
+    unit = tmp_path / "musegadget.service"
+    template = (INSTALL_SH.parent / "src" / "musegadget" / "data" / "musegadget.service").read_text()
+    assert unit.read_text() == template.replace("@PROGRAM@", f"{tmp_path}/venv-2/bin/musegadget")
+    assert f'ExecStart="{tmp_path}/venv-2/bin/musegadget" run\n' in unit.read_text()
+    assert "WantedBy=default.target" in unit.read_text() and "RUN_AS" not in unit.read_text()
+    assert unit.stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "systemctl").read_text().splitlines()[:3] == [
+        "--user daemon-reload", "--user enable --now musegadget.service", "--user restart musegadget.service"]
+    assert root_commands(tmp_path) == []
     assert [p.name for p in tmp_path.glob(".*") if p.is_file()] == []
-    if init == "dinit":
-        # The description names the env file, so it exists, empty and root-only.
-        env_file = tmp_path / "etc-musegadget" / "proxy.env"
-        assert env_file.read_text() == ""
-        assert env_file.stat().st_mode & 0o777 == 0o600
-        assert [p.name for p in env_file.parent.glob(".*") if p.is_file()] == []
-        # The loaded description is reloaded before the restart, so a new
-        # account (or proxy) takes effect now, not at the next boot.
-        calls = (tmp_path / "dinitctl").read_text().splitlines()
-        assert calls[-4:] == ["status musegadget", "reload musegadget", "enable musegadget",
-                              "restart musegadget"]
+
+
+def test_without_systemd_there_is_no_service_and_the_summary_says_how_to_start_it(tmp_path):
+    result = install_service(tmp_path, f"""
+systemd_running() {{ false; }}
+install_service
+BIN="{tmp_path}/bin/musegadget"; mkdir -p "$VENV/bin"; printf '#!/bin/sh\\n' > "$VENV/bin/musegadget"
+chmod +x "$VENV/bin/musegadget"; summary
+""")
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "musegadget.service").exists() and not (tmp_path / "systemctl").exists()
+    assert f"Start:     {tmp_path}/bin/musegadget run\n" in result.stdout
+    assert f"@reboot {tmp_path}/bin/musegadget run" in result.stdout
+
+
+def test_a_home_path_systemd_would_misread_is_written_as_it_is_or_refused(tmp_path):
+    result = install_service(tmp_path, 'VENV="$VENV/100%&|\\$x"; install_service')
+    assert result.returncode == 0, result.stderr
+    assert f'ExecStart="{tmp_path}/venv/100%%&|$$x/bin/musegadget" run\n' in (tmp_path / "musegadget.service").read_text()
+    result = install_service(tmp_path, 'VENV="$VENV/a\\"b"; install_service; echo carried on')
+    assert result.returncode != 0 and "carried on" not in result.stdout and "can't name" in result.stderr
 
 
 @pytest.mark.parametrize("problem", ["template missing", "unit masked"])
 def test_the_service_file_is_left_alone_when_it_cannot_be_replaced(tmp_path, problem):
-    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
     unit = tmp_path / "musegadget.service"
     if problem == "unit masked":
         unit.symlink_to(os.devnull)
+        body = 'install_service; echo "carried on"'
     else:
         unit.write_text("working unit\n")
-        data = tmp_path / "no-data"
-    result = run_proxy(tmp_path, f"""
-DATA_DIR="{data}" UNIT="{unit}"
-systemd_running() {{ false; }}
-RUN_AS=bob; install_service; echo "carried on"
-""")
+        body = f'DATA_DIR="{tmp_path}/no-data"; install_service; echo "carried on"'
+    result = install_service(tmp_path, body)
     assert result.returncode != 0 and "carried on" not in result.stdout
     if problem == "unit masked":
         assert unit.is_symlink() and os.readlink(unit) == os.devnull
@@ -1757,24 +1583,24 @@ RUN_AS=bob; install_service; echo "carried on"
 
 
 def test_a_directory_in_the_files_place_is_refused(tmp_path):
-    (tmp_path / "state" / "sdk_token").mkdir(parents=True)
-    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"')
+    (tmp_path / "state" / "file").mkdir(parents=True)
+    result = run_proxy(tmp_path, 'echo new | write_file 0600 "$STATE_DIR/file"; echo "carried on"')
     assert result.returncode != 0 and "carried on" not in result.stdout
     assert "it is a directory" in result.stderr
-    assert sorted(p.name for p in (tmp_path / "state").rglob("*")) == ["sdk_token"]
+    assert sorted(p.name for p in (tmp_path / "state").rglob("*")) == ["file"]
 
 
-@pytest.mark.parametrize("fail", ["tee", "chmod", "mv"])
+@pytest.mark.parametrize("fail", ["cat", "chmod", "mv"])
 def test_a_failed_write_keeps_the_old_file_and_leaves_nothing(tmp_path, fail):
-    token = tmp_path / "state" / "sdk_token"
-    token.parent.mkdir()
-    token.write_text("mgst_old\n")
-    result = run_proxy(tmp_path, 'SDK_TOKEN=mgst_new; save_sdk_token; echo "carried on"', fail=fail)
+    old = tmp_path / "state" / "file"
+    old.parent.mkdir()
+    old.write_text("old\n")
+    result = run_proxy(tmp_path, 'echo new | write_file 0600 "$STATE_DIR/file"; echo "carried on"', fail=fail)
     assert result.returncode != 0
     assert "carried on" not in result.stdout
-    assert f"couldn't write {token}" in result.stderr
-    assert token.read_text() == "mgst_old\n"
-    assert sorted(p.name for p in token.parent.iterdir()) == ["sdk_token"]
+    assert f"couldn't write {old}" in result.stderr
+    assert old.read_text() == "old\n"
+    assert sorted(p.name for p in old.parent.iterdir()) == ["file"]
 
 
 def test_no_proxy_line_is_left_out_without_hosts(tmp_path):
@@ -1791,6 +1617,7 @@ echo "loaded $PROXY $NO_PROXY_HOSTS"
 """)
     assert result.returncode == 0, result.stderr
     assert f"loaded {PROXY} localhost" in result.stdout
+    assert root_commands(tmp_path) == []
 
 
 def test_a_given_proxy_wins_over_the_saved_one(tmp_path):
@@ -1830,78 +1657,25 @@ def test_a_tampered_saved_proxy_stops_the_installer(tmp_path):
 OPENRC_PROXY = "http://user:p&ss;(x)@proxy.example:3128"
 
 
-def sourced(path, *names):
-    """The values these variables get when a shell sources ``path``, as openrc-run does."""
-    printed = " ".join(f'"${name}"' for name in names)
-    result = subprocess.run(["sh", "-c", f'. "$1"; printf "%s\\n" {printed}', "sh", str(path)],
-                            capture_output=True, text=True, timeout=60)
+@pytest.mark.parametrize("init,where,text,loaded", [
+    ("systemd", "musegadget.service.d/proxy.env", f"https_proxy={PROXY}\nno_proxy=localhost,.lan\n",
+     f"{PROXY} localhost,.lan"),
+    ("openrc", "conf.d-musegadget", "# Written by the musegadget installer (--proxy).\n"
+     f"https_proxy='{OPENRC_PROXY}'\nno_proxy='localhost,.lan'\n", f"{OPENRC_PROXY} localhost,.lan"),
+    ("openrc", "conf.d-musegadget", 'rc_need="net.wlan0"\n', " "),     # the admin's own conf.d file
+    ("dinit", "etc-musegadget/proxy.env", "", " "),                    # stays, empty, without a proxy
+])
+def test_the_root_install_being_moved_hands_on_its_saved_proxy(tmp_path, init, where, text, loaded):
+    saved = tmp_path / "root" / where
+    saved.parent.mkdir(parents=True)
+    saved.write_text(text)
+    result = run_proxy(tmp_path, 'load_saved_proxy; echo "before [$PROXY $NO_PROXY_HOSTS]"; MIGRATE=1; '
+                       'load_saved_proxy; echo "loaded [$PROXY $NO_PROXY_HOSTS]"',
+                       openrc=init == "openrc", dinit=init == "dinit")
     assert result.returncode == 0, result.stderr
-    return result.stdout.splitlines()
-
-
-def test_openrc_service_gets_the_proxy_exactly_as_given(tmp_path):
-    ran = tmp_path / "ran"
-    no_proxy = f"localhost;:>{ran}"
-    result = run_proxy(tmp_path, f"PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS='{no_proxy}'; save_proxy", openrc=True)
-    assert result.returncode == 0, result.stderr
-    confd = tmp_path / "conf.d-musegadget"
-    assert confd.stat().st_mode & 0o777 == 0o600
-    assert sourced(confd, "https_proxy", "no_proxy") == [OPENRC_PROXY, no_proxy]
-    assert not ran.exists()
-    assert not (tmp_path / "musegadget.service.d").exists()
-
-
-def test_openrc_saved_proxy_is_read_back_exactly(tmp_path):
-    result = run_proxy(tmp_path, f"""
-PROXY='{OPENRC_PROXY}' NO_PROXY_HOSTS="localhost,.lan"; save_proxy
-PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
-echo "loaded $PROXY $NO_PROXY_HOSTS"
-""", openrc=True)
-    assert result.returncode == 0, result.stderr
-    assert f"loaded {OPENRC_PROXY} localhost,.lan" in result.stdout
-
-
-def test_openrc_conf_d_file_of_your_own_is_not_a_saved_proxy(tmp_path):
-    confd = tmp_path / "conf.d-musegadget"
-    confd.write_text('rc_need="net.wlan0"\n')
-    result = run_proxy(tmp_path, 'load_saved_proxy; PROXY="" REMOVE_PROXY=1; save_proxy; echo "carried on [$PROXY]"',
-                       openrc=True)
-    assert result.returncode == 0, result.stderr
-    assert "carried on []" in result.stdout
-    assert "connects directly" not in result.stdout
-    assert confd.read_text() == 'rc_need="net.wlan0"\n'
-
-
-@pytest.mark.parametrize("kind", ["file", "symlink", "copied stanza"])
-def test_openrc_proxy_never_replaces_a_conf_d_file_of_your_own(tmp_path, kind):
-    confd, own = tmp_path / "conf.d-musegadget", tmp_path / "admin-conf"
-    text = 'rc_need="net.wlan0"\n'
-    if kind == "copied stanza":     # the installer's lines, below the admin's own
-        text += "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
-    own.write_text(text)
-    if kind == "symlink":
-        confd.symlink_to(own)
-    else:
-        own.rename(confd)
-    for step in ("check_proxy_confd", "save_proxy", 'PROXY="" REMOVE_PROXY=1; save_proxy'):
-        result = run_proxy(tmp_path, f'PROXY="{PROXY}"; {step}; echo "carried on [$PROXY]"', openrc=True)
-        if "REMOVE_PROXY" in step:      # --proxy none leaves it alone
-            assert result.returncode == 0, result.stderr
-            assert "connects directly" not in result.stdout
-            continue
-        assert result.returncode != 0
-        assert "carried on" not in result.stdout
-        assert f"{confd} wasn't written by this installer" in result.stderr
-        assert "p%40ss" not in result.stdout + result.stderr
-    assert confd.is_symlink() is (kind == "symlink")
-    assert confd.read_text() == text
-
-
-def test_openrc_proxy_accepts_the_installers_own_conf_d_file(tmp_path):
-    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="http://other.example:8080"; '
-                                 'check_proxy_confd; echo "carried on"', openrc=True)
-    assert result.returncode == 0, result.stderr
-    assert "carried on" in result.stdout
+    assert "before [ ]" in result.stdout and f"loaded [{loaded}]" in result.stdout
+    assert root_commands(tmp_path) == [f"cat -- {saved}"]   # only root reads it
+    assert saved.read_text() == text
 
 
 # main()'s first step that changes the system, install_packages, only notes that it was reached and stops the
@@ -1910,19 +1684,25 @@ def stub_steps(tmp_path, uname=None):
     logs = tmp_path / "logs"
     logs.mkdir()
     stubs = f'LOGS="{logs}"\n'
-    stubs += 'install_packages() { echo "install_packages" >>"$LOGS/changes"; exit 1; }\n'
-    stubs += "sudo() { return 1; }\n"   # elevation is as_root's, which runs directly
+    # It notes the proxy and SDK token its steps see too.
+    stubs += 'install_packages() { echo "install_packages${https_proxy:+ $https_proxy}${MUSEGADGET_SDK_TOKEN:+ token}" >>"$LOGS/changes"; exit 1; }\n'
+    stubs += 'start_at_boot() { echo "start_at_boot" >>"$LOGS/changes"; }\n'
+    stubs += "sudo() { return 1; }; doas() { return 1; }\n"   # never the host's own
+    stubs += "systemd_running() { false; }\n"   # nor its systemd user manager
+    stubs += (f'ROOT_UNITS=("{tmp_path}/no-root-unit") ROOT_PREFIX="{tmp_path}/no-root" ROOT_STATE_DIR="{tmp_path}/no-root" '
+              f'ROOT_RUN_AS_NOTE="{tmp_path}/no-root.run-as" ROOT_MOVED_TO_NOTE="{tmp_path}/no-root.moved-to"\n')
+    stubs += f'BIN="{tmp_path}/bin/musegadget"\n'
     if uname:
         stubs += f"uname() {{ echo {uname}; }}\n"
     return stubs
 
 
 def run_main(tmp_path, args, *, uname=None):
-    """Runs install.sh's main() as on an OpenRC system, in run_proxy's sandbox, up to install_packages."""
+    """Runs install.sh's main(), in run_proxy's sandbox, up to install_packages."""
     tools = stub_steps(tmp_path, uname)
-    account = "nobody" if os.geteuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
-    command = " ".join(shlex.quote(arg) for arg in [*args, "--yes", "--run-as", account])
-    result = run_proxy(tmp_path, f'{tools}main {command}; echo "carried on"', openrc=True)
+    command = " ".join(shlex.quote(arg) for arg in [*args, "--yes"])
+    token = "mgst_" + "A" * 42 + "w"
+    result = run_proxy(tmp_path, f'{tools}export MUSEGADGET_SDK_TOKEN={token}; main {command}; echo "carried on"')
     changes = tmp_path / "logs" / "changes"
     return result, changes.read_text().splitlines() if changes.exists() else []
 
@@ -1937,99 +1717,45 @@ def written(tmp_path):
 def host_checks_out(tmp_path_factory):
     # main() checks the system it runs on, through its /etc/os-release.
     tmp_path = tmp_path_factory.mktemp("check-system")
-    probe = run_proxy(tmp_path, f'{stub_steps(tmp_path)}check_system; echo "carried on"', openrc=True)
+    probe = run_proxy(tmp_path, f'{stub_steps(tmp_path)}check_system; echo "carried on"')
     if "carried on" not in probe.stdout:
         pytest.skip(f"install.sh doesn't install on this host: {probe.stderr.strip()}")
 
 
-OWN_CONFD = "# Written by the musegadget installer (--proxy).\nhttps_proxy='http://old.example:3128'\n"
-
-
-@pytest.mark.parametrize("confd,args,refusal", [
-    ('rc_need="net.wlan0"\n', ["--proxy", PROXY], "wasn't written by this installer"),
-    ("# Written by the musegadget installer (--proxy).\nhttps_proxy='socks5://proxy.example:1080'\n", [],
-     "is not valid"),
-    (None, ["--proxy", PROXY], "runs on Linux"),
-], ids=["conf.d file of your own", "tampered saved proxy", "not Linux"])
-def test_openrc_install_stops_before_changing_anything(tmp_path, host_checks_out, confd, args, refusal):
-    confd_path = tmp_path / "conf.d-musegadget"
-    if confd is not None:
-        confd_path.write_text(confd)
+@pytest.mark.parametrize("args,refusal", [
+    (["--run-as", "alice"], "runs as the account that installs it"),
+    (["--sdk-token", "mgst_" + "A" * 42 + "w"], "would put the token on a command line"),
+    (["--proxy", PROXY], "runs on Linux"),
+], ids=["--run-as", "--sdk-token", "not Linux"])
+def test_install_stops_before_changing_anything(tmp_path, host_checks_out, args, refusal):
     before = written(tmp_path)
     result, changes = run_main(tmp_path, args, uname="FreeBSD" if refusal == "runs on Linux" else None)
     assert result.returncode != 0 and "carried on" not in result.stdout
     assert refusal in result.stderr
-    assert changes == []
+    assert changes == [] and root_commands(tmp_path) == []
     assert written(tmp_path) == before
-    assert "p%40ss" not in result.stdout + result.stderr
+    assert "p%40ss" not in result.stdout + result.stderr and "mgst_" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("confd", [None, OWN_CONFD], ids=["no conf.d file", "the installer's own"])
-def test_openrc_install_with_a_proxy_carries_on_to_the_packages(tmp_path, host_checks_out, confd):
-    confd_path = tmp_path / "conf.d-musegadget"
-    if confd is not None:
-        confd_path.write_text(confd)
+def test_install_refuses_to_run_as_root(tmp_path, host_checks_out):
+    result = run_proxy(tmp_path, f'{stub_steps(tmp_path)}id() {{ [ "$1" = -u ] && echo 0 || command id "$@"; }}; '
+                                 'main --yes; echo "carried on"')
+    assert result.returncode != 0 and "without sudo" in result.stderr
+    assert not (tmp_path / "logs" / "changes").exists()
+
+
+def test_install_asks_its_questions_then_carries_on_to_the_packages_with_the_proxy(tmp_path, host_checks_out):
+    # The steps that run as you (downloads, pairing) get the proxy; none gets the SDK token but the one storing it.
     result, changes = run_main(tmp_path, ["--proxy", PROXY])
-    assert changes == ["install_packages"], result.stdout + result.stderr
+    assert changes == ["start_at_boot", f"install_packages {PROXY}"], result.stdout + result.stderr
     assert "carried on" not in result.stdout   # the stub stopped it there
-    assert written(tmp_path) == ({"conf.d-musegadget": confd.encode()} if confd else {})
+    assert "Your Muse will be able to run any command on this machine as you" in result.stdout
+    assert written(tmp_path) == {} and root_commands(tmp_path) == []
 
 
-def test_openrc_proxy_none_removes_the_saved_proxy(tmp_path):
-    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', openrc=True)
-    assert result.returncode == 0, result.stderr
-    assert not (tmp_path / "conf.d-musegadget").exists()
-    assert "connects directly" in result.stdout
-
-
-# --- Proxy on dinit ------------------------------------------------------------
-
-def test_dinit_service_gets_the_proxy_exactly_as_given(tmp_path):
-    result = run_proxy(tmp_path, f'PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy', dinit=True)
-    assert result.returncode == 0, result.stderr
-    env_file = tmp_path / "etc-musegadget" / "proxy.env"
-    assert env_file.stat().st_mode & 0o777 == 0o600
-    assert env_file.read_text() == f"https_proxy={PROXY}\nno_proxy=localhost,.lan\n"
-    assert not (tmp_path / "musegadget.service.d").exists()
-    assert not (tmp_path / "conf.d-musegadget").exists()
-
-
-def test_dinit_saved_proxy_is_read_back_exactly(tmp_path):
-    result = run_proxy(tmp_path, f"""
-PROXY="{PROXY}" NO_PROXY_HOSTS="localhost,.lan"; save_proxy
-PROXY="" NO_PROXY_HOSTS=""; load_saved_proxy
-echo "loaded $PROXY $NO_PROXY_HOSTS"
-""", dinit=True)
-    assert result.returncode == 0, result.stderr
-    assert f"loaded {PROXY} localhost,.lan" in result.stdout
-
-
-def test_dinit_proxy_none_empties_but_keeps_the_env_file(tmp_path):
-    # The service description names the env file; removing it would stop
-    # the service loading, so the removal leaves it empty instead.
-    result = run_proxy(tmp_path, f'PROXY="{PROXY}"; save_proxy; PROXY="" REMOVE_PROXY=1; save_proxy', dinit=True)
-    assert result.returncode == 0, result.stderr
-    env_file = tmp_path / "etc-musegadget" / "proxy.env"
-    assert env_file.exists()
-    assert env_file.read_text() == ""
-    assert "connects directly" in result.stdout
-
-
-def test_dinit_empty_env_file_is_no_saved_proxy(tmp_path):
-    # The env file stays, empty, while there is no proxy: a later run
-    # without --proxy connects directly instead of stopping.
-    env_dir = tmp_path / "etc-musegadget"
-    env_dir.mkdir()
-    (env_dir / "proxy.env").write_text("")
-    result = run_proxy(tmp_path, 'load_saved_proxy; echo "carried on [$PROXY]"', dinit=True)
-    assert result.returncode == 0, result.stderr
-    assert "carried on []" in result.stdout
-
-
-def run_as_root_with_proxy(tmp_path, uid, elevate="sudo"):
+def run_as_root_with_proxy(elevate="sudo"):
     script = f"""
 source "{INSTALL_SH}"
-id() {{ if [ "$1" = -u ]; then echo {uid}; else command id "$@"; fi; }}
 sudo() {{ shift; "$@"; }}   # --preserve-env=...: the kept variables reach the command
 ELEVATE={elevate}
 PROXY="{PROXY}" NO_PROXY_HOSTS="localhost"
@@ -2039,21 +1765,28 @@ as_root sh -c 'echo "proxy=$https_proxy/$http_proxy no_proxy=$no_proxy"'
                           env={k: v for k, v in os.environ.items() if "proxy" not in k.lower()})
 
 
-@pytest.mark.parametrize("uid", [0, 1000])
-def test_root_commands_get_the_proxy(tmp_path, uid):
-    # Run as root (sudo bash install.sh) as well as through sudo.
-    result = run_as_root_with_proxy(tmp_path, uid)
+def test_root_commands_get_the_proxy():
+    result = run_as_root_with_proxy()
     assert result.returncode == 0, result.stderr
     assert f"proxy={PROXY}/{PROXY} no_proxy=localhost" in result.stdout
 
 
-def test_a_proxy_is_never_handed_to_doas(tmp_path):
-    result = run_as_root_with_proxy(tmp_path, 1000, elevate="doas")
+def test_a_proxy_is_never_handed_to_doas():
+    result = run_as_root_with_proxy(elevate="doas")
     assert result.returncode != 0
     assert "proxy=" not in result.stdout and "doas" in result.stderr
 
 
 # --- BlueZ on OpenRC ---------------------------------------------------------
+
+def sourced(path, *names):
+    """The values these variables get when a shell sources ``path``, as openrc-run does."""
+    printed = " ".join(f'"${name}"' for name in names)
+    result = subprocess.run(["sh", "-c", f'. "$1"; printf "%s\\n" {printed}', "sh", str(path)],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.splitlines()
+
 
 def turn_off_bluez_battery_openrc(tmp_path, text=None):
     """Run disable_bluez_battery_openrc on tmp_path/bluetooth, first holding ``text`` if given."""
@@ -2278,77 +2011,798 @@ def test_bad_proxy_options_stop_before_anything_runs(args, message):
 def test_main_saves_the_proxy_before_the_service_starts():
     text = INSTALL_SH.read_text()
     main = text.split("\nmain() {", 1)[1]
-    steps = ("load_saved_proxy", "check_system", "install_packages", "install_uv",
+    steps = ("check_system", "load_saved_proxy", "install_packages", "install_uv",
              "save_proxy", "install_service", "pair")
     order = [main.index(f"\n    {step}\n") for step in steps]
     assert order == sorted(order)
     uninstall = text.split("\nuninstall() {", 1)[1].split("\n}\n", 1)[0]
-    assert "\n    remove_proxy\n" in uninstall
+    assert "remove_proxy; fi" in uninstall   # the installer's own unit's
 
 
-# --- Chimera userland ----------------------------------------------------------
+# --- Your account ---------------------------------------------------------------
 
-# chimerautils' stat, from FreeBSD: -f takes the format, and there is no -c.
-BSD_STAT = """#!/bin/sh
-for arg in "$@"; do
-    case "$arg" in -c*) echo "stat: illegal option -- c" >&2
-        echo "usage: stat [-FHLnq] [-f format | -l | -r | -s | -x] [-t timefmt] [file|handle ...]" >&2
-        exit 1 ;;
-    esac
-done
-exec /usr/bin/stat "$@"
-"""
-
-
-def root_only_dir(tmp_path, path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir(exist_ok=True)
-    (bin_dir / "stat").write_text(BSD_STAT)
-    (bin_dir / "stat").chmod(0o755)
+@pytest.mark.parametrize("groups,admin", [("pi adm sudo", True), ("alice wheel", True), ("bob users", False)])
+def test_muse_running_as_you_is_explained_with_your_admin_rights(groups, admin, tmp_path):
+    # By its groups alone: asking sudo is an incident sudo logs, even mails, for an account it doesn't allow.
     script = f"""
 source "{INSTALL_SH}"
-as_root() {{ "$@"; }}
-SYSTEM_PYTHON="{sys.executable}" PATH="{bin_dir}:$PATH"
-root_only_dir "{path}" && echo yes || echo no
+sudo() {{ echo sudo >> "{tmp_path}/asked"; }}; doas() {{ echo doas >> "{tmp_path}/asked"; }}
+id() {{ case "$1" in -nG) echo {groups} ;; -un) echo {groups.split()[0]} ;; *) command id "$@" ;; esac; }}
+ASSUME_YES=1
+confirm_access
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    assert f"as you ('{groups.split()[0]}')" in result.stdout and "own credentials" in result.stdout
+    assert ("You're an administrator (sudo)" in result.stdout) == admin and not (tmp_path / "asked").exists()
 
 
-def test_prefix_directories_are_judged_alike_on_a_bsd_userland(tmp_path):
-    shared = tmp_path / "shared"
-    shared.mkdir()
-    shared.chmod(0o775)
-    (tmp_path / "link").symlink_to("/")
-    assert root_only_dir(tmp_path, "/") == "yes"
-    assert root_only_dir(tmp_path, shared) == "no"
-    assert root_only_dir(tmp_path, tmp_path / "link") == "no"
+# --- Your account: boot, system settings, moving a root install, the token, removal ----
+
+SDK_TOKEN = "mgst_" + "A" * 42 + "w"
 
 
-@pytest.mark.parametrize("conf,admin", [("permit nopass nobody\n", True), ("permit :wheel\n", False)])
-def test_doas_rights_in_a_root_only_config_are_named(tmp_path, conf, admin):
-    doas_conf = tmp_path / "doas.conf"
-    doas_conf.write_text(conf)
-    doas_conf.chmod(0)
+def user_install(tmp_path, body, **env):
+    script, environment = user_install_script(tmp_path, body, **env)
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120, env=environment)
+
+
+def user_install_script(tmp_path, body, **env):
+    """Runs install.sh's functions as you, with a new home, systemd running and stand-ins for sudo (which notes
+    each command it runs as root in ``root-commands``), systemctl and loginctl (which note theirs in ``calls``),
+    apt and dpkg-query, and a systemd-creds of systemd $FAKE_SYSTEMD (257 unless given) that encrypts by base64 and
+    notes its command lines in ``creds-argv``. An earlier root install's paths are under ``root``; the venv's
+    Python is this one, so the installer's Python steps run this musegadget."""
+    if sys.platform == "darwin":
+        pytest.skip("a Linux install")
+    home, shims, root = tmp_path / "home", tmp_path / "shims", tmp_path / "root"
+    shims.mkdir(exist_ok=True)
+    prefix = home / ".local/share/musegadget"
+    (prefix / "venv/bin").mkdir(parents=True, exist_ok=True)
+    shim = {
+        "sudo": f'case "$1" in --preserve-env=*) shift ;; esac   # the proxy: kept, as it is here\n'
+                f'echo "$*" | tr "\\n" " " >> {tmp_path}/root-commands; echo >> {tmp_path}/root-commands\nexec "$@"',
+        "systemctl": f'echo "systemctl $*" >> {tmp_path}/calls\n'
+                     'case "$*" in *is-enabled*|*is-active*) exit "${SYSTEMCTL_CHECK:-0}" ;;\n'
+                     '    *UnitPath*) echo "${UNIT_PATH:-}" ;;\n'
+                     '    *ExecStart*) echo "${UNIT_EXEC:-}" ;;\n'
+                     '    *EnvironmentFiles*) echo "${UNIT_ENV_FILES:-}" ;;\n'
+                     '    *"-p Environment"*) echo "${UNIT_ENV:-}" ;;\n'
+                     '    *show-environment*) exit "${NO_MANAGER:-0}" ;;\n'
+                     '    *cat\\ bluetooth.service*) cat "$BLUETOOTH_UNIT" ;; esac',
+        "loginctl": f'echo "loginctl $*" >> {tmp_path}/calls\n'
+                    '[ "$1" = --no-ask-password ] && { [ "${LOGINCTL_REFUSES:-0}" = 0 ] || exit 1; shift; }\n'
+                    f'mkdir -p {tmp_path}/linger && touch "{tmp_path}/linger/$2"',
+        "systemd-creds": f'echo "$*" >> {tmp_path}/creds-argv\n'
+                         '[ "$1" = --version ] && echo "systemd ${FAKE_SYSTEMD:-257} (fake)" && exit 0\n'
+                         'case "$3" in encrypt) { printf "cred:"; base64; } > "$5" ;;\n'
+                         '    decrypt) sed "s/^cred://" "$4" | base64 -d ;; esac',
+        "apt-get": f'echo "apt-get $*" >> {tmp_path}/calls',
+        "dpkg-query": '[ -n "${MISSING_PACKAGES:-}" ] || echo "install ok installed"',
+        "pgrep": 'exit "${OLD_SERVICE_RUNNING:-1}"',
+    }
+    for name, text in shim.items():
+        (shims / name).write_text("#!/bin/sh\n" + text + "\n")
+        (shims / name).chmod(0o755)
+    for name, text in (("python", f'exec {shlex.quote(sys.executable)} "$@"'), ("musegadget", "exit 0")):
+        (prefix / "venv/bin" / name).write_text(f"#!/bin/sh\n{text}\n")
+        (prefix / "venv/bin" / name).chmod(0o755)
+    data = INSTALL_SH.parent / "src" / "musegadget" / "data"
     script = f"""
 source "{INSTALL_SH}"
-DOAS_CONF="{doas_conf}" ELEVATE=doas ASSUME_YES=1 RUN_AS=nobody
-# Only root can read the config.
-as_root() {{ chmod 600 "$DOAS_CONF"; "$@"; local status=$?; chmod 000 "$DOAS_CONF"; return $status; }}
-choose_account
+ELEVATE=sudo LINGER_DIR="{tmp_path}/linger" DATA_DIR="{data}" DISTRO_FAMILY=debian
+systemd_running() {{ true; }}; openrc_running() {{ false; }}; dinit_running() {{ false; }}
+ROOT_UNITS=("{root}/musegadget.service" "{root}/init.d-musegadget" "{root}/dinit.d-musegadget")
+ROOT_PREFIX="{root}/opt" ROOT_STATE_DIR="{root}/state" ROOT_BIN="{root}/bin-musegadget" ROOT_RUN_DIR="{root}/run"
+ROOT_PROXY_DIR="{root}/musegadget.service.d" ROOT_PROXY_CONFD="{root}/conf.d-musegadget"
+ROOT_PROXY_DINIT_ENV="{root}/proxy.env" ROOT_RUN_AS_NOTE="{root}/run-as" ROOT_MOVED_TO_NOTE="{root}/moved-to"
+BLUEZ_CONF="{tmp_path}/main.conf" BLUEZ_DROPIN="{tmp_path}/bluetooth.service.d/zz-musegadget.conf"
+ASSUME_YES=1 START_AT_BOOT=0 PURGE=0 NO_PAIR=1 PROXY="" NO_PROXY_HOSTS="" REMOVE_PROXY=0 SOURCE=/linux
+{body}
 """
-    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("MUSEGADGET_")}
+    # No keyring from the machine running the tests: buses that aren't there.
+    environment.update(HOME=str(home), PATH=f"{shims}{os.pathsep}{os.environ['PATH']}",
+                       DBUS_SESSION_BUS_ADDRESS=f"unix:path={tmp_path}/no-bus", XDG_RUNTIME_DIR=str(tmp_path / "runtime"),
+                       BLUETOOTH_UNIT=str(tmp_path / "bluetooth.service"), **env)
+    return script, environment
+
+
+def notes(tmp_path, name):
+    path = tmp_path / name
+    return [line.strip() for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def holding_token(tmp_path):
+    """Every file under tmp_path that has the SDK token as written."""
+    return sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")
+                  if p.is_file() and SDK_TOKEN.encode() in p.read_bytes())
+
+
+def test_start_at_boot_turns_on_lingering_as_you_with_no_sudo(tmp_path):
+    result = user_install(tmp_path, "START_AT_BOOT=1 start_at_boot")
     assert result.returncode == 0, result.stderr
-    assert ("administrator (doas) rights" in result.stdout) == admin
+    user = pwd.getpwuid(os.getuid()).pw_name
+    assert notes(tmp_path, "calls") == [f"loginctl --no-ask-password enable-linger {user}"]
+    assert notes(tmp_path, "root-commands") == [] and "will start at boot" in result.stdout
 
 
-def test_every_init_starts_musegadget_after_bluez():
-    data = INSTALL_SH.parent / "src/musegadget/data"
-    assert re.search(r"^After=.*\bbluetooth\.target\b", (data / "musegadget.service").read_text(), re.M)
-    assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
-    assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
-                     (data / "musegadget.dinit").read_text(), re.M)
+def test_where_logind_refuses_it_lingering_takes_sudo_for_that_step_alone(tmp_path):
+    result = user_install(tmp_path, "ask_no() { return 0; }; start_at_boot", LOGINCTL_REFUSES="1")
+    assert result.returncode == 0, result.stderr
+    user = pwd.getpwuid(os.getuid()).pw_name
+    assert "no polkit" in result.stdout and "needs sudo" in result.stdout
+    assert notes(tmp_path, "root-commands") == [f"loginctl enable-linger {user}"]
+    assert (tmp_path / "linger" / user).exists()
+
+
+def test_boot_start_stays_off_unless_you_say_so_and_is_left_as_it_is_when_on(tmp_path):
+    result = user_install(tmp_path, "start_at_boot")   # --yes alone: the answer is no
+    assert result.returncode == 0, result.stderr
+    assert "runs only while you're logged in" in result.stdout and notes(tmp_path, "calls") == []
+    (tmp_path / "linger").mkdir()
+    (tmp_path / "linger" / pwd.getpwuid(os.getuid()).pw_name).touch()
+    result = user_install(tmp_path, "START_AT_BOOT=1 start_at_boot")
+    assert "starts at boot (lingering is on" in result.stdout and notes(tmp_path, "calls") == []
+
+
+BLUETOOTHD = "[Service]\nExecStart=/usr/libexec/bluetooth/bluetoothd\n"
+
+
+def test_system_settings_already_made_take_no_sudo(tmp_path):
+    (tmp_path / "main.conf").write_text("[GATT]\nExchangeMTU = 256\n")
+    (tmp_path / "bluetooth.service").write_text(BLUETOOTHD.replace("bluetoothd\n", "bluetoothd --noplugin=battery\n"))
+    result = user_install(tmp_path, "install_packages; configure_bluez; DISTRO_FAMILY=fedora; enable_bluez")
+    assert result.returncode == 0, result.stderr
+    assert notes(tmp_path, "root-commands") == [] and "sudo" not in result.stdout
+
+
+def test_a_missing_system_setting_is_explained_then_made_with_sudo_alone(tmp_path):
+    (tmp_path / "main.conf").write_text("[General]\nName = desk\n")
+    (tmp_path / "bluetooth.service").write_text(BLUETOOTHD)
+    result = user_install(tmp_path, "configure_bluez; DISTRO_FAMILY=fedora; enable_bluez", SYSTEMCTL_CHECK="3")
+    assert result.returncode == 0, result.stderr
+    assert "ExchangeMTU = 256" in (tmp_path / "main.conf").read_text()
+    assert "--noplugin=battery" in (tmp_path / "bluetooth.service.d/zz-musegadget.conf").read_text()
+    root = notes(tmp_path, "root-commands")
+    # Each edit was checked as you, then made as root.
+    assert [f" write {path}" in command for command in root if " -I -c " in command for path in [
+        tmp_path / ("main.conf" if "ExchangeMTU" in command else "bluetooth.service.d/zz-musegadget.conf")]] == [
+        True, True]
+    assert [command for command in root if " -I -c " not in command] == [
+        "systemctl restart bluetooth", "systemctl daemon-reload", "systemctl restart bluetooth",
+        "systemctl enable --now bluetooth.service"]
+    assert result.stdout.count("needs sudo") == 3
+
+
+def test_packages_already_there_take_no_sudo_and_missing_ones_are_named(tmp_path):
+    result = user_install(tmp_path, "install_packages")
+    assert result.returncode == 0 and notes(tmp_path, "root-commands") == []
+    result = user_install(tmp_path, "install_packages", MISSING_PACKAGES="1")
+    assert result.returncode == 0, result.stderr
+    assert "musegadget needs these system packages: bluez python3 python3-dbus" in result.stdout
+    assert notes(tmp_path, "root-commands")[-1].startswith("env DEBIAN_FRONTEND=noninteractive apt-get install")
+
+
+ROOT_IDENTITY = '{"mac": "02:00:00:ab:cd:ef"}\n'
+ROOT_PAIRING = ('{"access_token": "a", "refresh_token": "r", "access_token_saved_at": 1, '
+                '"node_id": "gadget-abcdef", "pairing_id": "p1"}\n')
+
+
+def make_root_install(tmp_path):
+    root = tmp_path / "root"
+    (root / "state").mkdir(parents=True)
+    (root / "opt" / "venv" / "bin").mkdir(parents=True)
+    (root / "musegadget.service").write_text(f"[Service]\nExecStart={root}/opt/venv/bin/musegadget run\n")
+    (root / "state" / "identity.json").write_text(ROOT_IDENTITY)
+    (root / "state" / "pairing.json").write_text(ROOT_PAIRING)
+    (root / "state" / "sdk_token").write_text(SDK_TOKEN + "\n")
+    return root
+
+
+def test_a_root_install_moves_into_your_account_still_paired_with_its_token_in_your_store(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = tmp_path / "home/.local/share/musegadget/state"
+    assert (state / "identity.json").read_text() == ROOT_IDENTITY
+    assert (state / "pairing.json").read_text() == ROOT_PAIRING   # no pairing again
+    assert all((state / name).stat().st_mode & 0o777 == 0o600 for name in ("identity.json", "pairing.json"))
+    assert (state / "sdk_token.cred").exists() and holding_token(tmp_path) == []
+    assert not any(SDK_TOKEN in line for name in ("creds-argv", "root-commands", "calls")
+                   for line in notes(tmp_path, name))
+    root_commands = notes(tmp_path, "root-commands")
+    # Its service stops before anything is copied: two services would rotate the same device token.
+    first_copy = next(i for i, command in enumerate(root_commands) if command.startswith("cat -- "))
+    assert "systemctl disable --now musegadget.service" in root_commands[:first_copy]
+    assert not root.joinpath("opt").exists() and not root.joinpath("state").exists()
+    assert not root.joinpath("musegadget.service").exists()
+    # Compared in the child, with no MUSEGADGET_* of this shell's (a real token, say), so nothing prints a token.
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("MUSEGADGET_")}
+    environment.update(HOME=str(tmp_path / "home"), PATH=f"{tmp_path / 'shims'}{os.pathsep}{os.environ['PATH']}")
+    read = subprocess.run([sys.executable, "-I", "-c", "import sys; from musegadget import config; "
+                           "sys.exit(config.sdk_token() != sys.argv[1])", SDK_TOKEN], capture_output=True, env=environment)
+    assert read.returncode == 0
+
+
+def test_declining_the_move_leaves_the_root_install_as_it_was(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 1; }; confirm_migration; echo carried on")
+    assert result.returncode != 0 and "carried on" not in result.stdout and "as it was" in result.stderr
+    assert notes(tmp_path, "root-commands") == [] and (root / "state" / "pairing.json").read_text() == ROOT_PAIRING
+
+
+def test_a_copy_that_doesnt_match_stops_the_move_before_anything_is_removed(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "cmp() { return 1; }; confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode != 0 and "couldn't copy identity.json" in result.stderr
+    assert (root / "state" / "pairing.json").exists() and (root / "opt").exists()
+
+
+def test_a_different_pairing_of_yours_stops_the_move_leaving_both(tmp_path):
+    root = make_root_install(tmp_path)
+    state = tmp_path / "home/.local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "pairing.json").write_text('{"mine": true}\n')
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode != 0 and "isn't the root install's pairing.json" in result.stderr
+    assert (state / "pairing.json").read_text() == '{"mine": true}\n'
+    assert (root / "state" / "pairing.json").read_text() == ROOT_PAIRING
+
+
+def test_a_move_cut_short_puts_no_partial_copy_in_place_and_a_rerun_finishes_it(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "cmp() { return 1; }; confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode != 0
+    state = tmp_path / "home/.local/share/musegadget/state"
+    # Nothing copied but the note that the move is unfinished.
+    assert sorted(p.name for p in state.iterdir()) == [".moving-root-install"]
+    assert (root / "state" / "pairing.json").exists()
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode == 0, result.stderr
+    assert (state / "pairing.json").read_text() == ROOT_PAIRING and not (root / "state").exists()
+
+
+def test_the_move_waits_for_the_old_service_to_stop_and_keeps_files_it_never_wrote(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install", OLD_SERVICE_RUNNING="0")
+    assert result.returncode != 0 and "still running" in result.stderr
+    assert not (tmp_path / "home/.local/share/musegadget/state/pairing.json").exists()
+    (root / "state" / "guard-ledger.jsonl").write_text("{}\n")   # an old command guard's audit record
+    other = "mgst_" + "B" * 42 + "w"    # a new token in the environment doesn't fail the old one's check
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install", MUSEGADGET_SDK_TOKEN=other)
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in (root / "state").iterdir()) == ["guard-ledger.jsonl"]
+    assert f"Left {root}/state" in result.stdout
+
+
+def test_the_token_from_the_environment_goes_into_the_store_and_on_no_command_line(tmp_path):
+    result = user_install(tmp_path, "store_sdk_token", MUSEGADGET_SDK_TOKEN=SDK_TOKEN)
+    assert result.returncode == 0, result.stderr
+    assert "kept encrypted for you by systemd-creds" in result.stdout
+    assert holding_token(tmp_path) == [] and not any(SDK_TOKEN in line for line in notes(tmp_path, "creds-argv"))
+
+
+def test_with_no_credential_store_the_token_file_is_said_to_be_plain(tmp_path):
+    result = user_install(tmp_path, "store_sdk_token", MUSEGADGET_SDK_TOKEN=SDK_TOKEN, FAKE_SYSTEMD="252")
+    assert result.returncode == 0, result.stderr
+    assert "Note: the SDK token is in a file only you can read" in result.stdout
+    assert holding_token(tmp_path) == ["home/.local/share/musegadget/state/sdk_token"]
+
+
+def test_with_no_valid_token_the_install_stops_before_pairing(tmp_path):
+    for env, said in (({}, "no SDK token, so no pairing: get one at gadgets.muse.ai, then run this installer again."),
+                      ({"MUSEGADGET_SDK_TOKEN": "mgst_short"}, "the SDK token is not valid; copy it again")):
+        result = user_install(tmp_path, 'NO_PAIR=0; store_sdk_token || die "$NO_TOKEN"; echo carried on', **env)
+        assert result.returncode != 0 and "carried on" not in result.stdout and said in result.stderr
+        assert holding_token(tmp_path) == [] and not (tmp_path / "home/.local/share/musegadget/state").exists()
+    result = user_install(tmp_path, "NO_PAIR=1; store_sdk_token; echo carried on")   # no pairing yet: no token yet
+    assert result.returncode == 0 and "No SDK token yet" in result.stdout and "carried on" in result.stdout
+
+
+def in_terminal(tmp_path, body, answers):
+    """Runs body as user_install does, but in a terminal (in_a_terminal), typing each of answers at the token
+    prompt."""
+    script, environment = user_install_script(tmp_path, body)
+    exports = "".join(f"export {name}={shlex.quote(environment[name])}\n"
+                      for name in ("HOME", "PATH", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "BLUETOOTH_UNIT"))
+    return in_a_terminal(exports + script, [("SDK token", answer) for answer in answers]).stdout
+
+
+def test_a_paired_device_with_no_token_carries_on(tmp_path):
+    state = tmp_path / "home/.local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "pairing.json").write_text(ROOT_PAIRING)
+    result = user_install(tmp_path, "NO_PAIR=0; store_sdk_token; echo carried on")
+    assert result.returncode == 0 and "No SDK token yet" in result.stdout and "carried on" in result.stdout
+
+
+def test_a_token_that_isnt_valid_is_asked_for_again_three_times_at_most(tmp_path):
+    body = "ASSUME_YES=0 NO_PAIR=0; store_sdk_token && echo carried on || echo stopped"
+    output = in_terminal(tmp_path, body, ["mgst_short", "", "not-a-token", SDK_TOKEN])
+    assert "stopped" in output and "carried on" not in output
+    assert output.count("Muse SDK token (mgst_...; input hidden): ") == 3
+    assert output.count("the SDK token is not valid; copy it again from gadgets.muse.ai.") == 3
+    assert holding_token(tmp_path) == []
+    output = in_terminal(tmp_path, body, ["mgst_short", SDK_TOKEN])
+    assert "carried on" in output and output.count("input hidden): ") == 2 and output.count("not valid") == 1
+    assert "kept encrypted for you by systemd-creds" in output and SDK_TOKEN not in output
+    # Saved now, Enter keeps it; three replacements that aren't tokens don't.
+    output = in_terminal(tmp_path, body, [""])
+    assert "Muse SDK token (mgst_...; input hidden, Enter to keep): " in output
+    assert "not valid" not in output and "carried on" in output
+    output = in_terminal(tmp_path, body, ["nope", "mgst_short", "0513bfaa"])
+    assert "stopped" in output and output.count("not valid") == 3
+
+
+def test_a_state_directory_left_behind_is_a_root_install_only_with_a_plain_uninstalls_note(tmp_path):
+    (tmp_path / "root" / "state").mkdir(parents=True)   # an old ledger after a move, say: anyone's to install beside
+    result = user_install(tmp_path, 'confirm_migration; echo "migrate=$MIGRATE"; uninstall')
+    assert result.returncode == 0, result.stderr
+    assert "migrate=0" in result.stdout and notes(tmp_path, "root-commands") == []
+    (tmp_path / "root" / "run-as").write_text("\n")   # what a plain uninstall kept: its device moves in
+    result = user_install(tmp_path, 'confirm_migration; echo "migrate=$MIGRATE"')
+    assert "migrate=1" in result.stdout
+
+
+def test_moving_a_root_install_says_its_own_settings_stay_behind_and_keeps_them(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service.d").mkdir()
+    for name in ("proxy.conf", "proxy.env", "override.conf"):
+        (root / "musegadget.service.d" / name).write_text(f"{name}\n")
+    result = user_install(tmp_path, "confirm_migration; echo carried on")   # --yes: never unasked
+    assert "carried on" not in result.stdout and "settings of yours" in result.stderr
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode == 0, result.stderr
+    assert "settings of yours" in result.stdout and "override.conf" in result.stdout
+    assert sorted(p.name for p in (root / "musegadget.service.d").iterdir()) == ["override.conf"]
+
+
+@pytest.mark.parametrize("unit", ["init.d-musegadget", "dinit.d-musegadget"])
+def test_an_openrc_or_dinit_service_is_uninstalled_first_then_its_device_moves(tmp_path, unit):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").unlink()
+    (root / unit).write_text(   # the installer's own
+        f'command="{root}/opt/venv/bin/musegadget"\ncommand_args="run"\n' if unit.startswith("init.d") else
+        f"command = /usr/bin/env PYTHONUNBUFFERED=1 MUSEGADGET_RUN_AS={pwd.getpwuid(os.getuid()).pw_name} "
+        f"{root}/opt/venv/bin/musegadget run\n")
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on")
+    assert "carried on" not in result.stdout and "install.sh --uninstall first" in result.stderr
+    assert user_install(tmp_path, "uninstall").returncode == 0   # takes its service, keeps its state
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode == 0, result.stderr
+    state = tmp_path / "home/.local/share/musegadget/state"
+    assert (state / "pairing.json").read_text() == ROOT_PAIRING and not (root / unit).exists()
+
+
+def test_a_root_service_keeping_its_state_elsewhere_is_never_moved(tmp_path):
+    make_root_install(tmp_path)
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on",
+                          UNIT_ENV="MUSEGADGET_RUN_AS=pi MUSEGADGET_STATE_DIR=/srv/gadget")
+    assert "carried on" not in result.stdout and "state somewhere of its own" in result.stderr
+
+
+def test_a_move_whose_copies_were_made_retires_the_old_install_without_copying_again(tmp_path):
+    root = make_root_install(tmp_path)
+    state = tmp_path / "home/.local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "pairing.json").write_text('{"rotated": true}\n')   # the new service rotated its tokens since
+    (state / ".moving-root-install").write_text("copied\n")
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode == 0, result.stderr
+    assert (state / "pairing.json").read_text() == '{"rotated": true}\n' and not (root / "opt").exists()
+    assert not (state / ".moving-root-install").exists()
+
+
+@pytest.mark.parametrize("problem", ["writable by others", "a link", "state a link"])
+def test_a_directory_another_account_could_change_stops_the_install(tmp_path, problem):
+    share = tmp_path / "home/.local/share"
+    share.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    if problem == "writable by others":
+        share.chmod(0o777)
+    elif problem == "a link":
+        share.rmdir()
+        share.symlink_to(tmp_path / "elsewhere")
+    else:   # pairing would sweep the link's target
+        (share / "musegadget").mkdir()
+        (share / "musegadget/state").symlink_to(tmp_path / "elsewhere")
+    result = user_install(tmp_path, 'SYSTEM_PYTHON="$VENV/bin/python"; prepare_prefix; echo carried on')
+    assert result.returncode != 0 and "another account could change" in result.stderr and "carried on" not in result.stdout
+
+
+@pytest.mark.parametrize("unit", ["init.d-musegadget", "dinit.d-musegadget"])
+def test_uninstall_leaves_an_openrc_or_dinit_service_of_an_administrators(tmp_path, unit):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").unlink()
+    (root / unit).write_text("#!/sbin/openrc-run\ncommand=/usr/local/bin/site-wrapper\n")
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert (root / unit).exists() and "isn't the installer's service" in result.stdout
+    assert not (root / "opt").exists()
+
+
+@pytest.mark.skipif(shutil.which("setfacl") is None, reason="needs setfacl")
+def test_a_directory_another_account_can_write_through_an_acl_stops_the_install(tmp_path):
+    share = tmp_path / "home/.local/share"
+    share.mkdir(parents=True)
+    share.chmod(0o755)
+    if subprocess.run(["setfacl", "-m", "u:nobody:rwx", str(share)], capture_output=True).returncode != 0:
+        pytest.skip("no ACLs on this file system")
+    result = user_install(tmp_path, 'SYSTEM_PYTHON="$VENV/bin/python"; prepare_prefix; echo carried on')
+    assert result.returncode != 0 and "another account could change" in result.stderr
+
+
+def test_install_stops_before_anything_changes_over_a_service_of_your_own(tmp_path, host_checks_out):
+    unit = tmp_path / "home/.config/systemd/user/musegadget.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/usr/local/bin/my-own\n")
+    result = run_proxy(tmp_path, f'{stub_steps(tmp_path)}HOME="{tmp_path}/home"; systemd_running() {{ true; }}; '
+                                 'systemctl() { return 0; }; main --yes; echo "carried on"')
+    assert result.returncode != 0 and "a service of your own" in result.stderr
+    assert unit.read_text() == "[Service]\nExecStart=/usr/local/bin/my-own\n"
+    assert not (tmp_path / "logs" / "changes").exists()
+
+
+def test_an_old_state_directory_alone_is_offered_not_taken(tmp_path, host_checks_out):
+    (tmp_path / "no-root").mkdir()   # kept by an older installer's plain uninstall, say
+    result = run_proxy(tmp_path, f'{stub_steps(tmp_path)}STATE_DIR="{tmp_path}/state"; main --yes')
+    assert f"run sudo touch {tmp_path}/no-root.run-as" in result.stdout, result.stdout + result.stderr
+
+
+def test_a_failed_purge_keeps_every_keyrings_note(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    (state / "sdk_token.keyring").write_text("/org/freedesktop/secrets/collection/b\n")
+    (state / "sdk_token.keyring-old").write_text("/org/freedesktop/secrets/collection/a\n")
+    assert user_install(tmp_path, "uninstall").returncode == 0
+    result = user_install(tmp_path, 'PURGE=1; rm -rf "$VENV"; uninstall')   # no keyring here: it can't remove them
+    assert result.returncode == 0, result.stderr
+    assert (state / "sdk_token.keyring").read_text() == "/org/freedesktop/secrets/collection/b\n"
+    assert (state / "sdk_token.keyring-old").read_text() == "/org/freedesktop/secrets/collection/a\n"
+
+
+def test_uninstall_keeps_the_old_venv_a_service_left_behind_runs_from(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").write_text(f"[Service]\nExecStart={root}/opt/venv/bin/python -m command_guard.service run\n")
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt" / "venv").exists() and "runs from it" in result.stdout
+
+
+def test_uninstall_leaves_the_drop_ins_of_a_service_of_yours(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    unit.write_text("[Service]\nExecStart=/usr/local/bin/my-own\n")
+    dropins = unit.parent / "musegadget.service.d"
+    dropins.mkdir()
+    (dropins / "proxy.env").write_text("FOO=1\n")
+    assert user_install(tmp_path, "uninstall").returncode == 0
+    assert (dropins / "proxy.env").read_text() == "FOO=1\n"
+
+
+def test_a_mac_is_not_held_to_a_systemd_units_directories(tmp_path):
+    config = tmp_path / "home/.config"
+    (tmp_path / "elsewhere").mkdir()
+    config.parent.mkdir(parents=True)
+    config.symlink_to(tmp_path / "elsewhere")   # dotfiles kept elsewhere: no LaunchAgent goes there
+    result = user_install(tmp_path, 'DISTRO_FAMILY=macos; SYSTEM_PYTHON="$VENV/bin/python"; prepare_prefix; echo carried on')
+    assert "carried on" in result.stdout, result.stderr
+
+
+def test_a_device_being_moved_to_another_account_isnt_moved_again(tmp_path):
+    make_root_install(tmp_path)
+    (tmp_path / "root" / "moved-to").write_text("someone-else\n")
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on")
+    assert "carried on" not in result.stdout and "being moved to 'someone-else'" in result.stderr
+
+
+def test_the_user_managers_own_unit_directory_outside_the_home_is_used(tmp_path):
+    outside = tmp_path / "xdg/systemd/user"
+    outside.mkdir(parents=True)
+    result = user_install(tmp_path, 'locate_unit; echo "unit=$UNIT"', UNIT_PATH=f"/etc/systemd/user {outside}")
+    assert f"unit={outside}/musegadget.service" in result.stdout, result.stderr
+
+
+def test_root_commands_get_the_usual_umask_not_the_installers(tmp_path):
+    result = user_install(tmp_path, "umask 077; as_root sh -c umask")
+    assert result.stdout.strip().splitlines()[-1] == "0022", result.stderr
+
+
+def test_uninstall_leaves_a_service_of_yours_it_didnt_write(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    unit.write_text("[Service]\nExecStart=/usr/local/bin/my-own\n")
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert unit.exists() and "isn't the installer's service" in result.stdout
+    assert "systemctl --user disable --now musegadget.service" not in notes(tmp_path, "calls")
+
+
+def test_uninstall_leaves_a_root_service_whose_drop_in_runs_something_else(tmp_path):
+    root = make_root_install(tmp_path)
+    guard = "{ path=/opt/musegadget/venv/bin/python ; argv[]=/opt/musegadget/venv/bin/python -m command_guard.service run ; }"
+    result = user_install(tmp_path, "uninstall", UNIT_EXEC=guard)
+    assert result.returncode == 0, result.stderr
+    assert (root / "musegadget.service").exists() and "isn't the installer's service" in result.stdout
+
+
+def test_a_drop_in_another_account_could_change_stops_the_install(tmp_path):
+    dropins = tmp_path / "home/.config/systemd/user/musegadget.service.d"
+    dropins.mkdir(parents=True)
+    (dropins / "zz-other.conf").write_text("[Service]\nExecStartPre=/tmp/other\n")
+    (dropins / "zz-other.conf").chmod(0o666)
+    result = user_install(tmp_path, 'SYSTEM_PYTHON="$VENV/bin/python"; prepare_prefix; echo carried on')
+    assert result.returncode != 0 and "another account could change" in result.stderr
+
+
+def test_uninstall_leaves_a_systemd_service_of_an_administrators(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").write_text("[Service]\nExecStart=/usr/local/bin/site-wrapper\n")
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert (root / "musegadget.service").exists() and "isn't the installer's service" in result.stdout
+    assert "systemctl disable --now musegadget.service" not in notes(tmp_path, "root-commands")
+
+
+def test_a_root_service_reading_settings_from_a_file_of_its_own_is_never_moved(tmp_path):
+    make_root_install(tmp_path)
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on",
+                          UNIT_ENV_FILES="/etc/default/musegadget (ignore_errors=no)")
+    assert "carried on" not in result.stdout and "settings of its own from a file" in result.stderr
+
+
+def test_the_old_command_account_outlives_its_openrc_service_for_the_move(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").unlink()
+    (root / "init.d-musegadget").write_text(f'command="{root}/opt/venv/bin/musegadget"\ncommand_args="run"\n'
+                                            '    export MUSEGADGET_RUN_AS="alice"\n')
+    assert user_install(tmp_path, "uninstall").returncode == 0
+    result = user_install(tmp_path, "confirm_migration; echo carried on")   # --yes
+    assert "carried on" not in result.stdout and "ran Muse's commands as 'alice'" in result.stderr
+
+
+def test_a_process_check_sudo_couldnt_run_stops_the_teardown(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, 'sudo() { [ "$1" = sh ] && return 1; "$@"; }; uninstall')
+    assert result.returncode != 0 and "couldn't check whether musegadget still runs" in result.stderr
+    assert (root / "opt" / "venv").exists()
+
+
+@pytest.mark.skipif(shutil.which("setfacl") is None, reason="needs setfacl")
+def test_a_default_acl_giving_what_is_made_there_to_another_account_stops_the_install(tmp_path):
+    share = tmp_path / "home/.local/share"
+    share.mkdir(parents=True)
+    share.chmod(0o755)
+    if subprocess.run(["setfacl", "-d", "-m", "u:nobody:rwx", str(share)], capture_output=True).returncode != 0:
+        pytest.skip("no ACLs on this file system")
+    result = user_install(tmp_path, 'SYSTEM_PYTHON="$VENV/bin/python"; prepare_prefix; echo carried on')
+    assert result.returncode != 0 and "another account could change" in result.stderr
+
+
+def test_an_old_install_still_running_is_never_taken_apart(tmp_path):
+    root = make_root_install(tmp_path)
+    for body in ("uninstall", "PURGE=1; uninstall"):
+        result = user_install(tmp_path, body, OLD_SERVICE_RUNNING="0")
+        assert result.returncode != 0 and "still running" in result.stderr
+        assert (root / "opt" / "venv").exists() and (root / "state" / "pairing.json").exists()
+
+
+def test_an_uninstall_keeping_the_old_state_keeps_its_proxy_for_the_move(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service.d").mkdir()
+    (root / "musegadget.service.d" / "proxy.env").write_text("https_proxy=http://proxy.example:3128\n")
+    assert user_install(tmp_path, "uninstall").returncode == 0
+    result = user_install(tmp_path, 'confirm_migration; load_saved_proxy; echo "proxy=$PROXY"; migrate_root_install; '
+                          "retire_root_install")
+    assert result.returncode == 0, result.stderr
+    assert "proxy=http://proxy.example:3128" in result.stdout
+    assert not (root / "musegadget.service.d" / "proxy.env").exists()
+
+
+def test_bluez_settings_only_root_can_read_are_checked_with_sudo(tmp_path):
+    conf = tmp_path / "main.conf"
+    conf.write_text("[GATT]\nExchangeMTU = 256\n")
+    conf.chmod(0)
+    if os.access(conf, os.R_OK):
+        pytest.skip("this account reads any file")
+    body = f"""sudo() {{ chmod 600 "{conf}"; "$@"; local s=$?; chmod 0 "{conf}"; return $s; }}   # reads it, as root would
+script='import sys
+open(sys.argv[2]).read(); print("unchanged")'
+system_edit "BlueZ." "$script" "{conf}"; echo "edited=$EDITED"
+"""
+    result = user_install(tmp_path, body)
+    assert "edited=unchanged" in result.stdout, result.stderr
+
+
+def test_the_old_install_stays_until_the_new_service_is_in_place(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "confirm_migration; migrate_root_install")
+    assert result.returncode == 0, result.stderr
+    assert (root / "opt").exists() and (root / "state" / "pairing.json").exists()   # stopped, there to move again
+    assert (tmp_path / "home/.local/share/musegadget/state/pairing.json").read_text() == ROOT_PAIRING
+
+
+def test_a_token_in_the_environment_that_cant_be_one_stops_before_anything_changes(tmp_path, host_checks_out):
+    result = run_proxy(tmp_path, f'{stub_steps(tmp_path)}export MUSEGADGET_SDK_TOKEN=mgst_short; main --yes; echo "carried on"')
+    assert result.returncode != 0 and "MUSEGADGET_SDK_TOKEN is not valid" in result.stderr
+    assert not (tmp_path / "logs" / "changes").exists()
+
+
+def test_a_root_service_running_a_command_of_its_own_is_never_moved(tmp_path):
+    root = make_root_install(tmp_path)
+    guard = "{ path=/opt/musegadget/venv/bin/python ; argv[]=/opt/musegadget/venv/bin/python -m command_guard.service run ; }"
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on",
+                          UNIT_EXEC=guard)
+    assert "carried on" not in result.stdout and "command of its own" in result.stderr
+    assert notes(tmp_path, "root-commands") == [] and (root / "opt" / "venv").exists()
+    stock = f"{{ path={root}/opt/venv/bin/musegadget ; argv[]={root}/opt/venv/bin/musegadget run ; ignore_errors=no }}"
+    result = user_install(tmp_path, 'confirm_migration; echo "migrate=$MIGRATE"', UNIT_EXEC=stock)
+    assert "migrate=1" in result.stdout
+
+
+def test_an_unfinished_move_is_finished_by_the_next_run(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "opt").rename(tmp_path / "gone")   # as a plain uninstall left it: state and its note, no service or venv
+    (root / "musegadget.service").unlink()
+    (root / "run-as").write_text("\n")
+    calls = tmp_path / "cmp-calls"   # the second check, pairing.json's copy, fails
+    result = user_install(tmp_path, f'cmp() {{ echo >> "{calls}"; [ "$(wc -l < "{calls}")" -lt 2 ] && command cmp "$@"; }}; '
+                          "confirm_migration; migrate_root_install; retire_root_install")
+    assert result.returncode != 0
+    state = tmp_path / "home/.local/share/musegadget/state"
+    assert (state / "identity.json").exists() and not (state / "pairing.json").exists()
+    result = user_install(tmp_path, 'confirm_migration; echo "migrate=$MIGRATE"; migrate_root_install; retire_root_install')
+    assert result.returncode == 0, result.stderr
+    assert "migrate=1" in result.stdout and (state / "pairing.json").read_text() == ROOT_PAIRING
+    assert not (state / ".moving-root-install").exists()
+
+
+def test_purge_leaves_what_a_move_left_behind_however_often_it_runs(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    (state / "identity.json").write_text(ROOT_IDENTITY)
+    ledger = tmp_path / "root" / "state" / "guard-ledger.jsonl"   # kept by a move, the administrator's
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("{}\n")
+    for _ in range(2):   # a second purge, as after one the keyring refused
+        result = user_install(tmp_path, "PURGE=1; uninstall")
+        assert result.returncode == 0, result.stderr
+        assert ledger.read_text() == "{}\n"
+
+
+def test_install_stops_before_anything_changes_without_a_user_manager(tmp_path, host_checks_out):
+    result = run_proxy(tmp_path, f'{stub_steps(tmp_path)}systemd_running() {{ true; }}; '
+                                 'systemctl() { return 1; }; main --yes; echo "carried on"')
+    assert result.returncode != 0 and "couldn't reach your systemd user manager" in result.stderr
+    assert not (tmp_path / "logs" / "changes").exists()
+
+
+@pytest.mark.skipif(shutil.which("pgrep") is None, reason="needs pgrep")
+def test_uninstall_sees_musegadget_run_however_it_was_started(tmp_path):
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    program = venv / "bin" / "musegadget"
+    program.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
+    program.chmod(0o755)
+    running = subprocess.Popen([sys.executable, str(program), "-v", "run"])
+    try:
+        found = subprocess.run(["bash", "-c", f'source "{INSTALL_SH}"; running_from you && echo running'],
+                               capture_output=True, text=True)
+        assert "running" in found.stdout, found.stderr
+    finally:
+        running.kill()
+        running.wait()
+
+
+def test_a_move_says_when_muses_commands_change_account_and_never_does_it_unasked(tmp_path):
+    root = make_root_install(tmp_path)
+    (root / "musegadget.service").write_text(f"[Service]\nEnvironment=MUSEGADGET_RUN_AS=alice\nExecStart={root}/opt/venv/bin/musegadget run\n")
+    result = user_install(tmp_path, "confirm_migration; echo carried on")
+    assert result.returncode != 0 and "carried on" not in result.stdout
+    assert "ran Muse's commands as 'alice'" in result.stderr and notes(tmp_path, "root-commands") == []
+    result = user_install(tmp_path, "ASSUME_YES=0; ask() { return 0; }; confirm_migration; echo carried on")
+    assert "carried on" in result.stdout and "It ran Muse's commands as 'alice'; from now on they run as you" in result.stdout
+
+
+def test_the_unit_goes_where_the_user_manager_looks(tmp_path):
+    home = tmp_path / "home"
+    paths = f"{home}/.config/systemd/user.control /run/user/1/systemd/transient {home}/conf/systemd/user /etc/systemd/user"
+    result = user_install(tmp_path, 'locate_unit; echo "unit=$UNIT proxy=$PROXY_ENV"', UNIT_PATH=paths)
+    assert f"unit={home}/conf/systemd/user/musegadget.service proxy={home}/conf/systemd/user/musegadget.service.d/proxy.env" in result.stdout
+    result = user_install(tmp_path, 'locate_unit; echo "unit=$UNIT"')   # a manager that doesn't say
+    assert f"unit={home}/.config/systemd/user/musegadget.service" in result.stdout
+
+
+def test_uninstall_stops_while_musegadget_still_runs(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    result = user_install(tmp_path, "uninstall; echo carried on", OLD_SERVICE_RUNNING="0")
+    assert result.returncode != 0 and "still running" in result.stderr
+    assert unit.exists() and (home / ".local/share/musegadget/venv").exists()
+
+
+def test_a_move_stops_if_sudo_cant_read_the_old_state_and_removes_nothing(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, 'sudo() { [ "$1" = ls ] && return 1; "$@"; }; confirm_migration; migrate_root_install; retire_root_install')
+    assert result.returncode != 0 and "couldn't read" in result.stderr
+    assert sorted(p.name for p in (root / "state").iterdir()) == ["identity.json", "pairing.json", "sdk_token"]
+
+
+def test_a_token_in_a_locked_keyring_is_kept_on_enter_and_replaced_by_a_new_one(tmp_path):
+    state = tmp_path / "home/.local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "sdk_token.keyring").touch()   # the keyring holds it; here it can't be reached
+    result = user_install(tmp_path, "NO_PAIR=0; store_sdk_token && echo carried on")
+    assert "stays in your login keyring" in result.stdout and "carried on" in result.stdout
+    body = "ASSUME_YES=0 NO_PAIR=0; store_sdk_token && echo carried on || echo stopped"
+    output = in_terminal(tmp_path, body, [""])
+    assert "input hidden, Enter to keep): " in output and "stays in your login keyring" in output
+    output = in_terminal(tmp_path, body, [SDK_TOKEN])
+    assert "kept encrypted for you by systemd-creds" in output and "carried on" in output
+    assert (state / "sdk_token.keyring-old").exists() and not (state / "sdk_token.keyring").exists()
+
+
+def test_a_paired_device_carries_on_when_no_token_is_typed(tmp_path):
+    state = tmp_path / "home/.local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "pairing.json").write_text(ROOT_PAIRING)
+    output = in_terminal(tmp_path, "ASSUME_YES=0 NO_PAIR=0; store_sdk_token && echo carried on || echo stopped",
+                         ["", "", ""])
+    assert "carried on" in output and "No SDK token yet" in output
+
+
+def make_user_install(tmp_path):
+    home = tmp_path / "home"
+    unit = home / ".config/systemd/user/musegadget.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\nDescription=Muse Home Link (Linux Device SDK)\n[Service]\n")
+    state = home / ".local/share/musegadget/state"
+    state.mkdir(parents=True)
+    (state / "pairing.json").write_text(ROOT_PAIRING)
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/musegadget").symlink_to(home / ".local/share/musegadget/venv/bin/musegadget")
+    return home, unit, state
+
+
+def test_uninstall_needs_no_sudo_and_keeps_the_device(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert notes(tmp_path, "root-commands") == []
+    assert "systemctl --user disable --now musegadget.service" in notes(tmp_path, "calls")
+    assert not unit.exists() and not (home / ".local/bin/musegadget").is_symlink()
+    assert sorted(p.name for p in (home / ".local/share/musegadget").iterdir()) == ["state"]
+    assert (state / "pairing.json").read_text() == ROOT_PAIRING
+
+
+def test_purge_forgets_the_token_in_its_store_too(tmp_path):
+    home, unit, state = make_user_install(tmp_path)
+    (state / "sdk_token.keyring").touch()   # the keyring has it; here the keyring can't be reached
+    result = user_install(tmp_path, "PURGE=1; uninstall")
+    assert result.returncode == 0, result.stderr
+    assert "couldn't remove the SDK token from your login keyring" in result.stderr
+    assert "SDK token kept for it" not in result.stdout and notes(tmp_path, "root-commands") == []
+    # All gone but its note, so the next --purge tries the keyring again.
+    assert [str(p.relative_to(home)) for p in home.joinpath(".local/share/musegadget").rglob("*") if p.is_file()] == [
+        ".local/share/musegadget/state/sdk_token.keyring"]
+
+
+@pytest.mark.parametrize("mark", ["sdk_token.keyring", "sdk_token.keyring-old"])
+def test_purge_after_an_uninstall_still_goes_to_the_keyring(tmp_path, mark):
+    home, unit, state = make_user_install(tmp_path)
+    (state / mark).touch()   # the keyring holds the token, or a copy an earlier move left there
+    assert user_install(tmp_path, "uninstall").returncode == 0
+    assert not (home / ".local/share/musegadget/venv").exists()
+    result = user_install(tmp_path, "PURGE=1; rm -rf \"$VENV\"; uninstall")   # the first one took the venv
+    assert result.returncode == 0, result.stderr
+    assert "couldn't remove the SDK token from your login keyring" in result.stderr   # it tried; no keyring here
+    assert [p.name for p in home.joinpath(".local/share/musegadget").rglob("*") if p.is_file()] == [mark]
+
+
+def test_uninstall_takes_a_leftover_root_install_with_sudo_keeping_its_device(tmp_path):
+    root = make_root_install(tmp_path)
+    result = user_install(tmp_path, "uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not (root / "opt").exists() and not (root / "musegadget.service").exists()
+    assert (root / "state" / "pairing.json").read_text() == ROOT_PAIRING
+    assert "systemctl disable --now musegadget.service" in notes(tmp_path, "root-commands")
+    assert (root / "run-as").read_text() == "\n"   # the note of the state it kept, for a later move (no account named)
 
 
 # --- macOS ---------------------------------------------------------------------
@@ -2356,15 +2810,20 @@ def test_every_init_starts_musegadget_after_bluez():
 def toy_musegadget(tmp_path, log, extra=None):
     """A wheel named musegadget whose command notes how it was run, in ``log``, with the files the installer reads
     (and ``extra`` ones)."""
-    files = {**(extra or {}),
+    files = {
         "musegadget/__init__.py": "",
         "musegadget/cli.py": f"import sys\ndef main():\n    open({str(log)!r}, 'a').write(' '.join(['musegadget'] + sys.argv[1:]) + '\\n')\n",
         "musegadget/tls.py": "def trust_store_problem():\n    return None\ndef trust_store_warning():\n    return None\n",
+        # The SDK token's store, holding one already.
+        "musegadget/config.py": ("SDK_TOKEN_ENV = 'MUSEGADGET_SDK_TOKEN'\nclass SdkTokenLocked(ValueError):\n    pass\n"
+                                 "def sdk_token():\n    return 'mgst_saved'\n"
+                                 "def save_sdk_token(token):\n    return 'keychain'\n"),
         "musegadget/data/requirements.lock": "# nothing to install\n",
         "musegadget/data/requirements-macos.lock": "# nothing to install\n",
         "musegadget-0.1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: musegadget\nVersion: 0.1.0\n",
         "musegadget-0.1.0.dist-info/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         "musegadget-0.1.0.dist-info/entry_points.txt": "[console_scripts]\nmusegadget = musegadget.cli:main\n",
+        **(extra or {}),
     }
 
     def digest(text):
@@ -2420,13 +2879,17 @@ set -e
 for f in "$MARKS"/*; do [ -e "$f" ] && sed "s|^|ran:${{f##*/}}: |" "$f"; done
 """
     if not answers:
-        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300)
+        # None of this shell's musegadget settings (a real SDK token, say) reaches it.
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=300,
+                              env={k: v for k, v in os.environ.items() if not k.startswith("MUSEGADGET_")})
     return in_a_terminal(script, answers)
 
 
 def in_a_terminal(script, answers):
     """Runs the bash script in a terminal, giving each (prompt, reply) answer's reply once its prompt shows; the
     output, stdout and stderr together, is both the result's stdout and its stderr."""
+    # None of this shell's musegadget settings (a real SDK token, say) reaches the script.
+    script = 'for v in $(compgen -e); do [[ $v == MUSEGADGET_* ]] && unset "$v"; done\n' + script
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp("bash", ["bash", "-c", script])
@@ -2455,6 +2918,9 @@ MAC_HOME = "Library/Application Support/musegadget"   # under HOME
 MAC_TOKEN = "mgst_" + "A" * 42 + "w"
 # config's SDK token functions, over a file standing in for the Keychain item.
 KEYCHAIN = {"musegadget/config.py": """import os, re
+SDK_TOKEN_ENV = "MUSEGADGET_SDK_TOKEN"
+class SdkTokenLocked(ValueError):
+    pass
 ITEM = os.path.join(os.environ["MARKS"], "item")
 open(os.path.join(os.environ["MARKS"], "settings"), "a").write(" ".join(
     os.environ.get(name, "-") for name in ("MUSEGADGET_STATE_DIR", "MUSEGADGET_CUSTOM_SERVER_HOSTS")) + "\\n")
@@ -2464,6 +2930,12 @@ def save_sdk_token(token):
     if not re.fullmatch(r"mgst_[A-Za-z0-9_-]{43}", token):
         raise ValueError("the SDK token is not valid")
     open(ITEM, "w").write(token)
+    return "keychain"
+PAIRING_FILE = "pairing.json"
+def load_json(name):
+    return None
+def pairing_problem(saved):
+    return "not paired"
 """}
 needs_a_user = pytest.mark.skipif(os.geteuid() == 0, reason="a Mac installs in a user's own account")
 # Runs the LaunchAgent's program as launchd would (without "run": the toy notes it).
@@ -2538,7 +3010,7 @@ def test_a_mac_is_never_handed_the_sdk_token_on_a_command_line(tmp_path):
     token = "mgst_" + "A" * 42 + "w"
     wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
     result = run_mac(tmp_path, ["--yes", "--sdk-token", token, "--from", str(wheel)])
-    assert "not installed" in result.stdout and "don't pass --sdk-token" in result.stderr
+    assert "not installed" in result.stdout and "would put the token on a command line" in result.stderr
     assert not (tmp_path / "home" / MAC_HOME).exists()
 
 

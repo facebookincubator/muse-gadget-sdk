@@ -12,27 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Keeps the device connected to its Muse. Runs as root (Bluetooth, device
-# credentials); commands run as MUSEGADGET_RUN_AS, which the installer sets
-# to the account that installed the device.
+# Keeps the device connected to its Muse: a systemd user service, so it runs,
+# and Muse's commands run, as the user who installed it (install.sh puts it in
+# ~/.config/systemd/user). It starts at the user's login, or at boot with
+# lingering (loginctl enable-linger).
 
 [Unit]
 Description=Muse Home Link (Linux Device SDK)
-Wants=network-online.target
-After=network-online.target bluetooth.target
 
 [Service]
 Environment=PYTHONUNBUFFERED=1
-Environment=MUSEGADGET_RUN_AS=@RUN_AS@
-ExecStart=/opt/musegadget/venv/bin/musegadget run
-RuntimeDirectory=musegadget
-RuntimeDirectoryMode=0755
-StateDirectory=musegadget
-StateDirectoryMode=0700
+ExecStart="@PROGRAM@" run
 Restart=always
 RestartSec=5
 # Exit 78: the trust store needs fixing first. Restart musegadget once it is.
 RestartPreventExitStatus=78
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

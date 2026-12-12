@@ -123,9 +123,10 @@ DEFAULT_POLICY = {
     "block_sudo": True,
     # Paths a gadget command may never read or write. "~" is expanded
     # against the account's home directory.
-    "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow"],
+    "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.local/share/musegadget/", "~/.ssh/",
+                        "/etc/shadow"],
     # Prefixes a gadget command may never write to.
-    "system_write_paths": ["/etc/", "/opt/musegadget/", "/usr/"],
+    "system_write_paths": ["/etc/", "/opt/musegadget/", "/opt/musegadget-guard/", "~/.config/systemd/user/", "/usr/"],
     # The literal commands (LITERAL_COMMANDS) the allow rule may allow. A
     # name the table doesn't have is ignored: the guard doesn't know its flags.
     "readonly_commands": sorted(LITERAL_COMMANDS),

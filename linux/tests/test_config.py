@@ -14,14 +14,16 @@
 
 from __future__ import annotations
 
+import argparse
 import errno
 import os
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
-from musegadget import config
+from musegadget import cli, config
 
 TOKEN = "mgst_" + "A" * 42 + "w"
 
@@ -323,7 +325,383 @@ def test_on_a_mac_the_environment_still_comes_first_and_a_bad_keychain_token_is_
     assert config.sdk_token() == TOKEN
 
 
+class FakeKeyring:
+    """A Secret Service as python3-dbus sees it, which notes what it's told: one keyring, unlocked or locked."""
+
+    def __init__(self):
+        self.items, self.running, self.default, self.locked = {}, True, True, False
+        self.sessions, self.delete_prompt, self.create_prompt, self.buses = set(), "/", "/", []
+        self.alias = "/org/freedesktop/secrets/collection/login"
+
+    def module(self):
+        import types
+        keyring = self
+
+        class DBusException(Exception):
+            pass
+
+        class Object:
+            def __init__(self, path, interface):
+                self.path, self.interface = path, interface
+
+            def OpenSession(self, algorithm, _input):
+                assert algorithm == "plain"
+                path = f"/org/freedesktop/secrets/session/{len(keyring.sessions) + 1}"
+                keyring.sessions.add(path)
+                return "", path
+
+            def Close(self):
+                keyring.sessions.remove(self.path)
+
+            def Get(self, interface, name):
+                assert (interface, name) == ("org.freedesktop.Secret.Collection", "Locked")
+                return keyring.locked
+
+            def ReadAlias(self, name):
+                return keyring.alias if keyring.default and name == "default" else "/"
+
+            def SearchItems(self, attributes):
+                found = [path for path, (attrs, _) in keyring.items.items() if attrs == attributes]
+                return ([], found) if keyring.locked else (found, [])
+
+            def GetSecrets(self, items, session):
+                assert not keyring.locked
+                return {path: (session, b"", keyring.items[path][1], "text/plain") for path in items}
+
+            def CreateItem(self, properties, secret, replace):
+                if keyring.locked or keyring.create_prompt != "/":
+                    return "/", "/org/freedesktop/secrets/prompt/1"
+                attributes = dict(properties["org.freedesktop.Secret.Item.Attributes"])
+                for path in [p for p, (a, _) in keyring.items.items()   # in this collection only
+                             if a == attributes and replace and p.startswith(self.path + "/")]:
+                    del keyring.items[path]
+                path = f"{self.path}/{len(keyring.items) + 1}"
+                keyring.items[path] = (attributes, bytes(secret[2]))
+                return path, "/"
+
+            def Delete(self):
+                if keyring.delete_prompt == "/":
+                    del keyring.items[self.path]
+                return keyring.delete_prompt
+
+        class Bus:
+            def __init__(self, address):
+                keyring.buses.append(address)
+
+            def close(self):
+                pass
+
+            def get_object(self, name, path):
+                if not keyring.running:
+                    raise DBusException("org.freedesktop.DBus.Error.ServiceUnknown")
+                assert name == "org.freedesktop.secrets"
+                return path
+
+        return types.SimpleNamespace(
+            bus=types.SimpleNamespace(BusConnection=Bus), Interface=Object, String=lambda value, variant_level=0: value, ByteArray=bytes,
+            Struct=lambda value, signature: tuple(value), Dictionary=lambda value, signature: dict(value),
+            exceptions=types.SimpleNamespace(DBusException=DBusException))
+
+
+@pytest.fixture
+def linux(tmp_path, monkeypatch):
+    """A Linux install's own state directory, with a fake session keyring and a stand-in systemd-creds (its
+    version in $FAKE_SYSTEMD) that encrypts by base64 and notes each command line."""
+    monkeypatch.setattr(config.sys, "platform", "linux")
+    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(config, "LINGER_DIR", tmp_path / "linger")
+    (tmp_path / "bus").touch()
+    monkeypatch.setattr(config, "USER_BUS", tmp_path / "bus")   # the user's own bus, which a desktop login has
+    monkeypatch.delenv(config.STATE_DIR_ENV, raising=False)
+    monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
+    monkeypatch.setenv("FAKE_SYSTEMD", "257")
+    keyring = FakeKeyring()
+    module = keyring.module()
+    monkeypatch.setitem(sys.modules, "dbus", module)
+    monkeypatch.setitem(sys.modules, "dbus.bus", module.bus)
+    creds = tmp_path / "systemd-creds"
+    creds.write_text(f"""#!/bin/sh
+echo "$*" >> {tmp_path / "argv"}
+[ "$1" = --version ] && echo "systemd $FAKE_SYSTEMD (fake)" && exit 0
+[ "$1 $2" = "--user --name=sdk_token" ] || exit 2
+case "$3" in
+    encrypt) {{ printf 'cred:'; base64; }} > "$5" ;;
+    decrypt) sed 's/^cred://' "$4" | base64 -d ;;
+esac
+""")
+    creds.chmod(0o755)
+    monkeypatch.setattr(config, "SYSTEMD_CREDS", str(creds))
+    return keyring
+
+
+def holding_token(tmp_path):
+    """The files the token is in, as written, anywhere under tmp_path."""
+    return sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file() and TOKEN in p.read_text())
+
+
+def test_linux_keeps_the_sdk_token_in_the_session_keyring_never_in_a_file(linux, tmp_path):
+    assert config.save_sdk_token(TOKEN) == "secret-service"
+    assert config.sdk_token() == TOKEN and config.sdk_token_store() == "secret-service"
+    assert [attrs for attrs, _ in linux.items.values()] == [{"service": "musegadget", "account": "sdk_token"}]
+    assert holding_token(tmp_path) == []
+    assert config.save_sdk_token(TOKEN) == "secret-service" and len(linux.items) == 1   # a rerun replaces it
+
+
+def test_a_headless_box_keeps_it_encrypted_by_systemd_creds_off_every_command_line(linux, tmp_path):
+    linux.default = False   # a session bus with no login keyring, as over SSH to a headless box
+    assert config.save_sdk_token(TOKEN) == "systemd-creds"
+    assert config.sdk_token() == TOKEN
+    assert (tmp_path / "state" / config.CREDS_FILE).exists() and holding_token(tmp_path) == []
+    assert "encrypt" in (tmp_path / "argv").read_text()
+
+
+@pytest.mark.parametrize("version", ["255", "not there"])
+def test_with_no_credential_store_the_token_stays_in_its_file(linux, tmp_path, monkeypatch, version):
+    linux.running = False
+    if version == "not there":
+        monkeypatch.setattr(config, "SYSTEMD_CREDS", str(tmp_path / "missing"))
+    monkeypatch.setenv("FAKE_SYSTEMD", version)
+    assert config.save_sdk_token(TOKEN) == "file"
+    assert holding_token(tmp_path) == ["state/sdk_token"]
+    assert (tmp_path / "state" / "sdk_token").stat().st_mode & 0o777 == 0o600
+    assert config.sdk_token() == TOKEN
+
+
+def test_a_user_started_at_boot_gets_systemd_creds_ahead_of_the_keyring(linux, tmp_path):
+    """The login keyring stays locked until a login, which a boot start doesn't wait for."""
+    (tmp_path / "linger").mkdir()
+    (tmp_path / "linger" / __import__("pwd").getpwuid(os.getuid()).pw_name).touch()
+    assert config.save_sdk_token(TOKEN) == "systemd-creds"
+    assert not linux.items
+
+
+def test_a_token_moves_to_a_store_that_appeared_and_purge_forgets_it_everywhere(linux, tmp_path):
+    linux.running = False
+    linux_env = os.environ.copy()
+    assert config.save_sdk_token(TOKEN) == "systemd-creds"
+    linux.running = True
+    assert config.save_sdk_token(config.sdk_token()) == "secret-service"
+    assert not (tmp_path / "state" / config.CREDS_FILE).exists() and len(linux.items) == 1
+    config.delete_sdk_token()
+    assert not linux.items and not (tmp_path / "state" / config.KEYRING_MARK_FILE).exists()
+    assert config.sdk_token() is None and os.environ == linux_env
+
+
+def test_a_locked_or_absent_keyring_holds_the_token_back_without_asking_to_unlock_it(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.locked = True
+    with pytest.raises(config.SdkTokenLocked):
+        config.sdk_token()
+    linux.running = False   # at boot, before the login that starts the keyring
+    with pytest.raises(config.SdkTokenLocked, match="can't reach your login keyring"):
+        config.sdk_token()
+    assert not linux.sessions   # each look closes the session it opened
+
+
+def test_a_keyring_copy_that_cant_go_never_hides_the_new_token_and_goes_later(linux, tmp_path, monkeypatch):
+    config.save_sdk_token(TOKEN)
+    linux.locked = True    # over SSH, the desktop keyring locked: the token goes to a file, the old copy stays
+    monkeypatch.setenv("FAKE_SYSTEMD", "252")
+    other = "mgst_" + "B" * 42 + "w"
+    assert config.save_sdk_token(other) == "file"
+    assert config.sdk_token_store() == "file" and config.sdk_token() == other and len(linux.items) == 1
+    linux.locked = False   # unlocked again, a purge takes the copy too
+    config.delete_sdk_token()
+    assert not linux.items and not any((tmp_path / "state").glob("sdk_token*"))
+
+
+def test_systemd_creds_that_cant_encrypt_hands_the_token_to_the_next_store(linux, tmp_path, monkeypatch):
+    linux.default = False   # no keyring either: the file
+    creds = tmp_path / "systemd-creds"
+    creds.write_text(creds.read_text().replace('case "$3" in', '[ "$3" = encrypt ] && exit 1\ncase "$3" in'))
+    assert config.save_sdk_token(TOKEN) == "file" and config.sdk_token() == TOKEN
+
+
+def test_the_keyring_is_the_one_on_the_users_own_bus_whatever_this_processs_is(linux, tmp_path, monkeypatch):
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/a-session-of-its-own")
+    assert config.save_sdk_token(TOKEN) == "secret-service" and config.sdk_token() == TOKEN
+    assert set(linux.buses) == {f"unix:path={tmp_path / 'bus'}"}
+
+
+def test_a_keyring_that_asks_before_it_keeps_the_token_hands_it_to_the_next_store(linux, tmp_path):
+    linux.create_prompt = "/org/freedesktop/secrets/prompt/1"   # say, a password manager's confirmation
+    assert config.save_sdk_token(TOKEN) == "systemd-creds" and config.sdk_token() == TOKEN
+    assert holding_token(tmp_path) == [] and config.sdk_token_store() == "systemd-creds"
+
+
+def test_a_copy_of_the_state_directory_never_takes_the_accounts_keyring_token(linux, tmp_path, monkeypatch):
+    config.save_sdk_token(TOKEN)
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "sdk_token.keyring").touch()   # copied with the rest of the state directory
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(copy))
+    assert config.save_sdk_token("mgst_" + "B" * 42 + "w") == "file"
+    assert len(linux.items) == 1 and not (copy / "sdk_token.keyring").exists()
+    monkeypatch.delenv(config.STATE_DIR_ENV)
+    assert config.sdk_token() == TOKEN
+
+
+def test_the_token_is_read_from_the_default_keyring_where_it_was_saved(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.items["/org/freedesktop/secrets/collection/other/1"] = (
+        {"service": "musegadget", "account": "sdk_token"}, b"mgst_" + b"B" * 42 + b"w")
+    assert config.sdk_token() == TOKEN
+
+
+def test_the_token_stays_found_in_its_keyring_when_another_becomes_the_default(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.alias = "/org/freedesktop/secrets/collection/other"
+    assert config.sdk_token() == TOKEN
+    config.delete_sdk_token()
+    assert linux.items == {}
+
+
+def test_a_new_save_after_the_default_keyring_changed_leaves_no_copy_in_the_old_one(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.alias = "/org/freedesktop/secrets/collection/other"
+    other = "mgst_" + "B" * 42 + "w"
+    assert config.save_sdk_token(other) == "secret-service" and config.sdk_token() == other
+    assert [path.rsplit("/", 1)[0] for path in linux.items] == [linux.alias]
+
+
+def test_a_copy_the_old_keyring_wont_let_go_of_leaves_the_new_token_found(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.alias = "/org/freedesktop/secrets/collection/other"
+    linux.delete_prompt = "/org/freedesktop/secrets/prompt/2"   # the old one asks before it deletes
+    other = "mgst_" + "B" * 42 + "w"
+    assert config.save_sdk_token(other) == "secret-service" and config.sdk_token() == other
+    assert (tmp_path / "state/sdk_token.keyring-old").read_text().strip() == "/org/freedesktop/secrets/collection/login"
+
+
+def test_copies_left_in_two_old_keyrings_are_both_noted_and_both_purged(linux, tmp_path):
+    login, other, third = (f"/org/freedesktop/secrets/collection/{name}" for name in ("login", "other", "third"))
+    config.save_sdk_token(TOKEN)
+    linux.delete_prompt = "/org/freedesktop/secrets/prompt/2"   # none lets go, for now
+    linux.alias = other
+    config.save_sdk_token("mgst_" + "B" * 42 + "w")
+    linux.alias = third
+    config.save_sdk_token("mgst_" + "C" * 42 + "w")
+    assert (tmp_path / "state/sdk_token.keyring-old").read_text().split() == [login, other]
+    linux.delete_prompt = "/"
+    config.delete_sdk_token()
+    assert linux.items == {}
+
+
+def test_unpairing_through_a_linked_home_directory_sweeps_nothing_it_didnt_make(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (tmp_path / "elsewhere/state").mkdir(parents=True)
+    (tmp_path / "elsewhere/state/unrelated").write_text("x")
+    (home / ".local/share").mkdir(parents=True)
+    (home / ".local/share/musegadget").symlink_to(tmp_path / "elsewhere")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", home / ".local/share/musegadget/state")
+    state = home / ".local/share/musegadget/state"
+    config.save_json(config.PAIRING_FILE, {"refresh_token": "r"}, state)
+    config.forget_owner(state)
+    assert (tmp_path / "elsewhere/state/unrelated").exists()
+
+
+def test_unpairing_keeps_the_installers_note_of_an_unfinished_move(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DEFAULT_STATE_DIR", tmp_path)
+    config.save_json(config.PAIRING_FILE, {"refresh_token": "r"}, tmp_path)
+    (tmp_path / ".moving-root-install").write_text("copied\n")
+    config.forget_owner(tmp_path)
+    assert (tmp_path / ".moving-root-install").read_text() == "copied\n"
+
+
+def test_a_purge_takes_only_the_default_keyrings_token(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    other = "/org/freedesktop/secrets/collection/other/1"
+    linux.items[other] = ({"service": "musegadget", "account": "sdk_token"}, b"mgst_" + b"B" * 42 + b"w")
+    config.delete_sdk_token()
+    assert list(linux.items) == [other]
+
+
+def test_info_with_a_locked_keyring_says_paired_not_paired_with_another_token(linux, tmp_path, capsys):
+    config.save_sdk_token(TOKEN)
+    config.save_json(config.PAIRING_FILE, {"sdk_token_hint": config.sdk_token_hint(TOKEN)})
+    linux.locked = True
+    with mock.patch.object(config, "pairing_problem", return_value=None):
+        cli.cmd_info(argparse.Namespace())
+    output = capsys.readouterr().out
+    assert "locked until you log in" in output and "paired:    yes\n" in output
+
+
+def test_a_keyring_only_a_login_session_can_reach_is_passed_over(linux, tmp_path):
+    # Without the user's own bus (no systemd user manager), the service could never reach the session's keyring.
+    (tmp_path / "bus").unlink()
+    assert config.save_sdk_token(TOKEN) == "systemd-creds" and not linux.items
+
+
+def test_purge_that_the_keyring_asks_to_confirm_is_not_taken_as_done(linux, tmp_path):
+    config.save_sdk_token(TOKEN)
+    linux.delete_prompt = "/org/freedesktop/secrets/prompt/2"
+    with pytest.raises(OSError, match="asked first"):
+        config.delete_sdk_token()
+    assert len(linux.items) == 1 and config.sdk_token_store() == "secret-service"
+
+
+def test_a_locked_keyring_is_passed_over_for_the_next_store(linux, tmp_path):
+    linux.locked = True    # over SSH, no one logged in at the desktop
+    assert config.save_sdk_token(TOKEN) == "systemd-creds"
+    assert holding_token(tmp_path) == [] and not linux.items
+
+
+def test_another_state_directory_keeps_its_file_whatever_stores_there_are(linux, tmp_path, monkeypatch):
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "mine"))
+    assert config.save_sdk_token(TOKEN) == "file" and holding_token(tmp_path) == ["mine/sdk_token"]
+    assert not linux.items
+
+
+@pytest.fixture
+def service_run(monkeypatch):
+    """musegadget run, up to the service it would start, which notes the SDK token it was given."""
+    from musegadget import cli, service
+    tokens, sleeps = [], []
+    monkeypatch.setattr(service, "run_service", lambda identity, executor, token: tokens.append(token))
+    monkeypatch.setattr(cli.identity, "load_or_create", lambda: None)
+    monkeypatch.setattr(cli.time, "sleep", sleeps.append)
+    return cli, tokens, sleeps
+
+
+def test_started_at_boot_the_service_waits_for_the_login_keyring_then_runs_with_its_token(linux, service_run,
+                                                                                          caplog, monkeypatch):
+    cli, tokens, sleeps = service_run
+    config.save_sdk_token(TOKEN)
+    linux.running = False   # no keyring yet, then a locked one, then the user logs in
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: (
+        sleeps.append(seconds), setattr(linux, "running", True), setattr(linux, "locked", len(sleeps) < 3)))
+    with caplog.at_level("INFO", logger="musegadget"):
+        assert cli.main(["run"]) == 0
+    assert tokens == [TOKEN] and sleeps == [cli.KEYRING_WAIT_S] * 3
+    waiting = [record for record in caplog.records if record.getMessage().startswith("waiting:")]
+    assert len(waiting) == 1 and waiting[0].levelname == "WARNING" and "can't reach" in waiting[0].getMessage()
+
+
+def test_the_service_says_once_that_the_token_is_in_a_plain_file(linux, service_run, caplog, monkeypatch):
+    cli, tokens, _ = service_run
+    linux.running = False
+    monkeypatch.setenv("FAKE_SYSTEMD", "252")
+    config.save_sdk_token(TOKEN)
+    with caplog.at_level("INFO", logger="musegadget"):
+        assert cli.main(["run"]) == 0
+    assert tokens == [TOKEN]
+    assert [record.getMessage() for record in caplog.records].count(config.NO_STORE) == 1
+
+
+def test_musegadget_refuses_to_run_as_root_in_its_own_account(service_run, monkeypatch, capsys, tmp_path):
+    cli, tokens, _ = service_run
+    monkeypatch.delenv(config.STATE_DIR_ENV, raising=False)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    assert cli.main(["run"]) == 1 and tokens == []
+    assert "without sudo" in capsys.readouterr().err
+    # Nor does a state directory of root's make root the account Muse's commands run as.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv("MUSEGADGET_RUN_AS", "nobody")
+    assert cli.main(["run"]) == 1 and tokens == []
+    assert "never as root" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS paths")
 def test_on_a_mac_the_service_socket_fits_a_unix_socket_address_whatever_the_home():
     assert len(os.fsencode(config.DEFAULT_SOCKET)) < 104 and not str(config.DEFAULT_SOCKET).startswith(str(Path.home()))
-

@@ -99,7 +99,7 @@ def test_on_a_mac_the_service_socket_is_in_a_directory_of_the_users_alone(monkey
 
 def test_local_message_is_forwarded_to_the_live_session():
     async def check(service, path):
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o660
+        assert stat.S_IMODE(os.stat(path).st_mode) == (0o660 if os.geteuid() == 0 else 0o600)
         session = FakeSession()
         service._current = session
         reply = await ask(path, json.dumps({"message": "hello from the ring"}).encode() + b"\n")
@@ -1048,3 +1048,18 @@ def test_a_message_waiting_to_go_never_goes_to_an_owner_who_left_meanwhile(monke
 
     asyncio.run(scenario())
 
+
+def test_a_socket_path_too_long_for_unix_sockets_leaves_the_service_running(tmp_path, monkeypatch, caplog):
+    # A long home directory makes the default socket path too long to bind: the Muse connection still runs.
+    from musegadget import service as service_module
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(config.SOCKET_ENV, str(tmp_path / ("x" * 120) / "musegadget.sock"))
+    ran = []
+
+    async def run(self):
+        ran.append(True)
+
+    monkeypatch.setattr(service_module.Service, "run", run)
+    with caplog.at_level("WARNING"):
+        service_module.run_service(Identity("02:00:00:00:00:01"), Executor(Account.current()))
+    assert ran == [True] and "no local socket at" in caplog.text

@@ -20,6 +20,7 @@ import argparse
 import logging
 import os
 import sys
+import time
 
 from musegadget import __version__, config, doctor, identity, tls
 from musegadget.pair import SETUP_WINDOW_S, PairOutcome, SetupWindow, pair
@@ -30,13 +31,14 @@ log = logging.getLogger("musegadget")
 EXIT_TRUST_STORE = 78
 # Seconds a call started by a wake word waits for the caller to speak.
 WAKE_SPEECH_TIMEOUT = 5.0
+# Seconds between looks at a locked login keyring, which holds the SDK token, at boot.
+KEYRING_WAIT_S = 30
 
 
 def _setup_open(window: SetupWindow) -> None:
     if not window.has_sdk_token:
-        run = ("`bash install.sh` again in a terminal (it keeps the token in your login Keychain)"
-               if config.sdk_token_in_keychain() else "`bash install.sh --sdk-token mgst_…`")
-        print(f"No SDK token yet. Get one at gadgets.muse.ai and run {run}; gadgets without one will stop pairing.",
+        print("No SDK token yet. Get one at gadgets.muse.ai and run "
+              "`bash install.sh` in a terminal, which asks for it; gadgets without one will stop pairing.",
               file=sys.stderr)
     print(f"Setup open for {window.timeout_s // 60} minutes. In the Muse app, add a device")
     print(f"and choose {window.ble_name}.")
@@ -60,25 +62,28 @@ def cmd_run(args: argparse.Namespace) -> int:
     from musegadget.executor import Account, Executor
     from musegadget.service import run_service
 
-    tls.client_context()
     if os.geteuid() == 0:
-        if not args.run_as:
-            print("Pass --run-as ACCOUNT (the account whose permissions commands get).",
-                  file=sys.stderr)
-            return 1
+        print("musegadget run runs Muse's commands as the account running it, so never as root: run it as that "
+              "account (the command guard example has a root service of its own).", file=sys.stderr)
+        return 1
+    tls.client_context()
+    account = Account.current()
+    waiting = False
+    while True:
         try:
-            account = Account.lookup(args.run_as)
-        except KeyError:
-            print(f"Account {args.run_as!r} does not exist. Create it, or pass --run-as.",
-                  file=sys.stderr)
-            return 1
-    else:
-        account = Account.current()
-    try:
-        sdk_token = config.sdk_token()
-    except ValueError as exc:
-        log.warning("running without an SDK token: %s", exc)
-        sdk_token = None
+            sdk_token = config.sdk_token()
+        except config.SdkTokenLocked as exc:
+            if not waiting:
+                log.warning("waiting: %s", exc)   # started at boot, before a login
+            waiting = True
+            time.sleep(KEYRING_WAIT_S)
+            continue
+        except ValueError as exc:
+            log.warning("running without an SDK token: %s", exc)
+            sdk_token = None
+        break
+    if sdk_token and config.state_dir() == config.DEFAULT_STATE_DIR and config.sdk_token_store() == "file":
+        log.warning("%s", config.NO_STORE)
     log.info("musegadget %s: commands run as %s", __version__, account.name)
     drop_ins = commands.load(config.commands_dir())
     run_service(identity.load_or_create(), Executor(account, drop_ins), sdk_token)
@@ -452,8 +457,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     try:
         token = config.sdk_token()
         sdk_token, hint = config.sdk_token_fingerprint(token), config.sdk_token_hint(token)
-    except ValueError:
-        sdk_token = hint = "not valid"
+    except ValueError as exc:   # nothing to compare with the pairing's
+        sdk_token, hint = "locked until you log in" if isinstance(exc, config.SdkTokenLocked) else "not valid", None
     paired_with = (pairing or {}).get("sdk_token_hint")
     problem = None if pairing is None else config.pairing_problem(pairing)
     print(f"version:   {__version__}")
@@ -464,7 +469,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         print("paired:    no")
     elif problem is not None:
         print(f"paired:    no. {problem} Run `musegadget pair --force` to pair again.")
-    elif paired_with is not None and paired_with != hint:
+    elif paired_with is not None and hint is not None and paired_with != hint:
         print("paired:    yes, with another SDK token; run `musegadget pair --force` to use this one")
     else:
         print("paired:    yes")
@@ -496,12 +501,7 @@ def main(argv: list[str] | None = None) -> int:
     pair_parser.add_argument("--force", action="store_true", help="pair even if already paired")
     pair_parser.set_defaults(func=cmd_pair)
 
-    run = sub.add_parser("run", help="stay connected to the Muse and serve its commands")
-    run.add_argument(
-        "--run-as",
-        default=os.environ.get("MUSEGADGET_RUN_AS") or os.environ.get("SUDO_USER"),
-        help="account whose permissions commands run with (default: the account that ran sudo)",
-    )
+    run = sub.add_parser("run", help="stay connected to the Muse and serve its commands, which run as you")
     run.set_defaults(func=cmd_run)
 
     send = sub.add_parser("send-user-msg", help="send a message to your Muse from this device")
@@ -560,13 +560,16 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if os.geteuid() == 0 and not os.environ.get(config.STATE_DIR_ENV):
+        print("musegadget runs in your own account: run it without sudo.", file=sys.stderr)
+        return 1
     try:
         return args.func(args)
     except tls.TrustStoreError as exc:
         print(exc, file=sys.stderr)
         return EXIT_TRUST_STORE
     except PermissionError as exc:
-        # The state directory is root-only on an installed device.
-        print(f"Can't access {exc.filename or config.state_dir()}; run this with sudo.",
-              file=sys.stderr)
+        # The state directory is the account's that installed musegadget.
+        print(f"Can't access {exc.filename or config.state_dir()}; run this as the account that installed "
+              "musegadget.", file=sys.stderr)
         return 1

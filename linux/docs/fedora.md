@@ -47,7 +47,9 @@ configurations were not validated by that report.
 
 - If `ls /sys/class/bluetooth` is empty, connect a Bluetooth LE adapter before
   pairing. Android also requires the phone's location services for BLE pairing.
-- `bash install.sh --uninstall` removes the service and `/opt/musegadget`, but
-  leaves the distro packages and, unless `--purge` is used, pairing state.
+- `bash install.sh --uninstall` removes the service and the program in
+  `~/.local/share/musegadget`, with no sudo, but leaves the distro packages
+  and, unless `--purge` is used, the pairing state (`state` there) and SDK
+  token.
 
 Fedora support contributed by phlux404.

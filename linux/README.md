@@ -37,9 +37,10 @@ command.
   network. Debian/Ubuntu support 32-bit and 64-bit;
   Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
-- **An account with sudo** on the machine (doas on Chimera). Chimera
-  doesn't ship bash, which runs the installer: install it first with
-  `doas apk add bash`.
+- **Your account** on the machine. The installer asks for sudo (doas on
+  Chimera) only to add system packages and Bluetooth settings that are
+  missing. Chimera doesn't ship bash, which runs the installer: install it
+  first with `doas apk add bash`.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
   (Account > SDK tokens). Every gadget needs one to pair, including ones you
   build for yourself. Read the [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms)
@@ -48,18 +49,55 @@ command.
 
 ## Install
 
-On the machine, as the account Muse should use:
+On the machine, as the account Muse should use (not with sudo):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/facebookincubator/muse-gadget-sdk/main/linux/install.sh -o install.sh
 less install.sh     # read it first
-bash install.sh --sdk-token mgst_…
+bash install.sh
 ```
 
-The installer checks your system, installs what it needs into
-`/opt/musegadget`, and starts the `musegadget` service. Before it gives Muse
-your account, it asks, and tells you if that account can use sudo. Then it
-opens Bluetooth pairing.
+The installer checks your system, and asks for sudo only to add the system
+packages and Bluetooth settings that are missing, saying why each time. It
+installs musegadget into `~/.local/share/musegadget` and asks for your SDK
+token (hidden), which it keeps in your credential store: your login keyring
+on a desktop, else `systemd-creds` (systemd 256 and later), else a file only
+you can read. Before it gives Muse your account, it asks, and tells you if
+that account can use sudo. Then it starts musegadget as a systemd user
+service, `musegadget.service`, and opens Bluetooth pairing.
+
+Muse's commands run as you, so they can read the device's own credentials
+too. Removing the device in the Muse app revokes the device's token (reinstall
+too if that account may have been misused); revoke the SDK token itself at
+gadgets.muse.ai. For an unattended install, pass `--yes`,
+with the token in `MUSEGADGET_SDK_TOKEN` (read it with `read -rs`, so it stays
+out of your shell history).
+
+### Start at boot
+
+The installer asks **Start automatically at boot?** Yes turns on lingering for
+your account (`loginctl enable-linger`), so musegadget starts at boot and keeps
+running after you log out. Where logind won't let you do that yourself (no
+polkit), the installer says so and asks for sudo for that alone. No means
+musegadget runs only while you're logged in: ending your last session, an SSH
+one too, stops it. `--start-at-boot` says yes without asking.
+
+A token in your login keyring stays locked until you log in, so after a reboot
+a gadget started at boot waits for your login. With boot start on, the
+installer keeps the token with `systemd-creds` instead, where there is one.
+
+Without systemd (OpenRC on Gentoo, dinit on Chimera), musegadget isn't a
+service: the installer ends by saying how to start it, and gives a crontab
+line that starts it at boot.
+
+### An earlier install
+
+An earlier version of the installer ran musegadget as root, from
+`/opt/musegadget` with its state in `/var/lib/musegadget`. The installer moves
+it into your account, still paired: it asks, then, with sudo, stops the old
+service, copies the device's identity and pairing into your state directory
+and its SDK token into your credential store, and removes the old service and
+files.
 
 ### Behind a proxy
 
@@ -67,14 +105,13 @@ If the machine reaches the internet only through an HTTP proxy, give it to
 the installer:
 
 ```sh
-bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
+bash install.sh --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/` (on
-OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
-URL can hold a password (`http://user:password@host:port`). Later runs reuse
-it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+it for the service in `~/.config/systemd/user/musegadget.service.d/`, in a
+file only you can read, since the URL can hold a password
+(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
 the proxy, and `--uninstall` removes it too.
 
 Avoid a user name or password that needs percent-encoding in the URL, such
@@ -82,13 +119,8 @@ as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
 sends it still encoded, so pairing works but the proxy refuses the Muse
 connection with a 407.
 
-`sudo` drops your shell's proxy settings, so when you run `musegadget pair`
-or `musegadget doctor` yourself, set `https_proxy` (and `no_proxy`) and keep
-them:
-
-```sh
-sudo --preserve-env=https_proxy,no_proxy musegadget pair
-```
+When you run `musegadget pair` or `musegadget doctor` yourself, set
+`https_proxy` (and `no_proxy`) in your shell first.
 
 Only HTTP proxies that support `CONNECT` work, given with their port; SOCKS
 proxies don't. Video
@@ -129,7 +161,7 @@ again after an update changes the helper. What's different from Linux:
 - iOS keeps a device's name too: after the name changes (a new version), the
   Muse app can list the Mac under its old name, or as the Mac's own, until
   iOS sees it advertise again.
-- `--run-as`, `--sdk-token` and `--proxy` are for Linux only.
+- `--proxy` and `--start-at-boot` are for Linux only.
 
 ## Set it up with Muse
 
@@ -143,9 +175,9 @@ When the installer says pairing is open, go to the Muse app:
 4. When asked for Wi-Fi, pick the network shown. The machine is already
    online, so no password is needed.
 
-That's it: the device connects to Muse and stays connected, across reboots.
-Pairing is open for 10 minutes. To pair again later, run
-`sudo musegadget pair`.
+That's it: the device connects to Muse and stays connected (across reboots,
+if it starts at boot). Pairing is open for 10 minutes. To pair again later,
+run `musegadget pair`.
 
 Every setup creates a fresh encrypted session, and pairing only opens when you
 run the installer or `musegadget pair` on the machine itself. Because these are
@@ -161,8 +193,9 @@ an active man-in-the-middle attack. Set it up on a network you trust.
 | `file.write` | Writes a file, 64 KB at a time, replacing it only when complete |
 | `device.health` | Reports uptime, load, memory, disk and temperature |
 
-Commands run as the account you installed for, with exactly that account's
-permissions. If it can use sudo, so can Muse.
+Commands run as you, the account that installed musegadget, with exactly your
+permissions, so they can read the device's own credentials too. If you can use
+sudo, so can Muse.
 
 The service runs at most four commands at once, including commands still running
 from a disconnected session. Disconnecting does not stop a command that already
@@ -513,10 +546,10 @@ text, with progress printed as lines and corrections labeled when necessary.
 
 Update the installed package and restart the service once to enable terminal
 chat. Restarting interrupts running device commands, so check the service log
-for recent `invoke` lines first. Socket access is limited to root and the
-configured command account's group. Connection loss or a refused send ends
-terminal chat; run it again to reconnect. Messages are never automatically resent. This version
-shows subscription events without fetching chat history, and supports text
+for recent `invoke` lines first. Only your account can use the socket.
+Connection loss or a refused send ends terminal chat; run it again to
+reconnect. Messages are never automatically resent. This version shows
+subscription events without fetching chat history, and supports text
 only. `--session-id` selects an existing side chat; use `send-user-msg` first
 if you need to create one.
 
@@ -529,20 +562,18 @@ A few other ways to build on it:
 - **Build your own gadget.** A program on its own hardware can pair, stay
   connected and talk to Muse through the `musegadget` package.
   [`AGENTS.md`](AGENTS.md#building-a-gadget) lists what it can use.
-- **Change the account.** `bash install.sh --run-as someone` gives Muse a
-  different account, such as one without sudo.
-- **Change the SDK token.** `bash install.sh --sdk-token mgst_…` replaces it.
-  It's saved in `/var/lib/musegadget/sdk_token`, readable only by root. Muse
-  records a device's token only when it pairs, so pair again afterwards with
-  `sudo musegadget pair --force`. Do the same if you revoke the token the device
-  paired with: it can't reach Muse until it pairs with a new one. On a Mac,
-  run `bash install.sh` again: it asks for the new token (Enter keeps the one
-  in your Keychain), then `musegadget pair --force`.
+- **Change the account.** Install as another account, such as one without
+  sudo: Muse's commands run as the account that installs musegadget.
+- **Change the SDK token.** Run `bash install.sh` in a terminal and type the
+  new one at its prompt; it replaces the one in your credential store. Muse records a device's token
+  only when it pairs, so pair again afterwards with
+  `musegadget pair --force`. Do the same if you revoke the token the device
+  paired with: it can't reach Muse until it pairs with a new one.
 
 ## Add your own commands
 
-Drop a JSON file in `/etc/musegadget/commands.d/`, named after the command,
-and restart the service. `pump.set.json`:
+Drop a JSON file in `/etc/musegadget/commands.d/` (with sudo), named after
+the command, and restart the service. `pump.set.json`:
 
 ```json
 {
@@ -554,8 +585,8 @@ and restart the service. `pump.set.json`:
 ```
 
 ```sh
-sudo systemctl restart musegadget
-sudo journalctl -u musegadget | grep commands   # commands from /etc/musegadget/commands.d: pump.set
+systemctl --user restart musegadget
+journalctl --user -u musegadget | grep commands   # commands from /etc/musegadget/commands.d: pump.set
 ```
 
 Muse sees `pump.set` next to the built-in commands and calls it when you ask
@@ -573,11 +604,11 @@ for). Once the program itself exits, inherited pipes are drained for at most
 - **Parameters** go under `required` and `optional`, each with a `type`
   (`string`, `integer`, `number`, `boolean`, `object` or `array`) and a
   `description`. Muse reads the descriptions, so say what each one does.
-- **Files and directory:** when the service runs as root, both must be owned
-  by root and neither may be group- or world-writable. Directory and file
-  symlinks are refused. Non-root development still permits your own files
-  and directory; `MUSEGADGET_COMMANDS_DIR` selects it. This is a trust check,
-  not a sandbox or a guarantee against changes by another root process.
+- **Files and directory:** both must be owned by root or the account the
+  service runs as, and neither may be group- or world-writable. Directory and
+  file symlinks are refused. `MUSEGADGET_COMMANDS_DIR` selects another
+  directory. This is a trust check, not a sandbox or a guarantee against
+  changes by another process of root's or that account's.
 - **Bad definitions** are diagnosed and skipped individually; other commands
   remain usable. Diagnostics omit configuration contents and unexpected
   exception text.
@@ -599,26 +630,33 @@ for). Once the program itself exits, inherited pipes are drained for at most
 ## Manage it
 
 ```sh
-sudo musegadget info                     # name, node id, SDK token and pairing state
-sudo musegadget doctor                   # read-only setup and connectivity checks
-sudo systemctl status musegadget         # is it running?
-sudo journalctl -u musegadget -f         # follow the log
-sudo musegadget pair                     # pair again
-bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
+musegadget info                          # name, node id, SDK token and pairing state
+musegadget doctor                        # read-only setup and connectivity checks
+systemctl --user status musegadget       # is it running?
+journalctl --user -u musegadget -f       # follow the log
+musegadget pair                          # pair again
+bash install.sh --uninstall              # remove it (add --purge to forget the pairing and token)
 ```
 
-On OpenRC, use `sudo rc-service musegadget status` and
-`sudo tail -f /var/log/musegadget.log` instead.
+The command is `~/.local/bin/musegadget`; its socket, which `send-user-msg`
+and `chat` use, is `~/.local/share/musegadget/run/musegadget.sock`
+(`MUSEGADGET_SOCKET` names another, for a home path too long for a Unix
+socket). Where the journal isn't kept on
+disk, systemd puts a user service's log in the system journal, and
+`journalctl --user` shows nothing: read it with
+`sudo journalctl _SYSTEMD_USER_UNIT=musegadget.service`. Uninstalling needs no
+sudo; the Bluetooth settings the installer made stay, and it says how to undo
+them.
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd or
-OpenRC service, Bluetooth controller power, TCP connectivity to the default
+`doctor` checks saved pairing credentials, SDK token format, your systemd
+user service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code
 1 if any check fails, or 0 otherwise. Bluetooth problems are warnings because
 Bluetooth is only needed for pairing.
 
-Run it on the gadget with sudo so it can read the root-owned state files.
+Run it on the gadget, as the account that installed musegadget.
 It never changes settings, starts services, opens pairing, or prints tokens.
 It does not validate credentials online or confirm a live Muse VM session;
 an active service and reachable API alone do not establish that connection.
@@ -632,9 +670,9 @@ linked to eMudhra:
   became public, and Comodo AAA Services root, which cross-signed them.
   musegadget won't start or connect (exit code 78), and `doctor` reports
   `FAIL`, while the store can't be read or still trusts either. Update the
-  `ca-certificates` package, then restart musegadget. The installer updates
-  that package, and stops before it downloads uv or musegadget (exit code 78)
-  if the store still trusts one of these roots.
+  `ca-certificates` package, then restart musegadget. The installer stops
+  before it downloads uv or musegadget (exit code 78) if the store still
+  trusts one of these roots.
   Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
   updates, and their last one still has both roots, which Debian 12 and later
   dropped. There, once, stop trusting them on the machine with the two
@@ -688,7 +726,8 @@ The tests run anywhere, with no Bluetooth or Muse needed. To try a change on a
 device, copy this directory to it and run `bash install.sh --from .`.
 `--from` takes a local checkout of this directory, a wheel file, or a URL
 (`git+https://…`, `https://…`, `file:///…`), alone or as `NAME @ URL`, and
-nothing else: uv runs as root there, so it is never given a path to parse.
+nothing else: uv runs in its own directory there, so it is never given a path
+to parse.
 
 ## Community
 
