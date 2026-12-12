@@ -16,8 +16,8 @@ limitations under the License.
 
 # Linux gadget
 
-This device is a Linux computer running the Muse Gadget SDK's Linux client,
-`musegadget`. It pairs with the Muse app over Bluetooth and keeps an encrypted
+This device is a Linux computer, or a Mac, running the Muse Gadget SDK's
+Linux client, `musegadget`. It pairs with the Muse app over Bluetooth and keeps an encrypted
 Link session with Muse over the computer's own network connection. Muse uses
 it only through the commands it lists; each command's description says what it
 does and returns.
@@ -26,8 +26,8 @@ does and returns.
 
 - Commands run as the account the owner chose at install, not as root, with
   no terminal.
-- It can run any Linux distribution: `uname -a` and `cat /etc/os-release`
-  say which.
+- It can run any Linux distribution, or macOS: `uname -a` says which, and
+  `cat /etc/os-release` (or `sw_vers`) says more.
 - Nothing can answer a prompt: use non-interactive flags (`apt-get -y`), and
   start long work in the background with its output in a file to read later.
 - The account has only its own permissions; `sudo` works only if the owner

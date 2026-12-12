@@ -35,7 +35,8 @@ pairing and control protocols, so the same app pairs either.
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
-| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
+| `ble_macos.py` | The same on macOS, through the CoreBluetooth helper app `data/ble_helper.swift` over a Unix socket |
+| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name (`MG-mac` on a Mac) |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
@@ -55,7 +56,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` (and `requirements-macos.lock`), the macOS Bluetooth helper `ble_helper.swift` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -207,9 +208,19 @@ never has a command's parameters, output or error message.
   (`load_or_create()` reads it from the pairing, and `Service` follows the
   pairing it connects with), or, while not paired, the one a new pairing
   offers. Never rename a stored id.
-- The apps always scan Wi-Fi and send `provision_v2` with an SSID. When the
-  device is online it offers one open network, "the current connection", and
-  ignores the Wi-Fi fields it gets back. It never stores them.
+- The apps always scan Wi-Fi and send `provision_v2` with an SSID. The
+  device answers the scan at once with one open network, "the current
+  connection" (never an empty list: it joins nothing), and ignores the Wi-Fi
+  fields it gets back. It never stores them. `provision_v2` checks that the
+  device can reach Muse (`network.is_online()`, a few tries; each failure is
+  logged with the address family, the error and the time taken), and answers
+  `wifi_failed` if not, staying in provisioning for a retry, as firmware does.
+- A setup that runs out of time waiting on the phone (no `provision_v2`
+  within 120 s of `pairing_confirmed`, or no retry within 120 s of
+  `wifi_failed`; each retry gets a window of its own) ends as firmware ends
+  it: an encrypted `pairing_confirm_timeout`, sealed as the session's keys go
+  (`PairingSession.seal_expired()`), then the link drops. A saved pairing
+  logs `device token received`, never the token.
 - `provision_v2` carries `api_url`, which only older firmware reads (it adds
   `/hatch/`). This client ignores it and uses `api_url_v2` when newer apps
   send it, or `https://api.muse.ai`, with bare API paths either way.
@@ -226,6 +237,55 @@ never has a command's parameters, output or error message.
   restarts a handshake on the same connection.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
+
+## macOS
+
+- It runs in the user's own account, with no sudo: `install.sh` (`macos_main`)
+  installs into `~/Library/Application Support/musegadget`
+  (`config.MACOS_HOME`), state in `state` there and the local socket in the
+  user's temporary directory (`getconf DARWIN_USER_TEMP_DIR`, short whatever
+  the home's path), and a LaunchAgent, `~/Library/LaunchAgents/musegadget.plist`, runs
+  `musegadget run` in `gui/UID` while the user is logged in (log
+  `~/Library/Logs/musegadget.log`). Muse's commands run as the user, so they
+  can read the device's credentials: the owner's choice (a stolen device
+  token is revoked by removing the device in the app).
+- The SDK token is in the login Keychain (service `musegadget`, account
+  `sdk_token`), read and written only by `config.sdk_token()` and
+  `config.save_sdk_token()`, through `/usr/bin/security`: written through its
+  input, never on a command line or in a file. The installer asks for it with
+  a hidden prompt. A `MUSEGADGET_STATE_DIR` other than the default keeps a
+  file there, as on Linux. The installer's `as_root` drops this shell's
+  `MUSEGADGET_*` settings, as sudo does on Linux, since the agent doesn't have
+  them.
+- `macos_main` reuses the Linux steps that fit (`resolve_source`,
+  `check_trust_store_before_downloads`, `check_trust_store`, `pair`, with
+  `as_root` running commands as the user); the trust check reads keys without
+  cryptography, which the system Python lacks. pip takes uv's place
+  (`macos_pip`, run as `run_uv` runs uv), with dependencies hash-pinned
+  (`requirements-macos.lock` adds cryptography). The venv isn't relocatable,
+  so each install builds its own (`venv-XXXXXX`) and `venv` links to it once
+  it works. pip's command wrapper copes with the space in the path.
+- `ble_macos.helper_app()` builds `data/ble_helper.swift` with `xcrun swiftc`
+  into `Muse Gadget.app` there, ad hoc signed, and rebuilds it when the source
+  changes. Pairing opens it through LaunchServices (`open`), so macOS asks
+  about Bluetooth for that app (bundle id `musegadget.ble`, which
+  `install.sh --uninstall` resets). Its socket is in a directory only the user
+  can enter. The helper only moves bytes: setup and pairing stay in Python.
+- It advertises Link setup's service and the name `MG-mac`, once, never
+  restarted while a phone is connected. macOS sends no scan response: the name
+  goes in the advertisement beside flags and the 128-bit UUID, which leaves 8
+  characters, and macOS drops a longer name without an error
+  (`CBPeripheralManager.startAdvertising(_:)`; `../protocols/README.md`).
+  CoreBluetooth can't send manufacturer data, so there is no flags byte; the
+  apps read that as 0. Don't advertise a name with no service, the
+  musegadgets service or other service UUIDs to help a scan: the iOS app would
+  list the Mac as a Bluetooth gadget and refuse `confirm_app` with "needs a
+  firmware update".
+- CoreBluetooth can't drop a central, so `disconnect()` resets the setup
+  session after the delay instead.
+- `tests/test_ble_macos.py` runs the transport against a stand-in for the
+  helper over the real socket; its last test builds the real helper (macOS
+  only). Bluetooth itself needs a phone.
 
 ## Talking to the Muse
 

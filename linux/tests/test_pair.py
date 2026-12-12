@@ -21,9 +21,11 @@ import types
 
 import pytest
 
-from musegadget import cli, config
+from musegadget import cli, config, identity
 from musegadget import pair as pair_module
 from musegadget.pair import PairOutcome, PairResult, SetupWindow, pair
+
+NAME = identity.Identity("02:00:00:ab:cd:ef").ble_name   # the state fixture's identity
 
 
 class FakeBleServer:
@@ -59,8 +61,8 @@ class SilentController(CompletingController):
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
     monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
-    monkeypatch.setitem(sys.modules, "musegadget.ble_server",
-                        types.SimpleNamespace(BleServer=FakeBleServer))
+    for transport in ("musegadget.ble_server", "musegadget.ble_macos"):
+        monkeypatch.setitem(sys.modules, transport, types.SimpleNamespace(BleServer=FakeBleServer))
     monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 0)
     (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
     return tmp_path
@@ -91,7 +93,7 @@ def test_completed_setup_reports_paired(state, monkeypatch, capsys):
     assert cli.main(["pair", "--timeout", "120"]) == 0
     output = capsys.readouterr()
     assert output.out == ("Setup open for 2 minutes. In the Muse app, add a device\n"
-                          "and choose MuseGadgetABCDEF.\nPaired.\n")
+                          f"and choose {NAME}.\nPaired.\n")
     assert output.err == ("No SDK token yet. Get one at gadgets.muse.ai and run "
                           "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.\n")
 
@@ -108,7 +110,7 @@ def test_pair_prints_nothing_and_hands_the_setup_window_to_the_caller(state, mon
     windows = []
 
     assert pair(on_open=windows.append, timeout_s=120) == PairResult(PairOutcome.PAIRED)
-    assert windows == [SetupWindow("MuseGadgetABCDEF", 120, has_sdk_token=False)]
+    assert windows == [SetupWindow(NAME, 120, has_sdk_token=False)]
     (state / config.PAIRING_FILE).write_text('{"access_token": "kept"}')
     assert pair(on_open=windows.append, timeout_s=120) == PairResult(PairOutcome.ALREADY_PAIRED)
     monkeypatch.setenv(config.SDK_TOKEN_ENV, "not-a-token")
@@ -130,6 +132,16 @@ def test_the_pairing_remembers_the_sdk_token_it_presented(state, monkeypatch):
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "mgst_AbC1234"
     pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "none"
+
+
+def test_the_device_token_setup_provisions_is_saved_and_said_so_without_its_value(state, monkeypatch, caplog):
+    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status", lambda *args: ([{"vm_id": "vm"}], 200))
+    with caplog.at_level("INFO", logger="musegadget"):
+        pair_module._verify_and_save(_credentials("device-access"), lambda save: save(), "gadget-abcdef")
+    saved = config.load_json(config.PAIRING_FILE)
+    assert saved["access_token"] == "device-access" and saved["token_type"] == "device"
+    assert any("device token received" in r.getMessage() for r in caplog.records)
+    assert not any("device-access" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("preferred", ["vm-setup", ""])

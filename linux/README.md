@@ -16,9 +16,9 @@ limitations under the License.
 
 # Linux Device SDK
 
-This turns any Linux computer, like a Raspberry Pi, into a Muse gadget.
-Install it, pair it with the Muse app, and Muse can run commands and move
-files on the machine.
+This turns any Linux computer, like a Raspberry Pi, into a Muse gadget. It
+runs on a Mac too ([On a Mac](#on-a-mac)). Install it, pair it with the Muse
+app, and Muse can run commands and move files on the machine.
 
 Then make it your own: wire up a sensor, bridge a webhook, or give Muse a new
 command.
@@ -94,14 +94,51 @@ Only HTTP proxies that support `CONNECT` work, given with their port; SOCKS
 proxies don't. Video
 calls send their media directly, not through the proxy.
 
+## On a Mac
+
+The same installer sets up a Mac, in your own account and with no sudo:
+musegadget goes into `~/Library/Application Support/musegadget`, with its state
+in `state` there, and the SDK token goes into your login Keychain (the
+installer asks for it, hidden). It needs macOS 12 or later and the Xcode
+Command Line Tools (`xcode-select --install`), which bring the Python and git
+it uses:
+
+```sh
+bash install.sh
+```
+
+The service is a LaunchAgent (`launchctl print gui/$(id -u)/musegadget`), so
+it runs while you're logged in; its log is `~/Library/Logs/musegadget.log`.
+The command is `~/.local/bin/musegadget`. Muse's commands run as you, so they
+can read the device's own credentials too (its Keychain item and state);
+removing the device in the Muse app revokes its token.
+
+Pairing (`musegadget pair`) builds a small helper app, Muse Gadget, from the
+package's source, signed for your Mac alone, and opens it. macOS asks once to
+let it use Bluetooth (System Settings > Privacy & Security > Bluetooth), and
+again after an update changes the helper. What's different from Linux:
+
+- The Mac advertises its setup name and service but no paired flag: macOS
+  doesn't let apps add manufacturer data, and the Muse app reads a missing
+  flag as an unpaired device.
+- macOS can't make a phone disconnect. After an error the Mac resets setup,
+  and the Muse app hangs up by itself.
+- The phone may show the Mac's own name for it outside the Muse app. If the
+  app can't find the setup service, turn the phone's Bluetooth off and on:
+  iOS keeps an old copy of a device's services.
+- iOS keeps a device's name too: after the name changes (a new version), the
+  Muse app can list the Mac under its old name, or as the Mac's own, until
+  iOS sees it advertise again.
+- `--run-as`, `--sdk-token` and `--proxy` are for Linux only.
+
 ## Set it up with Muse
 
 When the installer says pairing is open, go to the Muse app:
 
 1. Turn on **Allow community devices** (**Settings > Devices > Developer mode**).
 2. Add a device (**Settings > Devices > Add Device**, the **+** icon in the
-   top right). It shows up as `MuseGadgetXXXXXX`, with the name the
-   installer printed.
+   top right). It shows up as `MuseGadgetXXXXXX` (`MG-mac` on a Mac), with
+   the name the installer printed.
 3. Muse warns that this is a community device. Continue if it's yours.
 4. When asked for Wi-Fi, pick the network shown. The machine is already
    online, so no password is needed.
@@ -498,7 +535,9 @@ A few other ways to build on it:
   It's saved in `/var/lib/musegadget/sdk_token`, readable only by root. Muse
   records a device's token only when it pairs, so pair again afterwards with
   `sudo musegadget pair --force`. Do the same if you revoke the token the device
-  paired with: it can't reach Muse until it pairs with a new one.
+  paired with: it can't reach Muse until it pairs with a new one. On a Mac,
+  run `bash install.sh` again: it asks for the new token (Enter keeps the one
+  in your Keychain), then `musegadget pair --force`.
 
 ## Add your own commands
 

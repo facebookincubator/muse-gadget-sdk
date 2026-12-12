@@ -20,6 +20,7 @@ import time
 
 import pytest
 
+from musegadget import ble_setup
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.identity import Identity
@@ -27,6 +28,8 @@ from musegadget.pairing import PairingState
 
 import test_pairing
 from test_pairing import Mobile
+
+TIMEOUT = "pairing_confirm_timeout"
 
 # A new pairing offers gadget-000001, so the transcript the app checks carries
 # it: the gadget vector.
@@ -90,7 +93,9 @@ class Harness:
     def __init__(self, online: bool = True, provision=None, mtu: int = 185) -> None:
         self.transport = FakeTransport(mtu)
         self.network = FakeNetwork(online)
-        self.pairing = make_device()
+        self.clock = test_pairing.FakeClock()
+        self.pairing = test_pairing.make_device(APP, clock=self.clock)
+        self.timers: list = []   # (seconds, action) the controller scheduled
         self.saved: list = []
         self.completed = threading.Event()
 
@@ -106,8 +111,19 @@ class Harness:
             network=self.network,
             provision=provision or default_provision,
             on_complete=self.completed.set,
+            schedule=lambda seconds, action: self.timers.append((seconds, action)),
         )
         self.mobile = Mobile(APP)
+
+    def wait(self, seconds: float) -> None:
+        """Lets ``seconds`` pass: the clock moves on and every timer due by then fires."""
+        self.clock.now += seconds
+        due, self.timers = self.timers, []
+        for when, action in due:
+            if when <= seconds:
+                action()
+            else:
+                self.timers.append((when - seconds, action))
 
     def send(self, obj: dict) -> None:
         self.controller.handle_message(json.dumps(obj).encode())
@@ -284,11 +300,22 @@ def test_provision_passes_on_the_vm_the_app_named(value, kept):
     assert h.saved[0].preferred_vm_id == kept
 
 
-def test_offline_device_reports_wifi_failure_and_can_retry():
-    h = Harness(online=False)
+def test_the_wifi_scan_answers_at_once_whatever_the_network_probe_would_say():
+    h = Harness()
+
+    def probe():
+        raise AssertionError("the scan waited on a network probe")
+
+    h.network.is_online = probe
     h.pair()
     h.send_encrypted({"action": "wifi_scan"})
-    assert h.opened()[-1]["networks"] == []
+    assert h.opened()[-1] == {"type": "wifi_scan_result", "networks": [{"ssid": "HomeNet", "rssi": -40, "secure": False}]}
+
+
+def test_offline_device_reports_wifi_failure_and_can_retry(monkeypatch):
+    monkeypatch.setattr(ble_setup, "REACH_RETRY_S", 0)
+    h = Harness(online=False)
+    h.pair()
 
     h.send_encrypted(PROVISION)
     h.wait_for_status("wifi_failed")
@@ -307,8 +334,32 @@ def test_rejected_token_reports_auth_failed_and_disconnects():
     h.pair()
     h.send_encrypted(PROVISION)
     h.wait_for_status("auth_failed")
-    assert h.transport.disconnects == [0.5]
+    time.sleep(0.7)   # once the app has had the status
+    assert h.transport.disconnects == [0]
     assert not h.completed.is_set()
+
+
+def test_a_failure_after_its_phone_left_hangs_up_on_no_one_else():
+    def reject(credentials, commit):
+        raise ProvisionFailed("auth_failed")
+
+    h = Harness(provision=reject)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status("auth_failed")
+    h.controller.on_disconnect()   # that phone left; the next one may connect within the half second
+    time.sleep(0.7)
+    assert h.transport.disconnects == []
+
+
+def test_what_a_phone_left_queued_never_reaches_the_next_phone():
+    h = Harness()   # its worker isn't running: the command stays queued
+    for packet in encode_chunks(json.dumps({"action": "get_device_info"}).encode(), 23):
+        h.controller.on_write(packet)
+    h.controller.on_disconnect()
+    h.controller.stop()
+    h.controller._run()   # returns at stop(): nothing left before it
+    assert h.transport.messages == []
 
 
 def test_disconnect_clears_the_session():
@@ -353,3 +404,76 @@ def test_provision_refusal_without_session_keys_does_not_deadlock():
     worker.join(2.0)
     assert not worker.is_alive(), "provision refusal deadlocked on the state lock"
     assert h.pairing.encrypt_status("probe") is None
+
+
+def test_a_confirmed_session_with_no_provisioning_in_time_says_so_and_hangs_up():
+    h = Harness()
+    h.pair()
+    h.wait(119)
+    assert TIMEOUT not in h.statuses() and not h.transport.disconnects
+    h.wait(2)
+    assert h.statuses()[-1] == TIMEOUT   # sealed with the session's keys: the phone can read it
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+    h.send_encrypted({"action": "wifi_scan"})   # the keys are gone with the session
+    assert h.statuses()[-1] == TIMEOUT
+
+
+def test_provisioning_in_time_keeps_the_session():
+    h = Harness()
+    h.pair()
+    h.wait(60)
+    h.send_encrypted(PROVISION)
+    h.wait_for_status("auth_ok")
+    h.wait(120)
+    assert TIMEOUT not in h.statuses() and not h.transport.disconnects
+
+
+def test_a_retry_after_a_failed_join_gets_a_window_of_its_own(monkeypatch):
+    monkeypatch.setattr(ble_setup, "REACH_RETRY_S", 0)
+    h = Harness(online=False)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status("wifi_failed")
+    h.wait(100)
+    failed = h.statuses().count("wifi_failed")
+    h.send_encrypted(PROVISION)   # the retry, 100 s on
+    deadline = time.monotonic() + 2
+    while h.statuses().count("wifi_failed") == failed:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    h.wait(60)   # past the first window, inside the retry's
+    assert TIMEOUT not in h.statuses() and not h.transport.disconnects
+    h.wait(61)
+    assert h.statuses()[-1] == TIMEOUT and h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_a_window_the_online_checks_use_up_ends_as_a_timeout(monkeypatch):
+    # Each check takes 50 s (addresses that time out): the window runs out before wifi_failed could go.
+    monkeypatch.setattr(ble_setup, "REACH_RETRY_S", 0)
+    h = Harness()
+
+    def slow_and_offline():
+        h.clock.now += 50
+        return False
+
+    h.network.is_online = slow_and_offline
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status(TIMEOUT)
+    assert "wifi_failed" not in h.statuses()
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_a_check_that_comes_back_online_after_the_window_ends_as_a_timeout():
+    h = Harness()
+
+    def slow_and_online():
+        h.clock.now += 121   # past the window
+        return True
+
+    h.network.is_online = slow_and_online
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status(TIMEOUT)
+    assert "wifi_connected" not in h.statuses() and h.saved == []
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]

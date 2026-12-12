@@ -17,15 +17,19 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import shutil
 import socket
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from musegadget.muse_api import API_BASE
+
+log = logging.getLogger(__name__)
 
 CURRENT_CONNECTION_LABEL = "Use current connection"
 
@@ -107,11 +111,25 @@ def is_online(timeout: float = 5.0) -> bool:
     proxy = api_proxy()
     if proxy is not None:
         return _tunnel_opens(proxy, host, timeout)
+    start = time.monotonic()
     try:
-        with socket.create_connection((host, 443), timeout=timeout):
-            return True
-    except OSError:
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        log.warning("can't look up %s: %s after %.1f s", host, _why(exc), time.monotonic() - start)
         return False
+    # Each address in turn, as create_connection() would, so a failure names each family it tried.
+    for family, _, _, _, address in addresses:
+        try:
+            with socket.create_connection(address[:2], timeout=timeout):
+                return True
+        except OSError as exc:
+            log.warning("can't reach %s:443 over %s: %s after %.1f s", host, socket.AddressFamily(family).name,
+                        _why(exc), time.monotonic() - start)
+    return False
+
+
+def _why(exc: OSError) -> str:
+    return f"{type(exc).__name__} (errno {exc.errno})" if exc.errno else type(exc).__name__
 
 
 def _ssid_from_nmcli() -> str | None:

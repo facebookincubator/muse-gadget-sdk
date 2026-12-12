@@ -31,6 +31,7 @@ import os
 import re
 import signal
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -399,7 +400,8 @@ class Service:
         name the user gave their Muse, read once per connection, or null
         until it is known.
         """
-        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        # On a Mac it runs as the user, in a directory of the user's alone.
+        path.parent.mkdir(mode=0o700 if sys.platform == "darwin" else 0o755, parents=True, exist_ok=True)
         if path.exists():
             path.unlink()
         server = await asyncio.start_unix_server(self._handle_local, str(path),
