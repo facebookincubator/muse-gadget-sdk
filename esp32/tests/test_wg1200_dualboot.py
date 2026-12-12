@@ -119,9 +119,21 @@ def app_image(project: str = "muse-gadget", payload: bytes = b"", chip_id: int =
     return out + hashlib.sha256(out).digest()
 
 
+def sign(image: bytes, key: bytes = b"\x5a", keys: int = 1) -> bytes:
+    """image padded to 4 KB, then its Secure Boot V2 signature sector as espsecure.py
+    writes it: an RSA block per key (magic 0xE7, version 2, the digest of what precedes
+    the sector, key and signature bytes, CRC), then erased bytes."""
+    image += b"\xff" * (-len(image) % 0x1000)
+    blocks = b""
+    for n in range(keys):
+        block = bytes([0xE7, 2, 0, 0]) + hashlib.sha256(image).digest() + bytes([key[0] + n]) * 1160
+        blocks += block + struct.pack("<I", binascii.crc32(block)) + bytes(16)
+    return image + blocks + b"\xff" * (0x1000 - len(blocks))
+
+
 def muse_image(payload: bytes = b"") -> bytes:
-    """A Muse Gadget app image for the ESP32-S3."""
-    return app_image("muse-gadget", payload)
+    """A signed Muse Gadget app image for the ESP32-S3, as the WG1200 build writes it."""
+    return sign(app_image("muse-gadget", payload))
 
 
 def otadata(*entries: tuple[int, int]) -> bytes:
@@ -249,10 +261,19 @@ print("espsecure.py v5 fake")
 print("STUB-ESPSECURE-STDOUT " + args[0])
 if args[0] == os.environ.get("STUB_FAIL_ESPSECURE"):
     sys.exit("espsecure failed")
-if args[0] == "sign_data":   # the image, then its signature block
+if args[0] == "sign_data":   # the image through its SHA-256, then a new signature sector
+    import binascii, hashlib, struct
+    image = open(args[-1], "rb").read()
+    at = 24
+    for _ in range(image[1]):
+        at += 8 + struct.unpack_from("<I", image, at + 4)[0]
+    image = image[:at + 15 - at % 16 + 1 + 32]
+    image += b"\xff" * (-len(image) % 0x1000)
+    block = bytes([0xE7, 2, 0, 0]) + hashlib.sha256(image).digest() + b"\x5b" * 1160
+    block += struct.pack("<I", binascii.crc32(block)) + bytes(16)
     with open(args[args.index("--output") + 1], "wb") as f:
         f.write(b"\xa5" * int(os.environ["STUB_SIGNED_BYTES"], 0) if "STUB_SIGNED_BYTES" in os.environ
-                else open(args[-1], "rb").read() + b"signed")
+                else image + block + b"\xff" * (0x1000 - len(block)))
 """
 
 
@@ -269,7 +290,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.build_dir = self.tmp / "build"
         (self.build_dir / "partition_table").mkdir(parents=True)
         (self.build_dir / "partition_table/partition-table.bin").write_bytes(partition_table(DUAL_BOOT))
-        (self.build_dir / "muse-gadget.bin").write_bytes(muse_image(b"unsigned"))
+        (self.build_dir / "muse-gadget.bin").write_bytes(muse_image(b"dev-key signed"))
         self.key = self.tmp / "key.pem"
         self.key.write_text("fake key\n")
         self.table = self.tmp / "table.bin"
@@ -392,6 +413,8 @@ class Wg1200DualbootTest(unittest.TestCase):
         return (self.written / f"{offset:#08x}.bin").read_bytes()
 
     def test_signed_install_writes_only_the_signed_image(self) -> None:
+        # The build's unsigned image is the one signed with the key, not its signed muse-gadget.bin.
+        (self.build_dir / "muse-gadget-unsigned.bin").write_bytes(app_image("muse-gadget", b"unsigned"))
         result = self.run_script("install", PORT, WXM_SIGNING_KEY=str(self.key))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c[0] for c in self.calls("espsecure")], ["sign_data", "verify_signature"])
@@ -399,11 +422,11 @@ class Wg1200DualbootTest(unittest.TestCase):
         # The table, the image, then the selector: the unit boots ota_1 only once it is written.
         self.assertEqual(write[::2], [0x00C000, 0x820000, 0x013000])
         self.assertEqual(self.written_at(0xC000), partition_table(DUAL_BOOT))
-        self.assertEqual(self.written_at(0x820000), muse_image(b"unsigned") + b"signed")
+        self.assertEqual(self.written_at(0x820000), sign(app_image("muse-gadget", b"unsigned"), b"\x5b"))
         self.assertEqual(self.written_at(0x13000), otadata((1, 2), (2, 2)))   # ota_1
         # Signed into this install's own directory, not the build directory others share.
-        [sign] = [c for c in self.calls("espsecure") if c[0] == "sign_data"]
-        signed = Path(sign[sign.index("--output") + 1])
+        [signing] = [c for c in self.calls("espsecure") if c[0] == "sign_data"]
+        signed = Path(signing[signing.index("--output") + 1])
         self.assertFalse(signed.is_relative_to(self.build_dir), signed)
         self.assertFalse(signed.exists(), "removed after the install")
         self.assertNotIn("STUB-ESPSECURE-STDOUT", result.stdout)
@@ -415,7 +438,7 @@ class Wg1200DualbootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("espsecure"), [])
         self.assertEqual(len(self.writes()), 1)
-        self.assertEqual(self.written_at(0x820000), muse_image(b"unsigned"))
+        self.assertEqual(self.written_at(0x820000), muse_image(b"dev-key signed"))
 
     def test_install_writes_nothing_when_signing_or_verification_fails(self) -> None:
         for step in ("sign_data", "verify_signature"):
@@ -725,10 +748,18 @@ class Wg1200DualbootTest(unittest.TestCase):
             "another project's image": (partition_table(DUAL_BOOT), app_header("wg1200-firmware") + bytes(64)),
             "an image for another chip": (partition_table(DUAL_BOOT), app_image("muse-gadget", chip_id=0x17)),
             "only an image's header": (partition_table(DUAL_BOOT), app_header("muse-gadget")),
-            "an image cut short": (partition_table(DUAL_BOOT), muse_image(bytes(0x1000))[:-0x800]),
+            "an image cut short": (partition_table(DUAL_BOOT), app_image("muse-gadget", bytes(0x1000))[:-0x800]),
             "an image with a changed byte": (partition_table(DUAL_BOOT), muse_image(bytes(0x1000)).replace(
                 bytes(0x40), b"\1" + bytes(0x3F), 1)),
-            "an image whose SHA-256 doesn't match": (partition_table(DUAL_BOOT), muse_image()[:-1] + b"\0"),
+            "an image whose SHA-256 doesn't match": (partition_table(DUAL_BOOT), sign(app_image("muse-gadget")[:-1] + b"\0")),
+            "an image without its signature block": (partition_table(DUAL_BOOT), app_image("muse-gadget")),
+            "an image whose signature block is cut": (partition_table(DUAL_BOOT), muse_image()[:-0x1000 + 600]),
+            # A file cut right after its first key's block: a unit may trust only the second key.
+            "a two-key image cut between its blocks": (partition_table(DUAL_BOOT),
+                                                       sign(app_image("muse-gadget"), keys=2)[:-0x1000 + 1216]),
+            "another image's signature block": (partition_table(DUAL_BOOT),
+                                                app_image("muse-gadget", b"v2").ljust(0x1000, b"\xff")
+                                                + muse_image()[-0x1000:]),
             "the stock table": (partition_table(STOCK), muse_image()),
             "a table past its sector": (partition_table(DUAL_BOOT) + b"\xa5", muse_image()),
         }
@@ -819,12 +850,22 @@ class Wg1200DualbootTest(unittest.TestCase):
         # A table-only install left WeatherXM in ota_1: selecting it wouldn't boot Muse.
         self.table.write_bytes(partition_table(DUAL_BOOT))
         whole = muse_image(b"muse" * 0x4000)
+        two_keys = sign(app_image("muse-gadget", b"muse" * 0x4000), keys=2)
         cases = {
             "WeatherXM": (app_header("wg1200-firmware"), False),
             "erased": (b"", False),
             "only Muse's header": (app_header("muse-gadget"), False),   # an install that stopped after it
             "Muse cut short": (whole[:len(whole) // 2], False),
             "Muse with a changed byte": (whole[:0x200] + b"\0" + whole[0x201:], False),
+            # A write cut in its last sector: the signature block startup needs is part erased.
+            "Muse, its signature block cut": (whole[:-0x1000 + 600] + b"\xff" * (0x1000 - 600), False),
+            # Signed with two keys (a key rotation): the unit may trust only the second.
+            "Muse, its second signature block cut": (two_keys[:-0x1000 + 1216 + 600] + b"\xff" * (0x1000 - 1816),
+                                                     False),
+            # Cut right after the first block's CRC: its padding and the second block are erased.
+            "Muse, cut after its first block's CRC": (two_keys[:-0x1000 + 1200] + b"\xff" * (0x1000 - 1200), False),
+            "Muse signed with two keys": (two_keys, True),
+            "Muse without a signature block": (app_image("muse-gadget", b"muse" * 0x4000), False),
             "Muse, whole": (whole, True),
         }
         for name, (slot, ok) in cases.items():

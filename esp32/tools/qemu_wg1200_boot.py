@@ -72,6 +72,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wg1200_unit  # noqa: E402  (the image checks install and boot-muse use)
+
 QEMU_PROG = "qemu-system-xtensa"
 QEMU_MACHINE = "esp32s3"
 QEMU_PSRAM = "8M"            # the WG1200's ESP32-S3R8: 8 MB octal PSRAM
@@ -193,11 +196,14 @@ class AppImage:
     version: str
     idf: str
     image_len: int      # header, segments, checksum and SHA-256: without a signature
-    signed: bool        # a Secure Boot V2 signature block follows the image
+    signed: bool        # a whole Secure Boot V2 signature block follows the image
 
 
 def inspect_app(image: bytes) -> AppImage:
-    """What an ESP32-S3 app image says about itself, and whether it is signed."""
+    """What an ESP32-S3 app image says about itself, and whether it is signed. The
+    image must be whole, by the check tools/wg1200_unit.py uses for install and
+    boot-muse: segments, checksum, the SHA-256 if appended and, if it has one, its
+    whole signature block."""
     if len(image) < 24 + 8 + 256 or image[0] != 0xE9:
         raise BootError("app image: no ESP image header (0xE9)")
     segments, hash_appended = image[1], image[23]
@@ -220,10 +226,10 @@ def inspect_app(image: bytes) -> AppImage:
     def text(offset: int, size: int) -> str:
         return image[desc + offset:desc + offset + size].split(b"\0", 1)[0].decode("utf-8", "replace")
 
-    block_at = (at + SECTOR - 1) & ~(SECTOR - 1)
-    block = image[block_at:block_at + 1200]
-    signed = (len(block) == 1200 and block[0] == 0xE7 and
-              struct.unpack_from("<I", block, 1196)[0] == binascii.crc32(block[:1196]) & 0xFFFFFFFF)
+    problem = wg1200_unit.completeness_problem(image, signature_required=False)
+    if problem:
+        raise BootError(f"app image: {problem}")
+    signed = wg1200_unit.signature_problem(image) is None
     return AppImage(text(48, 32), text(16, 32), text(112, 32), at, signed)
 
 
