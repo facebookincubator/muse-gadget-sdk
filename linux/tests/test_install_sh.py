@@ -2379,8 +2379,7 @@ def toy_musegadget(tmp_path, log, extra=None):
     return wheel
 
 
-def run_mac(tmp_path, args, *, before="", after="", launchctl='echo "$*" >> "$MARKS/launchctl"\n[ "$1" != print ]',
-            answers=()):
+def run_mac(tmp_path, args, *, before="", after="", launchctl='echo "$*" >> "$MARKS/launchctl"', answers=()):
     """Runs install.sh's main() as a Mac's user does, with HOME in tmp_path and no network: uname says
     Darwin, launchctl and tccutil note how they ran in $MARKS, security keeps one Keychain item there, and
     sudo notes it was asked and fails. This test's Python, with a clean trust store of its own, is the
@@ -2641,18 +2640,6 @@ ln -s /bin/true "$HOME/.local/bin/musegadget"   # someone else's, now
     assert f"bootout gui/{os.getuid()}/musegadget" in ran(result, "launchctl")
     assert "delete-generic-password -s musegadget -a sdk_token login.keychain" in ran(result, "security")
     assert "reset BluetoothAlways musegadget.ble" in ran(result, "tccutil") and ran(result, "sudo") == []
-
-
-@needs_a_user
-def test_a_mac_uninstall_that_cannot_stop_the_agent_removes_nothing(tmp_path):
-    # launchd refuses the bootout and still has the job: its files stay, and the uninstall fails.
-    wheel = toy_musegadget(tmp_path, tmp_path / "marks" / "musegadget")
-    result = run_mac(tmp_path, ["--yes", "--no-pair", "--from", str(wheel)], after="""
-set +e; (set -e; main --uninstall); echo "uninstall exit $?"; set -e""",
-                     launchctl='echo "$*" >> "$MARKS/launchctl"\ncase "$1" in bootout) exit 5 ;; esac')
-    assert "uninstall exit 1" in result.stdout, result.stdout + result.stderr
-    assert "couldn't stop the musegadget agent" in result.stderr
-    assert (tmp_path / "home/Library/LaunchAgents/musegadget.plist").exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's Python has no cryptography until musegadget brings it")

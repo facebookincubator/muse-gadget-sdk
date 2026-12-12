@@ -1744,7 +1744,6 @@ macos_main() {
     if [ "$UNINSTALL" = 1 ]; then
         say "Removing musegadget"
         launchctl bootout "$agent" 2>/dev/null || true
-        ! launchctl print "$agent" >/dev/null 2>&1 || die "couldn't stop the musegadget agent; run: launchctl bootout $agent"
         rm -f -- "$MACOS_AGENT" "$MACOS_LOG"
         run_dir="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"   # config.DEFAULT_SOCKET's
         if [ -n "$run_dir" ]; then rm -rf -- "${run_dir%/}/musegadget"; fi
