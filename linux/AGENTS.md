@@ -302,6 +302,23 @@ never has a command's parameters, output or error message.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
+- Pace upload and playback against the clock, not by sleeping one frame after
+  each send or write: on a single-core board such as the Pi Zero W, the time
+  each pass takes adds up and playback runs slow. Paced upload
+  (`voice_call.next_slot`) keeps its schedule while a frame gets the send lock
+  within a quarter frame of its slot and its send ends before the next one, so
+  slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
+  it restarts, so it never bunches up. Playback to an output that declares its
+  room (`queue_bytes` and `queued_bytes`, as `LiveAudio` does) writes each
+  chunk as soon as it fits, so the output stays full and a late pass or a
+  device that pulls in bursts never runs it dry; one that hasn't made room in
+  the time its whole room takes to play gets the write anyway, which fails as
+  it would have. Any other output keeps the spacing it had: one that returns a
+  count gets each chunk a chunk's time after the last, and one that plays at
+  once keeps a schedule up to 0.2 s behind. Live capture isn't paced: it goes
+  out as it arrives, so what `LiveAudio` buffered during a stall (at most
+  eight frames) goes back to back. Queued wake-word capture (`backlog_bytes`)
+  keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -624,17 +641,32 @@ run_command=...)` is one encrypted session with a Muse VM.
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
-  or playing, was discarded: a barge-in, the caller talking over the reply,
-  a continuation replacing it, or the call ending. `response_ids` names the
+  or playing, was discarded: a barge-in, the caller talking over the reply, a
+  continuation replacing it, or the call ending. `response_ids` names the
   responses that audio belonged to, in playback order. An output that queues
   audio says how much: `write(pcm)` returns the bytes still queued and
-  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
-  count. One that plays at once returns None. Any other `write()` return
-  value counts as None, any other `flush()` return value as nothing
-  discarded by the output, and without `on_event`
-  the return value is ignored. If `flush()` raises, the event still reports
-  the audio discarded from the call's own queue. If the callback also
-  raises, the output's error wins and the callback's error type is logged.
+  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral` count.
+  One that plays at once returns None. Any other `write()` return value counts
+  as None, any other `flush()` return value as nothing discarded by the
+  output. A `write()` count always paces playback and holds the half-duplex
+  mic gate until the queued audio has played; without `on_event`, it feeds no
+  events and `flush()`'s return value is ignored. If `flush()` raises, the
+  event still reports the audio discarded from the call's own queue. If the
+  callback also raises, the output's error wins and the callback's error type
+  is logged. An output that queues can also declare how much it can hold, as
+  an integer `queue_bytes` attribute of at least two frames, and what it holds
+  now, as a `queued_bytes` property defined on its class (an instance
+  attribute is ignored) returning a non-negative int: every byte written and
+  not yet played (`LiveAudio` has both). Playback then writes each chunk as
+  soon as it fits; if the output hasn't made room within the time
+  `queue_bytes` takes to play plus a frame, the write goes anyway and fails as
+  it would have, and a wait that wakes more than a frame late (the whole board
+  was stopped) starts that time again. Without both, or with less than two
+  frames of room, or when reading `queue_bytes` raises, it gets chunks a
+  chunk's time apart, as before; `queued_bytes` raising (a stopped device)
+  ends the call as a failed `write()` does. At the end of a call, the drain
+  also waits while a declared output still holds audio, and audible audio
+  still queued counts as activity for the idle timeout until it has played.
 
 ## Say Muse, never Hatch
 
