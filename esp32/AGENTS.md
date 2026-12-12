@@ -65,6 +65,7 @@ before adding a feature to one.
 | Home Assistant Voice Preview Edition | `esp32s3` | `devices/sdkconfig.home-assistant-voice` | `tools/board.sh home-assistant-voice` |
 | Seeed reSpeaker Lite with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-lite` | `tools/board.sh seeed-respeaker-lite` |
 | Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental) | `esp32s3` | `devices/sdkconfig.seeed-respeaker-xvf3800` | `tools/board.sh seeed-respeaker-xvf3800` |
+| FutureProofHomes Satellite1 (experimental) | `esp32s3` | `devices/sdkconfig.satellite1` | `tools/board.sh satellite1` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c` | manual (below) |
 | Waveshare S3 1.75C, Muse Gadget (W175: musegadgets BLE audio beside Wi-Fi) | `esp32s3` | the 1.75C's, then `devices/sdkconfig.muse-waveshare-s3-175c-gadget` | `tools/muse/board.sh build s3-gadget` |
 | Waveshare ESP32-S3-Touch-AMOLED-1.75 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175` | manual (below) |

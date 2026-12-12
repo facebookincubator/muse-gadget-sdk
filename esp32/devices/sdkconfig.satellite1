@@ -1,0 +1,113 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# FutureProofHomes Satellite1, ESP32-S3, 16 MB flash and 8 MB octal PSRAM.
+# Load after sdkconfig.defaults. Experimental Link-only voice: push-to-talk
+# and the "Jarvis" wake word.
+# Requires Satellite1 XMOS firmware v1.1.0-beta.2 (kept as-is; this port never
+# reflashes it). Flashing this firmware REPLACES ESPHome on the ESP32-S3:
+# save a known-good ESPHome binary for the unit first, to flash back.
+# Sources: https://github.com/flashingcursor/Satellite1-ESPHome and
+# https://github.com/FutureProofHomes/Satellite1-Hardware
+# Pin map assumes core rev5.1 / hat rev6.1 schematics; confirm the unit's
+# PCB revision from the silkscreen before trusting it.
+# Action=GPIO0, SPI CS=GPIO10 (CLK 12, MOSI 11, MISO 13), XMOS RST=GPIO4,
+# I2C SDA=GPIO5 SCL=GPIO6 (TAS2780 0x3F), I2S WS=GPIO7 BCLK=GPIO8 MCLK=GPIO16
+# DOUT=GPIO9 DIN=GPIO15, LED ring=GPIO21 (24x WS2812), FUSB302B IRQ=GPIO1.
+# USB serial: Espressif 303a:1001.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-satellite1"
+CONFIG_MUSE_DEVICE_MODEL_NAME="FutureProofHomes Satellite1"
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/satellite1.md"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1=y
+CONFIG_HOMEHUB_VOICE=y
+CONFIG_HOMEHUB_VOICE_BOARD_SATELLITE1=y
+# Hands-free wake word ("Jarvis") via ESP-SR WakeNet. The model is selected
+# below and packed into the model partition by the esp-sr component.
+CONFIG_HOMEHUB_WAKE_WORD=y
+CONFIG_SR_WN_WN9_JARVIS_TTS=y
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-satellite1"
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_QUAD=n
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Setup tasks (BLE pairing scan/provision) run out of internal RAM on this
+# board: ~12 KB free at pairing time vs ~6.4 MB free in PSRAM, so the
+# phone's wifi_scan never starts ("failed to start wifi scan task") and the
+# app hangs on "Connecting...". Put their stacks in PSRAM via
+# main/helper_task.h; that needs code and rodata in PSRAM so the NVS/flash
+# writes during provisioning leave the cache on. Same trio as other
+# octal-PSRAM S3 boards (e.g. muse-crowpanel-advance-43, muse-m5stack-stopwatch).
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM=y
+# xTaskCreateWithCaps() allocates the stack with heap_caps_malloc(...,
+# MALLOC_CAP_SPIRAM) and then runs it through xTaskCreateStaticPinnedToCore(),
+# which asserts portVALID_STACK_MEM() — that check only accepts an external
+# stack when this is on (components/freertos/heap_idf.c). It defaults to y
+# on the S3, but pin it here so the PSRAM-stack fix cannot silently break
+# if the default moves. (Renamed in IDF v6 from
+# CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY.)
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# Pairing dies one stage past the setup tasks: after provision_v2, at stage
+# 'vm', the HTTPS request to Muse's VM fails with
+# mbedtls_ssl_setup -0x008D (PSA_ERROR_INSUFFICIENT_MEMORY), 'wifi:mem fail',
+# and the internal heap at 0K — same disease as the setup tasks, one stage
+# deeper. The TLS buffers themselves are already in PSRAM
+# (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC in sdkconfig.defaults); what eats
+# internal RAM is the Wi-Fi driver's heap (dynamic RX/TX buffers) and lwIP's
+# pools/segments. Prefer PSRAM for both, falling back to internal RAM, the
+# same lever sdkconfig.defaults.esp32c5 uses for the C5. TCP windows stay
+# 16 KiB (cmake/validate_config.cmake forbids larger ones off the C5), so
+# this changes only where the buffers live, not their size.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# The rebased build starves at the VM stage: internal heap hits 0K, Wi-Fi
+# floods "m f null" (no RX mbufs), DNS fails EAI_FAIL and pairing fails at
+# 'vm' — while the pre-rebase 0005 build held 15K DMA free here and its TLS
+# succeeded. The static RX buffers are allocated at esp_wifi_init and held
+# until deinit, ~1.6 KB each, so the SDK's 16 (the IDF default with
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP) pins ~26 KB of DMA RAM permanently. Cut
+# to the IDF default of 10, freeing ~10 KB; the 64 dynamic RX buffers
+# (sdkconfig.defaults) still absorb bursts. IDF requires the Block Ack
+# window to be at most twice the static count (wifi_init.c), so the BA
+# window comes down with it, 32 -> 20 — still above the IDF's PSRAM
+# minimum of 16, and a voice gadget's traffic is small and bursty. If
+# pairing still starves, try 8 static with a BA window of 16, and
+# consider disabling net.forward (CONFIG_HOMEHUB_NET_FORWARD=n), which
+# this Link-only board doesn't need.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_RX_BA_WIN=20
+# Pairing dies one stage past the TLS fix above: after the VM API call
+# succeeds, noise_ctrl_connect() cannot start the 12 KB noise_ctrl session
+# task ("failed to start noise control task") — no contiguous 12 KB
+# internal-RAM block is left by then, and the 12 KB block held from boot
+# (s_stack_reserve) is exactly stack-sized while task creation also needs a
+# TCB, so it never guaranteed the start. Put the long-lived app tasks'
+# stacks in PSRAM instead (muse_stack.h): the Noise session's 12 KB stack,
+# the keeper (6 KB), boot (8 KB), Wi-Fi scan and the tunnel's send task.
+# Their TCBs stay internal. None of them maps flash (tests/test_muse_stack.py
+# enforces it), sleeps the chip, or hands its stack to DMA; flash writes
+# leave the cache on here (SPIRAM_FETCH_INSTRUCTIONS + SPIRAM_RODATA above).
+# Needs FREERTOS_TASK_CREATE_ALLOW_EXT_MEM (set above) and the fetch/rodata
+# pair. The 64 KB DMA reserve (HOMEHUB_DMA_RESERVE_KB) is untouched — only
+# the 12 KB s_stack_reserve hold goes away.
+CONFIG_MUSE_STACKS_IN_PSRAM=y

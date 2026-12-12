@@ -58,6 +58,12 @@ class LinkEncryptedPairingContractTest(unittest.TestCase):
             dispatch.index("link_pairing_plaintext_setup_blocked()"),
             dispatch.index('decrypted && strcmp(act, "wifi_scan") == 0'),
         )
+        scan = _function_body(dispatch, 'decrypted && strcmp(act, "wifi_scan") == 0')
+        self.assertIn('helper_task_create(scan_task, "scan", 4096, NULL, 5, NULL)', scan)
+        # Setup helpers start through helper_task_create, so boards with
+        # CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM put their stacks in PSRAM.
+        self.assertIn('helper_task_create(ble_ota_task, "ble_ota"', dispatch)
+        self.assertIn('helper_task_create(unpair_task, "unpair"', dispatch)
         for action in ("wifi_scan", "set_wifi", "set_auth"):
             self.assertNotIn(
                 f'}} else if (strcmp(act, "{action}") == 0)', dispatch

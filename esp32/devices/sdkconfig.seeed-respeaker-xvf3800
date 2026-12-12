@@ -45,3 +45,7 @@ CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Hands-free wake word ("Jarvis") via ESP-SR WakeNet. The model is packed
+# into the model partition by the esp-sr component.
+CONFIG_HOMEHUB_WAKE_WORD=y
+CONFIG_SR_WN_WN9_JARVIS_TTS=y

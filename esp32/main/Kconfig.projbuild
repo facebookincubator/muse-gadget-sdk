@@ -665,6 +665,7 @@ menu "ESP32 Device SDK"
             Seeed reSpeaker Lite shows it on a single RGB LED.
             The Seeed reSpeaker XVF3800 shows it on its 12-LED ring, set
             through I2C by the XVF3800 itself.
+            The FutureProofHomes Satellite1 shows it on its 24-LED ring.
             The reTerminal E1001, E1002 and E1003 show a still status screen on
             their e-paper instead (black and white on the E1001 and E1003,
             six colours on the E1002).
@@ -743,6 +744,10 @@ menu "ESP32 Device SDK"
                 The reSpeaker XVF3800 drives its own 12-LED WS2812 ring; the
                 ESP32-S3 sets the effect, colour and brightness over I2C
                 instead of driving the LEDs directly.
+
+        config HOMEHUB_LED_BACKEND_SATELLITE1
+            bool "FutureProofHomes Satellite1 24-LED ring over RMT (experimental)"
+            depends on IDF_TARGET_ESP32S3
 
         config HOMEHUB_LED_BACKEND_MUSE
             bool "Muse display"
@@ -830,6 +835,7 @@ menu "ESP32 Device SDK"
         depends on HOMEHUB_VOICE
         default HOMEHUB_VOICE_BOARD_VOICE_PE if HOMEHUB_LED_BACKEND_VOICE_RING
         default HOMEHUB_VOICE_BOARD_RESPEAKER_LITE if HOMEHUB_LED_BACKEND_RESPEAKER_LITE
+        default HOMEHUB_VOICE_BOARD_SATELLITE1 if HOMEHUB_LED_BACKEND_SATELLITE1
         default HOMEHUB_VOICE_BOARD_UNSPECIFIED
         help
             Select the exact voice hardware. The Voice PE and reSpeaker Lite
@@ -853,11 +859,45 @@ menu "ESP32 Device SDK"
             bool "Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental)"
             depends on IDF_TARGET_ESP32S3
 
+        config HOMEHUB_VOICE_BOARD_SATELLITE1
+            bool "FutureProofHomes Satellite1 (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config HOMEHUB_VOICE_BOARD_WAVESHARE_154G
             bool "Waveshare ESP32-S3-ePaper-1.54G"
             depends on IDF_TARGET_ESP32S3
 
     endchoice
+
+    config HOMEHUB_WAKE_WORD
+        bool "Hands-free wake word (Jarvis) via ESP-SR WakeNet"
+        depends on HOMEHUB_VOICE && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            Listen for "Jarvis" on the microphone and start a voice turn
+            without the button, using ESP-SR WakeNet and the prebuilt
+            wn9_jarvis_tts model (no training, runs on-chip). The turn ends
+            after about 2 s of silence, or at the 15 s cap. The button still
+            works for push-to-talk. Listening pauses while muted and before
+            the device is paired. Needs the espressif/esp-sr component and
+            the "model" partition holding the wake-word model (select
+            CONFIG_SR_WN_WN9_JARVIS_TTS). Meant for boards whose audio front
+            end already does AEC, noise suppression and AGC (the reSpeaker
+            XVF3800's XMOS), so no ESP-SR AFE is used: WakeNet runs directly
+            on the 16 kHz mic stream. Not with the musegadgets BLE audio
+            server: wake-word turns always go to Muse over Wi-Fi.
+
+    config SATELLITE1_MIC_SLOT_RIGHT
+        bool "Satellite1: read the microphone from the right I2S slot"
+        depends on HOMEHUB_VOICE_BOARD_SATELLITE1
+        default n
+        help
+            The Satellite1's XMOS delivers 48 kHz stereo; the port takes
+            every third frame's left slot by default, matching ESPHome's
+            wake-word channel. Which slot carries the processed mic is
+            still hardware-unverified: if turns come back unintelligible,
+            flip this to the right slot before assuming the decimation is
+            at fault.
 
     config HOMEHUB_SENSECAP_SENSORS
         bool "SenseCAP Indicator air sensors (sensors.read)"
