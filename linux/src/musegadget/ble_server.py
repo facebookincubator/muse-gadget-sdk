@@ -66,13 +66,20 @@ ADV_PATH = "/org/musegadget/advertisement0"
 # 160-byte packets; phones running the Muse app negotiate at least that.
 _ASSUMED_MTU = MAX_PACKET_BYTES + 3
 
-RFKILL_DIR = Path("/sys/class/rfkill")
+SYSFS_CLASS = Path("/sys/class")
 
 
-def bluetooth_block() -> str | None:
-    """What to do about an rfkill block on Bluetooth (a hard block wins), or None. Only reads sysfs."""
+def bluetooth_block(adapter: str | None = None) -> str | None:
+    """What to do about an rfkill block (a hard block wins) on ``adapter``, or on any Bluetooth radio, or None.
+
+    ``adapter`` is a BlueZ path such as /org/bluez/hci0. Only reads sysfs.
+    """
+    if adapter:  # the adapter's own switch, such as /sys/class/bluetooth/hci0/rfkill1
+        entries = (SYSFS_CLASS / "bluetooth" / adapter.rsplit("/", 1)[-1]).glob("rfkill*")
+    else:
+        entries = (SYSFS_CLASS / "rfkill").glob("*")
     blocks = set()
-    for entry in RFKILL_DIR.glob("*"):
+    for entry in entries:
         try:
             if (entry / "type").read_text().strip() == "bluetooth":
                 blocks.update(kind for kind in ("hard", "soft") if (entry / kind).read_text().strip() == "1")
@@ -268,7 +275,8 @@ class BleServer:
             if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
                 raise
             log.debug("BlueZ didn't power the adapter: %s", exc)
-            raise BluetoothUnavailable(bluetooth_block() or "Bluetooth didn't turn on: check `rfkill list` "
+            block = bluetooth_block(self._adapter_path)
+            raise BluetoothUnavailable(block or "Bluetooth didn't turn on: check `rfkill list` "
                                        "and `bluetoothctl show`, then pair again.") from None
 
     def run(self) -> None:
