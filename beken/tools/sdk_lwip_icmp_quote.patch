@@ -1,0 +1,118 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# A change fetch_sdk.sh makes to Beken's SDK (bk_avdk_smp at the pin in sdk_pins.sh), for upstream: lwIP's
+# icmp_send_response() (icmp.c, the ICMP errors: destination unreachable, and time exceeded for a TTL run out or a
+# reassembly that timed out or was evicted) quoted IP_HLEN + 8 = 28 bytes from the packet's first pbuf whatever the
+# packet's length. A shorter packet, or one whose first pbuf is shorter (a chain), had bytes from past it quoted back to
+# its sender: a received frame's buffer is the frame's own size, so those are the next allocation's. A short first
+# fragment to a broadcast or multicast address reaches it through reassembly's timeout, where no broadcast check
+# applies. The quote is now at most the packet's own bytes (its tot_len), copied across its pbufs with
+# pbuf_copy_partial(). The same function is in the AP's lwIP (which runs the station) and the CP's. The patched files
+# are lwIP 2.1.2's icmp.c as Beken ships it (BSD-3-Clause, under its own copyright header, CRLF line ends kept); the
+# context lines below are from them.
+
+diff --git a/ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c b/ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
+index 546bc824..45a45841 100755
+--- a/ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
++++ b/ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
+@@ -442,6 +442,7 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+   struct icmp_echo_hdr *icmphdr;
+   ip4_addr_t iphdr_src;
+   struct netif *netif;
++  u16_t quote_len;
+ 
+ #if BK_LWIP && ICMP_ERR_RATELIMIT
+   /*
+@@ -456,8 +457,12 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+   /* increase number of messages attempted to send */
+   MIB2_STATS_INC(mib2.icmpoutmsgs);
+ 
+-  /* ICMP header + IP header + 8 bytes of data */
+-  q = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + IP_HLEN + ICMP_DEST_UNREACH_DATASIZE,
++  /* ICMP header + IP header + 8 bytes of data, never more than the packet holds */
++  quote_len = IP_HLEN + ICMP_DEST_UNREACH_DATASIZE;
++  if (p->tot_len < quote_len) {
++    quote_len = p->tot_len;
++  }
++  q = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + quote_len,
+                  PBUF_RAM);
+   if (q == NULL) {
+     LWIP_DEBUGF(ICMP_DEBUG, ("icmp_time_exceeded: failed to allocate pbuf for ICMP packet.\n"));
+@@ -465,7 +470,7 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+     return;
+   }
+   LWIP_ASSERT("check that first pbuf can hold icmp message",
+-              (q->len >= (sizeof(struct icmp_echo_hdr) + IP_HLEN + ICMP_DEST_UNREACH_DATASIZE)));
++              (q->len >= (sizeof(struct icmp_echo_hdr) + quote_len)));
+ 
+   iphdr = (struct ip_hdr *)p->payload;
+   LWIP_DEBUGF(ICMP_DEBUG, ("icmp_time_exceeded from "));
+@@ -480,9 +485,8 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+   icmphdr->id = 0;
+   icmphdr->seqno = 0;
+ 
+-  /* copy fields from original packet */
+-  SMEMCPY((u8_t *)q->payload + sizeof(struct icmp_echo_hdr), (u8_t *)p->payload,
+-          IP_HLEN + ICMP_DEST_UNREACH_DATASIZE);
++  /* copy fields from original packet (across its pbufs) */
++  pbuf_copy_partial(p, (u8_t *)q->payload + sizeof(struct icmp_echo_hdr), quote_len, 0);
+ 
+   ip4_addr_copy(iphdr_src, iphdr->src);
+ #ifdef LWIP_HOOK_IP4_ROUTE_SRC
+diff --git a/cp/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c b/cp/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
+index fd9054b6..eee7e81c 100755
+--- a/cp/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
++++ b/cp/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c
+@@ -345,12 +345,17 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+   struct icmp_echo_hdr *icmphdr;
+   ip4_addr_t iphdr_src;
+   struct netif *netif;
++  u16_t quote_len;
+ 
+   /* increase number of messages attempted to send */
+   MIB2_STATS_INC(mib2.icmpoutmsgs);
+ 
+-  /* ICMP header + IP header + 8 bytes of data */
+-  q = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + IP_HLEN + ICMP_DEST_UNREACH_DATASIZE,
++  /* ICMP header + IP header + 8 bytes of data, never more than the packet holds */
++  quote_len = IP_HLEN + ICMP_DEST_UNREACH_DATASIZE;
++  if (p->tot_len < quote_len) {
++    quote_len = p->tot_len;
++  }
++  q = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + quote_len,
+                  PBUF_RAM);
+   if (q == NULL) {
+     LWIP_DEBUGF(ICMP_DEBUG, ("icmp_time_exceeded: failed to allocate pbuf for ICMP packet.\n"));
+@@ -358,7 +363,7 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+     return;
+   }
+   LWIP_ASSERT("check that first pbuf can hold icmp message",
+-              (q->len >= (sizeof(struct icmp_echo_hdr) + IP_HLEN + ICMP_DEST_UNREACH_DATASIZE)));
++              (q->len >= (sizeof(struct icmp_echo_hdr) + quote_len)));
+ 
+   iphdr = (struct ip_hdr *)p->payload;
+   LWIP_DEBUGF(ICMP_DEBUG, ("icmp_time_exceeded from "));
+@@ -373,9 +378,8 @@ icmp_send_response(struct pbuf *p, u8_t type, u8_t code)
+   icmphdr->id = 0;
+   icmphdr->seqno = 0;
+ 
+-  /* copy fields from original packet */
+-  SMEMCPY((u8_t *)q->payload + sizeof(struct icmp_echo_hdr), (u8_t *)p->payload,
+-          IP_HLEN + ICMP_DEST_UNREACH_DATASIZE);
++  /* copy fields from original packet (across its pbufs) */
++  pbuf_copy_partial(p, (u8_t *)q->payload + sizeof(struct icmp_echo_hdr), quote_len, 0);
+ 
+   ip4_addr_copy(iphdr_src, iphdr->src);
+ #ifdef LWIP_HOOK_IP4_ROUTE_SRC

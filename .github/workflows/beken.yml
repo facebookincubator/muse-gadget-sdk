@@ -1,0 +1,86 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Beken SDK
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "beken/**"
+      - "esp32/components/muse_gadget_ble/**"
+      - "esp32/components/muse_vstream/**"
+      - "esp32/components/noise_core/**"
+      - "protocols/**"
+      - "xplat/**"
+      - ".github/workflows/beken.yml"
+  push:
+    branches: [main]
+    paths:
+      - "beken/**"
+      - "esp32/components/muse_gadget_ble/**"
+      - "esp32/components/muse_vstream/**"
+      - "esp32/components/noise_core/**"
+      - "protocols/**"
+      - "xplat/**"
+      - ".github/workflows/beken.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aitoy:
+    # The AI Toy's release image, the host tests with that build, then the bench
+    # image, against Beken's SDK and toolchain at the revisions
+    # beken/tools/sdk_pins.sh names.
+    name: AI Toy (BK7258)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev pkg-config python3-venv ffmpeg
+
+      - name: Fetch Beken's SDK and toolchain
+        run: beken/tools/fetch_sdk.sh "$RUNNER_TEMP/beken-sdk"
+
+      - name: Release image
+        env:
+          BEKEN_SDK_ROOT: ${{ runner.temp }}/beken-sdk
+        run: beken/tools/build.sh
+
+      # After the release image: the update tests send its own package through
+      # its flash layout. ffmpeg and the SDK's ARM compiler on PATH add their
+      # checks (the picture decoder's stack frames as the board compiles them),
+      # and --strict fails a suite that skipped one.
+      - name: Host tests
+        env:
+          BEKEN_SDK_ROOT: ${{ runner.temp }}/beken-sdk
+        run: |
+          . beken/tools/sdk_pins.sh
+          PATH="$BEKEN_SDK_ROOT/toolchain/$TC_NAME/bin:$PATH" python3 beken/tests/host/run.py --strict
+
+      - name: Bench image
+        env:
+          BEKEN_SDK_ROOT: ${{ runner.temp }}/beken-sdk
+        run: beken/tools/build.sh --bench

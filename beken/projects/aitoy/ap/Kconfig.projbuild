@@ -1,0 +1,93 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+menu "AI Toy (AIT1)"
+    config LDO3V3_ENABLE
+        bool "Enabel LDO_3V3"
+        default n
+
+    config HARDWARE_SPEAKER_VER
+        int "select HARDWARE_SPEAKER_VER"
+        range 0 8
+        default 0
+
+    config MG_AUTOMATION
+        bool "Bench build: open output and the automation words"
+        default n
+        help
+          For bench units only (tools/build.sh --bench, overlay-bench.config).
+          Microphone and camera output go to any connected central, not only
+          to one that proved it holds the gadget's key; the console takes the
+          words that act for a person (pair.confirm, the talk key, stored
+          clips) and updates by URL over Wi-Fi (ota.url). A release build
+          leaves it off.
+
+    config MG_DEV_SIGNING_KEY
+        bool "Development build: sign updates with the public development key"
+        default n
+        help
+          Lets the update signing key (MG_SIGNING_KEY, tools/build.sh) be the
+          repository's dev_signing_key.pem, its default. That key is public: a
+          unit built with it takes any update signed with it, and anyone can
+          sign one. For bench and development units; the AI Toy's defconfig
+          turns it on. A product turns it off and builds with its own key,
+          kept out of the repository: tools/build.sh then stops when that key
+          is missing or is the development key (by file or by public key), as
+          the ESP32 SDK's and the Zephyr SDK's builds do.
+
+    config AIT1_LWIP_RX_PSRAM
+        bool "lwIP: received frames in PSRAM, sends in SRAM"
+        default y
+        help
+            components/mg_wifi/mg_wifi_lwip.c: the AP's copies of received frames (and what TCP holds of them)
+            come from PSRAM, so receiving takes none of the SRAM heap the CP's MAC sends from; what lwIP sends
+            stays in SRAM. A received buffer sent out again is copied to SRAM first.
+
+    config AIT1_LWIP_CORE_INPUT
+        bool "lwIP input on the Wi-Fi driver task under the core lock"
+        default y
+        help
+            LWIP_TCPIP_CORE_LOCKING_INPUT for the lwIP library: a received frame goes through lwIP on the driver
+            task instead of a message to the tcpip thread per frame (components/mg_wifi/mg_wifi_lwip.c queues that
+            task's own sends).
+
+    config MG_HOME_TUNNEL
+        bool "Home-network tunnel and device.discover"
+        default y
+        select IP_FORWARD
+        select IP_NAPT
+        select AIT1_LWIP_CORE_INPUT
+        help
+            Open the home-network tunnel on the VM session (the Gadget service's /api/gadget/tunnel stream and its
+            NAPT netif) and accept device.discover, as the ESP32 SDK's HOMEHUB_TUNNEL does. It turns on lwIP's IP
+            forwarding and NAPT, which the tunnel's netif needs, and lwIP's input under the core lock: the tunnel's
+            owner check runs as each packet goes through lwIP, never on a packet a mailbox held across an owner
+            change. Off, the VM session carries commands and chat only, and lwIP forwards nothing.
+
+    config MG_BLE_COMMANDS
+        bool "Muse commands for nearby Bluetooth LE devices (ble.*)"
+        default y
+        help
+            Lets Muse scan for nearby Bluetooth LE devices, connect to them and read, write and subscribe to their
+            characteristics (components/mg_linkcmds), as the ESP32 SDK's HOMEHUB_BLE_COMMANDS does.
+
+    config MG_CAMERA_COMMAND
+        bool "camera.capture: Muse takes pictures with the camera"
+        default n
+        help
+            Enable the camera.capture command (components/aitoy_camera, docs/camera.md): Muse asks for one
+            still picture, which the gadget saves in Muse's files, as the ESP32 SDK's MUSE_WATCHER_CAMERA
+            does. The camera powers only for the picture, with the camera indicator and the red LED on.
+            Leave disabled to build without the command; the cam console words stay.
+endmenu

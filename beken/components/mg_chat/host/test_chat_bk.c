@@ -1,0 +1,244 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * test_chat_bk: mg_chat_bk.c's reply on the eyes across an owner change. A reply paged at reading pace stops at the
+ * change: the page on the eye goes (shown, covered by a prompt, rewound by a late error, its reply emptied by a later
+ * turn, or a next owner's turn starting before any caption pass), the unread pages and an error owed by the former
+ * owner's turn are dropped, and the face settles; a turn under the new owner pages as before, one typed on the wired
+ * console too. The file under test is included whole (its state is static); the core's events
+ * are given to it directly. V=1 shows the log.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../mg_chat_bk.c"
+
+static int fails, checks;
+#define CHECK(c, what)                                                     \
+	do {                                                               \
+		checks++;                                                  \
+		if (!(c)) {                                                \
+			fails++;                                           \
+			printf("FAIL %s:%d: %s\n", __func__, __LINE__, what); \
+		}                                                          \
+	} while (0)
+
+void host_log(const char *fmt, ...)
+{
+	if (getenv("V")) {
+		va_list ap;
+		va_start(ap, fmt);
+		vprintf(fmt, ap);
+		va_end(ap);
+	}
+}
+
+bk_err_t rtos_create_thread(beken_thread_t *t, uint8_t prio, const char *name, beken_thread_function_t fn,
+			    uint32_t stack, beken_thread_arg_t arg)
+{
+	(void)t, (void)prio, (void)name, (void)fn, (void)stack, (void)arg;
+	return -1;
+}
+void rtos_delay_milliseconds(uint32_t ms) { (void)ms; }
+uint32_t rtos_get_time(void) { return 0; }
+int cli_register_commands(const struct cli_command *c, int n) { (void)c, (void)n; return 0; }
+
+/* ---- the board: the eyes record what they're shown ---- */
+static uint32_t owner_gen = 1;
+static char caption[64];
+static int captions_shown, caption_clears, last_state = -1, covered;
+
+uint32_t mg_bk_setup_owner_gen(void) { return owner_gen; }
+void mg_lock(void) {}
+void mg_unlock(void) {}
+int mg_bk_setup_stored_node_id(char *out, size_t cap) { return snprintf(out, cap, "gadget-040506"); }
+void mg_bk_ui_assistant_state(uint8_t state) { last_state = state; }
+bool mg_bk_random(uint8_t *out, size_t n) { memset(out, 7, n); return true; }
+bool mg_bk_setup_prompt(void) { return false; }
+bool mg_bk_cmd_wifi_session(void) { return true; }
+int64_t mg_bk_req_open(const char *verb, const char *path, const char *const *headers, bool end_body, mgc_sreq_cb cb,
+		       mgc_sreq_hdr_cb hdr_cb, void *ctx)
+{
+	(void)verb, (void)path, (void)headers, (void)end_body, (void)cb, (void)hdr_cb, (void)ctx;
+	return 0;
+}
+bool mg_bk_req_send(int64_t id, const void *data, size_t len, bool end_body, int wait_ms)
+{
+	(void)id, (void)data, (void)len, (void)end_body, (void)wait_ms;
+	return false;
+}
+void mg_bk_req_cancel(int64_t id) { (void)id; }
+aitoy_ui_state_t aitoy_ui_get_state(void) { return AITOY_UI_IDLE; }
+int aitoy_ui_hold_shown(void) { return covered; }
+bool aitoy_ui_warning_up(void) { return false; }
+bool aitoy_ui_screen_is_on(void) { return true; }
+void aitoy_ui_screen(bool on) { (void)on; }
+void aitoy_ui_caption(const char *text, uint32_t ms)
+{
+	(void)ms;
+	if (!text) {
+		caption_clears++;
+		caption[0] = 0;
+		return;
+	}
+	captions_shown++;
+	snprintf(caption, sizeof(caption), "%s", text);
+}
+
+/* A reply of several pages, the first page on the eye. */
+static void reply(uint32_t now, const char *text)
+{
+	on_event(NULL, MGCH_EV_SENT, "");
+	on_event(NULL, MGCH_EV_DONE, text);
+	captions(now);
+}
+
+int main(void)
+{
+	static const char long_reply[] = "The former owner's reply runs over several pages of the right eye, read at "
+					 "its own pace, one page after another until it is all through.";
+	uint32_t now = 1000;
+	reply(now, long_reply);
+	CHECK(captions_shown == 1 && caption[0] && s_reply[0], "the first page on the eye");
+	owner_gen++;
+	now += 100;   /* the next caption pass, the page still up */
+	captions(now);
+	CHECK(caption_clears == 1 && !caption[0] && !s_reply[0] && captions_shown == 1 &&
+		      last_state == mg_assistant_state_idle,
+	      "an owner change: the page goes, the unread pages are dropped, the face settles");
+	now += 10000;
+	captions(now);
+	CHECK(captions_shown == 1, "and none of them comes back");
+
+	/* the former owner's turn ends with an error after the change (its session ended): nothing of it shows, and its
+	 * page already on the eye goes */
+	reply(now, long_reply);
+	CHECK(caption[0], "the former owner's first page on the eye");
+	int clears = caption_clears;
+	owner_gen++;
+	on_event(NULL, MGCH_EV_ERROR, "CAN'T REACH MUSE");
+	int shown = captions_shown;
+	last_state = -1;
+	now += 100;
+	captions(now);
+	CHECK(captions_shown == shown && !s_reply[0] && !s_err_owed && last_state != mg_assistant_state_error,
+	      "an error owed by the former owner's turn: dropped, never shown");
+	CHECK(caption_clears == clears + 1 && !caption[0], "and the page it had on the eye is gone");
+
+	/* a hold's ring covers the first page (it would show again after), then the owner changes */
+	now += 10000;
+	reply(now, long_reply);
+	shown = captions_shown;
+	clears = caption_clears;
+	covered = 1;
+	now += 100;
+	captions(now);
+	owner_gen++;
+	now += 100;
+	captions(now);
+	CHECK(caption_clears == clears + 1 && !caption[0] && !s_reply[0], "a covered first page: gone at the owner change");
+	covered = 0;
+	now += 10000;
+	captions(now);
+	CHECK(captions_shown == shown && !caption[0], "nothing of it shows once the cover leaves");
+
+	/* a turn typed on the wired console is the owner's of the moment: its own error shows */
+	mg_chat_start();
+	char w0[] = "chat", w1[] = "hello";
+	char *argv[] = {w0, w1};
+	last_state = -1;
+	cli_chat(NULL, 0, 2, argv);
+	now += 100;
+	captions(now);
+	CHECK(last_state == mg_assistant_state_error && s_turn_gen == owner_gen,
+	      "a typed turn's error under its owner: shown");
+	for (int i = 0; i < 4; i++) {
+		now += 5000;
+		captions(now);
+	}
+
+	/* a page on the eye, an owner change, then the next owner's turn takes mg_lock before any caption pass */
+	now += 10000;
+	reply(now, long_reply);
+	clears = caption_clears;
+	owner_gen++;
+	cli_chat(NULL, 0, 2, argv);   /* typed */
+	CHECK(caption_clears == clears + 1 && !caption[0],
+	      "a typed turn after the change: the former owner's page goes first");
+	for (int i = 0; i < 4; i++) {
+		now += 5000;
+		captions(now);
+	}
+	now += 10000;
+	reply(now, long_reply);
+	clears = caption_clears;
+	owner_gen++;
+	on_event(NULL, MGCH_EV_SENT, "");   /* Muse's ack of a voice note */
+	CHECK(caption_clears == clears + 1 && !caption[0], "a voice turn after the change: the same");
+
+	/* the page stays up while a turn of the same owner empties the reply, then the owner changes */
+	now += 10000;
+	reply(now, long_reply);
+	on_event(NULL, MGCH_EV_SENT, "");
+	CHECK(caption[0] && !s_reply[0], "the same owner's next turn: its page still up, the reply emptied");
+	clears = caption_clears;
+	owner_gen++;
+	now += 100;
+	captions(now);
+	CHECK(caption_clears == clears + 1 && !caption[0], "an owner change with the reply emptied: the page goes too");
+
+	/* a short last page, the turn finished as usual, then an owner change before the eyes take the page down */
+	now += 10000;
+	reply(now, "Short.");
+	uint32_t page_ms = PAGE_MS_MIN > 6 * PAGE_MS_PER_CHAR ? PAGE_MS_MIN : 6 * PAGE_MS_PER_CHAR;
+	now += page_ms + 50;
+	captions(now);
+	CHECK(!s_reply[0] && last_state == mg_assistant_state_idle && caption[0], "finished: the last page still on the eye");
+	clears = caption_clears;
+	owner_gen++;
+	now += 100;   /* still inside its 300 ms */
+	captions(now);
+	CHECK(caption_clears == clears + 1 && !caption[0], "an owner change before the eyes take it down: the page goes");
+	/* once the eyes took it down, an owner change clears nothing (the eye may show something else by then) */
+	now += 10000;
+	reply(now, "Short.");
+	now += page_ms + 50;
+	captions(now);
+	now += 400;
+	captions(now);
+	clears = caption_clears;
+	owner_gen++;
+	now += 100;
+	captions(now);
+	CHECK(caption_clears == clears, "after the eyes took it down: no clear");
+	shown = captions_shown;
+
+	/* the new owner's turn pages as before, through to its end */
+	reply(now, "Short.");
+	CHECK(captions_shown == shown + 1 && !strcmp(caption, "Short."), "a turn under the new owner shows");
+	for (int i = 0; i < 3; i++) {
+		now += 5000;
+		captions(now);
+	}
+	CHECK(!s_reply[0] && last_state == mg_assistant_state_idle, "and ends as before");
+
+	printf("%s chat's reply on the eyes across an owner change: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks,
+	       fails);
+	return fails ? 1 : 0;
+}
