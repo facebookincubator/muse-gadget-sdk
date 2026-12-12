@@ -29,7 +29,16 @@
 
 #define PACK_FILE "/files/.muse-avatar-v1/motion.dat"
 #define PACK_TMP "/files/.muse-avatar-v1/motion.tmp"
-#define RESERVE (1024*1024)
+/* PSRAM left free for the rest of the firmware. Online with the wake word, the
+ * Waveshare 1.75C idles at 1.07-1.39 MB free: a 1 MiB reserve plus the decoder's
+ * old fixed 768 KiB margin never fit there, so clips played only in the seconds
+ * after boot. */
+#define RESERVE (512*1024)
+/* How long a pause keeps the decoder and pack: briefly for a trip to Settings,
+ * longer during a voice call, whose listening and speaking pauses come between
+ * short working turns that reloading the pack from flash would miss. */
+#define HOLD_US 5000000
+#define CALL_HOLD_US 60000000
 typedef struct { muse_avatar_image_t view; unsigned refs; int clip; unsigned epoch; } frame_t;
 static portMUX_TYPE s_guard=portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_source[32],s_binding[32];
@@ -140,6 +149,10 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     return data;
 #endif
 }
+/* What starting a decoder for a w x h pack takes: two YUV 4:2:0 pictures (one
+ * reference and the current one), two RGB565 frames (the published one and the
+ * next) and the scratch copy of an access unit. */
+static size_t decoder_bytes(int w,int h) {return (size_t)w*h*3+(size_t)w*h*4+MUSE_AVATAR_FRAME_MAX;}
 static uint16_t rgb(int y,int u,int v) {
     int c=298*(y-16),r=(c+409*(v-128)+128)>>8,g=(c-100*(u-128)-208*(v-128)+128)>>8,b=(c+516*(u-128)+128)>>8;
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
@@ -160,7 +173,7 @@ static void run(void *arg) {
     uint8_t source[32],binding[32];unsigned epoch=0;
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
-    int64_t due=0,paused_since=0;
+    int64_t due=0,paused_since=0,last_pub=0;
     bool idle_stop=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
@@ -181,7 +194,7 @@ static void run(void *arg) {
             if(!paused_since)paused_since=now;
             /* Freeze in place during a short trip to Settings. Retain the
              * decoder cursor, and do not expose the different still image. */
-            if(now-paused_since>5000000 || muse_state_asleep()) {idle_stop=true;break;}
+            if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep()) {idle_stop=true;break;}
             vTaskDelay(pdMS_TO_TICKS(40));continue;
         }
         if(paused_since)due=now;
@@ -190,7 +203,7 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
-            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+768*1024 ||
+            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(pack.width,pack.height) ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
@@ -215,12 +228,17 @@ static void run(void *arg) {
         atomic_fetch_add(&s_decoded,1);
         int64_t decoded_at=esp_timer_get_time();
         if(!due)due=decoded_at;
-        if(decoded_at>due+1000000/pack.fps) {
+        if(decoded_at>due+1000000/pack.fps && decoded_at-last_pub<3*(1000000/pack.fps)) {
             /* Preserve every H.264 prediction reference, but omit RGB output
              * for an overdue picture so the clip does not become slow motion. */
             atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
+        /* Decoding can't keep up at all (an S3 in a voice call decodes ~11
+         * pictures a second): skipping every overdue picture would show none,
+         * so show this one, at least every third interval, and restart the
+         * timeline here. */
+        if(decoded_at>due+1000000/pack.fps) due=decoded_at;
         frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
         if(!f) {atomic_store(&s_failed,true);break;}
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
@@ -230,7 +248,7 @@ static void run(void *arg) {
         if(esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
         while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
             vTaskDelay(pdMS_TO_TICKS(2));
-        if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);}
+        if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
         else release_frame(&f->view);
         due+=1000000/pack.fps;
         atomic_store(&s_allocated,(unsigned)pack.size+(unsigned)pack.width*pack.height*2);

@@ -285,7 +285,7 @@ clip's `light` and `dark` URLs.
 | Idle | Play the phone's idle clip; use the synced still if no valid decoded frame is available. |
 | Boot | Use a waking clip when supplied; otherwise use personal idle/still. |
 | Working during a voice call | Play a matching working clip when supplied. |
-| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. |
+| Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. During a voice call the decoder and pack stay loaded for up to 60 seconds, so a working clip starts at once. |
 | Tap/petting | Apply a short bounce to the same personal image/video; repeated taps restart it. Keep video playback in its current role. |
 | Error/shutdown | Keep the personal image and existing state indicators. No unrelated character is substituted. |
 | Hidden home/sleep | Freeze the last personal frame. Brief Settings visits retain the decoder cursor; longer pauses release the decoder/pack while keeping one RGB frame. |
@@ -404,9 +404,16 @@ the UI render callback. The UI consumes immutable, reference-counted RGB565
 frames; the decoder receives a scratch copy because it unescapes input in place.
 The source frame rate sets the playback timeline. Every predictive H.264 frame
 is decoded; an overdue picture can skip RGB conversion and publication to keep
-the clip at its intended speed. The worker yields between pictures.
-Hidden views freeze playback. Pauses over five seconds, sleep, and sustained
-voice activity release the decoder, compressed pack, and scratch buffer while
+the clip at its intended speed. When decoding can't keep up at all (an S3
+decodes about 11 pictures a second during a voice call), at least every third
+picture is still shown and the timeline restarts there, so the clip plays at a
+lower rate instead of freezing. The worker yields between pictures.
+Loading a pack leaves 512 KiB of PSRAM free, and the decoder starts only with
+room above that for its two pictures, two RGB565 frames and the scratch copy
+(about 435 KiB at 240 px, 290 KiB at 192 px).
+Hidden views freeze playback. Pauses over five seconds (60 seconds during a
+voice call), sleep, and sustained voice activity release the decoder,
+compressed pack, and scratch buffer while
 retaining one RGB565 frame (at most 115,200 bytes). It bridges the next warm-up,
 so returning from Settings does not briefly show the differently framed still.
 Source/binding changes and disabling playback make old frames unavailable;
