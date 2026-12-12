@@ -520,7 +520,10 @@ can't do this for you: it stops while the S3 is in download mode (M5PM1
 datasheet). Settings are one
 swipe left from Muse. Icon-only physical hints (microphone, speaker/mute and
 power) stay beside the rim on the face, reply and pairing views, but are hidden
-in settings so they don't cover controls. Speaker/mute follows the saved
+in settings so they don't cover controls. Settings > Display > Rotation turns
+the screen 90, 180 or 270 degrees (the panel turns its own addressing, so
+video follows); touch and those hints turn with it, and the watch restarts to
+apply it. Speaker/mute follows the saved
 speaker setting; the microphone brightens while recording. The green PMIC
 power LED is off on battery and on with USB power, updated at boot and with
 the normal battery readings (including while the screen sleeps). This changes

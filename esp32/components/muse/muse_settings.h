@@ -185,6 +185,10 @@ void muse_settings_set_mic_gain(int db);
 void muse_settings_set_brightness(int pct);
 void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
+/* Display > Rotation, clockwise quarter turns (0-3); the board applies it
+ * at boot (muse_board_t.set_rotation), so a change takes a restart. */
+int muse_settings_rotation(void);
+void muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
 /* The vibration motor's buzz at the talk threshold; a client's

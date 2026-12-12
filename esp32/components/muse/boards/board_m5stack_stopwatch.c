@@ -97,6 +97,7 @@ static const char *TAG = "board";
 
 #define LCD_RES 466
 #define LCD_GAP_X 6                /* the 466 columns in the controller's 480 */
+#define LCD_MEM 480                /* the controller's rows and columns */
 #define LCD_HOST SPI2_HOST
 #define LCD_CS GPIO_NUM_39
 #define LCD_SCLK GPIO_NUM_40
@@ -656,6 +657,29 @@ static const capability_t s_motor = {
  * accelX, accelZ) swaps the chip's x and y into display axes with y pointing
  * down, which its fluid demo (app_fluidbox) uses unchanged: so screen x is
  * chip y, screen up is chip -x, and z (out of the screen) is chip z. */
+static const uint8_t IMU_AXIS[3] = { 1, 0, 2 };
+static const int8_t IMU_SIGN[3] = { 1, -1, 1 };
+
+/* A turned screen turns the frame apps read: [turn][screen x, y] is the
+ * unturned axis (0 x, 1 y) and its sign. */
+static void imu_follow_turn(int geom)
+{
+    static const int8_t TURNS[4][2][2] = {
+        { { 0, 1 }, { 1, 1 } },
+        { { 1, -1 }, { 0, 1 } },
+        { { 0, -1 }, { 1, -1 } },
+        { { 1, 1 }, { 0, -1 } },
+    };
+    uint8_t axis[3] = { 0, 0, IMU_AXIS[2] };
+    int8_t sign[3] = { 1, 1, IMU_SIGN[2] };
+    for (int i = 0; i < 2; i++) {
+        const int j = TURNS[geom][i][0];
+        axis[i] = IMU_AXIS[j];
+        sign[i] = (int8_t)(TURNS[geom][i][1] * IMU_SIGN[j]);
+    }
+    bmi270_device_set_frame(axis, sign);
+}
+
 static void register_devices(void)
 {
     const esp_timer_create_args_t args = { .callback = motor_tick, .name = "vibration" };
@@ -667,8 +691,8 @@ static void register_devices(void)
     const bmi270_device_cfg_t imu = {
         .bus = s_i2c,
         .addr = IMU_ADDR,
-        .axis = { 1, 0, 2 },
-        .sign = { 1, -1, 1 },
+        .axis = { IMU_AXIS[0], IMU_AXIS[1], IMU_AXIS[2] },
+        .sign = { IMU_SIGN[0], IMU_SIGN[1], IMU_SIGN[2] },
     };
     bmi270_device_register(&imu);   /* logs and carries on without one */
 }
@@ -900,6 +924,12 @@ static void round_area(lv_event_t *e)
     a->y2 |= 1;
 }
 
+static int s_quarter;                   /* Settings > Display > Rotation row (set_rotation) */
+static int s_geom;                      /* the picture's turn on the panel, clockwise quarters */
+static muse_board_t s_board;
+static muse_button_hint_t s_hints[3];   /* talk, speaker, power, as mounted */
+static bool s_hints_saved;
+
 /* LVGL polls this from its own task. The CST820 reports one point. */
 static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
@@ -911,9 +941,77 @@ static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
     int x = (b[1] & 0x0F) << 8 | b[2];
     int y = (b[3] & 0x0F) << 8 | b[4];
-    data->point.x = x < LCD_RES ? x : LCD_RES - 1;
-    data->point.y = y < LCD_RES ? y : LCD_RES - 1;
+    x = x < LCD_RES ? x : LCD_RES - 1;
+    y = y < LCD_RES ? y : LCD_RES - 1;
+    const int m = LCD_RES - 1;
+    switch (s_geom) {
+    case 1: data->point.x = y;     data->point.y = m - x; break;
+    case 2: data->point.x = m - x; data->point.y = m - y; break;
+    case 3: data->point.x = m - y; data->point.y = x;     break;
+    default: data->point.x = x;    data->point.y = y;     break;
+    }
     data->state = LV_INDEV_STATE_PRESSED;
+}
+
+/* The CO5300 turns its own addressing (MADCTL), so LVGL, video and the face
+ * all follow. geom is the turn in panel coordinates (touch and rim hints);
+ * the offsets were found by eye on a StopWatch. */
+static const struct {
+    bool swap, mirror_x, mirror_y;
+    int gap_x, gap_y, geom;
+} ROTATIONS[4] = {
+    { false, false, false, LCD_GAP_X, 0, 0 },
+    { true, false, true, 0, LCD_MEM - LCD_RES - LCD_GAP_X, 3 },
+    { false, true, true, LCD_MEM - LCD_RES - LCD_GAP_X, 0, 2 },
+    { true, true, false, 0, LCD_GAP_X, 1 },
+};
+
+static void apply_rotation(void *arg)
+{
+    (void)arg;
+    const int q = s_quarter;
+    esp_lcd_panel_swap_xy(s_panel, ROTATIONS[q].swap);
+    esp_lcd_panel_mirror(s_panel, ROTATIONS[q].mirror_x, ROTATIONS[q].mirror_y);
+    esp_lcd_panel_set_gap(s_panel, ROTATIONS[q].gap_x, ROTATIONS[q].gap_y);
+    muse_lcd_bands_set_gap(ROTATIONS[q].gap_x, ROTATIONS[q].gap_y);
+}
+
+static muse_button_hint_t turn_hint(muse_button_hint_t h, int q)
+{
+    if (h.align != LV_ALIGN_CENTER) {
+        return h;
+    }
+    const int16_t x = h.x, y = h.y;
+    switch (q) {
+    case 1: h.x = y;  h.y = -x; break;
+    case 2: h.x = -x; h.y = -y; break;
+    case 3: h.x = -y; h.y = x;  break;
+    default: break;
+    }
+    return h;
+}
+
+static void set_rotation(int quarter_turns)
+{
+    if (quarter_turns < 0 || quarter_turns > 3 || !s_panel) {
+        return;
+    }
+    if (!s_hints_saved) {
+        s_hints[0] = s_board.talk_hint;
+        s_hints[1] = s_board.speaker_hint;
+        s_hints[2] = s_board.power_hint;
+        s_hints_saved = true;
+    }
+    s_quarter = quarter_turns;
+    s_geom = ROTATIONS[quarter_turns].geom;
+    s_board.talk_hint = turn_hint(s_hints[0], s_geom);
+    s_board.speaker_hint = turn_hint(s_hints[1], s_geom);
+    s_board.power_hint = turn_hint(s_hints[2], s_geom);
+    muse_lcd_bands_run(apply_rotation, NULL);
+#if CONFIG_CAPABILITIES_REGISTRY
+    imu_follow_turn(s_geom);
+#endif
+    ESP_LOGI(TAG, "screen turned %d degrees", quarter_turns * 90);
 }
 
 /* As on the Waveshare 1.75C, the bands go out through fixed internal buffers. */
@@ -1461,7 +1559,7 @@ static void safe_display_off(void)
     ioe_set(IOE_MOTOR, false);
 }
 
-static const muse_board_t s_board = {
+static muse_board_t s_board = {
 #if CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
     .name = "M5Stack TriviaPOD",
 #else
@@ -1506,6 +1604,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
+    .set_rotation = set_rotation,
     .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,
     .display_pause = display_pause,
