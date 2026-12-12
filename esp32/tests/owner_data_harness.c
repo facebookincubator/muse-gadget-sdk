@@ -546,7 +546,7 @@ static void a_reset_wipes_every_owner_partition(void) {
 #if FILES_LIVE
     s_on_erase = files_closed;
 #endif
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     assert(s_apps_forgets == (APPS_RAW ? 0 : 1));
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
@@ -603,7 +603,7 @@ static void every_setting_goes_but_the_keep_list(void) {
     put_str("homehub", "access_token", "tok");   /* the pairing: config_store.c's, erased in its own order */
     put_str("homehub", "ssid", "home");
     assert(custom_prompt() && station_fix() && hand_set_muse() && opt_ins());
-    assert(owner_data_forget("server unpair", false));
+    assert(owner_data_forget("server unpair", true));
     assert(!custom_prompt() && !station_fix() && !hand_set_muse() && !opt_ins() && !find(WG1200_NS, WG1200_KEY_DAILY));
     for (size_t i = 0; i < N(k_unknown); i++) assert(!find(k_unknown[i].ns, k_unknown[i].key));
     for (size_t i = 0; i < N(k_late_only); i++) assert(find(k_late_only[i].ns, k_late_only[i].key));
@@ -626,7 +626,7 @@ static void the_late_part_stays_owed_until_done(void) {
     /* Every setup's commit runs it: with nothing owed it writes nothing, not even its mark's namespace. */
     assert(owner_data_forget_late(false) && used() == 0);
     put_u8("mg_face", "rec", 1);
-    assert(owner_data_forget("BLE unpair", false) && owner_data_late_owed());
+    assert(owner_data_forget("BLE unpair", true) && owner_data_late_owed());
     s_erase_fails = true;
     assert(!owner_data_forget_late(false) && owner_data_late_owed() && find("mg_face", "rec"));
     s_erase_fails = false;
@@ -642,9 +642,9 @@ static void the_late_part_stays_owed_until_done(void) {
 static void the_bonds_go_with_a_late_part_with_no_phone(void) {
     owned();
     put_u8("nimble_bond", "peer_sec_1", 1);
-    assert(owner_data_forget("BLE unpair", false) && find("nimble_bond", "peer_sec_1"));
+    assert(owner_data_forget("BLE unpair", true) && find("nimble_bond", "peer_sec_1"));
     assert(owner_data_forget_late(false) && find("nimble_bond", "peer_sec_1"));
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     s_erase_fails = true;
     assert(!owner_data_forget_late(true) && owner_data_late_owed() && find("nimble_bond", "peer_sec_1"));
     s_erase_fails = false;
@@ -718,7 +718,9 @@ static void the_new_owners_writes_outlive_the_restart(void) {
     assert(owner_data_forget("BLE unpair", false));
     put_u8("mg", "settings", 7);
     put_u8("phy", "cal_data", 1);                /* the unit's: kept */
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, "home");   /* a network written back: an unpair takes it */
     assert(owner_data_sweep_early() && !find("mg", "settings") && find("phy", "cal_data"));
+    assert(!find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID));
     printf("the new owner's writes outlive the restart\n");
 }
 
@@ -727,11 +729,11 @@ static void what_cant_be_read_stops_the_reset(void) {
     owned();
     records();
     s_iter_fails = true;
-    assert(!owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());
     s_iter_fails = false;
     owned();
     s_table_fails = true;
-    assert(!owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());
     s_table_fails = false;
     printf("NVS or a table that can't be read stops the reset\n");
 }
@@ -741,7 +743,7 @@ static void a_record_that_stays_stops_the_reset(void) {
     owned();
     records();
     s_erase_fails = true;
-    assert(!owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());
     s_erase_fails = false;
     printf("a record that stays stops the reset\n");
 }
@@ -751,7 +753,7 @@ static void a_full_nvs_still_records_the_wipe(void) {
     owned();
     records();
     s_room = used();
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     assert(!custom_prompt() && !station_fix() && !hand_set_muse());
     expect_wiped("apps", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
@@ -759,7 +761,7 @@ static void a_full_nvs_still_records_the_wipe(void) {
     /* With nothing of the owner's to erase it can't, and says it's NVS that is full: the caller makes room. */
     owned();
     s_room = used();
-    assert(!owner_data_forget("BLE unpair", false) && owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && owner_data_short_of_room());
     printf("a full NVS still records the wipe\n");
 }
 
@@ -781,9 +783,9 @@ static void an_apps_store_out_of_room_asks_for_it(void) {
     owned();
     s_table_8mb = true;
     s_room = used();
-    assert(!owner_data_forget("BLE unpair", false) && owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && owner_data_short_of_room());
     s_room = NVS_SLOTS;   /* the pairing's entries gone */
-    assert(owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());
+    assert(owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());
     printf("an apps store out of room asks for it\n");
 }
 
@@ -791,7 +793,7 @@ static void an_apps_store_out_of_room_asks_for_it(void) {
 static void an_unrecorded_apps_mark_stops_the_reset(void) {
     owned();
     s_nvs_fails = true;
-    assert(!owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());
+    assert(!owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());
     assert(s_apps_forgets == 1);
     s_nvs_fails = false;
     printf("an unrecorded apps mark stops the reset\n");
@@ -804,11 +806,11 @@ static void an_unrecorded_apps_mark_stops_the_reset(void) {
 static void mounted_files_close_at_once(void) {
     owned();
     s_files_mounted = true;
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     assert(owner_data_files_busy() && owner_data_restart_owed());
     assert(kept("files") && part("files")->erases == 0 && blank("apps") && apps_marked());
     /* The second forget once the old session is gone (finish_setup_reset): still nothing under the mount. */
-    assert(owner_data_forget("unpaired", false));
+    assert(owner_data_forget("unpaired", true));
     assert(kept("files") && apps_marked() && owner_data_files_busy());
     printf("mounted files close at once and stay marked for the next boot\n");
 }
@@ -865,7 +867,7 @@ static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
     const char *label = APPS_RAW ? "apps" : "mg_queue";
     s_fail_label = label;
     s_fail_stuck = stuck;   /* the erase says it worked: only reading it back tells */
-    owner_data_forget("factory reset", false);
+    owner_data_forget("factory reset", true);
     assert(!blank(label));
     assert(APPS_RAW ? apps_marked() : queue_marked() != 0);
     others_kept();
@@ -882,7 +884,7 @@ static void a_failed_erase_keeps_its_mark_for_the_next_boot(bool stuck) {
 static void a_power_cut_before_the_erase_is_finished_at_boot(void) {
     owned();
     s_task_fails = true;
-    owner_data_forget("server unpair", false);
+    owner_data_forget("server unpair", true);
     assert(kept("apps") && kept("files") && kept("mg_queue"));
     /* What the next image reads, whichever it is: the apps' store's and the offline queue's marks. */
     assert(apps_marked());   /* the raw wipe's, or the apps' store's own */
@@ -906,7 +908,7 @@ static unsigned s_again;
 static void unpair_again(const char *label) {
     if (!s_again++) {
         (void)label;
-        owner_data_forget("server unpair", false);
+        owner_data_forget("server unpair", true);
     }
 }
 
@@ -914,7 +916,7 @@ static void an_unpair_during_a_wipe_joins_it(void) {
     owned();
     s_again = 0;
     s_on_erase = unpair_again;
-    owner_data_forget("BLE unpair", false);
+    owner_data_forget("BLE unpair", true);
     assert(s_tasks == 1 && s_again > 0);
     expect_wiped("apps", APPS_RAW);
     expect_wiped("mg_queue", QUEUE_RAW);
@@ -926,7 +928,7 @@ static void an_unpair_during_a_wipe_joins_it(void) {
 static void a_table_without_them_has_nothing_to_wipe(void) {
     owned();
     s_table_8mb = true;
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     owner_data_resume();
     assert(s_tasks == 0 && apps_marked() == !APPS_RAW && !queue_marked() && s_queue_forgets == 0);
     for (size_t i = 0; i < NPARTS; i++) assert(s_parts[i].erases == 0);
@@ -937,7 +939,7 @@ static void a_table_without_them_has_nothing_to_wipe(void) {
 static void a_failed_lookup_is_not_an_absent_partition(void) {
     owned();
     s_lookup_fails = APPS_RAW ? "apps" : "mg_queue";
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     assert(APPS_RAW ? kept("apps") && apps_marked() : queue_marked() == UINT32_MAX);
     others_kept();
     s_lookup_fails = NULL;
@@ -953,7 +955,7 @@ static void a_failed_lookup_is_not_an_absent_partition(void) {
 static void an_unrecorded_wipe_says_so(void) {
     owned();
     s_nvs_fails = true;
-    assert(!owner_data_forget("BLE unpair", false) && !owner_data_short_of_room());   /* broken, not full */
+    assert(!owner_data_forget("BLE unpair", true) && !owner_data_short_of_room());   /* broken, not full */
     s_nvs_fails = false;
     expect_wiped("apps", APPS_RAW);
     expect_wiped("files", APPS_RAW);
@@ -999,7 +1001,7 @@ static void the_lock_goes_only_after_the_pairing(void) {
     assert(nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h) == ESP_OK &&
            nvs_set_blob(h, MUSE_SETTINGS_KEY_PASSCODE, lock, sizeof(lock)) == ESP_OK &&
            nvs_set_u8(h, MUSE_SETTINGS_KEY_PASSCODE_SET, 1) == ESP_OK);
-    assert(owner_data_forget("BLE unpair", false) && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
+    assert(owner_data_forget("BLE unpair", true) && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
     s_erase_fails = true;   /* one that won't erase says so */
     assert(!owner_data_forget_late(false) && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASSCODE));
     s_erase_fails = false;
@@ -1022,19 +1024,36 @@ static void an_owner_change_erases_the_passcode(void) {
     printf("an owner change erases the passcode\n");
 }
 
-/* The Wi-Fi driver's and Muse's own copies of the network go with a reset that forgets Wi-Fi, never with an unpair. */
-static void wifi_goes_only_with_forgotten_wifi(void) {
+/* The Wi-Fi driver's and Muse's own copies of the network go with every unpair and reset; a setup's owner change
+ * keeps them (the network it brings). */
+static void wifi_goes_with_every_unpair(void) {
     owned();
     put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, "home");
     put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS, "secret");
     put_u8("nvs.net80211", "sta.ssid", 1);
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("Link setup", false));
     assert(find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID) && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS));
     assert(find("nvs.net80211", "sta.ssid"));
-    assert(owner_data_forget("factory reset", true));
+    assert(owner_data_forget("BLE unpair", true));
     assert(!find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID) && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS));
     assert(!find("nvs.net80211", "sta.ssid"));
-    printf("Wi-Fi goes only with forgotten Wi-Fi\n");
+    printf("Wi-Fi goes with every unpair\n");
+}
+
+/* A boot finishing an unpair a power cut stopped erases the Wi-Fi driver's and Muse's copies alone, before the record
+ * goes: nothing else of the owner's (the rest has its own marks) and nothing the unit keeps. */
+static void a_boot_forgets_the_wifi_copies_alone(void) {
+    owned();
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, "home");
+    put_str(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS, "secret");
+    put_u8("nvs.net80211", "sta.ssid", 1);
+    put_u8("mg", "settings", 7);
+    put_u8("phy", "cal_data", 1);
+    assert(owner_data_forget_wifi_copies());
+    assert(!find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID) && !find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS));
+    assert(!find("nvs.net80211", "sta.ssid"));
+    assert(find("mg", "settings") && find("phy", "cal_data"));
+    printf("a boot forgets the Wi-Fi copies alone\n");
 }
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
@@ -1043,7 +1062,7 @@ static void wifi_goes_only_with_forgotten_wifi(void) {
 static void the_mic_and_camera_stop_at_once(void) {
     owned();
     s_listening = s_photo_notes = s_voice_notes = true;
-    assert(owner_data_forget("BLE unpair", false));
+    assert(owner_data_forget("BLE unpair", true));
     assert(!s_listening && !s_photo_notes && !s_voice_notes);
     printf("the microphone and camera stop at once\n");
 }
@@ -1062,7 +1081,7 @@ static void a_first_setup_wipes_but_owes_no_restart(void) {
     assert(!hand_set_muse() && !find("a_new_board", "pref") && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID));
     assert(owner_data_late_owed());
     assert(owner_data_restart_owed() == FILES_LIVE);
-    assert(owner_data_forget("BLE unpair", false) && owner_data_restart_owed());
+    assert(owner_data_forget("BLE unpair", true) && owner_data_restart_owed());
     printf("a first setup wipes but owes no restart\n");
 }
 
@@ -1171,7 +1190,8 @@ int main(int argc, char **argv) {
     an_unreadable_mark_is_a_wipe_owed();
     the_lock_goes_only_after_the_pairing();
     an_owner_change_erases_the_passcode();
-    wifi_goes_only_with_forgotten_wifi();
+    wifi_goes_with_every_unpair();
+    a_boot_forgets_the_wifi_copies_alone();
 #if CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_PHOTO_NOTES
     the_mic_and_camera_stop_at_once();
 #endif

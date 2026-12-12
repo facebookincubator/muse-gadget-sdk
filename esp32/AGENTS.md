@@ -620,9 +620,9 @@ A device keeps its stored id (`homelink-XXXXXX` from an earlier setup
 included) until it is set up again. One set up by earlier firmware that
 stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
 its tokens goes out), is unpaired at boot as an unpair does it
-(`boot_forget_owner()`, Wi-Fi kept; an update still to be verified is kept
-first, or the unpair waits for the next boot and that boot runs unset, its
-tokens withheld) and must be set up again (`main/identity.h`,
+(`boot_forget_owner()`, its saved Wi-Fi with it; an update still to be
+verified is kept first, or the unpair waits for the next boot and that boot
+runs unset, its tokens withheld) and must be set up again (`main/identity.h`,
 `tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
 gadget set up without its proof key goes the same way, in the same decision.
 A stored id that can't be read is never taken for none: no mint, refresh or
@@ -708,7 +708,8 @@ and wipes everything else the owner left, on every build, with or without the UI
 apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`):
 every entry in the Muse's NVS partition but a short keep list
 (`components/muse/muse_owner_keys.h`: the unit's calibration and firmware state,
-its maker's SDK token, the wipe's own marks, and Wi-Fi on an unpair), whichever
+its maker's SDK token, the wipe's own marks, and, when a new setup changes the
+owner, the network it brings), whichever
 image or component wrote it, so a setting added later goes too; and every data
 partition but firmware state, NVS partitions and the kept labels (apps, files,
 offline clips, a crash dump, any partition a table adds). Keep something only
@@ -717,7 +718,25 @@ partition to `MUSE_KEEP_PARTITIONS` (the test runs every table here). The wake
 word, photo notes and voice notes turn off at once; the passcode lock, the avatar's face and
 what the owner left in Link's store go once the pairing's erase is verified,
 and a boot that finds that cut short on an unpaired gadget finishes it. A boot
-that finds an unpair cut short finishes it the same way. Every owner change
+that finds an unpair cut short finishes it the same way. Every unpair and reset
+also forgets the saved Wi-Fi with the pairing, whichever path started it (the
+BLE `unpair`, the Muse removing the device, a revoked device token, the reset
+hold, menu or token proof clear, and a boot that finishes one, which holds config
+writes until its restart as a revoked token's unpair does, and whose erase that
+keeps failing never restarts: the app task tries it again): Link's networks
+(names, passwords, the other known ones, a Wi-Fi trial's records), the Wi-Fi
+driver's and Muse's own copies, and the live connection, which drops with no
+reconnect before the restart (`tests/test_link_token_refusal.py`,
+`tests/test_link_config_store.py`). A reset that fails restarts only once its
+record is stored (boot finishes it); otherwise writes stay held, no saved
+network is joined, and the whole reset is queued again on the app task, never
+guessed at from what's left. A boot that finds any reset's record left
+(this firmware's or an older one's) finishes it as an unpair, the Wi-Fi
+driver's and Muse's copies first, while the record is still there. Setting the
+gadget up again isn't an unpair: the network the setup brings, a failed setup's
+clean-up and the Wi-Fi trial keep theirs (a failed setup's clean-up records
+`keep_wifi`, which older firmware reads too, so an update rolled back mid-way
+still boots; cut short, it finishes as an unpair). Every owner change
 restarts the gadget before a new owner uses it (after its answer, a new owner's
 `auth_ok`, or at boot), so nothing the last owner's settings left in RAM stays;
 the restart's last step erases again whatever a component wrote back meanwhile
@@ -767,8 +786,8 @@ the saved voice notes and the latest reply too, before the new one can be read
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
 (`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
-power cut stopped sweeps what was written back before the cut
-(`owner_data_sweep_early()`). Settings' "Forget paired
+power cut stopped with the gadget unpaired sweeps what was written back before
+the cut, the Wi-Fi copies included (`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
 (`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only

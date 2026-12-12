@@ -3039,7 +3039,7 @@ class FaceWiringTest(unittest.TestCase):
         self.assertIn("config_erase_face()", function(store, "bool config_clear_pairing("))
         # A setup reset is the durable owner reset, which unpairs (config_clear_pairing, above) first.
         self.assertIn("begin_owner_reset(OWNER_RESET_FORGET_WIFI)", function(store, "bool config_clear_setup("))
-        self.assertIn("config_unpair()", function(store, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", function(store, "static bool finish_owner_reset("))
         self.assertIn("config_clear_pairing()", function(store, "bool config_unpair("))
         erase = function(store, "bool config_erase_face(")
         for key in ('"rec"', '"pick"', '"name"', '"size"'):   # every key mg_face.c keeps

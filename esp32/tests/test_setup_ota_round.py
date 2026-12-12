@@ -141,6 +141,7 @@ static bool link_pairing_provisioning_session_valid(uint32_t g) { return g != 0;
 static bool require_provisioning_pairing_session(uint32_t g) { return g != 0; }
 static bool link_pairing_session_is_current(uint32_t g) { return g != 0; }
 static void setup_stage_set(const char *s) { (void)s; }
+static atomic_bool s_setup_credentials_on_trial;
 static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
     (void)g;
     snprintf(g_status, sizeof(g_status), "%s", s);
@@ -730,6 +731,8 @@ class SetupOtaRoundTest(unittest.TestCase):
                 expected = "SETUP_BOOT_CLEAR_PARTIAL"   # a Wi-Fi setup that hadn't committed: never promoted
             elif not complete and provisioned and pending and not skipped:
                 expected = "SETUP_BOOT_CLEAR_OTA_ROUND"   # a token-only setup never runs one
+            elif complete and not provisioned and absent:
+                expected = "SETUP_BOOT_FINISH_UNPAIR"   # whatever supplies Wi-Fi: the owner's networks go with it
             elif override:
                 expected = ("SETUP_BOOT_MARK_COMPLETE" if not complete and provisioned
                             else "SETUP_BOOT_KEEP")
@@ -737,13 +740,11 @@ class SetupOtaRoundTest(unittest.TestCase):
                 if skipped:
                     expected = "SETUP_BOOT_CLEAR_UNFINISHED"   # a token-only setup cut short goes whole
                 elif not provisioned:
-                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone is an unpaired device
+                    expected = "SETUP_BOOT_KEEP"   # saved Wi-Fi alone (joined before pairing) is no pair
                 else:
                     # A gadget's marker goes last, with its proof key: no legacy pair there.
                     expected = ("SETUP_BOOT_MARK_COMPLETE" if wifi and not gadget
                                 else "SETUP_BOOT_CLEAR_PARTIAL")
-            elif not provisioned and absent:
-                expected = "SETUP_BOOT_FINISH_UNPAIR"
             elif not wifi and muse and not skipped:
                 expected = "SETUP_BOOT_CLEAR_NO_WIFI"
             else:
@@ -774,7 +775,7 @@ class SetupOtaRoundTest(unittest.TestCase):
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]
         ota_round = ota_round[:ota_round.index("break;")]
-        self.assertIn("config_unpair()", ota_round)
+        self.assertIn("config_clear_pairing()", ota_round)   # a setup's: its network stays
         self.assertNotIn("config_mark_setup_complete", ota_round)
         # The rollback waits for a setup in progress and re-checks.
         verify = function_source(APP.read_text(), "static void ota_verify_task(")

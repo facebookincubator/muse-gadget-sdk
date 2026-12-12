@@ -1062,6 +1062,10 @@ static void test_reprovision(void)
 	CHECK(!mg_setup_store_complete() && host_settings_count() == 1 && mg_setup_advertise_link());
 	CHECK(host_settings_len("mg/off") == 1 && host_owner_forgets >= unpair_forgets + 1);
 	(void)settings_delete("mg/off");
+	/* No Wi-Fi radio: no network is ever stored (a setup naming one is
+	 * refused), and an unpair leaves no Wi-Fi state, the token-only setup's
+	 * skip included (protocols/README.md: unpairing forgets the networks). */
+	CHECK(!mg_setup_store_wifi_skipped());
 	mg_setup_disconnected();
 }
 

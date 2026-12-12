@@ -26,7 +26,7 @@
  * next image may read what this one never touches.
  *
  * NVS: every entry in the Muse's partition but a short keep list (components/muse/muse_owner_keys.h: the unit's
- * calibration and firmware state, its maker's SDK token, this wipe's marks, and Wi-Fi on an unpair), whichever image
+ * calibration and firmware state, its maker's SDK token, this wipe's marks, and on a setup's owner change the network it brings), whichever image
  * or component wrote it, so a setting added later goes too. The passcode lock, the avatar's face and Link's own store
  * go only once the pairing's erase is verified (owner_data_forget_late()); Link's pairing itself is config_store.c's,
  * erased in its own order. The phones bonded over BLE are ble_server.c's.
@@ -53,8 +53,8 @@
  * (avatar sync's, or the pixel pack's on a face-only build) close to it until the next boot, and are erased here unless it has them mounted, else at the next boot before it mounts
  * them. Any other is erased here on a low-priority task, a sector at a time, skipping blank ones. A failure is logged
  * and the mark stays for the next boot. Never waits on flash, except for an avatar mount already under way. Call it
- * before the pairing's erase and again once the old session is gone. forget_wifi: a reset that forgets Wi-Fi, so the
- * Wi-Fi driver's and Muse's own copies of the network go too; an unpair keeps them. false: an entry stayed or a mark
+ * before the pairing's erase and again once the old session is gone. forget_wifi: an unpair or reset, so the Wi-Fi
+ * driver's and Muse's own copies of the network go too; a setup's owner change keeps them. false: an entry stayed or a mark
  * couldn't be recorded (the wipe still starts); a reset doesn't go ahead without them.
  */
 bool owner_data_forget(const char *why, bool forget_wifi);
@@ -98,9 +98,14 @@ void owner_data_sweep_at_restart(void);
  * before that answer, and the restart doesn't sweep again, so what the new owner's phone writes in the meantime (its
  * clock, its keymap) stays. */
 void owner_data_sweep_before_answer(void);
-/* A boot that finishes an owner change a power cut stopped (app.c boot_finish_late()): what a component wrote back
- * after its forget, before the cut, goes as the restart would have taken it (Wi-Fi kept). False: not all erased. */
+/* A boot that finishes an owner change a power cut stopped with the gadget unpaired (app.c boot_finish_late()): what a
+ * component wrote back after its forget, before the cut, goes as the restart would have taken it, the Wi-Fi driver's
+ * and Muse's copies of the networks included (an unpair takes them). False: not all erased. */
 bool owner_data_sweep_early(void);
+/* The Wi-Fi driver's and Muse's own copies of the networks (MUSE_KEEP_WIFI_KEYS), alone, read back: for a boot that
+ * finishes an unpair a power cut stopped, before its record goes (one older firmware left kept them). False: one
+ * stayed, or NVS couldn't be read. */
+bool owner_data_forget_wifi_copies(void);
 
 #if (CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR) && !CONFIG_MUSE_WASM_APPS
 /* True while the avatar may not mount or read "files": from a forget until the next boot, and during a boot's

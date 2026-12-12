@@ -17,10 +17,12 @@
 Runs app.c's real token refresh, refresh scheduler, unpair, reset and
 boot-validation code against the real config_store.c
 (link_token_refusal_harness.c), for both the Link and the Muse build: a 401 on
-a refresh or mint unpairs but keeps Wi-Fi and stops retrying; a 403 or a
-network failure keeps everything and backs off, also through
-schedule_vm_auth_refresh(); explicit unpairs keep Wi-Fi; the user's factory
-reset (5 s hold, Muse menu/Settings) forgets it; reboot in each state. A first
+a refresh or mint unpairs, forgetting the saved Wi-Fi, and stops retrying; a
+403 or a network failure keeps everything and backs off, also through
+schedule_vm_auth_refresh(); every unpair (BLE, node.unpaired, device.unpair,
+a boot finishing one) and the user's factory reset (5 s hold, Muse
+menu/Settings) forget it, and only a failed setup's clean-up keeps the
+network that setup saved; reboot in each state. A first
 Wi-Fi setup (on_provision) on a Muse build forgets a Muse account set by hand
 before it stores anything, so a cut before its commit or an update it takes
 keeps none at boot, and auth_ok goes out only once the commit holds.
@@ -66,6 +68,7 @@ FUNCTIONS = (
     "static bool store_token_pair_unlocked(",
     "static bool store_refreshed_pair_unlocked(",
     "static void store_pairing_username_unlocked(",
+    "static bool setups_own_credentials(",
     "static void handle_device_token_revoked_unlocked(",
     "static void note_device_token_refused_unlocked(",
     "static void defer_unpair_after_revocation(",
@@ -90,13 +93,19 @@ FUNCTIONS = (
     "static void schedule_vm_auth_refresh(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
+    "static void queue_failed_reset(",
+    "static bool forget_owner_unpaired(",
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
     "static const char *paired_node_id(",
+    "static bool resume_owner_reset_at_boot(",
+    "static uint64_t token_digest(",
+    "static bool refused_refresh_checked_locked(",
     "static void boot_finish_late(",
     "static void on_unpair(",
     "static bool reset_setup_checked(",
     "static bool reset_setup_from_control(",
+    "static void run_deferred_resets(",
     "static void on_button_long_press(",
     "static void reset_setup_task(",
     "void app_reset_setup_async(",

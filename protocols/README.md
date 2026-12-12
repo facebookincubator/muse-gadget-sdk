@@ -115,6 +115,15 @@ Gadgets add:
   until they are. A first setup has none to go back to, so it keeps its
   network.
 
+  Unpairing forgets the saved networks with the pairing. Every unpair and
+  reset (the BLE `unpair`, the Muse removing the device, a revoked device
+  token, the device's own reset, and a boot that finishes one) erases every
+  saved network's name and password and a Wi-Fi trial's records, so none of
+  the owner's networks stays for whoever has the device next; a new setup
+  brings its own. Setting a device up again isn't an unpair: the network the
+  setup brings, and the trial above, follow these rules. The Linux client and
+  the Zephyr gadgets store no Wi-Fi.
+
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,
   and a re-setup (below) ignores `ota_url` whatever its Wi-Fi.
