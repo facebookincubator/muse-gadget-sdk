@@ -684,7 +684,12 @@ def test_forced_refresh_failure_keeps_revocation_distinct_from_transient_failure
     tmp_path, monkeypatch, refresh_status, retained,
 ):
     trace = run_auth_cycles(tmp_path, monkeypatch, [401], refresh_status=refresh_status)
-    assert [x[1] for x in trace if x[0] == "sleep"] == [service_module.TOKEN_RETRY_S]
+    sleeps = [x[1] for x in trace if x[0] == "sleep"]
+    # A transient failure waits to retry the same pairing; a revoked one is gone, and nothing waits for it.
+    if retained:
+        assert sleeps == [service_module.TOKEN_RETRY_S]
+    else:
+        assert service_module.TOKEN_RETRY_S not in sleeps
     assert (tmp_path / config.PAIRING_FILE).exists() is retained
     if retained:
         assert config.load_json(config.PAIRING_FILE)["access_token"] == "a"
@@ -976,6 +981,143 @@ def test_a_pairing_removed_or_replaced_ends_the_session_and_routing_at_once(tmp_
         assert not task.done()   # the service runs on
         daemon.stop()
         await asyncio.wait_for(task, 3)
+
+    asyncio.run(scenario())
+
+
+def test_a_pairing_replaced_while_its_vms_are_fetched_is_never_connected_with(tmp_path, monkeypatch):
+    # `musegadget pair --force` (or unpair) lands while the service looks up the old pairing's VMs: no session opens
+    # with the old owner's VM bearer; the service reads the pairing there is now.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    sessions = []
+
+    class LocalSession:
+        def __init__(self, **kwargs):
+            sessions.append(kwargs["vm_auth_token"])
+            self.registered_at = None
+            self.registered = asyncio.Event()
+            self.muse_name = None
+
+        async def run(self, stop):
+            await stop.wait()
+            return Outcome.STOPPED
+
+    def fetched(access, api):
+        if access == "synthetic-1":
+            config.save_pairing(_owner_record(2))   # meanwhile, in another process
+        return [{"vm_id": "vm", "is_default": True, "vm_auth_token": f"bearer-for-{access}", "vm_name": "vm"}], 200
+
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", fetched)
+    monkeypatch.setattr(service_module, "LinkSession", LocalSession)
+
+    async def scenario():
+        config.save_pairing(_owner_record(1))
+        daemon = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        task = asyncio.create_task(daemon.run())
+        for _ in range(500):
+            if sessions:
+                break
+            await asyncio.sleep(0.01)
+        daemon.stop()
+        await asyncio.wait_for(task, 3)
+        assert sessions == ["bearer-for-synthetic-2"]
+
+    asyncio.run(scenario())
+
+
+def test_a_pairing_replaced_while_the_old_one_s_lookup_fails_connects_without_waiting(tmp_path, monkeypatch):
+    # The old pairing's lookup answers 401 after `pair --force` saved a new one: the service doesn't refresh or back
+    # off for the old owner; it reads the new pairing at once.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    sessions, refreshed = [], []
+
+    class LocalSession:
+        def __init__(self, **kwargs):
+            sessions.append(kwargs["vm_auth_token"])
+            self.registered_at = None
+            self.registered = asyncio.Event()
+            self.muse_name = None
+
+        async def run(self, stop):
+            await stop.wait()
+            return Outcome.STOPPED
+
+    def fetched(access, api):
+        if access == "synthetic-1":
+            config.save_pairing(_owner_record(2))
+            return [], 401
+        return [{"vm_id": "vm", "is_default": True, "vm_auth_token": f"bearer-for-{access}", "vm_name": "vm"}], 200
+
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", fetched)
+    monkeypatch.setattr(service_module.muse_api, "refresh_device_token",
+                        lambda *args, **kwargs: refreshed.append(args) or (None, None))
+    monkeypatch.setattr(service_module, "LinkSession", LocalSession)
+
+    async def scenario():
+        config.save_pairing(_owner_record(1))
+        daemon = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        task = asyncio.create_task(daemon.run())
+        for _ in range(300):
+            if sessions:
+                break
+            await asyncio.sleep(0.01)
+        daemon.stop()
+        await asyncio.wait_for(task, 3)
+        assert sessions == ["bearer-for-synthetic-2"] and refreshed == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("meanwhile", ["paired again", "its tokens rotated"])
+def test_a_pairing_changed_while_its_token_refreshes_is_read_without_waiting(tmp_path, monkeypatch, meanwhile):
+    # The pairing's lookup answers 401, and another process saves a pairing during the refresh that follows (`pair
+    # --force`, or the same owner's rotation): the service reads it at once instead of waiting to retry.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    sessions = []
+
+    class LocalSession:
+        def __init__(self, **kwargs):
+            sessions.append(kwargs["vm_auth_token"])
+            self.registered_at = None
+            self.registered = asyncio.Event()
+            self.muse_name = None
+
+        async def run(self, stop):
+            await stop.wait()
+            return Outcome.STOPPED
+
+    def fetched(access, api):
+        if access == "synthetic-1":
+            return [], 401
+        return [{"vm_id": "vm", "is_default": True, "vm_auth_token": f"bearer-for-{access}", "vm_name": "vm"}], 200
+
+    def refresh(*args, **kwargs):
+        if meanwhile == "paired again":   # in another process
+            config.save_pairing(_owner_record(2))
+        else:
+            rotated = {**config.load_json(config.PAIRING_FILE), "access_token": "synthetic-2", "refresh_token": "r2"}
+            with config.owner_lock():
+                config.save_json(config.PAIRING_FILE, rotated)
+        return None, None
+
+    monkeypatch.setattr(service_module.tls, "client_context", lambda: None)
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", fetched)
+    monkeypatch.setattr(service_module.muse_api, "refresh_device_token", refresh)
+    monkeypatch.setattr(service_module, "LinkSession", LocalSession)
+
+    async def scenario():
+        config.save_pairing(_owner_record(1))
+        daemon = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        task = asyncio.create_task(daemon.run())
+        for _ in range(300):
+            if sessions:
+                break
+            await asyncio.sleep(0.01)
+        daemon.stop()
+        await asyncio.wait_for(task, 3)
+        assert sessions == ["bearer-for-synthetic-2"]
 
     asyncio.run(scenario())
 

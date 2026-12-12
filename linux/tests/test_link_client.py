@@ -1560,3 +1560,61 @@ def test_the_websocket_upgrade_uses_the_filtered_tls_context(monkeypatch):
     assert asyncio.run(scenario()) == "ws"
     assert seen["ssl"] is context
     assert seen["url"].startswith("wss://gw.example/")
+
+
+def test_a_session_whose_pairing_is_gone_sends_neither_its_bearer_nor_a_handshake():
+    # Unpaired (or paired again) after the service read the pairing: the old owner's VM bearer never goes, and a
+    # pairing gone right after the upgrade gets no Noise handshake.
+    async def scenario():
+        connects = []
+        session, _ = make_session(lambda *a: {"ok": True}, connects, owner_guard=lambda: False)
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(session.run(asyncio.Event()), 1)
+        assert connects == []
+
+        owned = [True]
+        session, vm = make_session(lambda *a: {"ok": True}, connects, owner_guard=lambda: owned[0])
+        upgrade = session._connect
+
+        async def connect(url, headers):
+            ws = await upgrade(url, headers)
+            owned[0] = False   # musegadget unpair, right then
+            return ws
+        session._connect = connect
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(session.run(asyncio.Event()), 1)
+        sent = []
+        while not vm.ws._inbox.empty():
+            sent.append(vm.ws._inbox.get_nowait())
+        assert [frame for frame in sent if frame is not None] == []
+
+    asyncio.run(scenario())
+
+
+def test_a_pairing_gone_while_the_connection_opens_sends_no_upgrade(monkeypatch):
+    # Unpaired during the TCP/TLS setup, after the session's first check: the upgrade request, which carries the
+    # bearer, never goes.
+    from websockets.asyncio.server import serve
+
+    from musegadget import link_client
+
+    async def scenario():
+        requests = []
+
+        def record(connection, request):
+            requests.append(dict(request.headers))
+
+        async with serve(lambda ws: ws.wait_closed(), "127.0.0.1", 0, process_request=record) as server:
+            port = server.sockets[0].getsockname()[1]
+            checks = []
+            session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="old-owner-bearer",
+                                  device=DEVICE, run_command=lambda *a: {"ok": True},
+                                  owner_guard=lambda: checks.append(1) or len(checks) == 1)
+            session._url = f"ws://127.0.0.1:{port}/v1/noise?vm_id=vm"
+            monkeypatch.setattr(link_client.tls, "client_context", lambda: None)
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(session.run(asyncio.Event()), 5)
+            await asyncio.sleep(0.1)
+        assert requests == []
+
+    asyncio.run(scenario())

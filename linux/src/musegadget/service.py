@@ -175,10 +175,13 @@ class Service:
             vms, status = await asyncio.to_thread(
                 muse_api.fetch_vms_with_status, pairing["access_token"], api,
             )
+            if not config.pairing_is(config.pairing_owner(pairing)):
+                continue   # removed or replaced during the lookup: read the one there is now, whatever it answered
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
-                    await self._sleep(TOKEN_RETRY_S)
+                    if config.load_json(config.PAIRING_FILE) == pairing:   # else changed meanwhile: read it now
+                        await self._sleep(TOKEN_RETRY_S)
                 elif token_rejected:
                     # Allow one immediate retry with the first refreshed token.
                     # Repeated rejection must not spin through successful refreshes.
@@ -193,7 +196,7 @@ class Service:
                 continue
 
             outcome, lasted = await self._session(vm, pairing)
-            if self._owner_gone and not self._stop.is_set():
+            if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
                 continue   # the pairing was removed or replaced: read the one there is now
             if outcome is Outcome.STOPPED:
                 return
@@ -836,9 +839,12 @@ async def _discard_line(reader, timeout_s: float = 10) -> None:
         pass
 
 
-def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None) -> None:
+def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None,
+                make_service=Service) -> None:
+    """Serve until a signal stops it, with the local socket, orphans reaped as PID 1 and a crash noted for the next
+    run to report. ``make_service`` builds the service from these arguments (a Service subclass, say)."""
     async def main() -> None:
-        service = Service(identity=identity, executor=executor, sdk_token=sdk_token)
+        service = make_service(identity=identity, executor=executor, sdk_token=sdk_token)
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, service.stop)
