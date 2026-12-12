@@ -1540,17 +1540,21 @@ install_service() {
 }
 
 # A desktop image can start with Bluetooth soft-blocked (rfkill), and BlueZ
-# can't turn it on through that. The installer is about to pair over
-# Bluetooth, so it lifts a soft block, saying so; a hard block is a switch,
-# which it leaves alone and musegadget pair reports.
+# can't turn it on through that. Just before pairing, when no Bluetooth radio
+# is on, the installer lifts that soft block, saying so. A hard block is a
+# switch: it leaves that alone, and musegadget pair reports it.
 unblock_bluetooth() {
-    local entry
+    local entry blocked=()
     for entry in "$RFKILL_DIR"/*; do
-        if [ "$(cat "$entry/type" 2>/dev/null)" = bluetooth ] && [ "$(cat "$entry/soft" 2>/dev/null)" = 1 ] &&
-            [ "$(cat "$entry/hard" 2>/dev/null)" = 0 ]; then
-            say "Turning Bluetooth on to pair: ${entry##*/} was soft-blocked (rfkill)"
-            printf '0\n' | as_root tee "$entry/soft" >/dev/null || warn "couldn't unblock Bluetooth."
-        fi
+        [ "$(cat "$entry/type" 2>/dev/null)" = bluetooth ] || continue
+        case "$(cat "$entry/soft" 2>/dev/null)$(cat "$entry/hard" 2>/dev/null)" in
+            00) return ;;   # one is on already: leave the others as they are
+            10) blocked+=("$entry") ;;
+        esac
+    done
+    for entry in "${blocked[@]}"; do
+        say "Turning Bluetooth on to pair: ${entry##*/} was soft-blocked (rfkill)"
+        printf '0\n' | as_root tee -- "$entry/soft" >/dev/null || warn "couldn't unblock Bluetooth."
     done
 }
 
@@ -1588,6 +1592,7 @@ sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pai
         say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
         return
     fi
+    unblock_bluetooth
     cat <<EOF
 
 Pair with your Muse:
@@ -1596,7 +1601,6 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
-    unblock_bluetooth
     as_root "$VENV/bin/musegadget" pair ${force:+--force} \
         || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
 }

@@ -21,38 +21,16 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
 from musegadget import __version__, config, identity, muse_api, network, tls
-from musegadget.ble_setup import Credentials, ProvisionFailed, SetupController
+from musegadget.ble_setup import BluetoothUnavailable, Credentials, ProvisionFailed, SetupController
 from musegadget.pairing import PairingSession
 
 log = logging.getLogger("musegadget")
 
 SETUP_WINDOW_S = 600
 BLE_SHUTDOWN_DELAY_S = 1.5
-RFKILL_DIR = Path("/sys/class/rfkill")
-
-
-class BluetoothUnavailable(RuntimeError):
-    """Bluetooth can't be turned on for setup; the message says why and what to do."""
-
-
-def bluetooth_block() -> str | None:
-    """What to do about an rfkill block on Bluetooth (a hard block wins), or None. Only reads sysfs."""
-    blocks = set()
-    for entry in RFKILL_DIR.glob("*"):
-        try:
-            if (entry / "type").read_text().strip() == "bluetooth":
-                blocks.update(kind for kind in ("hard", "soft") if (entry / kind).read_text().strip() == "1")
-        except OSError:
-            continue
-    if "hard" in blocks:
-        return "Bluetooth is turned off by a hardware switch (rfkill hard block): turn the switch on and pair again."
-    if blocks:
-        return "Bluetooth is turned off (rfkill soft block): run `sudo rfkill unblock bluetooth` and pair again."
-    return None
 
 
 class PairOutcome(enum.Enum):
@@ -131,7 +109,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     setup is about to open, so the caller can tell the user what to do.
     Raises ``tls.TrustStoreError`` first if the system trust store isn't
     safe to use, since pairing checks the device token with the Muse API,
-    and ``BluetoothUnavailable`` when Bluetooth is off or won't turn on.
+    and ``BluetoothUnavailable`` before ``on_open`` when Bluetooth won't turn on.
     """
     tls.client_context()
     # BleServer needs D-Bus, which only a device that pairs has to install.
@@ -144,9 +122,6 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         sdk_token = config.sdk_token()
     except ValueError as exc:
         return PairResult(PairOutcome.INVALID_SDK_TOKEN, sdk_token_problem=str(exc))
-    block = bluetooth_block()
-    if block:
-        raise BluetoothUnavailable(block)
     ident = identity.load_or_create()
     pairing = PairingSession(
         node_id=ident.setup_node_id,
@@ -181,6 +156,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     window = threading.Timer(timeout_s, server.stop)
     window.daemon = True
 
+    server.open()
     on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
     controller.start()
     window.start()

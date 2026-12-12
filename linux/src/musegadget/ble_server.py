@@ -26,6 +26,7 @@ import logging
 import signal
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 import dbus
@@ -35,7 +36,7 @@ import dbus.service
 from gi.repository import GLib
 
 from musegadget.ble_framing import CHUNK_STAGGER_S, MAX_PACKET_BYTES
-from musegadget.pair import BluetoothUnavailable, bluetooth_block
+from musegadget.ble_setup import BluetoothUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,24 @@ ADV_PATH = "/org/musegadget/advertisement0"
 # Until BlueZ reports the negotiated MTU, assume one large enough for full
 # 160-byte packets; phones running the Muse app negotiate at least that.
 _ASSUMED_MTU = MAX_PACKET_BYTES + 3
+
+RFKILL_DIR = Path("/sys/class/rfkill")
+
+
+def bluetooth_block() -> str | None:
+    """What to do about an rfkill block on Bluetooth (a hard block wins), or None. Only reads sysfs."""
+    blocks = set()
+    for entry in RFKILL_DIR.glob("*"):
+        try:
+            if (entry / "type").read_text().strip() == "bluetooth":
+                blocks.update(kind for kind in ("hard", "soft") if (entry / kind).read_text().strip() == "1")
+        except OSError:
+            continue
+    if "hard" in blocks:
+        return "Bluetooth is turned off by a hardware switch (rfkill hard block): turn the switch on and pair again."
+    if blocks:
+        return "Bluetooth is turned off (rfkill soft block): run `rfkill unblock bluetooth` as root and pair again."
+    return None
 
 
 def _find_adapter(bus: dbus.SystemBus) -> str:
@@ -236,8 +255,8 @@ class BleServer:
 
     # -- Lifecycle --------------------------------------------------------------
 
-    def run(self) -> None:
-        """Start advertising and serve until :meth:`stop`. Blocks."""
+    def open(self) -> None:
+        """Turn the adapter on, or raise ``BluetoothUnavailable`` saying why it won't."""
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bus = self._bus = dbus.SystemBus()
         self._adapter_path = _find_adapter(bus)
@@ -251,6 +270,11 @@ class BleServer:
             log.debug("BlueZ didn't power the adapter: %s", exc)
             raise BluetoothUnavailable(bluetooth_block() or "Bluetooth didn't turn on: check `rfkill list` "
                                        "and `bluetoothctl show`, then pair again.") from None
+
+    def run(self) -> None:
+        """Start advertising and serve until :meth:`stop`, after :meth:`open`. Blocks."""
+        bus = self._bus
+        adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, self._adapter_path), DBUS_PROP_IFACE)
         # The phone reads the GAP name as well as the advertised one.
         adapter.Set(ADAPTER_IFACE, "Alias", dbus.String(self._local_name))
         adapter.Set(ADAPTER_IFACE, "Pairable", dbus.Boolean(False))
