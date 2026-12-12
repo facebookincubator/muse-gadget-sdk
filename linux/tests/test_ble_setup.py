@@ -462,3 +462,18 @@ def test_a_window_the_online_checks_use_up_ends_as_a_timeout(monkeypatch):
     h.wait_for_status(TIMEOUT)
     assert "wifi_failed" not in h.statuses()
     assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_a_check_that_comes_back_online_after_the_window_ends_as_a_timeout():
+    h = Harness()
+
+    def slow_and_online():
+        h.clock.now += 121   # past the window
+        return True
+
+    h.network.is_online = slow_and_online
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status(TIMEOUT)
+    assert "wifi_connected" not in h.statuses() and h.saved == []
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]

@@ -367,11 +367,12 @@ class SetupController:
         try:
             self._pairing.extend_provisioning(generation)   # a retry gets a window of its own
             self.send_status("wifi_connecting", generation)
-            if not self._reachable(generation):
-                # Stay in provisioning so the app can retry, as the firmware does, unless the checks used up the window.
+            online = self._reachable(generation)
+            if self._end_if_out_of_time(generation):
+                return   # the checks used up the window, whatever they found
+            if not online:
+                # Stay in provisioning so the app can retry, as the firmware does.
                 log.warning("not online: provisioning can't reach Muse")
-                if self._end_if_out_of_time(generation):
-                    return
                 self._pairing.extend_provisioning(generation)
                 self.send_status("wifi_failed", generation)
                 self._watch(generation, PROVISIONING_TIMEOUT_S)
