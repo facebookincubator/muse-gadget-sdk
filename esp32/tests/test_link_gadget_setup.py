@@ -322,6 +322,8 @@ static void record(const char *what) {
 link_wifi_mode_t link_pairing_wifi_mode(void) { return mode; }
 bool link_pairing_mgcommands(void) { return true; }
 bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) { return g != 0 && session_valid && commit(); }
+/* The attempt's provisioning window renewed as it starts (on_provision(); test_link_pairing_handshake runs it). */
+bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0 && session_valid; }
 /* The id device_info offers (a new setup's, identity.h) and the one in use:
  * the stored one, as identity.c reads it. */
 static const char *identity_setup_node_id(void) { return "@NODE@"; }
@@ -441,6 +443,10 @@ static bool standalone_boot(void) {
 @STANDALONE@
     return setup_complete;
 }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {

@@ -800,7 +800,14 @@ way a phone sets Wi-Fi up. A setup that runs out of time (no `provision_v2`
 within 2 minutes of the press, no retry within 2 minutes of a failed Wi-Fi
 join, or on Home Link no press within its 60 s window) ends with an encrypted
 `pairing_confirm_timeout` and a disconnect, and the phone has to start again,
-press included. The status is sealed as the session's keys are cleared
+press included. A retry after a failed join that starts (past
+`on_provision()`'s refusals: the operation gate, attestation, a used session;
+before it writes anything) has 2 minutes of its own, as the first request has
+from when it was queued, so the idle limit never ends one in progress; a
+refused retry, or another request on a session that already set the device up
+(a persistent Link's), renews nothing. An attempt whose Wi-Fi failure comes
+after its own window ends the session the same way (`setup_fail_for_session()`). The limit's log says which ran out
+(`test_link_pairing_handshake`). The status is sealed as the session's keys are cleared
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
 

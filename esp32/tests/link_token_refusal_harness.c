@@ -211,11 +211,17 @@ static int s_ble_disconnects;
 static void ble_server_disconnect_client(void) { s_ble_disconnects++; }
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static void advance_confirm_generation_locked(void) {}
 static bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void)) {
     (void)generation; return commit();
 }
 static bool link_pairing_provisioning_session_valid(uint32_t generation) {
+    (void)generation; return true;
+}
+/* The attempt's provisioning window renewed as it starts (on_provision(); test_link_pairing_handshake runs it). */
+static bool link_pairing_extend_provisioning_deadline(uint32_t generation) {
     (void)generation; return true;
 }
 static void identity_note_paired_sdk_token(void) {}

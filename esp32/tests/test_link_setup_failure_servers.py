@@ -56,7 +56,7 @@ HARNESS = r"""
 #endif
 static const char *TAG = "t";
 #define LED_STATE_ERROR 1
-#define CONFIRM_TO_IDLE 0
+#define CONFIRM_TO_RETRY 0   /* a failed Wi-Fi join's idle limit again (app.c) */
 static char stored_api[256], stored_noise[256];
 static bool journal_open, rolled_back, wiped, rollback_fails, wipe_unrecorded;
 /* Why the Wi-Fi join failed (wifi_mgr.h), until something joins again. */
@@ -142,7 +142,11 @@ static bool config_owner_reset_recorded(void) { return s_unpair_took_part; }
 
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
+static bool link_pairing_session_committed(uint32_t g) { (void)g; return false; }
+static void confirmed_idle_end(uint32_t g) { (void)g; }   /* a session past its window (test_link_pairing_handshake) */
 static void setup_stage_set(const char *s) { (void)s; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
