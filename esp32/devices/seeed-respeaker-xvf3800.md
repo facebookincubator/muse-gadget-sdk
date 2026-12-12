@@ -112,6 +112,41 @@ small button marked **B** to the right of USB-C. **R** resets the ESP32.
 - Calls remain half duplex because this profile does not claim a verified AEC
   playback-reference route.
 
+## Wake word (hands-free)
+
+Say **"Jarvis"** and then ask your question, with no button press. The
+wake word is on by default for this board (`CONFIG_HOMEHUB_WAKE_WORD`,
+under ESP32 Device SDK in menuconfig; turn it off for push-to-talk only).
+It uses ESP-SR WakeNet with the prebuilt `wn9_jarvis_tts` model
+(`espressif/esp-sr` 2.6.1): no training, on-chip, about 291 KB. No ESP-SR
+AFE is used: the XMOS already does AEC, noise suppression, beamforming
+and AGC, so WakeNet listens directly on the 16 kHz mic stream.
+
+The model is not in the app binary. It is packed into `srmodels.bin` and
+flashed to a 1 MB `model` partition (`partitions.csv`). A full flash
+(`tools/board.sh seeed-respeaker-xvf3800 flash ...`) writes it; flashing
+only the app (`idf.py app-flash`) does not, and the device then falls back
+to push-to-talk with a log line saying the model partition is missing.
+
+The device listens only once it is paired and unmuted, the same guard as
+the button. On "Jarvis" the turn starts exactly as for a button press, and
+ends about 2 s after you stop talking, or at the 15 s cap in a noisy room.
+The wake word itself is not sent: say "Jarvis" and then your question
+without a long pause. The button still works while listening. Muting stops
+listening; unmuting resumes it.
+
+To test: flash the full image, pair, and say "Jarvis, what time is it?".
+The serial log shows `link.wake_word: wake word detected: "wn9_jarvis_tts"`
+and then the usual `link.voice: recorded ...` line, and the reply appears
+in the Muse app. If it does not trigger, check the boot log for
+`link.wake_word: wake word ready: "wn9_jarvis_tts"`; if that line is
+missing, the model partition did not flash.
+
+`wake_word_feed()` must not call `clean()` after `detect()`: with this
+model it panics in `model_clean` on the first detection. It isn't part of
+ESP-SR's documented detect loop, and the detector needs no reset between
+listens.
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -143,3 +178,7 @@ tap-to-call with tap-to-hang-up were checked. Mute during capture, the volume
 range and a long-idle reconnect were not re-checked for this change. Clean
 builds do not establish audible channel content, timing or echo cancellation,
 which remains unverified.
+
+The wake word was checked on one unit with an earlier driver for this board
+(two "Jarvis" turns fired, ended on silence and were answered, with no crash).
+It has not been re-checked on this driver yet.
