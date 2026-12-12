@@ -1540,18 +1540,20 @@ install_service() {
 }
 
 # A desktop image can start with Bluetooth soft-blocked (rfkill), and BlueZ
-# can't turn it on through that. Just before pairing, when no Bluetooth radio
-# is on, the installer lifts that soft block, saying so. A hard block is a
-# switch: it leaves that alone, and musegadget pair reports it.
+# can't turn it on through that. Just before pairing, when no Bluetooth
+# controller (an hciN switch) is on, the installer lifts that soft block,
+# saying so. A hard block is a switch: it leaves that alone, and musegadget
+# pair reports it.
 unblock_bluetooth() {
     local entry blocked=()
     for entry in "$RFKILL_DIR"/*; do
         [ "$(cat "$entry/type" 2>/dev/null)" = bluetooth ] || continue
         case "$(cat "$entry/soft" 2>/dev/null)$(cat "$entry/hard" 2>/dev/null)" in
-            00) return ;;   # one is on already: leave the others as they are
+            00) case "$(cat "$entry/name" 2>/dev/null)" in hci[0-9]*) return ;; esac ;;   # a controller is on
             10) blocked+=("$entry") ;;
         esac
     done
+    if [ "${#blocked[@]}" -eq 0 ]; then return; fi
     for entry in "${blocked[@]}"; do
         say "Turning Bluetooth on to pair: ${entry##*/} was soft-blocked (rfkill)"
         printf '0\n' | as_root tee -- "$entry/soft" >/dev/null || warn "couldn't unblock Bluetooth."
