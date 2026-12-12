@@ -42,10 +42,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
 #include "muse_lvgl_hold.h"
+#include "muse_press_order.h"
 
 static const char *TAG = "board";
 
@@ -76,7 +78,7 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_keyboard;
 static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_talk;
-static bool s_space, s_talk_down;
+static bool s_space, s_talk_down, s_talk_by_space;   /* Space held; a talk turn held, and Space's (else GO's) */
 
 static esp_err_t key_write(uint8_t reg, uint8_t value)
 {
@@ -221,7 +223,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp || esp_lv_adapter_start() != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
     return disp;
@@ -300,43 +304,108 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
+/* The TCA8418's key event queue holds 10; a draining read goes past that, so it ends on an empty read. */
+#define KEY_DRAIN_READS 16
+
 static unsigned poll_buttons(void)
 {
-    muse_gpio_button_poll(&s_talk);
+    /* The pairing prompt's showing read before the last read that found the keyboard's queue empty: a key event read
+     * later was queued after it, so its key went down after it (muse_input_press_seen_up), however many polls the
+     * queue took to drain. That is the evidence for every key, Enter and Space included: a key's release read from
+     * the queue doesn't show that its next press was queued after that read. The polls under a new showing (from the
+     * one its arming makes) read the whole queue until a read finds it empty, more reads than it holds, so a key
+     * queued before the showing never stands ahead of a fresh Enter or Space; till then (a failed read) each poll
+     * tries again. Those keys are flushed: none is reported (a held Space stays held). Escape says so too, so one read
+     * later that was queued before the prompt showed dismisses nothing, however late it's read. */
+    static uint32_t queue_empty_seq, drained_seq;
+    uint32_t seq = muse_link_prompt_seq();
+    bool drain = seq != drained_seq;
+    bool space_was = s_space;
+    static bool go_due;   /* GO's press, held back from a poll that reported Space's */
     unsigned ev = 0;
-    /* One queued key per tick preserves a rapid press/release as separate edges. */
-    if (gpio_get_level(KEY_IRQ) == 0) {
+    if (gpio_get_level(KEY_IRQ) != 0) {
+        queue_empty_seq = drained_seq = seq;
+    } else {
         uint8_t status = 0, event = 0;
         if (key_read(0x02, &status) != ESP_OK || (status & 0x08)) {
             /* Lost events must not leave a talk/reset button held forever. */
             s_space = false;
-            for (int i = 0; i < 10; ++i) {
-                if (key_read(0x04, &event) != ESP_OK || !event) break;
+            for (int i = 0; i < KEY_DRAIN_READS; ++i) {
+                if (key_read(0x04, &event) != ESP_OK) break;
+                if (!event) {
+                    queue_empty_seq = drained_seq = seq;   /* empty: anything queued from here is newer */
+                    break;
+                }
             }
             key_write(0x02, 0x1f);
-        } else if (key_read(0x04, &event) == ESP_OK) {
-            switch (event & 0x7f) {
-            case 68: s_space = (event & 0x80) != 0; break;
-            /* Arrow legends share punctuation keys; no Fn is needed in this
-             * menu-only keyboard mode. TCA8418 matrix mapping from M5Cardputer:
-             * ; = row5/col6, . = row5/col7, , = row5/col3, / = row6/col3. */
-            case 1:  if (event & 0x80) ev |= MUSE_BTN_ESCAPE; break;
-            case 57: if (event & 0x80) ev |= MUSE_BTN_UP; break;
-            case 58: if (event & 0x80) ev |= MUSE_BTN_DOWN; break;
-            case 54: if (event & 0x80) ev |= MUSE_BTN_LEFT; break;
-            case 64: if (event & 0x80) ev |= MUSE_BTN_RIGHT; break;
-            case 67: if (event & 0x80) ev |= MUSE_BTN_ENTER; break;
-            default: break;
-            }
-            if (!event) key_write(0x02, 0x01);
         } else {
-            s_space = false;
+            /* One queued key per tick preserves a rapid press/release as separate edges; a draining poll reads until
+             * the queue is empty. */
+            for (int i = 0; i < (drain ? KEY_DRAIN_READS : 1); ++i) {
+                if (key_read(0x04, &event) != ESP_OK) {
+                    s_space = false;
+                    break;
+                }
+                bool was_space = s_space;
+                unsigned key = 0;
+                switch (event & 0x7f) {
+                case 68: s_space = (event & 0x80) != 0; break;
+                /* Arrow legends share punctuation keys; no Fn is needed in this
+                 * menu-only keyboard mode. TCA8418 matrix mapping from M5Cardputer:
+                 * ; = row5/col6, . = row5/col7, , = row5/col3, / = row6/col3. */
+                case 1:  key = MUSE_BTN_ESCAPE; break;
+                case 57: key = MUSE_BTN_UP; break;
+                case 58: key = MUSE_BTN_DOWN; break;
+                case 54: key = MUSE_BTN_LEFT; break;
+                case 64: key = MUSE_BTN_RIGHT; break;
+                case 67: key = MUSE_BTN_ENTER; break;
+                default: break;
+                }
+                if ((event & 0x80) && !drain) {
+                    ev |= key;
+                }
+                bool prompt_key = (event & 0x80) && (key == MUSE_BTN_ENTER || key == MUSE_BTN_ESCAPE);
+                if (prompt_key || (s_space && !was_space)) {
+                    muse_input_press_seen_up(queue_empty_seq);   /* Enter confirms, Escape dismisses; Space talks */
+                    muse_input_press_seen_for(prompt_key ? key : MUSE_BTN_TALK_PRESS);
+                }
+                if (!event) {
+                    queue_empty_seq = drained_seq = seq;
+                    key_write(0x02, 0x01);
+                    break;
+                }
+            }
         }
     }
-    bool talk = s_talk.pressed || s_space;
-    ev |= talk != s_talk_down ?
-        (talk ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE) : 0;
-    s_talk_down = talk;
+    /* GO and Space both talk. A poll reports one talk press, counted from its own key's evidence: in a poll that
+     * reports Space's press, GO's waits for the next poll and comes then, from GO's own last read up (s_talk.up_seq,
+     * untouched while it is held). */
+    bool space_press = s_space && !space_was;
+    unsigned go_edges = muse_gpio_button_poll(&s_talk);
+    if (go_edges & MUSE_BTN_TALK_RELEASE) {
+        go_due = false;
+    } else if (go_edges & MUSE_BTN_TALK_PRESS) {
+        go_due = true;
+    }
+    bool go_press = go_due && !space_press;
+    if (go_press && !(go_edges & MUSE_BTN_TALK_PRESS)) {
+        muse_input_press_seen_up(s_talk.up_seq);   /* a press Space's held back: up at its own last read up */
+    }
+    muse_input_press_seen_for(go_press ? MUSE_BTN_TALK_PRESS : 0);   /* the talk key's own evidence, or no one's */
+    if (go_press) {
+        go_due = false;
+    }
+    /* A press of one while the other holds talk hands talk to it: the held press is let go first, in this poll, so
+     * the new press counts from its own key's evidence and a hold never hides it. The turn is then the new press's:
+     * its release ends it, and the other key's, still held, ends nothing. */
+    if (go_press || space_press) {
+        ev |= s_talk_down ? MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_PRESS;
+        s_talk_down = true;
+        s_talk_by_space = space_press;
+    } else if (s_talk_down && !(s_talk_by_space ? s_space : s_talk.pressed)) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        s_talk_down = false;
+    }
     return ev;
 }
 

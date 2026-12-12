@@ -124,12 +124,13 @@ static RefreshWindow refresh_window(const uint8_t *shown, const uint8_t *next, i
     return window;
 }
 
-static void sticky_present(bool force_clean)
+static void sticky_present(bool force_clean, void (*whole_refresh)(void))
 {
     if (!s_settling.ready()) {
         // Match the original full-buffer FAST path and cleanup cadence when
         // optional retained state is unavailable, including duplicate calls.
         bool clean = force_clean || ++s_fast_count >= 30;
+        if (clean) whole_refresh();
         s_panel->setCustomLUT(false);
         s_panel->displayBuffer(clean ? EInkDisplay::FULL_REFRESH : EInkDisplay::FAST_REFRESH);
         if (clean) s_fast_count = 0;
@@ -163,6 +164,7 @@ static void sticky_present(bool force_clean)
     if (!clean && !window.full) {
         s_panel->displayWindow(window.x, window.y, window.w, window.h, turn_off);
     } else {
+        if (clean) whole_refresh();
         s_panel->displayBuffer(clean ? EInkDisplay::FULL_REFRESH : EInkDisplay::FAST_REFRESH, turn_off);
     }
     if (!clean) s_settling.advance();

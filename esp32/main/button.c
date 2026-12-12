@@ -21,11 +21,13 @@
 #include "mg_ble.h"
 #include "mg_press_src.h"
 #endif
+#include "link_pairing.h"
 #include "muse_bootguard.h"
 #include "stack_monitor.h"
 
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -51,7 +53,18 @@ static button_cb s_short_press_cb = NULL;
 static button_cb s_double_press_cb = NULL;
 static button_cb s_long_press_cb = NULL;
 static button_claim_cb s_confirm_claim = NULL;
-static int64_t s_pressed_after_us;   // the reported short press began after this
+static uint32_t s_press_up_seq;   // the reported short press's last up poll (link_pairing_confirm_seq)
+static TaskHandle_t s_task;
+static volatile bool s_read_now;   // a prompt armed and couldn't read the button: the next read, at once, is its
+// The button's reads, one at a time (s_read_lock): the task's polls, and one as a prompt arms (button_read_now). Where
+// it was last read up: Link's prompt armings (link_pairing_confirm_seq) and the update prompt's showings
+// (muse_local_press_seq), each read before that read.
+static SemaphoreHandle_t s_read_lock;
+static uint32_t s_up_seq;
+static bool s_seen_up;   // a read since the task's last one found the button up (an arming's, button_read_now)
+#if !CONFIG_MUSE_ENABLED
+static uint32_t s_update_up;
+#endif
 #if CONFIG_HOMEHUB_VOICE
 static volatile button_press_cb s_press_cb = NULL;
 
@@ -64,12 +77,17 @@ void button_set_confirm(button_claim_cb confirm) {
     s_confirm_claim = confirm;
 }
 
-int64_t button_pressed_after_us(void) {
-    return s_pressed_after_us;
+uint32_t button_press_up_seq(void) {
+    return s_press_up_seq;
 }
 
 void button_set_reader(button_read_cb read) {
     s_read = read;
+}
+
+// The wait between reads: POLL_MS, or less when a prompt arms and couldn't read the button itself (button_read_now).
+static void read_wait(void) {
+    if (!s_read_now) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(POLL_MS));
 }
 
 static bool read_button(bool *pressed) {
@@ -78,15 +96,52 @@ static bool read_button(bool *pressed) {
     return true;
 }
 
+// One read of the button (s_read_lock held), with the prompts' counts read before it: up, it was seen up after them.
+// False: it couldn't be read, which is neither up nor down. A read that worked is the button's read for Link's arming
+// of that count (link_pairing_button_read), up or down.
+static bool read_sample(bool *pressed) {
+    uint32_t seq = link_pairing_confirm_seq();
+#if !CONFIG_MUSE_ENABLED
+    uint32_t update_seq = muse_local_press_seq();
+#endif
+    if (!read_button(pressed)) return false;
+    if (!*pressed) {
+        s_up_seq = seq;
+        s_seen_up = true;
+#if !CONFIG_MUSE_ENABLED
+        s_update_up = update_seq;
+#endif
+    }
+    link_pairing_button_read(seq);
+    return true;
+}
+
+bool button_read_now(void) {
+    if (!s_task || !s_read_lock) return true;   // no polls yet: the task's first read comes after this arming
+    if (xSemaphoreTake(s_read_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+        bool pressed = true;
+        bool read = read_sample(&pressed);   // its edges are the task's, at its next poll
+        xSemaphoreGive(s_read_lock);
+        if (read) return true;
+    }
+    s_read_now = true;   // a read under way holds it, or this one failed: the task reads again at once
+    xTaskNotifyGive(s_task);
+    return false;
+}
+
+// The update prompt's showings: its order check takes no press seen up only before a read under them.
+static void sample_now(void) {
+    (void)button_read_now();
+}
+
 static void button_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
     bool was_pressed = false;
     int64_t press_start = 0;
-    int64_t up_at = 0;          // the last poll that saw the button up
-    int64_t press_after = 0;    // ... before the current press
+    uint32_t press_up = 0;      // s_up_seq before the current press
     bool fired = false;
 #if !CONFIG_MUSE_ENABLED
-    bool update_press = false;   // this press confirmed an update: it does nothing else
+    bool update_press = false;   // this press was the update prompt's: it does nothing else
 #endif
     bool boot_press = false;
     int click_count = 0;
@@ -96,38 +151,55 @@ static void button_task(void *arg) {
 #endif
 
     while (1) {
-        int64_t now = esp_timer_get_time();
+        s_read_now = false;
         bool pressed = was_pressed;
-        if (!read_button(&pressed)) {
+        xSemaphoreTake(s_read_lock, portMAX_DELAY);
+        bool read = read_sample(&pressed);
+        uint32_t up_seq = s_up_seq;
+#if !CONFIG_MUSE_ENABLED
+        uint32_t update_up = s_update_up;
+#endif
+        bool seen_up = read && s_seen_up;
+        if (read) s_seen_up = false;
+        xSemaphoreGive(s_read_lock);
+        if (pressed && was_pressed && seen_up) {
+            // An arming's read found the button up between two polls that read it down: the press held at the last
+            // poll ended there and this is a new one. This poll is its release; the next, at once, its press.
+            pressed = false;
+            s_read_now = true;
+        }
+        if (!read) {
             // No edge: drop any click or hold in progress.
             fired = true;
             click_count = 0;
-            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            read_wait();
             continue;
         }
 
 #if !CONFIG_MUSE_ENABLED
         // While an update over Bluetooth asks for its press (the light's confirm pattern, muse_local_press.h), a
         // press of the button itself (never an injected one) confirms it, and that press does nothing else (no tap,
-        // hold, re-setup confirm or setup reset). A press at any other time never counts. Muse boards: muse_input.c.
+        // hold, re-setup confirm or setup reset). A press at any other time never counts, nor one whose button was
+        // last seen up before the prompt was on show: that press is the prompt's too, and does nothing.
+        // Muse boards: muse_input.c.
         if (pressed && !was_pressed && muse_local_press_prompting()
-            && muse_local_press_note("a press of the button on the update prompt")) {
+            && (muse_local_press_note("a press of the button on the update prompt", update_up)
+                || muse_local_press_on_show())) {
             update_press = true;
         }
         if (update_press) {
             if (!pressed) {
                 update_press = false;
-                up_at = now;
             }
             was_pressed = pressed;
             stack_monitor_poll(&stack);
-            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            read_wait();
             continue;
         }
 #endif
         if (pressed && !was_pressed) {
             press_start = esp_timer_get_time();
-            press_after = up_at;
+            press_up = up_seq;
             fired = false;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && !CONFIG_MUSE_ENABLED
             // The gadget's own key, the button's real edge (never an injected one), opens a client's start_mic for
@@ -162,12 +234,15 @@ static void button_task(void *arg) {
         } else if (!pressed && was_pressed && !fired) {
             int64_t held_ms = (esp_timer_get_time() - press_start) / 1000;
             if (held_ms >= 50 && held_ms <= SHORT_PRESS_MAX_MS) {
-                if (click_count++ == 0) s_pressed_after_us = press_after;
+                // A click waiting for its double whose button was last seen up before a prompt armed, while this
+                // one's was seen up after: it was the prompt's and counts toward nothing, so this is a first click.
+                if (click_count > 0 && press_up != s_press_up_seq) click_count = 0;
+                if (click_count++ == 0) s_press_up_seq = press_up;
                 last_release = esp_timer_get_time();
             }
         }
 
-        if (pressed && !was_pressed && !fired && s_confirm_claim && s_confirm_claim()) {
+        if (pressed && !was_pressed && !fired && s_confirm_claim && s_confirm_claim(press_up)) {
             // The setup prompt's press (one press confirms): no tap, double tap or 5 s hold for it.
             fired = true;
             click_count = 0;
@@ -187,10 +262,9 @@ static void button_task(void *arg) {
             }
         }
 
-        if (!pressed) up_at = now;
         was_pressed = pressed;
         stack_monitor_poll(&stack);
-        vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+        read_wait();
     }
 }
 
@@ -233,12 +307,16 @@ void button_safe_entry_watch(void) {
 
 bool button_init(button_cb on_short_press, button_cb on_double_press,
                  button_cb on_long_press) {
+    link_pairing_set_arm_hook(button_read_now);      // a prompt's arming reads the button at once
+    muse_local_press_set_sampler(sample_now);        // and the update prompt's showings
     s_short_press_cb = on_short_press;
     s_double_press_cb = on_double_press;
     s_long_press_cb = on_long_press;
 
+    static StaticSemaphore_t read_lock;
+    s_read_lock = xSemaphoreCreateMutexStatic(&read_lock);
     if (s_read) {
-        xTaskCreate(button_task, "btn", 4096, NULL, 2, NULL);
+        xTaskCreate(button_task, "btn", 4096, NULL, 2, &s_task);
         ESP_LOGI(TAG, "button ready (tap=retry wifi, 2x=rescan, hold %ds=reset setup)",
                  LONG_PRESS_MS / 1000);
         return true;
@@ -250,7 +328,7 @@ bool button_init(button_cb on_short_press, button_cb on_double_press,
         return false;
     }
 
-    xTaskCreate(button_task, "btn", 4096, NULL, 2, NULL);
+    xTaskCreate(button_task, "btn", 4096, NULL, 2, &s_task);
     ESP_LOGI(TAG, "button ready (GPIO %d: tap=retry wifi, 2x=rescan, hold %ds=reset setup)",
              BTN_GPIO, LONG_PRESS_MS / 1000);
     return true;

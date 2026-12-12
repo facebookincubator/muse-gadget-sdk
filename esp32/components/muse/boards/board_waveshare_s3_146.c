@@ -58,6 +58,8 @@
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_ui.h"
 #include "muse_input.h"
+#include "muse_touch_cache.h"
+#include "muse_lcd_touch_report.h"
 #include "muse_touch.h"
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
@@ -84,7 +86,7 @@ static const char *TAG = "board";
  * LVGL's task on first touch, so the SPD2010 is polled like the Watcher's. */
 
 #define TP_LIFT_MS 40      /* touch reads empty this long before the finger counts as lifted */
-#define TP_POLL_MS 10      /* between touch polls while a finger is down */
+#define TP_POLL_MS 10      /* between touch polls while a finger is down or not yet lifted */
 #define TP_IDLE_POLL_MS 20 /* and while not */
 
 #define TCA9554_ADDR 0x20
@@ -132,7 +134,7 @@ static int s_mic_gain_q8 = 256;
 static TaskHandle_t s_tp_task;
 static portMUX_TYPE s_tp_lock = portMUX_INITIALIZER_UNLOCKED;
 static esp_lcd_touch_point_data_t s_tp_point;
-static bool s_tp_down;
+static muse_touch_cache_t s_tp_cache;
 static bool s_paused;
 
 /* The SPD2010 needs update windows that start and end on 4-column boundaries. */
@@ -165,31 +167,29 @@ static void poll_touch(void *arg)
 {
     esp_lcd_touch_handle_t tp = arg;
     esp_lcd_touch_point_data_t p;
-    int64_t last_us = 0;
     for (;;) {
         if (s_paused) {
             taskENTER_CRITICAL(&s_tp_lock);
-            s_tp_down = false;
+            muse_touch_cache_pause(&s_tp_cache);
             taskEXIT_CRITICAL(&s_tp_lock);
-            last_us = 0;
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
+        uint32_t seq = muse_link_prompt_seq();   /* before the read: no finger in it, none after this showing */
         uint8_t n = 0;
-        if (esp_lcd_touch_read_data(tp) == ESP_OK) {
-            esp_lcd_touch_get_data(tp, &p, &n, 1);
-        }
+        /* A status with the touch firmware not yet running (after the panel's power-up) is no read at all; one with
+         * nothing to report is a read with no finger (muse_lcd_touch_report.h). */
+        bool ok = muse_lcd_touch_fetch(tp, &p, &n, 1) == MUSE_LCD_REPORT_NEW;
         int64_t now = esp_timer_get_time();
         taskENTER_CRITICAL(&s_tp_lock);
         if (n) {
             s_tp_point = p;
-            last_us = now;
-        } else if (last_us && now - last_us >= TP_LIFT_MS * 1000) {
-            last_us = 0;
         }
-        s_tp_down = last_us != 0;
+        muse_touch_cache_poll(&s_tp_cache, ok, n, now, TP_LIFT_MS, seq);
+        bool held = muse_touch_cache_held(&s_tp_cache);   /* its lift needs polls close together */
         taskEXIT_CRITICAL(&s_tp_lock);
-        vTaskDelay(pdMS_TO_TICKS(last_us ? TP_POLL_MS : TP_IDLE_POLL_MS));
+        /* Sooner when a prompt arms and the last poll was before it (tp_read). */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(held ? TP_POLL_MS : TP_IDLE_POLL_MS));
     }
 }
 
@@ -201,8 +201,23 @@ static esp_err_t tp_read(esp_lcd_touch_handle_t tp, esp_lcd_touch_point_data_t *
     (void)ctx;
     taskENTER_CRITICAL(&s_tp_lock);
     points[0] = s_tp_point;
-    *count = s_tp_down;
+    *count = s_tp_cache.down;
+    uint32_t up_seq = s_tp_cache.up_seq, read_seq = s_tp_cache.read_seq;
+    lv_indev_t *indev = lv_indev_active();   /* LVGL's read of this panel, or NULL (the arming's) */
+    bool lost = s_tp_cache.lost && indev;
+    if (lost) {
+        s_tp_cache.lost = false;
+    }
     taskEXIT_CRITICAL(&s_tp_lock);
+    if (lost) {
+        lv_indev_wait_release(indev);   /* ended by failed polls: no click */
+    }
+    /* The last poll's, not a read now: it counts as up only after the showing read before that poll, and the touch
+     * counts as read under a showing only once a poll under it has worked (the keys don't wait for it). */
+    muse_input_touch_cached(up_seq, read_seq);
+    if (read_seq != muse_link_prompt_seq() && s_tp_task) {
+        xTaskNotifyGive(s_tp_task);   /* a showing since: the panel read now, by its poller */
+    }
     return ESP_OK;
 }
 
@@ -532,11 +547,12 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 static unsigned poll_buttons(void)
 {
-    unsigned ev = muse_gpio_button_poll(&s_boot);
+    unsigned boot = muse_input_press_seen_for(muse_gpio_button_poll(&s_boot));   /* each key's press its own */
+    unsigned ev = 0, face = 0;
     /* PWR is the power button: it sleeps and wakes the screen, never talks. */
     unsigned pwr = muse_gpio_button_poll(&s_pwr);
-    ev |= (pwr & MUSE_BTN_TALK_PRESS ? MUSE_BTN_POWER_PRESS : 0) |
-          (pwr & MUSE_BTN_TALK_RELEASE ? MUSE_BTN_POWER_RELEASE : 0);
+    ev |= muse_input_press_seen_for((pwr & MUSE_BTN_TALK_PRESS ? MUSE_BTN_POWER_PRESS : 0) |
+                                    (pwr & MUSE_BTN_TALK_RELEASE ? MUSE_BTN_POWER_RELEASE : 0));
 
     static bool tp_down = false;          /* finger currently on screen */
     static bool tp_talking = false;       /* hold threshold reached */
@@ -561,7 +577,7 @@ static unsigned poll_buttons(void)
     } else if (!pressed && tp_down) {
         /* Release: end the talk if one started. */
         if (tp_talking && tp_own) {
-            ev |= MUSE_BTN_TALK_RELEASE;
+            face |= MUSE_BTN_TALK_RELEASE;
         } else if (tp_talking) {
             muse_input_touch_talk(false);   /* the injected hold's release, the way it went in */
         }
@@ -579,7 +595,7 @@ static unsigned poll_buttons(void)
             tp_own = tp_real && muse_touch_real();
             if (tp_own) {
                 tp_talking = true;
-                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold, not an edge: never confirms pairing */
+                face |= MUSE_BTN_TALK_PRESS;
             } else if (muse_input_talk_ok(false)) {
                 tp_talking = true;
                 muse_input_touch_talk(true);
@@ -587,6 +603,36 @@ static unsigned poll_buttons(void)
                 tp_on_face = false;   /* a release image: an injected hold never talks */
             }
         }
+    }
+    /* BOOT and the face's hold both talk, one turn: a press of either hands the turn to it (talk_input lets the held
+     * press go first), and only the one that holds the turn ends it, so the other, let go, ends nothing. */
+    static enum { TALK_NOBODY, TALK_BOOT, TALK_FACE } talk_by;
+    if ((boot & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_BOOT) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    if ((face & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_FACE) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    /* One talk press a poll, each from its own evidence: BOOT's press in the poll that reports the face's hold comes
+     * at the next poll, from BOOT's own last read up (s_boot.up_seq, untouched while it is held), and takes the turn
+     * then. */
+    static bool boot_due;
+    if (boot & MUSE_BTN_TALK_RELEASE) {
+        boot_due = false;
+    }
+    if (face & MUSE_BTN_TALK_PRESS) {
+        ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
+        talk_by = TALK_FACE;
+        boot_due = boot_due || (boot & MUSE_BTN_TALK_PRESS);
+    } else if ((boot & MUSE_BTN_TALK_PRESS) || boot_due) {
+        if (!(boot & MUSE_BTN_TALK_PRESS)) {
+            muse_input_press_seen_up(s_boot.up_seq);   /* held back a poll: up at its own last read up */
+        }
+        ev |= MUSE_BTN_TALK_PRESS;
+        talk_by = TALK_BOOT;
+        boot_due = false;
     }
     return ev;
 }

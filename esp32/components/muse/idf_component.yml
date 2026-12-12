@@ -152,10 +152,15 @@ dependencies:
     version: "^2.1.1"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"guition_jc3248w535\", \"waveshare_s3_lcd349\"]"
+  # The C6 2.06's touch read takes the panel's handle from esp_lvgl_port's input device context (board file).
+  espressif/esp_lvgl_port:
+    version: ">=2.9.0,<2.10.0"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"waveshare_c6_206\""
   espressif/esp_lcd_touch:
     version: "^1.2.0"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} == \"waveshare_s3_185c\""
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_s3_185c\", \"m5stack_core2\", \"m5stack_cores3\", \"m5stack_cores3lite\", \"m5stack_stackchan\", \"waveshare_c6_206\", \"espressif_box_3\"]"
   espressif/esp_lcd_st77916:
     version: "2.0.2"
     rules:

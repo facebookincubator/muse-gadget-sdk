@@ -25,6 +25,8 @@
 #include <string.h>
 
 #include "button.h"
+#include "link_pairing.h"
+#include "muse_local_press.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -43,9 +45,13 @@ static const char *TAG = "link.matrix";
 typedef uint8_t frame_t[SIZE][SIZE / 8];
 
 static esp_lcd_panel_handle_t s_panel;
-static SemaphoreHandle_t s_lock;    // s_frame and s_image
+static SemaphoreHandle_t s_lock;    // s_frame, s_image, s_picture and s_restore
 static frame_t s_frame;
+static frame_t s_picture;           // the image, kept while the setup prompt has the matrix
 static bool s_image;                // showing an image, not the status
+static bool s_restore;              // s_picture isn't on the matrix yet: matrix_task puts it there, each frame until
+                                    // it goes out, once no prompt has the matrix
+static atomic_bool s_update_shown;  // the update's prompt has its "!" on the matrix (muse_local_press_set_shown)
 static atomic_int s_state = LED_STATE_BOOT;
 static unsigned s_draw_failures;
 
@@ -142,24 +148,99 @@ static void draw_status(frame_t f, led_state_t state, unsigned phase) {
     }
 }
 
-static void show(void) {
+// A flashing arrow into a tray: an update asks for its press. The setup prompt's is the "!" (draw_status).
+static void draw_update(frame_t f, unsigned phase) {
+    memset(f, 0, sizeof(frame_t));
+    if (!(phase & 1)) return;
+    block(f, 7, 2, 2, 5);                                         // the shaft
+    for (int i = 0; i < 4; i++) block(f, 4 + i, 7 + i, 8 - 2 * i, 1);   // the head, narrowing down
+    block(f, 2, 13, 12, 1);                                       // the tray
+    block(f, 2, 11, 1, 2);
+    block(f, 13, 11, 1, 2);
+}
+
+// True if the frame went to the matrix.
+static bool show(void) {
     esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, 0, 0, SIZE, SIZE, s_frame);
     if (err == ESP_OK) {
         s_draw_failures = 0;
     } else if (s_draw_failures++ % 50 == 0) {
         ESP_LOGW(TAG, "matrix draw failed: %s", esp_err_to_name(err));
     }
+    return err == ESP_OK;
+}
+
+// The update's prompt comes on the matrix (shown): a new showing for the prompt asking now, once per prompt and again
+// after anything took the matrix from it, so a press counts only if its key was seen up after its arrow lit.
+static void update_cue(bool shown) {
+    static bool was;
+    static uint32_t gen;
+    uint32_t now = muse_local_press_prompt_gen();
+    if (shown && (!was || now != gen)) muse_local_press_light_shown(now);
+    gen = now;
+    was = shown;
+    atomic_store(&s_update_shown, shown);
+}
+
+static bool update_shown(void) {
+    return atomic_load(&s_update_shown);
 }
 
 static void matrix_task(void *arg) {
     (void)arg;
+    bool prompt_was = false;
+    bool presented = false;   // the setup prompt is on show: a frame with its "!" lit went out, and none failed since
+    // Which prompt the matrix shows (setup_cue: the "!"; update_cue_on: the arrow), never both: one whose picture is up
+    // keeps the matrix until it's over, and the other waits behind it, unshown (a press under one's picture is never
+    // the other's), until it gets the matrix, a new showing from its first lit frame. Both at once: the update's, as
+    // the Muse UI's card.
+    bool setup_cue = false, update_cue_on = false;
     for (unsigned phase = 0;; phase++) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (!s_image) {
-            draw_status(s_frame, (led_state_t)atomic_load(&s_state), phase);
-            show();
+        // Link's setup prompt, and an update over Bluetooth asking for its confirm press, have the matrix while they
+        // wait for the press, over an image or a status that came in meanwhile, and take it once a frame with their
+        // picture lit is on the matrix.
+        led_state_t state = (led_state_t)atomic_load(&s_state);
+        bool setup = state == LED_STATE_PAIRING_CONFIRM_REQUIRED || link_pairing_confirmation_armed();
+        bool prompting = muse_local_press_prompting();
+        bool prompt = setup || prompting;
+        if (!(setup_cue && setup) && !(update_cue_on && prompting)) {
+            update_cue_on = prompting;
+            setup_cue = setup && !prompting;
         }
+        bool lit = false, failed = false;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (prompt) {
+            if (update_cue_on) {
+                draw_update(s_frame, phase);
+            } else {
+                draw_status(s_frame, LED_STATE_PAIRING_CONFIRM_REQUIRED, phase);
+            }
+            failed = !show();
+            lit = !failed && (phase & 1);
+        } else if (!s_image) {
+            draw_status(s_frame, state, phase);
+            show();
+        } else if (prompt_was || s_restore) {
+            memcpy(s_frame, s_picture, sizeof(s_frame));   // the prompt is over, or an image held for it: the image
+            s_restore = !show();
+        }
+        prompt_was = prompt;
         xSemaphoreGive(s_lock);
+        // A prompt frame that failed to go out may leave the matrix dark (the off step still on it): neither prompt
+        // is on show until a frame with its picture lit goes out again, a new showing then.
+        if (presented && (failed || !setup_cue)) {
+            if (setup) link_pairing_prompt_hidden();
+            presented = false;
+        }
+        if (lit && setup_cue) {
+            link_pairing_prompt_presented();
+            presented = true;
+        }
+        if (!update_cue_on || failed) {
+            update_cue(false);
+        } else if (lit) {
+            update_cue(true);
+        }
         vTaskDelay(pdMS_TO_TICKS(FRAME_MS));
     }
 }
@@ -167,6 +248,10 @@ static void matrix_task(void *arg) {
 // ---- led_status.h --------------------------------------------------------------
 
 bool led_status_init(void) {
+    // A setup press counts once the "!" is lit, an update's once its arrow is (matrix_task). Set first: a matrix that
+    // fails to start never lights them, so no press confirms either.
+    link_pairing_set_late_prompt();
+    muse_local_press_set_shown(update_shown);
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return false;
     esp_err_t err = matrix_start(&s_panel);
@@ -217,14 +302,14 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (!s_image) {
         s_image = true;
-        memset(s_frame, 0, sizeof(s_frame));
+        memset(s_picture, 0, sizeof(s_picture));
     }
     for (int r = 0; r < h; r++) {
         for (int i = 0; i < w; i++, src += 2) {
             unsigned px = (unsigned)src[0] << 8 | src[1];
             unsigned red = (px >> 11) * 255 / 31, green = (px >> 5 & 63) * 255 / 63,
                      blue = (px & 31) * 255 / 31;
-            uint8_t *byte = &s_frame[y + r][(x + i) / 8], bit = (uint8_t)(0x80 >> ((x + i) % 8));
+            uint8_t *byte = &s_picture[y + r][(x + i) / 8], bit = (uint8_t)(0x80 >> ((x + i) % 8));
             if ((77 * red + 150 * green + 29 * blue) >> 8 >= 128) {
                 *byte |= bit;
             } else {
@@ -232,7 +317,15 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
             }
         }
     }
-    show();
+    // Shown at once, unless a prompt has the matrix: then by matrix_task once no prompt has it, however briefly the
+    // prompt was up, and again each frame while it fails to go out.
+    if (atomic_load(&s_state) != LED_STATE_PAIRING_CONFIRM_REQUIRED && !link_pairing_confirmation_armed()
+        && !muse_local_press_prompting()) {
+        memcpy(s_frame, s_picture, sizeof(s_frame));
+        s_restore = !show();
+    } else {
+        s_restore = true;
+    }
     xSemaphoreGive(s_lock);
     return true;
 }
@@ -245,5 +338,6 @@ void led_status_show_animation(void) {
     if (!s_panel) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_image = false;    // the matrix task draws the status again
+    s_restore = false;
     xSemaphoreGive(s_lock);
 }

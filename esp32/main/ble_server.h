@@ -196,8 +196,14 @@ void ble_server_send_chunked(const char *data);
 bool ble_server_send_encrypted_json(const char *json, uint32_t generation);
 
 // Disconnect the BLE client after a delay (ms), giving time for any
-// pending status notification to be sent before the link drops.
+// pending status notification to be sent before the link drops. It drops
+// the link up as it's asked: a phone that connects meanwhile keeps its link.
+// One drop per link: asks while it's on the way add nothing, and its first
+// delay stands.
 void ble_server_delayed_disconnect(uint32_t ms);
+// From another task: ends the pairing session generation, if it is still the current one, and drops the link that
+// carried it ms later (never a phone that connected since). False: it wasn't current, nothing done.
+bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms);
 
 // Diagnostic: fully shut down the BLE controller so it stops contending
 // for the shared radio. After this call, BLE cannot be brought back up

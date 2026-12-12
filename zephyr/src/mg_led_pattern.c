@@ -86,6 +86,16 @@ const struct mg_led_pattern *mg_led_capture_pattern(void)
 	return &pat_capture;
 }
 
+const struct mg_led_pattern *mg_led_setup_prompt_pattern(void)
+{
+	return &pat_pending;
+}
+
+const struct mg_led_pattern *mg_led_update_prompt_pattern(void)
+{
+	return &pat_update_prompt;
+}
+
 const struct mg_led_pattern *mg_led_pick(const struct mg_led_inputs *in)
 {
 	const struct mg_led_pattern *p;

@@ -43,6 +43,8 @@ class WatcherControls(unittest.TestCase):
         # The real talk button too: whether a delayed wheel press can confirm pairing is decided there.
         talk_start = source.index("/* Talk button: push-to-talk")
         talk = source[talk_start:source.index("\n/* Keyboard menus", talk_start)]
+        confirm_start = source.index("static bool talk_confirm_press(void)")
+        talk = source[confirm_start:source.index("\n}\n", confirm_start) + 3] + talk
         harness = out / "controls.c"
         harness.write_text(r'''#include <assert.h>
 #include <stdint.h>
@@ -300,18 +302,19 @@ __attribute__((unused)) static bool muse_passcode_locked_at_press(void) { return
 enum { MUSE_PASS_WHY_TALK };
 static void muse_passcode_request_keypad(int why) { (void)why; }
 /* `confirm`: the next press confirms; `armed`: a pairing prompt waits for a press. */
-static uint32_t s_down_seq;   /* the input loop's: the prompt's showing at this poll's press */
+static uint32_t s_up_seq;     /* the input loop's: the showing this poll's press was last seen up at */
 static uint32_t seq;          /* the prompt's showings (muse_link_prompt_seq) */
 static uint32_t muse_link_prompt_seq(void) { return seq; }
-/* muse_link.c's rule: a press that went down before the prompt showed is the prompt's, and confirms nothing. */
-static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) {
-    (void)released_us;
-    if (armed && down_seq != seq) return true;
+/* muse_link.c's rule: a press seen up only before the prompt showed is the prompt's, and confirms nothing. */
+static bool muse_link_confirm_press(uint32_t up_seq) {
+    if (armed && up_seq != seq) return true;
     bool c = confirm || armed;
     confirm = armed = false;
     confirmations += c;
     return c;
 }
+static bool s_up_touch;   /* a wheel press: never a touch's */
+static bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; return muse_link_confirm_press(up_seq); }
 static bool muse_state_asleep(void) { return asleep; }
 static void muse_state_poke(void) {}
 typedef enum { MUSE_MODE_IDLE = 1, MUSE_MODE_ERROR = 5 } muse_mode_t;
@@ -338,13 +341,12 @@ enum { MUSE_MENU_SELECT };
 static bool muse_menu_is_open(void) { return false; }
 static void muse_menu_key(int key) { (void)key; }
 static bool s_talk_down;
-static int64_t s_talk_released_us;
 ''' + talk + r'''
 #if CONFIG_MUSE_WATCHER_CAMERA
 static void watcher_camera_preview_toggle(void) { cameras++; }
 #endif
 ''' + watcher + r'''
-static void input(unsigned ev, uint32_t now) { tick = now; s_down_seq = muse_link_prompt_seq(); watcher_buttons(ev); }
+static void input(unsigned ev, uint32_t now) { tick = now; s_up_seq = muse_link_prompt_seq(); watcher_buttons(ev); }
 static void routing(void) {
     muse_review_init();
     input(1, 100); input(2, 200); input(0, 600);

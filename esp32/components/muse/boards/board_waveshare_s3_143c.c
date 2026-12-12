@@ -79,6 +79,7 @@ static const char *TAG = "board";
 #define I2C_SCL GPIO_NUM_48
 #define TOUCH_ADDR 0x15
 #define TOUCH_RST GPIO_NUM_16
+#define TOUCH_REG_NO_AUTO_SLEEP 0xFE   /* else the CST820 stops answering I2C when idle */
 
 #define I2S_MCLK GPIO_NUM_38
 #define I2S_BCLK GPIO_NUM_39
@@ -98,12 +99,21 @@ static const char *TAG = "board";
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_touch;
+static bool s_touch_awake_due;   /* the no-auto-sleep write failed: tried again after the next read that works */
 static esp_lcd_panel_handle_t s_panel;
 static esp_lcd_panel_io_handle_t s_io;
 static lv_indev_t *s_touch_indev;
 static muse_gpio_button_t s_boot;
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cali = NULL;
+
+/* Keep the CST820 answering while idle, as the StopWatch does with the same controller: asleep, it doesn't answer
+ * until a finger wakes it, so the read before a tap fails and the first tap after a prompt shows can't confirm it. */
+static void touch_keep_awake(void)
+{
+    const uint8_t cmd[2] = { TOUCH_REG_NO_AUTO_SLEEP, 0x01 };
+    s_touch_awake_due = i2c_master_transmit(s_touch, cmd, sizeof(cmd), TOUCH_I2C_TIMEOUT_MS) != ESP_OK;
+}
 
 /* Waveshare's SH8601 init table (1.43C BSP). */
 static const sh8601_lcd_init_cmd_t lcd_init_cmds[] = {
@@ -152,6 +162,10 @@ static esp_err_t init(void)
     vTaskDelay(pdMS_TO_TICKS(200));
     ESP_RETURN_ON_ERROR(gpio_set_level(TOUCH_RST, 1), TAG, "touch rst high");
     vTaskDelay(pdMS_TO_TICKS(200));
+    touch_keep_awake();
+    if (s_touch_awake_due) {
+        ESP_LOGW(TAG, "touch not answering: keeping it awake after its next read");
+    }
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_boot, GPIO_NUM_0), TAG, "boot button");
     /* BOOT is held at flashing time; don't count a held button as a press. */
@@ -279,25 +293,35 @@ static lv_display_t *display_start(lv_indev_t **touch)
 }
 
 /* Vendor touch protocol: register 0x02 holds the finger count and event,
- * register 0x03 the coordinates. Event 0x01 means released. */
-static bool get_coords(uint16_t *x, uint16_t *y)
+ * register 0x03 the coordinates. Event 0x01 means released. 1 with a finger,
+ * 0 with none, -1 when the panel couldn't be read. */
+static int get_coords(uint16_t *x, uint16_t *y)
 {
     uint8_t reg = 0x02;
     uint8_t hdr[2] = { 0, 0 };
     if (i2c_master_transmit_receive(s_touch, &reg, 1, hdr, sizeof(hdr), TOUCH_I2C_TIMEOUT_MS) != ESP_OK) {
-        return false;
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order */
+        return -1;
+    }
+    if (s_touch_awake_due) {
+        touch_keep_awake();
+    }
+    if (hdr[0] > 1) {
+        muse_input_touch_unread();   /* more than the CST820's one point: a corrupt frame, a read that failed */
+        return -1;
     }
     if (hdr[0] == 0 || (hdr[1] >> 6) == 0x01) {
-        return false;
+        return 0;
     }
     reg = 0x03;
     uint8_t pos[4] = { 0, 0, 0, 0 };
     if (i2c_master_transmit_receive(s_touch, &reg, 1, pos, sizeof(pos), TOUCH_I2C_TIMEOUT_MS) != ESP_OK) {
-        return false;
+        muse_input_touch_unread();
+        return -1;
     }
     *x = (uint16_t)(((uint16_t)(pos[0] & 0x0f) << 8) | pos[1]);
     *y = (uint16_t)(((uint16_t)(pos[2] & 0x0f) << 8) | pos[3]);
-    return true;
+    return 1;
 }
 
 /* Both axes mirrored; a raw reading past the panel's edge clamps to the
@@ -307,17 +331,37 @@ static int mirror_axis(uint16_t raw)
     return raw >= LCD_RES ? 0 : LCD_RES - 1 - raw;
 }
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
+/* A failed read keeps the press (no release, so no click on a held control). */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int failed;
     uint16_t tx = 0, ty = 0;
-    if (get_coords(&tx, &ty)) {
-        data->point.x = mirror_axis(tx);
-        data->point.y = mirror_axis(ty);
-        data->state = LV_INDEV_STATE_PRESSED;
+    int read = get_coords(&tx, &ty);
+    if (read < 0) {
+        if (down && ++failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && read > 0) {
+        failed = 0;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
     } else {
-        data->state = LV_INDEV_STATE_RELEASED;
+        failed = 0;
+        gone = false;
+        down = read > 0;
+        if (down) {
+            point.x = mirror_axis(tx);
+            point.y = mirror_axis(ty);
+        }
     }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static bool display_lock(int timeout_ms)
@@ -447,7 +491,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 static unsigned poll_buttons(void)
 {
-    unsigned ev = muse_gpio_button_poll(&s_boot);
+    unsigned boot = muse_gpio_button_poll(&s_boot), ev = 0, face = 0;
 
     static bool tp_down = false;
     static bool tp_talking = false;
@@ -470,7 +514,7 @@ static unsigned poll_buttons(void)
         tp_real = muse_touch_real();
     } else if (!pressed && tp_down) {
         if (tp_talking && tp_own) {
-            ev |= MUSE_BTN_TALK_RELEASE;
+            face |= MUSE_BTN_TALK_RELEASE;
         } else if (tp_talking) {
             muse_input_touch_talk(false);   /* the injected hold's release, the way it went in */
         }
@@ -487,7 +531,7 @@ static unsigned poll_buttons(void)
             tp_own = tp_real && muse_touch_real();
             if (tp_own) {
                 tp_talking = true;
-                ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold, not an edge: never confirms pairing */
+                face |= MUSE_BTN_TALK_PRESS;
             } else if (muse_input_talk_ok(false)) {
                 tp_talking = true;
                 muse_input_touch_talk(true);
@@ -495,6 +539,36 @@ static unsigned poll_buttons(void)
                 tp_on_face = false;   /* a release image: an injected hold never talks */
             }
         }
+    }
+    /* BOOT and the face's hold both talk, one turn: a press of either hands the turn to it (talk_input lets the held
+     * press go first), and only the one that holds the turn ends it, so the other, let go, ends nothing. */
+    static enum { TALK_NOBODY, TALK_BOOT, TALK_FACE } talk_by;
+    if ((boot & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_BOOT) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    if ((face & MUSE_BTN_TALK_RELEASE) && talk_by == TALK_FACE) {
+        ev |= MUSE_BTN_TALK_RELEASE;
+        talk_by = TALK_NOBODY;
+    }
+    /* One talk press a poll, each from its own evidence: BOOT's press in the poll that reports the face's hold comes
+     * at the next poll, from BOOT's own last read up (s_boot.up_seq, untouched while it is held), and takes the turn
+     * then. */
+    static bool boot_due;
+    if (boot & MUSE_BTN_TALK_RELEASE) {
+        boot_due = false;
+    }
+    if (face & MUSE_BTN_TALK_PRESS) {
+        ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_HELD;   /* a hold: pairing counts it from its touch-down */
+        talk_by = TALK_FACE;
+        boot_due = boot_due || (boot & MUSE_BTN_TALK_PRESS);
+    } else if ((boot & MUSE_BTN_TALK_PRESS) || boot_due) {
+        if (!(boot & MUSE_BTN_TALK_PRESS)) {
+            muse_input_press_seen_up(s_boot.up_seq);   /* held back a poll: up at its own last read up */
+        }
+        ev |= MUSE_BTN_TALK_PRESS;
+        talk_by = TALK_BOOT;
+        boot_due = false;
     }
     return ev;
 }

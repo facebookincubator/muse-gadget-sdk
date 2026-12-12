@@ -25,6 +25,7 @@
 #include "sdkconfig.h"   /* the ops table's layout depends on it: the same in every file */
 #endif
 
+#include "muse_press_order.h"
 #include "muse_wifi.h"
 
 typedef struct network_proxy_config network_proxy_config_t;
@@ -100,16 +101,23 @@ typedef struct {
      * *auth says how to authenticate there; it is set even when this fails. */
     bool (*hatch_vm)(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                      char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
-    /* A press that began after pressed_after_us (esp_timer's clock). true: Link
-     * used it (a pairing waits for a press, which confirms it if it began after
-     * the prompt). talk_key: the talk key's press, which never confirms a
+    /* A press whose control was seen up while Link's prompt arming confirm_seq
+     * (confirm_seq() as read then) was the one armed. true: Link used it (a
+     * pairing waits for a press, which confirms it if that arming is still the
+     * current one). talk_key: the talk key's press, which never confirms a
      * re-setup outside setup mode (it dismisses the prompt); else a confirm key
      * or the prompt's on-screen Confirm. */
-    bool (*talk_press)(int64_t pressed_after_us, bool talk_key);
+    bool (*talk_press)(uint32_t confirm_seq, bool talk_key);
+    /* Link's prompt armings, counted (link_pairing_confirm_seq): any task, no lock. */
+    uint32_t (*confirm_seq)(void);
+    /* The setup session waiting now has been confirmed by a press (link_pairing_session_confirmed). */
+    bool (*session_confirmed)(void);
     /* Not now: the back gesture (a swipe, Escape) ends the pairing prompt, a
      * first setup's or a re-setup's (the phone can start it again). A tap
-     * elsewhere on the screen does nothing. */
-    void (*confirm_dismiss)(void);
+     * elsewhere on the screen does nothing. confirm_seq: Link's arming the
+     * showing it was seen under follows (as talk_press's), so it ends only
+     * that prompt, never one a takeover armed since. true if it ended it. */
+    bool (*confirm_dismiss)(uint32_t confirm_seq);
     void (*reset_setup)(void);                    /* forget Link setup and reboot */
     /* Requests to the VM on Link's own Noise session, for boards without PSRAM for their own. */
     bool (*req_ready)(void);                      /* the session is up */
@@ -176,42 +184,78 @@ bool muse_link_sdk_token_changed(void);
 bool muse_link_sdk_token_fp(unsigned *len, char hex[MUSE_LINK_FP_HEX]);
 bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
                         char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
-/* A talk-key press, now; true: Link used it. On a Muse Gadget one press
- * confirms a first setup if it went down after the prompt showed (down_seq,
- * muse_link_prompt_seq); on a set-up gadget the talk key
- * never confirms a re-setup outside setup mode: its press dismisses the
- * prompt (no talk turn). Home Link counts only one that began after its
- * prompt. released_us is when the key was last let go (esp_timer's clock), or
- * 0 if the caller doesn't track it; muse_link_talk_press() passes 0. With a
- * prompt up, a press on a sleeping screen (any of these) only wakes it. */
-bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq);
-bool muse_link_talk_press(void);
-/* The pairing prompt's showings, counted: bumped as each prompt arms, when it
- * first shows on the screen (a UI that draws it: muse_link_prompt_shown), else
- * as the state becomes MUSE_LINK_CONFIRM. A press records it as it goes down
- * (down_seq): one that went down before the prompt now up armed, an edge in
- * the moment before its first frame included, confirms nothing and does
- * nothing else but wake a dark screen (ordering, not time). */
-uint32_t muse_link_prompt_seq(void);
+/* A talk-key press; true: Link used it. up_seq is the prompt's showing
+ * (muse_link_prompt_seq) read before the press's key or touch was last seen up
+ * (its last up sample before the press): one press confirms a first setup only
+ * if that showing is the one armed now, so a press already down, debouncing or
+ * reported late when the prompt armed confirms nothing. On a set-up gadget the
+ * talk key never confirms a re-setup outside setup mode: its press dismisses
+ * the prompt (no talk turn). With a prompt up, a press on a sleeping screen
+ * (any of these) only wakes it. While Muse's state is off its prompt
+ * (MUSE_LINK_CONFIRM) no press of any kind confirms a pairing Link still
+ * waits on: nothing orders it after a showing. */
+bool muse_link_confirm_press(uint32_t up_seq);
+bool muse_link_talk_press(uint32_t up_seq);
+/* muse_link_prompt_seq(), the pairing prompt's showings, counted: bumped as
+ * each prompt arms, when it first shows on the screen (a UI that draws it:
+ * muse_link_prompt_shown), else as the state becomes MUSE_LINK_CONFIRM, and
+ * again whenever Link arms a new prompt under it (a takeover's) or another
+ * prompt takes the screen (muse_link_showing_new). A press source reads it
+ * before each sample of its key; a press counts only if its key was seen up
+ * after the showing now armed (ordering, not time). Declared in
+ * muse_press_order.h, for the key drivers. */
+/* The prompt now up is armed (on show, and the keys read under its showing). */
 bool muse_link_prompt_armed(void);
+/* From muse_input.c: the keys have been read under showing seq (muse_input_prompt_armed); an arming of that showing or
+ * an earlier one under way takes the keys' presses from now on. The touch's read under it does the same for the
+ * touch's presses (muse_link_prompt_touch_read: muse_input_touch_sample, a showing with no touch panel), so a touch
+ * panel that fails or sleeps never holds a key's press back, and a poll of the keys under way never holds a tap. */
+void muse_link_prompt_read(uint32_t seq);
+void muse_link_prompt_touch_read(uint32_t seq);
 /* Once, before any prompt: a screen draws the prompt (muse_ui.c, the e-paper UI); each prompt
- * then arms at its first showing, which the UI reports. */
+ * then arms at its first showing, which the UI reports once the frame that shows it is on the
+ * panel. */
 void muse_link_set_prompt_ui(void);
 void muse_link_prompt_shown(void);
+/* Another prompt (the update's card, muse_ui.c) is on show as of the showing this returns: it counts showings with
+ * this prompt's, so a press seen up only before it is older, and this prompt, which it replaces on the screen, arms
+ * again at its own next showing. */
+uint32_t muse_link_showing_new(void);
+/* Another prompt with no screen of its own comes on show beside this one (the e-paper UI's update prompt,
+ * muse_local_press_set_showing): a new showing for it, the keys read under it before this returns; this prompt stays
+ * armed (a key seen up after the new showing was seen up after its own too). */
+uint32_t muse_link_showing_add(void);
+/* The prompt is armed (or its arming's reads are under way) and still the one Link waits on (a takeover's new prompt
+ * disarms it, to arm at its own showing): false asks the UI for a frame to show it. */
+bool muse_link_prompt_current(void);
 /* The prompt is up but not on show (the passkey replaced it on its card,
  * another view covers it, the screen went dark): disarmed, so no press
  * confirms it until it shows again, and a press that went down while it was
  * hidden never does (it arms again with a new showing). */
 void muse_link_prompt_hidden(void);
-/* A confirm key's press (Enter, a second key) or a tap on the prompt's
- * Confirm disc, now: confirms a first setup or a re-setup. */
-bool muse_link_confirm_key_press(void);
-/* Not now (muse_link_ops_t.confirm_dismiss): the back gesture; true if a
- * pairing prompt was up and is ended. */
-bool muse_link_confirm_dismiss(void);
+/* A confirm key's press (Enter, a second key): confirms a first setup or a
+ * re-setup, if up_seq (as for muse_link_confirm_press) is the showing armed
+ * now. */
+bool muse_link_confirm_key_press(uint32_t up_seq);
+/* A touch's press, as muse_link_confirm_key_press (a tap on the prompt's Confirm, the e-paper UI's whole screen) or,
+ * with talk_key, as muse_link_confirm_press (a touch talk press). up_seq is the showing read before the touch's last
+ * read with no finger (muse_input_touch_press_seq): it counts once the touch has been read under the showing armed
+ * now, never waiting for the keys' read. */
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq);
+/* A back key's press (Escape on a keyboard) with the showing read before its key was last seen up (up_seq, as for
+ * muse_link_confirm_key_press): true if a pairing prompt was up and takes it. It dismisses the prompt (*dismissed)
+ * only if its key was seen up after the prompt now up was on show; one from before, or on a dark screen (woken),
+ * does nothing else. */
+bool muse_link_confirm_dismiss_key(uint32_t up_seq, bool *dismissed);
+/* The back gesture (a swipe) on a touch board, as muse_link_confirm_dismiss_key with the showing read before its
+ * touch was last read with no finger (muse_input_touch_press_seq): it dismisses only once the touch has been read under
+ * the prompt now up and its finger went down after that. */
+bool muse_link_confirm_dismiss_touch(uint32_t up_seq, bool *dismissed);
 /* The bench's confirmation (>pair.confirm, the auto-confirm): a press, as
- * the talk key's. */
-bool muse_link_bench_confirm(void);
+ * the talk key's. True if Link took it; *confirmed (may be NULL): it
+ * confirmed the setup, not only took the press (the prompt not on show yet,
+ * a dark screen it woke, a re-setup it dismissed). */
+bool muse_link_bench_confirm(bool *confirmed);
 void muse_link_reset_setup(void);
 /* The first saved network, owned by Link. Return false when Link hasn't registered. */
 bool muse_link_wifi_get(char *ssid, char *pass);

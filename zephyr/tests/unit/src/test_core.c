@@ -605,7 +605,7 @@ ZTEST(core, test_capture_sample_rate)
  * link drops: no "talk up" can follow it, so the next turn is whole. */
 ZTEST(core, test_injected_press_ends_with_link)
 {
-	mg_core_button_ev(true, k_uptime_get(), false, true); /* injected, no release follows */
+	mg_core_button_ev(true, k_uptime_get(), false, true, 0); /* injected, no release follows */
 	k_sleep(K_MSEC(CONFIG_MG_HOLD_MS + 50)); /* held: its button_down goes out */
 	zassert_equal(fake_nnotes, 1);
 	zassert_equal(fake_notes[0].data[1], mg_gesture_button_down);
@@ -627,13 +627,19 @@ ZTEST(core, test_update_press_then_talk)
 	fake_reset();
 	fake_board_prompt_presses = 1;
 	mg_led_set(MG_LED_UPDATE_PROMPT, true); /* the update cue shows */
-	mg_core_button_ev(true, k_uptime_get(), true, false); /* queued before the prompt */
+	mg_core_button_ev(true, k_uptime_get(), true, false, 0); /* queued before the prompt */
 	zassert_equal(fake_board_prompt_presses, 1, "an old press doesn't answer the prompt");
-	mg_core_button_ev(false, k_uptime_get(), true, false);
+	mg_core_button_ev(false, k_uptime_get(), true, false, 0);
 	fake_reset();
-	mg_core_button_ev(true, k_uptime_get(), true, true); /* the prompt's press */
+	/* A real press with no up evidence (mg_core_button(), scripted) never
+	 * answers it: it is a talk press. */
+	mg_core_button(true);
+	zassert_equal(fake_board_prompt_presses, 1, "a press with no up evidence answered it");
+	mg_core_button(false);
+	fake_reset();
+	mg_core_button_ev(true, k_uptime_get(), true, true, 1); /* the prompt's press */
 	zassert_equal(fake_board_prompt_presses, 0, "it answered the prompt");
-	mg_core_button_ev(false, k_uptime_get(), true, true); /* and its release */
+	mg_core_button_ev(false, k_uptime_get(), true, true, 1); /* and its release */
 	zassert_equal(fake_nnotes, 0, "no gesture, no turn");
 	talk();
 	zassert_equal(fake_nnotes, 2, "the next turn is whole");
@@ -644,9 +650,9 @@ ZTEST(core, test_update_press_then_talk)
 	fake_board_prompt_presses = 1;
 	mg_led_set(MG_LED_PAIR_PENDING, true);
 	fake_reset();
-	mg_core_button_ev(true, k_uptime_get(), true, true);
+	mg_core_button_ev(true, k_uptime_get(), true, true, 1);
 	zassert_equal(fake_board_prompt_presses, 1, "no update press under another cue");
-	mg_core_button_ev(false, k_uptime_get(), true, true);
+	mg_core_button_ev(false, k_uptime_get(), true, true, 1);
 	mg_led_set(MG_LED_PAIR_PENDING, false);
 	mg_led_set(MG_LED_UPDATE_PROMPT, false);
 	fake_board_prompt_presses = 0;

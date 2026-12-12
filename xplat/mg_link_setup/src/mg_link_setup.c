@@ -67,7 +67,7 @@ enum phase {
 #define F_CONNECTED  0x01u
 #define F_ARMED      0x02u /* confirm_required went out: the press confirms */
 #define F_PT_BLOCKED 0x04u /* plaintext ignored after pairing_ready (until disconnect) */
-#define F_PRESS      0x08u /* a press waits for the next poll */
+#define F_PRESS      0x08u /* a press of this showing waits for the next poll */
 #define F_DISC       0x10u /* a disconnect is due at disc_at */
 #define F_DEADLINE   0x20u /* the phase deadline runs */
 #define F_RESETUP    0x40u /* this session sets up a gadget that is set up (no ota_url; may_prompt()) */
@@ -359,6 +359,7 @@ static void set_deadline(mgls_t *s, uint32_t ms)
 {
 	s->deadline = s->now + ms;
 	s->flags |= F_DEADLINE;
+	s->dismissed = 0;
 }
 
 #if MGLS_ENABLE_WIFI
@@ -410,8 +411,9 @@ typedef char mgls_check_hold[(MGLS_RX_CAP >= 3 * RX_MSG_MAX / 4 + 1 + MGLS_JSON_
 #endif
 
 /* Forgets the session's keys and phase (link_pairing.c reset_locked()). takeover: a valid new hello on the prompt's
- * own connection takes over the prompt that is up: it stays up (no session_ended, a press made meanwhile kept for the
- * new session). Otherwise a prompt that is up ends with it, in any phase (session_ended). */
+ * own connection takes over the prompt that is up: it stays up (no session_ended), but a press waiting for the old
+ * session goes (only a press after the new session's confirm_required confirms it). Otherwise a prompt that is up
+ * ends with it, in any phase (session_ended). */
 static void wipe_session(mgls_t *s, bool takeover)
 {
 	bool active = (s->phase != PH_IDLE && s->phase != PH_DONE) || (s->flags & F_SHOWN) != 0;
@@ -434,7 +436,8 @@ static void wipe_session(mgls_t *s, bool takeover)
 	s->wifi_op = WIFI_OP_NONE; /* a late report or scan result of this session never reaches the next */
 #endif
 	s->phase = PH_IDLE;
-	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | (keep ? 0u : (F_PRESS | F_SHOWN)));
+	s->flags &= (uint8_t)~(F_ARMED | F_DEADLINE | F_RESETUP | F_PRESS | (keep ? 0u : F_SHOWN));
+	s->dismissed = 0;
 	if (active && !keep) {
 		event(s, MGLS_EV_SESSION_ENDED);
 	}
@@ -462,6 +465,24 @@ static void disconnect_later(mgls_t *s, uint32_t ms, uint8_t gen)
 	s->flags |= F_DISC;
 }
 
+/* The link drops MGLS_TIMEOUT_FLUSH_MS from now at the latest (an earlier drop stands). */
+static void disconnect_by_hold(mgls_t *s, uint8_t gen)
+{
+	if (!(s->flags & F_DISC) || due(s->disc_at, s->now + MGLS_TIMEOUT_FLUSH_MS)) {
+		disconnect_later(s, MGLS_TIMEOUT_FLUSH_MS, gen);
+	}
+}
+
+/* What is queued goes, unsent (its counter stays spent: the phone never reads a later record of this session). */
+static void drop_tx(mgls_t *s)
+{
+	if (s->ws != NULL && s->ws->tx_kind != TXK_NONE) {
+		s->ws->tx_kind = TXK_NONE;
+		s->ws->tx_after = AFTER_NONE;
+		mglsc_wipe(s->ws->tx, sizeof(s->ws->tx));
+	}
+}
+
 /* ---- Sending ------------------------------------------------------------- */
 
 static void arm(mgls_t *s)
@@ -469,7 +490,10 @@ static void arm(mgls_t *s)
 	if (s->phase != PH_CONFIRM_REQUIRED || !(s->flags & F_CONNECTED)) {
 		return;
 	}
-	s->flags &= (uint8_t)~F_DEADLINE; /* no timer on the prompt: a press, a dismiss or the phone ends it */
+	/* A new showing, a takeover's too: only a key seen up from now on confirms it. 0 means none, so the count skips
+	 * it; it comes back to a value only after 2^32 showings, each a hello and its client_finished, which no gadget
+	 * reaches. */
+	s->showing = s->showing == UINT32_MAX ? 1 : s->showing + 1;
 	if (s->flags & F_SHOWN) {
 		s->flags |= F_ARMED; /* a takeover's: the prompt never left the screen */
 		LOG(s, "prompt taken over");
@@ -501,9 +525,17 @@ static void finish_after(mgls_t *s, uint8_t after, bool ok)
 	}
 	switch (after) {
 	case AFTER_ARM:
+		if (ok && (s->phase != PH_CONFIRM_REQUIRED || ((s->flags & F_DEADLINE) && due(s->now, s->deadline)))) {
+			/* The stack held it back past its end: a dismiss (its deadline is now), the hello's deadline (a
+			 * takeover's own) or the session already gone. It is never armed; a due deadline stays, so
+			 * check_timers(), next in this poll, ends the prompt as a dismissed one. */
+			break;
+		}
 		if (ok) {
 			/* It went out during this call, after its poll's time: armed by the next mgls_poll() (the mark
-			 * stays while nothing else is queued), at that poll's time. */
+			 * stays while nothing else is queued), at that poll's time. The phase deadline (the hello's, a
+			 * takeover's own) ran until now: no timer on the prompt, a press, a dismiss or the phone ends it. */
+			s->flags &= (uint8_t)~F_DEADLINE;
 			s->ws->tx_after = AFTER_ARM;
 		} else {
 			disconnect_later(s, 0, s->gen);
@@ -1046,7 +1078,11 @@ static enum status handle_hello(mgls_t *s, const char *base)
 	}
 	/* Every hello starts over (on the prompt's connection it takes the prompt over). A set-up gadget takes it too
 	 * (contract 7). From here a failure (keygen, random, the key agreement, the transcript) ends the session and any
-	 * prompt it took over (reset_session(): session_ended, no press kept). */
+	 * prompt it took over (reset_session(): session_ended, no press kept). A hello on a takeover whose own hello
+	 * hasn't armed the prompt yet keeps that takeover's deadline: hellos never hold the prompt unarmed past it. */
+	bool unarmed_takeover = (s->flags & F_SHOWN) && (s->flags & F_DEADLINE) && s->phase == PH_WAIT_FINISHED;
+	uint32_t takeover_deadline = s->deadline;
+
 	advance_gen(s);
 	wipe_session(s, true);
 #if defined(MGLS_TEST_HOOKS)
@@ -1101,6 +1137,9 @@ static enum status handle_hello(mgls_t *s, const char *base)
 	ws->tx_ctr = 0;
 	s->phase = PH_WAIT_FINISHED;
 	set_deadline(s, MGLS_CLIENT_FINISHED_MS);
+	if (unarmed_takeover) {
+		s->deadline = takeover_deadline;
+	}
 	s->flags |= F_PT_BLOCKED;
 	if (s->cfg->set_up(s->cfg->ctx)) {
 		s->flags |= F_RESETUP;
@@ -1173,9 +1212,9 @@ static void handle_client_finished(mgls_t *s, const char *base)
 	}
 	advance_gen(s);
 	s->phase = PH_CONFIRM_REQUIRED;
-	s->flags &= (uint8_t)~F_DEADLINE; /* the prompt has no timer */
 	/* The prompt goes out before the press is armed (at the next poll, finish_after()), so an early press
-	 * can't make pairing_confirmed overtake it. */
+	 * can't make pairing_confirmed overtake it. The hello's deadline (a takeover's own) stays until it has gone
+	 * out: one the stack holds back past it ends there, as a dismissed prompt does. */
 	(void)send_status(s, ST_CONFIRM_REQUIRED, s->gen, AFTER_ARM);
 }
 
@@ -2046,6 +2085,25 @@ static void process_rx(mgls_t *s)
 
 /* ---- Timeouts ------------------------------------------------------------ */
 
+#if MGLS_ENABLE_WIFI
+/* The Wi-Fi step's end came in time and only waits, for wifi_step() or for TX (its wifi_failed, a failed commit's
+ * error_storage): at the deadline it gets the step's window once more (check_timers()), once. */
+static bool wifi_end_waits(const mgls_t *s)
+{
+	return (s->phase == PH_WIFI || s->phase == PH_PROVISIONING) && s->ws != NULL &&
+	       (s->ws->wifi_pending & WIFI_P_END) != 0 && !(s->ws->wifi_pending & WIFI_P_LATE);
+}
+
+/* A report of the Wi-Fi step in before this poll is handled before the deadline is (mgls_poll(), wifi_step()), so a
+ * deadline passed meanwhile doesn't lose it: an end that waits (above), or wifi_connected alone while nothing is held
+ * back (what a session holds back at its deadline is cut). */
+static bool wifi_report_first(const mgls_t *s)
+{
+	return wifi_end_waits(s) || (s->phase == PH_WIFI && s->ws != NULL && s->ws->tx_kind == TXK_NONE &&
+				     (s->ws->wifi_pending & WIFI_P_CONNECTED) != 0);
+}
+#endif
+
 static void check_timers(mgls_t *s)
 {
 	if ((s->flags & F_DISC) && due(s->now, s->disc_at)) {
@@ -2062,6 +2120,14 @@ static void check_timers(mgls_t *s)
 		/* ble_server_disconnect_pairing_session(): only if that session is
 		 * still the current one. */
 		if (s->disc_gen == 0 || s->disc_gen == s->gen) {
+			if ((s->flags & F_DEADLINE) && s->dismissed) {
+				/* A dismissed prompt whose last message the stack never took in MGLS_TIMEOUT_FLUSH_MS:
+				 * it ends here. */
+				event(s, MGLS_EV_CONFIRM_TIMEOUT);
+			}
+			if ((s->flags & F_CONNECTED) && s->cfg->disconnect) {
+				drop_tx(s); /* nothing more goes out on the link it drops */
+			}
 			if (s->disc_gen != 0) {
 				reset_session(s);
 			}
@@ -2074,10 +2140,18 @@ static void check_timers(mgls_t *s)
 	if (!(s->flags & F_DEADLINE) || !due(s->now, s->deadline)) {
 		return;
 	}
+	if (s->dismissed && s->ws != NULL && s->ws->tx_kind != TXK_NONE &&
+	    (s->phase == PH_CONFIRM_REQUIRED || s->phase == PH_READY || s->phase == PH_PROVISIONING ||
+	     (s->flags & F_SHOWN))) {
+		/* Dismissed while a message is still held back (a takeover's confirm_required): it goes out first, in
+		 * order, and the sealed status after it (the phone reads records in order, none skipped); the stack
+		 * gets MGLS_TIMEOUT_FLUSH_MS for both, then the link drops. Never armed meanwhile (finish_after). */
+		disconnect_by_hold(s, s->gen);
+		return;
+	}
 	s->flags &= (uint8_t)~F_DEADLINE;
 #if MGLS_ENABLE_WIFI
-	if ((s->phase == PH_WIFI || s->phase == PH_PROVISIONING) && s->ws != NULL &&
-	    (s->ws->wifi_pending & WIFI_P_END) != 0 && !(s->ws->wifi_pending & WIFI_P_LATE)) {
+	if (wifi_end_waits(s)) {
 		/* The join's end came in time and only waits for TX (wifi_step() ran first), or what it sent does (its
 		 * wifi_failed, a failed commit's error_storage): the step's window once more for it to go out, never past
 		 * MGLS_PROVISIONING_MS after the tries' end, then the session ends as below. */
@@ -2104,18 +2178,38 @@ static void check_timers(mgls_t *s)
 #endif
 		event(s, MGLS_EV_CONFIRM_TIMEOUT);
 		if (s->ws != NULL && s->ws->tx_kind == TXK_NONE) {
+			bool held;
+
 			(void)send_status(s, ST_CONFIRM_TIMEOUT, s->gen, AFTER_DISC100);
+			held = s->ws != NULL && s->ws->tx_kind != TXK_NONE;
 			/* The record is sealed: the session can go now. The
 			 * disconnect belongs to the next gen, so a new hello in
 			 * the meantime keeps its connection. */
 			reset_session(s);
+			if (held) {
+				/* The stack holds the status itself back: MGLS_TIMEOUT_FLUSH_MS for it, then the link
+				 * drops. */
+				disconnect_by_hold(s, s->gen);
+			}
 			s->disc_gen = s->gen;
 		} else {
+			/* Its last message is still held back (no buffer): it goes with the session, unsent (a phone
+			 * never reads a confirm_required after its prompt ended), and the link drops now, before another
+			 * connection could take the core. */
+			if (s->ws != NULL) {
+				s->ws->tx_kind = TXK_NONE;
+				s->ws->tx_after = AFTER_NONE;
+				mglsc_wipe(s->ws->tx, sizeof(s->ws->tx));
+			}
 			reset_session(s);
-			disconnect_later(s, 0, 0);
+			if ((s->flags & F_CONNECTED) && s->cfg->disconnect) {
+				LOG(s, "disconnecting");
+				s->cfg->disconnect(s->cfg->ctx);
+			}
 		}
 	} else if (s->phase != PH_IDLE) {
 		LOG(s, "session timed out");
+		drop_tx(s); /* its pairing_ready still held back goes with it */
 		clear_session(s);
 	}
 }
@@ -2336,6 +2430,15 @@ void mgls_poll(mgls_t *s, uint32_t now_ms)
 	bool arm_due = ws != NULL && ws->tx_kind == TXK_NONE && ws->tx_after == AFTER_ARM;
 
 	s->now = now_ms;
+	if ((s->flags & F_DEADLINE) && !s->dismissed && due(s->now, s->deadline)
+#if MGLS_ENABLE_WIFI
+	    && !wifi_report_first(s)
+#endif
+	) {
+		/* The session timed out before this poll: what it still holds back goes with it, before a buffer that
+		 * freed since could take its last fragment. */
+		check_timers(s);
+	}
 	tx_pump(s);
 #if MGLS_ENABLE_WIFI
 	/* A write that came in during the step is taken before the step's end: opened and answered busy, or, one that
@@ -2364,8 +2467,9 @@ void mgls_poll(mgls_t *s, uint32_t now_ms)
 	if (ws != NULL && ws->tx_kind != TXK_NONE && !(s->flags & F_DEADLINE) &&
 	    due(s->now, ws->tx_at + MGLS_PROVISIONING_MS)) {
 		/* A message still without a buffer MGLS_PROVISIONING_MS after it was queued, with no phase deadline left
-		 * to end it (auth_ok after the commit, a timeout's status after its session ended): given up as failed, so
-		 * a record ends its session and drops the link (finish_after()); a commit that succeeded stays. */
+		 * to end it (auth_ok after the commit, or one queued while the prompt is up; a timeout's status drops the
+		 * link at MGLS_TIMEOUT_FLUSH_MS first): given up as failed, so a record ends its session and drops the link
+		 * (finish_after()); a commit that succeeded stays. */
 		uint8_t after = ws->tx_after;
 
 		LOG(s, "TX timed out");
@@ -2383,8 +2487,8 @@ void mgls_poll(mgls_t *s, uint32_t now_ms)
 		if (s->phase == PH_CONFIRM_REQUIRED && (s->flags & F_ARMED) && (s->flags & F_CONNECTED)) {
 			s->flags &= (uint8_t)~F_PRESS;
 			confirm(s);
-		} else if (!(s->flags & F_SHOWN)) {
-			s->flags &= (uint8_t)~F_PRESS; /* nothing to confirm; while a takeover's hello runs it waits */
+		} else {
+			s->flags &= (uint8_t)~F_PRESS; /* nothing to confirm */
 		}
 	}
 	ws = s->ws;
@@ -2412,9 +2516,21 @@ bool mgls_idle(const mgls_t *s)
 			      (ws->rx_state == RXS_IDLE || ws->rx_state == RXS_ASSEMBLING));
 }
 
-enum mgls_press mgls_press(mgls_t *s)
+uint32_t mgls_prompt_seq(const mgls_t *s)
 {
-	return mgls_press_key(s, MGLS_KEY_TALK);
+	return s->phase == PH_CONFIRM_REQUIRED && (s->flags & F_ARMED) ? s->showing : 0;
+}
+
+enum mgls_press mgls_press(mgls_t *s, uint32_t up_seq)
+{
+	return mgls_press_key(s, MGLS_KEY_TALK, up_seq);
+}
+
+/* A press or tap confirms only the showing that is armed now, and only if its key or touch was last seen up in it
+ * (after it went up): one that began earlier confirms nothing, however late it is reported. */
+static bool confirms_now(const mgls_t *s, uint32_t up_seq)
+{
+	return up_seq != 0 && up_seq == mgls_prompt_seq(s);
 }
 
 /* The gadget holds a set (set_up()), so a prompt that is up is a re-setup's whatever its session's phase. No hook:
@@ -2424,14 +2540,25 @@ static bool holds_set(const mgls_t *s)
 	return s->cfg->set_up == NULL || s->cfg->set_up(s->cfg->ctx);
 }
 
-enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key)
+enum mgls_press mgls_press_key(mgls_t *s, enum mgls_key key, uint32_t up_seq)
 {
-	if ((s->flags & F_SHOWN) && key != MGLS_KEY_OTHER && holds_set(s)) {
-		/* A re-setup is never confirmed by the talk key; it dismisses the prompt (no talk turn), so whoever raised
-		 * it never gets the owner's next talk press. */
-		return mgls_dismiss(s) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED;
-	}
 	if (s->flags & F_SHOWN) {
+		if (key != MGLS_KEY_OTHER && holds_set(s) && mgls_prompt_seq(s) == 0) {
+			/* A re-setup's prompt with no showing armed (a takeover's hello still runs): the talk key
+			 * dismisses it all the same, so nobody's hellos keep the owner's talk key from it. */
+			return mgls_dismiss(s) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED;
+		}
+		if (!confirms_now(s, up_seq)) {
+			/* The prompt's, so no talk turn, but not remembered: a takeover's hello still runs, or the key went
+			 * down before this showing went up. It neither confirms nor dismisses; the next press does. */
+			LOG(s, "press ignored: it began before the prompt went up");
+			return MGLS_PRESS_IGNORED;
+		}
+		if (key != MGLS_KEY_OTHER && holds_set(s)) {
+			/* A re-setup is never confirmed by the talk key; it dismisses the prompt (no talk turn), so
+			 * whoever raised it never gets the owner's next talk press. */
+			return mgls_dismiss(s) ? MGLS_PRESS_DISMISSED : MGLS_PRESS_IGNORED;
+		}
 		s->flags |= F_PRESS; /* one press confirms a first setup, any key; after a takeover, the newest hello */
 		return MGLS_PRESS_CONFIRMING;
 	}
@@ -2455,14 +2582,16 @@ bool mgls_dismiss(mgls_t *s)
 		s->prompted = 1;
 	}
 	LOG(s, "prompt dismissed");
-	s->flags &= (uint8_t)~F_PRESS; /* a press kept for a takeover's hello goes with the prompt */
+	/* No press or tap confirms it from here (mgls_prompt_seq() is 0), though it stays on screen until the poll. */
+	s->flags &= (uint8_t)~(F_PRESS | F_ARMED);
 	set_deadline(s, 0); /* the next mgls_poll() ends it, in any phase: the sealed status (if it has keys), a drop */
+	s->dismissed = 1;   /* a dismiss's deadline, not a timeout's (mgls_poll(), check_timers()) */
 	return true;
 }
 
-bool mgls_confirm_gesture(mgls_t *s)
+bool mgls_confirm_gesture(mgls_t *s, uint32_t up_seq)
 {
-	if (!mgls_confirm_armed(s)) {
+	if (!mgls_confirm_armed(s) || !confirms_now(s, up_seq)) {
 		return false;
 	}
 	s->flags |= F_PRESS;
@@ -2473,7 +2602,8 @@ bool mgls_confirm_gesture(mgls_t *s)
 enum mgls_press mgls_simulated_press(mgls_t *s)
 {
 	LOG(s, "simulated press");
-	return mgls_press_key(s, MGLS_KEY_OTHER); /* the bench's confirm, never the talk key's dismiss */
+	/* The bench's confirm, never the talk key's dismiss; the tool sends it once the prompt is up. */
+	return mgls_press_key(s, MGLS_KEY_OTHER, mgls_prompt_seq(s));
 }
 #endif
 

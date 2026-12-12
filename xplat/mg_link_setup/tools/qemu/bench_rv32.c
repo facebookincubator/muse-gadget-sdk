@@ -360,8 +360,8 @@ int main(void)
 	BEGIN();
 	mgls_poll(&s, now += 10);
 	END("client_finished -> confirm_required");
-	mgls_poll(&s, now += 10); /* the press is armed at the poll after the prompt went out */
-	(void)mgls_press(&s);     /* a first setup: the talk key confirms it at the next poll */
+	mgls_poll(&s, now += 10);                /* the press is armed at the poll after the prompt went out */
+	(void)mgls_press(&s, mgls_prompt_seq(&s)); /* a first setup: the talk key, seen up since, confirms it */
 	BEGIN();
 	mgls_poll(&s, now += 10);
 	END("press -> pairing_confirmed");

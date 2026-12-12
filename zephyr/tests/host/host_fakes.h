@@ -47,6 +47,14 @@ extern uint32_t host_conn_gen; /* mg_transport_conn_gen */
  * host_notify_fail fail with -ENOMEM (a full notification queue). */
 extern int host_notify_skip;
 extern int host_notify_fail;
+/* Each Link setup notification waits this long for a buffer (the clock
+ * moves; nothing else runs meanwhile, as on the app work queue). */
+extern int host_notify_wait_ms;
+/* Link setup's notifications stay queued, not gone out (no sent callback),
+ * until host_notify_send() lets the next n go (drop: dropped instead,
+ * never sent). */
+extern bool host_notify_hold;
+void host_notify_send(int n, bool drop);
 extern int host_adv_boosts; /* mg_transport_adv_boost */
 extern int host_owner_forgets; /* mg_app_owner_forget: the live copies of what the owner left beside the setup */
 /* Control notifications fail with -ENOTCONN (the client unsubscribed). */

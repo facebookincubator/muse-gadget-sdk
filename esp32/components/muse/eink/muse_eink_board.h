@@ -19,7 +19,9 @@ namespace muse_eink {
 // Optional board renderer; callbacks run on the UI task after begin().
 struct BoardRendering {
     void (*begin)(void *display);
-    void (*present)(bool clean);
+    /* clean asks for a full refresh; the board may pick one itself too (its cleaning cadence, after an invalidate).
+     * It calls whole_refresh() as any refresh that redraws the whole panel starts, before it drives the panel. */
+    void (*present)(bool clean, void (*whole_refresh)(void));
     void (*invalidate)();
     bool (*pending)();
     unsigned settle_presents;   // presents a changed pixel takes to be fully drawn while pending() is true

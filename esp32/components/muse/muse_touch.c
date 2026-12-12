@@ -15,6 +15,7 @@
  */
 #include "muse_touch.h"
 #include "muse_input.h"
+#include "muse_link.h"
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_touch_script.h"
@@ -136,12 +137,15 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     int64_t now = esp_timer_get_time();
     s_lvgl_read_t = now;
+    uint32_t seq = muse_link_prompt_seq();   /* before the read: a touch-down after a read with no finger began after it */
     s_board_read(indev, data);
     int x = 0, y = 0;
     portENTER_CRITICAL(&s_press_mux);
     int scripted = muse_touch_script_at(&s_press, now, &x, &y);
     portEXIT_CRITICAL(&s_press_mux);
     s_real = scripted < 0;   /* this read's touch: the panel's, or a bench press */
+    /* The panel's own reading, whatever a script shows: a scripted lift is no lift of a finger on the glass. */
+    muse_input_touch_sample(data->state == LV_INDEV_STATE_PRESSED, seq);
     if (scripted >= 0) {
         user_touch(scripted != 0);
         data->state = scripted ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -204,8 +208,10 @@ void muse_touch_poll(void)
         return;
     }
     lv_indev_data_t d = { .state = LV_INDEV_STATE_RELEASED };
+    uint32_t seq = muse_link_prompt_seq();
     s_board_read(s_indev, &d);
     user_touch(d.state == LV_INDEV_STATE_PRESSED);
+    muse_input_touch_sample(d.state == LV_INDEV_STATE_PRESSED, seq);
     if (passcode_owns()) {
         hold_back();
         return;   /* the lock or a keypad is taking the screen back from the video view */

@@ -77,7 +77,10 @@ extern "C" {
 #define MUSE_BTN_REVIEW_NEXT  (1u << 16)
 #endif
 /* With TALK_PRESS: reported once a hold passes its threshold (a finger held on
- * the face to talk), not at the press's own edge, so it never confirms pairing. */
+ * the face to talk), not at the press's own edge. Pairing orders it from its
+ * touch-down (muse_input_touch_down, the touch's last read with no finger):
+ * it confirms a prompt only if that touch went down after the prompt showed.
+ * The update prompt never takes it. */
 #define MUSE_BTN_TALK_HELD    (1u << 17)
 
 /* Where a button's icon goes on screen: beside the button, inside the panel. */
@@ -167,11 +170,12 @@ typedef struct {
      * so the chip can light-sleep. Buttons still wake it. NULL: LVGL keeps
      * running. */
     void (*display_pause)(bool pause);
-    /* FreeInk boards (CONFIG_MUSE_UI_FREEINK): the touch point while a
-     * finger is down, in screen coordinates (width x height, as above).
-     * FreeInk drives the panel, so these boards leave display_start and the
-     * display hooks above NULL. */
-    bool (*touch_read)(int16_t *x, int16_t *y);
+    /* FreeInk boards (CONFIG_MUSE_UI_FREEINK): 1 and the touch point while a
+     * finger is down, in screen coordinates (width x height, as above); 0
+     * with none; negative when the read failed (neither: a held press stays
+     * until reads in a row fail). FreeInk drives the panel, so these boards
+     * leave display_start and the display hooks above NULL. */
+    int (*touch_read)(int16_t *x, int16_t *y);
     /*
      * Video (CONFIG_MUSE_VIDEO): draws a rectangle (end exclusive) straight
      * to the panel, bypassing LVGL, in pieces of `rows` rows that
@@ -328,12 +332,15 @@ void muse_app_run(const muse_board_t *board);
 /* The board selected by CONFIG_MUSE_BOARD_* (boards/). */
 const muse_board_t *muse_board_get(void);
 
-/* Debounced GPIO button, for poll_buttons() implementations. */
+/* Debounced GPIO button, for poll_buttons() implementations. up_seq: the pairing prompt's showing
+ * (muse_link_prompt_seq) read before its last sample that read the button up with it debounced up (a press begins at
+ * its debounced edge; a sample down not yet debounced is no up evidence). */
 typedef struct {
     gpio_num_t gpio;
     bool active_high;
     bool pressed;
     uint8_t stable;
+    uint32_t up_seq;
 } muse_gpio_button_t;
 
 /* Active low, with the internal pull-up where the pad has one. */
@@ -348,7 +355,9 @@ bool muse_gpio_safe_key(gpio_num_t gpio, bool pull);
 void muse_board_pin_hold(gpio_num_t pin, int level);
 /* Active high and driven both ways by the board, so no internal pull. */
 esp_err_t muse_gpio_button_init_high(muse_gpio_button_t *b, gpio_num_t gpio);
-/* Returns MUSE_BTN_TALK_PRESS / MUSE_BTN_TALK_RELEASE on an edge; shift as needed. */
+/* Returns MUSE_BTN_TALK_PRESS / MUSE_BTN_TALK_RELEASE on an edge; shift as needed. From poll_buttons() only: a
+ * press tells the input task where the key was last seen up (muse_input_press_seen_up): its last sample read up with
+ * its debounced state up, so a sample its debounced state hasn't followed yet is no up evidence either way. */
 unsigned muse_gpio_button_poll(muse_gpio_button_t *b);
 /* For wait_buttons(): blocks until one of the n buttons leaves its debounced
  * state, the calling task is notified (xTaskNotifyGive) or timeout_ms passes. */

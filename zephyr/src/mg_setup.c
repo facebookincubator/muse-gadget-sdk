@@ -379,11 +379,23 @@ static void advance_gen(void)
 /* The re-setup prompt's rate (mg_resetup_policy.h): prompt_conn, the
  * connection the prompt is up on (0: none); dismissed_ms, when it was last
  * dismissed; takeover, a hello took the prompt over and its handshake is
- * under way (the light and the button stay the prompt's). */
+ * under way (the light and the button stay the prompt's); takeover_until,
+ * when the first hello of that takeover runs out of time: a later hello
+ * that takes it over again gets no more (the prompt never stays up
+ * unarmed past it however many hellos come). */
 static uint32_t prompt_conn;
 static uint32_t dismissed_conn;
 static int64_t dismissed_ms;
 static bool takeover;
+static int64_t takeover_until;
+
+/* confirm_required queued and not all gone out yet (its notifications on
+ * the setup characteristic, numbered cr_first..cr_last by the transport):
+ * the prompt arms only once the last of them went out (the stack's sent
+ * callback; cr_work runs on the app work queue at each), never at its
+ * insert in the transport's queue. */
+static bool cr_waiting;
+static uint32_t cr_first, cr_last;
 
 static void clear_session(void)
 {
@@ -398,6 +410,10 @@ static void clear_session(void)
 	}
 	s.armed = false;
 	takeover = false;
+	if (cr_waiting) {
+		cr_waiting = false;
+		mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+	}
 }
 
 static void reset_session(void)
@@ -611,16 +627,52 @@ static bool send_status(const char *st, uint32_t gen)
 
 static uint32_t disconnect_link; /* the link it was asked on (mg_transport_conn_gen()) */
 
+/* A drop goes only once what was queued for the client before it (the
+ * status that ends the setup, say) went out, never at its insert in the
+ * transport's queue (a link drop empties that queue, so a status still in
+ * it would never reach the phone), and no sooner than asked; at most
+ * DROP_MAX_MS after it was asked (a link that hardly moves; one that
+ * completes nothing drops its queue sooner, mg_transport_tx_stalled()). */
+#define DROP_MAX_MS 3000
+static bool drop_waiting;
+static uint32_t drop_last; /* the last setup notification queued before it */
+static int64_t drop_min_at;
+
+static void drop_went_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	if (!drop_waiting ||
+	    mg_transport_notify_went(MG_ATT_SETUP, drop_last, drop_last) == 0) {
+		return; /* still on its way */
+	}
+	/* Gone out (or dropped: nothing more to wait for). */
+	drop_waiting = false;
+	mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+	k_work_reschedule_for_queue(mg_app_wq(), &disconnect_work,
+				    K_MSEC(MAX(drop_min_at - k_uptime_get(), 0)));
+}
+
+static K_WORK_DEFINE(drop_went_work, drop_went_fn);
+
 static void disconnect_later(int ms, uint32_t gen)
 {
 	disconnect_gen = gen;
 	disconnect_link = mg_transport_conn_gen();
-	k_work_reschedule_for_queue(mg_app_wq(), &disconnect_work, K_MSEC(ms));
+	drop_min_at = k_uptime_get() + ms;
+	drop_last = mg_transport_notify_next(MG_ATT_SETUP) - 1;
+	drop_waiting = true;
+	mg_transport_notify_follow(MG_ATT_SETUP, drop_last, &drop_went_work);
+	k_work_reschedule_for_queue(mg_app_wq(), &disconnect_work, K_MSEC(MAX(ms, DROP_MAX_MS)));
+	k_work_submit_to_queue(mg_app_wq(), &drop_went_work); /* gone out already? */
 }
 
 static void disconnect_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
+	if (drop_waiting) {
+		drop_waiting = false;
+		mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+	}
 	if (disconnect_gen != 0) {
 		/* ble_server_disconnect_pairing_session(): only if that session is
 		 * still the current one. */
@@ -830,10 +882,18 @@ static const char *decrypt_record(const struct mg_json_obj *o, char **out, size_
 	return NULL;
 }
 
+static void prompt_unsent(void);
+
 static void phase_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
 	if (phase_work_gen != s.gen) {
+		return;
+	}
+	if (s.phase == PH_CONFIRM_REQUIRED && cr_waiting) {
+		/* The hello's time ran out with its confirm_required still on
+		 * its way: the prompt ends, never armed. */
+		prompt_unsent();
 		return;
 	}
 	if (s.phase == PH_WAIT_FINISHED) {
@@ -898,6 +958,16 @@ static bool resetup_exempt(void)
 }
 
 
+static void prompt_went(void);
+
+static void cr_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	prompt_went();
+}
+
+static K_WORK_DEFINE(cr_work, cr_fn);
+
 static void handle_client_finished(const struct mg_json_obj *o)
 {
 	bool ok = exact_client_finished(o) && !expired() && s.phase == PH_WAIT_FINISHED &&
@@ -911,22 +981,83 @@ static void handle_client_finished(const struct mg_json_obj *o)
 	}
 	advance_gen();
 	s.phase = PH_CONFIRM_REQUIRED;
+	phase_work_gen = s.gen; /* the hello's timer, still due when it was, ends this phase */
+	/* The prompt goes out before the button is armed, so an early press
+	 * can't make pairing_confirmed overtake it: it arms once the last of
+	 * confirm_required's notifications went out (the stack's sent
+	 * callback, not its insert in the transport's queue; cr_work). The
+	 * hello's time (a takeover's: its first hello's, takeover_until) and
+	 * its timer run until then; a takeover's prompt stays the takeover's
+	 * meanwhile (its talk dismiss included). */
+	cr_first = mg_transport_notify_next(MG_ATT_SETUP);
+	mg_transport_notify_follow(MG_ATT_SETUP, cr_first, &cr_work);
+	if (!send_status("confirm_required", s.gen)) {
+		mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+		disconnect_later(0, s.gen);
+		return;
+	}
+	cr_last = mg_transport_notify_next(MG_ATT_SETUP) - 1;
+	cr_waiting = true;
+	/* Its own work item, gone out already or not: behind whatever waits on
+	 * the app work queue now (a press made while this one ran, the talk
+	 * dismiss of a takeover's prompt), which meets the prompt as it was
+	 * when made, never one armed (and put up again) after it. */
+	k_work_submit_to_queue(mg_app_wq(), &cr_work);
+}
+
+/* The hello's time ran out before its confirm_required went out: the prompt
+ * ends there, never armed, as a dismissed one does. */
+static void prompt_unsent(void)
+{
+	LOG_WRN("setup: confirm_required didn't go out within the session's time: the prompt "
+		"ends");
+	cr_waiting = false;
+	mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+	s.deadline = 0; /* so its end still goes out under the session's keys */
+	(void)send_status("pairing_confirm_timeout", s.gen);
+	reset_session();
+	disconnect_later(100, 0);
+}
+
+/* At each of confirm_required's notifications gone out or dropped, and right
+ * after it was queued: once the last went out, in time, the prompt arms. */
+static void prompt_went(void)
+{
+	if (!cr_waiting || s.phase != PH_CONFIRM_REQUIRED) {
+		return;
+	}
+	int went = mg_transport_notify_went(MG_ATT_SETUP, cr_first, cr_last);
+
+	if (went == 0) {
+		return; /* still on its way */
+	}
+	if (went < 0) {
+		/* One of them was dropped: the phone never gets it whole. */
+		LOG_WRN("setup: confirm_required didn't go out: the link drops");
+		cr_waiting = false;
+		mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+		disconnect_later(0, s.gen);
+		return;
+	}
+	if (k_uptime_get() > s.deadline) {
+		prompt_unsent();
+		return;
+	}
+	cr_waiting = false;
+	mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
 	/* No timer on the prompt: it stays until the press, the link's end, or
 	 * the phone giving up (a new hello). */
 	s.deadline = 0;
 	(void)k_work_cancel_delayable(&phase_work);
-	/* The prompt goes out before the button is armed, so an early press
-	 * can't make pairing_confirmed overtake it. */
-	if (!send_status("confirm_required", s.gen)) {
-		disconnect_later(0, s.gen);
-		return;
-	}
 	s.armed = true;
-	/* A press already queued or down now is from before the prompt: it
-	 * never confirms it (mg_input_after_arm(), mg_setup_button_at()). */
-	mg_button_flush_injected();
 	takeover = false;
 	prompt_conn = mg_transport_conn_gen();
+	/* Put up before its cue is set: a real press counts only from the LED
+	 * tick that lights the cue, and only if its key was seen up there or
+	 * since (reported down or held then, however late it's delivered, it
+	 * never confirms; mg_button_prompt_ready(), mg_setup_button_at()). A
+	 * takeover's prompt is put up again on the cue that stays lit. */
+	mg_button_flush_injected(MG_BUTTON_PROMPT_SETUP);
 	mg_led_set(MG_LED_PAIR_PENDING, true);
 	LOG_INF("setup: press the button to confirm");
 #if defined(CONFIG_MG_AUTOMATION) || defined(CONFIG_MG_BENCH_MODE)
@@ -956,13 +1087,23 @@ static void confirm_now(void)
 
 /* One press confirms a first setup and a re-setup alike, whatever made it
  * (the button, or scripted input): no hold, no press time; but only a press
- * that began after the prompt was armed (after_arm). While the prompt waits,
- * a press is never push-to-talk. */
+ * whose key was seen up while the prompt's cue showed (after_arm). While
+ * the prompt waits, a press is never push-to-talk. */
 bool mg_setup_button_at(bool real, bool after_arm)
 {
 	if (takeover) {
 		/* A hello took the prompt over: the button stays the prompt's
-		 * while that hello's handshake runs. */
+		 * while that hello's handshake runs; on a set-up gadget outside
+		 * setup mode (setup mode ended while it ran) the talk key
+		 * dismisses it, as it does the armed prompt, with a press
+		 * whose key was seen up while it showed (and, on a release
+		 * build, the button's own). */
+		if (mg_setup_store_complete() && !mg_setup_mode() && after_arm &&
+		    (real || IS_ENABLED(CONFIG_MG_AUTOMATION) || IS_ENABLED(CONFIG_MG_BENCH_MODE))) {
+			LOG_INF("setup: a talk press dismisses the prompt a new hello took over");
+			mg_setup_dismiss();
+			return true;
+		}
 		LOG_INF("press ignored: the prompt's new hello is still being answered");
 		return true;
 	}
@@ -981,19 +1122,19 @@ bool mg_setup_button_at(bool real, bool after_arm)
 		LOG_INF("setup: an injected press never confirms (release build)");
 		return true;
 	}
+	if (!after_arm) {
+		/* Reported down or held when the prompt's cue lit (its key not
+		 * seen up since, however late delivered): it neither confirms
+		 * nor dismisses, set up or not, in setup mode or not; the prompt
+		 * takes it (and its release), and the next press answers it. */
+		LOG_INF("setup: a press from before the prompt doesn't answer it");
+		return true;
+	}
 	if (mg_setup_store_complete() && !mg_setup_mode()) {
 		/* A talk press never confirms a re-setup; it only dismisses the
 		 * prompt. */
 		LOG_INF("setup: a talk press dismisses the re-setup prompt");
 		mg_setup_dismiss();
-		return true;
-	}
-	if (!after_arm) {
-		/* Queued or down when the prompt armed (a debounced press that
-		 * began before it): it confirms nothing, set up or not, in setup
-		 * mode or not; the prompt takes it (and its release), and the
-		 * next press confirms. */
-		LOG_INF("setup: a press from before the prompt doesn't confirm it");
 		return true;
 	}
 	confirm_now();
@@ -1005,6 +1146,19 @@ bool mg_setup_button(bool real)
 	/* A scripted confirm (the bench console, the Nordic UART) comes while
 	 * the prompt is up, after it by construction. */
 	return mg_setup_button_at(real, true);
+}
+
+const char *mg_setup_bench_press(void)
+{
+	bool pending = mg_setup_confirm_pending();
+
+	if (!mg_setup_button(false)) {
+		return "none";
+	}
+	/* Taken: it confirmed (or dismissed) the prompt that waited, or the
+	 * prompt took it and confirmed nothing, a takeover's hello still being
+	 * answered, so the tool presses again. */
+	return pending && !mg_setup_confirm_pending() ? "confirmed" : "consumed";
 }
 
 /* The back gesture (a board with one): the prompt closes ("Not now"; it
@@ -1342,6 +1496,7 @@ static void dispatch(char *data, size_t len, bool decrypted)
 	} else if (!decrypted && strcmp(act, "pairing_client_hello") == 0) {
 		int n = 0;
 		uint32_t was = s.gen;
+		bool took_over = takeover; /* a takeover's hello still answered: this one takes it again */
 		const char *err = handle_hello(o, &n);
 
 		if (err && s.gen != was) {
@@ -1357,6 +1512,13 @@ static void dispatch(char *data, size_t len, bool decrypted)
 			 * its light stays (no new flash), the button stays the
 			 * prompt's until this hello's client_finished re-arms it. */
 			LOG_INF("setup: a hello while the prompt is up: it takes the prompt over");
+			if (!took_over) {
+				takeover_until = s.deadline; /* this first hello's own time */
+			} else if (s.deadline > takeover_until) {
+				/* No more time than the takeover's first hello had. */
+				s.deadline = takeover_until;
+				start_phase_timer((int)MAX(takeover_until - k_uptime_get(), 0));
+			}
 			takeover = true;
 			mg_led_set(MG_LED_PAIR_PENDING, true);
 		} else if (rh == MG_RESETUP_TAKEOVER) {
@@ -1500,6 +1662,10 @@ void mg_setup_disconnected(void)
 	reset_session();
 	s.plaintext_blocked = false;
 	(void)k_work_cancel_delayable(&disconnect_work);
+	if (drop_waiting) {
+		drop_waiting = false;
+		mg_transport_notify_follow(MG_ATT_SETUP, 0, NULL);
+	}
 }
 
 void mg_setup_set_device_key_auth(int v)

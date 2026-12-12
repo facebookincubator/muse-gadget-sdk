@@ -153,6 +153,14 @@ static esp_err_t spectra6_update(const uint8_t *frame, const uint8_t *prev, bool
     if (err == ESP_OK) err = epd_wait_idle();
     int64_t start = esp_timer_get_time();
     if (err == ESP_OK) err = epd_cmd(0x12, &zero, 1);
+    // A controller that never starts the refresh (no panel there) keeps BUSY high on its pull-up: nothing was shown.
+    if (err == ESP_OK) {
+        int64_t started_by = esp_timer_get_time() + 1000000;
+        while (gpio_get_level(EPD_PIN_BUSY) != 0 && esp_timer_get_time() < started_by) {
+            vTaskDelay(pdMS_TO_TICKS(1) + 1);
+        }
+        if (gpio_get_level(EPD_PIN_BUSY) != 0) err = ESP_ERR_TIMEOUT;
+    }
     if (err == ESP_OK) err = epd_wait_idle();
     int ms = (int)((esp_timer_get_time() - start) / 1000);
     if (err == ESP_OK) err = epd_cmd(0x02, &zero, 1);
@@ -181,6 +189,7 @@ static const epd_panel_t s_panel = {
     .status_scale    = 4,
     .init            = spectra6_init,
     .update          = spectra6_update,
+    .slow            = true,
 };
 
 const epd_panel_t *epd_panel_get(void) { return &s_panel; }

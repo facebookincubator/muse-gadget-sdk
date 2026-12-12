@@ -42,6 +42,7 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/ledc.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_idf_version.h"
 #include "esp_lcd_panel_ops.h"
@@ -54,6 +55,7 @@
 #include "freertos/task.h"
 
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_settings.h"
@@ -478,6 +480,36 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
+/* Frames the panel has scanned from its frame buffer, one per VSYNC: the UI arms a prompt only once a whole scan has
+ * carried its frame (muse_display_set_scans). */
+static volatile uint32_t s_scans;
+
+static IRAM_ATTR bool on_vsync(esp_lcd_panel_handle_t panel, const esp_lcd_rgb_panel_event_data_t *edata, void *ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)ctx;
+    s_scans++;
+    return false;
+}
+
+static uint32_t scans(void)
+{
+    return s_scans;
+}
+
+/* The UI waits on the count whatever it is: without the VSYNC callback no scan is counted, so no prompt arms, as a
+ * panel that never shows its frame (muse_ui.c), never on LVGL's refreshes alone. */
+static void count_scans(void)
+{
+    const esp_lcd_rgb_panel_event_callbacks_t cbs = { .on_vsync = on_vsync };
+    esp_err_t err = esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, NULL);
+    muse_display_set_scans(scans);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "VSYNC callback: %s: no scan is counted, so no prompt arms", esp_err_to_name(err));
+    }
+}
+
 static esp_err_t panel_start(void)
 {
     /* Note on GPIO10: RGB DATA5 is wired to GPIO10. Before starting the RGB
@@ -523,6 +555,7 @@ static esp_err_t panel_start(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_rgb_panel(&rgb_cfg, &s_panel), TAG, "RGB panel");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "RGB reset");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "RGB init");
+    count_scans();
 
     void *fb = NULL;
     ESP_RETURN_ON_ERROR(esp_lcd_rgb_panel_get_frame_buffer(s_panel, 1, &fb), TAG, "frame buffer");
@@ -572,31 +605,54 @@ static uint32_t tick_ms(void)
 
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
-    esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px);
+    if (esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px) != ESP_OK) {
+        muse_display_fault();   /* the area isn't on the panel */
+    }
     lv_display_flush_ready(disp);
 }
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TOUCH_LOST_READS 3
+
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static uint16_t s_last_x = 0;
     static uint16_t s_last_y = 0;
+    static bool s_down, s_gone;   /* a press ended as lost, its finger not yet read up */
+    static int s_failed;
 
     data->point.x = s_last_x;
     data->point.y = s_last_y;
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (!s_tp_dev || !wg1200_i2c_lock(15)) {
-        return;
-    }
-    uint8_t reg = 0x02;
+    data->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    esp_err_t err = ESP_FAIL;
     uint8_t buf[5] = {0};
-    esp_err_t err = i2c_master_transmit_receive(s_tp_dev, &reg, 1, buf, sizeof(buf), 20);
-    wg1200_i2c_unlock();
-    if (err != ESP_OK) {
-        return;
+    if (s_tp_dev && wg1200_i2c_lock(15)) {
+        uint8_t reg = 0x02;
+        err = i2c_master_transmit_receive(s_tp_dev, &reg, 1, buf, sizeof(buf), 20);
+        wg1200_i2c_unlock();
     }
     uint8_t points = buf[0] & 0x0F;
-    if (points == 0 || points > 2) {
+    if (err == ESP_OK && points > 2) {
+        err = ESP_ERR_INVALID_RESPONSE;   /* more points than the FT6336U has: a corrupt frame, a read that failed */
+    }
+    if (err != ESP_OK) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a release; the press stays */
+        if (s_down && ++s_failed >= TOUCH_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            s_down = false;
+            s_gone = true;
+            data->state = LV_INDEV_STATE_RELEASED;
+        }
+        return;
+    }
+    s_failed = 0;
+    if (points && s_gone) {
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+        return;
+    }
+    if (points == 0) {
+        s_down = s_gone = false;
+        data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
     uint16_t raw_x = ((uint16_t)(buf[1] & 0x0F) << 8) | buf[2];
@@ -610,6 +666,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 
     s_last_x = x;
     s_last_y = y;
+    s_down = true;
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;

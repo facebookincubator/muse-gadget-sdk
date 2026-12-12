@@ -17,6 +17,8 @@
 #ifndef HOST_SHIM_UTIL_H_
 #define HOST_SHIM_UTIL_H_
 
+#include <stddef.h>
+
 #define ARG_UNUSED(x) (void)(x)
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -26,6 +28,7 @@
 #endif
 #define BIT(n) (1UL << (n))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define CONTAINER_OF(ptr, type, field) ((type *)(((char *)(ptr)) - offsetof(type, field)))
 /* Every IS_ENABLED() branch is off on the host (the device key auth default,
  * the clips flag of a re-setup's commit, the gadget- offer); tests/unit runs
  * them with Zephyr's own. Host builds turn options on with #if defined(). */

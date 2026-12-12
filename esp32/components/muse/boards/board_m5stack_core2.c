@@ -45,10 +45,12 @@
 #endif
 
 #include "bsp/esp-bsp.h"
+#include "bsp/touch.h"   /* bsp_touch_new(): esp-bsp.h doesn't include it */
 #include "driver/i2c_master.h"
 #include "driver/i2s_pdm.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -57,6 +59,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_input.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
 #include "muse_state.h"
 
@@ -67,6 +70,10 @@ static const char *TAG = "board";
 #define AXP_ADDR 0x34
 #define AXP_PEK_STATUS 0x46    /* bit 1: short press, bit 0: long press; write to clear */
 #define AXP_BATT_MV_LSB 1.1f   /* 12-bit battery ADC: 1.1 mV per step */
+/* AXP192 reads (and the key's clear) on the input task's every poll: a working one takes well under a millisecond, and
+ * one that fails gives up this soon, so BtnB, read at each poll, and the touch panel on the same bus aren't left
+ * unread long enough to miss a tap. */
+#define AXP_TIMEOUT_MS 20
 
 #define MIC_CLK GPIO_NUM_0
 #define MIC_DATA GPIO_NUM_34
@@ -86,7 +93,7 @@ static bool s_mic_settled;     /* s_mic_dc set from a first read */
 
 static esp_err_t axp_read(uint8_t reg, uint8_t *buf, size_t len)
 {
-    return i2c_master_transmit_receive(s_axp, &reg, 1, buf, len, 1000);
+    return i2c_master_transmit_receive(s_axp, &reg, 1, buf, len, AXP_TIMEOUT_MS);
 }
 
 /* Read-modify-write one AXP192 register, setting the mask bits to value. */
@@ -112,7 +119,7 @@ static int pek_read(void)
     val &= 0x03;
     if (val) {
         uint8_t clear[2] = { AXP_PEK_STATUS, val };
-        if (i2c_master_transmit(s_axp, clear, sizeof(clear), 1000) != ESP_OK) {
+        if (i2c_master_transmit(s_axp, clear, sizeof(clear), AXP_TIMEOUT_MS) != ESP_OK) {
             return -1;
         }
     }
@@ -121,27 +128,40 @@ static int pek_read(void)
 
 /*
  * M5's BtnB: the middle third of the bottom touch strip. Reads the FT6336
- * directly (TD_STATUS plus the first point) so holding it never depends on
+ * directly (TD_STATUS plus both points) so holding it never depends on
  * what the UI has under it. The strip is outside the LCD, so LVGL ignores it;
  * the shared input layer routes a talk press while the menu is open to
- * Select. Returns 1 when BtnB is held, 0 when not, -1 on error (the caller
- * keeps the previous state).
+ * Select. A finger is a BtnB press only if it went down there: one seen
+ * anywhere else since it went down (by its touch ID: dragged in from the
+ * screen or the strip's other thirds) never is, so a drag starts no talk
+ * turn, and a finger held on the screen hides no tap of BtnB by another.
+ * Returns 1 when BtnB is held, 0 when not, -1 on error or a corrupt frame
+ * (more than the FT6336's two points; the caller keeps the previous state).
  */
 static int tp_zone(void)
 {
-    uint8_t reg = 0x02, buf[5];
+    static uint16_t s_elsewhere;   /* touch IDs seen out of BtnB since they went down */
+    uint8_t reg = 0x02, buf[13];
     if (i2c_master_transmit_receive(s_tp, &reg, 1, buf, sizeof(buf), 100) != ESP_OK) {
         return -1;
     }
-    if ((buf[0] & 0x0f) == 0) {
-        return 0;
+    int n = buf[0] & 0x0f;
+    if (n > 2) {
+        return -1;
     }
-    int x = ((buf[1] & 0x0f) << 8) | buf[2];
-    int y = ((buf[3] & 0x0f) << 8) | buf[4];
-    if (y < TP_Y_ZONE) {
-        return 0;
+    uint16_t present = 0, in_zone = 0;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *p = &buf[1 + 6 * i];   /* XH, XL, YH (the touch ID above), YL, weight, area */
+        uint16_t id = 1u << (p[2] >> 4);
+        int x = ((p[0] & 0x0f) << 8) | p[1];
+        int y = ((p[2] & 0x0f) << 8) | p[3];
+        present |= id;
+        if (y >= TP_Y_ZONE && x >= TP_X_THIRD && x < 2 * TP_X_THIRD) {
+            in_zone |= id;
+        }
     }
-    return x >= TP_X_THIRD && x < 2 * TP_X_THIRD ? 1 : 0;
+    s_elsewhere = (s_elsewhere & present) | (present & ~in_zone);   /* an ID gone is free for a new finger */
+    return (in_zone & ~s_elsewhere) ? 1 : 0;
 }
 
 static esp_err_t init(void)
@@ -175,17 +195,26 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
-static lv_indev_read_cb_t s_touch_read;
+static esp_lcd_touch_handle_t s_touch;   /* the BSP's touch panel, read by touch_read */
 static lv_point_t s_touch_point;
 
 /* The FT6336 also reports the capacitive strip below the 240-row LCD.
  * Keep those button coordinates out of LVGL, including on release when
- * the BSP may retain the last point. poll_buttons() handles BtnB separately. */
+ * the last point is retained. poll_buttons() handles BtnB separately. A
+ * finger on the strip is no lift of the screen's touch either, and it ends
+ * the screen's press as lost (no click on what it held): read on the screen
+ * again before it lifts, it is still that press. A failed read keeps a held
+ * press (muse_lcd_indev_read). */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    s_touch_read(indev, data);
+    (void)indev;
+    muse_lcd_indev_read(s_touch, data);
     if (data->point.x < 0 || data->point.x >= BSP_LCD_H_RES ||
         data->point.y < 0 || data->point.y >= BSP_LCD_V_RES) {
+        if (data->state == LV_INDEV_STATE_PRESSED) {
+            muse_input_touch_unread();   /* off the screen: neither a lift nor a touch for pairing's order */
+            muse_lcd_touch_lose();       /* nor a release that clicks */
+        }
         data->state = LV_INDEV_STATE_RELEASED;
         data->point = s_touch_point;
     } else {
@@ -193,30 +222,46 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
+/* The steps of the BSP's bsp_display_start_with_config(), through its public
+ * calls, so the board holds the touch panel's handle for touch_read: the
+ * BSP's defaults, with a 10-line internal draw buffer (its 50-line one costs
+ * 64 KB of internal RAM, which Wi-Fi and BLE need). */
 static lv_display_t *display_start(lv_indev_t **touch)
 {
-    /* The BSP's defaults, with a 10-line internal draw buffer: its 50-line
-     * one costs 64 KB of internal RAM, which Wi-Fi and BLE need. */
-    bsp_display_cfg_t cfg = {
-        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
-        .buffer_size = BSP_LCD_H_RES * DRAW_BUF_LINES,
-        .double_buffer = true,
-        .flags = { .buff_dma = true, .buff_spiram = false },
-    };
-    cfg.lvgl_port_cfg.task_affinity = MUSE_UI_CORE;
-    cfg.lvgl_port_cfg.task_priority = MUSE_UI_PRIORITY;
-    lv_display_t *disp = bsp_display_start_with_config(&cfg);
-    if (!disp) {
+    lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    port_cfg.task_affinity = MUSE_UI_CORE;
+    port_cfg.task_priority = MUSE_UI_PRIORITY;
+    if (lvgl_port_init(&port_cfg) != ESP_OK || bsp_display_brightness_init() != ESP_OK) {
         return NULL;
     }
-    *touch = bsp_display_get_input_dev();
+    esp_lcd_panel_handle_t panel = NULL;   /* the BSP's bsp_display_new() frees what it finds here if it fails */
+    esp_lcd_panel_io_handle_t io = NULL;
+    const bsp_display_config_t panel_cfg = { .max_transfer_sz = BSP_LCD_DRAW_BUFF_SIZE * sizeof(uint16_t) };
+    if (bsp_display_new(&panel_cfg, &panel, &io) != ESP_OK) {
+        return NULL;
+    }
+    esp_lcd_panel_disp_on_off(panel, true);
+    const lvgl_port_display_cfg_t disp_cfg = {
+        .io_handle = io,
+        .panel_handle = panel,
+        .buffer_size = BSP_LCD_H_RES * DRAW_BUF_LINES,
+        .double_buffer = true,
+        .hres = BSP_LCD_H_RES,
+        .vres = BSP_LCD_V_RES,
+        .flags = { .buff_dma = true, .buff_spiram = false, .swap_bytes = BSP_LCD_BIGENDIAN ? true : false },
+    };
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
+    if (!disp || bsp_touch_new(NULL, &s_touch) != ESP_OK) {
+        return NULL;
+    }
+    const lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = s_touch };
+    *touch = lvgl_port_add_touch(&touch_cfg);
     if (!*touch) {
         return NULL;
     }
-    bsp_display_lock(0);
-    s_touch_read = lv_indev_get_read_cb(*touch);
-    lv_indev_set_read_cb(*touch, touch_read);
-    bsp_display_unlock();
+    lvgl_port_lock(0);
+    lv_indev_set_read_cb(*touch, touch_read);   /* a failed read is no lift and no release */
+    lvgl_port_unlock();
     return disp;
 }
 
@@ -423,27 +468,50 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 /* BtnB reports real held edges. The AXP192 reports completed short/long
  * presses instead: a short press is an aux click, and a long press requests
- * shutdown directly, before the PMU's ~4 s hardware cut. */
+ * shutdown directly, before the PMU's ~4 s hardware cut.
+ *
+ * Where each press was last seen up (muse_input_press_seen_up), as the
+ * pairing prompt's showing read before a read: BtnB at its last read out of
+ * the zone. A click is reported only at its release, and PEK has no level to
+ * read, so the press behind it may be seconds old: it began after the key's
+ * last event (a click or a long press) ended, and that event latched after
+ * the read before its report. So the first PEK click after a prompt is on
+ * show never confirms it (its press may have begun before), and the next one
+ * does: from a dark screen that's three clicks (the one that wakes it, one
+ * that confirms nothing, the confirm). With no key event since boot, no
+ * showing counts for a click. */
 static unsigned poll_buttons(void)
 {
+    static uint32_t btnb_up_seq, pek_read_seq, click_up_seq;
+    uint32_t seq = muse_link_prompt_seq();
     unsigned out = 0;
     int zone = tp_zone();
     if (zone >= 0) {
         bool pressed = zone == 1;
         if (pressed && !s_talk_pressed) {
             out |= MUSE_BTN_TALK_PRESS;
+            muse_input_press_seen_up(btnb_up_seq);
         } else if (!pressed && s_talk_pressed) {
             out |= MUSE_BTN_TALK_RELEASE;
         }
+        if (!pressed) {
+            btnb_up_seq = seq;
+        }
         s_talk_pressed = pressed;
     }
+    out = muse_input_press_seen_for(out);   /* BtnB's press counts from BtnB's evidence, PWR's from its own */
     int pek = pek_read();
     if (pek >= 0) {
         if (pek & 0x01) {
             muse_input_request_power_off();
         } else if (pek & 0x02) {
-            out |= MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE;
+            muse_input_press_seen_up(click_up_seq);
+            out |= muse_input_press_seen_for(MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE);
         }
+        if (pek) {
+            click_up_seq = pek_read_seq;   /* the next press begins after this event, which latched after that read */
+        }
+        pek_read_seq = seq;
     }
     return out;
 }

@@ -1097,30 +1097,43 @@ static int confirms, windows;
 static bool config_setup_complete(void) { return set_up; }
 static bool link_pairing_confirmation_required(void) { return pending; }
 static bool ble_server_has_connection(void) { return connected; }
-static uint32_t link_pairing_confirm_active_session(int64_t pressed_after_us) {
+static uint32_t link_pairing_confirm_active_session(uint32_t up_seq) {
     /* link_pairing.c: only a session whose prompt went out (armed); the
-     * fresh-press rule is test_pairing_fresh_press's. */
-    (void)pressed_after_us;
+     * fresh-press rule is test_link_pairing_handshake's and test_pairing_fresh_press's. */
+    (void)up_seq;
     if (!pending || !armed) return 0;
     pending = armed = false;
     return 7;
 }
 static void notify_pairing_confirmed(uint32_t g) { assert(g == 7); confirms++; }
+/* link_pairing.c's order check alone, for a dismiss: a press seen up under the prompt's showing now (FRESH), or with
+ * no showing armed since (a takeover's hello still answered), and the session it ends. */
+#define FRESH 5u
+static uint32_t link_pairing_dismiss_session(uint32_t up_seq) { return (!pending || armed) && up_seq == FRESH ? 7 : 0; }
 static bool setup_mode;
 static int dismisses;
 static bool app_setup_mode(void) { return setup_mode; }
-static void app_dismiss_pairing_prompt(void) { if (pending) { dismisses++; pending = armed = false; } }
 static bool shown;   /* the prompt on show (app.c's prompt_shown(): after it's armed) */
+static bool dismiss_pairing_prompt(uint32_t g) {
+    assert(g == 7);
+    if (!pending && !shown) return false;
+    dismisses++;
+    pending = armed = shown = false;
+    return true;
+}
 static bool prompt_shown(void) { return shown; }
 @DISMISSES@
 static void open_setup_window(const char *why) { (void)why; windows++; }
 static void factory_test_on_button_press(void) {}
-static int64_t button_pressed_after_us(void) { return 0; }
+static uint32_t button_press_up_seq(void) { return 0; }
 static void on_button_short_press(void) {
 @BUTTON@
 }
-static bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
+static bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key) {
 @TALK@
+}
+static bool on_button_confirm(uint32_t up_seq) {
+@CONFIRM@
 }
 static void reset(bool s, bool p, bool a) {
     set_up = s; pending = p; armed = a; shown = a; connected = true; confirms = windows = dismisses = 0;
@@ -1156,9 +1169,11 @@ int main(void) {
         assert(confirms == 0 && windows == (talk ? 0 : 1));
     }
     /* A stranger raised a re-setup prompt: the owner's talk press only dismisses it, never confirms (and the
-     * press is used: no talk turn). In setup mode the talk key confirms. */
+     * press is used: no talk turn), and only if it began under the prompt: one seen up only before it is the
+     * prompt's and does nothing, and the next press dismisses. In setup mode the talk key confirms. */
     reset(true, true, true);
-    assert(app_confirm_pairing_press(0, true) && confirms == 0 && dismisses == 1 && !pending);
+    assert(app_confirm_pairing_press(FRESH - 1, true) && confirms == 0 && dismisses == 0 && pending);
+    assert(app_confirm_pairing_press(FRESH, true) && confirms == 0 && dismisses == 1 && !pending);
     reset(true, true, true);
     setup_mode = true;
     assert(app_confirm_pairing_press(0, true) && confirms == 1 && dismisses == 0);
@@ -1168,6 +1183,27 @@ int main(void) {
         reset(s, true, true);
         shown = false;
         assert(app_confirm_pairing_press(0, false) && confirms == 0 && pending);
+    }
+    /* The button's press on a re-setup prompt outside setup mode (a gadget with no Muse UI): it dismisses only if it
+     * began under the prompt, as a confirm counts only then; one seen up only before it is the prompt's and does
+     * nothing, and the next press dismisses. */
+    reset(true, true, true);
+    assert(on_button_confirm(FRESH - 1) && dismisses == 0 && pending && confirms == 0);
+    assert(on_button_confirm(FRESH) && dismisses == 1 && !pending && confirms == 0);
+    /* A takeover's hello holds the re-setup prompt on show with nothing armed (none waits for a press): the talk key
+     * (the button, on a gadget with no Muse UI) still dismisses it, if it began under the prompt, so nobody's hellos
+     * keep the owner's talk key from it; in setup mode it confirms nothing until that hello's prompt is armed. */
+    for (int talk = 0; talk < 2; talk++) {
+        reset(true, false, false);
+        shown = true;
+        assert(talk ? app_confirm_pairing_press(FRESH - 1, true) : on_button_confirm(FRESH - 1));
+        assert(dismisses == 0 && shown && confirms == 0);
+        assert(talk ? app_confirm_pairing_press(FRESH, true) : on_button_confirm(FRESH));
+        assert(dismisses == 1 && !shown && confirms == 0);
+        reset(true, false, false);
+        shown = setup_mode = true;
+        assert(talk ? app_confirm_pairing_press(FRESH, true) : on_button_confirm(FRESH));
+        assert(dismisses == 0 && shown && confirms == 0);
     }
     printf("PASS press\n");
     return 0;
@@ -1195,34 +1231,66 @@ typedef int BaseType_t;
 enum { IDLE, WAIT, CONFIRM, READY } state;
 static uint32_t gen = 1;
 static bool armed;
+static bool takeover;   /* a hello took the armed prompt over and nothing has armed it again */
 enum { HELLO_OK, HELLO_BAD_KEY, HELLO_FAILS_AFTER_WIPE } hello_kind;
 static uint32_t link_pairing_session_generation(void) { return state != IDLE ? gen : 0; }
-static bool link_pairing_session_is_current(uint32_t g) { return g && g == gen; }
+/* after_current: another task's step, run just after a session check passes, before the caller acts on it. */
+static void (*after_current)(void);
+static bool link_pairing_session_is_current(uint32_t g) {
+    bool current = g && g == gen;
+    void (*race)(void) = current ? after_current : NULL;
+    if (race) { after_current = NULL; race(); }
+    return current;
+}
 static const char *link_pairing_handle_client_hello(cJSON *root, char **reply) {
     (void)root; *reply = NULL;
     if (hello_kind == HELLO_BAD_KEY) return "error_pairing_invalid_hello";
+    takeover = takeover || (state == CONFIRM && armed);
     gen++; armed = false; state = IDLE;
-    if (hello_kind == HELLO_FAILS_AFTER_WIPE) return "error_pairing_unavailable";   /* a draw, the key agreement */
+    if (hello_kind == HELLO_FAILS_AFTER_WIPE) { takeover = false; return "error_pairing_unavailable"; }   /* a draw */
     state = WAIT;
     *reply = calloc(1, 1);   /* pairing_ready (ble_server.c frees it) */
     return NULL;
 }
 static bool link_pairing_confirmation_required(void) { return state == CONFIRM; }
+static bool link_pairing_session_confirmed(void) { return state == READY; }
 static bool link_pairing_arm_confirmation(uint32_t g) {
     if (g != gen || state != CONFIRM) return false;
     armed = true;
+    takeover = false;
     return true;
 }
 static void link_pairing_disarm_confirmation(uint32_t g) { if (g == gen) armed = false; }
-static uint32_t link_pairing_confirm_active_session(int64_t p) {
-    (void)p;
+static uint32_t link_pairing_confirm_active_session(uint32_t up_seq) {
+    (void)up_seq;
     if (state != CONFIRM || !armed) return 0;
     state = READY;
     return ++gen;
 }
+/* Its order check alone, for a dismiss: the prompt armed now takes a press, and with no showing armed (a takeover's
+ * hello still answered, or its session ran out) so does the prompt as it is (the press's own order is
+ * test_pairing_fresh_press's and test_link_pairing_handshake's); the session it was checked against. after_fresh:
+ * another task's step, run just after the check, before the press acts on it. */
+static void (*after_fresh)(void);
+static bool link_pairing_confirmation_armed(void) { return state == CONFIRM && armed; }
+static uint32_t link_pairing_dismiss_session(uint32_t up_seq) {
+    (void)up_seq;
+    uint32_t g = (state == CONFIRM && (armed || takeover)) || state == WAIT || state == IDLE ? gen : 0;
+    void (*race)(void) = after_fresh;
+    after_fresh = NULL;
+    if (race) race();
+    return g;
+}
 static bool link_pairing_reset_session(uint32_t g) {
     if (!g || g != gen) return false;
-    gen++; state = IDLE; armed = false;
+    gen++; state = IDLE; armed = false; takeover = false;
+    return true;
+}
+/* A dismiss while confirm_required goes out, nothing armed: the session runs out now (its token kept, its timeout
+ * sealed after confirm_required), as at its deadline. */
+static bool link_pairing_dismiss_unarmed(uint32_t g) {
+    if (!g || g != gen || state != CONFIRM || armed) return false;
+    state = IDLE;
     return true;
 }
 static bool link_pairing_mgcommands(void) { return true; }
@@ -1247,8 +1315,27 @@ static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; disconnects++
 static void ble_server_resetup_prompt_shown(void) { resetup_gap_shown(&s_prompt_gap, s_conn_seq); }
 static void ble_server_resetup_prompt_ended(bool dismissed) { resetup_gap_ended(&s_prompt_gap, dismissed, now_us); }
 static bool ble_server_has_connection(void) { return connected; }
-static bool ble_server_send_pairing_status(const char *s, uint32_t g) { (void)g; ble_server_send_status(s); return true; }
+/* expire_on_send: the session's deadline (the hello's, a takeover's own) passes while confirm_required goes out:
+ * link_pairing.c's expiry clears it (no prompt armed) and keeps its token. */
+static bool expire_on_send;
+/* during_confirm_required: another task's step while confirm_required goes out (before its arm). */
+static void (*during_confirm_required)(void);
+static bool ble_server_send_pairing_status(const char *s, uint32_t g) {
+    (void)g;
+    ble_server_send_status(s);
+    if (expire_on_send && !strcmp(s, "confirm_required")) { expire_on_send = false; state = IDLE; armed = false; }
+    void (*during)(void) = !strcmp(s, "confirm_required") ? during_confirm_required : NULL;
+    during_confirm_required = NULL;
+    if (during) during();
+    return true;
+}
 static void ble_server_disconnect_pairing_session(uint32_t g) { if (link_pairing_reset_session(g)) disconnects++; }
+static bool ble_server_end_pairing_session(uint32_t g, uint32_t ms) {
+    (void)ms;
+    if (!link_pairing_reset_session(g)) return false;
+    disconnects++;
+    return true;
+}
 static void hello(int kind) {
     bool decrypted = false;
     const char *act = "pairing_client_hello";
@@ -1261,10 +1348,29 @@ static void hello(int kind) {
 /* app.c */
 static const char *s_setup_stage = "done";
 static void setup_stage_set(const char *s) { s_setup_stage = s; }
-static void setup_window_lock_take(void) {}
-static void setup_window_lock_give(void) {}
+/* The setup lock, which one task holds at a time: before_lock, another task's step, runs just before a take; a step
+ * that needs the lock while it's held waits for the give (deferred_notify: a confirm's own step). */
+static bool setup_locked;
+static void (*before_lock)(void);
+static uint32_t deferred_notify;
+static void notify_pairing_confirmed(uint32_t g);
+static void setup_window_lock_take(void) {
+    void (*race)(void) = before_lock;
+    before_lock = NULL;
+    if (race) race();
+    assert(!setup_locked);
+    setup_locked = true;
+}
+static void setup_window_lock_give(void) {
+    assert(setup_locked);
+    setup_locked = false;
+    uint32_t g = deferred_notify;
+    deferred_notify = 0;
+    if (g) notify_pairing_confirmed(g);
+}
 static uint32_t s_confirm_generation, s_confirm_session_generation;
-static uint32_t advance_confirm_generation_locked(void) { return ++s_confirm_generation; }
+static bool idle_timer;   /* the confirmed session's idle timeout (start_confirm_timeout's CONFIRM_TO_IDLE) */
+static uint32_t advance_confirm_generation_locked(void) { idle_timer = false; return ++s_confirm_generation; }
 static char ui[40];
 static void ui_set_status(const char *s) { snprintf(ui, sizeof(ui), "%s", s); }
 typedef enum { LED_STATE_PAIRING_CONFIRM_REQUIRED = 1 } led_state_t;
@@ -1272,6 +1378,8 @@ static int led;
 static void led_status_set_state(led_state_t s) { led = s; }
 static bool app_setup_mode(void) { return setup_mode; }
 static void factory_test_on_button_press(void) {}
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(int ticks) { (void)ticks; }
 static int timeout_tasks;
 static void confirm_timeout_task(void *arg) { (void)arg; }
 static BaseType_t helper_task_create(void (*fn)(void *), const char *name, int stack, void *arg, int prio, void *h) {
@@ -1280,9 +1388,28 @@ static BaseType_t helper_task_create(void (*fn)(void *), const char *name, int s
     return pdPASS;
 }
 static int confirms;
-static void notify_pairing_confirmed(uint32_t g) { (void)g; confirms++; }
+/* notify_pairing_confirmed's steps: under the setup lock, a new confirm generation and the confirmed stage; then its
+ * idle timer, which starts only if that generation is still the latest (start_confirm_timeout). */
+static void notify_pairing_confirmed(uint32_t g) {
+    confirms++;
+    setup_window_lock_take();
+    if (!link_pairing_session_is_current(g)) { setup_window_lock_give(); return; }
+    uint32_t generation = advance_confirm_generation_locked();
+    setup_stage_set("confirmed");
+    setup_window_lock_give();
+    setup_window_lock_take();
+    if (s_confirm_generation == generation && link_pairing_session_is_current(g)) idle_timer = true;
+    setup_window_lock_give();
+}
+/* The second key confirms on its own task: link_pairing's step (its own lock), then app's (the setup lock). */
+static void confirm_lands(void) {
+    uint32_t g = link_pairing_confirm_active_session(0);
+    assert(g);
+    if (setup_locked) deferred_notify = g;
+    else notify_pairing_confirmed(g);
+}
 @APP@
-static bool app_confirm_pairing_press(int64_t pressed_after_us, bool talk_key) {
+static bool app_confirm_pairing_press(uint32_t up_seq, bool talk_key) {
 @TALK@
 }
 static bool prompt_up(void) { return !strcmp(s_setup_stage, "confirm") && led == LED_STATE_PAIRING_CONFIRM_REQUIRED; }
@@ -1290,11 +1417,12 @@ static bool prompt_up(void) { return !strcmp(s_setup_stage, "confirm") && led ==
  * connects again: a new connection. */
 static void reconnect(void) {
     resetup_gap_ended(&s_prompt_gap, false, now_us);
-    gen++; state = IDLE; armed = false;
+    gen++; state = IDLE; armed = false; takeover = false;
     s_plaintext_status_blocked = false;
     s_setup_stage = "done"; led = 0;
     s_conn_seq++;
     disconnects = timeout_tasks = confirms = 0;
+    idle_timer = false;
 }
 /* A valid hello and its client_finished: the prompt shows. */
 static void prompt(void) {
@@ -1303,6 +1431,11 @@ static void prompt(void) {
     on_pairing_client_finished(client_finished());
     assert(prompt_up() && armed && !confirms);
 }
+/* A takeover's hello, and the same with its prompt shown too, landing between a press's order check and its act. */
+static void takeover_hello(void) { hello(HELLO_OK); }
+static void dismiss_now(void) { app_dismiss_pairing_prompt(0); }
+static void talk_now(void) { assert(app_confirm_pairing_press(0, true)); }
+static void takeover_prompt(void) { prompt(); }
 int main(void) {
     for (int mode = 0; mode < 2; mode++) {
         setup_mode = mode;   /* outside setup mode the talk key dismisses a re-setup; in it the talk key may confirm */
@@ -1319,7 +1452,7 @@ int main(void) {
              * gesture ends what's on show; neither confirms anything. */
             assert(app_confirm_pairing_press(0, true) && !confirms);
             assert(app_confirm_pairing_press(0, false) && !confirms);
-            app_dismiss_pairing_prompt();
+            app_dismiss_pairing_prompt(0);
             assert(!confirms && disconnects >= 2);
             /* The next valid hello asks again, and nothing from before confirms it: only a press on it. */
             reconnect();
@@ -1334,14 +1467,85 @@ int main(void) {
         hello(HELLO_OK);
         assert(state == WAIT && prompt_up());
         assert(app_confirm_pairing_press(0, false) && !confirms);   /* not that hello's prompt yet: nothing */
-        app_dismiss_pairing_prompt();
+        app_dismiss_pairing_prompt(0);
         assert(state == IDLE && disconnects == 1 && !confirms);
+        /* A talk press while a takeover's hello is still answered: outside setup mode it dismisses the prompt all
+         * the same (that session ends, and the prompt with the link), so a stranger's hellos never keep the owner's
+         * talk key from it; in setup mode it's the prompt's and confirms nothing, the takeover goes on, and once
+         * that hello's prompt shows a talk press confirms it. */
+        reconnect();
+        prompt();
+        hello(HELLO_OK);
+        assert(app_confirm_pairing_press(0, true) && !confirms);
+        if (!mode) {
+            assert(state == IDLE && disconnects == 1 && !timeout_tasks);
+        } else {
+            assert(state == WAIT && !disconnects && !timeout_tasks);
+            on_pairing_client_finished(client_finished());
+            assert(prompt_up() && armed);
+            assert(app_confirm_pairing_press(0, true) && confirms == 1);
+        }
+        if (!mode) {
+            /* A talk press checked against the prompt on show, then a takeover's hello lands before the press acts:
+             * it dismisses only the session it was checked against, so the takeover goes on, and once that hello's
+             * prompt shows, the next talk press dismisses it; nor does it dismiss a takeover's prompt already
+             * shown by then. */
+            reconnect();
+            prompt();
+            after_fresh = takeover_hello;
+            assert(app_confirm_pairing_press(0, true) && !confirms);
+            assert(state == WAIT && !disconnects && !timeout_tasks);
+            on_pairing_client_finished(client_finished());
+            assert(app_confirm_pairing_press(0, true) && !armed && timeout_tasks == 1);
+            reconnect();
+            prompt();
+            after_fresh = takeover_prompt;
+            assert(app_confirm_pairing_press(0, true) && !confirms);
+            assert(prompt_up() && armed && !disconnects && !timeout_tasks);
+            /* A talk press checked against the prompt, then the second key confirms that session before the dismiss
+             * acts: the confirmed session keeps its idle timer and its link. */
+            reconnect();
+            prompt();
+            after_current = confirm_lands;
+            assert(app_confirm_pairing_press(0, true));
+            assert(confirms == 1 && state == READY && idle_timer && !disconnects);
+        }
+        /* Not now just as the second key confirms (its step first): nothing is left to dismiss, and the confirmed
+         * session keeps its idle timer and its link. */
+        reconnect();
+        prompt();
+        before_lock = confirm_lands;
+        app_dismiss_pairing_prompt(0);
+        assert(confirms == 1 && state == READY && idle_timer && !disconnects && !timeout_tasks);
         /* Dismissed with its press armed: no press confirms it from then on. */
         reconnect();
         prompt();
-        app_dismiss_pairing_prompt();
+        app_dismiss_pairing_prompt(0);
         assert(!armed && timeout_tasks == 1);
         assert(app_confirm_pairing_press(0, false) && !confirms);
+        /* Back, or outside setup mode the talk key, while a takeover's confirm_required goes out: that session ends
+         * (its arm, once the send returns, finds nothing to arm), its pairing_confirm_timeout after the
+         * confirm_required, and the prompt with the link. */
+        reconnect();
+        prompt();
+        hello(HELLO_OK);
+        during_confirm_required = mode ? dismiss_now : talk_now;
+        on_pairing_client_finished(client_finished());
+        assert(!strcmp(status, "pairing_confirm_timeout") && !strcmp(ui, "pairing_confirm_timeout"));
+        assert(state == IDLE && !armed && disconnects == 1 && !confirms);
+        /* A takeover's session runs out while its confirm_required goes out, or before (its task ran late): it ends
+         * as a timed-out prompt does, its sealed timeout and the drop, never armed and never left without an end. */
+        for (int late = 0; late < 2; late++) {
+            reconnect();
+            prompt();
+            hello(HELLO_OK);
+            uint32_t g = client_finished();
+            if (late) state = IDLE;
+            else expire_on_send = true;
+            on_pairing_client_finished(g);
+            assert(!strcmp(status, "pairing_confirm_timeout") && !strcmp(ui, "pairing_confirm_timeout"));
+            assert(!armed && disconnects == 1 && !confirms);
+        }
     }
     printf("PASS ghost\n");
     return 0;
@@ -1356,14 +1560,22 @@ static int64_t now_ms;
 /* muse_input.c's routing of the gadget's own key (real): the update's prompt takes a press, only that; else the
  * pairing prompt's (aux_key: the second key confirms; talk_input: the talk key's goes to muse_link_confirm_press). */
 bool muse_local_press_prompting(void) { return muse_local_press_core_prompting(&w, now_ms); }
-bool muse_local_press_note(const char *what) { (void)what; return muse_local_press_core_note(&w, now_ms, false); }
+/* No update prompt is on show in these steps: its order check (muse_local_press.c) never comes into it. */
+bool muse_local_press_note(const char *what, uint32_t up_seq) {
+    (void)what; (void)up_seq;
+    return muse_local_press_core_note(&w, now_ms, false);
+}
+bool muse_local_press_on_show(void) { return muse_local_press_prompting(); }
 @BTNS@
+enum { PRESS_TALK, PRESS_AUX, PRESS_ENTER, PRESS_ESCAPE, PRESS_KEYS };
+static bool s_update_took_turn;   /* muse_input.c's: no talk turn held here */
 @UPDATE_PRESS@
 static void physical_press(unsigned down, unsigned up) {
-    unsigned own = update_prompt_press(down);
+    const uint32_t seen[PRESS_KEYS] = { 0 };
+    unsigned own = update_prompt_press(down, seen);
     if (own & MUSE_BTN_AUX_PRESS) (void)app_confirm_pairing_press(0, false);
     if (own & MUSE_BTN_TALK_PRESS) (void)app_confirm_pairing_press(0, true);
-    (void)update_prompt_press(up);
+    (void)update_prompt_press(up, seen);
 }
 /* A valid hello and its client_finished on this link: the re-setup prompt. */
 static void resetup_request(void) {
@@ -1592,6 +1804,7 @@ class LinkGadgetSetupTest(unittest.TestCase):
         dismisses = dismisses[:dismisses.index("\n}\n") + 3]
         source = (PRESS.replace("@BUTTON@", _function_body(app, "static void on_button_short_press("))
                   .replace("@TALK@", _function_body(app, "bool app_confirm_pairing_press("))
+                  .replace("@CONFIRM@", _function_body(app, "static bool on_button_confirm("))
                   .replace("@DISMISSES@", dismisses))
         self.assertIn("PASS press", self.build_and_run(source, []))
 
@@ -1609,7 +1822,10 @@ class LinkGadgetSetupTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         funcs = []
         for sig in ("static bool talk_press_dismisses(bool talk_key) {", "static bool prompt_shown(void) {",
-                    "void app_dismiss_pairing_prompt(void) {", "static void on_pairing_client_finished("):
+                    "static bool dismiss_pairing_prompt(uint32_t press_session) {",
+                    "bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {",
+                    "static void end_unarmed_session(uint32_t session_generation) {",
+                    "static void on_pairing_client_finished("):
             if sig in app:
                 body = app[app.index(sig):]
                 funcs.append(body[:body.index("\n}\n") + 3])
@@ -1665,12 +1881,15 @@ class LinkGadgetSetupTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
         funcs = []
         for sig in ("static bool talk_press_dismisses(bool talk_key) {", "static bool prompt_shown(void) {",
-                    "void app_dismiss_pairing_prompt(void) {", "static void on_pairing_client_finished("):
+                    "static bool dismiss_pairing_prompt(uint32_t press_session) {",
+                    "bool app_dismiss_pairing_prompt(uint32_t confirm_seq) {",
+                    "static void end_unarmed_session(uint32_t session_generation) {",
+                    "static void on_pairing_client_finished("):
             if sig in app:
                 body = app[app.index(sig):]
                 funcs.append(body[:body.index("\n}\n") + 3])
         inp = (ROOT / "components/muse/muse_input.c").read_text()
-        press = inp[inp.index("static unsigned update_prompt_press(unsigned phys)"):]
+        press = inp[inp.index("static unsigned update_prompt_press(unsigned phys, const uint32_t up[PRESS_KEYS])"):]
         press = press[:press.index("\n}\n") + 3]
         btns = "".join(l + "\n" for l in (ROOT / "components/muse/muse_board.h").read_text().splitlines()
                        if l.startswith("#define MUSE_BTN_"))

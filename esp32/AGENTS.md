@@ -592,7 +592,8 @@ physical talk/setup button, so the GPIO button reset gesture does not apply.
 The VIEWE SmartRing-Plus works the same way; its BOOT button is inside the case.
 ESP-VoCat v1.2 confirms with the on-screen Confirm control, and records
 from the screen microphone or the front pad. A wake from either logs
-`screen microphone`.
+`screen microphone`. Its capacitive pads never confirm a pairing: a pad's
+press keeps no up evidence.
 
 On boards with the full UI, a test rig confirms a pairing over the serial
 console instead of a finger on the button: see Automated setup tests under
@@ -1433,10 +1434,106 @@ its constants.
   Enter on a keyboard) or, for a first setup, the talk key (the Link button
   on boards without the full UI, taken at its down edge,
   `button_set_confirm()`): no hold and no minimum or maximum press time, but
-  a key or touch that went down before the prompt showed (armed at its first
-  frame on a screen; on the reTerminal Sticky, after the last of the five
-  short pulses that draw it) never confirms it, not even at its release; the next
-  press does (an order check with no timing, `muse_link_prompt_seq()`). A
+  a key or touch last seen up before the prompt showed (armed once the frame
+  that shows it is on the panel; on the reTerminal Sticky, after the last of
+  the five short pulses that draw it) never confirms it, not even at its
+  release, however late it's reported; the next press does (an order check
+  with no timing: a press counts from where its key was last seen up,
+  `muse_link_prompt_seq()`; as the prompt arms its keys and touch are read
+  in that same step, so one up then counts as seen up and its first press
+  confirms however late the input task polls next). A press of a second talk
+  control while another holds talk (the Cardputer ADV's GO and Space, the S3
+  2.16's KEY3 and PWR, a key and the screen's microphone) hands talk to it:
+  the held press is let go (its talk turn ends) and the new press counts from
+  its own key, so a hold never hides a fresh press; nor does a held talk key
+  or a voice note hide a fresh Enter or Escape on the prompt. Each source
+  arms on its own, never on a timeout: the prompt takes a key's press once the keys have
+  been read under it, each key counted from its own last sample read up with
+  its debounced state up (a key released while the polls stalled, still
+  debounced down, has its release debounced first; another key still
+  debouncing never holds a press back), and a tap once the touch has been
+  read under it. Each read runs at once or, when it can't run
+  yet (a poll under way holds the keys, a touch panel polled on a task of its
+  own hasn't read since, the Link button's read is under way), at that
+  source's next real read; a press before then confirms nothing and the next
+  one does. A touch panel that fails or sleeps never holds a key
+  press back, a poll of the keys under way never holds a tap back, and a
+  failed touch read, or one with its point off the panel (the Core2's touch
+  strip) or a gesture frame with a finger (the Guition JC3248W535), is no lift
+  (and on the FNK0104B, OpenGND S1, StopWatch, S3 1.43C, EchoEar-2ST,
+  S3 LCD-3.5, S3 LCD-7, reTerminal Sticky, every board whose touch
+  esp_lvgl_adapter reads and every board whose BSP adds its touch through
+  esp_lvgl_port (Core2, CoreS3, Stack-chan, C6 2.06, ESP32-S3-BOX-3), no
+  release either: three
+  failed reads in a row end a held press as lost, or the first where the
+  adapter or the port reads only after the panel's interrupt, and the state
+  the adapter repeats until the panel's next interrupt is no lift either; a
+  read with no new report (the GT911's and TT21100's empty reads, the
+  ESP-Mosaico's CST9220 ACK-only frame), the arming's own read included, is
+  neither a failed read nor one that worked: the last report stands, so a
+  finger held from before the prompt stays held and a panel last read up
+  stays up, but after a read that failed (which may have taken the report
+  that came since) it is no read for pairing until a new report; a frame the
+  controller can't have sent (more points than it has, a TT21100 report
+  counting more records than its length holds, a CST9220 header without its
+  marker) is a failed read, on every touch board; a finger slid onto the Core2's strip ends the screen's
+  press as lost too; a lost press's finger, read down again before a read that
+  works has shown it up, is that press, never a new one: no press for LVGL,
+  so its lift clicks nothing, and no read for pairing (and on the AI Passport
+  a key a dead ADC ended, read down again before it is read up, is no new
+  press); on
+  the Sticky a held mic press keeps its talk turn until then, and ends with
+  no tap; the S3 LCD-3.49 and the Guition JC3248W535, whose AXS15231B
+  reports while a finger is on the glass, answers 0xD3 in every byte when it
+  has nothing new and marks a lift in a finger's record, keep the last
+  report until the reports' gap (80 ms) has passed with nothing new, then
+  the finger is up, and end a press past it, as lost if a read failed in it, and after a failed read take nothing new as a lift
+  only once reads that worked have shown nothing new for that gap; on the S3
+  1.46 and the Watcher, whose touch is polled on a task of its own, a finger
+  lifts only once polls that worked have come back empty for the lift time,
+  counted from the first of them, none more than half the lift time after the
+  one before, so a gap in the polls is no empty time, and from boot or after
+  the screen was off only that way too, never at the first empty poll; the
+  SPD2010's statuses before its touch firmware runs are no poll at all). A
+  debounced key's
+  press starts at its debounced edge and counts from the last sample that
+  read the key up: one down at the arming's read needs a release first,
+  debounced yet or not (a key held through a gap in the polls too), and one
+  that began before the prompt counts only if its contact bounce opened it
+  again at or after that read (the accepted tolerance: within one debounce
+  interval plus contact bounce of the prompt). Each key's press counts from
+  its own key's reads: a press of another key in the same poll, from before the
+  prompt (a PMU's latched edge read late), never holds a fresh one back. If
+  the panel's adapter gives up a transfer of that frame, the prompt arms
+  only on a later frame; a direct RGB panel's arms once two VSYNCs have
+  passed since the frame was rendered. A Home Link status display (the
+  light, the OLED, the LED matrix, an e-paper screen) arms it once the cue
+  shows (the light's first step of the blue breathing that's lit and
+  written, on a status screen's bars the first that isn't black as the
+  panel encodes it, on the SenseCAP Indicator's direct RGB panel two
+  VSYNCs after that, the words written, the "!" lit, the refresh done; any
+  refresh over an e-paper prompt's card hides it as it starts, the card
+  redrawn with a new title or Bench mark too; the
+  reTerminal E1002, whose refresh takes about 30 s, draws nothing for a
+  setup connection, so its prompt's refresh starts at once; known limit: a
+  retry that starts while another card's refresh runs, such as the "Ready to
+  pair" card after a failed attempt, waits for it, and its 60 s press window
+  is then the time that refresh had already run, less about 1.5 s: none in
+  its first 1.5 s, up to about 28 s near its end, so it may time out; the
+  next retry works because the panel is idle) and
+  keeps it on while it waits, over an image or a status that came in meanwhile; a
+  voice or volume frame over the light hides it until the cue is back, and so
+  does a write of the cue that fails (the light, a status screen's bars, the
+  LED matrix), since it may leave the cue dark. A
+  display or light that can't show the prompt never arms it: a status
+  display whose writes keep failing, or that fails to start, leaves that
+  unit unable to confirm a setup, or an update over Bluetooth, by its button
+  (a known limit). Showing counts skip 0 and can't wrap
+  in a device's life. The Core2's power key reports only a finished click
+  and has no level to read, so the first click after the prompt is on show
+  never confirms it and the next one does: from a dark screen that's three
+  clicks (the one that wakes it, one that confirms nothing, the confirm);
+  its touch buttons and the Confirm disc take one press. A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a
   release build a scripted or bench touch on the Confirm control never does,
@@ -1444,7 +1541,15 @@ its constants.
   `key=`: during a setup or re-setup prompt it answers `real press needed`. **The talk key never confirms a
   re-setup** on a set-up gadget's release build: its press while the prompt is up only
   dismisses it ("Not now", no talk turn; `app_confirm_pairing_press()`'s
-  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`).
+  `talk_key`, `muse_link_confirm_press()` vs `muse_link_confirm_key_press()`),
+  and only a press that began under the prompt, as for a confirm; while a
+  takeover's hello holds the prompt with nothing armed (its confirm_required
+  still going out included), the talk key still dismisses it, if it was seen
+  up since the prompt's last arming (`link_pairing_dismiss_session()`), and
+  the prompt never arms for that session again. Hellos never hold it unarmed
+  past the first takeover's 60 s for `client_finished`; a session that runs
+  out before its prompt is armed ends with `pairing_confirm_timeout` and the
+  drop.
   A board whose only key is its talk key (no touch screen, no menu keys, no
   aux key: `muse_glue_talk_key_only()`; every gadget build without the Muse
   UI) takes a re-setup only in **setup mode**: the key pressed at power-on
@@ -1457,10 +1562,13 @@ its constants.
   `error_pairing_unavailable` in plaintext and nothing shows. Test and bench
   builds are always in setup mode. The prompt has no timer on a gadget
   build: it stays until the press, a dismiss, or the phone giving up
-  (`link_pairing.c` `CONFIRM_ONE_PRESS`; Home Link keeps its press window).
+  (`link_pairing.c` `CONFIRM_NO_TIMER`; Home Link keeps its press window).
   While it is up the key belongs to it (no talk turn starts). A tap
   anywhere but Confirm does nothing; the back gesture (a swipe on a touch
-  board, Escape on a keyboard) ends it, "Not now"
+  board, Escape on a keyboard) ends it, "Not now" (only if it went down
+  after the prompt showed: Escape as a confirm key, a swipe's finger as a
+  tap; one from before, however late it's read, or one on a dark screen,
+  which it wakes, does nothing else)
   (`app_dismiss_pairing_prompt()`: `pairing_confirm_timeout`, then the
   session's disconnect; the phone can start it again). **The re-setup
   prompt's rate**, per connection (`resetup_hello()`): a hello on the
@@ -2267,7 +2375,11 @@ its constants.
   10 s per connection (`MUSE_UPDATE_REARM_MS`); the client retries, and the
   first write after a physical press of the gadget's own key, the talk key
   included (a touch board's Confirm; the status light's confirm pattern on a
-  screenless board), gets rc 0 (`muse_local_press.h`; a press at any other
+  screenless board, "Press <key> to update" on the C3 OLED, a flashing arrow
+  on the CoreMatrix, from its first lit frame; a setup prompt and an update's
+  share that light, OLED or matrix one at a time: the one up first keeps it
+  until it's over while the other waits unshown, and both at once go to the
+  update), gets rc 0 (`muse_local_press.h`; a press at any other
   time, or injected input, never counts). Such an upload's first chunk must
   name its length and whole-image SHA-256: one that names none gets rc 11
   (EACCESSDENIED) and no prompt, and so does a chunk with no upload started
@@ -2282,7 +2394,9 @@ its constants.
   erase, a reset or a state write started covers only that request (the same
   body) on its link, for 600 s. Forget ends the binding, what a press covered
   and the link's proof (the wired console's arm stays). The timeout or a
-  cancel answers rc 11 once and ends the prompt, binding nothing: the next
+  cancel (a touch elsewhere on the update card, only one whose finger went
+  down after the card was on show) answers rc 11 once and ends the prompt,
+  binding nothing: the next
   attempt asks again (within the 10 s re-arm limit). Known
   limit: on a release gadget with a token, a nearby device
   can start a firmware update without the token proof, and the owner's next
@@ -3081,15 +3195,18 @@ its constants.
   - Boards with the full UI (`components/muse`, the BLE-only C6 build
     included) print `@pair.pending` when a confirmation starts waiting. Bench
     builds (`MUSE_BENCH=1`, which turns on `CONFIG_MUSE_PAIR_CONFIRM_CONSOLE`)
-    take the console line `>pair.confirm`: the talk button's setup press
-    (`muse_link_talk_press()`), never push-to-talk. They answer
-    `@pair.confirm confirmed`, or `@pair.confirm none` when nothing waits.
+    take the console line `>pair.confirm`: a setup press made now, under the
+    showing on screen (`muse_link_bench_confirm()`), never push-to-talk.
+    They answer `@pair.confirm confirmed`, `@pair.confirm consumed` when the
+    press was taken but confirmed nothing (the prompt not on show yet, a
+    dark screen it woke), or `@pair.confirm none` when nothing waits.
     Other builds answer `@pair.confirm disabled`: the Muse Gadget setup
     contract allows a simulated press only in test builds, so a shipping
     build is confirmed with the button alone. Flash rig boards with
     `MUSE_BENCH=1 tools/muse/board.sh flash <board>`.
     The `d` / `u` keys are push-to-talk only and never confirm. The Zephyr
-    gadget takes the same line in every build: bench builds confirm on it,
+    gadget takes the same line in every build: bench builds confirm on it
+    (answering `consumed` too, while a takeover's hello is answered),
     release builds answer `@pair.confirm disabled` (`zephyr/AGENTS.md`, Bench
     console).
   - `tools/mg_confirm.py PORT` watches a console for `@pair.pending` and

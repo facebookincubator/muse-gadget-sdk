@@ -48,8 +48,26 @@
 
 LOG_MODULE_REGISTER(mg_poweroff, CONFIG_MG_LOG_LEVEL);
 
+/* The talk button wakes System OFF. A disabled sw0 is no button: its pin is
+ * never configured or read, nothing holds the boot, and with no key to wake
+ * it the gadget stays on (as when the wake can't be armed). */
+#if DT_NODE_HAS_STATUS(DT_ALIAS(sw0), okay)
+#define HAVE_KEY 1
 static const struct gpio_dt_spec sw = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+#else
+#define HAVE_KEY 0
+#endif
 static const char *reason;
+
+/* The key is down now (never, without one). */
+static bool key_down(void)
+{
+#if HAVE_KEY
+	return gpio_pin_get_dt(&sw) == 1;
+#else
+	return false;
+#endif
+}
 static struct k_work_delayable off_work;
 
 #define OFF_KEY "mg/off"
@@ -85,21 +103,60 @@ static void off_kind_store(enum mg_off_kind k)
 	}
 }
 
+/* How long System OFF waits for the LED's dark frame to reach every output
+ * that may be lit: 30 of the tick's 10 ms rewrites, enough for a write that
+ * fails now and then or a cue driver a few frames late, short enough that a
+ * power off still feels at once and a dead output never keeps the gadget on. */
+#define DARK_WAIT_MS 300
+static bool dark_waiting;
+static int64_t dark_since;
+#define OFF_DARK_RETRY_MS 10 /* the LED tick's own dark retry */
+#define OFF_RETRY_MS(err) ((err) == -EAGAIN ? OFF_DARK_RETRY_MS : 100)
+
 /* System OFF now: the key wakes it, and plugging in (unplugging, while
- * plugged in now) where the board can tell. -EBUSY with the key held. */
+ * plugged in now) where the board can tell. -EBUSY with the key held
+ * (asked again 100 ms later), -EAGAIN while the LED's dark frame hasn't
+ * reached every output (asked again OFF_DARK_RETRY_MS later), for at most
+ * DARK_WAIT_MS from the first try (every caller's System OFF, the boot's
+ * power gate included); then off anyway, logging which output didn't go
+ * dark. Any other error stays on, the LED back. */
 static int off_now(const char *why)
 {
 	int usb = mg_usb_present();
 
 	/* Held, the level wake would fire at once. */
-	if (gpio_pin_get_dt(&sw) == 1) {
+	if (key_down()) {
 		return -EBUSY;
 	}
+	mg_led_shutdown(); /* the tick writes the dark frame (asked once) */
+	if (!mg_led_dark_shown()) {
+		int64_t now = k_uptime_get();
+
+		if (!dark_waiting) {
+			dark_waiting = true;
+			dark_since = now;
+		}
+		if (now - dark_since < DARK_WAIT_MS) {
+			return -EAGAIN;
+		}
+		unsigned int left = mg_led_dark_left();
+
+		LOG_WRN("power off: %s%s%s didn't go dark within %d ms: off anyway",
+			left & MG_LED_OUT_LED0 ? "led0" : "",
+			(left & MG_LED_OUT_LED0) && (left & MG_LED_OUT_CUE) ? " and " : "",
+			left & MG_LED_OUT_CUE ? "the board's cue output" : "", DARK_WAIT_MS);
+	}
+	dark_waiting = false;
+#if HAVE_KEY
 	int err = gpio_pin_configure_dt(&sw, GPIO_INPUT);
 
 	err = err ?: gpio_pin_interrupt_configure_dt(&sw, GPIO_INT_LEVEL_ACTIVE);
+#else
+	int err = -ENODEV; /* no button to wake it */
+#endif
 	if (err) {
 		LOG_ERR("power off: can't arm the button wake (%d); staying on", err);
+		mg_led_resume();
 		return err;
 	}
 	off_kind_store(usb > 0 ? MG_OFF_ON_USB : MG_OFF_PLAIN);
@@ -131,14 +188,15 @@ static void off_fn(struct k_work *w)
 	ARG_UNUSED(w);
 	int err = off_now(reason);
 
-	if (err == -EBUSY) {
-		k_work_reschedule_for_queue(mg_app_wq(), &off_work, K_MSEC(100));
+	if (err == -EBUSY || err == -EAGAIN) {
+		k_work_reschedule_for_queue(mg_app_wq(), &off_work, K_MSEC(OFF_RETRY_MS(err)));
 	} else if (err) {
 		/* Staying on: the button's events (gpio-keys interrupts on both
-		 * edges) and the LED as before, the reach check counts again, and
-		 * a later power off can try again. */
+		 * edges) and the LED as before (off_now()), the reach check counts
+		 * again, and a later power off can try again. */
+#if HAVE_KEY
 		(void)gpio_pin_interrupt_configure_dt(&sw, GPIO_INT_EDGE_BOTH);
-		mg_led_resume();
+#endif
 		mg_health_reach_exempt(false);
 		off_pending = false;
 	}
@@ -154,9 +212,11 @@ void mg_power_boot_gate(void)
 {
 	bool woke = (mg_health_reset_cause() & RESET_LOW_POWER_WAKE) != 0;
 
+#if HAVE_KEY
 	if (!MG_SW0_GPIO_KEYS) {
 		(void)gpio_pin_configure_dt(&sw, GPIO_INPUT); /* gpio-keys owns its pin */
 	}
+#endif
 	enum mg_off_kind off = off_kind_load();
 	int usb = mg_usb_present();
 	int mv = BATTERY_MV();
@@ -168,8 +228,11 @@ void mg_power_boot_gate(void)
 		LOG_INF("power gate: %s; staying off", off == MG_OFF_ON_USB && usb == 0
 							       ? "unplugged while off"
 							       : "battery too low without USB");
-		while (off_now(woke ? "unplugged" : "battery low") == -EBUSY) {
-			k_sleep(K_MSEC(100));
+		int err;
+
+		while ((err = off_now(woke ? "unplugged" : "battery low")) == -EBUSY ||
+		       err == -EAGAIN) {
+			k_sleep(K_MSEC(OFF_RETRY_MS(err)));
 		}
 		return;
 	}
@@ -180,7 +243,7 @@ void mg_power_boot_gate(void)
 			for (int i = 0; i < 100; i++) {
 				k_sleep(K_MSEC(100));
 				/* A key press starts it anyway. */
-				if (gpio_pin_get_dt(&sw) == 1) {
+				if (key_down()) {
 					LOG_INF("power gate: key pressed: starting");
 					goto run;
 				}
@@ -191,8 +254,11 @@ void mg_power_boot_gate(void)
 						   CONFIG_MG_BATTERY_RESUME_MV);
 			if (d == MG_BOOT_OFF) {
 				LOG_INF("power gate: unplugged at %d mV: off", mv);
-				while (off_now("unplugged while charging") == -EBUSY) {
-					k_sleep(K_MSEC(100));
+				int err;
+
+				while ((err = off_now("unplugged while charging")) == -EBUSY ||
+				       err == -EAGAIN) {
+					k_sleep(K_MSEC(OFF_RETRY_MS(err)));
 				}
 			}
 			if (d == MG_BOOT_RUN) {

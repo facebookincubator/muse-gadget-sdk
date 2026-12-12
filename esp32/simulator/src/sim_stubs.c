@@ -190,23 +190,29 @@ static bool sim_prompt_up(void)
 {
     return g_sim_reconfirm || muse_link_state() == MUSE_LINK_CONFIRM;
 }
-bool muse_link_confirm_key_press(void)
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq)
 {
+    (void)talk_key;
     if (!sim_prompt_up()) {
         return false;
     }
-    if (!muse_link_prompt_armed()) {
-        return true;   /* not on show yet: the press confirms nothing (muse_link.c) */
+    if (!muse_link_prompt_armed() || up_seq != muse_link_prompt_seq()) {
+        return true;   /* not on show yet, or seen up only before it showed: it confirms nothing (muse_link.c) */
     }
     printf("@confirm\n");
     return true;
 }
-bool muse_link_confirm_dismiss(void)
+bool muse_link_confirm_dismiss_touch(uint32_t up_seq, bool *dismissed)
 {
+    *dismissed = false;
     if (!sim_prompt_up()) {
         return false;
     }
+    if (!muse_link_prompt_armed() || up_seq != muse_link_prompt_seq()) {
+        return true;   /* not on show yet, or its finger went down before it showed: it dismisses nothing (muse_link.c) */
+    }
     printf("@dismiss\n");
+    *dismissed = true;
     return true;
 }
 /* The avatar face (main/mg_face.h): off unless a scenario loads a picture
@@ -327,3 +333,16 @@ void network_proxy_wipe(void *data, unsigned len) { memset(data, 0, len); }
 void muse_avatar_refresh(void) {}
 void muse_avatar_clear(void) {}
 const char *muse_avatar_status(void) { return "not in the simulator"; }
+
+/* The panel's transfers here never fail; a test can count one as given up (muse_board.h). */
+static uint32_t s_display_faults;
+void muse_display_fault(void) { s_display_faults++; }
+uint32_t muse_display_faults(void) { return s_display_faults; }
+/* No frame buffer is scanned here, unless a test counts VSYNCs itself (as a direct RGB board does). */
+bool g_sim_scanned_fb;
+uint32_t g_sim_scans;
+bool muse_display_scans(uint32_t *scans)
+{
+    *scans = g_sim_scans;
+    return g_sim_scanned_fb;
+}

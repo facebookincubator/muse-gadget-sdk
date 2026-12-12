@@ -159,7 +159,7 @@ class InTheSource(unittest.TestCase):
         shown = chrome.index("lv_obj_set_flag(s_pair, LV_OBJ_FLAG_HIDDEN, !b.passkey && !confirm && !let_go && !upd);")
         sync = chrome.index("sync_card();", shown)
         band = chrome.index("covered |= muse_subs_band_drawn();", sync)
-        self.assertLess(band, chrome.index("atomic_store(&s_ask_shown, ask && !covered", band))
+        self.assertLess(band, chrome.index("if (ask && !covered", band))
         card = self.body(ui, "static void sync_card(void)")
         self.assertIn("muse_passcode_ui_covering()", card)
         self.assertIn("muse_subs_card(card);", card)

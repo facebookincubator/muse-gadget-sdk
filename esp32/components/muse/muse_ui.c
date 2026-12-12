@@ -429,15 +429,33 @@ typedef enum {
 } pair_ok_t;
 static pair_ok_t s_pair_ok;
 
+#if CONFIG_MUSE_MIRROR
+static lv_indev_t *s_mirror_pointer;   /* the cable mirror's pointer (muse_mirror_start): every touch on it is injected */
+#endif
+
+/* The touch LVGL is processing (lv_indev_active(): an event's, on the LVGL task) is a finger on this panel: the panel's
+ * indev, its last read not a bench press (muse_touch_real()). The cable mirror's pointer is another indev, whatever
+ * the panel read last: its touches are injected, made now (muse_input_touch_now), never the panel's. */
+static bool touch_real(void)
+{
+#if CONFIG_MUSE_MIRROR
+    lv_indev_t *indev = lv_indev_active();
+    if (indev != NULL && indev == s_mirror_pointer) {
+        return false;
+    }
+#endif
+    return muse_touch_real();
+}
+
 /* A touch that may confirm a prompt, a setup's, a re-setup's or the update's: a finger on the panel in a release
- * build, never a bench press (the console's press= or a Nordic UART line's), whatever link it came over; with no
- * person in the loop (test and automation images, muse_input.h MUSE_NO_PERSON) the bench's presses too. */
+ * build, never a bench press (the console's press= or a Nordic UART line's) or the cable mirror's, whatever link it
+ * came over; with no person in the loop (test and automation images, muse_input.h MUSE_NO_PERSON) those too. */
 static bool touch_confirms(void)
 {
 #if MUSE_NO_PERSON
     return true;
 #else
-    return muse_touch_real();
+    return touch_real();
 #endif
 }
 
@@ -458,11 +476,118 @@ static void sync_card(void)
 #endif
 }
 
-static atomic_bool s_ask_shown;   /* the update card asks and is on show (no video over it, the screen lit) */
-/* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. And
- * the setup prompt's showing then (muse_link_prompt_seq): a touch down before it armed never confirms it. */
+static atomic_bool s_ask_shown;   /* the update card asks and is on show: armed, no video over it, the screen lit */
+
+/* A prompt (the setup's, or the update's card) arms only once a frame that shows it is on the panel, not when
+ * update_chrome() unhides it: the next refresh renders that frame and hands all of it to the panel (RENDER_READY); a
+ * second one, asked for at its end, first waits for those transfers to finish (FLUSH_WAIT_FINISH), and the prompt
+ * arms as that refresh ends (REFR_READY), unless the panel's adapter gave a transfer up meanwhile
+ * (muse_display_faults): then it asks for the frame again. On a panel that scans its frame buffer itself (direct RGB),
+ * it also waits for two VSYNCs since the frame was rendered (muse_display_scans), so a whole scan showed it. Covered or hidden on the way, it starts over. As it arms,
+ * the keys and the touch are read once (muse_input_prompt_armed, arm_touch_read); it takes a key's press once the keys
+ * have been, then or at their next poll, and a touch once the touch has been, then or at its next read (the keys never
+ * wait for the touch). A panel that never shows the frame never arms it. LVGL's task only. */
+typedef enum {
+    PROMPT_FRAME_NONE,
+    PROMPT_FRAME_ASKED,
+    PROMPT_FRAME_SENT,
+    PROMPT_FRAME_SENDING_NEXT,
+    PROMPT_FRAME_ON_PANEL,
+} prompt_frame_t;
+typedef enum { PROMPT_SETUP, PROMPT_UPDATE } prompt_kind_t;
+static prompt_frame_t s_prompt_frame;
+static prompt_kind_t s_prompt_kind;
+static uint32_t s_prompt_faults;   /* muse_display_faults() as the frame was asked for */
+static uint32_t s_prompt_scans;    /* muse_display_scans() once the frame was rendered */
+/* The update card is armed, for prompt s_ask_gen (muse_local_press_prompt_gen). */
+static bool s_ask_armed;
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+static uint32_t s_ask_gen;
+#endif
+
+static void prompt_frame_ask(prompt_kind_t kind)
+{
+    s_prompt_kind = kind;
+    s_prompt_frame = PROMPT_FRAME_ASKED;
+    s_prompt_faults = muse_display_faults();
+    lv_obj_invalidate(s_pair);   /* a frame with the card in it */
+}
+
+static void prompt_hidden(void)
+{
+    if (s_prompt_kind == PROMPT_SETUP) {
+        s_prompt_frame = PROMPT_FRAME_NONE;
+    }
+    muse_link_prompt_hidden();
+}
+
+/* The update card isn't on show (covered, dark, gone): disarmed, so its next showing arms it anew. */
+static void ask_hidden(void)
+{
+    if (s_prompt_kind == PROMPT_UPDATE) {
+        s_prompt_frame = PROMPT_FRAME_NONE;
+    }
+    s_ask_armed = false;
+    atomic_store(&s_ask_shown, false);
+}
+
+/* The touch as a prompt arms (muse_input_set_arm_touch_read: inside its arming, before it takes a press): one read
+ * now, under its new showing, so a finger not on the panel counts as up for it and its first tap confirms even where
+ * nothing reads the panel between touches (an interrupt-driven touch); a finger already down stays a touch from
+ * before. LVGL's task (the prompts arm from on_prompt_frame); not from inside another read, when the arming takes the
+ * panel's next read instead. False with no touch panel (no read reaches muse_input_touch_sample). */
+static bool arm_touch_read(void)
+{
+    if (!s_indev || !lv_indev_get_read_cb(s_indev)) {
+        return false;
+    }
+    if (!lv_indev_active()) {
+        lv_indev_read(s_indev);
+    }
+    return true;
+}
+
+static void on_prompt_frame(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_RENDER_READY && s_prompt_frame == PROMPT_FRAME_ASKED) {
+        s_prompt_frame = PROMPT_FRAME_SENT;
+        (void)muse_display_scans(&s_prompt_scans);
+    } else if (code == LV_EVENT_REFR_READY && s_prompt_frame == PROMPT_FRAME_SENT) {
+        s_prompt_frame = PROMPT_FRAME_SENDING_NEXT;
+        lv_obj_invalidate(s_pair);   /* the next refresh, which draws only once the panel has the last */
+    } else if (code == LV_EVENT_FLUSH_WAIT_FINISH && s_prompt_frame == PROMPT_FRAME_SENDING_NEXT) {
+        s_prompt_frame = PROMPT_FRAME_ON_PANEL;   /* the last frame's transfers are over */
+    } else if (code == LV_EVENT_REFR_READY && s_prompt_frame == PROMPT_FRAME_ON_PANEL) {
+        if (muse_display_faults() != s_prompt_faults) {
+            prompt_frame_ask(s_prompt_kind);   /* a transfer was given up: maybe not on the panel, so again */
+            return;
+        }
+        uint32_t scans;
+        if (muse_display_scans(&scans) && scans - s_prompt_scans < 2) {
+            lv_obj_invalidate(s_pair);   /* a scanned frame buffer: not yet a whole scan since; look again next refresh */
+            return;
+        }
+        s_prompt_frame = PROMPT_FRAME_NONE;
+        if (s_prompt_kind == PROMPT_SETUP) {
+            muse_link_prompt_shown();   /* on the panel: it arms (a press from now on may confirm it) */
+        } else {
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            /* The update's showing, counted with the setup prompt's: its presses count from here. */
+            muse_local_press_shown(s_ask_gen, muse_link_showing_new());
+            s_ask_armed = true;
+            atomic_store(&s_ask_shown, true);
+#endif
+        }
+    }
+}
+/* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. The
+ * card it went down on (s_ok_card), and the prompts' showing at the touch's last read with no finger
+ * (muse_input_touch_press_seq): a touch seen up only before its card armed, or down on another card, never confirms
+ * it. */
 static bool s_ok_down;
 static uint32_t s_ok_seq;
+static pair_ok_t s_ok_card;
 
 /* Confirm takes a tap, on either card: a press on the control and its release on it too (its hit area). A press
  * that slides off before it lifts, a swipe that starts on it, confirms nothing. */
@@ -479,7 +604,11 @@ static void on_pair_ok(lv_event_t *e)
             s_ok_down = false;   /* down while the update card wasn't on show: its tap isn't the update's */
         }
 #endif
-        s_ok_seq = muse_link_prompt_seq();
+        /* A finger's: where it was last read lifted. A bench press (only where injected touches confirm) is made
+         * now, so it counts from the showing now once the touch has been read under it, never from the finger's
+         * order. */
+        s_ok_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
+        s_ok_card = s_pair_ok;
         return;
     }
     bool down = s_ok_down;
@@ -498,8 +627,8 @@ static void on_pair_ok(lv_event_t *e)
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (s_pair_ok == PAIR_OK_UPDATE) {
-        if (muse_local_press_prompting() && atomic_load(&s_ask_shown)) {
-            (void)muse_local_press_note("a tap on the update card's Confirm");
+        if (s_ok_card == PAIR_OK_UPDATE && muse_local_press_prompting() && atomic_load(&s_ask_shown)) {
+            (void)muse_local_press_note("a tap on the update card's Confirm", s_ok_seq);
             muse_state_poke();
         }
         return;
@@ -508,8 +637,8 @@ static void on_pair_ok(lv_event_t *e)
         return;   /* the update holds the card (drawn at the next chrome tick): no re-setup confirms under it */
     }
 #endif
-    if (s_pair_ok == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {
-        (void)muse_link_confirm_key_press();   /* one tap on Confirm pairs, a first setup or a re-setup */
+    if (s_pair_ok == PAIR_OK_SETUP && s_ok_card == PAIR_OK_SETUP && s_ok_seq == muse_link_prompt_seq()) {
+        (void)muse_link_touch_press(false, s_ok_seq);   /* one tap on Confirm pairs, a first setup or a re-setup */
     }
 }
 
@@ -1033,13 +1162,13 @@ static void on_touch_mic(lv_event_t *e)
 {
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED:
-        if (!muse_input_talk_ok(muse_touch_real())) {
+        if (!muse_input_talk_ok(touch_real())) {
             ESP_LOGW(TAG, "talk button: a bench press: real press needed");   /* an injected one, on a release image */
             break;
         }
         s_touch_talk_down = true;
         update_tileview_swipe();
-        if (muse_touch_real()) {
+        if (touch_real()) {
             muse_input_press(MUSE_PRESS_PANEL);   /* a finger's press (a bench press counts for nothing) */
         }
         muse_input_touch_talk(true);
@@ -2539,14 +2668,15 @@ static void wg1200_swipe_release(void);
 static int64_t s_press_us;
 
 static void swipe_sample(void);
+static void swipe_lift(void);
 static muse_swipe_t s_swipe;
+static lv_indev_t *s_swipe_indev;   /* the pointer this touch is on: the panel's (s_indev) or the cable mirror's */
 
 static void on_any_release(lv_event_t *e)
 {
     (void)e;
     s_press_us = 0;
-    swipe_sample();   /* the lift's own point, then up (its swiped stays for the click events after it) */
-    s_swipe.down = false;
+    swipe_lift();   /* the lift's own point, then up (its swiped stays for the click events after it) */
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     wg1200_swipe_release();
 #endif
@@ -2555,35 +2685,54 @@ static void on_any_release(lv_event_t *e)
 /* ---- a swipe that starts on a control is a swipe (muse_swipe.h) ---- */
 
 static bool s_swipe_told;   /* this touch's "a swipe" line went */
+/* The prompts' showing as this touch went down (as s_ok_seq: a finger's where it was last read lifted, an injected
+ * touch's made then): the back gesture dismisses only a prompt on show before its finger went down. */
+static uint32_t s_swipe_seq;
 
 /* The pointer's sample now (LVGL's last read of the panel) into the swipe
  * tracker: at its touch-down and lift (the indev's events), on a timer at
  * LVGL's read period while it's down, and whenever a control asks. LVGL task. */
 static void swipe_sample(void)
 {
-    if (!s_indev || !s_swipe.down) {
+    if (!s_swipe_indev || !s_swipe.down) {
         return;
     }
     lv_point_t p;
-    lv_indev_get_point(s_indev, &p);
+    lv_indev_get_point(s_swipe_indev, &p);
     muse_swipe_sample(&s_swipe, true, p.x, p.y);
 }
 
-static void swipe_down(void)
+static void swipe_down(lv_indev_t *indev)
 {
     lv_point_t p = { 0 };
-    if (s_indev) {
-        lv_indev_get_point(s_indev, &p);
+    s_swipe_indev = indev;
+    if (indev) {
+        lv_indev_get_point(indev, &p);
     }
     s_swipe.down = false;   /* a new touch, whatever the last lift's sample was */
     muse_swipe_sample(&s_swipe, true, p.x, p.y);
     s_swipe_told = false;
+    s_swipe_seq = touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now();
+}
+
+/* The touch lifts (its indev's RELEASED; a press ended as lost never gets here): the lift's own point, then up. The
+ * pairing prompt: a swipe is the back gesture, at its lift (never while its finger is still down), if its finger went
+ * down after the prompt was on show (its showing read as it went down, s_swipe_seq). LVGL task. */
+static void swipe_lift(void)
+{
+    bool swiped = muse_ui_touch_swiped();
+    s_swipe.down = false;
+    bool dismissed = false;
+    if (swiped && muse_link_state() == MUSE_LINK_CONFIRM && muse_link_confirm_dismiss_touch(s_swipe_seq, &dismissed)
+        && dismissed) {
+        muse_state_set_caption("Not now");
+    }
 }
 
 static void swipe_tick(lv_timer_t *t)
 {
     (void)t;
-    if (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED) {
+    if (s_swipe_indev && lv_indev_get_state(s_swipe_indev) == LV_INDEV_STATE_PRESSED) {
         swipe_sample();
     }
 }
@@ -2591,7 +2740,7 @@ static void swipe_tick(lv_timer_t *t)
 bool muse_ui_touch_swiped(void)
 {
     swipe_sample();
-    return s_swipe.swiped || (s_indev && s_swipe.down && lv_indev_get_scroll_obj(s_indev));
+    return s_swipe.swiped || (s_swipe_indev && s_swipe.down && lv_indev_get_scroll_obj(s_swipe_indev));
 }
 
 /* Before a click, short click or long press reaches the control under a
@@ -2604,13 +2753,11 @@ static void on_swipe_click(lv_event_t *e)
         return;
     }
     (void)e;   /* an indev event's param is the object, not the indev */
-    lv_indev_stop_processing(s_indev);
+    lv_indev_stop_processing(s_swipe_indev);
     if (!s_swipe_told) {
         s_swipe_told = true;
         ESP_LOGI(TAG, "touch: a swipe (%d px), the control under its start gets no tap or hold", s_swipe.max);
-        if (muse_link_state() == MUSE_LINK_CONFIRM && muse_link_confirm_dismiss()) {
-            muse_state_set_caption("Not now");   /* the pairing prompt: a swipe is the back gesture */
-        }
+        /* The pairing prompt: the back gesture, at the swipe's lift (swipe_lift). */
     }
 }
 
@@ -2635,11 +2782,15 @@ static uint32_t ui_inactive_ms(void)
     return idle;
 }
 
-static void swipe_down(void);
+static void swipe_down(lv_indev_t *indev);
 
 static void on_any_press(lv_event_t *e)
 {
     s_press_us = esp_timer_get_time();
+    /* Every touch starts the swipe tracker on its own pointer (this callback's user data: the panel's or the mirror's),
+     * the update card's too: a swipe before the card was on show is that touch's, never this one's (its swiped stays
+     * readable only until the next touch-down). */
+    swipe_down(lv_event_get_user_data(e));
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (s_pair_ok == PAIR_OK_UPDATE && muse_local_press_prompting() && atomic_load(&s_ask_shown)) {
         /* The update card's Confirm, a real tap on it, confirms the update (on_pair_ok, at the tap's release on the
@@ -2663,7 +2814,9 @@ static void on_any_press(lv_event_t *e)
             muse_state_poke();
             return;   /* to Confirm: its tap confirms (on_pair_ok) */
         } else {
-            muse_local_press_cancel("a touch elsewhere on the update card");   /* the next change: rc 11 */
+            /* The next change: rc 11, if this touch went down after the card was on show. */
+            muse_local_press_cancel("a touch elsewhere on the update card",
+                                    touch_real() ? muse_input_touch_press_seq() : muse_input_touch_now());
         }
         lv_indev_stop_processing(indev);   /* not to the control under the finger */
         lv_indev_wait_release(indev);      /* ...nor the rest of this touch (its CLICKED) */
@@ -2673,7 +2826,6 @@ static void on_any_press(lv_event_t *e)
 #endif
     (void)e;
     /* The pairing prompt: a tap anywhere but its Confirm does nothing (the back gesture or the phone dismisses it). */
-    swipe_down();
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     if (s_indev) {
         lv_indev_get_point(s_indev, &s_swipe_start_pt);
@@ -3006,6 +3158,9 @@ static void build_overlays(void)
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
     s_mic_ring_ready = true;
+    lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_ui_init();   /* Live call subtitles: their band, below the ring */
 #endif
@@ -3073,7 +3228,7 @@ static bool update_sleep(void)
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
         s_dark = true;
-        muse_link_prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
+        prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
         if (s_home) {
@@ -3457,12 +3612,35 @@ static void update_chrome(float now)
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     covered |= muse_subs_band_drawn();
 #endif
-    atomic_store(&s_ask_shown, ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
     if (confirm && !upd && !let_go && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
-        muse_link_prompt_shown();   /* the setup prompt is on show: it arms (a press from now on may confirm it) */
+        /* The setup prompt is up and uncovered: it arms once a frame that shows it is on the panel
+         * (on_prompt_frame; a press from then on may confirm it). */
+        if (!muse_link_prompt_current() && s_prompt_frame == PROMPT_FRAME_NONE) {
+            prompt_frame_ask(PROMPT_SETUP);
+        }
     } else if (muse_link_state() == MUSE_LINK_CONFIRM) {
-        muse_link_prompt_hidden();  /* up but replaced or covered (the passkey, an update, the video): disarmed */
+        prompt_hidden();   /* up but replaced or covered (the passkey, an update, the video): disarmed */
+    } else if (s_prompt_kind == PROMPT_SETUP) {
+        s_prompt_frame = PROMPT_FRAME_NONE;
     }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (ask && !covered && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) {
+        /* The update card asks and is uncovered: it arms the same way, for the prompt asking now (a new one, though
+         * the card never left the screen, arms anew), and its presses count from then (muse_local_press_shown). */
+        uint32_t gen = muse_local_press_prompt_gen();
+        bool asked = s_prompt_frame != PROMPT_FRAME_NONE && s_prompt_kind == PROMPT_UPDATE;
+        if ((!s_ask_armed || s_ask_gen != gen) && !(asked && s_ask_gen == gen)) {
+            ask_hidden();
+            s_ask_gen = gen;
+            prompt_frame_ask(PROMPT_UPDATE);
+        }
+        atomic_store(&s_ask_shown, s_ask_armed);
+    } else {
+        ask_hidden();
+    }
+#else
+    ask_hidden();
+#endif
 
     bool speaker = muse_settings_speaker_on();   /* also set from settings, the phone and serial */
     if (s_speaker && (int)speaker != s_shown_speaker) {
@@ -4116,7 +4294,7 @@ static void frame_tick_body(void)
     passcode_rules_tick();
     update_card_wake();
     if (update_sleep()) {
-        atomic_store(&s_ask_shown, false);   /* dark: the update card isn't on show, and its presses don't count */
+        ask_hidden();   /* dark: the update card isn't on show, and its presses don't count */
         return;
     }
 #if CONFIG_MUSE_REPLY_NOTIFY
@@ -4136,8 +4314,8 @@ static void frame_tick_body(void)
 #if CONFIG_MUSE_VIDEO
     if (muse_video_tick()) {
         muse_menu_close();
-        atomic_store(&s_ask_shown, false);   /* the update card under it isn't on show: its presses don't count */
-        muse_link_prompt_hidden();   /* nor is a setup prompt: disarmed, it arms again once back on show */
+        ask_hidden();   /* the update card under it isn't on show: its presses don't count */
+        prompt_hidden();   /* nor is a setup prompt: disarmed, it arms again once back on show */
         return;   /* video covers everything */
     }
 #endif
@@ -4314,7 +4492,8 @@ static void frame_tick(lv_timer_t *timer)
 
 esp_err_t muse_ui_start(void)
 {
-    muse_link_set_prompt_ui();   /* the pairing card draws Link's prompt: each one arms at its first showing */
+    muse_link_set_prompt_ui();   /* the pairing card draws Link's prompt: each one arms once a frame shows it */
+    muse_input_set_arm_touch_read(arm_touch_read);
     s_w = muse_board->width;
     s_h = muse_board->height;
     /* The full layout assumes room for the 466 px board's header and bottom
@@ -4405,7 +4584,18 @@ esp_err_t muse_ui_start(void)
     muse_perf_start(disp, s_indev);
 #if CONFIG_MUSE_MIRROR
     lv_indev_t *mirror_pointer = muse_mirror_start(disp);
-    if (mirror_pointer) lv_indev_add_event_cb(mirror_pointer, on_any_press, LV_EVENT_PRESSED, mirror_pointer);
+    s_mirror_pointer = mirror_pointer;
+    if (mirror_pointer) {
+        /* The mirror's pointer swipes as the panel's does: the same tracker, lift and taps (a drag on the prompt is
+         * its back gesture, never a tap on Confirm). */
+        lv_indev_add_event_cb(mirror_pointer, on_any_press, LV_EVENT_PRESSED, mirror_pointer);
+        lv_indev_add_event_cb(mirror_pointer, on_any_release, LV_EVENT_RELEASED, NULL);
+        static const lv_event_code_t MIRROR_TAPS[] = { LV_EVENT_SHORT_CLICKED, LV_EVENT_CLICKED, LV_EVENT_LONG_PRESSED,
+                                                       LV_EVENT_LONG_PRESSED_REPEAT };
+        for (size_t i = 0; i < sizeof(MIRROR_TAPS) / sizeof(MIRROR_TAPS[0]); i++) {
+            lv_indev_add_event_cb(mirror_pointer, on_swipe_click, MIRROR_TAPS[i], NULL);
+        }
+    }
 #endif
     s_ready = true;
     muse_board->display_unlock();

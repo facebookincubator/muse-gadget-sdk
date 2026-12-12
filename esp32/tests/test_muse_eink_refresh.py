@@ -21,8 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class MuseEinkRefreshTest(unittest.TestCase):
     def test_board_refresh_contract(self):
+        ui = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
+
+        def section(start, end):
+            begin = ui.index(start)
+            return ui[begin:ui.index(end, begin)]
+
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
+            (out / "eink_whole_refresh.inc").write_text(
+                section("/* A refresh that redraws the whole panel", "/* An image in four grays"))
+            (out / "eink_present.inc").write_text(section("static void present(void)", "static void draw("))
             for name in ("EInkDisplay.h", "esp_log.h", "esp_timer.h"):
                 (out / name).write_text("#pragma once\n")
             for malloc, calloc in (("malloc(n)", "calloc(n, m)"), ("nullptr", "nullptr")):

@@ -540,6 +540,97 @@ class WifiStep(WifiBase):
         self.assertEqual(self.sim.state()["setup"], 0)
         self.assertEqual(self.sim.state()["ws"], 0, "workspace back (wiped) at the disconnect")
 
+    def test_a_failed_commit_reported_at_the_deadline_gets_no_new_window(self):
+        # READY reported just before the join's deadline and polled past it, its commit failing: error_storage goes
+        # out, then the session ends as that deadline says (pairing_confirm_timeout and the drop); no retry is taken.
+        # The one more window is only for an end whose message still waits for a buffer at the deadline, and the
+        # deadline-first check of mgls_poll() (what a timed-out session holds back is cut before the pump) neither
+        # takes it early nor gives one here.
+        p = self.paired()
+        self.provision_wifi(p, token(600, 165), token(1300, 166))
+        deadline = p.t + 120_000
+        self.assertEqual([m["status"] for m in self.joined(p, "connected")], ["wifi_connected"])
+        p.poll(deadline - p.t - 10)
+        self.sim.cmd("flashfail 5")
+        self.sim.cmd("wifi ready")
+        p.poll(20)
+        got = []
+        while (m := p.recv()) is not None:
+            got.append(p.open(m)["status"])
+        self.assertEqual(got, ["error_storage", "pairing_confirm_timeout"])
+        self.wait_disconnect(p, 100)
+        self.assertEqual(len(self.commits()), 1)  # only the one that failed
+        self.assertEqual(self.sim.state()["setup"], 0)
+
+    def test_wifi_connected_reported_at_the_deadline_goes_out_before_the_timeout(self):
+        # The join reports it joined just before its deadline and nothing more; polled past it: wifi_connected goes
+        # out, then the session ends as the deadline says (pairing_confirm_timeout and the drop). mgls_poll()'s
+        # deadline-first check (what a timed-out session holds back is cut before the pump) doesn't lose a report
+        # that came in time while nothing is held back.
+        p = self.paired()
+        self.provision_wifi(p, token(600, 167), token(1300, 168))
+        deadline = p.t + 120_000
+        p.poll(deadline - p.t - 10)
+        self.sim.cmd("wifi connected")
+        p.poll(20)
+        got = []
+        while (m := p.recv()) is not None:
+            got.append(p.open(m)["status"])
+        self.assertEqual(got, ["wifi_connected", "pairing_confirm_timeout"])
+        self.wait_disconnect(p, 100)
+        self.assertEqual(self.commits(), [])
+
+    def test_a_message_held_back_at_the_steps_deadline_is_cut(self):
+        # wifi_connecting held back (MGLS_AGAIN) until the join's deadline, a buffer freeing just before the poll that
+        # sees it, with the join's connected report in by then: the session ends there with nothing more sent (the
+        # phone rejects a record that skips a counter, so no timeout can follow the cut one) and the link drops.
+        p = self.paired()
+        self.sim.cmd("again 1000000")
+        p.write(p.seal(dict(NET, action="provision_v2", access_token=token(600, 169), refresh_token=token(1300, 170),
+                            token_type="device", **EXTRA)))
+        deadline = p.t + 120_000
+        self.assertEqual(len(self.joins()), 1)
+        p.poll(deadline - p.t - 10)
+        self.sim.events.clear()
+        before = self.sim.disconnects
+        self.sim.cmd("wifi connected")
+        self.sim.cmd("again 0")
+        p.poll(20)
+        self.assertIsNone(p.recv())
+        self.assertIn("session_ended", self.sim.events)
+        self.assertEqual(self.sim.disconnects, before + 1)
+        self.assertEqual(self.commits(), [])
+
+    def test_a_hello_in_the_retry_window_runs_on_its_own_deadline(self):
+        # After a wifi_failed the session waits for a retry (a new 120 s window). A hello then starts a session of
+        # its own: the window goes with the old session, and the new one's confirm_required, held back by the stack
+        # (MGLS_AGAIN), runs on its hello's 60 s: alive past the old window's end, then cut at its own deadline even
+        # though a buffer frees just before the poll that sees it (never armed, the link drops).
+        p = self.paired()
+        self.provision_wifi(p, token(600, 171), token(1300, 172))
+        self.assertEqual(self.joined(p, "failed")[0]["status"], "wifi_failed")
+        window_end = p.t + 120_000
+        p.poll(100_000)
+        p.write(p.hello())
+        p.accept_ready(p.recv())
+        hello_deadline = p.t + 60_000
+        self.sim.cmd("again 1000000")
+        p.write(p.seal({"action": "pairing_client_finished"}))
+        self.sim.events.clear()
+        before = self.sim.disconnects
+        p.poll(window_end - p.t + 5_000)
+        self.assertNotIn("timeout", self.sim.events)
+        self.assertEqual(self.sim.disconnects, before)
+        p.poll(hello_deadline - p.t - 10)
+        self.assertEqual(self.sim.disconnects, before)
+        self.sim.cmd("again 0")
+        p.poll(20)
+        self.assertIsNone(p.recv())
+        self.assertNotIn("confirm_armed", self.sim.events)
+        self.assertIn("timeout", self.sim.events)
+        self.assertEqual(self.sim.disconnects, before + 1)
+        self.assertEqual(self.commits(), [])
+
     def test_commit_failure_after_join_keeps_the_old_set(self):
         _, _, _, a1, _ = self.setup_device(extra=EXTRA)
         self.sim.cmd("disconnect")

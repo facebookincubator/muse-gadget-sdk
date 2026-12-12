@@ -29,8 +29,10 @@
  * and line commands:
  *
  *   >pair.confirm   confirm a pending Muse Link setup as the button would,
- *                   answering "@pair.confirm confirmed" or "none" (never
- *                   push-to-talk; as on the ESP32's console); "@pair.pending"
+ *                   answering "@pair.confirm confirmed", "consumed" (taken,
+ *                   nothing confirmed: a takeover's hello still answered) or
+ *                   "none" (never push-to-talk; as on the ESP32's console;
+ *                   mg_setup_bench_press()); "@pair.pending"
  *                   says one is waiting. Automation builds and bench mode
  *                   only: otherwise "@pair.confirm disabled"
  *   >bench=0|1      the bench switch (mic output without a proof) for this
@@ -197,9 +199,7 @@ static void confirm_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
 #if defined(CONFIG_MG_AUTOMATION) || defined(CONFIG_MG_BENCH_MODE)
-	bool confirmed = mg_setup_confirm_pending() && mg_setup_button(false);
-
-	printk("@pair.confirm %s\n", confirmed ? "confirmed" : "none");
+	printk("@pair.confirm %s\n", mg_setup_bench_press());
 #else
 	/* A release build is confirmed with the button alone, as on the
 	 * ESP32. */
@@ -211,27 +211,42 @@ static K_WORK_DEFINE(confirm_work, confirm_fn);
 
 #if !defined(CONFIG_MG_AUTOMATION) && !defined(CONFIG_MG_BENCH_MODE)
 /* d and u in order on the app work queue, where setup state lives: a d
- * that would confirm a waiting setup is refused, and its u with it. */
+ * that would confirm a waiting setup is refused. Every u goes on: the
+ * button's merge lets go only of a press the console holds, so a refused
+ * d's u releases nothing, and a d held from before the prompt (a second d
+ * refused meanwhile) still ends at its u. The console's thread never waits
+ * for the queue (while it waited, the console's own input buffer would fill
+ * and drop what's typed, a u included): with the queue full (the app work
+ * queue busy) a key is left out, and the key typed last (key_typed) is
+ * handed on after the queue's, if it isn't the last one handed on, so a d
+ * or u left out costs at most a tap, never a press left held with the turn
+ * and the mic open. */
 K_MSGQ_DEFINE(key_q, 1, 8, 1);
+static atomic_t key_typed;  /* the console's last d (1) or u (0) */
+static bool key_handed;     /* the last one key_fn took: d (true) or u */
+
+static void key_take(bool down)
+{
+	key_handed = down;
+	if (down && mg_setup_confirm_pending()) {
+		printk("@pair.confirm disabled\n");
+	} else {
+		mg_button_inject(down);
+	}
+}
 
 static void key_fn(struct k_work *w)
 {
-	static bool refused;
 	char k;
 
 	ARG_UNUSED(w);
 	while (k_msgq_get(&key_q, &k, K_NO_WAIT) == 0) {
-		if (k == 'd' && mg_setup_confirm_pending()) {
-			refused = true;
-			printk("@pair.confirm disabled\n");
-		} else if (k == 'd') {
-			refused = false;
-			mg_button_inject(true);
-		} else if (refused) {
-			refused = false;
-		} else {
-			mg_button_inject(false);
-		}
+		key_take(k == 'd');
+	}
+	bool typed = atomic_get(&key_typed) != 0;
+
+	if (typed != key_handed) {
+		key_take(typed); /* the last typed, left out of a full queue */
 	}
 }
 
@@ -243,9 +258,11 @@ static void talk_key(char k)
 #if defined(CONFIG_MG_AUTOMATION) || defined(CONFIG_MG_BENCH_MODE)
 	mg_button_inject(k == 'd');
 #else
-	if (k_msgq_put(&key_q, &k, K_NO_WAIT) == 0) {
-		k_work_submit_to_queue(mg_app_wq(), &key_work);
-	}
+	/* Set before the put and the submit: the run that submit starts sees
+	 * it, whatever the queue took. */
+	atomic_set(&key_typed, k == 'd');
+	(void)k_msgq_put(&key_q, &k, K_NO_WAIT);
+	k_work_submit_to_queue(mg_app_wq(), &key_work);
 #endif
 }
 

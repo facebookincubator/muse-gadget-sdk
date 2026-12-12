@@ -886,6 +886,313 @@ static void test_resetup_bad_takeover(void)
 	stop_at_prompt = false;
 }
 
+/* The bench's press (>pair.confirm, mg_setup_bench_press()) while a
+ * takeover's hello is answered: the prompt takes it and it confirms
+ * nothing, so it answers "consumed" and the rig presses again until that
+ * hello's prompt is up; "none" only once nothing waits. */
+static void test_bench_press_during_takeover(void)
+{
+	uint8_t dpriv[32], dnonce[16];
+	size_t n;
+
+	printf("  the bench's press while a takeover's hello is answered: consumed\n");
+	fresh();
+	stop_at_prompt = true;
+	handshake(); /* the prompt shows */
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over */
+	CHECK(next_msg() != NULL); /* pairing_ready */
+	CHECK(host_pair_led && !mg_setup_confirm_pending());
+	CHECK_STR(mg_setup_bench_press(), "consumed");
+	CHECK(host_pair_led && no_more());
+	mg_setup_disconnected();
+	CHECK_STR(mg_setup_bench_press(), "none");
+	stop_at_prompt = false;
+}
+
+/* A prompt a new hello took over and whose handshake still runs: the light
+ * stays and the button is the prompt's, but no longer than the takeover's
+ * first hello had (a hello that takes it over again gets no more time, so
+ * hellos every few seconds never keep it up unarmed), and on a set-up
+ * gadget outside setup mode (setup mode ended while that hello ran) the
+ * talk key dismisses it, as it dismisses the armed prompt: the prompt
+ * ends, that hello never finishes into a new one, and the link drops. A
+ * press whose key wasn't seen up while it showed does neither. */
+static void test_takeover_talk_dismiss(void)
+{
+	const struct proof_vec *pv = &proof_vecs[2];
+	uint8_t dpriv[32], dnonce[16];
+	size_t n;
+
+	printf("  a taken-over prompt: no longer than its first hello's time; the talk key dismisses it\n");
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	fresh();
+	stop_at_prompt = true;
+	handshake(); /* a first setup's prompt */
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over */
+	CHECK(next_msg() != NULL); /* pairing_ready */
+	CHECK(host_pair_led && !mg_setup_confirm_pending());
+	host_advance(40 * 1000);
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* 40 s on: takes it over again */
+	CHECK(next_msg() != NULL);
+	CHECK(host_pair_led && !mg_setup_confirm_pending());
+	host_advance(21 * 1000); /* past the first takeover hello's 60 s */
+	CHECK(!host_pair_led && !mg_setup_confirm_pending());
+	CHECK(!mg_setup_button(true)); /* nothing up */
+	mg_setup_disconnected();
+	stop_at_prompt = false;
+
+	/* A set-up gadget: setup mode ends while a takeover's hello runs. */
+	connect();
+	app_ctr = dev_ctr = 0;
+	handshake();
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	host_setup_mode = true;
+	stop_at_prompt = true;
+	handshake_again(); /* the prompt shows */
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over */
+	CHECK(next_msg() != NULL);
+	host_setup_mode = false;
+	host_disconnects = 0;
+	CHECK(mg_setup_button_at(true, false)); /* from before the prompt: neither */
+	CHECK(host_pair_led && no_more());
+	CHECK(mg_setup_button(true)); /* the talk key: dismisses it */
+	CHECK(!host_pair_led && !mg_setup_confirm_pending());
+	CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout"));
+	host_advance(200);
+	CHECK(host_disconnects == 1);
+	CHECK(holds_k_for(pv->access_token)); /* nothing confirmed */
+	stop_at_prompt = false;
+	host_setup_mode = true;
+}
+
+/* A takeover's client_finished just inside its time, its confirm_required
+ * held up by notifications waiting for buffers until that time ran out:
+ * the prompt ends there (pairing_confirm_timeout, its light off, the link
+ * dropped) and is never armed, so no press confirms it. Finished with time
+ * to spare, it arms as ever. */
+static void test_takeover_finish_near_expiry(void)
+{
+	uint8_t dpriv[32], dnonce[16];
+	char env[300];
+	size_t n;
+
+	printf("  a takeover's confirm_required that goes out past its time ends the prompt\n");
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	snprintf(env, sizeof(env),
+		 "{\"action\":\"pairing_encrypted\",\"session_id\":\"%s\",\"counter\":\"0\","
+		 "\"ciphertext\":\"%s\",\"tag\":\"%s\"}",
+		 V->session_id, V->cf_ct, V->cf_tag);
+	for (int late = 1; late >= 0; late--) {
+		fresh();
+		stop_at_prompt = true;
+		handshake(); /* a first setup's prompt */
+		mg_setup_test_set_ephemeral(dpriv, dnonce);
+		app_ctr = dev_ctr = 0;
+		hello(); /* takes it over: its 60 s start */
+		CHECK(next_msg() != NULL); /* pairing_ready */
+		host_advance(MG_SETUP_CLIENT_FINISHED_MS - (late ? 500 : 5000));
+		host_disconnects = 0;
+		host_notify_wait_ms = 400; /* each notification waits for a buffer */
+		app_send(env);             /* its client_finished */
+		host_notify_wait_ms = 0;
+		app_ctr = 1;
+		CHECK(status_is(app_recv_enc(), "confirm_required"));
+		if (late) {
+			CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout"));
+			CHECK(!host_pair_led && !mg_setup_confirm_pending());
+			CHECK(!mg_setup_button(true)); /* nothing waits: a talk press */
+			host_advance(200);
+			CHECK(host_disconnects == 1);
+		} else {
+			CHECK(host_pair_led && mg_setup_confirm_pending() && no_more());
+			host_advance(10 * 1000); /* no timer on the armed prompt */
+			CHECK(host_pair_led && mg_setup_confirm_pending() && host_disconnects == 0);
+		}
+		mg_setup_disconnected();
+		stop_at_prompt = false;
+	}
+}
+
+/* confirm_required arms the prompt only once its last notification went out
+ * (the transport's sent callback), never at its insert in the transport's
+ * queue: a first setup's waits unarmed (a press arms nothing) and arms at
+ * its last; one of them dropped drops the link; a takeover's whose
+ * notifications are still queued when the takeover's time runs out ends
+ * there (pairing_confirm_timeout, light off, link dropped) and never arms,
+ * even once they go out. */
+static void test_confirm_required_went_out(void)
+{
+	uint8_t dpriv[32], dnonce[16];
+	char env[300];
+	size_t n;
+
+	printf("  confirm_required arms the prompt once it went out, not once queued\n");
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	snprintf(env, sizeof(env),
+		 "{\"action\":\"pairing_encrypted\",\"session_id\":\"%s\",\"counter\":\"0\","
+		 "\"ciphertext\":\"%s\",\"tag\":\"%s\"}",
+		 V->session_id, V->cf_ct, V->cf_tag);
+	host_mtu = 23; /* confirm_required in many chunks */
+	for (int drop = 0; drop < 2; drop++) {
+		fresh();
+		mg_setup_test_set_ephemeral(dpriv, dnonce);
+		hello();
+		CHECK(next_msg() != NULL); /* pairing_ready */
+		host_disconnects = 0;
+		host_notify_hold = true;
+		app_send(env);
+		app_ctr = 1;
+		CHECK(status_is(app_recv_enc(), "confirm_required")); /* queued */
+		CHECK(!host_pair_led && !mg_setup_confirm_pending());
+		CHECK(mg_setup_button(true)); /* taken: arms nothing */
+		CHECK(!mg_setup_confirm_pending() && no_more());
+		host_notify_send(1, false);
+		CHECK(!mg_setup_confirm_pending()); /* the rest still queued */
+		host_notify_send(100, drop);
+		host_notify_hold = false;
+		if (drop) {
+			CHECK(!host_pair_led && !mg_setup_confirm_pending());
+			host_advance(10);
+			CHECK(host_disconnects == 1);
+		} else {
+			CHECK(host_pair_led && mg_setup_confirm_pending() && host_disconnects == 0);
+		}
+		mg_setup_disconnected();
+	}
+	/* A takeover's, queued in its time, still queued at its end. */
+	host_mtu = 185;
+	fresh();
+	stop_at_prompt = true;
+	handshake(); /* a first setup's prompt */
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over: its 60 s start */
+	CHECK(next_msg() != NULL); /* pairing_ready */
+	host_advance(MG_SETUP_CLIENT_FINISHED_MS - 500);
+	host_disconnects = 0;
+	host_notify_hold = true;
+	app_send(env); /* its client_finished, in time */
+	app_ctr = 1;
+	CHECK(status_is(app_recv_enc(), "confirm_required")); /* queued */
+	CHECK(host_pair_led && !mg_setup_confirm_pending()); /* the takeover's light */
+	host_advance(600); /* past the takeover's time, still queued */
+	CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout"));
+	CHECK(!host_pair_led && !mg_setup_confirm_pending());
+	host_notify_send(100, false); /* they go out now: too late */
+	host_notify_hold = false;
+	CHECK(!host_pair_led && !mg_setup_confirm_pending());
+	CHECK(!mg_setup_button(true)); /* nothing waits: a talk press */
+	host_advance(200);
+	CHECK(host_disconnects == 1);
+	mg_setup_disconnected();
+	stop_at_prompt = false;
+}
+
+extern int host_button_flushes;
+
+/* A set-up gadget outside setup mode, its prompt taken over by a new hello:
+ * a talk press made while that hello's client_finished is handled (its key
+ * seen up while the taken-over prompt showed: the showing in place when it
+ * was made), and so handled behind it on the app work queue, dismisses the
+ * prompt, as it would have a moment earlier, even with confirm_required out
+ * at once: the prompt ends, never armed (nor put up again), and the link
+ * drops. */
+static void test_takeover_dismiss_behind_send(void)
+{
+	const struct proof_vec *pv = &proof_vecs[2];
+	uint8_t dpriv[32], dnonce[16];
+	char env[300];
+	size_t n;
+
+	printf("  a talk press made while a takeover's client_finished is handled dismisses it\n");
+	memcpy(dpriv, V->device_priv, 32);
+	mg_b64url_decode(V->device_nonce, strlen(V->device_nonce), dnonce, 16, &n);
+	snprintf(env, sizeof(env),
+		 "{\"action\":\"pairing_encrypted\",\"session_id\":\"%s\",\"counter\":\"0\","
+		 "\"ciphertext\":\"%s\",\"tag\":\"%s\"}",
+		 V->session_id, V->cf_ct, V->cf_tag);
+	fresh();
+	handshake();
+	provision(pv->access_token, "refresh-1");
+	CHECK(status_is(app_recv_enc(), "auth_ok"));
+	host_setup_mode = true;
+	stop_at_prompt = true;
+	handshake_again(); /* the re-setup prompt shows */
+	mg_setup_test_set_ephemeral(dpriv, dnonce);
+	app_ctr = dev_ctr = 0;
+	hello(); /* takes it over */
+	CHECK(next_msg() != NULL); /* pairing_ready */
+	host_setup_mode = false;
+	host_disconnects = 0;
+	int shown = host_button_flushes; /* the showing the press is made in */
+
+	host_hold_work = true; /* what it submits waits behind the press */
+	app_send(env);         /* its client_finished: confirm_required goes out */
+	app_ctr = 1;
+	CHECK(status_is(app_recv_enc(), "confirm_required"));
+	/* The press, made meanwhile, handled next: its key was seen up in the
+	 * showing it was made in, if that one still stands. */
+	CHECK(mg_setup_button_at(true, host_button_flushes == shown));
+	host_release_work();
+	CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout"));
+	CHECK(!host_pair_led && !mg_setup_confirm_pending() && no_more());
+	host_advance(200);
+	CHECK(host_disconnects == 1);
+	CHECK(holds_k_for(pv->access_token)); /* nothing confirmed */
+	mg_setup_disconnected();
+	stop_at_prompt = false;
+	host_setup_mode = true;
+}
+
+/* A status that ends the setup, then the link's drop: the drop waits until
+ * that status went out (the transport's sent callback), never just its
+ * insert in the transport's queue, which the drop would empty (the phone
+ * would never get it); at most 3 s on a link that hardly moves. */
+static void test_status_out_before_drop(void)
+{
+	printf("  a status that ends the setup goes out before the link drops\n");
+	for (int stuck = 0; stuck < 2; stuck++) {
+		fresh();
+		stop_at_prompt = true;
+		handshake(); /* the prompt, armed */
+		CHECK(mg_setup_confirm_pending());
+		host_disconnects = 0;
+		host_notify_hold = true; /* the link slow to take notifications */
+		mg_setup_dismiss();
+		CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout")); /* queued */
+		host_advance(500);
+		CHECK(host_disconnects == 0); /* still queued: no drop */
+		if (!stuck) {
+			host_notify_send(100, false); /* it went out */
+			host_advance(0);
+			CHECK(host_disconnects == 1);
+		} else {
+			host_advance(2400);
+			CHECK(host_disconnects == 0);
+			host_advance(200); /* 3 s since: dropped anyway */
+			CHECK(host_disconnects == 1);
+		}
+		host_notify_send(100, false);
+		host_notify_hold = false;
+		mg_setup_disconnected();
+		stop_at_prompt = false;
+	}
+}
+
 static void test_reprovision(void)
 {
 	const struct proof_vec *pv = &proof_vecs[2]; /* node gadget-000001 */
@@ -1106,6 +1413,10 @@ static void test_resetup_setup_mode(void)
 	stop_at_prompt = false;
 	host_setup_mode = false;
 	host_disconnects = 0;
+	/* A talk press from before the prompt (its key not seen up while the
+	 * cue showed) neither confirms nor dismisses it; the next one does. */
+	CHECK(mg_setup_button_at(true, false));
+	CHECK(mg_setup_confirm_pending() && host_pair_led && no_more());
 	CHECK(mg_setup_button(true)); /* the talk key: not a talk turn */
 	CHECK(!host_pair_led);
 	CHECK(status_is(app_recv_enc(), "pairing_confirm_timeout"));
@@ -2360,7 +2671,7 @@ HOST_MAIN(setup_all, test_provision
 #endif
 	  )
 #else
-HOST_MAIN(setup_all, test_resetup_bad_takeover, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
+HOST_MAIN(setup_all, test_resetup_bad_takeover, test_bench_press_during_takeover, test_takeover_talk_dismiss, test_takeover_finish_near_expiry, test_confirm_required_went_out, test_takeover_dismiss_behind_send, test_status_out_before_drop, test_commit_hook, test_node_ids, test_device_info, test_plaintext_rules, test_provision, test_device_key,
 	  test_reprovision, test_resetup_rate_flow, test_resetup_setup_mode, test_reprovision_device_key,
 #if defined(CONFIG_MG_VM_SESSION)
 	  test_reprovision_ends_session,

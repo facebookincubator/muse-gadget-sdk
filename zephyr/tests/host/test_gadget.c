@@ -1428,11 +1428,12 @@ static void test_peer_losses(void)
 static void test_input_policy(void)
 {
 	printf("  the update prompt's input order (a setup confirm takes any press)\n");
-	/* The update prompt: injected input queued before it goes, real stays in
-	 * order. */
-	CHECK(mg_input_keep_at_prompt(true, false));          /* real events keep their order */
-	CHECK(!mg_input_keep_at_prompt(false, false));        /* injected before the prompt */
-	CHECK(mg_input_keep_at_prompt(false, true));
+	/* The update prompt: an injected press queued before it goes, real
+	 * events and every release stay in order. */
+	CHECK(mg_input_keep_at_prompt(true, true, false));    /* real events keep their order */
+	CHECK(!mg_input_keep_at_prompt(true, false, false));  /* an injected press before the prompt */
+	CHECK(mg_input_keep_at_prompt(true, false, true));
+	CHECK(mg_input_keep_at_prompt(false, false, false));  /* a release always follows its press */
 }
 
 /* The trial tick as trial_fn runs it (mg_ota_trial_tick()). */
@@ -1713,17 +1714,22 @@ static void test_starving_recovers(void)
 	CHECK(!mg_health_starving_after(false, false));
 }
 
-/* A real press counts after the prompt only if it began after it (its
- * callback time less the debounce). */
+/* A real press counts at a prompt only if its key was seen up in the
+ * showing the prompt shows in (showings, never times; the event sequences:
+ * host test_button); injected presses go by order. */
 static void test_press_bound(void)
 {
-	printf("  press bound: a press that began before the prompt doesn't count\n");
-	CHECK(!mg_input_after_arm(false, true, true, 2000, 1000, 30)); /* queued before */
-	CHECK(!mg_input_after_arm(true, true, true, 1010, 1000, 30));  /* edge before the prompt */
-	CHECK(mg_input_after_arm(true, true, true, 1030, 1000, 30));   /* began at the prompt */
-	CHECK(mg_input_after_arm(true, true, false, 1005, 1000, 30));  /* a release: by order */
-	CHECK(mg_input_after_arm(true, false, true, 1001, 1000, 30));  /* injected: by order */
-	CHECK(mg_input_after_arm(true, true, true, 5, 0xfffffff0u, 20)); /* across the wrap */
+	printf("  press bound: a press whose key wasn't seen up while the prompt showed doesn't count\n");
+	CHECK(!mg_input_press_counts(true, true, false)); /* not seen up while it showed */
+	CHECK(mg_input_press_counts(true, true, true));
+	CHECK(mg_input_press_counts(true, false, true)); /* another prompt put up since */
+	CHECK(!mg_input_press_counts(false, false, true)); /* injected, queued before */
+	CHECK(mg_input_press_counts(false, true, false));  /* injected: by order */
+	CHECK(mg_input_up_in(7, 7));
+	CHECK(!mg_input_up_in(6, 7));  /* an earlier showing */
+	CHECK(!mg_input_up_in(8, 7));  /* never ahead of it */
+	CHECK(!mg_input_up_in(0, 0));  /* not showing: nothing counts */
+	CHECK(!mg_input_up_in(7, 0));
 }
 
 /* A central's traffic never holds the app work queue long enough to starve

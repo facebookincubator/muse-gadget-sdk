@@ -47,6 +47,7 @@
 #include "ble_server.h"
 #include "config_store.h"
 #include "identity.h"
+#include "link_pairing.h"
 #include "noise_control.h"
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE
 #include "sdk_token_console.h"
@@ -520,8 +521,8 @@ static bool op_sdk_token_fp(unsigned *len, char hex[TOKEN_FP_HEX_LEN]) {
     return token_fp_parts(identity_sdk_token(), len, hex);
 }
 
-static bool op_talk_press(int64_t pressed_after_us, bool talk_key) {
-    return app_confirm_pairing_press(pressed_after_us, talk_key);
+static bool op_talk_press(uint32_t confirm_seq, bool talk_key) {
+    return app_confirm_pairing_press(confirm_seq, talk_key);
 }
 
 bool muse_glue_talk_key_only(void) {
@@ -557,6 +558,8 @@ static const muse_link_ops_t s_ops = {
     .sdk_token_fp = op_sdk_token_fp,
     .hatch_vm = op_hatch_vm,
     .talk_press = op_talk_press,
+    .confirm_seq = link_pairing_confirm_seq,
+    .session_confirmed = link_pairing_session_confirmed,
     .confirm_dismiss = app_dismiss_pairing_prompt,
     .reset_setup = op_reset_setup,
     .req_ready = noise_ctrl_is_connected,
@@ -975,6 +978,9 @@ void muse_glue_start(void) {
     muse_local_press_set_ui(muse_passcode_locked, muse_input_update_wake);
 #if !CONFIG_MUSE_UI_FREEINK   // the e-paper UI draws no update card: every prompted press counts
     muse_local_press_set_shown(muse_ui_update_prompt_shown);   // a press counts only while the card is on show
+#else
+    // Its keys read the Muse prompt's showings: an update prompt's showing is one of those, not the status light's.
+    muse_local_press_set_showing(muse_link_showing_add);
 #endif
     // First, before Link's Wi-Fi, BLE and tunnel and Muse's display take and
     // fragment internal RAM: the CPU's light-sleep retention memory.
@@ -1210,6 +1216,9 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
     }
+    // A network status that comes in while a setup prompt waits for its press (a reconnect, the tunnel) leaves the
+    // prompt on the screen: Muse confirms only a prompt it shows (muse_link.c).
+    if (st != MUSE_LINK_CONFIRM && link_pairing_confirmation_armed()) st = MUSE_LINK_CONFIRM;
     muse_link_set_state(st);
 #if CONFIG_MUSE_AVATAR_SYNC
     if (state == LED_STATE_UNPAIRED) muse_avatar_clear();

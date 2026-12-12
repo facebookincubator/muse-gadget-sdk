@@ -40,6 +40,7 @@
 #include "esp_timer.h"
 #include "freertos/idf_additions.h"
 #include "led_strip.h"
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
@@ -179,7 +180,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *display = esp_lv_adapter_register_display(&disp);
-    if (!display || esp_lv_adapter_start() != ESP_OK) return NULL;
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!display || esp_lv_adapter_set_draw_bitmap_callbacks(display, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) return NULL;
     ESP_LOGI(TAG, "ILI9341 ready: 240x320");
     return display;
 }
@@ -238,11 +241,15 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *mic && *spk ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+/* up_seq: the pairing prompt's showing read before each key's last read of it up, debounced up too
+ * (muse_press_order.h): a press begins at its debounced edge. */
 static unsigned poll_buttons(void)
 {
     static bool pressed[2];
     static uint8_t stable[2];
+    static uint32_t up_seq[2];
     uint8_t reg = 0, data[2];
+    uint32_t seq = muse_link_prompt_seq();   /* before the read */
     if (i2c_master_transmit_receive(s_io, &reg, 1, data, 2, 20) != ESP_OK) return 0;
     uint16_t inputs = data[0] | (data[1] << 8);
     const unsigned pins[] = {12, 2}; /* A then B, from DFRobot's schematic. */
@@ -252,9 +259,11 @@ static unsigned poll_buttons(void)
         if (down == pressed[i]) stable[i] = 0;
         else if (++stable[i] >= 3) {
             pressed[i] = down; stable[i] = 0;
-            edges |= (down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE) << (i * 2);
+            if (down) muse_input_press_seen_up(up_seq[i]);
+            edges |= muse_input_press_seen_for((down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE) << (i * 2));
             ESP_LOGI(TAG, "button %c %s", 'A' + i, down ? "pressed" : "released");
         }
+        if (!pressed[i] && !down) up_seq[i] = seq;
     }
     return edges;
 }

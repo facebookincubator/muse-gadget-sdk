@@ -306,11 +306,15 @@ static int upd_write(uint32_t gen, const struct mg_upd_req *r, const char **why)
 	k_mutex_lock(&upd_lock, K_FOREVER);
 	int rc = mg_upd_write(&upd, gen, k_uptime_get(), r, &started);
 
+	if (started) {
+		/* Put up under the lock, so no press taken after this counts
+		 * from an earlier showing: a real press answers it only once its
+		 * cue shows, with its key seen up since (mg_ota_prompt_take()). */
+		mg_button_flush_injected(MG_BUTTON_PROMPT_UPDATE);
+	}
 	*why = upd.why;
 	k_mutex_unlock(&upd_lock);
 	if (started) {
-		/* Presses queued before now don't answer it. */
-		mg_button_flush_injected();
 		mg_led_set(MG_LED_UPDATE_PROMPT, true);
 		k_work_reschedule(&prompt_work, K_MSEC(MG_UPDATE_PROMPT_MS));
 		LOG_WRN("mg.ota: firmware update asked without the token proof: press the button "
@@ -461,10 +465,13 @@ void mg_ota_link_ended(void)
 	mg_led_set(MG_LED_UPDATE_PROMPT, false);
 }
 
-bool mg_ota_prompt_take(bool real, bool injected_counts)
+bool mg_ota_prompt_take(bool real, bool injected_counts, uint32_t up_show)
 {
 	k_mutex_lock(&upd_lock, K_FOREVER);
-	bool took = mg_upd_press(&upd, mg_transport_conn_gen(), k_uptime_get(), real,
+	/* Checked with the prompt under one lock: a prompt put up since the
+	 * press's showing has none of its own yet. */
+	bool took = (!real || mg_button_press_counts(MG_BUTTON_PROMPT_UPDATE, up_show)) &&
+		    mg_upd_press(&upd, mg_transport_conn_gen(), k_uptime_get(), real,
 				 injected_counts);
 
 	k_mutex_unlock(&upd_lock);

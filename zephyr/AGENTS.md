@@ -464,18 +464,169 @@ statuses, `link_pairing.c` session, `app.c` phases):
   a warning: the Muse app refuses to finish setup without it. Records are AES-256-GCM with the ESP32's
   nonce, AAD and counter rules. Phases time out as on the ESP32: 60 s for
   client_finished, none for the press (the prompt stays until the press,
-  the link's end or the phone giving up), 120 s for provision_v2. While a
+  the link's end or the phone giving up), 120 s for provision_v2. A setup
+  that ends with a status and the link's drop drops it only once that status
+  went out (the transport's sent callback; a drop empties the transport's
+  queue), at most 3 s on (host `test_status_out_before_drop`). While a
   confirmation is pending the press is never push-to-talk; the LED blinks
   very fast (50/50), and 3 quick blinks follow `auth_ok`. A first setup and
   a re-setup (**setting a set-up gadget up again**) are confirmed alike, by
   ONE press of the button: no hold, no press time (host
-  `test_resetup_one_press`, BabbleSim `setup`), but only a press that began
-  after the prompt armed: arming it marks the button's queue
-  (`mg_button_flush_injected()`), and a press queued or down then (a
-  debounced press that began before it, `mg_input_after_arm()`) is taken by
-  the prompt with its release and confirms nothing, set up or not, in setup
-  mode or not; the next press confirms (`mg_setup_button_at()`, host
-  `test_press_before_prompt_never_confirms`). On release
+  `test_resetup_setup_mode`, BabbleSim `setup`), but only a press that began
+  after the prompt showed. The prompt is put up once confirm_required went
+  out: once the stack's sent callback came for the last of its
+  notifications (`mg_transport_notify_went()`), never at their insert in the
+  transport's queue, so a press before it confirms nothing, and one of them
+  dropped drops the link (host `test_confirm_required_went_out`)
+  (`mg_button_flush_injected()`: the button's queue is marked, nothing from
+  before counts), and it shows when the LED tick lights its cue: in that
+  work item, on the system work queue where gpio-keys samples each key and
+  reports every change, the tick outputs the cue's first frame, its pattern
+  started over so the frame is lit (with the LED lit already, a solid light
+  such as the mic's or the buzz's or another lit frame, the cue starts at
+  its first dark part, so its start shows, and the lit frame after it is
+  that first frame; host `test_cue_covered`), and once that lit frame is written
+  reads each key and puts a marker into the input stream; the showing (a
+  counter, `mg_button_prompt_ready()`, `mg_button_prompt_shown()`) begins
+  with that marker in, so a key's up evidence is always taken with the cue
+  showing. A real
+  press counts only if its key was seen up in that showing
+  (`mg_button_press_counts()`, `src/mg_input_policy.h`). Counters decide
+  it, never a clock: the stream orders the marker against every gpio-keys
+  report and loses none (input is synchronous,
+  `CONFIG_INPUT_MODE_SYNCHRONOUS` in `prj.conf`: each report runs the
+  input callbacks where it is made, so no queue can drop a release), so
+  the key's state at the marker is its debounced state as the cue lit
+  (down from its reported press to its reported release), and the tick
+  reads the key's pin after the frame, right before the marker (`mg_button.c`
+  `keys_read_up()`; read only, gpio-keys owns the pin); the key's up
+  evidence is both up there, or a release later in the stream than the
+  showing's marker. A key down at the pin but not reported yet (in
+  gpio-keys' debounce, or its work stalled), or whose read failed, gets
+  nothing from the marker; while the showing lasts it is read again at each
+  frame of the cue and at each edge of the talk key's pin (a GPIO callback
+  beside gpio-keys' that only counts the edge and submits a read to the
+  system work queue; a key gpio-keys polls gets the frames' reads alone),
+  and the marker goes in again once it reads up, or, for the talk key, once
+  its pin has had an edge since a read that found it down (it went up after
+  that read, however late the next read runs), so a pulse gpio-keys
+  debounces away costs no press, even one begun right after it, before
+  that read ran (host `test_debounced_state`). A key up when the cue
+  lit counts at its first press, however long before the next sample. A press reported
+  before the cue lit, or still held then, is taken by the prompt with its
+  release and neither confirms nor dismisses it, set up or not, in setup
+  mode or not; its release is up evidence, so the next press answers it
+  (`mg_setup_button_at()`, host `test_press_before_prompt_never_confirms`,
+  `test_button`). A press is its debounced edge and counts from the last
+  read that found its key up: one that began before the cue lit counts
+  only if its contact bounce read up at one of those reads, or bounced
+  after one that read it down.
+  A takeover's prompt is put up again on the cue that stays lit: a new
+  showing, its pattern started over, so a key down since the earlier one
+  needs its release first. Whatever stops the cue showing ends its showing
+  and its return begins a new one, on a lit frame: a higher cue, the buzz's
+  solid light, the LED going dark, a failed write. A prompt put up again
+  or hidden as a showing is published (any thread) never keeps it: both
+  happen under one lock. A board that picks Zephyr's threaded input mode
+  (the input thread and its queue) still confirms: with no room in the
+  queue for the marker the cue shows but its showing waits (a press then
+  confirms nothing; the next one after the marker is in does) and the key
+  is read and the marker tried again every 10 ms until it is in, and a
+  release the full queue dropped leaves the key down
+  in the stream, so the first press after the next cue confirms nothing
+  and the one after it does (host `test_button_threaded`). Input callbacks
+  run on the system work queue (gpio-keys' work item), as every input
+  reporter does (a board that enables the input shell keeps sw0 a
+  gpio-keys key): keep them short; they must not sleep, wait on that queue
+  or take the update lock.
+  Putting up the update prompt never voids a setup press already queued,
+  and the reverse: each prompt goes by its own showing. Only the button's
+  own marker counts (a private sender: another device's vendor event, or
+  the input shell's, is ignored), and only sw0's gpio-keys device is the
+  button, its keys coded ENTER (another device's ENTER, or the input
+  shell's, is neither a press nor a release of it). Each of those keys is
+  judged by its own pin: with more than one (gpio-keys reports them with
+  the same device and code, never the pin) each pin has its own bit in the
+  marker, the talk key is seen up once each pin has read up at one of the
+  showing's reads (each its own read, so one key down at a later read
+  takes nothing from the other's), a reported press sets no debounced
+  state for the talk key (it doesn't say which key, so one key held never
+  voids the other's reads), and a release is no up evidence by
+  itself (another of them may be down, its press not reported yet): it has
+  every key's pin read again, and that read's marker goes in after it (host
+  `test_button_siblings`). A board whose sw0 isn't a gpio-keys key takes
+  ENTER from any device as its talk button, and so does one whose sw0's
+  node has no enabled key coded ENTER, or whose sw0, or sw0's gpio-keys
+  parent, is disabled (gpio-keys takes only enabled keys of enabled nodes,
+  so neither that node's device nor sw0's pin speaks for the key): it links
+  and runs with no gpio-keys button, host `test_button_no_keys`,
+  `test_button_sw0_off`; such a press never confirms a prompt (fail
+  closed: a press at the setup prompt is taken by it and confirms nothing,
+  at the update prompt it is a talk press), because nothing reads such a
+  key's level and its device may deliver its events late (a driver's FIFO
+  or thread backlog), so a release and a press both made before the cue can
+  reach the stream after its marker, and nothing in them tells them from
+  fresh ones; a board confirms with its button only through a gpio-keys
+  sw0 (and its update key). The core keeps one button, so
+  the button's events reach it as one key's, whichever device or key gave
+  them, the bench console's injected presses included: a press while it
+  holds another down (another device's ENTER still held, the bench's
+  injected press, a release a full queue dropped) lets that one go first,
+  so a fresh press is never dropped there as no change (a repeat from the
+  same source of the app's own, a second `d` while one is held or a second
+  `talk down`, is no change: it ends no turn and, after a prompt went up,
+  answers nothing; so is a second key of sw0's node pressed while another
+  of them is down, by its pin too, so two of them held are one turn; host
+  `test_button_siblings`), and a release counts
+  only from the source whose press it holds (the keys of sw0's node
+  report as one device, so its press stays the
+  core's until the last of them is let go, or until every one of their pins
+  reads up at a release: one whose release the input queue dropped never
+  holds it; one held since before the core came up, whose press never
+  reached it, holds no turn, and its release, at its pin reading up, ends
+  none: host `test_button_siblings`); a release the full button queue refused goes as soon as the queue has room
+  again, so a talk turn never stays open until the next press (host
+  `test_one_button`). The showing counter skips 0 and would come back to a
+  value only after 2^32 showings, which no gadget reaches. Known limits:
+  a status
+  LED whose writes keep failing never shows the cue, so the button can't
+  confirm on that unit (fail closed); a board with no cue output at all (no
+  `led0`, or one that isn't ready or can't be set up as an output, and no
+  ready board cue output, `mg_board_cue_ready()`) shows no cue, so no
+  prompt ever shows and its button confirms neither a setup nor an update
+  (fail closed: only an injected press, which goes by order, confirms
+  there, on automation and bench builds; host `test_button_no_led`), and
+  it can't show the mic's light either, so it starts no capture (the
+  capture light is on before the mic starts, below). A
+  board whose cue is its own output (an RGB LED, a PWM channel, a driver
+  chip) shows it through `mg_board_cue_set()`, with or without `led0`,
+  and its prompts arm and confirm as on `led0` (host
+  `test_button_board_cue`). Each cue output counts by whether it can show
+  the cue at each frame, never by its state at boot: `led0` is set up the
+  first frame its device is ready, and the board's output takes a frame
+  only while `mg_board_cue_ready()` says so, so an output ready only after
+  the app came up shows the next frame's cue (and the prompt arms then),
+  and one not ready any more takes no frame (a press counts only once it
+  shows the cue again). `led0` itself is a GPIO (gpio-leds) or a PWM
+  channel (pwm-leds: full duty is on, none off; `MG_LED0_PWM` builds the
+  PWM driver), and either shows every cue (host `test_button_led0_pwm`).
+  These rules are covered by the host tests (`test_button` drives
+  `src/mg_button.c` and the LED tick against a fake input stream), not by
+  a hardware test: on a board they rely on gpio-keys sampling and
+  reporting on the system work queue, as Zephyr's driver does
+  (`test_button` builds in `prj.conf`'s input mode).
+  `mg_core_button()` and `mg_core_button_from()` carry no input-stream
+  evidence: a real press through them never confirms a prompt (the
+  button's own presses come through `mg_button.c`). They join the same
+  one-button merge and queue (defined in `mg_button.c`; the core takes
+  them on the app work queue), so a held Nordic UART "talk down" never
+  makes the core drop the button's fresh press, and a scripted press
+  queued before a prompt went up is dropped at the queue's exit, as the
+  bench console's is; a release always goes through there, so a "talk up"
+  or `u` queued just before a prompt went up still ends its press (host
+  `test_one_button`; the native_sim unit suite,
+  which doesn't build `mg_button.c`, drives the core straight through its
+  own copies in `tests/unit/src/fakes.c`). On release
   builds only the button's own press confirms, set up or not, in setup mode
   or not: an injected one (the USB console's `d`) is taken by the prompt,
   never push-to-talk, and confirms nothing (`mg_setup_button(real)`, host
@@ -563,8 +714,22 @@ statuses, `link_pairing.c` session, `app.c` phases):
   and SAFE runs no Link setup; test and bench builds always are); outside
   it the hello gets `error_pairing_unavailable` in plaintext and nothing
   shows (host `test_resetup_setup_mode`), and a talk press at a re-setup
-  prompt only dismisses it. On the prompt's own connection a new hello
-  takes the prompt over, and one that fails validation (its fields, its
+  prompt only dismisses it (a press whose key wasn't seen up while the cue
+  showed neither confirms nor dismisses it; host `test_resetup_setup_mode`).
+  On the prompt's own connection a new hello takes the prompt over (the
+  light stays and the button is the prompt's while that hello's handshake
+  runs, no longer than the takeover's first hello had: a hello that takes
+  it over again gets no more time, and its confirm_required, whose
+  notifications may each wait for a buffer and then for the link, arms the
+  prompt only if it went out within that time, as any hello's does within
+  its own: one not gone out by then ends the prompt, as a dismiss does,
+  `pairing_confirm_timeout` and the link dropped, never armed, host
+  `test_takeover_finish_near_expiry`, `test_confirm_required_went_out`; on a set-up gadget outside setup mode,
+  setup mode having ended meanwhile, the talk key dismisses it as it does
+  the armed prompt, a press made while that hello's client_finished is
+  handled too (the prompt arms in a work item of its own, behind it; host
+  `test_takeover_dismiss_behind_send`); host `test_takeover_talk_dismiss`), and one
+  that fails validation (its fields, its
   key, or after the wipe) ends the prompt with nothing confirmed (host
   `test_resetup_bad_takeover`); another connection's gets
   `error_operation_in_progress`; a hello on a connection within 10 s of its
@@ -1219,7 +1384,14 @@ against Zephyr's MCUmgr):
   its update writes get 11, never asked, set up or not
   (`mg_ota_smp_closed()`); reads stay open, and the way back is the
   button's SAFE or SWD. Only a press queued after the prompt started
-  counts; the prompt (and its light) ends with its link; a setup's commit
+  counts, and a real one only if its key was seen up while the LED showed
+  the update cue (as Link setup's press, above): the prompt is put up under
+  the update lock (`mg_button_flush_injected()`), each tick that lights its
+  cue after marking the input stream begins a showing, a cue covering it (the setup
+  prompt, the mic's light, the buzz) ends that showing and its return
+  begins a new one, and `mg_ota_prompt_take()` checks the press's showing
+  under the same lock, so a press taken before a newer prompt, or while
+  the cue was covered, never answers it (host `test_button`); the prompt (and its light) ends with its link; a setup's commit
   and Forget (`mg_setup_store_erased()`) drop the prompt, the binding, the
   covered change and the transfer the link's proof started (its proof ends
   with the token; the wired console's arm stays); the prompt's blink never covers the
@@ -1255,7 +1427,21 @@ against Zephyr's MCUmgr):
   `test_update_window`, `test_update_vectors`; smp_link's `--release`
   plays the release rule in `Gate`, `CarryOn`, `Owner`, `SourceGen`). A
   board with a dedicated update key (`CONFIG_MG_UPDATE_KEY`, off by
-  default) answers the prompt with one press of it; the XIAO's one key is
+  default) answers the prompt with one press of it, by the same rule, only
+  while the LED shows the update cue: it calls `mg_core_update_key()` from
+  its input callback for the key's presses and releases (a gpio-keys key;
+  the callback runs in gpio-keys' work item on the system work queue) and
+  defines `mg_board_update_key_pin()` to name the key's pin (Board
+  hooks; no default, so a build without it fails to link), which is
+  read, and its edges counted, as the talk key's (a pulse gpio-keys
+  debounces away costs no press):
+  the key's state comes from those events, so a key up when the cue lit
+  counts at its first press. `mg_core_update_key()` never blocks there: it
+  records the key's order and queues the press with the showing its key
+  was last seen up in, and the app work queue checks it under the update
+  lock (`mg_core_update_press()`, host `test_button` with the lock held as
+  the key reports); the board's callback must not sleep, wait on the
+  system work queue or take the update lock itself. The XIAO's one key is
   its talk key. The XIAO has no streams to it (no speaker or display), so
   the rule that they need the proof has nothing to gate here. A malformed
   MCUmgr hook argument fails closed (11).
@@ -1273,8 +1459,12 @@ against Zephyr's MCUmgr):
   removes that trigger in Zephyr's nRF GPIO driver (every press after it is
   lost), so the boot reads (`mg_button_held_at_boot()`, the boot hold,
   `mg_power_boot_gate()`) configure it only on a board where gpio-keys
-  doesn't own it (`MG_SW0_GPIO_KEYS`); System OFF's wake arm, right before
-  power-off, is the one exception. `tools/check_button_pin.py` (host
+  doesn't own it (`MG_SW0_GPIO_KEYS`: sw0 and its gpio-keys parent both
+  enabled, the driver built); System OFF's wake arm, right before
+  power-off, is the one exception. A disabled sw0 is no button: nothing
+  configures or reads its pin (no boot hold, and with no key to wake it a
+  power off stays on; host `test_button_sw0_off`), and a disabled led0 is
+  no LED (its pin is never configured or set; host `test_button_led0_off`). `tools/check_button_pin.py` (host
   run.py) fails any other reconfigure. gpio-keys reports edges from boot,
   so button events count only from `mg_button_init()`, once the core, the
   session and Link setup are up (main.c); an edge before it is dropped,
@@ -1641,7 +1831,14 @@ recovery:
   since the last report (counted from it, so a reading wobbling on a
   boundary sends nothing), and when 15 % or 10 % is crossed or cleared. `power_off` 10
   (`CONFIG_MG_POWER_OFF`, nRF54L): no reply; the gadget stops capture,
-  darkens the LED, drops the link, waits for the button's release, arms
+  darkens the LED (the LED tick writes the dark frame, after any frame it
+  is writing, to `led0` and the board's cue output, whose hooks only the
+  tick calls; it went out once every output that may be lit took it, a
+  failed write or an output not ready written again 10 ms later; every way
+  into System OFF, the boot's power gate included, waits for it at most
+  300 ms from its first try, then goes off anyway and logs the output that
+  didn't go dark: host `test_power_off_dark`, `test_poweroff`), drops
+  the link, waits for the button's release, arms
   it as a level wake (GPIO SENSE) and enters System OFF (`sys_poweroff`);
   a press wakes it and it boots as after a reset (MCUboot first). On USB
   the board keeps charging a cell while off. Unknown device actions still
@@ -2104,9 +2301,12 @@ image runs its release gates end to end with no hand on the gadget.
 build (`-DEXTRA_CONF_FILE="overlay-release.conf;overlay-bench-mode.conf"`).
 With it on: an injected press (`d` / `u`, the Nordic UART's `talk down` /
 `talk up`) counts as the button's for every human gate (the mic's press
-window; a setup's confirm takes any press anyway), and an injected press
-still held when its link drops is released then, so the turn and the
-microphone don't stay open with nothing left to send `talk up` (unit
+window; a setup's confirm takes any press anyway), and a Nordic UART
+`talk down` still held when its link drops is released then (and one still
+queued is dropped), so the turn and the microphone don't stay open with
+nothing left to send `talk up`, while the USB console's `d` is kept until
+its `u` (that console is still there; the button's merge says whose press
+the core holds: `mg_button_link_ended()`, host `test_one_button`, unit
 `test_injected_press_ends_with_link`); the bench switch over
 Bluetooth needs neither a proof nor a press (per connection, off at
 disconnect; refused in SAFE in every build); Bluetooth update writes need
@@ -2139,7 +2339,10 @@ revoke. `>keyauth=0|1` changes get_device_info's device_key_auth.
 For unattended setup tests the console takes the ESP32 console's line
 `>pair.confirm`: in a bench build the button's setup press
 (`mg_setup_button()`, on the app work queue), never push-to-talk, answered
-`@pair.confirm confirmed` or `@pair.confirm none` when nothing waits, and
+`@pair.confirm confirmed`, `@pair.confirm consumed` when a pairing took the
+press but it confirmed nothing (a takeover's hello still being answered:
+the tool presses again), or `@pair.confirm none` when nothing waits
+(`mg_setup_bench_press()`), and
 `@pair.pending` goes out when a confirmation starts waiting; a release
 build answers `@pair.confirm disabled`, as the ESP32 does. `../esp32/tools/mg_confirm.py PORT` answers it
 while the Muse app or `mg_ble_client.py setup` drives the other side, or
@@ -2149,8 +2352,14 @@ and this side of it. In a bench build `d` then `u` also confirms (it is
 the real button; setting a set-up gadget up again needs `u` 3 s after
 `d`), but pushes to talk when nothing waits, so rigs use the line. In a
 release build no console path confirms a setup: `d` while one waits is
-refused with `@pair.confirm disabled` (and its `u` with it), as the line
-is; otherwise `d` / `u` are the talk button as in every build.
+refused with `@pair.confirm disabled`, as the line is (its `u` lets go of
+nothing: the console holds no press); otherwise `d` / `u` are the talk
+button as in every build. A release build takes them in order on the app
+work queue, and its console never waits for that queue (while it waited,
+the console's own 16-byte input buffer would fill and drop what's typed):
+with the queue full (the app busy) a key is left out, and the last one typed
+is taken after the queue's if it differs from the last taken, so a left-out
+tap costs a tap but the last `u` always ends the press (host `test_bench`).
 
 ### Board hooks
 
@@ -2169,6 +2378,8 @@ use none of them:
 | `mg_board_reset_cause(hw)` | the reset cause when the board knows better than hwinfo (a loader that resets into the app) | hwinfo's |
 | `mg_board_healthy()` | told at the healthy mark | nothing |
 | `mg_board_wdt_fed()` | each time the app feeds its watchdog: a board whose loader left more watchdog channels or instances running feeds them here, so they starve exactly when the app's own does | nothing |
+| `mg_board_update_key_pin()` with `CONFIG_MG_UPDATE_KEY` | the update key's pin (its gpio-keys key's `gpios`), taken once at `mg_button_init()`: the button reads it on the system work queue right after a prompt's cue first lights and, until it reads up, at the cue's frames and at each edge of the pin (a second GPIO callback that only counts the edge), as the talk key's; it never configures it | none: a board with the key defines it (without it the build fails to link); `NULL` names no pin, so no read finds the key up and only its release reported while the cue shows lets its next press count |
+| `mg_board_cue_ready()`, `mg_board_cue_set(on)` | the board's own output for the LED's cues (an RGB LED, a PWM channel, a driver chip), beside `led0` or instead of it: ready while it can show them, asked at each frame of the LED tick on the system work queue (an output ready only after boot is used from that frame, and one not ready any more takes no frame); set at each frame it's ready, 0 when the frame went out (each frame goes to every cue output ready at that frame, and counts as shown when one took it) | false / `-ENOTSUP`: `led0` alone shows the cues; a board with neither shows no prompt |
 | `mg_board_peer_restart()` | right before a restart a peer could cause (Recovery: a loader that counts boot attempts skips it) | nothing |
 | `mg_board_setup_state(complete)` | told the setup state at boot and at every change | nothing |
 | `mg_board_nus_word(cmd, out, len)` | the board's own Nordic UART console words, for words the console doesn't know; all state-changing (`mg_nus_board_word_locked()`: in a release build only on a token-proven connection) | none |
@@ -2187,7 +2398,8 @@ the controller is built into the app, so such a board sets them for its
 `hci_ipc` image itself. No test configuration builds this one (it needs
 such a board).
 
-How each is exercised: host `test_nus_policy` (the board words' lock),
+How each is exercised: host `test_button` (`mg_board_update_key_pin()`),
+`test_nus_policy` (the board words' lock),
 `test_setup_board` (the board's SDK token and `mg_board_setup_state()`),
 `test_smp_gate` (`src/mg_smp_gate.c` with a board gate), `test_smp_req_gen`
 (`src/mg_smp_req_gen.c`'s reassembly wraps in `smp_bt`'s call order: a
