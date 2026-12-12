@@ -1,5 +1,5 @@
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.4 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 4
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -76,7 +76,7 @@
 
 /* ---- Events: on_event(type, a, b) ---- */
 
-#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, or an image load finished. */
+#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. */
 #define EV_BUTTON 2  /* a: BUTTON_, b: BTN_. A button. */
 #define EV_KNOB 3  /* a: steps. The knob turned: positive clockwise. */
 #define EV_TOUCH_DOWN 4  /* a: x, b: y. A touch began on the root, or on an object that isn't clickable. */
@@ -217,6 +217,7 @@
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later; for earlier ones the step is skipped and the animation goes on, as before. */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
@@ -833,7 +834,8 @@ GADGET_IMPORT(ui_get_text) int32_t ui_get_text(int32_t obj, int32_t prop, void *
 
 /*
  * Chooses which events of this object come to on_event as EV_UI. Replaces the
- * earlier choice. events: UI_ bits, 0 for none.
+ * earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice
+ * stays. events: UI_ bits, 0 for none.
  */
 GADGET_IMPORT(ui_on) int32_t ui_on(int32_t obj, int32_t events);
 
@@ -1011,8 +1013,11 @@ GADGET_IMPORT(ui_style_add) int32_t ui_style_add(int32_t obj, int32_t style, int
 
 /*
  * Animates a property from its value now to to. UI_ANIM_DONE follows, if asked
- * for with ui_on. A new animation of the same property replaces the old one.
- * prop: A property that isn't text. easing: An EASE_ plus ANIM_ flags.
+ * for with ui_on; if a step can't be set (past the memory budget, say), the
+ * animation stops there and UI_ANIM_FAILED follows instead. A step an easing
+ * takes past an end the property stops at holds at that end. A new animation
+ * of the same property replaces the old one. prop: A property that isn't text.
+ * easing: An EASE_ plus ANIM_ flags.
  */
 GADGET_IMPORT(ui_animate) int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 

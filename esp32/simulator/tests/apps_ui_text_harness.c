@@ -47,11 +47,17 @@ void muse_app_view_set_nav(muse_app_view_nav_fn fn) { (void)fn; }
 muse_link_state_t muse_link_state(void) { return (muse_link_state_t)0; }
 
 void muse_apps_ui_lock(void) {}
+void muse_apps_log(const char *fmt, ...) { (void)fmt; }
+static int s_api_minor = 4;   /* the API the app's manifest asks for */
+int muse_apps_api_minor(void) { return s_api_minor; }
+/* What the module posted to the app last, and how many times. */
+static int s_post_type, s_post_a, s_post_b, s_posts;
 bool muse_apps_post(int type, int a, int b)
 {
-    (void)type;
-    (void)a;
-    (void)b;
+    s_post_type = type;
+    s_post_a = a;
+    s_post_b = b;
+    s_posts++;
     return true;
 }
 int32_t muse_apps_vm_path(const char *path, char *out, size_t cap)
@@ -187,6 +193,14 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 }
 
 #define ROOT GADGET_UI_ROOT
+
+static void run_lvgl(uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms; t += 5) {
+        lv_tick_inc(5);
+        lv_timer_handler();
+    }
+}
 
 static int32_t make(int32_t type)
 {
@@ -338,13 +352,19 @@ int main(void)
     s_budget = SIZE_MAX;
     assert(gadget_ui_delete(NULL, dka) == 0 && gadget_ui_delete(NULL, dkb) == 0 && s_charged == base);
 
-    /* Event callbacks past the budget aren't charged, and so aren't given back from what the object holds. */
+    /* Event callbacks past the budget: refused, and the earlier choice stays, installed and charged. */
     int32_t eo = make(GADGET_W_OBJ);
+    assert(gadget_ui_on(NULL, eo, GADGET_UI_CLICKED) == 0);
     size_t with_eo = s_charged;
+    uint32_t eo_cbs = lv_obj_get_event_count(muse_apps_ui_obj(eo));
     s_budget = s_charged;
-    assert(gadget_ui_on(NULL, eo, GADGET_UI_CLICKED | GADGET_UI_PRESSED) == 0);
+    assert(gadget_ui_on(NULL, eo, GADGET_UI_CLICKED | GADGET_UI_PRESSED) == GADGET_ERR_NO_MEMORY);
+    assert(lv_obj_get_event_count(muse_apps_ui_obj(eo)) == eo_cbs && s_charged == with_eo);
+    lv_obj_send_event(muse_apps_ui_obj(eo), LV_EVENT_PRESSED, NULL);
+    lv_obj_send_event(muse_apps_ui_obj(eo), LV_EVENT_CLICKED, NULL);
+    assert(s_post_type == GADGET_EV_UI && s_post_a == eo && s_post_b == GADGET_UI_CLICKED);   /* still clicks */
+    assert(gadget_ui_on(NULL, eo, 0) == 0 && s_charged < with_eo);   /* fewer: given back */
     s_budget = SIZE_MAX;
-    assert(gadget_ui_on(NULL, eo, 0) == 0 && s_charged == with_eo);
     assert(gadget_ui_delete(NULL, eo) == 0 && s_charged == base);
 
     /* A chart with no content width isn't pressed: LVGL would divide by it (a press an app sends, with no
@@ -608,10 +628,121 @@ int main(void)
     s_budget = s_charged;
     assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, "x") == 0);
     assert(!strcmp(lv_roller_get_options(muse_apps_ui_obj(rs)), "x") && s_charged <= s_budget);
+    s_budget = s_charged;
     assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, hundred) == GADGET_ERR_NO_MEMORY);   /* longer: no room */
     assert(!strcmp(lv_roller_get_options(muse_apps_ui_obj(rs)), "x") && s_charged <= s_budget);
     s_budget = SIZE_MAX;
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, hundred) == 0);
+    s_budget = s_charged;
+    hundred[99] = '\0';   /* one byte shorter: it fits with nothing to spare */
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, hundred) == 0 && s_charged <= s_budget);
+    assert(strlen(lv_roller_get_options(muse_apps_ui_obj(rs))) == 99);
+    s_budget = SIZE_MAX;
+    /* Its options are LVGL's, whichever API set them: an infinite roller's are its first page, and
+     * changing the mode keeps them. */
+    char got[64];
+    lv_roller_set_options(muse_apps_ui_obj(rs), "x\ny\nz", LV_ROLLER_MODE_NORMAL);   /* as lv_roller_set_options */
+    assert(gadget_ui_get_text(NULL, rs, GADGET_P_OPTIONS, got, sizeof(got)) == 5 && !strcmp(got, "x\ny\nz"));
+    assert(gadget_ui_set(NULL, rs, GADGET_P_INFINITE, 1) == 0 && gadget_ui_get(NULL, rs, GADGET_P_INFINITE) == 1);
+    assert(gadget_ui_get_text(NULL, rs, GADGET_P_OPTIONS, got, sizeof(got)) == 5 && !strcmp(got, "x\ny\nz"));
+    assert(lv_roller_get_option_count(muse_apps_ui_obj(rs)) == 3);
+    assert(gadget_ui_set(NULL, rs, GADGET_P_INFINITE, 0) == 0 && gadget_ui_get(NULL, rs, GADGET_P_INFINITE) == 0);
+    assert(!strcmp(lv_roller_get_options(muse_apps_ui_obj(rs)), "x\ny\nz"));
+    lv_roller_set_options(muse_apps_ui_obj(rs), "p\nq", LV_ROLLER_MODE_INFINITE);
+    assert(gadget_ui_get(NULL, rs, GADGET_P_INFINITE) == 1);
+    assert(gadget_ui_get_text(NULL, rs, GADGET_P_OPTIONS, got, sizeof(got)) == 3 && !strcmp(got, "p\nq"));
+    assert(gadget_ui_set_text(NULL, rs, GADGET_P_OPTIONS, "m\nn\no") == 0 && gadget_ui_get(NULL, rs, GADGET_P_INFINITE) == 1);
+    assert(gadget_ui_get_text(NULL, rs, GADGET_P_OPTIONS, got, sizeof(got)) == 5 && !strcmp(got, "m\nn\no"));
     assert(gadget_ui_delete(NULL, rs) == 0 && s_charged == base);
+
+    /* Every readable, writable number reads back as ui_set takes it, so an animation can start from it:
+     * on every widget as created, and on an image whose scale LVGL's own calls set past ui_set's range.
+     * A canvas's size is its buffer's, none at first, and isn't animated. */
+    for (int32_t w = GADGET_W_OBJ; w <= GADGET_W_CANVAS; w++) {
+        int32_t h = make(w);
+        for (int32_t prop = 1; prop < 400; prop++) {
+            int info = prop_info(prop), type = info & 0xFF;
+            if ((info & PA_rw) != PA_rw || type == PT_text ||
+                (w == GADGET_W_CANVAS && (prop == GADGET_P_WIDTH || prop == GADGET_P_HEIGHT))) {
+                continue;
+            }
+            int32_t v = gadget_ui_get(NULL, h, prop);
+            if (v != GADGET_UI_INVALID && gadget_ui_set(NULL, h, prop, v) != 0) {
+                printf("widget %d property %d reads %d, which ui_set refuses\n", (int)w, (int)prop, (int)v);
+                assert(0);
+            }
+        }
+        assert(gadget_ui_delete(NULL, h) == 0);
+    }
+    /* An emptied dropdown has nothing ui_set takes; animating its selection, an app written before 1.4
+     * skips the steps it can't take and lands on its option once there are some again, as it always did. A
+     * 1.4 app hears it stopped. */
+    int32_t emptied = make(GADGET_W_DROPDOWN);
+    assert(gadget_ui_on(NULL, emptied, GADGET_UI_ANIM_DONE) == 0);
+    lv_dropdown_clear_options(muse_apps_ui_obj(emptied));
+    s_api_minor = 3;
+    assert(gadget_ui_animate(NULL, emptied, GADGET_P_SELECTED, 1, 100, GADGET_EASE_LINEAR) == 0);
+    assert(gadget_ui_set_text(NULL, emptied, GADGET_P_OPTIONS, "a\nb") == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, emptied, GADGET_P_SELECTED) == 1);
+    s_api_minor = 4;
+    lv_dropdown_clear_options(muse_apps_ui_obj(emptied));
+    s_posts = 0;
+    assert(gadget_ui_animate(NULL, emptied, GADGET_P_SELECTED, 1, 100, GADGET_EASE_LINEAR) == 0);
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_FAILED);
+    assert(gadget_ui_delete(NULL, emptied) == 0);
+    int32_t zoom = make(GADGET_W_IMAGE);
+    assert(gadget_ui_on(NULL, zoom, GADGET_UI_ANIM_DONE) == 0);
+    lv_image_set_scale(muse_apps_ui_obj(zoom), 1);   /* 1/256, as lv_image_set_scale */
+    assert(gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 1);
+    assert(gadget_ui_animate(NULL, zoom, GADGET_P_IMAGE_SCALE, 100, 100, GADGET_EASE_LINEAR) == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && lv_image_get_scale(muse_apps_ui_obj(zoom)) == 256);
+    /* An easing past an end the property stops at holds there: done, at the end asked for. */
+    assert(gadget_ui_animate(NULL, zoom, GADGET_P_IMAGE_SCALE, 1, 200, GADGET_EASE_OVERSHOOT) == 0);
+    s_posts = 0;
+    run_lvgl(400);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 1);
+    int32_t shrink = make(GADGET_W_OBJ);
+    assert(gadget_ui_on(NULL, shrink, GADGET_UI_ANIM_DONE) == 0);
+    assert(gadget_ui_animate(NULL, shrink, GADGET_P_TRANSFORM_SCALE, 0, 200, GADGET_EASE_OVERSHOOT) == 0);
+    s_posts = 0;
+    run_lvgl(400);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, shrink, GADGET_P_TRANSFORM_SCALE) == 0);
+    assert(gadget_ui_delete(NULL, shrink) == 0);
+    lv_image_set_scale(muse_apps_ui_obj(zoom), 60000);
+    assert(gadget_ui_get(NULL, zoom, GADGET_P_IMAGE_SCALE) == 10000);
+    assert(gadget_ui_delete(NULL, zoom) == 0);
+
+    /* An animation whose step can't be set stops there and says so, rather than that it's done. */
+    int32_t tbl = make(GADGET_W_TABLE);
+    assert(gadget_ui_set(NULL, tbl, GADGET_P_ROW_COUNT, 1) == 0 && gadget_ui_on(NULL, tbl, GADGET_UI_ANIM_DONE) == 0);
+    s_budget = s_charged;
+    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 40, 100, GADGET_EASE_LINEAR) == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_type == GADGET_EV_UI && s_post_a == tbl && s_post_b == GADGET_UI_ANIM_FAILED);
+    assert(gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 1 && s_charged <= s_budget);
+    /* An app written before 1.4: a refused step is skipped and the animation goes on, as it always did, so
+     * a repeating one grows the table once there's room. */
+    s_api_minor = 3;
+    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 3, 100, GADGET_EASE_LINEAR | GADGET_ANIM_REPEAT) == 0);
+    s_posts = 0;
+    run_lvgl(150);
+    assert(s_posts == 0 && gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 1 && s_charged <= s_budget);
+    s_budget = SIZE_MAX;
+    run_lvgl(250);
+    assert(s_posts == 0 && gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) > 1);
+    assert(gadget_ui_animate_stop(NULL, tbl, GADGET_P_ROW_COUNT) == 0);
+    s_api_minor = 4;
+    assert(gadget_ui_animate(NULL, tbl, GADGET_P_ROW_COUNT, 3, 100, GADGET_EASE_LINEAR) == 0);
+    s_posts = 0;
+    run_lvgl(300);
+    assert(s_posts == 1 && s_post_b == GADGET_UI_ANIM_DONE && gadget_ui_get(NULL, tbl, GADGET_P_ROW_COUNT) == 3);
+    assert(gadget_ui_delete(NULL, tbl) == 0 && s_charged == base);
 
     /* An infinite roller needs an option's height, as LVGL's own calls are refused too. */
     int32_t r0 = make(GADGET_W_ROLLER);

@@ -41,6 +41,7 @@
 #include "muse_link.h"
 #include "src/core/lv_obj_private.h"         /* an object's style list, for STYLES_PER_OBJECT */
 #include "src/core/lv_obj_style_private.h"
+#include "src/widgets/roller/lv_roller_private.h"   /* a roller's mode and pages */
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
@@ -120,7 +121,7 @@ typedef struct {
     uint32_t events_charged;   /* how many of their callbacks are charged */
     uint32_t charged;   /* bytes charged to the budget for it */
     uint32_t text;      /* and for the text LVGL holds for it (muse_apps_text.c) */
-    void *ext;          /* by type: image_t, a canvas, line points, chart_t, roller_t */
+    void *ext;          /* by type: image_t, a canvas, line points or chart_t */
     int32_t *grid;      /* ui_grid's column and row tracks */
     int32_t needle_of;  /* a line: the scale it's the needle of (its handle), or 0 */
     uint32_t app_data;  /* lv_obj_set_user_data's (LVGL's own user data holds the slot) */
@@ -912,11 +913,6 @@ typedef struct {
     int32_t min, max;   /* the Y axis, which LVGL doesn't give back */
 } chart_t;
 
-typedef struct {
-    bool infinite;
-    char options[];     /* as the app gave them: an infinite roller's own text repeats them */
-} roller_t;
-
 static chart_t *chart_ext(slot_t *s)
 {
     if (!s->ext) {
@@ -935,30 +931,47 @@ bool muse_apps_ui_roller_can_loop(lv_obj_t *roller)
                lv_obj_get_style_text_letter_space(roller, LV_PART_MAIN) > 0;
 }
 
-/* A roller's options and mode, together as LVGL takes them. */
-static int32_t roller_set(slot_t *s, const char *options, bool infinite)
+/* A roller's options and mode are LVGL's own, whichever API set them: an
+ * infinite roller's text is its options a page at a time (lv_roller.c's
+ * update_options: each page the options and a newline), so they're its first page. */
+static bool roller_infinite(lv_obj_t *roller)
+{
+    return ((lv_roller_t *)roller)->mode == LV_ROLLER_MODE_INFINITE;
+}
+
+static size_t roller_options_len(lv_obj_t *roller)
+{
+    const lv_roller_t *r = (const lv_roller_t *)roller;
+    size_t len = strlen(lv_roller_get_options(roller));
+    return r->mode == LV_ROLLER_MODE_INFINITE && r->inf_page_cnt ? (len + 1) / r->inf_page_cnt - 1 : len;
+}
+
+/* Sets a roller's options (len bytes at options) and mode, as LVGL takes them. */
+static int32_t roller_set(slot_t *s, const char *options, size_t len, bool infinite)
 {
     if (infinite && !muse_apps_ui_roller_can_loop(s->obj)) {
         return GADGET_ERR_ARG;
     }
-    size_t n = strlen(options);
     muse_apps_text_t t;
-    muse_apps_text_call_t call = {.n = n + 1, .replaced = lv_roller_get_options(s->obj),
+    muse_apps_text_call_t call = {.n = len + 1, .replaced = lv_roller_get_options(s->obj),
                                   .copies = infinite ? muse_apps_text_roller_pages(s->obj, options) : 1};
-    if (!text_begin(&t, s, call)) {   /* first, so what the old options held pays for the new */
+    if (!text_begin(&t, s, call)) {   /* first, so what the old options held pays for what follows */
         return GADGET_ERR_NO_MEMORY;
     }
-    roller_t *r = muse_apps_alloc(sizeof(roller_t) + n + 1);
-    if (!r) {
-        text_end(&t);   /* back to what it holds */
-        return GADGET_ERR_NO_MEMORY;
+    char *copy = NULL;
+    if (options[len]) {   /* an infinite roller's first page: LVGL reads options to their NUL */
+        copy = muse_apps_alloc(len + 1);
+        if (!copy) {
+            text_end(&t);   /* back to what it holds */
+            return GADGET_ERR_NO_MEMORY;
+        }
+        memcpy(copy, options, len);
+        copy[len] = '\0';
+        options = copy;
     }
-    r->infinite = infinite;
-    memcpy(r->options, options, n + 1);
-    lv_roller_set_options(s->obj, r->options, infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+    lv_roller_set_options(s->obj, options, infinite ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
     text_end(&t);
-    muse_apps_free(s->ext);
-    s->ext = r;
+    muse_apps_free(copy);
     return 0;
 }
 
@@ -1149,12 +1162,11 @@ static int32_t widget_set(slot_t *s, int32_t prop, int32_t v)
         return 0;
     case GADGET_P_INFINITE: {
         ONLY(GADGET_W_ROLLER);
-        roller_t *r = s->ext;
-        if (r && r->infinite == (v != 0)) {
+        if (roller_infinite(o) == (v != 0)) {
             return 0;
         }
         uint32_t sel = lv_roller_get_selected(o);
-        int32_t err = roller_set(s, r ? r->options : lv_roller_get_options(o), v != 0);
+        int32_t err = roller_set(s, lv_roller_get_options(o), roller_options_len(o), v != 0);
         if (!err) {
             lv_roller_set_selected(o, sel, LV_ANIM_OFF);
         }
@@ -1367,7 +1379,7 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
         if (t == GADGET_W_ROLLER) {
             *out = (int32_t)lv_roller_get_selected(o);
         } else if (t == GADGET_W_DROPDOWN) {
-            *out = (int32_t)lv_dropdown_get_selected(o);
+            *out = (int32_t)lv_dropdown_get_selected(o);   /* emptied, the index LVGL kept */
         } else {
             return GADGET_ERR_UNSUPPORTED;
         }
@@ -1378,15 +1390,10 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
         int32_t row = lv_font_get_line_height(f) + lv_obj_get_style_text_line_space(o, LV_PART_MAIN);
         lv_obj_update_layout(o);
         int32_t h = lv_obj_get_height(o) - 2 * lv_obj_get_style_border_width(o, LV_PART_MAIN);
-        *out = row > 0 ? (h + row / 2) / row : 0;
+        *out = clamp(row > 0 ? (h + row / 2) / row : 0, 1, 32);   /* as ui_set takes it back */
         return 0;
     }
-    case GADGET_P_INFINITE: {
-        ONLY(GADGET_W_ROLLER);
-        roller_t *r = s->ext;
-        *out = r && r->infinite;
-        return 0;
-    }
+    case GADGET_P_INFINITE: ONLY(GADGET_W_ROLLER); *out = roller_infinite(o); return 0;
     case GADGET_P_LIST_DIR: ONLY(GADGET_W_DROPDOWN); *out = lv_dropdown_get_dir(o); return 0;
     case GADGET_P_ONE_LINE: ONLY(GADGET_W_TEXTAREA); *out = lv_textarea_get_one_line(o); return 0;
     case GADGET_P_PASSWORD: ONLY(GADGET_W_TEXTAREA); *out = lv_textarea_get_password_mode(o); return 0;
@@ -1416,7 +1423,10 @@ static int32_t widget_get(slot_t *s, int32_t prop, int32_t *out)
     case GADGET_P_VER_DIV_LINES: ONLY(GADGET_W_CHART); *out = (int32_t)lv_chart_get_ver_div_line_count(o); return 0;
     case GADGET_P_ROW_COUNT: ONLY(GADGET_W_TABLE); *out = (int32_t)lv_table_get_row_count(o); return 0;
     case GADGET_P_COLUMN_COUNT: ONLY(GADGET_W_TABLE); *out = (int32_t)lv_table_get_column_count(o); return 0;
-    case GADGET_P_IMAGE_SCALE: ONLY(GADGET_W_IMAGE); *out = (lv_image_get_scale(o) * 100 + 128) / 256; return 0;
+    case GADGET_P_IMAGE_SCALE:   /* as ui_set takes it back, whatever LVGL's own calls set */
+        ONLY(GADGET_W_IMAGE);
+        *out = clamp((int32_t)(((int64_t)lv_image_get_scale(o) * 100 + 128) / 256), 1, 10000);
+        return 0;
     case GADGET_P_OFFSET_X: ONLY(GADGET_W_IMAGE); *out = lv_image_get_offset_x(o); return 0;
     case GADGET_P_OFFSET_Y: ONLY(GADGET_W_IMAGE); *out = lv_image_get_offset_y(o); return 0;
     case GADGET_P_INNER_ALIGN:
@@ -1454,7 +1464,8 @@ static int32_t get_prop(slot_t *s, int32_t prop, int32_t *out)
     return prop < 100 ? obj_get(s, prop, out) : widget_get(s, prop, out);
 }
 
-/* A text property's text now (NULL: none), or *err. */
+/* A text property's text now (NULL: none), or *err; text_len says how much
+ * of it is the property's. */
 static const char *text_get(slot_t *s, int32_t prop, int32_t *err)
 {
     lv_obj_t *o = s->obj;
@@ -1468,7 +1479,7 @@ static const char *text_get(slot_t *s, int32_t prop, int32_t *err)
         if (t == GADGET_W_DROPDOWN) return lv_dropdown_get_text(o);
         break;
     case GADGET_P_OPTIONS:
-        if (t == GADGET_W_ROLLER) return s->ext ? ((roller_t *)s->ext)->options : lv_roller_get_options(o);
+        if (t == GADGET_W_ROLLER) return lv_roller_get_options(o);   /* infinite: its first page (text_len) */
         if (t == GADGET_W_DROPDOWN) return lv_dropdown_get_options(o);
         break;
     case GADGET_P_PLACEHOLDER:
@@ -1481,6 +1492,11 @@ static const char *text_get(slot_t *s, int32_t prop, int32_t *err)
     }
     *err = GADGET_ERR_UNSUPPORTED;
     return NULL;
+}
+
+static size_t text_len(slot_t *s, int32_t prop, const char *text)
+{
+    return !text ? 0 : prop == GADGET_P_OPTIONS && s->type == GADGET_W_ROLLER ? roller_options_len(s->obj) : strlen(text);
 }
 
 static int32_t text_set(slot_t *s, int32_t prop, const char *text)
@@ -1502,8 +1518,7 @@ static int32_t text_set(slot_t *s, int32_t prop, const char *text)
         return GADGET_ERR_NO_MEMORY;
     }
     if (prop == GADGET_P_OPTIONS && t == GADGET_W_ROLLER) {
-        roller_t *r = s->ext;
-        err = roller_set(s, text, r && r->infinite);
+        err = roller_set(s, text, strlen(text), roller_infinite(o));
         muse_apps_free(copy);
         return err;
     }
@@ -1793,7 +1808,21 @@ static void anim_exec(lv_anim_t *a, int32_t v)
     } else {
         value = r->from + (int32_t)(((int64_t)r->to - r->from) * v / ANIM_STEPS);
     }
-    set_prop(&s_ui->slots[r->slot], r->prop, value);
+    slot_t *s = &s_ui->slots[r->slot];
+    int32_t err = set_prop(s, r->prop, value);
+    int32_t lo = LV_MIN(r->from, r->to), hi = LV_MAX(r->from, r->to);
+    if (err && !r->color && (value < lo || value > hi)) {
+        value = value < lo ? lo : hi;   /* an easing's overshoot past an end the property stops at: held there */
+        err = set_prop(s, r->prop, value);
+    }
+    if (err && muse_apps_api_minor() >= 4) {   /* stopped where it is, said so rather than done */
+        uint16_t idx = r->slot, prop = r->prop;
+        lv_anim_delete(r, NULL);
+        r->used = false;
+        muse_apps_log("ui_animate: object %d's property %d stopped at %d: error %d", (int)handle_of(idx), prop,
+                      (int)value, (int)err);
+        muse_apps_post(GADGET_EV_UI, handle_of(idx), GADGET_UI_ANIM_FAILED);
+    }   /* an app written before 1.4: the step is skipped and the animation goes on, as it always did */
 }
 
 static void anim_completed(lv_anim_t *a)
@@ -1889,7 +1918,7 @@ static void on_delete(lv_event_t *e)
             }
         }
         break;
-    default: muse_apps_free(s->ext); break;   /* line points, chart_t, roller_t, or NULL */
+    default: muse_apps_free(s->ext); break;   /* line points, chart_t, or NULL */
     }
     muse_apps_free(s->grid);
     muse_apps_uncharge(s->charged + s->text);
@@ -2230,7 +2259,7 @@ int32_t gadget_ui_get_text(wasm_exec_env_t env, int32_t obj, int32_t prop, void 
     if (err) {
         return err;
     }
-    size_t len = text ? strlen(text) : 0;
+    size_t len = text_len(s, prop, text);
     if (buf && buf_size) {
         size_t n = len < buf_size - 1 ? len : buf_size - 1;
         memcpy(buf, text ? text : "", n);
@@ -2247,18 +2276,20 @@ int32_t gadget_ui_on(wasm_exec_env_t env, int32_t obj, int32_t events)
         return GADGET_ERR_HANDLE;
     }
     uint32_t have = 0;
+    for (size_t i = 0; i < N_EVENTS; i++) {
+        have += ((uint32_t)events & s_events[i].bit) != 0;
+    }
+    /* Charged first: past the budget, the earlier choice stays as it was. */
+    if (!charge_delta(s, s->events_charged * EVENT_COST, have * EVENT_COST)) {
+        return GADGET_ERR_NO_MEMORY;
+    }
+    s->events_charged = have;
     lv_obj_remove_event_cb(s->obj, on_ui_event);
     s->events = (uint32_t)events;
     for (size_t i = 0; i < N_EVENTS; i++) {
         if (s->events & s_events[i].bit) {
             lv_obj_add_event_cb(s->obj, on_ui_event, s_events[i].code, NULL);
-            have++;
         }
-    }
-    /* Only what was charged is given back: past the budget, the callbacks
-     * charged before stay the charge. */
-    if (charge_delta(s, s->events_charged * EVENT_COST, have * EVENT_COST)) {
-        s->events_charged = have;
     }
     return 0;
 }
@@ -2455,8 +2486,7 @@ int32_t gadget_ui_roller_select(wasm_exec_env_t env, int32_t obj, int32_t select
     /* LVGL reads an infinite roller's index on the page it shows and moves it
      * back to the middle page only when an animation ends, so another select
      * before then can land on the wrong option. Settle the current one first. */
-    const roller_t *r = s->ext;
-    if (r && r->infinite) {
+    if (roller_infinite(s->obj)) {
         lv_roller_set_selected(s->obj, lv_roller_get_selected(s->obj), LV_ANIM_OFF);
     }
     lv_roller_set_selected(s->obj, (uint32_t)selected, animate ? LV_ANIM_ON : LV_ANIM_OFF);

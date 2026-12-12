@@ -98,7 +98,7 @@ class AppsLvglTest(unittest.TestCase):
                 r = build(SDK / "examples" / (example + ".c"), "-o", out, "--lvgl", lvgl)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertNotIn("warning", r.stderr)
-                imports, exports, customs = read_module(out.read_bytes())
+                imports, exports, customs, _ = read_module(out.read_bytes())
                 lvgl_imports = {(n, p, res) for m, n, _, p, res in imports if m == "lvgl"}
                 self.assertTrue(lvgl_imports)
                 for name, params, results in lvgl_imports:

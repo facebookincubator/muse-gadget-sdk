@@ -29,7 +29,7 @@ My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.4. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -221,7 +221,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.4"` (older apps can retain `"1.3"`, `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -340,6 +340,9 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
 - **Animation:** `ui_animate(obj, prop, to, ms, EASE_...)` runs a property
   to a value on the gadget, with `ANIM_REPEAT` and `ANIM_REVERSE` for loops
   (a pulse, a blink): position, size, opacity, translation, an arc's value.
+  `UI_ANIM_DONE` says it finished (with `ui_on`); a step that can't be set
+  (past the memory budget, say) stops it there with `UI_ANIM_FAILED` instead
+  (apps written for 1.4 or later).
 - **Text:** fonts are Montserrat at 14, 16, 20, 28 and 48 px (`FONT_14`...);
   `FONT_48` has only digits, `:`, `.`, `-`, `%` and the degree sign. LVGL's
   symbols (`SYM_`) work in the other sizes. Keep text to ASCII: the fonts
@@ -681,7 +684,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.4 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -707,7 +710,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 4
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -758,7 +761,7 @@ As C defines, for an app:
 
 /* ---- Events: on_event(type, a, b) ---- */
 
-#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, or an image load finished. */
+#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. */
 #define EV_BUTTON 2  /* a: BUTTON_, b: BTN_. A button. */
 #define EV_KNOB 3  /* a: steps. The knob turned: positive clockwise. */
 #define EV_TOUCH_DOWN 4  /* a: x, b: y. A touch began on the root, or on an object that isn't clickable. */
@@ -899,6 +902,7 @@ As C defines, for an app:
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later; for earlier ones the step is skipped and the animation goes on, as before. */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
@@ -1515,7 +1519,8 @@ GADGET_IMPORT(ui_get_text) int32_t ui_get_text(int32_t obj, int32_t prop, void *
 
 /*
  * Chooses which events of this object come to on_event as EV_UI. Replaces the
- * earlier choice. events: UI_ bits, 0 for none.
+ * earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice
+ * stays. events: UI_ bits, 0 for none.
  */
 GADGET_IMPORT(ui_on) int32_t ui_on(int32_t obj, int32_t events);
 
@@ -1693,8 +1698,11 @@ GADGET_IMPORT(ui_style_add) int32_t ui_style_add(int32_t obj, int32_t style, int
 
 /*
  * Animates a property from its value now to to. UI_ANIM_DONE follows, if asked
- * for with ui_on. A new animation of the same property replaces the old one.
- * prop: A property that isn't text. easing: An EASE_ plus ANIM_ flags.
+ * for with ui_on; if a step can't be set (past the memory budget, say), the
+ * animation stops there and UI_ANIM_FAILED follows instead. A step an easing
+ * takes past an end the property stops at holds at that end. A new animation
+ * of the same property replaces the old one. prop: A property that isn't text.
+ * easing: An EASE_ plus ANIM_ flags.
  */
 GADGET_IMPORT(ui_animate) int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 
@@ -2037,7 +2045,9 @@ any, runs before on_start).
 
 Then it checks the module as the gadget will, and deletes it if the gadget would
 refuse it: an import from any module but "gadget", or one the API doesn't have or
-with another signature; no on_start export; a manifest (GADGET_MANIFEST) that
+with another signature; no on_start export, or a callback (on_start, on_frame,
+on_event, on_stop, _initialize) with another signature; a start function,
+__post_instantiate or __wasm_call_ctors; a manifest (GADGET_MANIFEST) that
 isn't JSON or has a wrong api or name; more than 256 KB. It warns when there's no
 manifest (the app then gets no permissions and no devices) and when the app calls
 something whose permission the manifest doesn't ask for.
@@ -2075,6 +2085,12 @@ FEATURES = ["-mcpu=mvp", "-mbulk-memory", "-msign-ext", "-mmutable-globals", "-m
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 LIST_MAX, ENTRY_MAX = 16, 31   # a manifest's requires or uses: entries, characters each
 VALTYPES = {0x7F: "i", 0x7E: "I", 0x7D: "f", 0x7C: "F"}
+# The callbacks the gadget calls, as it checks them before running an app (muse_apps.c's callback_is):
+# i32 parameters, no results. _initialize is a reactor's, run before on_start.
+CALLBACKS = {"_initialize": "", "on_start": "", "on_frame": "i", "on_event": "iii", "on_stop": "i"}
+# What WAMR would run itself while instantiating, before the gadget's instruction limit applies
+# (muse_apps.c's runs_itself): the gadget refuses an app with one.
+RUNS_ITSELF = ("__post_instantiate", "__wasm_call_ctors")
 LVGL_URL = "https://raw.githubusercontent.com/lvgl/lvgl/v%s/%s"   # a release's file
 
 
@@ -2105,10 +2121,12 @@ def limits_at(b, i):
 
 
 def read_module(data):
-    """Imports as (module, name, kind, params, results), exported functions, custom sections."""
+    """Imports as (module, name, kind, params, results); exports as {name: (params, results)}, None for
+    one that isn't a function; custom sections; whether it has a start function."""
     if data[:8] != b"\0asm\x01\0\0\0":
         raise ValueError("not a WebAssembly module")
-    types, imports, exports, customs = [], [], set(), {}
+    types, imports, exports, customs = [], [], {}, {}
+    funcs, start = [], False   # each function's type, imported ones first, as export indices count them
     i = 8
     while i < len(data):
         sid = data[i]
@@ -2139,6 +2157,7 @@ def read_module(data):
                 if kind == 0:                            # function: its type
                     t, k = leb(data, k)
                     params, results = types[t]
+                    funcs.append(types[t])
                 elif kind == 1:                          # table: element type, limits
                     k = limits_at(data, k + 1)
                 elif kind == 2:                          # memory: limits
@@ -2146,16 +2165,22 @@ def read_module(data):
                 else:                                    # global: type, mutability
                     k += 2
                 imports.append((mod, name, kind, params, results))
+        elif sid == 3:
+            count, k = leb(data, j)
+            for _ in range(count):
+                t, k = leb(data, k)
+                funcs.append(types[t])
         elif sid == 7:
             count, k = leb(data, j)
             for _ in range(count):
                 name, k = name_at(data, k)
                 kind = data[k]
-                _, k = leb(data, k + 1)
-                if kind == 0:
-                    exports.add(name)
+                index, k = leb(data, k + 1)
+                exports[name] = funcs[index] if kind == 0 else None
+        elif sid == 8:
+            start = True
         i = end
-    return imports, exports, customs
+    return imports, exports, customs, start
 
 
 # ---- The API ----
@@ -2390,7 +2415,7 @@ def check(path, api):
     data = open(path, "rb").read()
     errors, warnings = [], []
     try:
-        imports, exports, customs = read_module(data)
+        imports, exports, customs, start = read_module(data)
     except (ValueError, IndexError) as e:
         return ["%s isn't a module the gadget can read: %s" % (path, e)], []
     if len(data) > api.module_bytes:
@@ -2421,8 +2446,17 @@ def check(path, api):
                           % (name, params, results, want[0], want[1]))
         else:
             called.append(name)
-    if "on_start" not in exports:
+    if exports.get("on_start") is None:
         errors.append("exports no on_start: GADGET_EXPORT(on_start) void on_start(void) { ... }")
+    for name, want in CALLBACKS.items():
+        got = exports.get(name)
+        if got is not None and got != (want, ""):
+            errors.append("exports %s as (%s)%s, but the gadget calls it as void %s(%s): declare it as gadget.h does"
+                          % (name, got[0], got[1], name, ", ".join(["int32_t"] * len(want)) or "void"))
+    itself = (["a start function"] if start else []) + [n for n in RUNS_ITSELF if n in exports]
+    if itself:
+        errors.append("has %s, which would run before the gadget's instruction limit: build it as a reactor, "
+                      "as build.py does" % " and ".join(itself))
 
     raw = customs.get("gadget.manifest")
     if raw is None:

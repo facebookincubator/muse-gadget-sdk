@@ -113,7 +113,7 @@ this component behind those guards too.
 
 ## API source and generated files
 
-API 1.3 is defined by [sdk/api/api.json](sdk/api/api.json). Its
+API 1.4 is defined by [sdk/api/api.json](sdk/api/api.json). Its
 [change rules](sdk/api/README.md) require stable ids and constant values;
 additions are minor versions, removals or incompatible changes are major.
 
@@ -160,7 +160,7 @@ exceeds the 192 KB accepted as one typed message (currently about 112 KB).
 
 An app imports only from `gadget` (and `lvgl`), exports `on_start`, and optionally
 `on_event`, `on_frame` and `on_stop`. The `gadget.manifest` custom section
-(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0", "1.1", "1.2" or "1.3"), `name`
+(`GADGET_MANIFEST()` in `sdk/gadget.h`) gives `api` ("1.0" to "1.4"), `name`
 (the folder name), `title`, `requires` and `uses`. Permissions are
 `chat.read`, `chat.send`, `files.home` and `files.gadget`. Device names in
 `requires`/`uses` control which devices the app can find; unmet requirements
