@@ -87,9 +87,9 @@ final class Peripheral: NSObject, CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd _: CBService, error: Error?) {
         if let error = error { fail("adding the setup service", error) }
-        // Link setup as the ESP32 advertises it before setup: the setup service, and
-        // the name in the scan response (macOS puts it there). CoreBluetooth has no
-        // manufacturer data for peripherals: the apps read a missing flags byte as 0.
+        // Link setup's service and the name, in the advertisement: macOS sends no scan
+        // response and drops a name that doesn't fit (identity.MACOS_BLE_NAME). CoreBluetooth
+        // has no manufacturer data for peripherals: the apps read a missing flags byte as 0.
         peripheral.startAdvertising([CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [setupService]])
     }
 

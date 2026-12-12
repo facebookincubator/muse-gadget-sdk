@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `ble_macos.py` | The same on macOS, through the CoreBluetooth helper app `data/ble_helper.swift` over a Unix socket |
-| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name (`MuseGadget-macOS-XXXXXX` on a Mac) |
+| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name (`MG-mac` on a Mac) |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
@@ -271,11 +271,11 @@ never has a command's parameters, output or error message.
   about Bluetooth for that app (bundle id `musegadget.ble`, which
   `install.sh --uninstall` resets). Its socket is in a directory only the user
   can enter. The helper only moves bytes: setup and pairing stay in Python.
-- It advertises as `MuseGadget-macOS-XXXXXX`: product code `macOS`, and the
-  node id's six digits (`../protocols/README.md`).
-- It advertises Link setup as the ESP32 does before setup: the setup service
-  in the advertisement and the name in the scan response (macOS puts a 128-bit
-  service UUID in the advertisement and the name in the scan response itself).
+- It advertises Link setup's service and the name `MG-mac`, once, never
+  restarted while a phone is connected. macOS sends no scan response: the name
+  goes in the advertisement beside flags and the 128-bit UUID, which leaves 8
+  characters, and macOS drops a longer name without an error
+  (`CBPeripheralManager.startAdvertising(_:)`; `../protocols/README.md`).
   CoreBluetooth can't send manufacturer data, so there is no flags byte; the
   apps read that as 0. Don't advertise a name with no service, the
   musegadgets service or other service UUIDs to help a scan: the iOS app would

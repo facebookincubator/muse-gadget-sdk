@@ -289,17 +289,23 @@ class SetupController:
         with self._state_lock:
             if self._provisioning:
                 return   # a run is using the session; it ends it itself
+        self._end_if_out_of_time(generation)
+
+    def _end_if_out_of_time(self, generation: int) -> bool:
         with self._tx_lock:
             envelope = self._pairing.seal_expired(generation, TIMEOUT_STATUS)
             if envelope is None:
-                return   # the phone went on, or left
+                return False   # time is left, or the phone went on or left
             self._send_locked(_compact(envelope))
-        log.info("setup ran out of time waiting on the phone: TX status %s, disconnecting", TIMEOUT_STATUS)
+        log.info("setup ran out of time: TX status %s, disconnecting", TIMEOUT_STATUS)
         self._transport.disconnect(DISCONNECT_AFTER_TIMEOUT_S)
+        return True
 
-    def _reachable(self) -> bool:
+    def _reachable(self, generation: int) -> bool:
         for attempt in range(REACH_ATTEMPTS):
             if attempt:
+                if self._pairing.time_left(generation) <= REACH_RETRY_S:
+                    return False   # no time for another try
                 time.sleep(REACH_RETRY_S)
             if self._network.is_online():
                 return True
@@ -361,9 +367,11 @@ class SetupController:
         try:
             self._pairing.extend_provisioning(generation)   # a retry gets a window of its own
             self.send_status("wifi_connecting", generation)
-            if not self._reachable():
-                # Stay in provisioning so the app can retry, as the firmware does.
+            if not self._reachable(generation):
+                # Stay in provisioning so the app can retry, as the firmware does, unless the checks used up the window.
                 log.warning("not online: provisioning can't reach Muse")
+                if self._end_if_out_of_time(generation):
+                    return
                 self._pairing.extend_provisioning(generation)
                 self.send_status("wifi_failed", generation)
                 self._watch(generation, PROVISIONING_TIMEOUT_S)

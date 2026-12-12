@@ -409,4 +409,3 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
 @pytest.mark.skipif(platform.system() != "Darwin", reason="a Mac's hint")
 def test_an_unpaired_mac_is_told_to_pair_without_sudo(tmp_path: Path) -> None:
     assert doctor.check_pairing(tmp_path)["hint"].startswith("Run musegadget pair")
-

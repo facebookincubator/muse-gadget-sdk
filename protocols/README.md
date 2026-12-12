@@ -210,10 +210,10 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   the board keeps the Wi-Fi MAC's, as the ESP32 catalog boards (M5SW, EMO1,
   SCW1, WC6) do; without one it keeps the Wi-Fi MAC's, as before, unless
   its build asks for the Bluetooth address. An `MG-` prefix was considered
-  for products and deferred: no gadget advertises it, though the bench
-  client still accepts it. The Linux client's macOS build uses product code
-  `macOS`, and its XXXXXX are its node id's six digits, since CoreBluetooth
-  gives an app no Bluetooth address.
+  for products and deferred; the apps and the bench client accept it. The
+  Linux client's macOS build advertises `MG-mac`: macOS sends a name only in
+  the advertisement, where beside the setup service UUID it fits 8
+  characters (`CBPeripheralManager.startAdvertising(_:)`).
 - **Node family.** Every device built with this SDK registers
   `device_family: "gadget"` (link.register), and so does the Linux client:
   every ESP32 build, the Home Link builds without BLE gadget audio, the

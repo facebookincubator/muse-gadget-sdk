@@ -436,6 +436,13 @@ class PairingSession:
                 return None
             return self._seal_locked(plaintext)
 
+    def time_left(self, generation: int) -> float:
+        """Seconds left in the window of the session ``generation`` names; 0 once it's another's, closed or out."""
+        with self._lock:
+            if generation != self._generation or self._state is PairingState.IDLE:
+                return 0.0
+            return max(0.0, self._deadline - self._clock())
+
     def seal_expired(self, generation: int, status: str) -> dict | None:
         """``status``, sealed as the keys of a session whose time ran out are cleared, as the firmware
         does (link_pairing.c seal_timeout_status_locked()); None if the session was renewed, replaced

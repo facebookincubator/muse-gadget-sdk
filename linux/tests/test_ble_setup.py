@@ -446,3 +446,19 @@ def test_a_retry_after_a_failed_join_gets_a_window_of_its_own(monkeypatch):
     h.wait(61)
     assert h.statuses()[-1] == TIMEOUT and h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
 
+
+def test_a_window_the_online_checks_use_up_ends_as_a_timeout(monkeypatch):
+    # Each check takes 50 s (addresses that time out): the window runs out before wifi_failed could go.
+    monkeypatch.setattr(ble_setup, "REACH_RETRY_S", 0)
+    h = Harness()
+
+    def slow_and_offline():
+        h.clock.now += 50
+        return False
+
+    h.network.is_online = slow_and_offline
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status(TIMEOUT)
+    assert "wifi_failed" not in h.statuses()
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]

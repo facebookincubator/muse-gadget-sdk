@@ -40,7 +40,8 @@ from musegadget import config
 
 NODE_ID_PREFIX = "gadget-"
 BLE_NAME_PREFIX = "MuseGadget"
-MACOS_BLE_NAME_PREFIX = "MuseGadget-macOS-"   # its product code in protocols/README.md
+# macOS sends a name only in the advertisement, beside the setup UUID: 8 characters at most (protocols/README.md).
+MACOS_BLE_NAME = "MG-mac"
 _MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 
@@ -81,10 +82,11 @@ class Identity:
 
     @property
     def ble_name(self) -> str:
+        if sys.platform == "darwin":
+            return MACOS_BLE_NAME
         # No separator: the apps compare the text after the prefix with the
         # six hex digits that end the node id.
-        prefix = MACOS_BLE_NAME_PREFIX if sys.platform == "darwin" else BLE_NAME_PREFIX
-        return prefix + self.suffix.upper()
+        return BLE_NAME_PREFIX + self.suffix.upper()
 
 
 def generate_mac(random_bytes: Callable[[int], bytes] = os.urandom) -> str:

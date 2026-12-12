@@ -23,14 +23,21 @@ import pytest
 from musegadget import config, identity
 
 
-@pytest.mark.parametrize("platform,ble_name", [("linux", "MuseGadgetABCDEF"), ("darwin", "MuseGadget-macOS-ABCDEF")])
+@pytest.mark.parametrize("platform,ble_name", [("linux", "MuseGadgetABCDEF"), ("darwin", "MG-mac")])
 def test_names_share_the_suffix(monkeypatch, platform, ble_name):
-    monkeypatch.setattr(sys, "platform", platform)   # a Mac advertises its product code (protocols/README.md)
+    monkeypatch.setattr(sys, "platform", platform)
     ident = identity.Identity("02:00:00:ab:cd:ef")
     assert ident.node_id == "gadget-abcdef"   # not paired: a new pairing's
     assert ident.setup_node_id == "gadget-abcdef"
     assert ident.device_id == "hatch-link:02:00:00:ab:cd:ef"
     assert ident.ble_name == ble_name
+
+
+def test_the_mac_name_fits_where_macos_sends_it(monkeypatch):
+    # CBPeripheralManager.startAdvertising(_:): macOS sends the name only in the advertisement and drops,
+    # without an error, one that doesn't fit; beside flags and the 128-bit setup UUID that is 8 characters.
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert len(identity.Identity("02:00:00:ab:cd:ef").ble_name.encode()) <= 8
 
 
 def test_generated_mac_is_locally_administered_unicast():
