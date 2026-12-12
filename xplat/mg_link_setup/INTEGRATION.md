@@ -32,8 +32,15 @@ How to put Muse Link setup v5 and the token proof into a gadget firmware
 Defines (all default off unless noted): `MGLS_ENABLE_LOG` (1),
 `MGLS_ENABLE_SIMULATED_PRESS` (bench builds only), `MGLS_AES_CT_SBOX`
 (compute the AES S-box instead of a 256 B table, for parts whose table reads
-are cache-timed), `MGLS_TEST_HOOKS` (host tests only), and the limits in
-`include/mgls_config.h` (or a `-DMGLS_USER_CONFIG_FILE='"cfg.h"'`).
+are cache-timed), `MGLS_ENABLE_WIFI` (a gadget that joins Wi-Fi itself,
+experimental, section 10) and with it `MGLS_CUSTOM_SERVER_HOSTS`
+(development builds only: it needs `MGLS_RELEASE=0`), `MGLS_TEST_HOOKS`
+(host tests only), and the limits in `include/mgls_config.h` (or a
+`-DMGLS_USER_CONFIG_FILE='"cfg.h"'`). Give every source that includes
+`mg_link_setup.h` the same `MGLS_ENABLE_WIFI` and limits (a
+`MGLS_USER_CONFIG_FILE` does): they size `mgls_t`, `mgls_config_t` and the
+workspace. A board built without `MGLS_ENABLE_WIFI` doesn't link against a
+core built with it (`mgls_init()` is `mgls_init_wifi` there).
 
 Every exported symbol starts with `mgls_`, `mgtp_`, `mglss_`, `mglsc_` or
 `mgj_`, micro-ecc's included (`mgls_uECC_*`), so the core links beside a
@@ -60,8 +67,11 @@ no CSR or other privileged instructions, no floating point.
   (to resume notifications that found no buffer). When `mgls_idle()` is
   true nothing is pending and the loop may sleep until the next BLE event.
   `now_ms` is any monotonic millisecond clock (wraps are fine).
-- **Callbacks must not call back into the core**, with one exception:
-  `disconnect()` may deliver `mgls_disconnected()` synchronously.
+- **Callbacks must not call back into the core**, with these exceptions:
+  `disconnect()` may deliver `mgls_disconnected()` synchronously, and with
+  the Wi-Fi option (section 10) `wifi_join()` may report through
+  `mgls_wifi_progress()` / `mgls_wifi_failed()` and `wifi_scan()` may
+  answer through `mgls_wifi_scan_result()` from inside the call.
 - `mgls_init()` once at boot. It returns `MGLS_E_CONFIG` when a required
   hook is missing: `set_up()` always, and `may_prompt()` in a release build
   (`MGLS_RELEASE`, the default). The core then fails closed: every hello
@@ -82,16 +92,37 @@ no CSR or other privileged instructions, no floating point.
 |---|---|
 | `bd_addr` | the identity address, most significant byte first. `node_id` (`gadget-` + the last 3 bytes, lowercase hex), `mac` (`aa:bb:..`) and `device_id` (`hatch-link:<mac>`) derive from it unless given as strings (each at most `MGLS_ID_MAX` = 32 bytes). The node id is also the proof key's HKDF info and the id the tokens were issued for, so a stored set is used only under its own id: the core names the id in the flags of every set it commits: `MGLS_CRED_GADGET_NODE` for the derived id, `MGLS_CRED_OWN_NODE` for the board's `node_id`. While the gadget holds a set, name it with `mgls_stored_node_id(cfg, flags, out)` (the device session's `node_id()` included): `mglss_flags()` with the store of section 7, or the flags byte your own store keeps with the set. The set's flag wins over what a later build configures. A set with neither, from a version before them (which derived `homelink-` or, later, `gadget-`, or took the board's id, with nothing to tell them apart), names no id: `mgls_stored_node_id()` returns -1, and the board erases the set at boot (`mglss_erase()`, or your own store's) so the gadget is set up again, never used under a guessed id. Only a set that loaded (`mglss_load()` 0): a store that couldn't be read (-2) names no id either, and keeps its set for the next load to read again. A new setup offers and commits the id `node_id` names, else `gadget-`. |
 | `firmware_version` | `device_info.version` and the transcript's `firmware_version` |
-| `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is always `"none"` |
+| `mgcommands` | 1: `device_info.mgcommands: 1` (the gadget serves `MG_SERVICE_UUID`). `wifi` is `"none"`, unless the Wi-Fi option says otherwise (section 10) |
 | `borrow(ctx, need)` / `release(ctx, ws)` | lend `need` (= `sizeof(mgls_workspace_t)`) bytes, 4-byte aligned, or NULL (the write is dropped; the phone times out). Called at the first setup write; the region comes back through `release()` already wiped (keys, tokens) once the session ends or the client disconnects (section 6) |
-| `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll), < 0 failed (the message is dropped; a failed prompt or confirmation disconnects) |
+| `notify(ctx, data, len)` | one notification on TX, at most MTU - 3 bytes, except a bare plaintext error status (`error_encryption_required` and the three `error_pairing_*`, up to 27 bytes), which goes whole in one notification as on the ESP32 firmware; below MTU 30 the stack may cut or refuse it, and the status characteristic's read (`mgls_read_status()`) still has it whole. Copy the bytes before returning. `MGLS_OK` queued, `MGLS_AGAIN` no buffer now (the same chunk is retried at the next poll, for 120 s at most, or 240 s for a Wi-Fi step's report already in at its deadline, below), < 0 failed (the message is dropped; a failed record ends its session, below) |
 | `disconnect(ctx)` | end the connection (the reference's delayed disconnects after errors and timeouts) |
 | `random(ctx, out, len)` | a CSPRNG (hardware TRNG, or a DRBG seeded from one). Device nonces, the token proof's nonces and, on the builtin backend, P-256 key generation and Z randomization. 0 on success |
-| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`, with `MGLS_CRED_GADGET_NODE` (a derived node id) or `MGLS_CRED_OWN_NODE` (the board's `node_id`): keep them with the set, they name its id. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
+| `commit(ctx, cred)` | atomically replace the stored set: `access_token`, `refresh_token`, K (32 B), flags `MGLS_CRED_SETUP_COMPLETE | MGLS_CRED_WIFI_SKIPPED`, with `MGLS_CRED_GADGET_NODE` (a derived node id) or `MGLS_CRED_OWN_NODE` (the board's `node_id`): keep them with the set, they name its id. With the Wi-Fi option, also what section 10 lists. Return 0 only once durable; on failure leave the previous set exactly as it was. `mglss_commit()` does this (section 7). With `xplat/mg_device_session`, reset every live device session (`mgds_reset(t, true)`) first: a sealed clear one has taken runs then, on the old set |
 | `erase(ctx)` | erase the set (encrypted `unpair` on a confirmed session); NULL answers `error_storage` |
 | `sdk_token(ctx, &len)` | the SDK token (`mgst_...`, at most `MGLS_SDK_TOKEN_MAX` = 96 chars) or NULL. Keep it out of the repository: a build-config fragment kept outside it, or written once by a provisioning tool |
 | `event(ctx, ev)` | `MGLS_EV_*`, section 5 |
 | `log(ctx, fmt, a, b)` | a printf format with two longs. Never carries a token or key (lengths only) |
+
+A record (anything sent under the session's keys) that can't go out
+(`notify()` < 0; `MGLS_AGAIN` only delays it) has spent its counter, so the
+phone could open nothing after it: its session ends at once, nothing further
+runs on it (no retry, no commit behind it), and the link drops at the next
+`mgls_poll()`, whatever was due to follow the record; until then another
+connection's write gets `error_operation_in_progress`, and `mgls_abort()`
+doesn't cancel the drop. A record lost before
+a commit succeeded keeps the previous set and raises
+`MGLS_EV_SESSION_ENDED`; what was already done stays: after a lost
+`auth_ok` (or an answer after it) the new set is committed and no
+`MGLS_EV_SESSION_ENDED` comes (`MGLS_EV_PROVISIONED` did), and after a lost
+`unpaired` the set stays erased.
+
+A message still waiting for a buffer (`MGLS_AGAIN`) 120 s
+(`MGLS_PROVISIONING_MS`) after it was queued, with no phase deadline left
+to end it (`auth_ok` after the commit, a timeout's status after its
+session ended, or one queued while the prompt is up), is given up as one
+that can't go out: a record ends its session, the prompt with it, and the
+link drops; any other message (`device_info`, `pairing_ready`, a plaintext
+status) is only dropped, and the link stays. A commit that succeeded stays.
 
 The token proof has its own `mgtp_platform_t`: `get_k()` (K from storage:
 0, `MGTP_NO_TOKEN`, or < 0), `random()`, `send()` (one Control frame,
@@ -207,7 +238,8 @@ Advertising (contract 2):
   `MGLS_EV_SESSION_ENDED`. It is up from the first `mgls_poll()` after
   `confirm_required` has gone out to the stack, and stays until the press,
   a dismiss or the phone giving up (a disconnect, a new hello): the core
-  keeps no timer on it.
+  keeps no timer on it, and only a notification the stack holds back 120 s
+  ends it (section 3).
 - `MGLS_EV_NO_SDK_TOKEN`: show or log that the gadget holds no SDK token
   (it still pairs far enough for the app to say so).
 - Bench builds only, with `MGLS_ENABLE_SIMULATED_PRESS`: a console line
@@ -227,26 +259,39 @@ Advertising (contract 2):
 
 | | rv32 / Cortex-M |
 |---|---|
-| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 36 + 40 (+ 16) + 12 B |
-| lent workspace, default limits | 4,564 B |
+| permanent: `mgls_t` + `mgtp_t` (+ `mglss_t`) + 12 B static | 36 + 40 (+ 16) + 12 B (`mgls_t` 44 B with `MGLS_ENABLE_WIFI`) |
+| lent workspace, default limits | 4,568 B (6,112 B with `MGLS_ENABLE_WIFI`: TX 1,764 B for a 640 B scan list, `MGLS_WIFI_SCAN_MAX`, and RX 3,964 B for its 2,816 B `MGLS_PROVISION_MAX`) |
 | stack: `mgls_poll()` (hello, P-256) / `mgtp_rx()` / `mgls_rx()` | 960-992 / 712-800 / 40-80 B worst case, plus the deepest callback (QEMU measured 1,040 B for the hello with its callbacks) |
 
 The workspace is borrowed at the first write to the setup service and given
 back, wiped, when the session can't continue: right after a plaintext
 exchange (`get_device_info`), after a timeout or error, or at disconnect. A
 pairing holds it while it runs: 60 s at most for `client_finished`, then
-for as long as the prompt is up, then 120 s at most for `provision_v2`. After
-`auth_ok` the consumed session keeps it, to refuse a second `provision_v2`
+for as long as the prompt is up, then 120 s at most for `provision_v2`
+(with the Wi-Fi step, its tries: up to 10 min after the first
+`provision_v2`, `MGLS_WIFI_TRIES_MS`, plus 120 s for a report's message the
+stack holds back); a message the stack never takes holds it 120 s more at
+most (section 3). After `auth_ok` the consumed session keeps it, to refuse a second `provision_v2`
 with an encrypted `error_pairing_confirm_required` as the reference does,
 until the disconnect, a new hello, or `mgls_abort()`. An mgcommands-only
 connection (media, calls) never borrows it. `mgls_abort()` ends a session at
 once and returns the workspace: call it before media takes the region (after
-`MGLS_EV_PROVISIONED`, wait for `mgls_idle()` so `auth_ok` has gone out) and
-at a factory reset.
+`MGLS_EV_PROVISIONED`, wait for `mgls_idle()` so `auth_ok` has gone out or
+been given up) and
+at a factory reset. It cancels neither a lost record's drop nor
+`auth_failed`'s, whatever the connections do: the link still drops, and
+`mgls_idle()` stays false until it has. A drop already set for the
+connection (after a record that didn't open, or an `unpaired` that went
+out) comes while that connection stays the one followed; another
+connection's write that takes the core cancels it. A drop that was to
+follow a notification still queued goes with the notification, and one
+that belongs to the session it ends (after `error_storage`, or a timeout's
+or a dismiss's status) ends with that session.
 
 Shrinking it: `MGLS_PROVISION_MAX` sizes the RX buffer (RX ≈ 4/3 of it +
 209 B); 2,400 B still fits the measured 403 B / 1,396 B tokens with every
-optional field the iOS app may add (workspace ≈ 4.35 KB). `MGLS_JSON_MAX_FIELDS` (24 × 8 B) and
+optional field the iOS app may add (workspace ≈ 4.35 KB), and 2,656 B with
+the Wi-Fi option's network. `MGLS_JSON_MAX_FIELDS` (24 × 8 B) and
 `MGLS_ID_MAX` / `MGLS_SDK_TOKEN_MAX` (TX) are the other terms. Larger
 messages are refused cleanly (`error_storage` on a confirmed session),
 never overflowed.
@@ -254,11 +299,14 @@ never overflowed.
 **A bare-metal gadget with a media workspace** (e.g. 6 KiB, guarded): lend it
 while no media runs; a media start while it is lent calls `mgls_abort()`
 first (during a pairing that ends the pairing: refuse the media start
-instead while `mgls_session_active()`). The ~1 KB of stack the hello needs
+instead while `mgls_session_active()`, and until `mgls_idle()`, so a drop
+that is due, after `auth_failed` or a record that couldn't go out, has run).
+The ~1 KB of stack the hello needs
 can come from the same region: run `mgls_poll()` on a stack carved from the
-lent block (4,564 B workspace + ~1.1 KB stack = 5.7 KB < 6 KiB) if the main
+lent block (4,568 B workspace + ~1.1 KB stack = 5.7 KB < 6 KiB) if the main
 stack lacks the headroom (a main loop can be down to a few hundred bytes
-free).
+free). With `MGLS_ENABLE_WIFI` that is 6,112 B + ~1.1 KB = 7.2 KB, more
+than such a block.
 
 **An RTOS gadget with no room for another task:** run every call in the
 existing BLE / app task; give that task ~1.2 KB of stack headroom for
@@ -348,14 +396,188 @@ prefix at most (`protocols/README.md`).
 
 | | Requirement | The core | The integration |
 |---|---|---|---|
-| R1 | advertising and classification | `mgls_adv_build()` / `mgls_adv_flags()` (bit 1 gadget, bit 0 set up); `device_info` `wifi:"none"`, `mgcommands:1` | advertise Link setup (0x02) until set up, rotate with the gadget advertisement from one address; 0x03 if kept after setup |
+| R1 | advertising and classification | `mgls_adv_build()` / `mgls_adv_flags()` (bit 1 gadget, bit 0 set up); `device_info` `wifi:"none"` (or the Wi-Fi option's mode), `mgcommands:1` | advertise Link setup (0x02) until set up, rotate with the gadget advertisement from one address; 0x03 if kept after setup |
 | R2 | the app's Allow community devices | nothing on the device (community `pairing_auth:"none"`) | none |
-| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer; one press or tap confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time, no edge check); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
+| R3 | button press | `confirm_press` only; the prompt up from the first poll after `confirm_required` went out, with no timer (only section 3's deadline on a notification held back ends it); one press or tap confirms a first setup, any key; a re-setup never by the talk key, which dismisses it (no hold, no press time, no edge check); a tap elsewhere does nothing; `MGLS_PRESS_IGNORED` before; `mgls_dismiss()` ends it; simulated press only with the default-off define | every key to `mgls_press_key()` (the talk key `MGLS_KEY_TALK`, another `MGLS_KEY_OTHER`); `set_up()`; a tap on the Confirm disc to `mgls_confirm_gesture()`; the back gesture to `mgls_dismiss()`; the prompt on the events; never push-to-talk while pending; the bench console |
 | R4 | SDK token, device token | `sdk_token` in `pairing_confirmed` from the getter (absent: no field + `MGLS_EV_NO_SDK_TOKEN`); one `commit()` of tokens + K + markers before `auth_ok`; `error_storage` on failure; tokens never logged | the SDK token source; `commit()` / `erase()` (`mgls_store.h`); the token proof handler; show "no SDK token" |
 | R5 | names | `mgls_format_name()`: `MuseGadget-<Model>-XXXXXX` (`MG-` deferred) | the scan response (the name fits in 31 bytes with 7 to spare for a 22-char name) |
 | R6 | re-provisioning | hello accepted while set up (a hello on the prompt's connection takes it over; another connection's gets `error_operation_in_progress` while a setup runs; on a release build a new prompt within 10 s after a dismiss on the same connection gets it too; a one-key board outside setup mode answers `error_pairing_unavailable`); confirmed by the Confirm disc or a key that isn't the talk key; `ota_url` ignored; atomic replace (old K refused, old token gone); abandoned or failed: the old set stays; one provision per session (a second gets `error_pairing_confirm_required`; a retry after a failure is taken) | keep the service registered after setup; `set_up()`; `may_prompt()` on a release build; `mgtp_reset()` on `MGLS_EV_PROVISIONED`; `setup_mode()` on a one-key board; hold-to-reset and `clear` still erase |
 
-## 10. Hardware gates
+## 10. The Wi-Fi step (`MGLS_ENABLE_WIFI`)
+
+For a gadget that also joins Wi-Fi itself: the network comes in the same
+`provision_v2`, as on the ESP32 Wi-Fi boards (`esp32/main/ble_server.c`,
+`app.c`; the flow is `protocols/README.md`, Gadget setup over Muse Link).
+Off by default; off, none of it is compiled and no struct carries its
+fields. A board that turns it on sends `device_info.wifi: "optional"` and
+lists the kinds it joins in `wifi_auth`, as the ESP32 Wi-Fi boards do
+(`protocols/README.md`). Host-tested (`tests/run.sh`); section 11 lists what
+a device has to show.
+
+| Config | Contract |
+|---|---|
+| `wifi` | `MGLS_WIFI_NONE` (0, as without the option) or `MGLS_WIFI_OPTIONAL` (`device_info.wifi: "optional"`); any other value is `none` |
+| `wifi_auth` | the kinds the board joins, `MGLS_WIFI_AUTH_BIT()` of `MGLS_WIFI_AUTH_OPEN`, `_OWE`, `_PSK`, `_SAE`, listed in `device_info.wifi_auth`; any other bit is ignored; 0 (or no known kind) lists none, and `provision_v2`'s `auth` is ignored |
+| `wifi_ota` | 1 for a board that installs a firmware image over the network it just joined (`ota_url`, below); 0, the default: `ota_url` and `ota_force` never reach the board |
+| `wifi_join(ctx, token, req)` | start joining `req->ssid` with `req->password` (`""`: an open network) and `req->auth` (`MGLS_WIFI_AUTH_UNKNOWN` when none is named). `req` also has both tokens (for a check with Muse; `k` is NULL), the endpoints and the rest of the table below; valid only during the call. `req->flags` holds `MGLS_CRED_SETUP_COMPLETE` and the id flag the set will name (section 3, `bd_addr`): a check with Muse before `READY` names the gadget with `mgls_stored_node_id(cfg, req->flags, out)`: the id the new tokens are for (`gadget-` derived from `bd_addr`, or the board's own `node_id`), which the set the gadget holds now may not name. `token` is this join's own (32 bits, never reused). 0 started, else `wifi_failed` at once |
+| `wifi_scan(ctx, token)` | start a scan for an encrypted `wifi_scan` on a confirmed session, answered once with `mgls_wifi_scan_result()` and this scan's own `token` (below); NULL, or nonzero with no answer from inside the call: an empty list |
+
+`provision_v2` (after the token checks): ssid and password both absent or
+empty is token-only; on `optional` an ssid of 1 to 32 bytes with a password
+string of at most 64 bytes runs the step, and anything else is
+`error_missing_credentials`; on `none` a network is
+`error_wifi_unsupported`. Then, on `optional`, token-only too, the
+endpoints the device will send its credentials to:
+`api_url` and `api_url_v2` exactly `https://api.muse.ai` or
+`https://hatch-api.meta.ai`, `noise_host` exactly `hatch.metaaivm.com`
+(absent or empty is the default and passes), else `error_invalid_host`.
+That is the list of `esp32/components/muse/muse_server_hosts.h`, and it
+changes with it (`tests/test_e2e_wifi.py` fails on a mismatch); `MGLS_CUSTOM_SERVER_HOSTS=1` takes any endpoint, for
+development (a release build with it doesn't compile). Each of these
+refusals comes before anything changes: nothing joined or stored, and the
+session takes a retry. The step sends
+`wifi_connecting` and calls `wifi_join()`; a named `auth` the board doesn't
+list or doesn't know, or a password that doesn't fit it (`open` and `owe`
+take an empty one, `psk` and `sae` a nonempty one), answers `wifi_failed`
+(`unsupported_security`) instead, with no join. The board reports with
+`wifi_join()`'s token, from the core's context (also from inside
+`wifi_join()`), within 120 s (`MGLS_PROVISIONING_MS`; then
+`pairing_confirm_timeout` and a drop; a report in before the poll that
+reaches it is still handled, and what it sends gets one more 120 s if it
+is still waiting for a buffer then, `MGLS_AGAIN`, before the session ends,
+logged as `3 its end never went out`; so does a `wifi_failed`, or a failed
+commit's `error_storage`, still waiting when its window ends). However many
+tries a session
+makes, no join's window and no wait after a `wifi_failed` runs past 10 min
+(`MGLS_WIFI_TRIES_MS`) after its first `provision_v2`: a window that would
+is cut there, and the session then ends as a timeout does. From then on no
+`provision_v2` is taken, token-only or with a network: one ends the session
+the same way (`pairing_confirm_timeout` and a drop). Only a report already
+in whose message still waits for a buffer then gets its one more 120 s, as
+above, for that message alone: once a `wifi_failed` has gone out the
+session ends at once, and an `error_storage` drops the link 500 ms after
+it. So a session ends 10 min + 120 s after its first `provision_v2` at the
+latest.
+
+| Report | Goes out | Then |
+|---|---|---|
+| `mgls_wifi_progress(s, t, MGLS_WIFI_CONNECTED)` | `wifi_connected` | |
+| `mgls_wifi_progress(s, t, MGLS_WIFI_READY)` | `wifi_connected` if not yet, the commit, `auth_ok` | the session is consumed; a failed commit is `error_storage`, as token-only (one that can't go out ends the session, below) |
+| `mgls_wifi_progress(s, t, MGLS_WIFI_AUTH_FAILED)` | `wifi_connected` if not yet, `auth_failed` | the session ends at once (`MGLS_EV_SESSION_ENDED`), the connection 500 ms after `auth_failed` went out, or 120 s after it was queued if it never finds a buffer; until then its writes are dropped and another connection gets `error_operation_in_progress` |
+| `mgls_wifi_failed(s, t, reason)` (`MGLS_WIFI_FAILED`: no reason) | `wifi_failed`, with `reason` (`not_found`, `wrong_password`, `unsupported_security`, `no_ip`, `timeout`, `muse_unreachable`) | the session stays for another network, or token-only where allowed, within a new 120 s (up to `MGLS_WIFI_TRIES_MS` after the first `provision_v2`) |
+
+The step's records (`wifi_connecting`, `wifi_connected`, `wifi_failed`,
+an answer to a write during the step, a scan's `wifi_scan_result`) follow
+section 3's rule: one that can't go out ends the session and drops the
+link, nothing committed behind it, and section 3's deadline for a message
+the stack never takes applies to them as to any.
+
+Each join and scan gets a token of its own: a report with any other (an
+earlier join's, a scan's, or one whose session ended) is ignored, and so is
+a second `CONNECTED`.
+
+While the step runs, a write on its connection is answered
+`error_operation_in_progress` and changes nothing: a record under the
+session's keys, its counter taken so a retry after the step decrypts, and
+a hello, in plaintext, the session going on. A write that isn't valid JSON
+gets an encrypted `error_invalid_command` and the step carries on, as on
+the ESP32. A write that came in before the step's end is taken first. The
+held `provision_v2` stays at the end of RX: a write too large for the room
+in front of it (at least 890 B with the default limits), or a record that
+doesn't open (a wrong counter, another session's, a bad tag), ends the
+session (the first with `error_invalid_command`, as an oversized message
+does) before anything reported after it goes out: a `READY` behind it
+commits nothing and the old set stays. Another connection gets
+`error_operation_in_progress` too. Against the ESP32 during its step:
+
+| Write | Here | ESP32 |
+|---|---|---|
+| a second `provision_v2` | one as the apps send it is too large for the room: `error_invalid_command`, and the setup ends (the old set stays); the apps send none during the step | `error_operation_in_progress` |
+| a rescan (`wifi_scan`) | `error_operation_in_progress` | its cached list |
+| a hello | `error_operation_in_progress` in plaintext; the session goes on | starts over |
+
+What `commit()` gets beyond the tokens and K (all NULL on `none`, strings
+NUL-terminated, absent or empty ones NULL): `username`, `api_url`,
+`api_url_v2`, `noise_host` and `preferred_vm_id` (only a VM id: 1 to 64
+bytes of 0x21-0x7E; NULL erases the one saved), on token-only too; with a
+network, `ssid`, `password`, `auth`, and, with `wifi_ota` set, on a first
+setup, `ota_url` (only an `https://` URL of under 1,024 bytes of printable
+ASCII, no control character or space: the core's own bound, where the
+ESP32 takes any `https://` URL; anything else is left out) /
+`ota_force` (a re-setup ignores `ota_url`, logged). `ota_url` names a
+firmware image to install over the network just joined (`ota_force`: even
+if it isn't newer), as the ESP32 Wi-Fi boards' setup can; a board that
+updates over Bluetooth (mgcommands' SMP, section 8) leaves `wifi_ota` 0, as
+the ESP32 Muse Gadget build refuses Wi-Fi updates. A board that sets it
+fetches `ota_url` over https only (a redirect off https refused too) and
+installs an image only if:
+
+- its signature checks against the board's production signing key, never
+  the public development key (anyone can sign an image with that one), and
+- it isn't below the board's anti-rollback floor (a security version the
+  device keeps and only raises), so an older image with a hole fixed since
+  can't come back.
+
+`ota_force` skips the version comparison (`esp32/main/ota.h`) and nothing
+else: never the signature check, never the anti-rollback floor.
+
+`MGLS_CRED_WIFI_SKIPPED` marks token-only only. `mglss_commit()` (section
+7) stores only the tokens, K and the flags: the rest is the board's to
+store in the same `commit()`, under the same contract, so a board that uses
+the bundled store needs its own journal to store the network and these
+fields atomically with the set (a failure leaves the previous set and what
+went with it, never parts of both).
+
+The board's part (as `app.c` does):
+
+- With `MGLS_WIFI_AUTH_UNKNOWN`, a password means a secured network (one
+  saved as `sae` stays WPA3); an empty one joins only a network the board's
+  own scan shows open or OWE and it hasn't saved as secured, else
+  `unsupported_security`, or `not_found` when no scan heard the name. A
+  missing or unreadable saved password never makes a network open.
+- Save the network once joined, and keep the saved networks as they were
+  until a `commit()` carrying it succeeds: a failure the board reports, a
+  failed `commit()` or `MGLS_EV_SESSION_ENDED` first (timeout, disconnect,
+  a new hello, `mgls_abort()`) puts them back.
+- A board that checks Muse with `req`'s tokens before `READY` (a first
+  setup) reports `mgls_wifi_failed(MGLS_WIFI_MUSE_UNREACHABLE)` after
+  `CONNECTED` when Muse doesn't answer over the network at all (a captive
+  portal), and `AUTH_FAILED` when it answers and refuses; that network isn't
+  kept. One that commits unchecked (a gadget set up again, `set_up()` true)
+  keeps the network on trial, by the rule in `protocols/README.md` (Gadget
+  setup over Muse Link).
+- Time out the join yourself, inside the 120 s, with
+  `mgls_wifi_failed(MGLS_WIFI_TIMEOUT)`, as the ESP32 does: the phone gets
+  `wifi_failed` (`timeout`) and may try again. The core's 120 s only ends a
+  join that never reports (`pairing_confirm_timeout` and a drop, logged as
+  `2 the Wi-Fi join never reported`).
+- Next to `erase()` (an encrypted `unpair`) and the board's own resets
+  (hold-to-reset, `clear`), a revoked device token and Muse removing the
+  device also forget the saved networks, any trial records and what
+  `commit()` stored for the step (`username`, the endpoints, the preferred
+  VM). So does erasing, at boot, a set that names no id (section 3,
+  `bd_addr`).
+- `mgls_wifi_scan_result(s, t, aps, n)`: the networks the scan heard,
+  strongest first, each a `mgls_wifi_ap_t` (the name's bytes and length as
+  the beacon has them, `rssi`, `secure`: it asks for a password, false for
+  OWE). The core writes the list, names escaped as JSON strings, in that
+  order while it fits `MGLS_WIFI_SCAN_MAX`, and leaves out a name
+  `provision_v2` couldn't send back (empty, over 32 bytes, not UTF-8, or
+  holding a NUL). One answer per scan: `MGLS_AGAIN` while a notification
+  still goes out (call again after the next `mgls_poll()`); a newer
+  `wifi_scan`, the step or the session's end makes the token stale
+  (`MGLS_E_STALE`, nothing changes). `MGLS_E_SEAL`: the live scan's list
+  couldn't be sealed; its token is spent and the session ends.
+
+Cost (Cortex-M33 or Cortex-M4 thumb, `-Os`, Arm GCC 10.3, built as
+`tools/size.sh` does): +3,542 B of code with logs off and +4,214 B with
+logs on the Cortex-M33 (+3,540 B and +4,214 B on the Cortex-M4), the
+workspace above, and `mgls_poll()` 1,088 B of stack worst case (1,080 B
+with logs off, 968 B without the option), `mgls_wifi_scan_result()` 696 B
+(GCC's call graph, plus the deepest callback: `tools/size.sh
+-DMGLS_ENABLE_WIFI=1` lists both).
+
+## 11. Hardware gates
 
 Host tests cover the protocol, crypto and store logic. Only a device can
 show: a real setup from the iOS and Android apps (with the press) and the
@@ -364,4 +586,7 @@ target and that the watchdog and BLE host tolerate it in `mgls_poll()`;
 notification back-pressure on the vendor stack (`MGLS_AGAIN`); the store on
 the real flash (and a power cut during a commit); advertising rotation and
 the apps' classification (flags 0x02 / 0x03); the stack and workspace
-headroom with media off and on; re-provisioning from a second phone.
+headroom with media off and on; re-provisioning from a second phone. With
+the Wi-Fi option: a real join of each kind the board lists, a wrong
+password and a network out of range from both apps, the scan list, and the
+saved networks put back after a failed setup.

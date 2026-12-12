@@ -34,11 +34,17 @@
  * the app's provision_v2 adds up to ~470 B of keys and optional fields
  * (username, api_url, api_url_v2, noise_host, ota_url, fleet_manager_url).
  * 2,560 B leaves room for a ~600 B access token and a ~1.5 KB refresh token
- * with every optional field. A larger message is refused with the encrypted
- * status error_storage and never overflows.
+ * with every optional field. With MGLS_ENABLE_WIFI a network adds up to
+ * ~230 B (ssid, password, auth, preferred_vm_id), so the default is 2,816 B
+ * for the same room. A larger message is refused with the encrypted status
+ * error_storage and never overflows.
  */
 #ifndef MGLS_PROVISION_MAX
+#if defined(MGLS_ENABLE_WIFI) && MGLS_ENABLE_WIFI
+#define MGLS_PROVISION_MAX 2816
+#else
 #define MGLS_PROVISION_MAX 2560
+#endif
 #endif
 
 /* Per-token limits checked after decryption (error_storage above them). */
@@ -88,6 +94,37 @@
 #define MGLS_ENABLE_LOG 1
 #endif
 
+/*
+ * MGLS_ENABLE_WIFI (default 0): the Wi-Fi step, for a gadget that also joins
+ * Wi-Fi itself (mgls_config_t wifi, wifi_auth, wifi_join, wifi_scan;
+ * mgls_wifi_progress(), mgls_wifi_failed(), mgls_wifi_scan_result()). 0: the
+ * core, its API and its struct layouts are as without it (device_info
+ * wifi "none"). 1 also raises MGLS_PROVISION_MAX's default by 256 B, for the
+ * network a provision_v2 adds. Experimental: host-tested only, not yet run on
+ * a gadget.
+ */
+#ifndef MGLS_ENABLE_WIFI
+#define MGLS_ENABLE_WIFI 0
+#endif
+
+#if MGLS_ENABLE_WIFI
+/* The longest networks array a wifi_scan_result may carry (it sizes the TX
+ * buffer): the board's networks, strongest first, go in while they fit. At
+ * most 3,108: the record must go out in 255 notifications at MTU 23 (a larger
+ * value doesn't compile). */
+#ifndef MGLS_WIFI_SCAN_MAX
+#define MGLS_WIFI_SCAN_MAX 640
+#endif
+
+/* MGLS_CUSTOM_SERVER_HOSTS (default 0): 1 takes any api_url, api_url_v2 and
+ * noise_host in provision_v2, for development against another server; it
+ * needs MGLS_RELEASE=0 (a release build with it doesn't compile). 0 takes
+ * only Muse's (else error_invalid_host). */
+#ifndef MGLS_CUSTOM_SERVER_HOSTS
+#define MGLS_CUSTOM_SERVER_HOSTS 0
+#endif
+#endif
+
 /* MGLS_ENABLE_SIMULATED_PRESS (default off): compiles in
  * mgls_simulated_press() for bench builds (a console ">pair.confirm"). Never
  * define it in a shipping profile.
@@ -115,6 +152,13 @@
 /* The simulated press is a bench build's: never in a release build. */
 #if defined(MGLS_ENABLE_SIMULATED_PRESS) && MGLS_RELEASE
 #error "MGLS_ENABLE_SIMULATED_PRESS needs MGLS_RELEASE=0 (a bench build); never ship it"
+#endif
+
+/* Any server's endpoints are a development build's: never in a release build. */
+#if MGLS_ENABLE_WIFI
+#if MGLS_CUSTOM_SERVER_HOSTS && MGLS_RELEASE
+#error "MGLS_CUSTOM_SERVER_HOSTS needs MGLS_RELEASE=0 (a development build); never ship it"
+#endif
 #endif
 
 #endif

@@ -31,8 +31,16 @@
  *   sdk TOKEN | nosdk | state | dump | read | abort | reboot | quit
  *   multiconn (notify_to: connection 0 as above, others print "O CONN HEX") | connect2 T | rx2 HEX | disconnect2
  *   (connection 2 through mgls_conn_*(); the plain commands are connection 0)
+ *   Built with MGLS_ENABLE_WIFI (started with --wifi none|optional, --wifi-auth open,owe,psk,sae (or a raw mask such
+ *   as 0x20), --wifi-ota):
+ *   joinsync R,R.. (the next wifi_join() reports these itself) | wifi connected|failed|auth|ready [TOKEN] (mgls_wifi_progress(), the last join's token by default) |
+ *   wififail REASON [TOKEN] (mgls_wifi_failed(), REASON a number) | scanresult [NETS] (mgls_wifi_scan_result(), the
+ *   last scan's token: "R scan RC"; NETS "HEX,RSSI,SECURE;..", HEX a name's bytes, or "-" for none) | scantok TOKEN
+ *   (the next scanresult's token instead) | scansync NETS (the next wifi_scan() answers itself) | scanfail (the next
+ *   wifi_scan() returns nonzero, after any answer of its own)
  *
- * Output: "N hex" a notification, "E name" an event, "D" a disconnect the
+ * Output: "W join|tok=T|k=v|.." a wifi_join() and "W scan|tok=T" a wifi_scan(), "C|k=v|.." what a Wi-Fi build's
+ * commit() got (values with '%', '|' and control bytes as %XX), "N hex" a notification, "E name" an event, "D" a disconnect the
  * core asked for (the sim then delivers it), "P hex" a token proof frame,
  * "S ..." state, "T ..." the stored set, "R status", "L ..." logs,
  * "X problem" a harness check failing (workspace not wiped, notification
@@ -71,6 +79,13 @@ static struct {
 	size_t ws_len;
 	uint8_t addr[6];
 	uint32_t now; /* the last poll's or connect's time */
+#if MGLS_ENABLE_WIFI
+	char joinsync[64], scansync[4096];
+	uint32_t join_tok, scan_tok;
+	int scan_rc;
+	mgls_wifi_ap_t aps[64];
+	char names[64][256];
+#endif
 } g;
 
 static void hexout(const char *tag, const uint8_t *p, size_t n)
@@ -255,11 +270,134 @@ static void sim_disconnect(void *ctx)
 	g.disc_req = true;
 }
 
+#if MGLS_ENABLE_WIFI
+/* A field's value: "-" for NULL; '%', '|' and control bytes as %XX, so any value parses. */
+static void field_value(const char *v)
+{
+	if (v == NULL) {
+		printf("-");
+		return;
+	}
+	for (; *v != '\0'; v++) {
+		unsigned char c = (unsigned char)*v;
+
+		if (c == '%' || c == '|' || c < 0x20 || c == 0x7F) {
+			printf("%%%02x", c);
+		} else {
+			putchar(c);
+		}
+	}
+}
+
+/* What the core passed with the Wi-Fi option: "|k=v" fields (field_value()). */
+static void wifi_fields(const char *tag, const mgls_credentials_t *c)
+{
+	const char *const v[] = {c->ssid, c->password, c->username, c->api_url, c->api_url_v2,
+				 c->noise_host, c->preferred_vm_id, c->ota_url};
+	const char *const k[] = {"ssid", "password", "username", "api_url", "api_url_v2",
+				 "noise_host", "vm", "ota_url"};
+
+	printf("%s|k=%d|flags=%u|access=%zu|refresh=%zu|auth=%u|ota_force=%d", tag, c->k != NULL, c->flags,
+	       c->access_len, c->refresh_len, c->auth, c->ota_force);
+	for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		printf("|%s=", k[i]);
+		field_value(v[i]);
+	}
+	printf("\n");
+}
+#endif
+
 static int sim_commit(void *ctx, const mgls_credentials_t *c)
 {
 	(void)ctx;
+#if MGLS_ENABLE_WIFI
+	wifi_fields("C", c);
+#endif
 	return mglss_commit(&g.store, c);
 }
+
+#if MGLS_ENABLE_WIFI
+static const char *const WIFI_REPORT[] = {"", "connected", "failed", "auth", "ready"};
+
+static int wifi_report_named(const char *name)
+{
+	for (int i = 1; i < (int)(sizeof(WIFI_REPORT) / sizeof(WIFI_REPORT[0])); i++) {
+		if (strcmp(name, WIFI_REPORT[i]) == 0) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+static int sim_wifi_join(void *ctx, uint32_t token, const mgls_credentials_t *r)
+{
+	char tag[32];
+
+	(void)ctx;
+	g.join_tok = token;
+	snprintf(tag, sizeof(tag), "W join|tok=%lu", (unsigned long)token);
+	wifi_fields(tag, r);
+	/* A board whose join reports at once, from inside the call. */
+	for (char *p = strtok(g.joinsync, ","); p != NULL; p = strtok(NULL, ",")) {
+		mgls_wifi_progress(&g.setup, token, (enum mgls_wifi_progress)wifi_report_named(p));
+	}
+	g.joinsync[0] = '\0';
+	return 0;
+}
+
+/* A scan's networks, "HEX,RSSI,SECURE;.." (HEX: the name's bytes, maybe none; SECURE 0 or 1), into g.aps; "-" or
+ * nothing: none. The count. */
+static size_t scan_entries(const char *arg)
+{
+	size_t n = 0;
+
+	for (const char *p = arg; *p != '\0' && strcmp(p, "-") != 0 && n < sizeof(g.aps) / sizeof(g.aps[0]); n++) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma != NULL ? (size_t)(comma - p) / 2 : 0;
+		int rssi = 0, secure = 0;
+
+		if (comma == NULL || len >= sizeof(g.names[0])) {
+			break;
+		}
+		for (size_t i = 0; i < len; i++) {
+			unsigned int b;
+
+			sscanf(&p[2 * i], "%2x", &b);
+			g.names[n][i] = (char)b;
+		}
+		sscanf(comma + 1, "%d,%d", &rssi, &secure);
+		g.aps[n].ssid = g.names[n];
+		g.aps[n].ssid_len = (uint8_t)len;
+		g.aps[n].rssi = (int8_t)rssi;
+		g.aps[n].secure = secure != 0;
+		p = strchr(comma + 1, ';');
+		p = p != NULL ? p + 1 : "";
+	}
+	return n;
+}
+
+static int sim_scan_result(uint32_t token, const char *arg)
+{
+	size_t n = scan_entries(arg);
+
+	return mgls_wifi_scan_result(&g.setup, token, n ? g.aps : NULL, n);
+}
+
+static int sim_wifi_scan(void *ctx, uint32_t token)
+{
+	(void)ctx;
+	g.scan_tok = token;
+	printf("W scan|tok=%lu\n", (unsigned long)token);
+	if (g.scansync[0] != '\0') {
+		printf("R scan %d\n", sim_scan_result(token, g.scansync));
+		g.scansync[0] = '\0';
+	}
+	int rc = g.scan_rc;
+
+	g.scan_rc = 0;
+	return rc;
+}
+#endif
 
 static int sim_erase(void *ctx)
 {
@@ -356,6 +494,10 @@ static mgls_config_t cfg = {
 	.log = sim_log,
 	.set_up = sim_set_up,
 	.may_prompt = MGLS_HOOK_TEST_DEFAULT(may_prompt), /* "promptgap MS": the rate as a release build's */
+#if MGLS_ENABLE_WIFI
+	.wifi_join = sim_wifi_join,
+	.wifi_scan = sim_wifi_scan,
+#endif
 };
 
 /* ---- token proof platform ------------------------------------------------ */
@@ -407,7 +549,7 @@ static void boot(void)
 static void usage(void)
 {
 	fprintf(stderr, "sim [--addr HEX12] [--node S] [--device S] [--mac S] [--fw S] "
-			"[--no-mgcommands] [--sdk TOKEN]\n");
+			"[--no-mgcommands] [--sdk TOKEN] [--wifi MODE] [--wifi-auth K,K..] [--wifi-ota]\n");
 	exit(2);
 }
 
@@ -429,6 +571,26 @@ int main(int argc, char **argv)
 			cfg.firmware_version = argv[++i];
 		} else if (strcmp(argv[i], "--no-mgcommands") == 0) {
 			cfg.mgcommands = 0;
+#if MGLS_ENABLE_WIFI
+		} else if (strcmp(argv[i], "--wifi") == 0 && i + 1 < argc) {
+			i++;
+			cfg.wifi = strcmp(argv[i], "optional") == 0 ? MGLS_WIFI_OPTIONAL : MGLS_WIFI_NONE;
+		} else if (strcmp(argv[i], "--wifi-ota") == 0) {
+			cfg.wifi_ota = 1;
+		} else if (strcmp(argv[i], "--wifi-auth") == 0 && i + 1 < argc) {
+			static const char *const kinds[] = {"", "open", "owe", "psk", "sae"};
+
+			for (char *p = strtok(argv[++i], ","); p != NULL; p = strtok(NULL, ",")) {
+				for (unsigned k = 1; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+					if (strcmp(p, kinds[k]) == 0) {
+						cfg.wifi_auth = (uint8_t)(cfg.wifi_auth | MGLS_WIFI_AUTH_BIT(k));
+					}
+				}
+				if (p[0] >= '0' && p[0] <= '9') { /* a raw mask, e.g. a bit of no kind */
+					cfg.wifi_auth = (uint8_t)(cfg.wifi_auth | strtoul(p, NULL, 0));
+				}
+			}
+#endif
 		} else if (strcmp(argv[i], "--sdk") == 0 && i + 1 < argc) {
 			snprintf(g.sdk, sizeof(g.sdk), "%s", argv[++i]);
 			g.sdk_set = true;
@@ -589,6 +751,31 @@ int main(int argc, char **argv)
 				mgls_abort(&g.setup);
 			}
 			boot();
+#if MGLS_ENABLE_WIFI
+		} else if (strcmp(line, "joinsync") == 0) {
+			snprintf(g.joinsync, sizeof(g.joinsync), "%s", arg);
+		} else if (strcmp(line, "scansync") == 0) {
+			snprintf(g.scansync, sizeof(g.scansync), "%s", arg);
+		} else if (strcmp(line, "scanfail") == 0) {
+			g.scan_rc = -1;
+		} else if (strcmp(line, "wifi") == 0 || strcmp(line, "wififail") == 0) {
+			char *tok = strchr(arg, ' ');
+			uint32_t t = g.join_tok;
+
+			if (tok != NULL) {
+				*tok++ = '\0';
+				t = (uint32_t)strtoul(tok, NULL, 10);
+			}
+			if (line[4] == '\0') {
+				mgls_wifi_progress(&g.setup, t, (enum mgls_wifi_progress)wifi_report_named(arg));
+			} else {
+				mgls_wifi_failed(&g.setup, t, (enum mgls_wifi_reason)atoi(arg));
+			}
+		} else if (strcmp(line, "scantok") == 0) {
+			g.scan_tok = (uint32_t)strtoul(arg, NULL, 10);
+		} else if (strcmp(line, "scanresult") == 0) {
+			printf("R scan %d\n", sim_scan_result(g.scan_tok, arg));
+#endif
 		} else if (strcmp(line, "quit") == 0) {
 			break;
 		} else {
