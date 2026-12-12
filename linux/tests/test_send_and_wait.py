@@ -291,6 +291,18 @@ def test_user_sequence_below_live_sequence_opens_the_answer(ack_first):
     run(scenario())
 
 
+def test_reply_naming_the_message_only_in_parent_message_id_is_the_answer():
+    # asyncio.Event() needs a running loop on Python 3.9.
+    async def scenario():
+        reader = service_module._ReplyReader(service_module.MuseTurn("main"))
+        reader.acknowledge(ACK["response"], fresh=False)
+        reader.take(event("delta.message_done", "r1", parent="u1", reply_to_message_id=["x"], content="Four."))
+        reader.take(event("delta.message_done", "r2", parent="u9", reply_to_message_id=7, content="Not ours"))
+        assert [reply.text for reply in reader.turn.replies.values()] == ["Four."]
+
+    run(scenario())
+
+
 def test_replayed_user_event_does_not_reopen_an_answer_closed_by_another_user():
     # asyncio.Event() needs a running loop on Python 3.9.
     async def scenario():

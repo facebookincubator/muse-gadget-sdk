@@ -43,7 +43,7 @@ from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, MAX_CONCURRENT_INVOKES, DeviceDescription, HttpStreamError,
     LinkSession, Outcome, acknowledgement, check_image, check_model,
 )
-from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids
+from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids, _parent_id
 
 log = logging.getLogger(__name__)
 
@@ -758,8 +758,7 @@ class _ReplyReader:
         if event.get("event") == "message.user":
             self.after_note = message_id in self.user_ids
             return
-        parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
-        parent = parent if isinstance(parent, str) else None
+        parent = _parent_id(payload)
         if (self.after_note or parent in self.user_ids or message_id in self.turn.replies
                 or parent in self.turn.replies):
             self.turn.feed(event)
