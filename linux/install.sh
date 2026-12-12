@@ -37,6 +37,7 @@ BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
+RFKILL_DIR="/sys/class/rfkill"
 DOAS_CONF="/etc/doas.conf"
 OPENRC_UNIT="/etc/init.d/musegadget"
 DINIT_UNIT="/etc/dinit.d/musegadget"
@@ -1538,6 +1539,27 @@ install_service() {
     fi
 }
 
+# A desktop image can start with Bluetooth soft-blocked (rfkill), and BlueZ
+# can't turn it on through that. Just before pairing, when no Bluetooth
+# controller (an hciN switch) is on, the installer lifts that soft block,
+# saying so. A hard block is a switch: it leaves that alone, and musegadget
+# pair reports it.
+unblock_bluetooth() {
+    local entry blocked=()
+    for entry in "$RFKILL_DIR"/*; do
+        [ "$(cat "$entry/type" 2>/dev/null)" = bluetooth ] || continue
+        case "$(cat "$entry/soft" 2>/dev/null)$(cat "$entry/hard" 2>/dev/null)" in
+            00) case "$(cat "$entry/name" 2>/dev/null)" in hci[0-9]*) return ;; esac ;;   # a controller is on
+            10) blocked+=("$entry") ;;
+        esac
+    done
+    if [ "${#blocked[@]}" -eq 0 ]; then return; fi
+    for entry in "${blocked[@]}"; do
+        say "Turning Bluetooth on to pair: ${entry##*/} was soft-blocked (rfkill)"
+        printf '0\n' | as_root tee -- "$entry/soft" >/dev/null || warn "couldn't unblock Bluetooth."
+    done
+}
+
 pair() {
     local force='' checked=0
     if as_root test -s "$STATE_DIR/pairing.json"; then
@@ -1572,6 +1594,7 @@ sys.exit(3 if config.pairing_problem(saved) is not None else 0)' "$STATE_DIR/pai
         say "Skipping pairing. Run 'sudo musegadget pair${force:+ --force}' when you're ready."
         return
     fi
+    unblock_bluetooth
     cat <<EOF
 
 Pair with your Muse:

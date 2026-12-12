@@ -14,10 +14,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +32,9 @@ class FakeBleServer:
     def __init__(self, name, *, on_write, on_disconnect):
         self.name = name
         self.stopped = threading.Event()
+
+    def open(self):
+        pass
 
     def run(self):
         self.stopped.wait(5)
@@ -202,3 +207,119 @@ def test_a_pairing_without_a_node_id_is_paired_again(state, capsys):
     out = capsys.readouterr().out
     assert "node id:   gadget-abcdef (when paired)\n" in out
     assert "paired:    no. Saved pairing has no node id" in out and "musegadget pair --force" in out
+
+
+class DBusException(Exception):
+    def __init__(self, name):
+        super().__init__(name)
+        self.name = name
+
+    def get_dbus_name(self):
+        return self.name
+
+
+class FakeBlueZ:
+    """The system bus, BlueZ and its adapters in one: setting Powered raises ``powered_error``."""
+
+    def __init__(self, adapters, powered_error):
+        self.adapters, self.powered_error, self.powered = adapters, powered_error, False
+
+    def get_object(self, service, path):
+        return self
+
+    def GetManagedObjects(self, dbus_interface):
+        return {path: {"org.bluez.Adapter1": {}} for path in self.adapters}
+
+    def Get(self, interface, key):
+        return key
+
+    def Set(self, interface, key, value):
+        if key == "Powered":
+            if isinstance(self.powered_error, str):
+                raise DBusException(self.powered_error)
+            if self.powered_error:
+                raise self.powered_error
+            self.powered = value
+
+    def __getattr__(self, name):  # signal receivers, (un)registering the GATT app and advertisement
+        return lambda *args, **kwargs: None
+
+
+def pair_over_bluez(state, monkeypatch, rfkill=(), adapters=("/org/bluez/hci0",), powered_error=None):
+    """``musegadget pair`` with the real BleServer over a fake system bus, its setup window closing at once.
+
+    ``rfkill`` are fake rfkill switches, each (adapter, type, soft, hard): the adapter (such as hci0) owns
+    it, or None for one that belongs to no adapter. Returns the exit code and the bus.
+    """
+    bus = FakeBlueZ(adapters, powered_error)
+    decorator = lambda *args, **kwargs: (lambda f: f)  # noqa: E731
+    service = types.SimpleNamespace(Object=type("Object", (), {"__init__": lambda self, *args: None}),
+                                    method=decorator, signal=decorator)
+    exceptions = types.SimpleNamespace(DBusException=DBusException)
+    mainloop = types.SimpleNamespace(glib=types.SimpleNamespace(DBusGMainLoop=lambda **kwargs: None))
+    dbus = types.SimpleNamespace(SystemBus=lambda: bus, Interface=lambda obj, interface: obj, Boolean=bool,
+                                 String=str, ObjectPath=str, exceptions=exceptions, service=service,
+                                 mainloop=mainloop)
+    loop = types.SimpleNamespace(run=lambda: None, quit=lambda: None)
+    glib = types.SimpleNamespace(MainLoop=lambda: loop, unix_signal_add=lambda *args: None, PRIORITY_DEFAULT=0)
+    for name, module in {"dbus": dbus, "dbus.exceptions": exceptions, "dbus.service": service,
+                         "dbus.mainloop": mainloop, "dbus.mainloop.glib": mainloop.glib,
+                         "gi": types.SimpleNamespace(), "gi.repository": types.SimpleNamespace(GLib=glib)}.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location(
+        "musegadget.ble_server", Path(pair_module.__file__).with_name("ble_server.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "musegadget.ble_server", module)
+    module.SYSFS_CLASS = state / "class"
+    for index, (adapter, kind, soft, hard) in enumerate(rfkill):
+        entry = state / "class" / "rfkill" / f"rfkill{index}"
+        entry.mkdir(parents=True)
+        for name, value in (("type", kind), ("soft", soft), ("hard", hard)):
+            (entry / name).write_text(f"{value}\n")
+        if adapter:   # as sysfs shows it under its adapter too
+            (state / "class" / "bluetooth" / adapter).mkdir(parents=True, exist_ok=True)
+            (state / "class" / "bluetooth" / adapter / entry.name).symlink_to(entry)
+    monkeypatch.setattr(pair_module, "SetupController", SilentController)
+    return cli.main(["pair", "--timeout", "60"]), bus
+
+
+SOFT_BLOCK = "Bluetooth is turned off (rfkill soft block): run `rfkill unblock bluetooth` as root and pair again.\n"
+HARD_BLOCK = "Bluetooth is turned off by a hardware switch (rfkill hard block): turn the switch on and pair again.\n"
+NOT_ON = "Bluetooth didn't turn on: check `rfkill list` and `bluetoothctl show`, then pair again.\n"
+
+
+@pytest.mark.parametrize("rfkill,error,message", [
+    ([("hci0", "bluetooth", 1, 0), (None, "bluetooth", 0, 1), (None, "wlan", 0, 0)], "org.bluez.Error.Failed",
+     SOFT_BLOCK),
+    ([("hci0", "bluetooth", 1, 1)], "org.bluez.Error.Blocked", HARD_BLOCK),
+    ([("hci0", "bluetooth", 0, 0), ("hci1", "bluetooth", 1, 0)], "org.bluez.Error.Failed", NOT_ON),
+], ids=["soft block", "hard block", "only another radio blocked"])
+def test_an_adapter_that_wont_turn_on_says_why_before_setup_opens(state, monkeypatch, capsys, rfkill, error,
+                                                                 message):
+    assert pair_over_bluez(state, monkeypatch, rfkill, powered_error=error)[0] == 1
+    assert capsys.readouterr() == ("", message)
+
+
+@pytest.mark.parametrize("rfkill,message", [
+    ([], "No Bluetooth adapter found; pairing needs Bluetooth LE.\n"),
+    ([(None, "bluetooth", 0, 1)], HARD_BLOCK),
+], ids=["none", "switched off"])
+def test_no_adapter_says_so(state, monkeypatch, capsys, rfkill, message):
+    assert pair_over_bluez(state, monkeypatch, rfkill, adapters=())[0] == 1
+    assert capsys.readouterr() == ("", message)
+
+
+def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(state, monkeypatch, capsys):
+    code, bus = pair_over_bluez(state, monkeypatch, [(None, "bluetooth", 0, 1), ("hci1", "bluetooth", 1, 0),
+                                                     (None, "wlan", 1, 0)])
+
+    assert bus.powered and code == 1
+    output = capsys.readouterr()
+    assert output.out.startswith("Setup open for 1 minutes.")
+    assert output.err.endswith("Setup window closed without pairing.\n")
+
+
+def test_ctrl_c_while_bluetooth_starts_closes_setup_quietly(state, monkeypatch, capsys):
+    assert pair_over_bluez(state, monkeypatch, powered_error=KeyboardInterrupt)[0] == 1
+    assert capsys.readouterr() == ("", "Setup window closed without pairing.\n")

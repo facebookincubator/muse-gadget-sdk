@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from musegadget import __version__, config, identity, muse_api, network, tls
-from musegadget.ble_setup import Credentials, ProvisionFailed, SetupController
+from musegadget.ble_setup import BluetoothUnavailable, Credentials, ProvisionFailed, SetupController
 from musegadget.pairing import PairingSession
 
 log = logging.getLogger("musegadget")
@@ -108,7 +108,8 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     saves the pairing on success. It prints nothing. ``on_open`` runs once
     setup is about to open, so the caller can tell the user what to do.
     Raises ``tls.TrustStoreError`` first if the system trust store isn't
-    safe to use, since pairing checks the device token with the Muse API.
+    safe to use, since pairing checks the device token with the Muse API,
+    and ``BluetoothUnavailable`` before ``on_open`` when Bluetooth won't turn on.
     """
     tls.client_context()
     # BleServer needs D-Bus, which only a device that pairs has to install.
@@ -155,10 +156,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     window = threading.Timer(timeout_s, server.stop)
     window.daemon = True
 
-    on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
-    controller.start()
-    window.start()
     try:
+        server.open()
+        on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
+        controller.start()
+        window.start()
         server.run()
     except KeyboardInterrupt:
         pass
