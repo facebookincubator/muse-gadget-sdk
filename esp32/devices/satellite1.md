@@ -105,7 +105,9 @@ and finish Wi-Fi setup.
   advertising, blue while pairing, green when connected, voice animations
   while recording). It is driven directly over RMT by the ESP32.
 - Vol+ and Vol- (via the XMOS GPIO servicer) step the speaker volume by
-  5 per press; the volume is kept across restarts.
+  5 per press, and once more every half second while held; the volume is
+  kept across restarts. Presses are debounced (a new press needs ~100 ms
+  of release), since the tested unit's Vol+ chatters mid-press.
 - The hardware mute button turns the microphones off (read through the
   XMOS GPIO servicer, INPUT_A pin 3). Muted or unreadable audio is
   dropped after every capture chunk as well as before a turn.
@@ -184,7 +186,10 @@ v1.1.0-beta.2:
 - Push-to-talk: turns on the default (left) mic slot are transcribed and
   answered.
 - Wake word: "Jarvis" fires and the turn ends on silence.
-- Vol+ and Vol-: the volume steps and the ring shows it.
+- Vol+ and Vol-: the volume steps and the ring shows it; holding repeats.
+  The tested unit's Vol+ switch is unreliable (some presses register late
+  or not at all; its contacts chatter where Vol-'s are clean), which looks
+  like that unit's hardware.
 - Speaker: given reply audio (from a text-to-speech client outside this
   SDK), replies play audibly on a plain 5 V supply in power mode 0, and
   the amp reports no faults.
@@ -203,7 +208,7 @@ answering, check this before anything else.
 
 Host tests cover the SPI servicer framing and chip select, version
 policy, mic decimation and slot selection, speaker write-through,
-TAS2780 init/volume/mute, mute and volume-button edges, and failure
+TAS2780 init/volume/mute, mute, volume-button debounce and hold-repeat, and failure
 behaviour. To bring up a new unit, work in this order, because each step
 de-risks the next:
 
@@ -225,7 +230,8 @@ de-risks the next:
    quiet.
 7. Mute button: mics stop (no turns start, wake word stops listening);
    unmute resumes.
-8. Vol+ / Vol-: volume steps by 5 per press, shown on the ring.
+8. Vol+ / Vol-: volume steps by 5 per press and repeats while held, shown
+   on the ring.
 9. Echo: play audio while capturing — does the mic stay clean while the
    speaker plays? This decides `voice_board_echo_cancelled()`.
 10. Reply latency: the XVF3800 hit a ~60 s device-side reply timeout on

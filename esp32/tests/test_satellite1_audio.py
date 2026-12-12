@@ -81,6 +81,8 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void);
 void xSemaphoreTake(SemaphoreHandle_t, uint32_t);
 void xSemaphoreGive(SemaphoreHandle_t);
 void vTaskDelay(uint32_t);
+typedef uint32_t TickType_t;
+TickType_t xTaskGetTickCount(void);
 esp_err_t spi_bus_initialize(spi_host_device_t, const spi_bus_config_t *, int);
 esp_err_t spi_bus_add_device(spi_host_device_t, const spi_device_interface_config_t *, spi_device_handle_t *);
 esp_err_t spi_device_polling_transmit(spi_device_handle_t, spi_transaction_t *);
@@ -142,6 +144,8 @@ void xSemaphoreTake(SemaphoreHandle_t h, uint32_t timeout) {
     locked = 1;
 }
 void xSemaphoreGive(SemaphoreHandle_t h) { assert(h == &lock && locked); locked = 0; }
+static TickType_t ticks;  // advanced by the dial scenario
+TickType_t xTaskGetTickCount(void) { return ticks; }
 void vTaskDelay(uint32_t ms) {
     assert(ms == 1 || ms == 100 || ms == 250);
     if (ms == 250) boot_waits++;
@@ -520,21 +524,52 @@ int main(int argc, char **argv) {
         assert(!locked);
     } else if (!strcmp(scenario, "dial")) {
         expect_init();
+        // expect_init polled with both held (status_in_a 0): release first.
         status_in_a = 0xff;  // nothing pressed (Vol+/- inverted)
-        assert(voice_board_dial_steps() == 0);
+        for (int i = 0; i < 5; i++) assert(voice_board_dial_steps() == 0);
         status_in_a = 0xfe;  // Vol+ pressed
         assert(voice_board_dial_steps() == 1);
         assert(voice_board_dial_steps() == 0);  // held: no repeat
-        status_in_a = 0xff;
+        status_in_a = 0xff;  // bounces open for one poll mid-press
         assert(voice_board_dial_steps() == 0);
         status_in_a = 0xfe;
+        assert(voice_board_dial_steps() == 0);  // bounce: not a new press
+        status_in_a = 0xff;  // a real release: five polls
+        for (int i = 0; i < 4; i++) assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xfe;
+        assert(voice_board_dial_steps() == 0);  // four polls: still too soon
+        status_in_a = 0xff;
+        for (int i = 0; i < 5; i++) assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xfe;
         assert(voice_board_dial_steps() == 1);
-        status_in_a = 0xfb;  // Vol- pressed
+        status_in_a = 0xfb;  // Vol- pressed (released all along)
         assert(voice_board_dial_steps() == -1);
         status_in_a = 0xff;  // release both, so both are fresh next
-        assert(voice_board_dial_steps() == 0);
+        for (int i = 0; i < 5; i++) assert(voice_board_dial_steps() == 0);
         status_in_a = 0xfa;  // both pressed
         assert(voice_board_dial_steps() == 0);
+        // Hold-repeat: one more step per 500 ms held, bounces included.
+        status_in_a = 0xff;
+        for (int i = 0; i < 5; i++) assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xfb;  // Vol- pressed and held
+        assert(voice_board_dial_steps() == -1);
+        ticks += 499;
+        assert(voice_board_dial_steps() == 0);
+        ticks += 1;
+        assert(voice_board_dial_steps() == -1);
+        assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xff;  // bounce open mid-hold: the hold goes on
+        assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xfb;
+        ticks += 500;
+        assert(voice_board_dial_steps() == -1);
+        ticks += 1700;       // a late poll steps once, no catch-up burst
+        assert(voice_board_dial_steps() == -1);
+        assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xff;  // release: the next press is fresh at once
+        for (int i = 0; i < 5; i++) assert(voice_board_dial_steps() == 0);
+        status_in_a = 0xfb;
+        assert(voice_board_dial_steps() == -1);
         assert(!locked);
     } else if (!strcmp(scenario, "capture")) {
         expect_init();

@@ -124,6 +124,10 @@
 #define SAT1_STATUS_GPIO_IN_A 1
 #define SAT1_GPIO_VOL_UP_PIN 0
 #define SAT1_GPIO_VOL_DOWN_PIN 2
+/* ~100 ms of release at the dial task's 20 ms poll (see sat1_button_steps). */
+#define SAT1_BUTTON_RELEASE_POLLS 5
+/* A held Vol+/Vol- steps again this often. */
+#define SAT1_BUTTON_REPEAT_MS 500
 #define SAT1_GPIO_MUTE_PIN 3
 
 /* TAS2780 registers (esphome/components/tas2780/tas2780.cpp). Page 0
@@ -187,8 +191,13 @@ static bool s_amp_ok;
 static uint8_t s_tas_power_mode;
 static bool s_tas_muted;
 static int s_tas_volume_pct;
-static bool s_vol_up_prev;
-static bool s_vol_down_prev;
+/* One volume button's debounce and hold-repeat state. */
+typedef struct {
+    int released_polls;     /* consecutive polls read released (saturating) */
+    TickType_t next_repeat; /* while held: when the next repeat step is due */
+} sat1_button_t;
+static sat1_button_t s_vol_up = {.released_polls = SAT1_BUTTON_RELEASE_POLLS};
+static sat1_button_t s_vol_down = {.released_polls = SAT1_BUTTON_RELEASE_POLLS};
 
 /* One CS-framed SPI transaction with explicit setup/hold around it. */
 static esp_err_t sat1_spi_xmit(spi_transaction_t *trans) {
@@ -473,19 +482,36 @@ bool voice_board_echo_cancelled(void) {
     return false;
 }
 
+/* Steps (0 or 1) one volume button contributes this poll.
+ * Debounce: a press counts only after the button read released for
+ * SAT1_BUTTON_RELEASE_POLLS polls in a row. The tested unit's Vol+ bounces
+ * open for 20-60 ms mid-press, which the 20 ms poll otherwise counted as
+ * extra presses; real gaps between presses are 200 ms or more.
+ * Hold-repeat: while held (bounces included), one more step every
+ * SAT1_BUTTON_REPEAT_MS after the press. A late poll doesn't catch up. */
+static int sat1_button_steps(sat1_button_t *b, bool pressed, TickType_t now) {
+    if (!pressed) {
+        if (b->released_polls < SAT1_BUTTON_RELEASE_POLLS) b->released_polls++;
+        return 0;
+    }
+    bool fresh = b->released_polls >= SAT1_BUTTON_RELEASE_POLLS;
+    b->released_polls = 0;
+    if (!fresh && (int32_t)(now - b->next_repeat) < 0) return 0;
+    b->next_repeat = now + pdMS_TO_TICKS(SAT1_BUTTON_REPEAT_MS);
+    return 1;
+}
+
 int voice_board_dial_steps(void) {
     if (!s_ready) return 0;
     uint8_t in_a = 0;
     if (!sat1_input_a(&in_a)) return 0;
     /* Vol+ / Vol- are INPUT_A pins 0 / 2, inverted: pressed reads 0.
-     * One step per fresh press; the dial task polls every 20 ms. */
+     * One step per fresh press, then one per SAT1_BUTTON_REPEAT_MS held;
+     * the dial task polls every 20 ms. */
     bool up = (in_a & (1 << SAT1_GPIO_VOL_UP_PIN)) == 0;
     bool down = (in_a & (1 << SAT1_GPIO_VOL_DOWN_PIN)) == 0;
-    int steps = 0;
-    if (up && !s_vol_up_prev) steps++;
-    if (down && !s_vol_down_prev) steps--;
-    s_vol_up_prev = up;
-    s_vol_down_prev = down;
+    TickType_t now = xTaskGetTickCount();
+    int steps = sat1_button_steps(&s_vol_up, up, now) - sat1_button_steps(&s_vol_down, down, now);
     return steps;
 }
 
