@@ -59,7 +59,8 @@ bash install.sh --sdk-token mgst_…
 The installer checks your system, installs what it needs into
 `/opt/musegadget`, and starts the `musegadget` service. Before it gives Muse
 your account, it asks, and tells you if that account can use sudo. Then it
-opens Bluetooth pairing.
+opens Bluetooth pairing, turning Bluetooth on first if it's soft-blocked
+(`rfkill`).
 
 ### Behind a proxy
 

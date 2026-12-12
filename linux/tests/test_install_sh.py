@@ -423,6 +423,31 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
     assert "couldn't check the saved pairing" in output and "--force" not in output
 
 
+@pytest.mark.parametrize("entries,no_pair,at_pair", [
+    ([("wlan", 1, 0), ("bluetooth", 1, 0)], 0, "1 0"),   # Wi-Fi's block stays
+    ([("bluetooth", 1, 1)], 0, "1"),                     # a switch: musegadget pair reports it
+    ([("bluetooth", 1, 0)], 1, None),                    # not pairing now
+], ids=["soft block", "hard block", "no pairing"])
+def test_the_installer_lifts_a_soft_bluetooth_block_just_before_it_pairs(tmp_path, entries, no_pair, at_pair):
+    rfkill, marks = tmp_path / "rfkill", tmp_path / "soft-at-pair"
+    for index, (kind, soft, hard) in enumerate(entries):
+        (rfkill / f"rfkill{index}").mkdir(parents=True)
+        for name, value in (("type", kind), ("soft", soft), ("hard", hard)):
+            (rfkill / f"rfkill{index}" / name).write_text(f"{value}\n")
+    musegadget = tmp_path / "venv" / "bin" / "musegadget"
+    musegadget.parent.mkdir(parents=True)
+    musegadget.write_text(f"#!/bin/sh\necho $(cat {rfkill}/*/soft) > {marks}\n")
+    musegadget.chmod(0o755)
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; STATE_DIR="{tmp_path / "state"}"; '
+              f'VENV="{tmp_path / "venv"}"; RFKILL_DIR="{rfkill}"; NO_PAIR={no_pair}; pair')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert (marks.read_text().strip() if marks.exists() else None) == at_pair
+    assert " ".join(p.read_text().strip() for p in sorted(rfkill.glob("*/soft"))) == (at_pair or "1")
+    said = "Turning Bluetooth on to pair: rfkill1 was soft-blocked (rfkill)" in result.stdout
+    assert said == (at_pair == "1 0")
+
+
 def test_every_python_the_installer_runs_is_isolated():
     """Each Python the installer runs as root ignores the current directory
     and the environment (-I), so a module planted there never runs as root."""

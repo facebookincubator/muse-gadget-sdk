@@ -409,6 +409,8 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
+  It raises `pair.BluetoothUnavailable`, whose message says what to do, when
+  rfkill blocks Bluetooth or the adapter is missing or won't turn on.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false

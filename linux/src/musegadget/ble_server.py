@@ -35,6 +35,7 @@ import dbus.service
 from gi.repository import GLib
 
 from musegadget.ble_framing import CHUNK_STAGGER_S, MAX_PACKET_BYTES
+from musegadget.pair import BluetoothUnavailable, bluetooth_block
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ def _find_adapter(bus: dbus.SystemBus) -> str:
     for path, ifaces in objects.items():
         if ADAPTER_IFACE in ifaces:
             return path
-    raise RuntimeError("no Bluetooth adapter found")
+    raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
 
 
 class Advertisement(dbus.service.Object):
@@ -242,7 +243,14 @@ class BleServer:
         self._adapter_path = _find_adapter(bus)
         adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, self._adapter_path), DBUS_PROP_IFACE)
         self._saved_adapter = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
-        adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
+        try:
+            adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
+        except dbus.exceptions.DBusException as exc:
+            if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
+                raise
+            log.debug("BlueZ didn't power the adapter: %s", exc)
+            raise BluetoothUnavailable(bluetooth_block() or "Bluetooth didn't turn on: check `rfkill list` "
+                                       "and `bluetoothctl show`, then pair again.") from None
         # The phone reads the GAP name as well as the advertised one.
         adapter.Set(ADAPTER_IFACE, "Alias", dbus.String(self._local_name))
         adapter.Set(ADAPTER_IFACE, "Pairable", dbus.Boolean(False))

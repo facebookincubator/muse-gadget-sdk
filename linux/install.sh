@@ -37,6 +37,7 @@ BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
+RFKILL_DIR="/sys/class/rfkill"
 DOAS_CONF="/etc/doas.conf"
 OPENRC_UNIT="/etc/init.d/musegadget"
 DINIT_UNIT="/etc/dinit.d/musegadget"
@@ -1538,6 +1539,21 @@ install_service() {
     fi
 }
 
+# A desktop image can start with Bluetooth soft-blocked (rfkill), and BlueZ
+# can't turn it on through that. The installer is about to pair over
+# Bluetooth, so it lifts a soft block, saying so; a hard block is a switch,
+# which it leaves alone and musegadget pair reports.
+unblock_bluetooth() {
+    local entry
+    for entry in "$RFKILL_DIR"/*; do
+        if [ "$(cat "$entry/type" 2>/dev/null)" = bluetooth ] && [ "$(cat "$entry/soft" 2>/dev/null)" = 1 ] &&
+            [ "$(cat "$entry/hard" 2>/dev/null)" = 0 ]; then
+            say "Turning Bluetooth on to pair: ${entry##*/} was soft-blocked (rfkill)"
+            printf '0\n' | as_root tee "$entry/soft" >/dev/null || warn "couldn't unblock Bluetooth."
+        fi
+    done
+}
+
 pair() {
     local force='' checked=0
     if as_root test -s "$STATE_DIR/pairing.json"; then
@@ -1580,6 +1596,7 @@ Pair with your Muse:
   3. When asked for Wi-Fi, pick the network shown; no password is needed.
 
 EOF
+    unblock_bluetooth
     as_root "$VENV/bin/musegadget" pair ${force:+--force} \
         || warn "not paired. Run 'sudo musegadget pair${force:+ --force}' to try again."
 }

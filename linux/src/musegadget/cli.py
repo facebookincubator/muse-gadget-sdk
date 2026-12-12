@@ -22,7 +22,7 @@ import os
 import sys
 
 from musegadget import __version__, config, doctor, identity, tls
-from musegadget.pair import SETUP_WINDOW_S, PairOutcome, SetupWindow, pair
+from musegadget.pair import SETUP_WINDOW_S, BluetoothUnavailable, PairOutcome, SetupWindow, pair
 
 log = logging.getLogger("musegadget")
 
@@ -42,7 +42,11 @@ def _setup_open(window: SetupWindow) -> None:
 
 
 def cmd_pair(args: argparse.Namespace) -> int:
-    result = pair(on_open=_setup_open, force=args.force, timeout_s=args.timeout)
+    try:
+        result = pair(on_open=_setup_open, force=args.force, timeout_s=args.timeout)
+    except BluetoothUnavailable as exc:
+        print(exc, file=sys.stderr)
+        return 1
     if result.outcome is PairOutcome.PAIRED:
         print("Paired.")
         return 0
