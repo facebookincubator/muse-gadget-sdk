@@ -18,7 +18,9 @@ Input is an async iterator of PCM16LE mono 24 kHz frames (up to 960 samples).
 Output implements write(pcm) and flush(), both nonblocking. Buffered outputs
 can return queued bytes from write(), which paces playback and holds the
 half-duplex mic gate until they have played, and discarded bytes from flush()
-for exact flush events; None assumes immediate playback. The WAV and optional
+for exact flush events; None assumes immediate playback. One that also says
+how much it can hold (queue_bytes, at least two frames) and how much it holds
+now (queued_bytes) gets each chunk as soon as it fits. The WAV and optional
 sounddevice adapters are in voice_audio. No device commands are advertised.
 An optional on_event callback receives the reply's lifecycle, transcript and
 accepted audio as VoiceEvent values.
@@ -69,12 +71,6 @@ MAX_HELD_ITEMS = 4096
 SETTLE_SECONDS = 0.2
 # What LiveAudio queues for its sound device before write() refuses more.
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
-# How much a buffered output that is playing may hold before playback waits
-# for it, unless it has been seen pulling more at once (then a frame more than
-# that): five frames, room for a device that pulls four per callback, under
-# PLAYBACK_QUEUE_BYTES. Never more than a frame under what the output says it
-# can hold (its queue_bytes, as LiveAudio has).
-MAX_OUTPUT_LEAD_BYTES = PLAYBACK_QUEUE_BYTES - 3 * FRAME_BYTES
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -303,12 +299,7 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._next_write = self._output_until = 0.0
-        self._output_queued = 0  # what the output said it held after the last write
-        self._output_playing = False  # seen playing since playback last went idle
-        self._wrote_at = 0.0
-        self._largest_pull = 0  # the most it has played between writes a frame or two apart
-        self._caught_up = False  # this write was a catch-up, written at once
-        self._flushes = 0  # counts flushes, so a wait for the output can end on one
+        self._room_wait = None  # since when playback has waited for room in the output
         self._activity = time.monotonic()
         self._used = False
 
@@ -831,10 +822,8 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._received_audio = False
-        self._playing_until = self._output_until = self._next_write = 0
-        self._output_queued = 0
-        self._output_playing = self._caught_up = False
-        self._flushes += 1
+        self._playing_until = self._output_until = 0
+        self._room_wait = None
         error = None
         try:
             discarded = self._output.flush()
@@ -949,14 +938,42 @@ class VoiceCall:
                 step = duration / CATCH_UP_RATE if queued > FRAME_BYTES else duration
                 next_send = max(next_send + step, time.monotonic() - duration)
 
+    def _output_room(self) -> int | None:
+        """What the output says it can hold, if it also says what it holds now: None otherwise,
+        or under two frames (too little to keep fed by fits alone)."""
+        try:
+            room = getattr(self._output, "queue_bytes", None)
+        except Exception:
+            return None
+        if (not isinstance(room, Integral) or isinstance(room, bool) or room < 2 * FRAME_BYTES
+                or not hasattr(type(self._output), "queued_bytes")):
+            return None
+        return int(room)
+
     async def _play(self) -> None:
         while True:
             if not self._playback:
                 self._next_write = 0.0   # the next write starts the clock again
-                self._output_queued, self._output_playing, self._caught_up = 0, False, False
+                self._room_wait = None
                 await asyncio.sleep(0.01)
                 continue
             pcm, audible, response_id = self._playback[0]
+            room = self._output_room()
+            if room is not None:
+                # It gets each chunk as soon as it fits, so it stays full: a pass that runs late
+                # (a slow single core) or a device that pulls in bursts never runs it dry. One
+                # that hasn't made room in the time all it can hold takes to play has stalled: the
+                # write goes anyway, and fails as it would have.
+                queued = int(self._output.queued_bytes)
+                now = time.monotonic()
+                if self._room_wait is None:
+                    self._room_wait = now
+                stalled = now - self._room_wait > room / (SAMPLE_RATE * 2) + FRAME_SECONDS
+                if queued + len(pcm) > room and not stalled:
+                    short = (queued + len(pcm) - room) / (SAMPLE_RATE * 2)
+                    await asyncio.sleep(min(max(short, FRAME_SECONDS / 4), FRAME_SECONDS))
+                    continue
+            self._room_wait = None
             pending = self._output.write(pcm)
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
@@ -976,50 +993,17 @@ class VoiceCall:
             if audible:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
-            if reported:
-                # Seen playing once what it holds grew by less than this chunk. What it played
-                # between writes a frame or two apart is a pull; the largest sizes the lead, which
-                # stays a frame under what the output says it can hold.
-                played = self._output_queued + len(pcm) - pending
-                if played > 0:
-                    self._output_playing = True
-                    if now - self._wrote_at <= 2 * FRAME_SECONDS:
-                        self._largest_pull = max(self._largest_pull, played)
-                self._output_queued, self._wrote_at = pending, now
-                lead = max(MAX_OUTPUT_LEAD_BYTES, self._largest_pull + FRAME_BYTES)
-                room = getattr(self._output, "queue_bytes", None)
-                if isinstance(room, Integral) and not isinstance(room, bool) and room > FRAME_BYTES:
-                    lead = min(lead, int(room) - FRAME_BYTES)
-                caught_up, self._caught_up = self._caught_up, False
-                if self._output_playing and pending <= len(pcm) and played <= lead:
-                    # It holds just this chunk: write the next at once rather than let it run
-                    # dry, as it would once passes run late (a slow single core). Not right after
-                    # a pull bigger than the lead allows: its next pull is a whole lead away.
-                    self._next_write, self._caught_up = now, True
-                elif caught_up and pending > FRAME_BYTES:
-                    # After the chunk written at once, at least a frame's time, so a short chunk
-                    # doesn't bring the next one in before it has played any more.
-                    self._next_write = now + max(duration, FRAME_SECONDS)
-                else:
-                    self._next_write = now + duration  # a chunk's time after this one, as before
-                # Once it is playing, it also waits while it holds more than the lead, until it
-                # has played the excess. Until then, one that fills a prebuffer before it plays
-                # is fed a chunk's time apart.
-                excess = (min(pending, MAX_PLAYBACK_BYTES) - lead) / (SAMPLE_RATE * 2)
-                if self._output_playing and excess > 0:
-                    self._next_write = max(self._next_write, now + duration + excess)
+            if room is not None:
+                self._next_write = now   # the next chunk goes once it fits
+            elif reported:
+                # One that queues gets each chunk a chunk's time after the last, as before: never
+                # more than it plays. When it finishes is what it says it holds.
+                self._next_write = now + duration
             else:
                 # One that plays at once keeps to a schedule while audio keeps coming, as VideoCall
                 # paces it: sleeps that wake late don't add up, and it falls at most 0.2 s behind.
                 self._next_write = max((self._next_write or now) + duration, now - 0.2)
-            # Wait in steps of at most a frame, yielding at least once; a flush ends the wait,
-            # since what it waits for is gone.
-            flushes = self._flushes
-            while True:
-                left = self._next_write - time.monotonic()
-                await asyncio.sleep(max(0.0, min(FRAME_SECONDS, left)))
-                if flushes != self._flushes or time.monotonic() >= self._next_write:
-                    break
+            await asyncio.sleep(max(0.0, self._next_write - now))
 
     async def _watchdog(self) -> None:
         while True:

@@ -308,6 +308,14 @@ class LiveAudio:
             except queue.Empty:
                 await asyncio.sleep(0.01)
 
+    @property
+    def queued_bytes(self) -> int:
+        """The bytes awaiting the device callback now, as write() returns them."""
+        if not self._output_stream.active:
+            raise OSError("audio device stopped")
+        with self._playback_lock:
+            return self._playback_bytes
+
     def write(self, pcm: bytes) -> int:
         """Queue PCM and return the number of bytes awaiting the device callback."""
         if not pcm or len(pcm) > FRAME_BYTES or len(pcm) % 2:

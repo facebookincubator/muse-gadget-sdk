@@ -203,6 +203,15 @@ def test_partial_pcm_fragments_fill_callback_and_preserve_remainder(audio):
     assert audio._playback_bytes == 0
 
 
+def test_playback_declares_its_room_and_what_it_holds(audio):
+    assert audio.queue_bytes == 8 * FRAME_BYTES
+    assert audio.queued_bytes == 0
+    assert audio.write(struct.pack("<h", 1000) * 960) == audio.queued_bytes == FRAME_BYTES
+    audio._output_stream.active = False
+    with pytest.raises(OSError, match="stopped"):
+        audio.queued_bytes
+
+
 def test_fragmented_playback_is_byte_bounded_and_flushable(audio):
     half = struct.pack("<h", 500) * 480
     for _ in range(16):

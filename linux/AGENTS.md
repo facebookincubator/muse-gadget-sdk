@@ -308,23 +308,17 @@ never has a command's parameters, output or error message.
   (`voice_call.next_slot`) keeps its schedule while a frame gets the send lock
   within a quarter frame of its slot and its send ends before the next one, so
   slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
-  it restarts, so it never bunches up. Playback to an output that queues
-  (`write()` returns a count) writes each chunk a chunk's time after the last,
-  and once the output is playing, writes the next one at once whenever it
-  holds just the chunk written (unless that write followed a pull bigger than
-  the lead), so late passes never let it run dry; the write after that one
-  waits at least a frame while the output holds more than a frame. Once the
-  output has been seen playing (what it holds grew by less than the chunk)
-  since playback went idle, playback also waits while it holds more than the
-  lead, until it has played the excess, and a flush ends that wait: the lead
-  is `MAX_OUTPUT_LEAD_BYTES` (five frames, under `LiveAudio`'s
-  `PLAYBACK_QUEUE_BYTES`), or a frame more than the most it was seen to play
-  between writes a frame or two apart, but never more than a frame under what
-  the output says it can hold (`queue_bytes`). Before that, an output that
-  fills a prebuffer before it plays is fed a chunk's time apart. Live capture
-  isn't paced: it goes out as it arrives, so what `LiveAudio` buffered during
-  a stall (at most eight frames) goes back to back. Queued wake-word capture
-  (`backlog_bytes`) keeps its own catch-up pacing.
+  it restarts, so it never bunches up. Playback to an output that declares its
+  room (`queue_bytes` and `queued_bytes`, as `LiveAudio` does) writes each
+  chunk as soon as it fits, so the output stays full and a late pass or a
+  device that pulls in bursts never runs it dry; one that hasn't made room in
+  the time its whole room takes to play gets the write anyway, which fails as
+  it would have. Any other output keeps the spacing it had: one that returns a
+  count gets each chunk a chunk's time after the last, and one that plays at
+  once keeps a schedule up to 0.2 s behind. Live capture isn't paced: it goes
+  out as it arrives, so what `LiveAudio` buffered during a stall (at most
+  eight frames) goes back to back. Queued wake-word capture (`backlog_bytes`)
+  keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -647,23 +641,25 @@ run_command=...)` is one encrypted session with a Muse VM.
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
-  or playing, was discarded: a barge-in, the caller talking over the reply,
-  a continuation replacing it, or the call ending. `response_ids` names the
+  or playing, was discarded: a barge-in, the caller talking over the reply, a
+  continuation replacing it, or the call ending. `response_ids` names the
   responses that audio belonged to, in playback order. An output that queues
   audio says how much: `write(pcm)` returns the bytes still queued and
-  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
-  count. One that plays at once returns None. Any other `write()` return
-  value counts as None, any other `flush()` return value as nothing
-  discarded by the output. An output can also say how much it can hold,
-  as an integer `queue_bytes` attribute (`LiveAudio` does); the lead stays a
-  frame under it. A `write()` count always paces playback (once the output
-  is seen playing, it waits while the output holds more than the lead) and
-  holds the
-  half-duplex mic gate until the queued audio has played; without
-  `on_event`, it feeds no events and `flush()`'s return value is
-  ignored. If `flush()` raises, the event still reports
-  the audio discarded from the call's own queue. If the callback also
-  raises, the output's error wins and the callback's error type is logged.
+  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral` count.
+  One that plays at once returns None. Any other `write()` return value counts
+  as None, any other `flush()` return value as nothing discarded by the
+  output. A `write()` count always paces playback and holds the half-duplex
+  mic gate until the queued audio has played; without `on_event`, it feeds no
+  events and `flush()`'s return value is ignored. If `flush()` raises, the
+  event still reports the audio discarded from the call's own queue. If the
+  callback also raises, the output's error wins and the callback's error type
+  is logged. An output that queues can also declare how much it can hold, as
+  an integer `queue_bytes` attribute of at least two frames, and what it holds
+  now, as a `queued_bytes` property (`LiveAudio` has both): playback then
+  writes each chunk as soon as it fits. Without both, or with less than two
+  frames of room, or when reading `queue_bytes` raises, it gets chunks a
+  chunk's time apart, as before; `queued_bytes` raising (a stopped device)
+  ends the call as a failed `write()` does.
 
 ## Say Muse, never Hatch
 
