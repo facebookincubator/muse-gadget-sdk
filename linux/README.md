@@ -273,8 +273,7 @@ fixed UUID must match `MUSEGADGET_AUDIOSOCKET_UUID` (or a UUID read from
 protect the file with permissions appropriate for the listener account (prefer
 owner-only or restricted group access). Asterisk hangup ends the Muse
 call. DTMF events are ignored. See Asterisk's
-[AudioSocket application documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Applications/AudioSocket/)
-and [`UUID()` function documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Functions/UUID/).
+[AudioSocket application documentation](https://docs.asterisk.org/Latest_API/API_Documentation/Dialplan_Applications/AudioSocket/).
 
 For Asterisk on another host, bind to a private interface, for example
 `--audiosocket-host 192.168.1.20`, and restrict the port with your firewall.
