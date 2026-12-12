@@ -190,11 +190,12 @@ v1.1.0-beta.2:
   The tested unit's Vol+ switch is unreliable (some presses register late
   or not at all; its contacts chatter where Vol-'s are clean), which looks
   like that unit's hardware.
+- Mute button: muting stops the microphones and unmuting resumes them.
 - Speaker: given reply audio (from a text-to-speech client outside this
   SDK), replies play audibly on a plain 5 V supply in power mode 0, and
   the amp reports no faults.
 
-Not checked yet: the mute button, echo while the speaker plays (so
+Not checked yet: echo while the speaker plays (so
 `voice_board_echo_cancelled()` stays false), reply latency over long
 sessions, the PCM5122 line out and USB-C PD.
 
