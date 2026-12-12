@@ -1,0 +1,45 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# A change fetch_sdk.sh makes to Beken's SDK (bk_avdk_smp at the pin in sdk_pins.sh), for upstream: the DVP camera's
+# work thread, on its way out, woke the close waiting for it (bk_dvp.c's deinit, which then frees the driver handle)
+# and only then wrote thread_should_exit into that handle and logged, so a close could free the handle under the
+# thread's last write. The thread now does both first, and waking the close is its last use of the handle. A camera
+# close follows every picture and probe (camera.capture, `cam probe`). The patched file is Beken's bk_dvp.c
+# (Apache-2.0, under its own copyright header); the context lines below are from it.
+
+diff --git a/ap/components/bk_dvp/src/bk_dvp.c b/ap/components/bk_dvp/src/bk_dvp.c
+index 8317e449..f95f79ae 100755
+--- a/ap/components/bk_dvp/src/bk_dvp.c
++++ b/ap/components/bk_dvp/src/bk_dvp.c
+@@ -127,15 +127,16 @@ static void dvp_work_thread(void *param)
+     }
+ 
+ exit:
++    handle->thread_should_exit = true;
++    LOGD("%s thread exited\n", __func__);
++
+     // Release thread exit semaphore to notify deinit that thread has fully exited
++    // (the last use of handle: deinit frees it once woken)
+     if (handle->thread_sem != NULL)
+     {
+         rtos_set_semaphore(&handle->thread_sem);
+     }
+ 
+-    handle->thread_should_exit = true;
+-    LOGD("%s thread exited\n", __func__);
+-    
+     rtos_delete_thread(NULL);
+ }
+ 

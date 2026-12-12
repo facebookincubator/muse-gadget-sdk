@@ -7762,6 +7762,8 @@ static void test_output_proof(void)
 
 /* ---- the held live turn ---- */
 
+static bool (*ht_ptt_off)(void *ctx);   /* the board's ptt_off hook, for the setups below (NULL: none) */
+
 /* The connect burst on a set-up gadget whose audio_codec says LC3 (where LC3 is built): the link is up,
  * nothing subscribed, no proof, push-to-talk off; the offline clip queue on, with room. */
 static void ht_setup(mg_proto_t *p, bool queue_on)
@@ -7777,6 +7779,7 @@ static void ht_setup(mg_proto_t *p, bool queue_on)
     ops.capq_alloc = cs_alloc;
     ops.capq_free = cs_free;
     ops.data_room = cs_data_room;
+    ops.ptt_off = ht_ptt_off;
     ops.random = f_random;
     ops.proof_key = f_proof_key;
     ops.proof_clear = f_proof_clear;
@@ -7837,6 +7840,172 @@ static bool ht_clip_is(const uint8_t *b, size_t n, uint32_t frames)
         }
     }
     return true;
+}
+
+/* ---- the optional ptt_off hook (a board's) ----
+ * Told at every switch of push-to-talk to off, where it changes: an off and an on in one set_settings, and two
+ * set_settings queued behind a reply and run in one pump, each count. Asking for the cut: a press held for the client
+ * goes unsent whole (the client proven and ready after it gets nothing of it), and a live capture's audio not yet sent
+ * goes, its stop_mic still coming at its end. */
+static int pto_calls;
+static bool pto_cut;
+static bool f_ptt_off(void *ctx)
+{
+    (void)ctx;
+    pto_calls++;
+    return pto_cut;
+}
+
+static void test_ptt_off_hook(void)
+{
+    static mg_proto_t p;
+    uint8_t f[60];
+    ht_ptt_off = f_ptt_off;
+    ht_setup(&p, false);
+    pto_calls = 0, pto_cut = false;
+    write_hex(&p, MG_CH_CONTROL, "41 02 01");
+    CHECK(mg_proto_ptt_enabled(&p) && pto_calls == 0);
+    write_hex(&p, MG_CH_CONTROL, "41 02 00 02 01");   /* off, then on, in one write */
+    CHECK(mg_proto_ptt_enabled(&p) && pto_calls == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    cs_slots = 0;   /* the stack out of buffers: request_status's reply waits, and the commands after it */
+    write_hex(&p, MG_CH_CONTROL, "0a");
+    write_hex(&p, MG_CH_CONTROL, "41 02 00");
+    write_hex(&p, MG_CH_CONTROL, "41 02 01");
+    CHECK(p.cmdq.n == 2 && mg_proto_ptt_enabled(&p) && pto_calls == 1);
+    cs_slots = 1000;
+    mg_proto_capture_pump(&p);   /* the reply, then both, in one pump */
+    CHECK(p.cmdq.n == 0 && mg_proto_ptt_enabled(&p) && pto_calls == 2);
+    mg_proto_disconnect(&p);
+    printf("ptt_off: an off and an on in one write, and two queued in one pump: each off told\n");
+
+    /* A press held for the client (push-to-talk on, not proven, not ready): switched off and on in one write, the
+     * cut asked; then the client proven and ready: nothing of the press (no button_down, no audio). */
+    ht_setup(&p, false);
+    pto_calls = 0, pto_cut = true;
+    write_hex(&p, MG_CH_CONTROL, "41 02 01");
+    now = 600000;
+    ht_press(&p, 50);
+    CHECK(mg_proto_held_turn(&p) && mg_proto_held_turn_bytes(&p) == 50 * 60);
+    write_hex(&p, MG_CH_CONTROL, "41 02 00 02 01");
+    CHECK(pto_calls == 1 && !mg_proto_held_turn(&p) && !p.live && !mg_proto_capture_pending(&p));
+    cs_frame(f, 50);
+    CHECK(!mg_proto_send_data(&p, f, 60));   /* the capture ends there */
+    ht_client_ready(&p, true);
+    CHECK(cs_rx_len == 0 && cs_ctl_index(mg_command_gesture, 0) < 0 && cs_ctl_index(mg_command_stop_mic, 0) < 0);
+    mg_proto_disconnect(&p);
+
+    /* A live capture (proven, ready), the stack out of buffers after 10 frames: switched off, the cut asked, the 10
+     * frames waiting go unsent; the 10 that went stay, and its end (stop_mic) comes. */
+    ht_setup(&p, false);
+    ht_client_ready(&p, true);
+    pto_calls = 0, pto_cut = true;
+    CHECK(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    for (uint32_t k = 0; k < 20; k++) {
+        if (k == 10) {
+            cs_slots = cs_inflight;
+        }
+        cs_frame(f, k);
+        CHECK(mg_proto_send_data(&p, f, 60));
+    }
+    CHECK(cs_rx_len == 10 * 60 && mg_proto_capture_held(&p) == 10 * 60);
+    write_hex(&p, MG_CH_CONTROL, "41 02 00");
+    CHECK(pto_calls == 1 && mg_proto_capture_held(&p) == 0 && p.live);
+    cs_slots = 1000;
+    og_end(&p);
+    mg_proto_capture_pump(&p);
+    CHECK(cs_frames_are(0, 10) && cs_ctl_index(mg_command_stop_mic, 0) >= 0 && !mg_proto_capture_pending(&p));
+    mg_proto_disconnect(&p);
+
+    /* An earlier capture whose last 2 frames, button_up and stop_mic wait for the link; then a press whose button_down,
+     * 10 frames, a button_up the stack refused (its post-roll starting) and 2 more frames wait too. Switched off, the
+     * cut asked: nothing of the press's audio goes. The earlier capture goes whole, its button_up and stop_mic after
+     * it; then the press's button_down and button_up, and its stop_mic at its end, all after the earlier audio. */
+    ht_setup(&p, false);
+    ht_client_ready(&p, true);
+    pto_calls = 0, pto_cut = true;
+    CHECK(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    for (uint32_t k = 0; k < 5; k++) {
+        if (k == 3) {
+            cs_slots = cs_inflight;
+        }
+        cs_frame(f, k);
+        CHECK(mg_proto_send_data(&p, f, 60));
+    }
+    og_end(&p);
+    int ctl0 = cs_nctl;
+    CHECK(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    for (uint32_t k = 100; k < 112; k++) {
+        if (k == 110) {
+            CHECK(mg_proto_gesture(&p, mg_gesture_button_up));   /* refused: queued, the post-roll after it */
+        }
+        cs_frame(f, k);
+        CHECK(mg_proto_send_data(&p, f, 60));
+    }
+    CHECK(cs_rx_len == 3 * 60 && mg_proto_capture_held(&p) == 14 * 60);
+    write_hex(&p, MG_CH_CONTROL, "41 02 00");
+    CHECK(pto_calls == 1 && mg_proto_capture_held(&p) == 2 * 60 && p.live);
+    cs_slots = 1000;
+    mg_proto_capture_pump(&p);
+    mg_proto_live_end(&p, true);
+    mg_proto_capture_pump(&p);
+    CHECK(cs_frames_are(0, 5) && !mg_proto_capture_pending(&p));
+    static const uint8_t want[][2] = {{mg_command_gesture, mg_gesture_button_up}, {mg_command_stop_mic, 0},
+                                      {mg_command_gesture, mg_gesture_button_down},
+                                      {mg_command_gesture, mg_gesture_button_up}, {mg_command_stop_mic, 0}};
+    int got = 0;
+    for (int i = ctl0; i < cs_nctl; i++) {
+        uint8_t m0 = cs_ctl[i].m[0], m1 = m0 == mg_command_gesture ? cs_ctl[i].m[1] : 0;
+        if (m0 != mg_command_gesture && m0 != mg_command_stop_mic) {
+            continue;
+        }
+        CHECK(got < 5 && m0 == want[got][0] && m1 == want[got][1] && cs_ctl[i].at == 5 * 60);
+        got++;
+    }
+    CHECK(got == 5);
+    mg_proto_disconnect(&p);
+
+    /* A client's capture, ended unproven, waits in front of a held press (its staleness bound armed at its end); the
+     * cut drops the press, by a challenge and by set_settings: the waiting capture keeps the bound it had, from its
+     * end (not disarmed, not re-armed from the cut), and is discarded at MG_OUTPUT_STALE_MS after that end. */
+    for (int how = 0; how < 2; how++) {
+        ht_setup(&p, false);
+        mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+        mg_proto_subscribe(&p, MG_CH_DATA, true);
+        write_hex(&p, MG_CH_CONTROL, "41 02 01");
+        pto_calls = 0, pto_cut = true;
+        now = 700000 + (uint32_t)how * 100000;
+        CHECK(mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+        for (uint32_t k = 0; k < 5; k++) {
+            cs_frame(f, k);
+            CHECK(mg_proto_send_data(&p, f, 60));
+        }
+        mg_proto_live_end(&p, true);
+        uint32_t ended = now, bound = p.capq.stale_at;
+        CHECK(p.capq.stale_armed);
+        now += 1000;
+        ht_press(&p, 20);
+        CHECK(mg_proto_held_turn(&p) && mg_proto_capture_pending(&p));
+        now += 1000;
+        if (how == 0) {
+            og_challenge(&p);
+        } else {
+            write_hex(&p, MG_CH_CONTROL, "41 02 00");
+        }
+        CHECK(pto_calls == 1 && !mg_proto_held_turn(&p) && mg_proto_capture_pending(&p) && p.capq.stale_armed &&
+              p.capq.stale_at == bound);
+        now = ended + MG_OUTPUT_STALE_MS - 1;
+        mg_proto_capture_pump(&p);
+        CHECK(mg_proto_capture_pending(&p));
+        now = ended + MG_OUTPUT_STALE_MS;
+        mg_proto_capture_pump(&p);
+        CHECK(!mg_proto_capture_pending(&p) && p.capq.proof_stale == 1 && cs_rx_len == 0);
+        mg_proto_disconnect(&p);
+    }
+    ht_ptt_off = NULL;
+    printf("ptt_off, the cut: a held press goes unsent whole; a live capture's 10 waiting frames go, its end comes; a "
+           "press with a refused button_up behind an earlier capture: none of its audio, the earlier one whole; a "
+           "cut by a challenge or by set_settings leaves the waiting output its bound\n");
 }
 
 static void test_held_turn(void)
@@ -9359,6 +9528,7 @@ int main(int argc, char **argv)
     test_lc3_fits_link();
 #endif
     test_held_turn();
+    test_ptt_off_hook();
     test_cmdq_worker_only();
     test_mute_discards_held();
     if (failures) {

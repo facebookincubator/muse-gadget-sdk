@@ -37,7 +37,7 @@ notice covers the `.json` files; the references carry the header themselves.
 | `mg-skills-v2.json`, `mg_skills_ref.py` | Skills exchanges, with a reference skills engine (mgcommands.h, Skills). |
 | `mg-framed-v1.json`, `mg_framed_ref.py` | Framed Data: a video stream and audio playback sharing the Data characteristic (mgcommands.h, `mg_data_type_framed`). |
 | `mg-update-v2.json`, `mg_update_ref.py` | Bluetooth firmware updates over SMP: the confirm press a link without a matched proof needs on a release build, with a reference update gate (mgcommands.h, Token proof). |
-| `vm-select-v1.json` | The VM a device without a device key connects to from `fetch_vms`, and the id its session names (`vm_id`, else the URL's first host label). No reference; the ESP32 (`esp32/tests/test_vm_select_vectors.py`) and Linux (`linux/tests/test_service.py`) clients replay it. |
+| `vm-select-v1.json` | The VM a device without a device key connects to from `fetch_vms`, and the id its session names (`vm_id`, else the URL's first host label). No reference; the ESP32 (`esp32/tests/test_vm_select_vectors.py`), Linux (`linux/tests/test_service.py`) and Beken (`beken/components/mg_wifi/host/test_token.c`) clients replay it. |
 | `mg-haptic-v1.json` | Haptics scenarios: device_action packets and local events against the device's answers and its motor (mgcommands.h, Haptics). No reference; a device's haptics tests replay it. |
 
 ## Running the references

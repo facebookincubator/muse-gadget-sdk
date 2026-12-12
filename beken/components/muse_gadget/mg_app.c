@@ -1,0 +1,150 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * The Muse Gadget layer's start: mg_lock, the boot guard, the flash records,
+ * the console words, the BLE glue (protocol core + Link setup), the progress
+ * watchdog, then the eyes, keys and audio (each component defines the hooks
+ * mg_bk.h names; there are no weak defaults).
+ *
+ * Escape hatches in every image: the BootROM UART download window at every
+ * reset (image-independent; the CP's BKREG reboots into it on the hex
+ * frame), the progress watchdog, the boot guard's SAFE start after
+ * three failed boots in a row (a watchdog, crash or fault reset before
+ * the boot proved itself; BLE and console only, no eyes or audio), and the
+ * console.
+ */
+#include <components/log.h>
+#include <components/system.h>
+#include <os/os.h>
+
+#include "mg_app.h"
+#include "mg_bk.h"
+#include "mg_bk_priv.h"
+
+#define TAG "mg"
+
+#define PROGRESS_LIMIT_MS 15000   /* the mg worker must come round */
+#define PROVEN_MS 30000           /* up this long with the worker alive = a good boot */
+#define SAFE_AFTER 3
+
+void mg_bk_console_init(void);
+void aitoy_ui_start(void);      /* mg_bk_board.c */
+void aitoy_keys_start(void);    /* mg_bk_board.c */
+void aitoy_audio_start(void);   /* the audio component */
+void aitoy_camera_start(void);  /* the camera component */
+void mg_ota_wifi_start(void);   /* the bench build's update by URL (components/mg_ota_wifi) */
+void mg_chat_start(void);       /* chat and voice notes over the VM session (components/mg_chat) */
+void aitoy_motion_cmd_start(void);  /* aitoy_motion.h */
+void aitoy_usb_start(void);     /* the storage component: the USB console (a recovery path: SAFE too) */
+void aitoy_storage_start(void); /* the storage component: SD NAND, NFC */
+void mg_linkcmds_start(void);   /* the Home Link commands: ble.*, device.discover, display.*, voice.configure */
+
+static beken_timer_t s_guard;
+static uint32_t s_started_ms;
+static bool s_proven, s_ble_on;
+static volatile bool s_proven_due;   /* the boot proved itself: the mg worker erases the count */
+static bool s_safe;
+
+bool mg_bk_safe_mode(void)
+{
+	return s_safe;
+}
+
+static void guard_tick(void *arg)
+{
+	(void)arg;
+	uint32_t now = mg_now_ms();
+	if (s_ble_on && now - mg_bk_worker_beat_ms() > PROGRESS_LIMIT_MS) {
+		BK_LOGE(TAG, "progress watchdog: the mg worker stalled %u ms: reset\r\n",
+			(unsigned)(now - mg_bk_worker_beat_ms()));
+		rtos_delay_milliseconds(50);
+		bk_reboot_ex(RESET_SOURCE_WATCHDOG);   /* counts as a failed boot */
+	}
+	if (!s_proven && now - s_started_ms > PROVEN_MS) {
+		s_proven = true;
+		if (s_ble_on) {
+			s_proven_due = true;   /* a sector erase: on the worker, never blocking the timer task */
+			mg_ble_kick();
+		} else {
+			mg_bk_store_boot_ok();
+			BK_LOGI(TAG, "boot proven\r\n");
+		}
+	}
+}
+
+void mg_bk_app_worker(void)
+{
+	if (s_proven_due) {
+		s_proven_due = false;
+		mg_bk_store_boot_ok();
+		BK_LOGI(TAG, "boot proven\r\n");
+	}
+}
+
+/* A reset that says something went wrong: a watchdog (ours too, see guard_tick), a crash or a fault. A
+ * deliberate reboot (the console, the CP's download frame, the download tool), power-on and wake-ups
+ * are not failed boots. */
+static bool failure_reset(uint32_t why)
+{
+	return why == RESET_SOURCE_WATCHDOG || why == RESET_SOURCE_UNKNOWN ||
+	       (why >= RESET_SOURCE_CRASH_ILLEGAL_JUMP && why <= RESET_SOURCE_CRASH_ASSERT) ||
+	       (why >= RESET_SOURCE_NMI_WDT && why <= RESET_SOURCE_DEFAULT_EXCEPTION);
+}
+
+void mg_app_start(void)
+{
+	s_started_ms = mg_now_ms();
+	if (mg_bk_lock_init() != 0) {
+		BK_LOGE(TAG, "no memory for mg_lock\r\n");
+	}
+	mg_bk_store_init();
+	uint32_t why = bk_misc_get_reset_reason();
+	if (!failure_reset(why)) {
+		mg_bk_store_boot_ok();
+	}
+	int failed = mg_bk_store_boot_mark();
+	s_safe = failed >= SAFE_AFTER;
+	BK_LOGI(TAG, "Muse Gadget %s %s starting%s (reset reason 0x%x, %d failed boots before)\r\n", MG_BK_MODEL,
+		MG_BK_FW_VERSION, s_safe ? " in SAFE mode" : "", (unsigned)why, failed);
+	mg_bk_console_init();
+	aitoy_usb_start();
+	int rc = mg_bk_ble_start();
+	s_ble_on = rc == 0;
+	/* No mg_lock or no Link setup store (the glue failed before them): nothing else starts, since nothing would be
+	 * serialized and the setup's journal wasn't settled. */
+	bool console_only = rc == -1;
+	if (rc) {
+		BK_LOGE(TAG, "BLE start failed (%d)%s\r\n", rc, console_only ? ": console only" : "");
+	}
+	if (rtos_init_timer(&s_guard, 1000, guard_tick, NULL) == BK_OK) {
+		rtos_start_timer(&s_guard);
+	}
+	if (!s_safe && !console_only) {
+		aitoy_ui_start();
+		aitoy_audio_start();
+		aitoy_camera_start();
+		aitoy_keys_start();
+		mg_bk_wifi_start();   /* SAFE stays on BLE and the console */
+		mg_ota_wifi_start();
+		mg_chat_start();
+		aitoy_motion_start();   /* motor, accelerometer, LEDs, power off (mg_bk.h) */
+		aitoy_motion_cmd_start();   /* sensors.read for the Muse */
+		aitoy_storage_start();  /* SD NAND, NFC (aitoy_storage.h) */
+		mg_linkcmds_start();    /* components/mg_linkcmds (docs/linkcmds.md) */
+	}
+	BK_LOGI(TAG, "%s up%s\r\n", mg_bk_name(), console_only ? " (console only)" : s_safe ? " (SAFE: BLE and console only)" : "");
+}

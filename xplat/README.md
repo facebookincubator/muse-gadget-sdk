@@ -23,12 +23,12 @@ SDK.
 | Directory | What it is | Built by | Host tests |
 |---|---|---|---|
 | [`liblc3`](liblc3) | Google's LC3 codec | ESP32, Zephyr | `tests/run_tests.py` |
-| [`lc3fx`](lc3fx) | Fixed-point LC3 for MCUs without a fast FPU | ESP32: the default on chips without an FPU; a board's overlay can select it elsewhere (ESP-Mosaico) | `tests/run_tests.py` |
-| [`libsbc`](libsbc) | Google's SBC codec | ESP32, Zephyr | `tests/run_tests.py` |
+| [`lc3fx`](lc3fx) | Fixed-point LC3 for MCUs without a fast FPU | ESP32: the default on chips without an FPU; a board's overlay can select it elsewhere (ESP-Mosaico); Beken | `tests/run_tests.py` |
+| [`libsbc`](libsbc) | Google's SBC codec | ESP32, Zephyr, Beken | `tests/run_tests.py` |
 | [`tinyh264`](tinyh264) | The Android Open Source Project's H.264 decoder | ESP32 | `esp32/tests/test_tinyh264_*.py` |
 | [`libvpx_vp8`](libvpx_vp8) | libvpx's VP8 decoder, trimmed | ESP32 | `esp32/tests/test_libvpx_vp8.py` |
-| [`mg_link_setup`](mg_link_setup) | Muse Link setup and the token proof, device side, for gadget SDKs without their own | No SDK here: ESP32 and Zephyr have their own Link setup and token proof, and take only its `include/mgls_crypto.h` for the seal | `mg_link_setup/tests/run.sh` |
-| [`mg_device_session`](mg_device_session) | Sealed device-session credentials | ESP32 (layers 1 and 2), Zephyr (layer 1, the seal) | `mg_device_session/tests/run.sh` |
+| [`mg_link_setup`](mg_link_setup) | Muse Link setup and the token proof, device side, for gadget SDKs without their own | Beken (the core, its builtin crypto and its flash store); ESP32 and Zephyr have their own Link setup and token proof, and take only its `include/mgls_crypto.h` for the seal | `mg_link_setup/tests/run.sh` |
+| [`mg_device_session`](mg_device_session) | Sealed device-session credentials | ESP32 and Beken (layers 1 and 2), Zephyr (layer 1, the seal) | `mg_device_session/tests/run.sh` |
 | [`mg_rng`](mg_rng) | A CSPRNG seeded from counted noise (experimental) | None: no board here uses it | `mg_rng/tests/run.sh` |
 
 `include/rv_xpulp.h` has the RISC-V Xpulp helpers and their plain-C twins.

@@ -19,8 +19,8 @@ limitations under the License.
 Wire contracts shared by the gadget firmware and the Muse apps. Include these
 headers; don't copy their constants into other files.
 
-Gadget firmware (the ESP32 and Zephyr SDKs' gadgets) includes `mgcommands.h` in
-place.
+Gadget firmware (the ESP32, Zephyr and Beken SDKs' gadgets) includes
+`mgcommands.h` in place.
 
 | File | What it defines |
 |---|---|

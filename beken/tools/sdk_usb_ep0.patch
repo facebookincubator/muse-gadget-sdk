@@ -1,0 +1,46 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# The one change fetch_sdk.sh makes to Beken's SDK (bk_avdk_smp at the pin in sdk_pins.sh), for upstream: the USB
+# device port (CherryUSB on the MUSB controller) copied a control request's OUT data stage packet by packet with no
+# bound, ending it only on a short packet. A host could send a small wLength and then full packets past the 1024-byte
+# request buffer, over the core's endpoint callbacks that follow it. With this the data stage takes at most the
+# length the request armed, ends once that length is in (a wLength that's a multiple of 64 no longer waits for a short
+# packet), and stalls a packet that would go past it. The patched file is CherryUSB's MUSB port as Beken ships it
+# (Apache-2.0, under its own copyright header); the context lines below are from it.
+
+diff --git a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
+index 6c7dd454..af89ccae 100755
+--- a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
++++ b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
+@@ -646,11 +646,18 @@ static void handle_ep0(void)
+             if (ep0_status & USB_CSRL0_RXRDY) {
+                 read_count = HWREGH(USB_BASE + MUSB_IND_RXCOUNT_OFFSET);
+ 
++                /* Never past the length the request armed (its wLength, within the request buffer): a host that
++                 * sends more gets a stall, and the data stage ends once that length is in. */
++                if (read_count > g_musb_udc.out_ep[0].xfer_len) {
++                    usbd_ep_set_stall(USB_CONTROL_OUT_EP0);
++                    break;
++                }
+                 musb_read_packet(0, g_musb_udc.out_ep[0].xfer_buf, read_count);
+                 g_musb_udc.out_ep[0].xfer_buf += read_count;
+                 g_musb_udc.out_ep[0].actual_xfer_len += read_count;
++                g_musb_udc.out_ep[0].xfer_len -= read_count;
+ 
+-                if (read_count < g_musb_udc.out_ep[0].ep_mps) {
++                if ((read_count < g_musb_udc.out_ep[0].ep_mps) || (g_musb_udc.out_ep[0].xfer_len == 0)) {
+                     usbd_event_ep_out_complete_handler(0x00, g_musb_udc.out_ep[0].actual_xfer_len);
+                     HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET) = (USB_CSRL0_RXRDYC | USB_CSRL0_DATAEND);
+                     usb_ep0_state = USB_EP0_STATE_IN_STATUS;
