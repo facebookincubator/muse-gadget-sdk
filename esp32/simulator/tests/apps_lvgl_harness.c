@@ -123,8 +123,10 @@ void esp_log_write(esp_log_level_t level, const char *tag, const char *format, .
     (void)format;
 }
 
-void muse_apps_ui_lock(void) {}
-void muse_apps_ui_unlock(void) {}
+/* LVGL's lock as the app's task holds it: taken by a call, given back as the app's code returns. */
+static bool s_ui_locked, s_cb_locked;
+void muse_apps_ui_lock(void) { s_ui_locked = true; }
+void muse_apps_ui_unlock(void) { s_ui_locked = false; }
 static int s_wakes;
 void muse_apps_wake(void) { s_wakes++; }
 
@@ -156,20 +158,32 @@ bool muse_apps_call_cb(void *fn, uint32_t argc, uint32_t *argv, const char *wher
     assert((fn == CB1 && argc == 2) || (fn == CB2 && argc == 3));
     assert(argv[0] < 64 && s_slots[argv[0]]);
     s_cb_calls++;
+    s_cb_locked |= s_ui_locked;
     s_slots[argv[0]](argv[1], argc > 2 ? argv[2] : 0);
+    s_ui_locked = false;   /* as muse_apps.c's call_app gives it back */
     return true;
 }
 void *muse_apps_alloc(size_t bytes) { return malloc(bytes); }
 void *muse_apps_calloc(size_t n, size_t size) { return calloc(n, size); }
 void muse_apps_free(void *p) { free(p); }
-bool muse_apps_charge(size_t bytes) { (void)bytes; return true; }
-void muse_apps_uncharge(size_t bytes) { (void)bytes; }
+/* What's charged to the app's budget, and the budget (a test lowers it). */
+static size_t s_charged, s_budget = SIZE_MAX;
+bool muse_apps_charge(size_t bytes)
+{
+    if (bytes > s_budget - s_charged) {
+        return false;
+    }
+    s_charged += bytes;
+    return true;
+}
+void muse_apps_uncharge(size_t bytes) { s_charged = bytes > s_charged ? 0 : s_charged - bytes; }
 
 /* ---- A stand-in for muse_apps_ui.c's object table ---- */
 
 #define MAX_OBJ 64
 static lv_obj_t *s_objs[MAX_OBJ];   /* 0: the root */
 static uint32_t s_data[MAX_OBJ];
+static uint32_t s_text[MAX_OBJ];    /* each object's text charge (muse_apps_text.c) */
 
 static int32_t handle_at(int i) { return i == 0 ? GADGET_UI_ROOT : 0x100 + i; }
 
@@ -196,6 +210,27 @@ int32_t muse_apps_ui_handle(const lv_obj_t *o)
 }
 
 lv_obj_t *muse_apps_ui_root(void) { return s_objs[0]; }
+
+uint32_t *muse_apps_ui_text_held(lv_obj_t *o)
+{
+    int i = index_of_handle(muse_apps_ui_handle(o));
+    return i > 0 ? &s_text[i] : NULL;
+}
+
+void muse_apps_ui_each_text_area(void (*fn)(lv_obj_t *textarea, uint32_t *held))
+{
+    for (int i = 1; i < MAX_OBJ; i++) {
+        if (s_objs[i] && lv_obj_has_class(s_objs[i], &lv_textarea_class)) {
+            fn(s_objs[i], &s_text[i]);
+        }
+    }
+}
+
+bool muse_apps_ui_roller_can_loop(lv_obj_t *roller)
+{
+    return lv_font_get_line_height(lv_obj_get_style_text_font(roller, LV_PART_MAIN)) +
+               lv_obj_get_style_text_letter_space(roller, LV_PART_MAIN) > 0;
+}
 
 uint32_t *muse_apps_ui_app_data(int32_t h)
 {
@@ -254,8 +289,10 @@ static void forget(lv_event_t *e)
     for (int i = 1; i < MAX_OBJ; i++) {
         if (s_objs[i] == o) {
             muse_apps_lvgl_object_gone(handle_at(i));   /* as muse_apps_ui.c's on_delete */
+            muse_apps_uncharge(s_text[i]);
             s_objs[i] = NULL;
             s_data[i] = 0;
+            s_text[i] = 0;
             s_has_grid[i] = false;
             free(s_bufs[i]);
             s_bufs[i] = NULL;
@@ -279,6 +316,8 @@ int32_t gadget_ui_create(wasm_exec_env_t env, int32_t type, int32_t parent)
     case GADGET_W_ARC: o = lv_arc_create(p); break;
     case GADGET_W_SLIDER: o = lv_slider_create(p); break;
     case GADGET_W_TEXTAREA: o = lv_textarea_create(p); break;
+    case GADGET_W_CHECKBOX: o = lv_checkbox_create(p); break;
+    case GADGET_W_DROPDOWN: o = lv_dropdown_create(p); break;
     case GADGET_W_TABLE: o = lv_table_create(p); break;
     case GADGET_W_ROLLER: o = lv_roller_create(p); break;
     case GADGET_W_CHART: o = lv_chart_create(p); break;
@@ -583,6 +622,42 @@ static void on_click(uint32_t e, uint32_t unused)
 }
 
 static uint32_t s_timer_seen, s_timer_ud, s_timer_runs;
+static void run_lvgl(uint32_t ms);
+
+/* Callbacks during which LVGL runs, as it does on its own task while the app's code runs. */
+static void on_tick_lvgl(uint32_t t, uint32_t unused)
+{
+    (void)t;
+    (void)unused;
+    s_timer_runs++;
+    run_lvgl(12);
+}
+
+/* A timer's callback that fills the app's queue, so its next tick is dropped while it runs, then
+ * reads its own handle. */
+static int32_t s_busy;
+static char s_tick_trap[160];
+static uint32_t s_tick_ud;
+static void on_tick_full(uint32_t t, uint32_t unused)
+{
+    (void)unused;
+    s_timer_runs++;
+    for (int i = 0; i < 64; i++) {
+        call("lv_obj_send_event", 3, s_busy, LV_EVENT_CLICKED, 0);
+    }
+    run_lvgl(12);
+    s_tick_ud = call("lv_timer_get_user_data", 1, t);
+    snprintf(s_tick_trap, sizeof(s_tick_trap), "%s", s_trap);
+}
+
+static uint32_t s_started_ud;
+static void on_start_lvgl(uint32_t a, uint32_t unused)
+{
+    (void)unused;
+    run_lvgl(300);   /* long enough to finish it */
+    s_started_ud = call("lv_anim_get_user_data", 1, a);
+}
+
 static void on_tick(uint32_t t, uint32_t unused)
 {
     (void)unused;
@@ -681,7 +756,12 @@ int main(void)
     lv_display_set_buffers(disp, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flush);
     s_objs[0] = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_objs[0]);   /* as muse_app_view.c makes it */
     lv_obj_set_size(s_objs[0], 320, 240);
+    lv_obj_set_style_bg_color(s_objs[0], lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_objs[0], LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_objs[0], LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_flag(s_objs[0], LV_OBJ_FLAG_CLICKABLE);
     const int32_t ROOT = GADGET_UI_ROOT;
 
     /* Every entry names a function, its signature and a shape it can be called with. */
@@ -794,6 +874,166 @@ int main(void)
     expect_trap("stays where the gadget put it");
     call("lv_obj_add_flag", 2, ROOT, LV_OBJ_FLAG_HIDDEN);
     expect_trap("stays where the gadget put it");
+    /* It keeps the look the gadget gave it (the launcher shows on it after the app), takes the
+     * touches on it and keeps its events from the gadget's screen. */
+    call("lv_obj_remove_style", 3, ROOT, 0, 0);
+    expect_trap("keeps the look the gadget gave it");
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_PART_ANY | LV_STATE_ANY);
+    expect_trap("keeps the look the gadget gave it");
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_PART_SCROLLBAR);   /* its scrollbar's styles, or a state's: fine */
+    call("lv_obj_remove_style", 3, ROOT, 0, LV_STATE_PRESSED);
+    expect_ok();
+    assert(lv_obj_get_style_bg_opa(muse_apps_ui_root(), 0) == LV_OPA_COVER);
+    call("lv_obj_fade_in", 3, ROOT, 100, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_set_style_opa", 3, ROOT, 0, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_set_style_translate_x", 3, ROOT, 10, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_set_style_bg_opa", 3, ROOT, 0, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_COVER, 0);   /* as it is: opaque, unmoved, untransformed */
+    call("lv_obj_set_style_opa", 3, ROOT, LV_OPA_COVER, 0);
+    call("lv_obj_set_style_translate_x", 3, ROOT, 0, 0);
+    call("lv_obj_set_style_transform_scale", 3, ROOT, LV_SCALE_NONE, 0);
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_50, LV_PART_SCROLLBAR);   /* its scrollbar, not itself */
+    expect_ok();
+    call("lv_obj_set_ext_click_area", 2, ROOT, -20);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_WIDTH, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_remove_flag", 2, ROOT, LV_OBJ_FLAG_CLICKABLE);
+    expect_trap("takes its touches");
+    call("lv_obj_add_flag", 2, ROOT, LV_OBJ_FLAG_EVENT_BUBBLE);
+    expect_trap("takes its touches");
+    call("lv_obj_set_event_bubble", 2, ROOT, 1);
+    expect_trap("takes its touches");
+    call("lv_obj_set_hidden", 2, ROOT, 1);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_set_disabled", 2, ROOT, 1);   /* LVGL sends a disabled object no presses */
+    expect_trap("takes its touches");
+    call("lv_obj_add_state", 2, ROOT, LV_STATE_DISABLED);
+    expect_trap("takes its touches");
+    call("lv_obj_set_state", 3, ROOT, LV_STATE_CHECKED | LV_STATE_DISABLED, 1);
+    expect_trap("takes its touches");
+    assert(!lv_obj_has_state(muse_apps_ui_root(), LV_STATE_DISABLED));
+    call("lv_obj_set_disabled", 2, ROOT, 0);
+    call("lv_obj_set_state", 3, ROOT, LV_STATE_DISABLED, 0);
+    expect_ok();
+    call("lv_obj_set_hidden", 2, ROOT, 0);   /* the safe way, by any of them */
+    call("lv_obj_set_clickable", 2, ROOT, 1);
+    call("lv_obj_set_event_bubble", 2, ROOT, 0);
+    expect_ok();
+    int32_t arc0 = (int32_t)call("lv_arc_create", 1, ROOT);
+    call("lv_arc_align_obj_to_angle", 3, arc0, ROOT, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_arc_rotate_obj_to_angle", 3, arc0, ROOT, 0);
+    expect_trap("stays where the gadget put it");
+    call("lv_obj_delete", 1, arc0);
+    call("lv_obj_remove_flag", 2, ROOT, LV_OBJ_FLAG_SCROLLABLE);
+    expect_ok();
+    call("lv_obj_set_style_border_width", 3, ROOT, 2, 0);   /* its look otherwise is the app's */
+    expect_ok();
+    /* Nor through a shared style, or a property not refused before: what would make it see-through, round,
+     * move or transform it comes off it again before it's drawn, whether the style is given to it (for
+     * any state) or set once it has it; a style that keeps it, or styles its parts, stays. */
+    lv_obj_t *root_o = muse_apps_ui_root();
+    call("lv_style_init", 1, 30000);
+    call("lv_style_set_opa", 2, 30000, LV_OPA_50);
+    call("lv_obj_add_style", 3, ROOT, 30000, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_opa(root_o, 0) == LV_OPA_COVER);
+    call("lv_obj_add_style", 3, ROOT, 30000, LV_PART_SCROLLBAR);   /* its scrollbar */
+    expect_ok();
+    call("lv_style_init", 1, 30100);
+    call("lv_style_set_outline_width", 2, 30100, 3);
+    call("lv_obj_add_style", 3, ROOT, 30100, 0);
+    expect_ok();
+    assert(lv_obj_get_style_outline_width(root_o, 0) == 3);
+    call("lv_style_set_translate_x", 2, 30100, 40);   /* once it has it */
+    expect_trap("stays where the gadget put it");
+    lv_obj_update_layout(root_o);
+    assert(lv_obj_get_style_translate_x(root_o, 0) == 0 && lv_obj_get_x(root_o) == 0);
+    call("lv_style_init", 1, 30200);
+    call("lv_style_set_bg_opa", 2, 30200, LV_OPA_TRANSP);
+    call("lv_obj_add_style", 3, ROOT, 30200, LV_STATE_PRESSED);   /* when it's pressed */
+    expect_trap("stays where the gadget put it");
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_bg_opa(root_o, 0) != LV_OPA_TRANSP);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
+    call("lv_obj_set_style_blend_mode", 3, ROOT, LV_BLEND_MODE_ADDITIVE, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_blend_mode(root_o, 0) == LV_BLEND_MODE_NORMAL);
+    call("lv_obj_set_style_bg_main_opa", 3, ROOT, LV_OPA_50, 0);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_bg_main_opa(root_o, 0) == LV_OPA_COVER);
+    call("lv_obj_set_style_radius", 3, ROOT, 0, 0);   /* square, as it is */
+    expect_ok();
+    call("lv_obj_remove_style", 3, ROOT, 30100, 0);
+    expect_ok();
+    /* LVGL takes off every entry a removal's selector matches (LV_STATE_ANY all of a style's states, or a
+     * style it has twice): what's left of the list is looked at, never past its end. */
+    call("lv_style_init", 1, 30300);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_ANY);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_CHECKED);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_FOCUSED);
+    call("lv_obj_add_style", 3, ROOT, 30300, LV_STATE_PRESSED);
+    expect_ok();
+    call("lv_style_set_opa", 2, 30300, LV_OPA_50);
+    expect_trap("stays where the gadget put it");
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_opa(root_o, 0) == LV_OPA_COVER);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
+    call("lv_obj_remove_style", 3, ROOT, 30000, LV_PART_SCROLLBAR);   /* nothing after them */
+    call("lv_style_init", 1, 30400);
+    call("lv_style_init", 1, 30500);
+    call("lv_obj_add_style", 3, ROOT, 30400, 0);
+    call("lv_obj_add_style", 3, ROOT, 30500, 0);
+    call("lv_obj_replace_style", 4, ROOT, 30400, 30500, 0);   /* 30500 twice */
+    expect_ok();
+    call("lv_style_set_bg_opa", 2, 30500, LV_OPA_TRANSP);
+    expect_trap("stays where the gadget put it");
+    assert(lv_obj_get_style_bg_opa(root_o, 0) != LV_OPA_TRANSP);
+    /* Its own property comes off it when LVGL's default leaves it so: a part's, not its background's. */
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, LV_PART_SCROLLBAR);
+    expect_ok();
+    call("lv_obj_set_style_bg_opa", 3, ROOT, LV_OPA_COVER, LV_STATE_PRESSED);   /* opaque when pressed too */
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, LV_STATE_PRESSED);   /* back to its own */
+    expect_ok();
+    lv_obj_add_state(root_o, LV_STATE_PRESSED);
+    assert(lv_obj_get_style_bg_opa(root_o, 0) == LV_OPA_COVER);
+    lv_obj_remove_state(root_o, LV_STATE_PRESSED);
+    call("lv_obj_remove_local_style_prop", 3, ROOT, LV_STYLE_BG_OPA, 0);   /* clear by default */
+    expect_trap("stays where the gadget put it");
+    /* A part's size is pixels and widths aren't negative: a chart 2 px wide with more points than
+     * pixels sizes the buffer for its points from its indicator's width and its line's. */
+    {
+        int32_t ch = (int32_t)call("lv_chart_create", 1, ROOT);
+        lv_color_t red = lv_color_hex(0xFF0000);
+        call("lv_obj_set_size", 3, ch, 2, 40);
+        call("lv_obj_set_style_pad_all", 3, ch, 0, 0);
+        call("lv_obj_set_style_border_width", 3, ch, 0, 0);
+        call("lv_chart_set_point_count", 2, ch, 3);
+        call("lv_chart_add_series", 3, ch, put(3000, &red, sizeof(red)), LV_CHART_AXIS_PRIMARY_Y);
+        call("lv_obj_set_style_line_width", 3, ch, -32767, LV_PART_ITEMS);   /* a size of minus ~196000 points */
+        lv_refr_now(NULL);   /* draws it */
+        assert(lv_obj_get_style_line_width(muse_apps_ui_obj(ch), LV_PART_ITEMS) == 0);
+        call("lv_obj_set_style_width", 3, ch, LV_PCT(0), LV_PART_INDICATOR);   /* 2^28 px: it wraps on the gadget */
+        expect_trap("is pixels");
+        call("lv_obj_set_style_size", 4, ch, LV_PCT(0), LV_SIZE_CONTENT, LV_PART_INDICATOR);
+        expect_trap("is pixels");
+        int32_t st = 3400;   /* a shared style sizes objects too (a chart's guard bounds its points) */
+        call("lv_style_init", 1, st);
+        call("lv_style_set_size", 3, st, LV_PCT(100), LV_SIZE_CONTENT);
+        expect_ok();
+        call("lv_obj_set_style_width", 3, ch, LV_PCT(50), 0);   /* its own size may be */
+        expect_ok();
+        call("lv_obj_delete", 1, ch);
+    }
+
+    /* UTF-8's own encodings only: an overlong form is no character. */
+    call("lv_label_set_text", 2, label, put_str(5700, "\xc1\x81"));
+    expect_trap("UTF-8");
     call("lv_obj_set_user_data", 2, label, 0xBEEF);
     assert(call("lv_obj_get_user_data", 1, label) == 0xBEEF);
 
@@ -832,6 +1072,7 @@ int main(void)
     call("lv_obj_clean", 1, box);
     expect_ok();
     assert(!muse_apps_ui_obj(label));
+    label = (int32_t)call("lv_label_create", 1, ROOT);   /* a live one for what follows */
 
     /* ---- Text LVGL returns: copied into the app's buffer ---- */
     int32_t named = (int32_t)call("lv_label_create", 1, ROOT);
@@ -962,6 +1203,33 @@ int main(void)
     uint32_t runs = s_timer_runs;
     run_lvgl(12);
     assert(muse_apps_lvgl_turn() && s_timer_runs == runs + 1);
+    /* A one-shot whose only tick finds the queue full goes, as LVGL would delete it. */
+    uint32_t once = call("lv_timer_create", 3, 11, 10, 0);
+    call("lv_timer_set_repeat_count", 2, once, 1);
+    for (int i = 0; i < 64; i++) {
+        call("lv_obj_send_event", 3, busy, LV_EVENT_CLICKED, 0);
+    }
+    run_lvgl(12);
+    assert(muse_apps_lvgl_turn());
+    call("lv_timer_pause", 1, once);
+    expect_trap("isn't one of the app's timers");
+    /* One whose last tick is dropped while its callback runs is the app's until that callback returns. */
+    s_busy = busy;
+    s_slots[13] = on_tick_full;
+    uint32_t full = call("lv_timer_create", 3, 13, 10, 0x5A);
+    call("lv_timer_set_repeat_count", 2, full, 2);
+    run_lvgl(12);
+    assert(muse_apps_lvgl_turn() && s_tick_ud == 0x5A && !s_tick_trap[0]);
+    call("lv_timer_pause", 1, full);
+    expect_trap("isn't one of the app's timers");
+    /* So does one whose callback was cleared before its tick. */
+    uint32_t mute = call("lv_timer_create", 3, 11, 10, 0);
+    call("lv_timer_set_repeat_count", 2, mute, 1);
+    call("lv_timer_set_cb", 2, mute, 0);
+    run_lvgl(12);
+    assert(muse_apps_lvgl_turn());
+    call("lv_timer_pause", 1, mute);
+    expect_trap("isn't one of the app's timers");
     call("lv_timer_delete", 1, steady);
     call("lv_obj_delete", 1, busy);
     expect_ok();
@@ -975,6 +1243,16 @@ int main(void)
     assert(muse_apps_lvgl_turn() && s_timer_runs == runs);
     call("lv_timer_delete", 1, cleared);
     call("lv_timer_resume", 1, kept);
+    expect_trap("isn't one of the app's timers");
+    /* A timer's last tick that comes while its callback runs still reaches the app, and the timer
+     * goes after that one. */
+    s_slots[12] = on_tick_lvgl;
+    uint32_t twice = call("lv_timer_create", 3, 12, 10, 0);
+    call("lv_timer_set_repeat_count", 2, twice, 2);
+    run_lvgl(12);
+    runs = s_timer_runs;
+    assert(muse_apps_lvgl_turn() && s_timer_runs == runs + 2);
+    call("lv_timer_pause", 1, twice);
     expect_trap("isn't one of the app's timers");
 
     /* ---- Animations ---- */
@@ -1009,6 +1287,22 @@ int main(void)
     assert(lv_obj_get_style_x(mo, 0) == 100);
     assert(muse_apps_lvgl_turn() && s_done_runs == 1 && s_done_anim == anim && s_done_ud == 0xD0);
     call("lv_anim_get_delay", 1, anim);   /* gone now */
+    expect_trap("isn't an animation");
+    /* One that finishes while its start callback runs is the app's until that callback returns. */
+    s_slots[22] = on_start_lvgl;
+    call("lv_anim_init", 1, A);
+    call("lv_anim_set_var", 2, A, mover);
+    call("lv_anim_set_exec_cb", 2, A, 5);
+    call("lv_anim_set_values", 3, A, 0, 10);
+    call("lv_anim_set_duration", 2, A, 200);
+    call("lv_anim_set_start_cb", 2, A, 22);
+    call("lv_anim_set_user_data", 2, A, 0xE1);
+    uint32_t brief = call("lv_anim_start", 1, A);
+    expect_ok();
+    run_lvgl(40);   /* started, not finished */
+    assert(muse_apps_lvgl_turn() && s_started_ud == 0xE1);
+    expect_ok();
+    call("lv_anim_get_delay", 1, brief);
     expect_trap("isn't an animation");
     /* The app's own exec_cb: on its turn, with the latest value. */
     s_slots[21] = on_exec;
@@ -1450,6 +1744,10 @@ int main(void)
         call("lv_spinner_set_anim_params", 3, spin, (int)0x80000000u, 60);
         expect_trap("a speed of 0");
         call("lv_obj_delete", 1, spin);
+        int32_t shown = (int32_t)call("lv_textarea_create", 1, ROOT);   /* a password character's time shown */
+        call("lv_textarea_set_password_show_time", 2, shown, (int)0x80000000u);
+        expect_trap("a speed of 0");
+        call("lv_obj_delete", 1, shown);
         /* LVGL's math helpers at their edges: atan2 of (0, 0) and the whole 32-bit range. */
         assert(call("lv_atan2", 2, 0, 0) == 0);
         call("lv_rand", 2, 0, (int)0xFFFFFFFFu);
@@ -1468,7 +1766,7 @@ int main(void)
         expect_ok();
         call("lv_label_ins_text", 3, label, LV_LABEL_POS_LAST, put_str(5720, "c\xc3"));
         expect_trap("UTF-8");
-        lv_label_set_text(muse_apps_ui_obj(label), "ab\xf0");   /* as ui_set_text could leave it */
+        lv_label_set_text(muse_apps_ui_obj(label), "ab\xf0");   /* as LVGL's own setter would leave it */
         call("lv_label_ins_text", 3, label, LV_LABEL_POS_LAST, put_str(5720, "c"));
         expect_trap("isn't whole UTF-8");
         lv_label_set_text(muse_apps_ui_obj(label), "ab");
@@ -1536,6 +1834,417 @@ int main(void)
         expect_ok();
     }
 
+    /* ---- The text LVGL keeps for the app's objects, charged to its budget ---- */
+    {
+        const size_t base = s_charged;
+        memset(s_mem + 46000, 'p', 1000);   /* 1000 bytes of text */
+        s_mem[47000] = '\0';
+        memset(s_mem + 52300, 'q', 4096);   /* 4096 */
+        s_mem[56396] = '\0';
+        /* Every call that gives a widget text, but those that look text up or select by it: past the
+         * budget, trapped before LVGL keeps any of it. */
+        int refused = 0;
+        for (int i = 0; i < MUSE_LVGL_COUNT; i++) {
+            const muse_lvgl_fn_t *f = &s_lvgl_fns[i];
+            const muse_lvgl_shape_t *sh = &s_lvgl_shapes[f->shape];
+            bool gives = false;
+            for (unsigned k = 1; !f->special && f->cls && k < sh->n; k++) {
+                gives |= sh->kind[k] == LK_STR;
+            }
+            if (!gives || strstr(f->name, "_get_") || strstr(f->name, "_set_selected")) {
+                continue;
+            }
+            char make[48];
+            snprintf(make, sizeof(make), "lv_%s_create", s_lvgl_class_names[f->cls]);
+            int32_t w = (int32_t)call(make, 1, ROOT);
+            expect_ok();
+            uint64_t raw[8] = {(uint32_t)w};
+            for (unsigned k = 1; k < sh->n; k++) {
+                /* More text than a widget starts with (a bullet is one character); row, column,
+                 * position, mode: 0. */
+                raw[k] = sh->kind[k] != LK_STR ? 0 : strstr(f->name, "bullet") ? put_str(40000, "x") : 46000;
+            }
+            size_t before = s_charged;
+            s_budget = s_charged;
+            s_fn = f;
+            s_trap[0] = '\0';
+            lvgl_native((wasm_exec_env_t)1, raw);
+            expect_trap("past the app's memory budget");
+            assert(s_charged == before);
+            s_budget = SIZE_MAX;
+            call("lv_obj_delete", 1, w);
+            assert(s_charged == base);
+            refused++;
+        }
+        assert(refused == 11);
+
+        /* A table of 4 KB cells, which 256 rows of 16 would make 16 MB: refused at the budget (256 KB
+         * here, so 128 cells are past it), the refused cell never made, and everything given back with
+         * the table. */
+        int32_t big = (int32_t)call("lv_table_create", 1, ROOT);
+        for (int i = 0; i < 4096; i += 2) {   /* short lines: LVGL measures each cell's height */
+            memcpy(s_mem + 40000 + i, "q\n", 2);
+        }
+        s_mem[44096] = '\0';
+        s_budget = s_charged + 256 * 1024;
+        int cells = 0;
+        for (; cells < 128 && !s_trap[0]; cells++) {
+            call("lv_table_set_cell_value", 4, big, cells / 16, cells % 16, 40000);
+        }
+        expect_trap("past the app's memory budget");
+        cells--;   /* the refused one */
+        assert(cells > 56 && cells < 64 && s_charged <= s_budget);
+        assert(lv_table_get_row_count(muse_apps_ui_obj(big)) == (uint32_t)(cells - 1) / 16 + 1);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, big);
+        assert(s_charged == base);
+
+        /* What each widget keeps follows its text, given back as it shrinks and when it goes. */
+        int32_t lb = (int32_t)call("lv_label_create", 1, ROOT);
+        call("lv_label_set_text", 2, lb, 52300);
+        assert(s_charged - base == 4097);
+        s_budget = s_charged;   /* less text needs no room */
+        call("lv_label_set_text", 2, lb, put_str(45000, "short"));
+        expect_ok();
+        assert(s_charged - base == 6);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, lb);
+        assert(s_charged == base);
+
+        /* Editing a label LVGL has cut short with dots edits its whole text: LVGL put the characters
+         * under the dots back at their old place, past the end of text a cut and an insert had moved. */
+        int32_t dl = (int32_t)call("lv_label_create", 1, ROOT);
+        lv_obj_t *dlo = muse_apps_ui_obj(dl);
+        call("lv_obj_set_size", 3, dl, 100, 16);
+        call("lv_label_set_long_mode", 2, dl, LV_LABEL_LONG_MODE_DOTS);
+        call("lv_label_set_text", 2, dl, 46000);
+        call("lv_obj_update_layout", 1, dl);
+        assert(strstr(lv_label_get_text(dlo), "...") && strlen(lv_label_get_text(dlo)) < 1000);
+        call("lv_label_cut_text", 3, dl, 0, 2);
+        call("lv_label_ins_text", 3, dl, 0, put_str(47500, "X"));
+        expect_ok();
+        const char *edited = lv_label_get_text(dlo);
+        assert(edited[0] == 'X' && strlen(edited) == 999 && strspn(edited + 1, "p") == 998);
+        call("lv_obj_delete", 1, dl);
+        assert(s_charged == base);
+
+        /* Such a label is charged its whole text, as LVGL holds it. */
+        int32_t dl2 = (int32_t)call("lv_label_create", 1, ROOT);
+        lv_obj_t *dl2o = muse_apps_ui_obj(dl2);
+        call("lv_obj_set_size", 3, dl2, 100, 16);
+        call("lv_label_set_long_mode", 2, dl2, LV_LABEL_LONG_MODE_DOTS);
+        call("lv_label_set_text", 2, dl2, 46000);
+        call("lv_obj_update_layout", 1, dl2);
+        assert(strstr(lv_label_get_text(dl2o), "..."));
+        call("lv_label_set_long_mode", 2, dl2, LV_LABEL_LONG_MODE_DOTS);
+        assert(s_charged - base == 1001);
+        call("lv_label_cut_text", 3, dl2, 0, 1000);
+        assert(s_charged - base == 1);
+        call("lv_obj_delete", 1, dl2);
+        assert(s_charged == base);
+
+        /* A password keeps the text beside a bullet for each character. */
+        int32_t pw = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_text", 2, pw, 46000);
+        size_t plain = s_charged - base;
+        assert(plain >= 1001);
+        call("lv_textarea_set_password_mode", 2, pw, 1);
+        assert(s_charged - base >= 2 * 1001);
+        call("lv_textarea_set_password_bullet", 2, pw, put_str(47100, "\xE2\x97\x8F"));
+        expect_ok();
+        assert(s_charged - base >= 1001 + 3 * 1000 + 1);
+        s_budget = s_charged;   /* turning it off needs no room */
+        call("lv_textarea_set_password_mode", 2, pw, 0);
+        expect_ok();
+        s_budget = SIZE_MAX;
+        assert(s_charged - base == plain + 4);   /* the bullet LVGL keeps */
+        call("lv_obj_delete", 1, pw);
+        assert(s_charged == base);
+
+        /* A call that brings no text needs no room, and a character the room for its own bytes. */
+        int32_t ta3 = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_text", 2, ta3, 46000);
+        s_budget = s_charged;
+        call("lv_textarea_set_cursor_pos", 2, ta3, 0);
+        expect_ok();
+        call("lv_textarea_add_char", 2, ta3, 'x');
+        expect_trap("past the app's memory budget");
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_char", 2, ta3, 'y');
+        expect_ok();
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_text", 2, ta3, put_str(47200, "z"));
+        expect_ok();
+        call("lv_textarea_set_max_length", 2, ta3, 1);   /* full: text LVGL won't take needs nothing */
+        s_budget = s_charged;
+        call("lv_textarea_add_char", 2, ta3, 'w');
+        call("lv_textarea_add_text", 2, ta3, put_str(47200, "xyz"));
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "A"));
+        call("lv_textarea_set_max_length", 2, ta3, 2);   /* room for one more: only what fits needs room */
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_text", 2, ta3, put_str(47200, "BC"));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ta3)), "AB"));
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_max_length", 2, ta3, 1);
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, ta3, put_str(47200, "BC"));   /* LVGL keeps the B, in the A's room */
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ta3)), "B"));
+        call("lv_textarea_set_max_length", 2, ta3, 0);
+        s_budget = SIZE_MAX;
+        /* The text LVGL's widgets start with is static: dropping it needs nothing, replacing it only the new
+         * text's room, and LVGL's copy to add an option is charged. */
+        int32_t dd5 = (int32_t)call("lv_dropdown_create", 1, ROOT), cb5 = (int32_t)call("lv_checkbox_create", 1, ROOT);
+        s_budget = s_charged;
+        call("lv_dropdown_clear_options", 1, dd5);
+        expect_ok();
+        s_budget = s_charged + 2;
+        call("lv_checkbox_set_text", 2, cb5, put_str(47200, "x"));
+        expect_ok();
+        s_budget = SIZE_MAX;
+        int32_t dd6 = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        size_t before6 = s_charged;
+        call("lv_dropdown_add_option", 3, dd6, put_str(47200, "X"), LV_DROPDOWN_POS_LAST);
+        expect_ok();
+        assert(s_charged - before6 == strlen(lv_dropdown_get_options(muse_apps_ui_obj(dd6))) + 1);
+        call("lv_obj_delete", 1, dd5);
+        call("lv_obj_delete", 1, cb5);
+        call("lv_obj_delete", 1, dd6);
+        int32_t la3 = (int32_t)call("lv_label_create", 1, ROOT);
+        call("lv_label_set_text", 2, la3, put_str(47200, "a"));
+        s_budget = s_charged + 1;
+        call("lv_label_ins_text", 3, la3, LV_LABEL_POS_LAST, put_str(47200, "b"));
+        expect_ok();
+        assert(!strcmp(lv_label_get_text(muse_apps_ui_obj(la3)), "ab"));
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, la3);
+        call("lv_obj_delete", 1, ta3);
+        assert(s_charged == base);
+
+        /* The bullet is one character: a longer one would be kept for each character of the text. A
+         * shorter one needs no room. */
+        int32_t pw2 = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pw2, 1);
+        call("lv_textarea_set_text", 2, pw2, 46000);
+        call("lv_textarea_set_password_bullet", 2, pw2, put_str(47200, "ab"));
+        expect_trap("the bullet is one character");
+        s_budget = s_charged;
+        call("lv_textarea_set_password_bullet", 2, pw2, put_str(47200, "*"));
+        expect_ok();
+        call("lv_textarea_set_password_mode", 2, pw2, 0);
+        call("lv_textarea_set_password_bullet", 2, pw2, put_str(47200, "#"));   /* off: one for another */
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pw2);
+        assert(s_charged == base);
+
+        /* A one-line text area skips line breaks in what it's sent: the character after one takes the room. */
+        int32_t ol = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_one_line", 2, ol, 1);
+        call("lv_textarea_set_max_length", 2, ol, 1);
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "\n\xC3\xA9"));
+        expect_trap("past the app's memory budget");
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ol)), "A"));
+        s_budget = SIZE_MAX;
+        call("lv_textarea_set_text", 2, ol, put_str(47200, "\n\xC3\xA9"));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(ol)), "\xC3\xA9"));
+        call("lv_obj_delete", 1, ol);
+        assert(s_charged == base);
+
+        /* A password LVGL adds to a character at a time (its max length) masks those before each one: the
+         * last shows as itself, beside a bullet for each before it. */
+        int32_t pa = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pa, 1);
+        call("lv_textarea_set_password_bullet", 2, pa, put_str(47200, "\xE2\x80\xA2"));
+        call("lv_textarea_set_password_show_time", 2, pa, 1000);
+        call("lv_textarea_set_max_length", 2, pa, 2);
+        call("lv_textarea_set_placeholder_text", 2, pa, put_str(47200, ""));   /* charged what it holds now */
+        s_budget = s_charged + 11;   /* "a" and the emoji kept (5), shown as a bullet and the emoji (7) */
+        call("lv_textarea_add_text", 2, pa, put_str(47200, "a\xF0\x9F\x98\x80"));
+        expect_trap("past the app's memory budget");
+        s_budget = s_charged + 12;
+        call("lv_textarea_add_text", 2, pa, put_str(47200, "a\xF0\x9F\x98\x80"));
+        expect_ok();
+        assert(s_charged <= s_budget && !strcmp(lv_textarea_get_text(muse_apps_ui_obj(pa)), "a\xF0\x9F\x98\x80"));
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pa);
+        assert(s_charged == base);
+
+        /* What LVGL frees when it masks a password's characters after their show time (its own animation,
+         * no call or event) is room again for other text. */
+        int32_t pm2 = (int32_t)call("lv_textarea_create", 1, ROOT), pl2 = (int32_t)call("lv_label_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pm2, 1);
+        call("lv_textarea_set_password_bullet", 2, pm2, put_str(47200, "*"));
+        call("lv_textarea_set_password_show_time", 2, pm2, 100);
+        char accents[201];
+        for (int i = 0; i < 100; i++) {
+            memcpy(accents + 2 * i, "\xC3\xA9", 2);
+        }
+        accents[200] = '\0';
+        call("lv_textarea_add_text", 2, pm2, put_str(47200, accents));
+        expect_ok();
+        run_lvgl(200);   /* masked: 100 bytes of bullets where 200 showed */
+        assert(strspn(lv_label_get_text(lv_textarea_get_label(muse_apps_ui_obj(pm2))), "*") == 100);
+        s_budget = s_charged;
+        char fifty[51];
+        memset(fifty, 'x', 50);
+        fifty[50] = '\0';
+        call("lv_label_set_text", 2, pl2, put_str(47200, fifty));
+        expect_ok();
+        assert(s_charged <= s_budget);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pm2);
+        call("lv_obj_delete", 1, pl2);
+        assert(s_charged == base);
+
+        /* lv_textarea_add_char inserts all of its bytes when their first character is accepted: two
+         * characters packed into one call need room for both, past a max length of 1 too, as LVGL keeps them. */
+        int32_t pk = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_max_length", 2, pk, 1);
+        call("lv_textarea_set_text", 2, pk, put_str(47200, ""));   /* charged what it holds now */
+        s_budget = s_charged + 1;
+        call("lv_textarea_add_char", 2, pk, 'a' | ('b' << 8));
+        expect_trap("past the app's memory budget");
+        s_budget = s_charged + 2;
+        call("lv_textarea_add_char", 2, pk, 'a' | ('b' << 8));
+        expect_ok();
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(pk)), "ab") && s_charged <= s_budget);
+        call("lv_textarea_add_char", 2, pk, 'c');   /* full: nothing taken, nothing needed */
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pk);
+        assert(s_charged == base);
+
+        /* A cleared dropdown's first option is set alone: it needs room for itself. */
+        int32_t dc = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        call("lv_dropdown_clear_options", 1, dc);
+        s_budget = s_charged + 2;   /* "x" and its end */
+        call("lv_dropdown_add_option", 3, dc, put_str(47200, "x"), LV_DROPDOWN_POS_LAST);
+        expect_ok();
+        assert(!strcmp(lv_dropdown_get_options(muse_apps_ui_obj(dc)), "x") && s_charged <= s_budget);
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, dc);
+        assert(s_charged == base);
+
+        /* A password's new text needs room for all of it, however little shows: LVGL keeps a copy of all it's
+         * given. */
+        int32_t pw3 = (int32_t)call("lv_textarea_create", 1, ROOT);
+        call("lv_textarea_set_password_mode", 2, pw3, 1);
+        call("lv_textarea_set_max_length", 2, pw3, 1);
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "A"));
+        s_budget = s_charged;
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "AB"));
+        expect_trap("past the app's memory budget");
+        assert(!strcmp(lv_textarea_get_text(muse_apps_ui_obj(pw3)), "A"));
+        call("lv_textarea_set_text", 2, pw3, put_str(47200, "B"));   /* as long: in the A's room */
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, pw3);
+        assert(s_charged == base);
+
+        /* A dropdown keeps its options once: the list it opens shows them as they are, never options
+         * LVGL freed. */
+        int32_t dd = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        call("lv_dropdown_set_options", 2, dd, 46000);
+        call("lv_dropdown_open", 1, dd);
+        call("lv_dropdown_set_options", 2, dd, put_str(47600, "c\nd"));
+        lv_obj_t *list = lv_dropdown_get_list(muse_apps_ui_obj(dd));
+        assert(!strcmp(lv_label_get_text(lv_obj_get_child(list, 0)), "c\nd"));
+        lv_refr_now(NULL);
+        assert(s_charged - base == 4);
+        call("lv_dropdown_set_options", 2, dd, 46000);
+        assert(s_charged - base == 1001);
+        call("lv_dropdown_clear_options", 1, dd);   /* none left: the list closes */
+        assert(!lv_dropdown_is_open(muse_apps_ui_obj(dd)));
+        call("lv_obj_delete", 1, dd);
+        assert(s_charged == base);
+
+        /* Its options grow to 4096 bytes with the newline each new one brings. */
+        int32_t dd2 = (int32_t)call("lv_dropdown_create", 1, ROOT);
+        memset(s_mem + 57000, 'o', 4094);
+        s_mem[61094] = '\0';
+        call("lv_dropdown_set_options", 2, dd2, 57000);
+        call("lv_dropdown_add_option", 3, dd2, put_str(47700, "z"), -1);
+        expect_ok();
+        assert(strlen(lv_dropdown_get_options(muse_apps_ui_obj(dd2))) == 4096);
+        call("lv_dropdown_add_option", 3, dd2, 47700, -1);
+        expect_trap("past 4096 bytes of text");
+        call("lv_dropdown_clear_options", 1, dd2);   /* the first option comes without one */
+        call("lv_dropdown_add_option", 3, dd2, 52300, -1);
+        expect_ok();
+        assert(strlen(lv_dropdown_get_options(muse_apps_ui_obj(dd2))) == 4096);
+        call("lv_obj_delete", 1, dd2);
+        assert(s_charged == base);
+
+        /* An infinite roller keeps its options three times or more, as many as LVGL makes: the same
+         * again needs no room. */
+        int32_t ro = (int32_t)call("lv_roller_create", 1, ROOT);
+        put_str(47300, "one\ntwo\nthree");
+        call("lv_roller_set_options", 3, ro, 47300, LV_ROLLER_MODE_INFINITE);
+        expect_ok();
+        assert(s_charged - base >= 3 * 14);
+        s_budget = s_charged;
+        call("lv_roller_set_options", 3, ro, 47300, LV_ROLLER_MODE_INFINITE);
+        expect_ok();
+        s_budget = SIZE_MAX;
+        call("lv_obj_delete", 1, ro);
+        assert(s_charged == base);
+
+        /* It lays them out by an option's height, which a letter space of minus the line makes 0. */
+        int32_t ro2 = (int32_t)call("lv_roller_create", 1, ROOT);
+        int32_t line = lv_font_get_line_height(lv_obj_get_style_text_font(muse_apps_ui_obj(ro2), LV_PART_MAIN));
+        call("lv_obj_set_style_text_letter_space", 3, ro2, -line, 0);
+        call("lv_roller_set_options", 3, ro2, put_str(47300, "one\ntwo\nthree"), LV_ROLLER_MODE_INFINITE);
+        expect_trap("an infinite roller's options need a height");
+        call("lv_roller_set_options", 3, ro2, 47300, 2);   /* LVGL takes any mode but NORMAL as INFINITE */
+        expect_trap("argument 3 is 2, not 0 to 1");
+        call("lv_obj_delete", 1, ro2);
+        assert(s_charged == base);
+
+        /* A table's cells, given back when its rows go. */
+        int32_t tb = (int32_t)call("lv_table_create", 1, ROOT);
+        for (int r = 0; r < 4; r++) {
+            call("lv_table_set_cell_value", 4, tb, r, 0, 46000);
+        }
+        size_t four = s_charged - base;
+        assert(four >= 4 * 1001);
+        s_budget = s_charged;   /* no room left: fewer rows still go, more don't come */
+        call("lv_table_set_row_count", 2, tb, 1);
+        expect_ok();
+        assert(s_charged - base <= four - 3 * 1001);
+        s_budget = s_charged;
+        call("lv_table_set_row_count", 2, tb, 2);
+        expect_trap("past the app's memory budget");
+        s_budget = SIZE_MAX;
+        call("lv_table_set_cell_value", 4, tb, 0, 0, put_str(47400, "x"));
+        assert(s_charged - base < 64);
+        call("lv_obj_delete", 1, tb);
+        assert(s_charged == base);
+
+        /* Text grows to 4096 bytes, not past. */
+        int32_t ta2 = (int32_t)call("lv_textarea_create", 1, ROOT);
+        memset(s_mem + 48000, 'g', 3000);
+        s_mem[51000] = '\0';
+        memset(s_mem + 51100, 'h', 1095);
+        s_mem[52195] = '\0';
+        call("lv_textarea_add_text", 2, ta2, 48000);
+        call("lv_textarea_add_text", 2, ta2, 51100);
+        call("lv_textarea_add_char", 2, ta2, 'x');
+        expect_ok();
+        assert(strlen(lv_textarea_get_text(muse_apps_ui_obj(ta2))) == 4096);
+        call("lv_textarea_add_char", 2, ta2, 'x');
+        expect_trap("past 4096 bytes of text");
+        call("lv_obj_delete", 1, ta2);
+        assert(s_charged == base);
+    }
+
     /* ---- lvgl.capabilities.json, as app.api serves it ---- */
     const muse_apps_lvgl_file_t kit[] = {{"lv_conf.h", "#define \"X\"\n\t"}};
     size_t need = muse_apps_lvgl_doc(NULL, 0, kit, 1);
@@ -1569,6 +2278,8 @@ int main(void)
     call("lv_style_set_text_color", 2, 5000, 5100);
     expect_trap("isn't a style lv_style_init set up");
 
+    /* The app's LVGL callbacks run without LVGL's lock: LVGL draws and takes input meanwhile. */
+    assert(s_cb_calls > 0 && !s_cb_locked);
     printf("apps lvgl: %d functions, all checks passed\n", MUSE_LVGL_COUNT);
     return 0;
 }

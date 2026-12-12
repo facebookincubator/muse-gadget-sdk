@@ -570,7 +570,7 @@ Sets a style property for one part and state: ui_style(slider, PART_INDICATOR, P
 
 - `selector`: A PART_ plus STATE_ bits.
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiii)i`
 
 #### `ui_style_create`
@@ -593,7 +593,7 @@ int32_t ui_style_set(int32_t style, int32_t prop, int32_t value);
 Sets a property in a shared style. Objects using it update.
 
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 #### `ui_style_add`
@@ -605,7 +605,7 @@ int32_t ui_style_add(int32_t obj, int32_t style, int32_t selector);
 Gives an object a shared style. With the selectors ui_style has set on it, 32 per object (limits.styles_per_object). Properties set on the object itself still win.
 
 - `selector`: A PART_ plus STATE_ bits.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 ### Animation
@@ -622,7 +622,7 @@ Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for
 
 - `prop`: A property that isn't text.
 - `easing`: An EASE_ plus ANIM_ flags.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiiii)i`
 
 #### `ui_animate_stop`
@@ -1118,12 +1118,12 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_BG_GRAD_COLOR` | rgb | style | rw | The gradient's end colour. |
 | `P_BG_GRAD_DIR` | grad_dir | style | rw |  |
 | `P_BORDER_COLOR` | rgb | style | rw |  |
-| `P_BORDER_WIDTH` | int | style | rw |  |
+| `P_BORDER_WIDTH` | int | style | rw | Not negative. |
 | `P_BORDER_OPA` | opa | style | rw |  |
 | `P_BORDER_SIDE` | border_side | style | rw |  |
 | `P_OUTLINE_COLOR` | rgb | style | rw |  |
-| `P_OUTLINE_WIDTH` | int | style | rw |  |
-| `P_OUTLINE_PAD` | int | style | rw | Gap between the object and its outline. |
+| `P_OUTLINE_WIDTH` | int | style | rw | Not negative. |
+| `P_OUTLINE_PAD` | int | style | rw | Gap between the object and its outline. Not negative. |
 | `P_SHADOW_COLOR` | rgb | style | rw |  |
 | `P_SHADOW_WIDTH` | int | style | rw | Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. |
 | `P_SHADOW_OPA` | opa | style | rw |  |
@@ -1131,13 +1131,13 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_SHADOW_OFFSET_Y` | int | style | rw | -64 to 64. |
 | `P_SHADOW_SPREAD` | int | style | rw | 0 to 64. |
 | `P_RADIUS` | int | style | rw | Corner radius, 0 to 64; RADIUS_CIRCLE for round. |
-| `P_PAD_ALL` | int | style | w | Sets the four paddings. |
-| `P_PAD_LEFT` | int | style | rw |  |
-| `P_PAD_RIGHT` | int | style | rw |  |
-| `P_PAD_TOP` | int | style | rw |  |
-| `P_PAD_BOTTOM` | int | style | rw |  |
-| `P_PAD_ROW` | int | style | rw | Gap between rows of a layout. |
-| `P_PAD_COLUMN` | int | style | rw | Gap between columns of a layout. |
+| `P_PAD_ALL` | int | style | w | Sets the four paddings. Not negative. |
+| `P_PAD_LEFT` | int | style | rw | Not negative. |
+| `P_PAD_RIGHT` | int | style | rw | Not negative. |
+| `P_PAD_TOP` | int | style | rw | Not negative. |
+| `P_PAD_BOTTOM` | int | style | rw | Not negative. |
+| `P_PAD_ROW` | int | style | rw | Gap between rows of a layout. Not negative. |
+| `P_PAD_COLUMN` | int | style | rw | Gap between columns of a layout. Not negative. |
 | `P_TEXT_COLOR` | rgb | style | rw |  |
 | `P_TEXT_OPA` | opa | style | rw |  |
 | `P_TEXT_FONT` | font | style | rw |  |
@@ -1146,13 +1146,13 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_TEXT_LINE_SPACE` | int | style | rw | Not negative. |
 | `P_TEXT_DECOR` | text_decor | style | rw |  |
 | `P_LINE_COLOR` | rgb | style | rw |  |
-| `P_LINE_WIDTH` | int | style | rw |  |
+| `P_LINE_WIDTH` | int | style | rw | Not negative. |
 | `P_LINE_OPA` | opa | style | rw |  |
 | `P_LINE_ROUNDED` | bool | style | rw |  |
 | `P_LINE_DASH_WIDTH` | int | style | rw | 0 to 64. |
 | `P_LINE_DASH_GAP` | int | style | rw | 0 to 64. |
 | `P_ARC_COLOR` | rgb | style | rw |  |
-| `P_ARC_WIDTH` | int | style | rw |  |
+| `P_ARC_WIDTH` | int | style | rw | Not negative. |
 | `P_ARC_OPA` | opa | style | rw |  |
 | `P_ARC_ROUNDED` | bool | style | rw |  |
 | `P_IMAGE_OPA` | opa | style | rw |  |
@@ -1167,7 +1167,7 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_TRANSLATE_Y` | coord | style | rw |  |
 | `P_LENGTH` | int | style | rw | A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). |
 | `P_CLIP_CORNER` | bool | style | rw | Clips children to the rounded corners. |
-| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. |
+| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. |
 | `P_TEXT` | text | label, checkbox, textarea, dropdown | rw | The text. On a dropdown, fixed text to show in place of the selected option. |
 | `P_LONG_MODE` | long_mode | label | rw |  |
 | `P_VALUE` | int | arc, bar, slider | rw |  |

@@ -73,8 +73,24 @@ static bool config_get_str(const char *key, char *out, size_t cap) {
     snprintf(out, cap, "%s", v);
     return v[0] != '\0';
 }
-static bool config_erase_key(const char *key) { (void)key; return true; }
+/* The setup's mark to forget the last owner's clips: erased while its journal was still open. */
+static bool clips_mark_erased_open, wipe_mark_erased_open;
+static bool config_erase_key(const char *key) {
+    if (!strcmp(key, "mg_q_forget") && journal_open) clips_mark_erased_open = true;
+    if (!strcmp(key, "owner_wipe") && journal_open) wipe_mark_erased_open = true;
+    return true;
+}
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's mark, erased by a failed setup */
+/* A network the setup saved on trial (app.c's s_setup_wifi_out): its revert owed by the failure, with the journal
+ * still open. */
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static int owes;
+static bool owed_with_journal_open, owe_fails;
+static __attribute__((unused)) bool wifi_known_trial_owe_revert(void) {
+    owes++;
+    owed_with_journal_open = journal_open && !rolled_back;
+    return !owe_fails;
+}
 static bool config_reprovision_open(void) { return journal_open; }
 static bool config_reprovision_rollback(void) {
     if (rollback_fails) return false;   /* e.g. NVS too full to put a key back */
@@ -144,6 +160,8 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
+    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = wipe_mark_erased_open = false;
+    owes = 0;
     owner_wipes = passcode_forgets = owner_links = restarts = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
@@ -164,6 +182,25 @@ int main(void) {
         assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
         assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0 && restarts == 0);   /* the owner keeps it */
+        assert(owes == 0);   /* no network saved on trial: nothing owed */
+        /* Its mark to forget the last owner's clips goes before the journal does: a power cut after the rollback
+         * never leaves it for boot to erase the clips of the owner who keeps the gadget. */
+        assert(clips_mark_erased_open);
+        /* So does an owner change's mark (it would wipe that owner at the next boot). */
+        assert(wipe_mark_erased_open);
+        /* One that saved its network on trial owes its revert first, the journal still open: a power cut before
+         * the network is put back still reverts it at boot. */
+        new_setup_live();
+        journal_open = true;
+        s_setup_wifi_out = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(owes == 1 && owed_with_journal_open && s_setup_wifi_owed_now && rolled_back);
+        /* ...and one it couldn't owe says so (the put-back clears none). */
+        new_setup_live();
+        journal_open = true;
+        s_setup_wifi_out = owe_fails = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(owes == 1 && !s_setup_wifi_owed_now);
         /* A re-setup whose old setup can't be put back: the gadget ends up with no owner, so the last one's things
          * go as at any unpair, the wipe recorded before the pairing's erase. */
         new_setup_live();
@@ -181,11 +218,14 @@ int main(void) {
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
 #endif
-        /* A first setup: wiped, and the defaults in RAM. */
+        /* A first setup: wiped, and the defaults in RAM; no journal, nothing owed (a setup never finished reverts
+         * at boot by itself). */
         new_setup_live();
         journal_open = false;
+        s_setup_wifi_out = true;
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
+        assert(owes == 0);
         /* The phone hears the reason the caller passed, never an earlier join's. */
         assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, VM_API_DEFAULT_BASE_URL) && !strcmp(s_noise_host, NOISE_DEFAULT_HOST));

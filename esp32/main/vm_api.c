@@ -38,6 +38,7 @@ static char s_api_base[256] = VM_API_DEFAULT_BASE_URL;
 // When the API was last asked, and last answered (vm_api_last_answer_us()).
 static _Atomic int64_t s_last_request_us;
 static _Atomic int64_t s_last_answer_us;
+static void (*s_answer_hook)(void);   // vm_api_on_answer()
 static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
 #define MINT_TOKEN_PATH "/device_token/mint"
@@ -71,6 +72,7 @@ typedef struct {
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
+    bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
 
 // Days from 1970-01-01 to y-m-d (proleptic Gregorian; Howard Hinnant's
@@ -156,6 +158,10 @@ int64_t vm_api_last_answer_us(void) {
     return atomic_load(&s_last_answer_us);
 }
 
+void vm_api_on_answer(void (*hook)(void)) {
+    s_answer_hook = hook;
+}
+
 int64_t vm_api_last_request_us(void) {
     return atomic_load(&s_last_request_us);
 }
@@ -185,6 +191,13 @@ unsigned vm_api_parse_retry_after(const char *s) {
 
 static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
+    // As the status comes in, over the connection that brought it (one that
+    // drops before the body, or a link taking over, changes nothing of that).
+    if (evt->event_id == HTTP_EVENT_ON_STATUS_CODE && r && r->https) {
+        void (*hook)(void) = s_answer_hook;
+        if (hook) hook();
+        return ESP_OK;
+    }
     if (evt->event_id == HTTP_EVENT_REDIRECT && r) {
         r->redirected = true;
         return ESP_OK;
@@ -249,6 +262,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
     *resp = (resp_buf_t){0};
     *status_out = 0;
+    resp->https = strncasecmp(url, "https://", 8) == 0;   // a redirect followed stays within the origin
 
     esp_http_client_config_t cfg = {
         .url = url,

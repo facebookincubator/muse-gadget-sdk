@@ -462,6 +462,11 @@ static void ui_set_wifi(const char *ssid) { (void)ssid; }
 // The network's kind and the trial: their own tests (test_link_open_wifi_setup, test_link_wifi_known).
 #define WIFI_KNOWN_SSID_MAX 32
 static wifi_known_auth_t wifi_mgr_network_auth(const char *ssid) { (void)ssid; return WIFI_KNOWN_AUTH_OPEN; }
+static wifi_known_auth_t joined_kind(const char *ssid, wifi_known_auth_t kind) { (void)ssid; return kind; }
+static wifi_known_auth_t owe_kept(wifi_known_auth_t saved, wifi_known_auth_t heard) {   // app.c's
+    return saved == WIFI_KNOWN_AUTH_OWE && heard == WIFI_KNOWN_AUTH_OPEN ? WIFI_KNOWN_AUTH_OWE : heard;
+}
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) { (void)ssid; (void)with_password; return WIFI_KNOWN_AUTH_UNKNOWN; }
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid; *found = false; *auth = WIFI_KNOWN_AUTH_UNKNOWN; return true;
 }
@@ -469,6 +474,11 @@ int64_t vm_api_last_request_us(void) { return 0; }
 static bool wifi_mgr_joins(wifi_known_auth_t auth) { return auth != WIFI_KNOWN_AUTH_UNKNOWN && auth != WIFI_KNOWN_AUTH_UNSUPPORTED; }
 static bool wifi_known_trial_ssid(char *ssid, size_t cap) { (void)ssid; (void)cap; return false; }
 static bool wifi_known_trial_rename(const char *ssid) { (void)ssid; return true; }
+static bool wifi_known_trial_revert_owed(void) { return false; }
+static bool s_trial_revert_due;   // app.c's: a cut-short re-setup's revert boot couldn't owe
+static bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;   // app.c's: a setup's network out on trial
+static bool wifi_known_trial_owe_clear(void) { return true; }
+static bool wifi_known_trial_revert(void) { return true; }
 int64_t vm_api_last_answer_us(void) { return 0; }
 static void wifi_mgr_disconnect(void) {}
 static atomic_bool s_link_wifi_left;

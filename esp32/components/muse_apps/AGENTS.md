@@ -82,7 +82,9 @@ The component's files:
   `muse_apps_lvgl_draw.c` (charts, grids, images, canvases): LVGL's own
   functions, the `lvgl` module, on `muse_apps_ui.c`'s object table
   ([sdk/LVGL.md](sdk/LVGL.md) says how they work),
-  `muse_apps_canvas.c` (`cv_*`), `muse_apps_chat.c` (`chat_*`),
+  `muse_apps_canvas.c` (`cv_*`), `muse_apps_text.c` (the text LVGL keeps
+  for objects of both APIs, charged to the budget; whole UTF-8 characters),
+  `muse_apps_chat.c` (`chat_*`),
   `muse_apps_files.c` (`file_read`, `state_*`) and `muse_apps_dev.c` (`dev_*`).
 - `muse_apps_store.c`: separate task that downloads, installs, removes and
   reads installed apps and does every flash write; `muse_apps_catalog.c`
@@ -174,7 +176,8 @@ imports and signatures against `api.capabilities.json`, exports and the manifest
 Each app's PSRAM budget is set at start: free PSRAM minus a 1 MB reserve for
 the gadget, capped at 2 MB, refusing below 1 MB (`budget_now()`). It covers
 WAMR code, linear memory and stack, module allocations (`muse_apps_alloc`)
-and charges for LVGL objects (`muse_apps_charge`). `device.guide` and
+and charges for LVGL objects and the text LVGL keeps for them
+(`muse_apps_charge`, `muse_apps_text.c`). `device.guide` and
 `app.status` report `budget_kb`; apps read `sys_info(INFO_MEM_BUDGET)`.
 All allocations go when the app stops. Queues, task stacks, the import
 table and log stay in PSRAM: internal RAM is needed by Wi-Fi, Noise and
@@ -327,7 +330,9 @@ python3 -m unittest tests.test_wasm_apps tests.test_app_api \
 ```
 
 `muse_apps_lvgl.c` runs against real LVGL in the simulator's
-`muse_apps_lvgl` ctest (`simulator/tests/apps_lvgl_harness.c`).
+`muse_apps_lvgl` ctest (`simulator/tests/apps_lvgl_harness.c`), and
+`muse_apps_ui.c` with `muse_apps_text.c` in its `muse_apps_ui_text` ctest
+(`simulator/tests/apps_ui_text_harness.c`).
 `tests.test_apps_lvgl` needs the pinned LVGL: a configured Muse build's
 `managed_components/lvgl__lvgl`, or `GADGET_LVGL`.
 

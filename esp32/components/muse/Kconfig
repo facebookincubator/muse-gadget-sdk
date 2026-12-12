@@ -46,7 +46,7 @@ menu "Muse"
 
     config MUSE_PIXEL_AVATAR
         bool "Data-only pixel-art personal avatars (experimental)"
-        depends on MUSE_AVATAR_SYNC
+        depends on MUSE_AVATAR_SYNC || MUSE_AVATAR_FACE
         default n
         help
             Adds a reusable local indexed-sprite renderer and USB asset-pack
@@ -55,6 +55,8 @@ menu "Muse"
             assumptions. No camera, live voice or public listener is enabled.
             A matching saved pixel pack restores offline independently of the
             cloud session. Requires a writable files volume for installation.
+            Without avatar sync, the avatar face's stored picture is the
+            pack's source and the Watch face's Pixel choice shows the pack.
 
     config MUSE_AVATAR_ANIMATIONS
         bool "Experimental phone-avatar clip playback"
@@ -87,7 +89,7 @@ menu "Muse"
     # The component manager resolves manifests before all managed Kconfigs.
     config MUSE_AVATAR_DEPS
         string
-        default "y" if MUSE_AVATAR_SYNC
+        default "y" if MUSE_AVATAR_SYNC || MUSE_PIXEL_AVATAR
         default "n"
 
     config MUSE_LATEST_REPLY

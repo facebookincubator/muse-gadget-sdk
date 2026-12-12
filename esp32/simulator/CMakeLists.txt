@@ -483,7 +483,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     # the right functions reached, bad calls trapped.
     add_executable(muse_apps_lvgl_test tests/apps_lvgl_harness.c
         "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_lvgl_cb.c"
-        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_lvgl_draw.c")
+        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_lvgl_draw.c"
+        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_text.c")
     target_include_directories(muse_apps_lvgl_test BEFORE PRIVATE tests/apps_lvgl_fakes)
     target_include_directories(muse_apps_lvgl_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/compat"
@@ -500,6 +501,30 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SANITIZERS)
         target_compile_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(muse_apps_lvgl_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    # ui_* text (components/muse_apps/muse_apps_ui.c) against this LVGL: whole
+    # UTF-8 characters, and what LVGL keeps charged to the app's budget.
+    add_executable(muse_apps_ui_text_test tests/apps_ui_text_harness.c
+        "${MUSE_COMPONENT_DIR}/../muse_apps/muse_apps_text.c")
+    target_include_directories(muse_apps_ui_text_test BEFORE PRIVATE tests/apps_ui_fakes tests/apps_lvgl_fakes)
+    target_include_directories(muse_apps_ui_text_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/compat"
+        "${MUSE_COMPONENT_DIR}"
+        "${MUSE_COMPONENT_DIR}/../muse_apps"
+        "${MUSE_COMPONENT_DIR}/../capabilities_registry/include")
+    target_link_libraries(muse_apps_ui_text_test PRIVATE ${MUSE_SIM_LVGL_TARGET} ${MUSE_SIM_SDL_TARGET}
+                          Threads::Threads m)
+    # The simulator's LVGL has no PNG or JPEG decoder: muse_apps_ui.c's decode leaves its inputs unused.
+    target_compile_options(muse_apps_ui_text_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
+                           -Wno-unused-function)
+    add_test(NAME muse_apps_ui_text COMMAND muse_apps_ui_text_test)
+    set_tests_properties(muse_apps_ui_text PROPERTIES TIMEOUT 60)
+    if(APPLE)
+        target_link_libraries(muse_apps_ui_text_test PRIVATE ${MUSE_SIM_IOKIT_FRAMEWORK})
+    endif()
+    if(MUSE_SIM_SANITIZERS)
+        target_compile_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(muse_apps_ui_text_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     # A draw buffer is never smaller than its header says (LVGL 9.6's
     # lv_draw_buf.c, cmake/lvgl_draw_buf_fix.cmake). Worth the sanitizers:

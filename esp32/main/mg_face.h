@@ -21,21 +21,35 @@
  * app code, no new mgcommands.
  *
  * - The gadget only reads workspace/devices/<node_id>/face.jpg; whoever puts
- *   a picture there calls face.set. It never asks Muse to make one.
+ *   a picture there calls face.set. It never asks Muse to make one. While
+ *   there's none (404), the Muse's own avatar stands in: GET
+ *   /api/gadget/identity on the Gadget API, then its still (a JPEG
+ *   rendition about the panel's size) in ranges, stored as the face with
+ *   its source in the same record (face_rec_t.source); a face.jpg replaces
+ *   it at the next look.
  * - The gadget looks once at boot, at the face's selection, at setup (its
- *   restart) and on face.set, never per open or on a timer; a failed look
- *   again 30 s doubling to 5 min, at the session's next open (mg_face_core.h,
- *   face_sched_t). Each look is GET Range bytes=0-0 for the size and ETag, then
- *   ranges within the session's frame bound with If-Range. Unchanged: nothing
- *   read.
+ *   restart) and on face.set, and, only while there's no face.jpg (no
+ *   picture, or the Muse's avatar standing in), once per session open
+ *   (none while a look is owed already): a probe of face.jpg, the identity
+ *   and a probe of the avatar's copy, on a session that's open anyway; that
+ *   look never holds the session. Never on a timer. A failed look (no
+ *   answer, a server error, a broken read or store) again 30 s doubling to
+ *   5 min, at the session's next open (mg_face_core.h, face_sched_t); a
+ *   failure past face.jpg never holds the session for its retry. An answer
+ *   (none, unchanged, stored, refused) is done. Each look is GET Range bytes=0-0 for the size and
+ *   ETag, then ranges within the session's frame bound (face.jpg's with
+ *   If-Range; the avatar's each checked against the first ETag).
+ *   Unchanged: nothing read.
  * - Only a baseline JPEG that decodes whole is stored (NVS namespace
  *   CONFIG_STORE_FACE_NS, one record), the old one kept until then; PNG and
  *   WebP are refused. The first picture stored picks the avatar face once;
  *   a face the user picked is never changed. A damaged record is erased once
  *   the boot is healthy (recovery tiers and SAFE never read it).
  * - The Muse's name (GET /identity) labels the face, "My Muse" until known.
- * - Privacy: nothing of the picture or the name is ever sent or logged (the
- *   slot, size and an ETag tag only). Both are erased with the pairing:
+ * - Privacy: nothing of the picture or the name is ever sent over the air or
+ *   logged (the slot, size and an ETag tag only); only pixel.image, asked at
+ *   the USB console, sends the picture to the computer on the cable (the
+ *   pixel pack, below). Both are erased with the pairing:
  *   Forget, Reset pairing, every Link setup, a setup reset, a factory reset
  *   (config_store.c's clears and app.c's passcode_forget()).
  *
@@ -48,9 +62,19 @@
  *
  * - Memory: no internal RAM while idle or in a call:
  *   the state, the semaphores, the picture and every buffer in PSRAM; the
- *   worker task (an internal stack: NVS writes) only while there's work,
- *   started by mg_face_tick() and deleted once nothing is due, never during
- *   a call or a video stream.
+ *   worker task only while there's work, started by mg_face_tick() and
+ *   deleted once nothing is due, never during a call or a video stream. Its
+ *   stack is internal (NVS writes), or PSRAM where flash writes keep the
+ *   cache on (CONFIG_MUSE_STACKS_IN_PSRAM: made once and kept; then only the
+ *   control block is internal, freed when mg_face_tick() deletes the
+ *   finished run, and the worker starts with the largest internal block at
+ *   its size plus 8 KB of headroom).
+ *
+ * - The pixel pack (CONFIG_MUSE_PIXEL_AVATAR without avatar sync): the stored
+ *   picture is the pack's source. Its digest keys the pack, and pixel.image
+ *   sends the picture over USB when asked at the console
+ *   (tools/muse/pixel_avatar.py); the Watch face's Pixel choice shows an
+ *   installed pack in place of Pixel Muse.
  *
  * Console: face? (state, internal RAM and the worker's last run),
  * face.check, face.pick=avatar|pixel, face.size=large|small,
@@ -83,7 +107,7 @@ void mg_face_start(void);
  * due. Never blocks. */
 void mg_face_tick(void);
 /* The pairing went: the picture, the name and the pick are erased now. */
-bool mg_face_forget(const char *why);   /* false: the record's erase failed (config_erase_face) */
+bool mg_face_forget(const char *why);   /* false: the record's erase failed, or an export of it didn't stop in 1 s */
 /* face.set {path, byte_len, etag?}: an asynchronous result once read. */
 cJSON *mg_face_command(cJSON *params, const char *request_id, noise_ctrl_session_generation_t generation);
 /* workspace/devices/<node_id>/face.jpg, for the command's description. */
@@ -100,6 +124,20 @@ void mg_face_size_set(bool small);
 void mg_face_label(char *out, size_t cap);
 /* face?, face.check, face.pick=, face.size=, face.erase. */
 bool mg_face_console(const char *line);
+#if CONFIG_MUSE_PIXEL_AVATAR && !CONFIG_MUSE_AVATAR_SYNC
+/* The stored picture for the pixel pack's export: RGB565 at the panel's size
+ * (PSRAM, the caller frees it) and its source key. NULL: none. */
+uint16_t *mg_face_pixel_picture(int *w, int *h, uint8_t key[32]);
+/* Publishes the stored picture's key again (muse_pixel_avatar_identity), for
+ * the pixel backend once an owner change forgot it (a token rotation):
+ * MG_FACE_PIXEL_KEY, published; MG_FACE_PIXEL_NONE, no stored face (or a
+ * damaged record); MG_FACE_PIXEL_RETRY, the record couldn't be read or hashed
+ * now, or a store or Forget came meanwhile (ask again later). */
+#define MG_FACE_PIXEL_KEY   0
+#define MG_FACE_PIXEL_NONE  1
+#define MG_FACE_PIXEL_RETRY 2
+int mg_face_pixel_identity(void);
+#endif
 #else
 static inline void mg_face_start(void) {}
 static inline void mg_face_tick(void) {}

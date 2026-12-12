@@ -258,6 +258,12 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
             return response.err;   // ESP-IDF keeps the previous status
         }
         client->status = response.status;
+        if (client->config.event_handler) {   // as ESP-IDF does once the status line is parsed
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_STATUS_CODE, .user_data = client->config.user_data, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "status handler failed");
+        }
 
         if (response.date && client->config.event_handler) {
             esp_http_client_event_t event = {
@@ -921,6 +927,29 @@ static void test_fetch_vms_retries_transient_failures_and_resets_response(void) 
     vm_list_free(vms, count);
 }
 
+// Each answer from the API is reported as its status comes in (the hook,
+// vm_api_on_answer()): one whose body is then cut short included, none for a
+// request that got no answer.
+static int g_answers;
+static void count_answer(void) { g_answers++; }
+static void test_answers_are_reported_as_their_status_comes_in(void) {
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    vm_api_on_answer(count_answer);
+    g_answers = 0;
+    fake_queue_response(500, "{\"error\":\"server\"}");
+    fake_queue_error(ESP_FAIL, 400);   // its body cut short
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_answers == 3, "answers reported=%d", g_answers);
+    vm_list_free(vms, count);
+    fake_reset();
+    g_answers = 0;
+    for (int i = 0; i < 4; i++) fake_queue_connect_failure();   // every attempt
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count < 0 && g_answers == 0, "no answer, none reported=%d", g_answers);
+    vm_api_on_answer(NULL);
+}
+
 static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_info_t vms[VM_API_MAX_VMS] = {0};
     fake_queue_response(408, "");
@@ -1406,6 +1435,7 @@ static void test_find_helpers_handle_empty_inputs(void) {
 
 int main(void) {
     RUN_TEST(test_mint_success_uses_headers_and_escaped_body);
+    RUN_TEST(test_answers_are_reported_as_their_status_comes_in);
     RUN_TEST(test_mint_bad_inputs_do_not_send_http);
     RUN_TEST(test_oversized_authorization_does_not_send_http);
     RUN_TEST(test_authorization_limit_is_unchanged);

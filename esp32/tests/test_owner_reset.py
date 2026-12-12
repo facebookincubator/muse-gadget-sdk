@@ -32,7 +32,7 @@ class OwnerResetTest(unittest.TestCase):
                         boot.index("wifi_known_init()"))
         # Before a gadget's re-provisioning journal could restore what it erases.
         self.assertLess(boot.index("config_resume_owner_reset()"),
-                        boot.index("config_reprovision_recover()"))
+                        boot.index("recover_cut_resetup(&rolled_back)"))
         self.assertNotIn("abort()", boot)
         self.assertNotIn("esp_restart()", boot)
         with tempfile.TemporaryDirectory() as tmp:

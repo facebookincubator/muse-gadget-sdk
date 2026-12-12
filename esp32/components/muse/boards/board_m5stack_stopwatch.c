@@ -104,6 +104,7 @@ static const char *TAG = "board";
 #define LCD_D1 GPIO_NUM_42
 #define LCD_D2 GPIO_NUM_46
 #define LCD_D3 GPIO_NUM_45
+#define LCD_PCLK_HZ (80 * 1000 * 1000)   /* QSPI write clock on the StopWatch (M5GFX's) */
 #define LCD_TE GPIO_NUM_38          /* OLED_TE (M5's StopWatch pin map: G38) */
 #define DRAW_BUF_LINES 118         /* four bands to the screen (muse_lcd_bands.h) */
 #define LCD_CHUNK_BYTES (LCD_RES * 8 * 2)
@@ -846,7 +847,9 @@ static esp_err_t init(void)
  * in panel_setup(), once the panel's memory is black. */
 static const co5300_lcd_init_cmd_t s_lcd_init[] = {
     { 0x11, NULL, 0, 150 },                     /* sleep out */
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH
     { 0x35, (uint8_t[]){ 0x00 }, 1, 0 },        /* tearing effect on, V-blank only: OLED_TE on G38 */
+#endif
     { 0xC4, (uint8_t[]){ 0x80 }, 1, 0 },
     { 0x53, (uint8_t[]){ 0x20 }, 1, 0 },        /* brightness control on */
 };
@@ -921,7 +924,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
         return NULL;
     }
-    const esp_lcd_panel_io_spi_config_t io_cfg = CO5300_PANEL_IO_QSPI_CONFIG(LCD_CS, NULL, NULL);
+    esp_lcd_panel_io_spi_config_t io_cfg = CO5300_PANEL_IO_QSPI_CONFIG(LCD_CS, NULL, NULL);
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH
+    /* M5GFX's StopWatch spec writes the panel at 80 MHz (board_detect, specs::stopwatch bus_freq_write), not the
+     * driver's 40: a whole call video frame then goes out well inside a refresh. */
+    io_cfg.pclk_hz = LCD_PCLK_HZ;
+#endif
     if (esp_lcd_new_panel_io_spi(LCD_HOST, &io_cfg, &s_io) != ESP_OK) {
         return NULL;
     }
@@ -965,10 +973,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
         return NULL;
     }
     lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL);
-    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on the
-     * Waveshare 1.75C: the scan starts ~0.24 ms before TE's falling edge). */
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH   /* (the TriviaPOD's pin map isn't published) */
+    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on another
+     * board: the scan starts ~0.24 ms before TE's falling edge, 300 us used with margin). */
     muse_lcd_bands_set_te_phase(300, "the 1.75-inch 466x466 CO5300");
     muse_lcd_bands_set_te(LCD_TE);
+#endif
 
     tp_reset();
     *touch = lv_indev_create();

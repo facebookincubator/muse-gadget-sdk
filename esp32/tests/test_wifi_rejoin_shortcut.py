@@ -51,7 +51,7 @@ HARNESS = r'''
 enum { APP_WIFI_JOINED, APP_WIFI_NOT_NEARBY, APP_WIFI_FAILED, APP_WIFI_BUSY };
 typedef int app_wifi_join_t;
 #include "wifi_known_auth.h"
-typedef struct { char ssid[33]; char password[65]; wifi_known_auth_t auth; bool hidden; } wifi_known_net_t;
+typedef struct { char ssid[33]; char password[65]; wifi_known_auth_t auth; bool hidden; bool hidden_unknown; } wifi_known_net_t;
 typedef struct { int count; wifi_known_net_t nets[WIFI_KNOWN_MAX]; } wifi_known_list_t;
 typedef struct { char ssid[33]; int8_t rssi; uint8_t auth_mode; } wifi_scan_entry_t;
 typedef struct { char ssid[33]; uint8_t bssid[6]; int8_t rssi; uint8_t channel; uint8_t authmode; } bssid_cache_entry_t;
@@ -61,12 +61,30 @@ typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta
 static bssid_cache_entry_t s_bssid_cache[MAX_CACHED_SCANS];
 static int s_bssid_cache_count, s_bssid_lock;
 static int64_t s_now;
-static bool s_ap_here, s_password_ok, s_ap_hidden;
+static bool s_ap_here, s_password_ok;
 static uint8_t s_ap_channel;   /* 0: whatever channel is asked */
 static int s_remembered_hidden = -1;
+static wifi_known_auth_t s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+/* home's visibility isn't known (set up by older firmware); the AP joined
+ * speaks WPA3 alone; the kind the scan list gives home. */
+static bool s_home_unknown, s_wpa3_only;
+static wifi_known_auth_t s_listed = WIFI_KNOWN_AUTH_UNKNOWN;
+static int s_named_any;   /* scans that named a network, on one channel or all */
+static bool s_required, s_require_fails, s_lookalike;   /* held to WPA3 (or not); a visible lookalike of a hidden home */
+static bool wifi_mgr_connected_wpa3_only(void) { return s_wpa3_only; }
+static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with_password) { (void)ssid; (void)with_password; return s_listed; }
+static bool wifi_mgr_require_wpa3(void) { s_required = !s_require_fails; return !s_require_fails; }
+static bool s_ap_hidden;
+static int s_trial_counts;   /* joins handed to the trial's count (wifi_trial_count_join()) */
+static void wifi_trial_count_join(void) { s_trial_counts++; }
+/* The AP joined broadcasts its name unless it's the hidden one. */
+static bool wifi_mgr_joined_ap_broadcasts(void) { return !s_ap_hidden; }
 /* A second saved network, "office", hidden, and the boot scan's cache holding
  * only a neighbour's network. The names probed for on every channel, in order. */
 static bool s_two_nets, s_office_here, s_cached_neighbour;
+/* The boot scan's cache holding office instead (s_cached_office), whose password the AP now refuses at once
+ * (s_office_refuses). */
+static bool s_cached_office, s_office_refuses;
 static char s_named[4][33];
 static int s_named_count;
 static int s_scans, s_connects, s_pinned_connects, s_scans_before_connect = -1;
@@ -111,15 +129,15 @@ static bool wifi_mgr_is_connected(void) { return false; }
 static void wifi_mgr_disconnect(void) {}
 static int wifi_mgr_get_cached_scan(wifi_scan_entry_t *o, int m) {
     (void)m;
-    if (!s_cached_neighbour) return 0;
+    if (!s_cached_neighbour && !s_cached_office) return 0;
     memset(o, 0, sizeof(*o));
-    strcpy(o->ssid, "neighbour");
+    strcpy(o->ssid, s_cached_office ? "office" : "neighbour");
     o->rssi = -60;
     return 1;
 }
 static void wifi_known_wipe(wifi_known_list_t *l) { memset(l, 0, sizeof(*l)); }
 static bool wifi_known_remember(const char *s, const char *p, wifi_known_auth_t a, int h) {
-    (void)s; (void)p; (void)a; s_remembered_hidden = h; return true;
+    (void)s; (void)p; s_remembered_hidden = h; s_remembered_auth = a; return true;
 }
 static int wifi_known_load(wifi_known_list_t *l) {
     memset(l, 0, sizeof(*l));
@@ -127,6 +145,7 @@ static int wifi_known_load(wifi_known_list_t *l) {
     strcpy(l->nets[0].ssid, "home");
     strcpy(l->nets[0].password, "pw");
     l->nets[0].auth = WIFI_KNOWN_AUTH_PSK;
+    l->nets[0].hidden_unknown = s_home_unknown;
     if (s_two_nets) {
         l->count = 2;
         strcpy(l->nets[1].ssid, "office");
@@ -136,12 +155,25 @@ static int wifi_known_load(wifi_known_list_t *l) {
     }
     return l->count;
 }
+/* A crowded place (s_crowded): more, stronger networks than a scan's cap, so a
+ * scan naming no network shows home only if the caller keeps it. */
+static bool s_crowded;
+static int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid,
+                                 const char *const *keep, int n_keep);
 static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid) {
+    return wifi_mgr_scan_keeping(out, max, ch, ssid, NULL, 0);
+}
+static int wifi_mgr_scan_keeping(wifi_scan_entry_t *out, int max, uint8_t ch, const char *ssid,
+                                 const char *const *keep, int n_keep) {
     (void)max; (void)ch; (void)ssid;
+    bool kept = false;
+    for (int i = 0; i < n_keep; i++) kept = kept || !strcmp(keep[i], "home");
+    if (s_crowded && !ssid && !kept) { s_scans++; s_now += 2000 * 1000LL; return 0; }
     s_scans++;
     s_now += 2000 * 1000LL;
     if (s_cancel_in_scan) atomic_store(&s_join_cancels, 1);
     if (ssid && !ch && s_named_count < 4) strcpy(s_named[s_named_count++], ssid);
+    if (ssid) s_named_any++;
     if (ssid && strcmp(ssid, "home") != 0) {   /* "office" answers only a probe for its name */
         if (!s_office_here || strcmp(ssid, "office") != 0) return 0;
         memset(out, 0, sizeof(*out));
@@ -152,7 +184,7 @@ static int wifi_mgr_scan(wifi_scan_entry_t *out, int max, uint8_t ch, const char
     if (!s_ap_here) return 0;
     if (ch && s_ap_channel && ch != s_ap_channel) return 0;   /* the saved channel went stale */
     memset(out, 0, sizeof(*out));
-    if (s_ap_hidden && !ssid) {   /* a hidden AP answers only a probe for its name */
+    if (s_ap_hidden && !ssid && !s_lookalike) {   /* a hidden AP answers only a probe for its name */
         out->rssi = s_ap_rssi;
         return 1;
     }
@@ -170,6 +202,7 @@ static bool wifi_mgr_connect(const char *ssid, const char *pass, wifi_known_auth
         atomic_store(&s_join_cancels, 1);
         return false;
     }
+    if (s_office_refuses && strcmp(ssid, "office") == 0) { s_now += 500 * 1000LL; return false; }
     bool there = strcmp(ssid, "office") == 0 ? s_office_here : s_ap_here;
     if (there && s_password_ok) { s_now += 1000 * 1000LL; return true; }
     s_now += (int64_t)timeout_ms * 1000;
@@ -184,7 +217,7 @@ static int run_boot(bool here, bool hidden, uint8_t ap_channel) {
     s_now = 0; s_scans = s_connects = s_pinned_connects = 0; s_scans_before_connect = -1;
     s_ap_here = here; s_ap_rssi = -55; s_password_ok = true;
     s_ap_hidden = hidden; s_ap_channel = ap_channel; s_remembered_hidden = -1;
-    s_bssid_cache_count = 0;
+    s_bssid_cache_count = 0; s_named_any = 0; s_named_count = 0;
     char joined[WIFI_KNOWN_SSID_MAX + 1];
     return join_saved_networks(20000, JOIN_ANY, false, joined);
 }
@@ -289,18 +322,68 @@ int main(int argc, char **argv) {
         assert(run(-60, true, -60, true) == APP_WIFI_BUSY && s_connects == 0);
         break;
     case 14:   /* a hidden network saved without its visibility (older firmware), moved channel:
-                 the hint's probe and the scan miss it, a probe for its name finds it, and
-                 it's saved as hidden */
+                 the hint's probes (without its name, then with) and the scan miss it, a probe
+                 for its name finds it, and its visibility stays unknown: one miss saves nothing */
+        s_home_unknown = true;
         assert(run_boot(true, true, 11) == APP_WIFI_JOINED);
-        assert(s_scans == 3 && s_connects == 1 && s_remembered_hidden == 1);
+        assert(s_scans == 4 && s_connects == 1 && s_remembered_hidden == -1);
         break;
     case 15:   /* a visible network that moved channel: the scan finds it, no probe for its name */
         assert(run_boot(true, false, 11) == APP_WIFI_JOINED);
         assert(s_scans == 2 && s_connects == 1 && s_remembered_hidden == -1);
         break;
-    case 16:   /* away from home: the hint's probe, the scan and one probe for its name */
+    case 16:   /* away from home, a network known not to be hidden: the hint's probe and the
+                  scan, and no probe ever names it */
         assert(run_boot(false, false, 0) == APP_WIFI_NOT_NEARBY);
-        assert(s_scans == 3 && s_connects == 0);
+        assert(s_scans == 2 && s_connects == 0 && s_named_any == 0);
+        break;
+    case 19:   /* away from home, one whose visibility isn't known: asked for by name (the
+                  hint's channel, then all) */
+        s_home_unknown = true;
+        assert(run_boot(false, false, 0) == APP_WIFI_NOT_NEARBY);
+        assert(s_scans == 4 && s_connects == 0 && s_named_any == 2);
+        break;
+    case 20:   /* one whose visibility isn't known, seen on its channel without its name: joined,
+                  no probe named it, and saved as not hidden */
+        s_home_unknown = true;
+        assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
+        assert(s_named_any == 0 && s_remembered_hidden == 0);
+        break;
+    case 21:   /* joined at an AP that speaks WPA3 alone, heard asking for a password only that
+                  way: saved as WPA3 (still not hidden), the connection held to it; not where an
+                  AP of its name was heard taking WPA2, nor with no word of how it's heard, nor if
+                  the connection can't be held to WPA3 */
+        s_wpa3_only = true;
+        s_listed = WIFI_KNOWN_AUTH_SAE;
+        assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
+        assert(s_remembered_auth == WIFI_KNOWN_AUTH_SAE && s_remembered_hidden == 0 && s_required);
+        const wifi_known_auth_t heard[] = { WIFI_KNOWN_AUTH_PSK, WIFI_KNOWN_AUTH_UNKNOWN };
+        for (int i = 0; i < 2; i++) {
+            s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+            s_required = false;
+            s_listed = heard[i];
+            assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
+            assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN && !s_required);
+        }
+        s_listed = WIFI_KNOWN_AUTH_SAE;
+        s_require_fails = true;
+        s_remembered_auth = WIFI_KNOWN_AUTH_UNKNOWN;
+        assert(run_boot(true, false, 0) == APP_WIFI_JOINED);
+        assert(s_remembered_auth == WIFI_KNOWN_AUTH_UNKNOWN);
+        break;
+    case 23:   /* a crowded place, home (visible) moved channel: the scan keeps the saved
+                  network past its cap, so home is found and joined without a probe naming it */
+        s_crowded = true;
+        assert(run_boot(true, false, 11) == APP_WIFI_JOINED);
+        assert(s_named_any == 0 && s_connects == 1);
+        break;
+    case 22:   /* a hidden home whose visibility isn't known, a neighbour beaconing its name: the
+                  scan shows the name and the join takes the hidden AP, which broadcasts nothing,
+                  so its visibility stays unknown (asked for by name next time) */
+        s_home_unknown = true;
+        s_lookalike = true;
+        assert(run_boot(true, true, 0) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == -1);
         break;
     case 17: {   /* at the hidden office, home (joined last) away, 9 s left after the hint's
                     probe and the scan: the office is asked for by name before home */
@@ -310,12 +393,46 @@ int main(int argc, char **argv) {
         assert(s_named_count == 1 && strcmp(s_named[0], "office") == 0);
         break;
     }
-    case 18: {   /* the boot scan's cache missed home (the router came up later): found by
-                    name, joined, and still saved visible */
+    case 18: {   /* the boot scan's cache missed home (the router came up later): a scan of its
+                    own finds it, joined without a probe naming it, and still saved visible */
         char joined[WIFI_KNOWN_SSID_MAX + 1];
         s_cached_neighbour = true;
+        s_named_any = 0;
         assert(run_two(true, false, 20000, JOIN_ANY_CACHED, joined) == APP_WIFI_JOINED);
         assert(strcmp(joined, "home") == 0 && s_remembered_hidden == -1);
+        assert(s_named_any == 0 && s_named_count == 0);
+        break;
+    }
+    case 25: {   /* the boot scan's cache shows office (saved, its password refused at once) but
+                    not home (saved first, known visible: its router came up after the scan): a
+                    scan of its own still follows and finds home, joined without a probe naming
+                    it */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        s_cached_office = s_office_refuses = true;
+        s_named_any = 0;
+        assert(run_two(true, true, 20000, JOIN_ANY_CACHED, joined) == APP_WIFI_JOINED);
+        assert(strcmp(joined, "home") == 0);
+        assert(s_named_any == 0);
+        break;
+    }
+    case 24: {   /* a network whose visibility isn't known, joined first-only (Settings: the
+                    network just typed in, no scan of its own): at an AP that broadcasts its name,
+                    saved not hidden, so a rejoin away from it never names it; at a hidden one,
+                    still unknown */
+        char joined[WIFI_KNOWN_SSID_MAX + 1];
+        s_home_unknown = true;
+        s_now = 0; s_ap_here = true; s_ap_rssi = -55; s_password_ok = true; s_ap_channel = 0;
+        s_bssid_cache_count = 0;
+        s_ap_hidden = false;
+        s_remembered_hidden = -1;
+        s_trial_counts = 0;
+        assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == 0);
+        assert(s_trial_counts == 1);   /* counted at once, before anything goes over it */
+        s_ap_hidden = true;
+        s_remembered_hidden = -1;
+        assert(join_saved_networks(20000, JOIN_FIRST, false, joined) == APP_WIFI_JOINED);
+        assert(s_remembered_hidden == -1);
         break;
     }
     default: return 2;
@@ -396,20 +513,41 @@ class WifiRejoinShortcut(unittest.TestCase):
     def test_rejoin_stays_cancelled_while_any_request_waits(self):
         self.run_case(13)
 
-    def test_unmarked_hidden_network_found_by_name_and_saved_hidden(self):
+    def test_unmarked_hidden_network_found_by_name_stays_unknown(self):
         self.run_case(14)
 
     def test_visible_network_that_moved_needs_no_named_probe(self):
         self.run_case(15)
 
-    def test_away_from_home_probes_the_last_network_by_name_once(self):
+    def test_away_from_home_a_visible_network_is_never_named(self):
         self.run_case(16)
+
+    def test_away_from_home_an_unknown_network_is_asked_for_by_name(self):
+        self.run_case(19)
+
+    def test_an_unknown_network_seen_in_a_scan_is_saved_visible(self):
+        self.run_case(20)
+
+    def test_a_wpa3_join_saves_the_network_as_wpa3(self):
+        self.run_case(21)
+
+    def test_a_lookalike_of_a_hidden_network_never_makes_it_visible(self):
+        self.run_case(22)
+
+    def test_a_crowded_place_never_hides_a_saved_network(self):
+        self.run_case(23)
 
     def test_known_hidden_network_asked_for_before_the_last_one(self):
         self.run_case(17)
 
-    def test_network_missing_from_the_boot_scan_stays_visible(self):
+    def test_network_missing_from_the_boot_scan_gets_a_scan_not_a_named_probe(self):
         self.run_case(18)
+
+    def test_an_unknown_network_joined_at_a_broadcasting_ap_is_saved_visible(self):
+        self.run_case(24)
+
+    def test_a_saved_network_the_boot_scan_missed_is_still_scanned_for_after_another_fails(self):
+        self.run_case(25)
 
 
 if __name__ == "__main__":

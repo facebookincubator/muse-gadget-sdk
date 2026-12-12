@@ -520,8 +520,8 @@ static bool hand_set_muse(void) {
 #else
 #define QUEUE_RAW 1
 #endif
-#if CONFIG_MUSE_AVATAR_SYNC && !CONFIG_MUSE_WASM_APPS
-#define FILES_LIVE 1   /* the avatar mounts files: closed to it at once, erased once it can't be reading them */
+#if (CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR) && !CONFIG_MUSE_WASM_APPS
+#define FILES_LIVE 1   /* the avatar or its pixel pack mounts files: closed to it at once, erased once it can't be reading them */
 #else
 #define FILES_LIVE 0
 #endif

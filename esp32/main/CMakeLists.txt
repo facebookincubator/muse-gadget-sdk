@@ -109,9 +109,9 @@ set(GADGET_REQUIRES
 
 if(CONFIG_MUSE_AVATAR_SYNC)
     list(APPEND GADGET_SRCS "avatar_sync.c")
-    if(CONFIG_MUSE_PIXEL_AVATAR)
-        list(APPEND GADGET_SRCS "pixel_avatar.c")
-    endif()
+endif()
+if(CONFIG_MUSE_PIXEL_AVATAR)
+    list(APPEND GADGET_SRCS "pixel_avatar.c")
 endif()
 
 # A product component can add control commands, not replace the shared OTA
@@ -354,6 +354,11 @@ if(CONFIG_MUSE_AVATAR_SYNC)
     endif()
     include("${CMAKE_CURRENT_LIST_DIR}/../cmake/avatar_webp.cmake")
     muse_avatar_add_webp(${COMPONENT_LIB})
+    idf_component_get_property(avatar_littlefs joltwallet__littlefs COMPONENT_LIB)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ${avatar_littlefs})
+elseif(CONFIG_MUSE_PIXEL_AVATAR)
+    # The avatar face's pixel pack (pixel_avatar.c) keeps its pack on "files".
+    target_sources(${COMPONENT_LIB} PRIVATE "avatar_files.c")
     idf_component_get_property(avatar_littlefs joltwallet__littlefs COMPONENT_LIB)
     target_link_libraries(${COMPONENT_LIB} PRIVATE ${avatar_littlefs})
 endif()

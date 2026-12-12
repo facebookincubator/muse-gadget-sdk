@@ -23,6 +23,7 @@ import binascii
 import hashlib
 import importlib.util
 import io
+import os
 import struct
 import sys
 import tempfile
@@ -183,6 +184,26 @@ class OtadataTest(unittest.TestCase):
         self.assertEqual(boot.otadata_slot(boot.make_otadata(0)), 0)    # ota_0: WeatherXM
         self.assertEqual(boot.otadata_slot(boot.make_otadata(-1)), -1)  # blank: factory
 
+    def test_an_invalid_or_aborted_entry_does_not_count(self) -> None:
+        # ESP-IDF's bootloader skips a CRC-correct record marked invalid or aborted.
+        for state in (3, 4):
+            data = bytearray(boot.make_otadata(1))
+            struct.pack_into("<I", data, 0x1000 + 24, state)    # sequence 2's state
+            self.assertEqual(boot.otadata_slot(bytes(data)), 0)
+
+    def test_a_valid_sequence_zero_counts(self) -> None:
+        # The bootloader's (0 - 1) % 2 in uint32_t is ota_1, beside an invalid sequence 2.
+        def entry(seq: int, state: int) -> bytes:
+            crc = binascii.crc32(struct.pack("<I", seq), 0xFFFFFFFF) & 0xFFFFFFFF
+            head = struct.pack("<I20sII", seq, b"\xff" * 20, state, crc)
+            return head + b"\xff" * (boot.SECTOR - len(head))
+        self.assertEqual(boot.otadata_slot(entry(0, 2) + entry(2, 3)), 1)
+        self.assertEqual(boot.otadata_slot(entry(0, 2) + b"\xff" * boot.SECTOR), 1)
+
+    def test_short_otadata_is_refused(self) -> None:
+        with self.assertRaisesRegex(boot.BootError, "shorter than its two"):
+            boot.otadata_slot(boot.make_otadata(1)[:0x1010])
+
     def test_a_damaged_entry_does_not_count(self) -> None:
         data = bytearray(boot.make_otadata(1))
         data[0x1000] ^= 0xFF        # sequence 2's entry: its CRC no longer matches
@@ -256,6 +277,69 @@ class ComposeFlashTest(unittest.TestCase):
             with self.assertRaisesRegex(boot.BootError, "does not select ota_1"):
                 boot.compose_flash(BOOTLOADER, self.table, self.app, boot.make_otadata(slot))
 
+    def test_refuses_the_stock_table(self) -> None:
+        # WeatherXM's own table has otadata and ota_1 too; only the dual-boot one adds muse_nvs.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "stock.csv"
+            csv.write_text("\n".join(line for line in (ROOT / "partitions_wg1200_dualboot.csv").read_text().splitlines()
+                                     if not line.startswith("muse_nvs")))
+            with self.assertRaisesRegex(boot.BootError, "no `muse_nvs` partition"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_whose_ota_1_is_elsewhere(self) -> None:
+        # As tools/wg1200_dualboot.sh does: ota_1 is the 4 MB at 0x820000.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "ota_1,app,ota_1,0x820000,4M,", "ota_1,app,ota_1,0x820000,0x3F0000,"))
+            with self.assertRaisesRegex(boot.BootError, "ota_1 is 0x3f0000 bytes at 0x820000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_whose_ota_slots_swap_subtypes(self) -> None:
+        # Same labels and places, but the bootloader's ota_1 would be the 0x420000 slot.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "swapped.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text()
+                           .replace("ota_0,app,ota_0,", "ota_0,app,ota_1,").replace("ota_1,app,ota_1,", "ota_1,app,ota_0,"))
+            with self.assertRaisesRegex(boot.BootError, "ota_1 is .* \\(type 0x00/0x10\\)"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_without_ota_0(self) -> None:
+        # The bootloader would count one OTA slot and read otadata's sequence 2 as slot 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "no_ota0.csv"
+            csv.write_text("\n".join(line for line in (ROOT / "partitions_wg1200_dualboot.csv").read_text().splitlines()
+                                     if not line.startswith("ota_0,")))
+            with self.assertRaisesRegex(boot.BootError, "not ota_0 and ota_1"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_with_a_third_ota_slot(self) -> None:
+        # With three slots, a valid sequence 0 alone selects slot 0, not ota_1.
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "ota2.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text() + "ota_2,app,0x12,0xF31000,64K,\n")
+            crc = binascii.crc32(struct.pack("<I", 0), 0xFFFFFFFF) & 0xFFFFFFFF
+            head = struct.pack("<I20sII", 0, b"\xff" * 20, 2, crc)
+            otadata = head + b"\xff" * (2 * boot.SECTOR - len(head))
+            with self.assertRaisesRegex(boot.BootError, "not ota_0 and ota_1"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app, otadata)
+
+    def test_refuses_a_table_whose_otadata_is_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "otadata,data,ota,0x13000,8K,", "otadata,data,ota,0x16000,8K,"))
+            with self.assertRaisesRegex(boot.BootError, "otadata is 0x2000 bytes at 0x16000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
+    def test_refuses_a_table_whose_muse_nvs_is_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            csv = Path(tmp) / "moved.csv"
+            csv.write_text((ROOT / "partitions_wg1200_dualboot.csv").read_text().replace(
+                "muse_nvs,data,nvs,0xf21000,64K,", "muse_nvs,data,nvs,0xf31000,64K,"))
+            with self.assertRaisesRegex(boot.BootError, "muse_nvs is 0x10000 bytes at 0xf31000"):
+                boot.compose_flash(BOOTLOADER, table_from_csv(csv), self.app)
+
     def test_refuses_a_table_without_ota_1(self) -> None:
         other = b"".join(struct.pack("<2sBBII16sI", b"\xaa\x50", t, s, o, z, n, 0) for t, s, o, z, n in (
             (0x01, 0x02, 0x9000, 0x6000, b"nvs"), (0x01, 0x00, 0xF000, 0x2000, b"otadata"),
@@ -276,6 +360,47 @@ class BootLogTest(unittest.TestCase):
         self.assertTrue(result.ok, result.failure)
         self.assertEqual(result.reached, ["rom", "bootloader", "app-loaded", "app-start", "app-main", "muse-init"])
         self.assertIn("no PCA9535", result.note)
+
+    def test_monitor_timestamps_and_clock_timestamps(self) -> None:
+        def stamped(lines: list[str]) -> list[str]:
+            return [f"2026-12-09 10:00:00.{i:03d} {line}" for i, line in enumerate(lines)]
+        self.assertTrue(boot.check_boot_log(log_of(stamped(FULL))).ok)
+        # Boot 1 resets after muse-init without the stop; boot 2 can't lend it its own.
+        two = ROM + BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + ["Rebooting..."] + FULL
+        self.assertFalse(boot.check_boot_log(log_of(stamped(two))).ok)
+        self.assertNotIn("PCA9535 probe", boot.first_boot(log_of(stamped(two))))
+        # Another ESP_ERROR_CHECK, named, under the same prefix.
+        named = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2] + ["expression: muse_settings_init()"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(stamped(named))).ok)
+        # CONFIG_LOG_TIMESTAMP_SOURCE_SYSTEM prints a clock in the log line.
+        clock = [line.replace("E (360) board_wg1200", "E (00:00:00.360) board_wg1200") for line in FULL]
+        self.assertTrue(boot.check_boot_log(log_of(clock)).ok)
+
+    def test_the_printed_table_follows_the_same_rules_as_composing(self) -> None:
+        at = FULL.index(BOOTLOADER_LOG[6]) + 1      # after muse_nvs's row
+        ota2 = FULL[:at] + ["I (24) boot: 10 ota_2            OTA app          00 12 00f31000 00010000"] + FULL[at:]
+        result = boot.check_boot_log(log_of(ota2), "bootloader")
+        self.assertFalse(result.ok)
+        self.assertIn("not ota_0 and ota_1", result.failure)
+        moved = [line.replace("01 00 00013000 00002000", "01 00 00016000 00002000") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
+
+    def test_a_printed_label_is_its_whole_field(self) -> None:
+        # The bootloader prints each label in a 16-character column; a label with a
+        # space in it is another partition, as it is in the binary table.
+        for row, label in ((BOOTLOADER_LOG[5], "ota_1"), (BOOTLOADER_LOG[6], "muse_nvs")):
+            with self.subTest(label):
+                renamed = row.replace(f" {label:<16} ", f" {label + ' old':<16} ")
+                self.assertNotEqual(renamed, row)
+                result = boot.check_boot_log(log_of([renamed if line == row else line for line in FULL]),
+                                             "bootloader")
+                self.assertFalse(result.ok)
+
+    def test_a_fault_after_a_later_stop_still_fails_an_earlier_stage(self) -> None:
+        corrupt = HARDWARE_BUILD_IN_QEMU[:-1] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
+        result = boot.check_boot_log(log_of(corrupt), "app-start")
+        self.assertFalse(result.ok)
+        self.assertIn("CPU exception", result.failure)
 
     def test_the_hardware_build_passes_up_to_app_start_only(self) -> None:
         text = log_of(HARDWARE_BUILD_IN_QEMU)
@@ -311,8 +436,54 @@ class BootLogTest(unittest.TestCase):
     def test_only_the_missing_hardware_stop_is_accepted_after_muse_init(self) -> None:
         other = FULL[:-len(NO_HARDWARE)] + ["assert failed: muse_ui_start muse_ui.c:812 (screen)", "Rebooting..."]
         result = boot.check_boot_log(log_of(other))
-        self.assertTrue(result.ok)          # muse-init was reached before it
-        self.assertNotIn("expected", result.note)
+        self.assertFalse(result.ok)
+        self.assertIn("not at the PCA9535 probe", result.failure)
+        # The board found its expander, then something else stopped the boot.
+        found = FULL[:-len(NO_HARDWARE)] + ["I (360) board_wg1200: PCA9535 detected at 0x20",
+                                            "assert failed: wxm_boot_guard_init wxm_boot_mgr.c:90 (x)"]
+        self.assertFalse(boot.check_boot_log(log_of(found)).ok)
+        # The I2C bus could not be made (no memory): the probe never ran.
+        no_bus = FULL[:-len(NO_HARDWARE)] + ["E (360) board_wg1200: init(450): I2C0 bus"] + NO_HARDWARE[1:]
+        self.assertFalse(boot.check_boot_log(log_of(no_bus)).ok)
+        # After the probe line, a stop other than board->init()'s ESP_ERROR_CHECK.
+        then_other = FULL[:-len(NO_HARDWARE)] + [NO_HARDWARE[0], "assert failed: muse_ui_start muse_ui.c:812 (x)"]
+        self.assertFalse(boot.check_boot_log(log_of(then_other)).ok)
+        # Another ESP_ERROR_CHECK, in a build that names the expression.
+        named = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2] + ['file: "./components/muse/muse_app.c" line 123',
+                                                             "func: muse_app_start",
+                                                             "expression: muse_settings_init()"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(named)).ok)
+        named[-len(NO_HARDWARE) + 2 - 1] = "expression: board->init()"
+        self.assertTrue(boot.check_boot_log(log_of(named)).ok)
+        # Muse picked the board and then nothing stopped it: a hang, or a cut log.
+        hung = boot.check_boot_log(log_of(FULL[:-len(NO_HARDWARE)]))
+        self.assertFalse(hung.ok)
+        self.assertIn("never reached the stop at board init", hung.failure)
+        # Cut after the check's header: no abort() yet, so not decided either.
+        cut = FULL[:-len(NO_HARDWARE)] + NO_HARDWARE[:2]
+        self.assertFalse(boot.check_boot_log(log_of(cut)).ok)
+        self.assertFalse(boot.log_decides(log_of(cut), "muse-init"))
+        # Another error from the check: not a probe that found nothing.
+        bad_arg = [line.replace("0x107 (ESP_ERR_TIMEOUT)", "0x102 (ESP_ERR_INVALID_ARG)") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(bad_arg)).ok)
+        # A capture that opens at the bootloader: a restart after muse-init with
+        # no stop ends that boot, whatever the next boot does.
+        reset = BOOTLOADER_LOG + LOADED + APP_START + APP_MAIN + MUSE_INIT + FULL
+        self.assertFalse(boot.check_boot_log(log_of(reset)).ok)
+        # The saved log and the live wait end that boot at the same place.
+        self.assertNotIn("PCA9535 probe", boot.first_boot(log_of(reset)))
+        self.assertTrue(boot.log_decides(log_of(reset), "muse-init"))
+        # A line still arriving is not read: "board->in" is not another expression.
+        self.assertFalse(boot.log_decides(log_of(cut) + "expression: board->in", "muse-init"))
+        # The expected stop, then a corrupted backtrace: a fault still fails.
+        corrupt = FULL[:-2] + ["Backtrace: 0x40388dad:0x3fceb150 |<-CORRUPTED", "Rebooting..."]
+        self.assertFalse(boot.check_boot_log(log_of(corrupt)).ok)
+        # A second stop between the check and its abort().
+        twice = cut + ["assert failed: muse_ui_start muse_ui.c:812 (x)"] + NO_HARDWARE[2:]
+        self.assertFalse(boot.check_boot_log(log_of(twice)).ok)
+        # Asked for an earlier stage, a later stop is outside the check.
+        result = boot.check_boot_log(log_of(other), "app-main")
+        self.assertTrue(result.ok)
         self.assertIn("outside this check", result.note)
 
     def test_a_boot_that_stalls_names_the_stage_it_missed(self) -> None:
@@ -332,6 +503,26 @@ class BootLogTest(unittest.TestCase):
         result = boot.check_boot_log(log_of(lines), "bootloader")
         self.assertFalse(result.ok)
         self.assertEqual(result.reached, ["rom"])
+
+    def test_a_saved_log_of_the_stock_table_fails(self) -> None:
+        # WeatherXM's own table has ota_1 at 0x820000 too; only the dual-boot one has muse_nvs.
+        stock = [line for line in FULL if "muse_nvs" not in line]
+        result = boot.check_boot_log(log_of(stock), "bootloader")
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reached, ["rom"])
+        # muse_nvs is there, but ota_1 is not the 4 MB slot at 0x820000.
+        moved = [line.replace("00820000 00400000", "00820000 003f0000") for line in FULL]
+        self.assertFalse(boot.check_boot_log(log_of(moved), "bootloader").ok)
+        # Rows from an earlier boot's table don't count for this boot's.
+        borrowed = [BOOTLOADER_LOG[6]] + ROM + [line for line in FULL[len(ROM):] if "muse_nvs" not in line]
+        self.assertFalse(boot.check_boot_log(log_of(borrowed), "bootloader").ok)
+        # Log colours (CONFIG_LOG_COLORS) don't hide a row or the probe line.
+        coloured = [f"\x1b[0;32m{line}\x1b[0m" if line.startswith(("I (", "E (")) else line for line in FULL]
+        self.assertTrue(boot.check_boot_log(log_of(coloured)).ok)
+        # The bootloader prints the rows in the table's order, whatever it is.
+        at = FULL.index(BOOTLOADER_LOG[5])
+        swapped = FULL[:at] + [FULL[at + 1], FULL[at]] + FULL[at + 2:]
+        self.assertTrue(boot.check_boot_log(log_of(swapped)).ok)
 
     def test_stages_out_of_order_do_not_count(self) -> None:
         result = boot.check_boot_log(log_of(ROM + APP_MAIN + MUSE_INIT + BOOTLOADER_LOG))
@@ -361,6 +552,8 @@ class BootLogTest(unittest.TestCase):
         # muse-init waits for the board-init stop, so the saved log shows it.
         self.assertFalse(boot.log_decides(log_of(FULL[:-len(NO_HARDWARE)]), "muse-init"))
         self.assertTrue(boot.log_decides(log_of(FULL), "muse-init"))
+        # After the stop, a live run waits for the rest of that boot (its backtrace) up to the restart.
+        self.assertFalse(boot.log_decides(log_of(FULL[:-2]), "muse-init"))
         self.assertTrue(boot.log_decides(log_of(HARDWARE_BUILD_IN_QEMU), "muse-init"))    # a stop: no use waiting
 
 
@@ -399,6 +592,14 @@ class CommandLineTest(unittest.TestCase):
             self.assertIn("muse-gadget 1.0.0+g0badc0de (ESP-IDF v6.0.3), signed", out)
             self.assertEqual(flash.stat().st_size, 16 * 1024 * 1024)
             self.assertEqual(flash.read_bytes()[0x820000], 0xE9)
+            if os.name == "posix":      # the app may hold the build's SDK token
+                self.assertEqual(flash.stat().st_mode & 0o077, 0)
+                # An older output readable by others is replaced by a private file.
+                flash.chmod(0o644)
+                code, out = self.run_main("--build-dir", build, "--compose-only", "--flash-out", flash)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(flash.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["build", "flash.bin"])
 
     def test_inspect_and_write_otadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -407,9 +608,44 @@ class CommandLineTest(unittest.TestCase):
             code, out = self.run_main("--inspect", app)
             self.assertEqual(code, 0, out)
             self.assertIn("project=muse-gadget version=1.0.0+g0badc0de idf=v6.0.3 signed=no ", out)
+            ota.write_bytes(b"old")
+            ota.chmod(0o644)
             code, out = self.run_main("--write-otadata", ota)
             self.assertEqual(code, 0, out)
             self.assertEqual(ota.read_bytes(), boot.make_otadata(1))
+            if os.name == "posix":
+                self.assertEqual(ota.stat().st_mode & 0o777, 0o600)
+            # Never replaces what isn't a regular file (a device, a directory) ...
+            code, out = self.run_main("--write-otadata", tmp)
+            self.assertEqual(code, 2, out)
+            self.assertIn("not a regular file", out)
+            self.assertTrue(Path(tmp).is_dir())
+            # ... nor a symbolic link, which would leave its file stale.
+            link = Path(tmp) / "latest.bin"
+            link.symlink_to(ota)
+            code, out = self.run_main("--write-otadata", link)
+            self.assertEqual(code, 2, out)
+            self.assertIn("symbolic link", out)
+            self.assertTrue(link.is_symlink())
+
+    def test_a_bad_log_path_is_refused_before_the_boot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "build"
+            (build / "bootloader").mkdir(parents=True)
+            (build / "partition_table").mkdir()
+            (build / "bootloader/bootloader.bin").write_bytes(BOOTLOADER)
+            (build / "partition_table/partition-table.bin").write_bytes(table_from_csv())
+            (build / "muse-gadget.bin").write_bytes(app_image(signed=True))
+            code, out = self.run_main("--build-dir", build, "--log", tmp, "--qemu", Path(tmp) / "no-qemu")
+            self.assertEqual(code, 2, out)
+            self.assertIn("not a regular file", out)
+            self.assertNotIn("qemu-system-xtensa", out)     # stopped before looking for QEMU
+            # A file where the log's directory would be.
+            blocker = Path(tmp) / "file"
+            blocker.write_text("x")
+            code, out = self.run_main("--build-dir", build, "--log", blocker / "uart.log", "--qemu", Path(tmp) / "no-qemu")
+            self.assertEqual(code, 2, out)
+            self.assertNotIn("qemu-system-xtensa", out)
 
     def test_a_missing_build_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -449,6 +685,8 @@ class ShippedFilesTest(unittest.TestCase):
         self.assertIn('.name = "WeatherXM WG1200"', board)
         self.assertIn('static const char *TAG = "board_wg1200";', board)
         self.assertIn('TAG, "PCA9535 probe"', board)
+        self.assertIn("static esp_err_t init(void)", board)        # init(n): in the probe's error line
+        self.assertIn("ESP_ERROR_CHECK(board->init());", (ROOT / "components/muse/muse_app.c").read_text())
 
 
 if __name__ == "__main__":

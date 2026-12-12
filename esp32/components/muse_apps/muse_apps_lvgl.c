@@ -36,7 +36,8 @@
  * the wrong widget, a style lv_style_init never saw, a pointer outside its
  * memory, too many styles or too much text) traps the app, naming the call:
  * LVGL itself has no way to say no. Coordinates and style sizes are clamped
- * as ui_set's and ui_style's are.
+ * as ui_set's and ui_style's are. The text LVGL keeps for an object is
+ * charged to the app's budget (muse_apps_text.c), and a call past it traps.
  */
 
 #include <stdarg.h>
@@ -51,6 +52,8 @@
 #include "muse_apps_lvgl_priv.h"
 #include "muse_apps_priv.h"
 #include "muse_apps_ui_priv.h"
+#include "src/core/lv_obj_private.h"   /* the root's style list */
+#include "src/core/lv_obj_style_private.h"
 #include "wasm_export.h"
 
 static const char *TAG = "muse.apps.lvgl";
@@ -132,21 +135,7 @@ void *muse_apps_lvgl_app_bytes(wasm_module_inst_t inst, uint32_t addr, uint32_t 
 
 /* Whole UTF-8 characters only: LVGL steps a lead byte's length, past the end of
  * a cut-off character (lv_label_ins_text then writes past the text). */
-static bool utf8_ok(const char *s)
-{
-    for (const unsigned char *p = (const unsigned char *)s; *p;) {
-        int more = *p < 0x80 ? 0 : (*p & 0xE0) == 0xC0 ? 1 : (*p & 0xF0) == 0xE0 ? 2 : (*p & 0xF8) == 0xF0 ? 3 : -1;
-        if (more < 0) {
-            return false;
-        }
-        for (p++; more--; p++) {
-            if ((*p & 0xC0) != 0x80) {   /* the NUL too: never read past it */
-                return false;
-            }
-        }
-    }
-    return true;
-}
+#define utf8_ok muse_apps_text_utf8_ok
 
 /* A NUL-terminated UTF-8 string at an app address, within MAX_TEXT; NULL if not. */
 const char *muse_apps_lvgl_app_string(wasm_module_inst_t inst, uint32_t addr)
@@ -264,6 +253,7 @@ static uint32_t clamp_value(int kind, uint32_t u)
     case LC_ANGLE: return (uint32_t)clamp(v, -36000, 36000);
     case LC_COORD: return (uint32_t)clamp_coord(v, false);
     case LC_SIZE: return (uint32_t)clamp_coord(v, true);
+    case LC_WIDTH: return (uint32_t)clamp(v, 0, 32767);           /* LVGL sizes and allocates from these */
     default: return u;
     }
 }
@@ -406,7 +396,8 @@ static const char *bad_pair(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a)
          f->fn == (void *)lv_anim_set_repeat_delay || f->fn == (void *)lv_anim_set_reverse_delay ||
          f->fn == (void *)lv_obj_fade_in || f->fn == (void *)lv_obj_fade_out ||
          f->fn == (void *)lv_spinner_set_anim_duration || f->fn == (void *)lv_spinner_set_anim_params ||
-         f->fn == (void *)lv_obj_set_style_anim_duration || f->fn == (void *)lv_style_set_anim_duration) &&
+         f->fn == (void *)lv_obj_set_style_anim_duration || f->fn == (void *)lv_style_set_anim_duration ||
+         f->fn == (void *)lv_textarea_set_password_show_time) &&
         (a[1].u & 0x80000000u) && !(a[1].u & 0x3FFu)) {
         return "a speed of 0 (lv_anim_speed takes 10 and up)";
     }
@@ -416,6 +407,14 @@ static const char *bad_pair(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a)
         if (!utf8_ok(c)) {
             return "the character isn't a whole UTF-8 one";
         }
+    }
+    /* A password shows the bullet for each character: LVGL's own is one. */
+    if (f->fn == (void *)lv_textarea_set_password_bullet && muse_apps_text_chars(a[1].p) != 1) {
+        return "the bullet is one character";
+    }
+    if (f->fn == (void *)lv_roller_set_options && a[2].u == LV_ROLLER_MODE_INFINITE &&
+        !muse_apps_ui_roller_can_loop(a[0].p)) {
+        return "an infinite roller's options need a height: its font's line plus the letter space";
     }
     return NULL;
 }
@@ -445,11 +444,191 @@ static const char *grow_text(lv_obj_t *o)
     return NULL;
 }
 
-static bool grows_too_far(lv_obj_t *o, const char *add)
+/* add: the text, or the character (lv_textarea_add_char's c). A dropdown's
+ * new option comes with a newline. */
+static bool grows_too_far(lv_obj_t *o, const char *add, uint32_t c)
 {
     const char *now = grow_text(o);
-    size_t n = now ? strlen(now) : 0;
-    return n + (add ? strlen(add) + 1 : 4) > MAX_TEXT;
+    char ch[5] = {0};
+    memcpy(ch, &c, 4);
+    bool newline = lv_obj_has_class(o, &lv_dropdown_class) && lv_dropdown_get_option_count(o);   /* not the first */
+    return (now ? strlen(now) : 0) + strlen(add ? add : ch) + newline > MAX_TEXT;
+}
+
+/* The flag a dedicated setter sets or clears (its bool), or 0. */
+static uint32_t flag_setter(const void *fn)
+{
+    static const struct {
+        const void *fn;
+        uint32_t flag;
+    } setters[] = {
+        {(void *)lv_obj_set_hidden, LV_OBJ_FLAG_HIDDEN},
+        {(void *)lv_obj_set_clickable, LV_OBJ_FLAG_CLICKABLE},
+        {(void *)lv_obj_set_floating, LV_OBJ_FLAG_FLOATING},
+        {(void *)lv_obj_set_ignore_layout, LV_OBJ_FLAG_IGNORE_LAYOUT},
+        {(void *)lv_obj_set_event_bubble, LV_OBJ_FLAG_EVENT_BUBBLE},
+        {(void *)lv_obj_set_gesture_bubble, LV_OBJ_FLAG_GESTURE_BUBBLE},
+        {(void *)lv_obj_set_scroll_chain, LV_OBJ_FLAG_SCROLL_CHAIN},
+        {(void *)lv_obj_set_scroll_chain_hor, LV_OBJ_FLAG_SCROLL_CHAIN_HOR},
+        {(void *)lv_obj_set_scroll_chain_ver, LV_OBJ_FLAG_SCROLL_CHAIN_VER},
+    };
+    for (size_t i = 0; i < sizeof(setters) / sizeof(setters[0]); i++) {
+        if (setters[i].fn == fn) {
+            return setters[i].flag;
+        }
+    }
+    return 0;
+}
+
+/* Whether removing every style a selector matches (lv_obj_remove_style with
+ * no style: LVGL's remove_style_core takes the part and state as given, ANY
+ * matching all) takes off the screen's own look, its main part's in the
+ * default state. Its parts' styles, or a state's, may go. */
+static bool removes_root_look(lv_style_selector_t sel)
+{
+    lv_part_t part = lv_obj_style_get_selector_part(sel);
+    lv_state_t state = lv_obj_style_get_selector_state(sel);
+    return (part == LV_PART_MAIN || part == LV_PART_ANY) && (state == LV_STATE_DEFAULT || state == LV_STATE_ANY);
+}
+
+/* Whether a call disables the object it names: LVGL sends a disabled object
+ * no presses. */
+static bool disables(const void *fn, const muse_lvgl_arg_t *a)
+{
+    if (fn == (void *)lv_obj_add_state) {
+        return a[1].u & LV_STATE_DISABLED;
+    }
+    if (fn == (void *)lv_obj_set_state) {
+        return (a[1].u & LV_STATE_DISABLED) && a[2].u;
+    }
+    return fn == (void *)lv_obj_set_disabled && a[1].u;
+}
+
+/* What a call that can change an object's text brings (lv_textarea_add_char:
+ * a character) and replaces (a setter: what its getter gives), and what it
+ * does to a table, a roller or a text area's password. */
+static muse_apps_text_call_t text_call(const muse_lvgl_fn_t *f, const muse_lvgl_arg_t *a, lv_obj_t *o, const char *text)
+{
+    /* A setter's text comes with its NUL; what's added (inserted text, a
+     * character) is held in the NUL already there, a dropdown's new option
+     * beside a newline. */
+    char ch[5] = {0};
+    bool adds = f->flags & LF_GROW;
+    if (!text && adds) {
+        memcpy(ch, &a[1].u, 4);   /* its UTF-8 bytes, as LVGL reads them */
+        text = ch;
+    }
+    muse_apps_text_call_t c = {.n = text ? strlen(text) + (!adds || lv_obj_has_class(o, &lv_dropdown_class)) : 0,
+                               .chars = text ? muse_apps_text_chars(text) : 0,
+                               .replaced = muse_lvgl_replaced((int)(f - s_lvgl_fns), o),
+                               .adds = adds,
+                               .bullet = f->fn == (void *)lv_textarea_set_password_bullet};
+    if (f->fn == (void *)lv_textarea_set_placeholder_text && text && !*text) {
+        c.n = 0;   /* none: LVGL keeps nothing */
+    }
+    if (f->fn == (void *)lv_roller_set_options) {
+        c.copies = a[2].u == LV_ROLLER_MODE_INFINITE ? muse_apps_text_roller_pages(o, text) : 1;
+    }
+    if (adds && text && f->fn == (void *)lv_textarea_add_char) {
+        c.n = muse_apps_text_char_takes(o, text, &c.chars);   /* its bytes as one insert, or none */
+    } else if (adds && text && lv_obj_has_class(o, &lv_textarea_class)) {
+        c.n = muse_apps_text_takes(o, text, &c.chars, &c.last, false);   /* what LVGL takes of it (0: none) */
+    } else if (f->fn == (void *)lv_textarea_set_text && text) {
+        muse_apps_text_area_set(o, text, &c);
+    }
+    if (f->flags & LF_CELL) {
+        c.cell = true;
+        c.row = a[1].u;
+        c.col = a[2].u;
+    } else if (f->fn == (void *)lv_table_set_row_count || f->fn == (void *)lv_table_set_column_count ||
+               f->fn == (void *)lv_table_set_column_width) {
+        uint32_t rows = lv_table_get_row_count(o), cols = lv_table_get_column_count(o);
+        c.sized = true;
+        c.rows = f->fn == (void *)lv_table_set_row_count ? a[1].u : rows;
+        c.cols = f->fn == (void *)lv_table_set_column_count ? a[1].u
+                 : f->fn == (void *)lv_table_set_column_width ? LV_MAX(cols, a[1].u + 1)
+                                                              : cols;
+    }
+    bool password = lv_obj_has_class(o, &lv_textarea_class) && lv_textarea_get_password_mode(o);
+    c.converts = (f->fn == (void *)lv_textarea_set_password_mode && a[1].u && !password) ||
+                 (f->fn == (void *)lv_textarea_set_password_bullet && password);
+    return c;
+}
+
+/* A style setter on the app's screen that leaves it as the gadget shows it
+ * (opaque, unmoved, untransformed), as apps commonly set it, or that styles
+ * one of its parts (a scrollbar) rather than the screen itself, or a local
+ * property's removal that leaves it so: fine. */
+static bool root_look_kept(const muse_lvgl_fn_t *f, const muse_lvgl_shape_t *sh, const uint64_t *raw, unsigned base)
+{
+    if (f->fn == (void *)lv_obj_remove_local_style_prop) {
+        /* What's left: a part's own look; for a state (pressed, say), the
+         * screen's default-state value, which stays as the gadget shows it;
+         * for the default state, LVGL's default, which may not (a clear
+         * background). */
+        lv_style_prop_t p = (lv_style_prop_t)raw[base + 1];
+        lv_style_selector_t sel = (lv_style_selector_t)raw[base + 2];
+        return lv_obj_style_get_selector_part(sel) != LV_PART_MAIN || lv_obj_style_get_selector_state(sel) ||
+               muse_apps_root_keeps(p, lv_style_prop_get_default(p), false);
+    }
+    const char *n = f->name;
+    if (strncmp(n, "lv_obj_set_style_", 17) || sh->n < 3) {
+        return false;
+    }
+    if (lv_obj_style_get_selector_part((lv_style_selector_t)raw[base + sh->n - 1]) != LV_PART_MAIN) {
+        return true;
+    }
+    uint32_t v = (uint32_t)raw[base + 1];
+    n += 17;
+    if (!strncmp(n, "opa", 3) || !strncmp(n, "bg_opa", 6)) {
+        return (uint8_t)v == LV_OPA_COVER;
+    }
+    if (!strncmp(n, "transform_scale", 15)) {
+        return (int32_t)v == LV_SCALE_NONE;
+    }
+    if (!strncmp(n, "transform_pivot", 15)) {
+        return true;   /* nothing without a transform */
+    }
+    return (!strncmp(n, "translate_", 10) || !strncmp(n, "transform_", 10)) && v == 0;
+}
+
+/* After a call that names the app's screen or a shared style it has:
+ * anything on the screen's main part that doesn't keep it as the gadget
+ * shows it (muse_apps_root_keeps), a shared style given to it, set, copied
+ * or merged into, or a property of its own, comes off it again, before it's
+ * drawn. false: something did. */
+static bool root_kept(lv_obj_t *root)
+{
+    bool kept = true;
+    for (uint32_t i = root->style_cnt; i-- > 0;) {
+        const lv_obj_style_t *st = &root->styles[i];
+        if (st->is_theme || st->is_trans || lv_obj_style_get_selector_part(st->selector) != LV_PART_MAIN ||
+            muse_apps_root_style_keeps(st->style, st->is_local)) {
+            continue;
+        }
+        kept = false;
+        if (!st->is_local) {
+            /* LVGL takes off every entry the selector matches (LV_STATE_ANY
+             * matches all states, and a style can be on it more than once),
+             * so the list may shrink by more than one: look again from its end. */
+            lv_obj_remove_style(root, (lv_style_t *)st->style, st->selector);
+            i = root->style_cnt;
+            continue;
+        }
+        for (int p = 1; p < LV_STYLE_NUM_BUILT_IN_PROPS; p++) {   /* its own: the property back as the gadget's */
+            lv_style_value_t v;
+            if (lv_style_get_prop(st->style, (lv_style_prop_t)p, &v) == LV_STYLE_RES_FOUND &&
+                !muse_apps_root_keeps((lv_style_prop_t)p, v, true)) {
+                if (p == LV_STYLE_BG_OPA) {   /* opaque, as the gadget made it (LVGL's default is clear) */
+                    lv_obj_set_local_style_prop(root, LV_STYLE_BG_OPA, (lv_style_value_t){.num = LV_OPA_COVER},
+                                                st->selector);
+                } else {   /* LVGL's default keeps it */
+                    lv_obj_remove_local_style_prop(root, (lv_style_prop_t)p, st->selector);
+                }
+            }
+        }
+    }
+    return kept;
 }
 
 /* What the import does, once the lock is held: converts and checks the
@@ -475,6 +654,7 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     void *out[MUSE_LVGL_MAX_ARGS] = {0};
     lv_obj_t *root = muse_apps_ui_root();
     const char *text = NULL;
+    bool names_root = false;   /* the app's screen, or a shared style it has */
     for (unsigned i = 0; i < sh->n; i++) {
         uint32_t v = (uint32_t)raw[base + i];
         switch (sh->kind[i]) {
@@ -495,9 +675,14 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
                 fail(inst, f, v ? "0x%x isn't a live object" : "an object can't be NULL here", (unsigned)v);
                 return;
             }
-            /* The object moved is the first; lv_obj_align_to may align to the root. */
-            if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root && (i == 0 || f->fn == (void *)lv_obj_swap)) {
-                fail(inst, f, "the app's screen stays where the gadget put it");
+            names_root |= a[i].p && a[i].p == root;
+            /* The object moved is the first (lv_obj_align_to may align to the
+             * root), or either swapped, or what an arc places at its angle. */
+            if ((f->flags & LF_NOT_ROOT) && a[i].p && a[i].p == root &&
+                (i == 0 || (i == 1 && (f->fn == (void *)lv_obj_swap || f->fn == (void *)lv_arc_align_obj_to_angle ||
+                                       f->fn == (void *)lv_arc_rotate_obj_to_angle))) &&
+                !(i == 0 && root_look_kept(f, sh, raw, base))) {
+                fail(inst, f, "the app's screen stays where the gadget put it, opaque and untransformed");
                 return;
             }
             break;
@@ -518,6 +703,9 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             if (!s && (v || sh->kind[i] == LK_STYLE)) {
                 fail(inst, f, "0x%x isn't a style lv_style_init set up", (unsigned)v);
                 return;
+            }
+            for (uint32_t k = 0; a[i].p && root && !names_root && k < root->style_cnt; k++) {
+                names_root = root->styles[k].style == a[i].p;   /* one the screen has */
             }
             break;
         }
@@ -616,9 +804,24 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
         fail(inst, f, "an object takes 32 of the app's styles");
         return;
     }
-    if (f->flags & (LF_FLAGS | LF_CHECKABLE)) {
-        bool on = f->flags & LF_CHECKABLE ? a[1].u : sh->n < 3 || a[2].u;
-        uint32_t flags = f->flags & LF_CHECKABLE ? LV_OBJ_FLAG_CHECKABLE : a[1].u;
+    /* LV_PCT and LV_SIZE_CONTENT size an object, its main part; a part's size
+     * is pixels (LVGL reads LV_PCT there as a huge width). A shared style can
+     * size objects, so takes them; what a chart allocates from its
+     * indicator's width chart_guard bounds whatever the style. */
+    if (f->flags & LF_LOCAL_STYLE &&
+        lv_obj_style_get_selector_part((lv_style_selector_t)a[sh->n - 1].u) != LV_PART_MAIN) {
+        uint32_t sizes = f->sizes | (f->clamp == LC_SIZE ? 1u << 1 : 0);   /* lv_obj_set_style_size's two too */
+        for (unsigned i = 0; i < sh->n; i++) {
+            if ((sizes & (1u << i)) && LV_COORD_IS_SPEC((int32_t)a[i].u)) {
+                fail(inst, f, "a part's size is pixels, not LV_PCT or LV_SIZE_CONTENT");
+                return;
+            }
+        }
+    }
+    uint32_t flag_set = flag_setter(f->fn);   /* lv_obj_set_hidden(obj, on) and the like */
+    if (f->flags & (LF_FLAGS | LF_CHECKABLE) || flag_set) {
+        bool on = f->flags & LF_CHECKABLE || flag_set ? a[1].u : f->fn != (void *)lv_obj_remove_flag && (sh->n < 3 || a[2].u);
+        uint32_t flags = f->flags & LF_CHECKABLE ? LV_OBJ_FLAG_CHECKABLE : flag_set ? flag_set : a[1].u;
         if (on && (flags & LV_OBJ_FLAG_CHECKABLE) && lv_obj_has_class(o, &lv_slider_class)) {
             fail(inst, f, "a slider can't be checkable");
             return;
@@ -627,6 +830,21 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             fail(inst, f, "the app's screen stays where the gadget put it");
             return;
         }
+        /* It takes the touches on it, and keeps its events from the gadget's screen. */
+        if (o == root && ((!on && (flags & LV_OBJ_FLAG_CLICKABLE)) ||
+                          (on && (flags & (LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE |
+                                           LV_OBJ_FLAG_SCROLL_CHAIN))))) {
+            fail(inst, f, "the app's screen takes its touches and keeps its events");
+            return;
+        }
+    }
+    if (o == root && disables(f->fn, a)) {
+        fail(inst, f, "the app's screen takes its touches and keeps its events");
+        return;
+    }
+    if (f->fn == (void *)lv_obj_remove_style && o == root && !a[1].p && removes_root_look((lv_style_selector_t)a[2].u)) {
+        fail(inst, f, "the app's screen keeps the look the gadget gave it (remove the app's own styles)");
+        return;
     }
     if (f->flags & LF_CANVAS) {
         const lv_draw_buf_t *buf = lv_canvas_get_draw_buf(o);
@@ -639,12 +857,15 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
             return;
         }
     }
+    if ((f->flags & LF_TEXT) && o) {
+        muse_apps_text_fit(o);   /* a label's whole text, without the dots LVGL put in it */
+    }
     const char *now = (f->flags & LF_GROW) ? grow_text(o) : NULL;
-    if (now && !utf8_ok(now)) {   /* set through ui_*: LVGL would insert past its end */
+    if (now && !utf8_ok(now)) {   /* LVGL would insert past its end */
         fail(inst, f, "the text it adds to isn't whole UTF-8 characters");
         return;
     }
-    if ((f->flags & LF_GROW) && grows_too_far(o, text)) {
+    if ((f->flags & LF_GROW) && grows_too_far(o, text, a[1].u)) {
         fail(inst, f, "past %d bytes of text", MAX_TEXT);
         return;
     }
@@ -658,10 +879,25 @@ static void lvgl_call(wasm_exec_env_t env, wasm_module_inst_t inst, const muse_l
     } else if (f->fn == (void *)lv_rand && a[1].u - a[0].u == UINT32_MAX) {
         a[1].u--;   /* LVGL takes the range's size as a modulus, 0 here */
     }
+    /* What LVGL keeps for the object's text: charged before LVGL allocates,
+     * and settled after. */
+    muse_apps_text_t held = {0};
+    if ((f->flags & LF_TEXT) && o) {
+        muse_apps_text_call_t c = text_call(f, a, o, text);
+        if (!muse_apps_text_begin(&held, o, muse_apps_ui_text_held(o), &c)) {
+            fail(inst, f, "past the app's memory budget");
+            return;
+        }
+    }
 
     muse_lvgl_call(f->shape, f->fn, a, &r);
+    muse_apps_text_end(&held);
     if (o) {
         muse_apps_lvgl_ranges(o);
+    }
+    if (names_root && root && !root_kept(root)) {
+        fail(inst, f, "the app's screen stays where the gadget put it, opaque and untransformed");
+        return;
     }
 
     for (unsigned i = 0; i < sh->n; i++) {
