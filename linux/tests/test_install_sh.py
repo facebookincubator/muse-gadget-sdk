@@ -426,10 +426,10 @@ def test_pair_asks_again_only_for_a_pairing_the_service_refuses(tmp_path):
 @pytest.mark.parametrize("entries,no_pair,at_pair", [
     ([("wlan", 1, 0), ("bluetooth", 1, 0)], 0, "1 0"),        # Wi-Fi's block stays
     ([("bluetooth", 1, 1)], 0, "1"),                          # a switch: musegadget pair reports it
-    ([("bluetooth", 0, 0), ("bluetooth", 1, 0)], 0, "0 1"),   # one is on: pairing uses that
+    ([("bluetooth", 0, 0), ("bluetooth", 1, 0)], 0, "0 1"),   # another is on: this one stays as it is
     ([("bluetooth", 1, 0)], 1, None),                         # not pairing now
 ], ids=["soft block", "hard block", "another radio on", "no pairing"])
-def test_the_installer_lifts_a_soft_bluetooth_block_just_before_it_pairs_when_no_radio_is_on(tmp_path, entries, no_pair, at_pair):
+def test_the_installer_lifts_a_soft_bluetooth_block_before_pairing_when_no_radio_is_on(tmp_path, entries, no_pair, at_pair):
     rfkill, marks = tmp_path / "rfkill", tmp_path / "soft-at-pair"
     for index, (kind, soft, hard) in enumerate(entries):
         (rfkill / f"rfkill{index}").mkdir(parents=True)

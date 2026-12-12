@@ -156,11 +156,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     window = threading.Timer(timeout_s, server.stop)
     window.daemon = True
 
-    server.open()
-    on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
-    controller.start()
-    window.start()
     try:
+        server.open()
+        on_open(SetupWindow(ident.ble_name, timeout_s, has_sdk_token=bool(sdk_token)))
+        controller.start()
+        window.start()
         server.run()
     except KeyboardInterrupt:
         pass
