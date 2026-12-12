@@ -622,7 +622,9 @@ stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
 its tokens goes out), is unpaired at boot as an unpair does it
 (`boot_forget_owner()`, Wi-Fi kept; an update still to be verified is kept
 first, or the unpair waits for the next boot and that boot runs unset, its
-tokens withheld) and must be set up again (`main/identity.h`,
+tokens withheld; a Wi-Fi setup on that boot keeps the update, then finishes
+the unpair before it stores anything, and restarts once its `auth_ok` is out)
+and must be set up again (`main/identity.h`,
 `tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
 gadget set up without its proof key goes the same way, in the same decision.
 A stored id that can't be read is never taken for none: no mint, refresh or
@@ -740,8 +742,9 @@ all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
 phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
 stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
-credentials, never taking them for a pair from older firmware,
-`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+credentials, never taking them for a pair from older firmware, and one that
+finds them beside a setup marker finishes the unpair of the owner they went
+over, `main/setup_boot.h`) and checks the VM where the board checks one (a crash
 report from before the setup goes just before that check, on every build that
 checks), so a setup
 that fails anywhere before its commit (a captive portal, refused tokens, an

@@ -595,7 +595,12 @@ statuses, `link_pairing.c` session, `app.c` phases):
   after its commit, so one that fails before it keeps the old owner's
   gadget whole; its commit record carries the erase (flag 0x40) until it's
   done, and boot finishes it first if a power loss or a failed erase left it
-  owed (`mg_setup_owner_resume()`).
+  owed (`mg_setup_owner_resume()`). `auth_ok` goes out only once that erase
+  is done: one that fails answers `error_storage`, so the new owner never
+  saves a setting the owed erase would take later. A first setup keeps what
+  was set before it but drops a crash breadcrumb from before it, before its
+  commit, live copy too (`mg_app_crash_forget()`; not erased, nothing is
+  stored).
 - **Reset**: on a cold boot (power-on, the reset pin; never a wake from
   System OFF, so a talk from off can't do it),
   hold the button `CONFIG_MG_RESET_HOLD_MS` (5 s) until the LED flickers

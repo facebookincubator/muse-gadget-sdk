@@ -34,6 +34,8 @@ void mg_app_power_off(const char *why);
 /* An owner change (mg_setup.c, once what the owner left under mg/ is erased): the live copies of it, the gadget's
  * settings, the phone's clock offset and the last crash's breadcrumb, back to what a boot with none stored has. */
 void mg_app_owner_forget(void);
+/* A first setup (mg_setup.c, once mg/crash is erased): the live copy of a crash breadcrumb from before it. */
+void mg_app_crash_forget(void);
 /* Before Bluetooth: stays off after an unplug that followed a power
  * off on USB, or with a low cell off USB; charges dark on USB with a low
  * cell until it reaches CONFIG_MG_BATTERY_RESUME_MV (or a key press).
