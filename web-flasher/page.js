@@ -673,8 +673,5 @@ redraws.push(renderSettings);
 renderControls = renderSettings;
 renderSettings();
 
-if (build?.commit) {
-  const link = $("commit");
-  link.href += `/commit/${build.commit}`;
-  link.textContent = build.commit.slice(0, 7);
-}
+// The footer link stays at upstream main: this deploy's commit, logged
+// above as built-from, is not upstream's on a fork.

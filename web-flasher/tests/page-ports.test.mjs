@@ -23,6 +23,7 @@ import test from "node:test";
 
 const dir = new URL("../", import.meta.url);
 const html = await readFile(new URL("index.html", dir), "utf8");
+const pageSource = await readFile(new URL("page.js", dir), "utf8");
 
 class Element {
   constructor(tag, attributes = {}) {
@@ -394,4 +395,11 @@ test("the version read back is the one the installer wrote, not an older manifes
   await closing;
   assert.match(status, /runs 2\.0\.0/);
   assert.doesNotMatch(status, /didn't take/);
+});
+
+test("the footer link stays at upstream main, not this deploy's commit", () => {
+  assert.doesNotMatch(pageSource, /\/commit\//);
+  assert.ok(!pageSource.includes("link.href +="));
+  assert.ok(html.includes('<a id="commit" href="https://github.com/facebookincubator/muse-gadget-sdk">main</a>'));
+  assert.ok(pageSource.includes("built from ${build"));
 });
