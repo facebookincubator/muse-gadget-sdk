@@ -1059,7 +1059,7 @@ static void avatar_rendered(lv_event_t *event)
     }
 }
 
-static void update_cached_avatar(muse_mode_t mode, const muse_pose_t *pose, bool resuming)
+static void update_cached_avatar(const muse_pose_t *pose, bool resuming)
 {
     int64_t now = esp_timer_get_time() / 1000;
     if (resuming) {
@@ -1079,7 +1079,7 @@ static void update_cached_avatar(muse_mode_t mode, const muse_pose_t *pose, bool
         }
 #endif
     }
-    muse_expression_t wanted = muse_expression_tick(&s_expression, mode, pose->working > 0,
+    muse_expression_t wanted = muse_expression_tick(&s_expression, pose->mode, pose->working > 0,
                                                      muse_state_happy_seq(), pose->happy > 0, now);
 #if LV_USE_SNAPSHOT
     if (s_requested_pose != wanted.base) {
@@ -4458,7 +4458,7 @@ static void frame_tick_body(void)
     if (render_builtin && (!muse_board->epaper || mode != s_last_epaper_pose)) {
 #if MUSE_CACHED_AVATAR
         s_was_visible = !lv_obj_has_flag(s_canvas, LV_OBJ_FLAG_HIDDEN);
-        if (s_was_visible) update_cached_avatar(mode, &pose, !was_visible);
+        if (s_was_visible) update_cached_avatar(&pose, !was_visible);
 #else
         muse_pixel_render(&pose);
         invalidate_muse();
