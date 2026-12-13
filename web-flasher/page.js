@@ -73,6 +73,14 @@ const button = $("install");
 const tokenInput = $("token");
 const allPorts = $("all-ports");
 const pacing = "SerialPort" in window ? installPacedSerial(SerialPort) : null;
+// Without Web Serial the token and settings buttons stay off: these notes say why.
+for (const id of ["token-unsupported", "settings-unsupported"]) {
+  const note = $(id);   // absent from an older cached index.html
+  if (!note || pacing) continue;
+  note.dataset.i18n = window.isSecureContext === false ? "install.notAllowed" : "install.unsupported";
+  note.textContent = t(note.dataset.i18n);
+  note.hidden = false;
+}
 // text: a message(), an Error, text from elsewhere (shown as it is), or a
 // list of them. A new status also goes to the session log.
 const showStatus = (el, text, kind = "") => {
