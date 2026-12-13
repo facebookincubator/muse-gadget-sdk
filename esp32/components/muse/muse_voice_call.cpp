@@ -139,6 +139,7 @@ enum : uint32_t {
 struct call_ev_t {
     muse_voice_call_ev_t type;
     uint32_t gen;
+    bool local_hangup;
     char text[EV_TEXT];
 };
 
@@ -253,7 +254,7 @@ static void *big_alloc(size_t n)
 
 static void publish(void);
 
-static bool emit(muse_voice_call_ev_t type, const char *text)
+static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup = false)
 {
     if (type == MUSE_VOICE_CALL_EV_ENDED) {
 #if CONFIG_LV_USE_SNAPSHOT
@@ -264,6 +265,7 @@ static bool emit(muse_voice_call_ev_t type, const char *text)
     }
     call_ev_t ev = {};
     ev.type = type;
+    ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
@@ -656,7 +658,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
                  (unsigned)s_frames_out, (unsigned)s_dropped_audio, (unsigned)s_bad_audio, (unsigned)s_bad_lines,
                  (unsigned)s_lines.skipped);
         s_media_id = s_end_id = 0;
-        emit(MUSE_VOICE_CALL_EV_ENDED, why);
+        emit(MUSE_VOICE_CALL_EV_ENDED, why, s_call.reason == MUSE_VC_END_LOCAL);
     }
     return true;
 }
@@ -1276,7 +1278,7 @@ static bool begin_call(uint32_t gen)
     }
     if (s_end_gen.load() == gen) {
         /* Hung up while the connection was made or checked: never place the call. */
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return true;
     }
     uint8_t rnd[16];
@@ -1394,7 +1396,7 @@ static void take_commands(int64_t now)
     if (end && end == s_pending_gen) {
         s_pending_gen = 0;
         s_call_gen = end;
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
     } else if (end && end == s_call_gen) {
         take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));
     }
@@ -1777,12 +1779,19 @@ extern "C" size_t muse_voice_call_read_paced(int16_t *pcm, size_t frames, bool *
 
 extern "C" muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)
 {
+    return muse_voice_call_event_detail(text, cap, nullptr);
+}
+
+extern "C" muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t cap, bool *local_hangup)
+{
+    if (local_hangup) *local_hangup = false;
     call_ev_t ev;
     while (s_events && xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
             if (ev.type == MUSE_VOICE_CALL_EV_ENDED) {
                 v_call = v_ptt = v_talking = false;
             }
+            if (local_hangup) *local_hangup = ev.local_hangup;
             strlcpy(text, ev.text, cap);
             return ev.type;
         }

@@ -1303,13 +1303,19 @@ __attribute__((unused)) static void make_happy(void)   /* unused without musegad
     muse_state_make_happy();
 }
 
-static void go_idle(const char *caption)
+static void go_idle_for(const char *caption, uint32_t hint_ms)
 {
     muse_state_poke();   /* the reading clock starts when the turn ends, not at the press (#286) */
     muse_state_set_progress(0);
     set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("%s", caption);
+    if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
+    else muse_state_set_caption("%s", caption);
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
+}
+
+static void go_idle(const char *caption)
+{
+    go_idle_for(caption, 0);
 }
 
 /* Errors and status stay up; a press too short to count only needs a hint,
@@ -2041,7 +2047,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     char text[96] = "";
     call_ui_t c = { .ptt = ptt, .held = ptt, .input_epoch = s_press_input_epoch };
     muse_vc_gate_init(&c.gate, false, ptt ? 0 : CALL_TAIL_US);
-    bool ended = false;
+    bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
 #if CONFIG_LV_USE_SNAPSHOT
     int64_t last_write = 0, longest_write_gap = 0;
@@ -2083,7 +2089,7 @@ static void run_call(bool ptt, size_t waking_chunks)
         call_input(&c);   /* UP permits the last syllable; DOWN invalidates this read */
         int64_t now = esp_timer_get_time();
         muse_voice_call_ev_t ev;
-        while ((ev = muse_voice_call_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE) {
+        while ((ev = muse_voice_call_event_detail(text, sizeof(text), &local_hangup)) != MUSE_VOICE_CALL_EV_NONE) {
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
@@ -2269,7 +2275,13 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
     muse_state_set_level(0);
     s_monitor_db = -100.0f;
-    if (!atomic_load(&s_shutdown)) go_idle(ended && text[0] ? text : "Call ended");
+    if (!atomic_load(&s_shutdown)) {
+        const char *caption = ended && text[0] ? text : "Call ended";
+        /* A local hang-up may time out before the terminal event arrives.
+         * If it did arrive, its reason wins over the button and display text. */
+        bool transient = ended ? local_hangup : c.hung_up;
+        go_idle_for(caption, transient ? 10000 : 0);
+    }
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
 }

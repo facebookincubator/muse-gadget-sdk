@@ -219,6 +219,18 @@ int main(int argc, char **argv) {
         assert(!muse_state_asleep());   /* a new approval wakes it again */
         muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
         assert(muse_state_presence(&p, text, sizeof(text), &v) && p == MUSE_PRESENCE_UNKNOWN);
+    } else if (test == 10) {
+        muse_state_set_hint_for("CALL ENDED", 10000);
+        assert(look() && strcmp(shown, "CALL ENDED") == 0);
+        later(9999);
+        assert(!look() && muse_state_hint_pending());
+        later(2);
+        assert(look() && !shown[0] && !muse_state_hint_pending());
+        muse_state_set_hint_for("Call ended", 10000);
+        later(3000);
+        muse_state_set_caption("New reply");
+        later(8000);
+        assert(look() && !strcmp(shown, "New reply"));
     } else {
         return 2;
     }
@@ -257,6 +269,9 @@ class CaptionHint(unittest.TestCase):
 
     def test_muse_status_keeps_whole_characters_and_wakes_once_for_approval(self):
         self.run_case(9)
+
+    def test_call_hint_expires_after_ten_seconds_and_preserves_new_reply(self):
+        self.run_case(10)
 
     def test_hint_expires_once(self):
         self.run_case(0)

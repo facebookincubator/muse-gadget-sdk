@@ -377,9 +377,10 @@ static std::string cavd(double amplitude, double hz = 440.0)
            "\",\"format\":{\"rate\":24000,\"type\":\"\"},\"num_channels\":1,\"num_frames\":1},\"timestamp_ms\":0}";
 }
 
+static bool local_hangup;
 static muse_voice_call_ev_t next_event(char *text, size_t cap)
 {
-    return muse_voice_call_event(text, cap);
+    return muse_voice_call_event_detail(text, cap, &local_hangup);
 }
 
 static muse_voice_call_ev_t expect_event(muse_voice_call_ev_t want, char *text = nullptr)
@@ -542,7 +543,7 @@ static void happy(void)
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
-    assert(!strcmp(text, "CALL ENDED"));
+    assert(local_hangup && !strcmp(text, "CALL ENDED"));
     assert(!muse_voice_call_busy() && s_open.empty());
     print_ops("happy");
 }
@@ -663,7 +664,7 @@ static void rejected(void)
     poll_expect_drop();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
-    assert(!strcmp(text, "MUSE DIDN'T TAKE THE CALL (403)"));
+    assert(!local_hangup && !strcmp(text, "MUSE DIDN'T TAKE THE CALL (403)"));
     assert(!muse_voice_call_busy());
     print_ops("rejected");
 }

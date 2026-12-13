@@ -100,6 +100,8 @@ bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
  * caption, and any later plain caption cancels the pending expiry. */
 #define MUSE_HINT_MS 5000
 void muse_state_set_hint(const char *text);
+/* Like a hint, with a caller-selected lifetime. A new caption cancels it. */
+void muse_state_set_hint_for(const char *text, uint32_t duration_ms);
 /* Whether the caption is a hint that hasn't expired yet. */
 bool muse_state_hint_pending(void);
 

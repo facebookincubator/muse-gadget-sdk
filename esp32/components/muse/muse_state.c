@@ -171,17 +171,22 @@ void muse_state_set_caption(const char *fmt, ...)
     va_end(ap);
 }
 
-static void set_hint(const char *fmt, ...)
+static void set_hint(uint32_t duration_ms, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    set_caption(esp_timer_get_time() + MUSE_HINT_MS * 1000LL, fmt, ap);
+    set_caption(esp_timer_get_time() + duration_ms * 1000LL, fmt, ap);
     va_end(ap);
 }
 
 void muse_state_set_hint(const char *text)
 {
-    set_hint("%s", text);
+    muse_state_set_hint_for(text, MUSE_HINT_MS);
+}
+
+void muse_state_set_hint_for(const char *text, uint32_t duration_ms)
+{
+    set_hint(duration_ms, "%s", text);
 }
 
 bool muse_state_hint_pending(void)

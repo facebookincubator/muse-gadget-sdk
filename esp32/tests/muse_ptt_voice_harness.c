@@ -189,7 +189,9 @@ void muse_state_set_progress(float v) {
 void muse_state_set_caption(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
 }
+static uint32_t hint_ms;
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
+void muse_state_set_hint_for(const char *text,uint32_t ms) { hint_ms=ms; muse_state_set_hint(text); }
 void muse_state_poke(void) { ++pokes; poked_us=clock_us; }
 static int nudges;
 void muse_state_nudge(void) { nudges++; }
@@ -360,7 +362,8 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
 size_t muse_voice_call_read_paced(int16_t *p,size_t n,bool *flushed) {
     return muse_voice_call_read(p,n,flushed);
 }
-muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
+muse_voice_call_ev_t muse_voice_call_event_detail(char *p,size_t n,bool *local) {
+    *local=false;
     if (!ready_event && frame>=2) { ready_event=true; return MUSE_VOICE_CALL_EV_READY; }
     if(scenario==141) {
         if(tail_reads==150 && !ended_event) {
@@ -389,7 +392,8 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
     if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:16) && scenario!=7) || (scenario==3 && frame==2))) {
-        ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
+        *local=need_end;
+        ended_event=true; snprintf(p,n,"%s",need_end?"LOCAL HANGUP":"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
     return MUSE_VOICE_CALL_EV_NONE;
 }
@@ -1695,6 +1699,7 @@ int main(int argc,char **argv) {
          * ENDED event, not a 2 s tail. */
         run_call(true,0);
         assert(tail_reads==150 && ended_event && !ends && !held && !muse_voice_in_call());
+        assert(!hint_ms);
         assert(clock_us>=3000000 && clock_us<5000000);
         return 0;
     }
@@ -1728,9 +1733,11 @@ int main(int argc,char **argv) {
     } else if(scenario==2) {
         assert(!held && !mic_at[1] && delivered>0 && delivered<=6 && !ends); /* UP retained; only bounded new-press tail */
     } else if(scenario==3) {
-        assert(!ends); /* remote error/end is terminal */
-    } else if(scenario==4 || scenario==5 || scenario==7) {
-        assert(ends==1);
+        assert(!ends && !hint_ms); /* remote end stays visible even with the same wording */
+    } else if(scenario==4) {
+        assert(ends==1 && !hint_ms); /* shutdown leaves the display alone */
+    } else if(scenario==5 || scenario==7) {
+        assert(ends==1 && hint_ms==10000);
     } else if(scenario==49) {
         assert(views[4]==MUSE_VOICE_VIEW_SPEAKING && views[5]==MUSE_VOICE_VIEW_SPEAKING);
         assert(!speaker_at[4] && mic_at[4] && mic_at[5]);

@@ -98,6 +98,9 @@ size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushed);
 size_t muse_voice_call_read_paced(int16_t *pcm, size_t frames, bool *flushed);
 /* Non-blocking; events of earlier calls are dropped. */
 muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap);
+/* As above, with an optional flag indicating that this event ends a call
+ * at the gadget's request. Other end reasons keep their diagnostic text. */
+muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t cap, bool *local_hangup);
 
 /*
  * A push-to-talk call's state for the screen, read without locking (each
