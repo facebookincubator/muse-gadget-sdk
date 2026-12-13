@@ -307,6 +307,63 @@ typedef struct {
     bool (*client_refreshes)(void);
     void (*session_state)(uint8_t state, uint16_t epoch);
     void (*session_message)(void);
+    /*
+     * Optional fields, appended: zero or designated initialization leaves
+     * them off (no binary compatibility is implied).
+     *
+     * Video-call start, in ms, experimental: 0 (the default), or 30 or less,
+     * changes nothing. Over 30 opts the board in for the call's reply stream
+     * (the reply stream open while an owner's Live call is connecting or
+     * live, whenever it started) when it is paced at a live depth
+     * (parameter 6):
+     * - its credit keeps what the last buffer_update the stack took still
+     *   allows, a budget every audio write routed to the stream spends (taken
+     *   or dropped), within the ring's room. A smaller in-flight measure,
+     *   allowance or A/V anchor hold never takes it back, and nothing past it
+     *   is taken. During an anchor hold the device grants no new credit past
+     *   its live depth, and credit an earlier buffer_update granted stands, so
+     *   queued audio can exceed the depth by what was already granted
+     *   (bounded by the ring). Video or not, whatever the output depth,
+     *   call_video_visible set or not.
+     * With call_video_visible set (below) and a known output depth
+     * (speaker_depth_us) that leaves headroom above 30 ms within 100 ms
+     * (start + 10 ms chunk + output), the start (at most 60 ms) also
+     * (otherwise the floor stays at its baseline, 30 ms + chunk + output,
+     * which a deep output can put over 100 ms on its own):
+     * - raises the listed live_depth floor to start + chunk + output, for
+     *   every live-paced stream on the board, since the floor is one listed
+     *   value: 100 ms with 30 ms of output, not 70;
+     * - while call_video_visible says the call's moving video is on the panel
+     *   and the call isn't held behind the passcode, makes the stream's
+     *   initial prebuffer wait for the start instead of 30 ms, until its
+     *   first flush. The live depth's rules still make what is held eligible
+     *   to play once the credit can't admit another frame or no data came for
+     *   100 ms, and an A/V anchor can still hold its first sample;
+     * - in that same state, while the stream is prebuffering or playing
+     *   (after a flush too), holds less than the start, and neither a turn,
+     *   a talk press's touch-down nor the device's own sound holds it, has
+     *   the worker try its buffer_update before video's when both are due,
+     *   unless the current video stream has no update the stack took yet or
+     *   its last one is 40 ms old or more. This orders attempts only: no
+     *   slot, delivery or over-the-air timing is promised.
+     * Streams without a live depth and boards that don't opt in are as
+     * before; other live-paced streams on an opted-in board differ only in
+     * the floor, and only with call_video_visible set.
+     */
+    uint16_t call_audio_start_ms;
+    /*
+     * Whether the current Live call video stream's picture is on the panel
+     * now: false until that stream's first picture is drawn, and false again
+     * as soon as it is covered, stalls, held, stopped or replaced by another
+     * stream. It must be a truthful, nonblocking read of a value the video
+     * side publishes safely for other tasks (an atomic flag, say): it is
+     * called with the protocol locked, on the BLE worker and the playback
+     * task, and must take no other lock. NULL (the default): never, and no
+     * video-call start is in effect: the listed live_depth floor stays at its
+     * baseline, and the deeper wait and credit order don't apply (credit
+     * keeping doesn't need the hook). No in-tree provider sets it yet.
+     */
+    bool (*call_video_visible)(void);
 } mg_ble_platform_t;
 
 struct ble_gatt_svc_def;

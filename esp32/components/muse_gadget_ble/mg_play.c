@@ -220,6 +220,25 @@ uint32_t mg_play_start_threshold_us(const mg_play_t *p)
     return p->start_us > MG_PLAY_PREBUFFER_US ? p->start_us : MG_PLAY_PREBUFFER_US;
 }
 
+/* What the live floor holds past the start: the decoder's pending chunk and the output path (left out when
+ * unknown). */
+static uint32_t floor_tail_us(const mg_play_t *p)
+{
+    return MG_PLAY_CHUNK_US + (p->out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : p->out_us);
+}
+
+uint32_t mg_play_call_start_us(const mg_play_t *p)
+{
+    if (!p->call_video_hook || p->out_us == MG_PLAY_DEPTH_UNKNOWN) {
+        return 0;   /* no visibility hook (the floor stays at its baseline), or no basis for the live total */
+    }
+    uint64_t tail = (uint64_t)MG_PLAY_CHUNK_US + p->out_us;
+    uint32_t room = tail < MG_PLAY_LIVE_TOTAL_US ? MG_PLAY_LIVE_TOTAL_US - (uint32_t)tail : 0;
+    uint32_t start = p->call_start_us < MG_PLAY_CALL_START_MAX_US ? p->call_start_us : MG_PLAY_CALL_START_MAX_US;
+    start = start < room ? start : room;
+    return start > MG_PLAY_PREBUFFER_US ? start : 0;
+}
+
 /* Adaptive start: judges the stream that just ended (it played audio outside a call, on this link). */
 static void adapt_start(mg_play_t *p)
 {
@@ -230,7 +249,7 @@ static void adapt_start(mg_play_t *p)
     }
     uint32_t cur = mg_play_start_threshold_us(p), next = cur;
     if (p->st.early_underruns) {
-        uint32_t cap = mg_play_live_floor_us(p);
+        uint32_t cap = MG_PLAY_PREBUFFER_US + floor_tail_us(p);   /* the floor without a video-call start */
         next = cur + MG_PLAY_START_STEP_UP_US < cap ? cur + MG_PLAY_START_STEP_UP_US : cap;
         next = next > cur ? next : cur;
     } else if (!p->st.underruns && cur > MG_PLAY_PREBUFFER_US) {
@@ -283,7 +302,8 @@ bool mg_play_start(mg_play_t *p, const mg_play_params_t *params)
 
 uint32_t mg_play_live_floor_us(const mg_play_t *p)
 {
-    return MG_PLAY_PREBUFFER_US + MG_PLAY_CHUNK_US + (p->out_us == MG_PLAY_DEPTH_UNKNOWN ? 0 : p->out_us);
+    uint32_t start = mg_play_call_start_us(p);
+    return (start ? start : MG_PLAY_PREBUFFER_US) + floor_tail_us(p);
 }
 
 void mg_play_live_forget(mg_play_t *p)
@@ -583,6 +603,12 @@ size_t mg_play_pop(mg_play_t *p, uint8_t *out, size_t cap, uint32_t chunk_us)
             uint32_t need = slow ? MG_PLAY_SLOW_START_US : p->keep_open ? MG_PLAY_PREBUFFER_US
                                                                         : mg_play_start_threshold_us(p);
             bool ended = slow && p->len && at - p->write_clock_us >= MG_PLAY_SLOW_END_US;
+            /* An opted-in video call's live stream waits deeper until its first flush (mg_play.h, Video-call
+             * start); the live depth's rules below still end the wait. */
+            if (p->call_start_video && p->keep_open && p->live_us && !p->st.flushes) {
+                uint32_t video = mg_play_call_start_us(p);
+                need = video > need ? video : need;
+            }
             if (p->live_us) {
                 /* A live stream's credit lets the buffer reach its depth less the output path, no more when
                  * nothing is in flight: a start that needs more would wait for bytes it never grants. The credit

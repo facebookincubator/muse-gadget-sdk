@@ -5116,6 +5116,52 @@ static void log_output_note(void)
     }
 }
 
+/* An owner's Live call, not held behind the passcode, whose live-paced reply stream is prebuffering or playing and
+ * whose moving video (a video-content stream) is on the panel by the platform's word (call_video_visible, asked
+ * last): the video-call start's deeper wait and credit order may apply. Protocol locked. */
+static bool call_video_on(void)
+{
+    return s_platform.call_video_visible && s_proto.call.owner_on && !s_proto.call.held && s_play.keep_open &&
+           s_play.live_us && (s_play.state == MG_PLAY_PREBUFFER || s_play.state == MG_PLAY_PLAYING) &&
+           s_proto.video.active && s_proto.video.content == mg_video_content_video && s_platform.call_video_visible();
+}
+
+/* Opted-in call audio's tick goes first only while the current video stream's last update is younger than this. */
+#define CALL_VIDEO_CREDIT_MS 40
+
+/* The worker's two credit ticks, each under its own lock, video's first. On a board that opted in to the video-call
+ * start (mg_ble.h call_audio_start_ms), with both to tick, an owner's visible video call whose live-paced reply holds
+ * less than its start gets the reply's tick first, decided and run under one lock, while the current video stream's
+ * last update the stack took is under CALL_VIDEO_CREDIT_MS old (video.granted: until the stack takes a new stream's
+ * first update, update_ms is the previous stream's, and video's tick stays first). That orders the attempts only:
+ * whether the stack takes either, and when the client sees it, isn't decided here. */
+static void play_credit_tick(bool streaming, bool video)
+{
+    bool audio_first = false;
+    uint32_t start = mg_play_call_start_us(&s_play);   /* from fields set at init: no lock needed */
+    if (streaming && video && start) {
+        mg_lock();
+        /* The cheap checks first: the platform's hook is asked last. */
+        audio_first = s_play.live_us && !mg_proto_play_held(&s_proto) &&
+                      (uint64_t)s_play.buffered_us + s_play.pending_us < start && s_proto.video.granted &&
+                      (uint32_t)(mg_now_ms() - s_proto.video.update_ms) < CALL_VIDEO_CREDIT_MS && call_video_on();
+        if (audio_first) {
+            mg_proto_stream_tick(&s_proto);
+        }
+        mg_unlock();
+    }
+    if (video) {
+        mg_lock();
+        mg_proto_video_tick(&s_proto);    /* credits as the decoder frees room */
+        mg_unlock();
+    }
+    if (streaming && !audio_first) {
+        mg_lock();
+        mg_proto_stream_tick(&s_proto);   /* buffer_update: 10 ms cadence with a live depth or a pending pre-active start, else on change */
+        mg_unlock();
+    }
+}
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -5255,18 +5301,7 @@ static void worker(void *arg)
                 ESP_LOGW(TAG, "throughput test: ended, the link took nothing for %u ms", (unsigned)MG_TP_STALL_MS);
             }
         }
-        /* Video credit first: when both are due in one pass it takes the one in-flight slot, and a
-         * whole-buffer reply's on-change update waits for it. */
-        if (video) {
-            mg_lock();
-            mg_proto_video_tick(&s_proto);    /* credits as the decoder frees room */
-            mg_unlock();
-        }
-        if (streaming) {
-            mg_lock();
-            mg_proto_stream_tick(&s_proto);   /* buffer_update: 10 ms cadence with a live depth or a pending pre-active start, else on change */
-            mg_unlock();
-        }
+        play_credit_tick(streaming, video);   /* video's credit first, unless an opted-in call's order applies */
 #if CONFIG_MUSE_GADGET_BLE_HID
         hid_pump();
         hid_visibility_check();
@@ -5493,6 +5528,11 @@ static void player(void *arg)
         bool barge = held && !s_proto.turn && !s_proto.audio_paused && mg_proto_barge_held(&s_proto);
         uint32_t kept_us = s_play.buffered_us + s_play.pending_us;
         if (!fresh && !held && (state == MG_PLAY_PREBUFFER || state == MG_PLAY_PLAYING || state == MG_PLAY_DRAINING)) {
+            /* The video-call start's deeper wait (mg_play.h): the hook is asked only for a pop of the first
+             * prebuffer (before any flush) that holds audio, after the cheaper checks; an empty one plays
+             * silence whatever it says. */
+            s_play.call_start_video = state == MG_PLAY_PREBUFFER && !s_play.st.flushes && s_play.len &&
+                                      mg_play_call_start_us(&s_play) && call_video_on();
             n = mg_play_pop(&s_play, frames, sizeof(frames), MG_PLAY_CHUNK_US);
         }
         bool conceal = !fresh && !held && !n && mg_play_concealing(&s_play);
@@ -6094,6 +6134,8 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     s_play.shown32 = s_platform.video_shown32;   /* the A/V anchor's reader of the picture */
     /* The output path's depth, for buffer_update's queued ms (A/V sync). */
     s_play.out_us = s_platform.speaker_depth_us ? s_platform.speaker_depth_us() : MG_PLAY_DEPTH_UNKNOWN;
+    s_play.call_start_us = (uint32_t)s_platform.call_audio_start_ms * 1000u;   /* 0: off (mg_ble.h) */
+    s_play.call_video_hook = s_platform.call_video_visible != NULL;   /* NULL: no start in effect (mg_ble.h) */
     bool speaker = s_platform.speaker_write != NULL;
     mg_proto_config_t cfg = {
         .queue = mg_queue_get(),

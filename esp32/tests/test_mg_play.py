@@ -45,6 +45,14 @@ class MgPlayTest(unittest.TestCase):
                 if lc3:
                     self.assertIn("live start within its credit: depth 70 ms, output 30 ms, start 70 ms: playing at 40 ms held",
                                   out)
+                    # A platform's video-call start: the listed floor within 100 ms and only with the platform's
+                    # visibility hook and a known output depth, a live-paced owner's call with its video visible
+                    # waiting deeper in its initial prebuffer until a flush, and every other stream at 30 ms as
+                    # before.
+                    self.assertIn("call video start: floor 100 ms (a 45 ms output path too; none with an unknown "
+                                  "one or without the visibility hook), live-paced call with video playing at 60 ms "
+                                  "held, 30 ms after a prebuffer flush; no live depth, no video, no call, off or "
+                                  "unknown output: 30 ms", out)
                 # A live stream at every frame length the build plays (SBC 8 ms, LC3 10 ms, Opus 2.5 to 20 ms
                 # packets named by size alone), depths 70 to 100 ms, the start raised to 50 and 70 ms, 0 to 15 ms
                 # in flight: each starts within its credit and plays every frame with no underrun. Short Opus

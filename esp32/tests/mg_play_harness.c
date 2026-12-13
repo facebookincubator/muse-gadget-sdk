@@ -1124,6 +1124,68 @@ static void test_live_start_within_credit(void)
     CHECK(q.state == MG_PLAY_PLAYING);
     printf("live start within its credit: depth 70 ms, output 30 ms, start 70 ms: playing at 40 ms held\n");
 }
+
+/* The video-call start (mg_play.h), a platform's opt-in: the listed floor follows it within the 100 ms total, and
+ * only with the platform's visibility hook and a known output depth; a live-paced owner's call stream with its video
+ * visible waits for 60 ms in its initial prebuffer, until a flush; without a live depth, without video, outside a
+ * call, off or with an unknown output, 30 ms as before. Synthetic 40 B LC3 frames (10 ms each). */
+static void test_call_video_start(void)
+{
+    static mg_play_t q;
+    static uint8_t z[240];
+    uint8_t out[MG_PLAY_MAX_POP];
+    mg_play_params_t lc3 = { .codec = mg_data_type_audio_lc3, .rate = 16000, .frame_bytes = 40 };
+    mg_play_params_t live = lc3;
+    live.live_depth_ms = 70;
+    mg_play_init(&q, 16384);
+    q.out_us = 30000;
+    q.call_video_hook = true;
+    CHECK(mg_play_call_start_us(&q) == 0 && mg_play_live_floor_us(&q) == 70000);   /* off */
+    q.call_start_us = 30000;
+    CHECK(mg_play_call_start_us(&q) == 0 && mg_play_live_floor_us(&q) == 70000);   /* no deeper: off */
+    q.call_start_us = 200000;
+    CHECK(mg_play_call_start_us(&q) == 60000 && mg_play_live_floor_us(&q) == 100000);
+    q.call_video_hook = false;   /* no visibility hook: the floor stays at its baseline */
+    CHECK(mg_play_call_start_us(&q) == 0 && mg_play_live_floor_us(&q) == 70000);
+    q.call_video_hook = true;
+    q.out_us = 45000;   /* a deeper output path: the start gives way, the floor stays at 100 ms */
+    CHECK(mg_play_call_start_us(&q) == 45000 && mg_play_live_floor_us(&q) == 100000);
+    q.out_us = MG_PLAY_DEPTH_UNKNOWN;   /* no basis for the total: as without the opt-in */
+    CHECK(mg_play_call_start_us(&q) == 0 && mg_play_live_floor_us(&q) == MG_PLAY_PREBUFFER_US + MG_PLAY_CHUNK_US);
+    q.out_us = 30000;
+    q.call_start_us = 60000;
+    q.call_start_video = true;
+
+    /* Live-paced: a smaller ask holds the 100 ms floor; 50 ms held waits, 60 ms plays. */
+    CHECK(mg_play_start(&q, &live) && q.live_us == 100000);
+    q.keep_open = true;
+    CHECK(mg_play_write(&q, z, 200) && mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) == 0);
+    CHECK(q.state == MG_PLAY_PREBUFFER && !mg_play_concealing(&q));
+    CHECK(mg_play_write(&q, z, 40) && mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) == 40);
+    mg_play_stop(&q, false);
+    /* A flush during the prebuffer: the next reply starts at 30 ms, not the deeper start. */
+    CHECK(mg_play_start(&q, &live));
+    q.keep_open = true;
+    CHECK(mg_play_write(&q, z, 200) && mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) == 0);
+    CHECK(mg_play_flush(&q) && q.state == MG_PLAY_PREBUFFER);
+    CHECK(mg_play_write(&q, z, 120) && mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) == 40);
+    mg_play_stop(&q, false);
+
+    /* 30 ms held plays: no live depth, video not visible, outside a call, off, an unknown output. */
+    for (int k = 0; k < 5; k++) {
+        q.call_start_us = k == 3 ? 0 : 60000;
+        q.call_start_video = k != 1;
+        q.out_us = k == 4 ? MG_PLAY_DEPTH_UNKNOWN : 30000;
+        CHECK(mg_play_start(&q, k ? &live : &lc3));
+        q.keep_open = k != 2;
+        CHECK(mg_play_write(&q, z, 120) && mg_play_pop(&q, out, sizeof(out), MG_PLAY_CHUNK_US) == 40);
+        mg_play_stop(&q, false);
+    }
+    mg_play_release(&q);
+    printf("call video start: floor 100 ms (a 45 ms output path too; none with an unknown one or without the "
+           "visibility hook), live-paced call with video playing at 60 ms held, 30 ms after a prebuffer flush; "
+           "no live depth, no video, no call, off or unknown output: 30 ms\n");
+}
 #endif
 
 /* ---- a live stream fed by a client within its credit ---- */
@@ -1402,6 +1464,7 @@ int main(int argc, char **argv)
     test_clock_follows_audio();
 #if MG_WITH_LC3
     test_live_start_within_credit();
+    test_call_video_start();
 #endif
     test_flush_resync();
     test_flush_signed();

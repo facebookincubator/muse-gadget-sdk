@@ -738,8 +738,13 @@ Voice PE doesn't offer it yet.
   8 kHz) gets `invalid_value` at start_streaming. The list also carries
   flush (6 = 1, below) and live depth (7, uint16: the smallest depth in ms
   the gadget holds, `mg_play_live_floor_us()`: the 30 ms start, the
-  decoder's 10 ms chunk and the board's I2S DMA depth, 70 ms on every board
-  with musegadgets playback). start_streaming takes parameter 6, the live
+  decoder's 10 ms chunk and the reported output path, including any DSP
+  look-ahead (70 ms with a 30 ms output path); a board that opts in to the video-call start,
+  `mg_ble_platform_t.call_audio_start_ms` in mg_ble.h, and sets its
+  `call_video_visible` hook, with a known output depth that leaves headroom
+  above 30 ms, lists that start in place of the 30 ms, within 100 ms in all;
+  otherwise (without the hook too) the floor stays at its baseline, which a
+  deep output can put over 100 ms). start_streaming takes parameter 6, the live
   depth (uint16 ms; 0 or more than 1000 gets `invalid_value`). Its entries
   carry no length (mgcommands.h), so an unknown id ends
   the list: what came before it applies, defaults for the rest (an unknown
@@ -768,7 +773,21 @@ Voice PE doesn't offer it yet.
   sees in flight, plus the in-flight allowance, at the stream's byte rate
   (LC3 at 32 kb/s with 30 ms of DMA, nothing held and nothing measured:
   70 ms, 280 B, in whole frames; SBC from its bitrate, else what its writes
-  brought), 0 when that comes to nothing.
+  brought), 0 when that comes to nothing. On a board that opts in to the
+  video-call start, the call's reply stream (the reply stream open while an
+  owner's Live call is connecting or live, whenever it started:
+  `mg_play_t.keep_open`, below), when paced at a live depth, also keeps what
+  its last sent grant still allows: during an A/V anchor hold the device
+  grants it no new credit past its live depth, and credit an earlier
+  buffer_update granted stands, so queued audio can exceed the depth by what
+  was already granted (bounded by the ring). While the platform says the call's
+  moving video is on the panel (and the call isn't held), the reply's
+  initial prebuffer waits for that start until a flush, and while the reply
+  is prebuffering or playing with less than the start and neither a turn, a
+  talk press's touch-down nor the device's own sound holds it, the worker
+  tries its update before video's unless the current video stream has no
+  update the stack took yet or its last one is 40 ms old or more: an order
+  of attempts, not a guaranteed slot or delivery time (mg_ble.h).
   - *In flight* (`mg_proto_t.flight_us`): the time from a buffer_update
     that raised the client's allowed total (received + credit) to the first
     byte past the total before it (bytes only that update allowed), smoothed
@@ -825,7 +844,10 @@ Voice PE doesn't offer it yet.
   `mg_play` task (priority 7, above the voice loop) pops about 10 ms of
   whole frames, decodes and resamples them outside the lock, and writes
   10 ms chunks to the speaker, whose I2S DMA paces it. It starts once it
-  holds 30 ms (`MG_PLAY_PREBUFFER_US`, at most 40), or 150 ms on a link that
+  holds 30 ms by default (`MG_PLAY_PREBUFFER_US`, at most 40; in each reply
+  stream's initial prebuffer, the opt-in video-call start above can raise the
+  threshold to up to 60 ms of buffered audio while the owner call's video is
+  visible, until that stream's first flush), or 150 ms on a link that
   isn't active (below), or, under a live depth, once the credit can't admit
   another frame of the stream's size with nothing in flight (LC3 and Opus are
   credited in whole frames) or the client has sent nothing for 100 ms, and never re-buffers: a
@@ -867,13 +889,15 @@ Voice PE doesn't offer it yet.
   30 ms held at connect. One that underran in its first second of audio
   (`MG_PLAY_EARLY_US`, from its first audio; `st.early_underruns`) makes the
   next one start 20 ms higher (`MG_PLAY_START_STEP_UP_US`), up to the live
-  depth's floor (`mg_play_live_floor_us`, the listed 70 ms) at most; each
+  depth's floor without a video-call start (30 ms + the chunk + the output
+  path: 70 ms with 30 ms of DMA) at most; each
   clean reply (no underrun at all) eases it back 10 ms
   (`MG_PLAY_START_STEP_DOWN_US`), never below 30 ms; a reply with only later
   underruns leaves it. It's judged when the next stream starts, on the one
   before if that played audio and wasn't a call's; `mg_play_live_forget()`
   (a new connection) resets it, and the last link's reply isn't judged. A
-  Live call's stream keeps 30 ms and the slow link's 150 ms start is
+  Live call's stream keeps 30 ms (by default; the video-call start in
+  mg_ble.h is the opt-in exception) and the slow link's 150 ms start is
   unchanged. Each move is logged at the new stream's start, `mg.play: start
   threshold 50 ms (early underrun last reply)` (`clean reply` going down);
   early underruns still count as underruns, and the `av play end` line adds

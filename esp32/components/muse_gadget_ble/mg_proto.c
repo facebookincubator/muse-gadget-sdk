@@ -2452,13 +2452,32 @@ static void kick(mg_proto_t *p)
     }
 }
 
+/* A live-paced stream (a live depth) of an owner's Live call on a platform that opted in to the video-call start
+ * (mg_play_t.call_start_us, as configured; video or not): a grant already made stays made. The live window
+ * contracts as the in-flight measure, the allowance or an anchor's hold changes, while Data the client wrote under
+ * the last buffer_update is already on its way, so the next grant never takes back what the last one still allows
+ * (grant_left, within the ring's room), and nothing past it is taken. */
+static bool play_keep_issued(const mg_proto_t *p)
+{
+    const mg_play_t *pl = p->cfg.play;
+    return p->cfg.live_call && p->call.owner_on && pl && pl->keep_open && pl->live_us &&
+           pl->call_start_us > MG_PLAY_PREBUFFER_US;
+}
+
 /* The playback credit: the ring's room, or for a stream with a live depth
  * (start_streaming's parameter 6, the client's choice, in a call or not) what
  * holds the device's queued ms at that depth plus what it sees in flight
- * (mg_play_credit, with flight_us below). */
+ * (mg_play_credit, with flight_us below); never less than the last grant
+ * left where that grant is kept (play_keep_issued). */
 static uint32_t play_credit(const mg_proto_t *p)
 {
-    return mg_play_credit(p->cfg.play, p->flight_us);
+    uint32_t credit = mg_play_credit(p->cfg.play, p->flight_us);
+    if (play_keep_issued(p)) {
+        uint32_t room = mg_play_available(p->cfg.play);
+        uint32_t left = p->grant_left < room ? p->grant_left : room;
+        credit = left > credit ? left : credit;
+    }
+    return credit;
 }
 
 /* A live depth's in-flight measure (mg_play.h, Live depth): a credit reaches the client, which writes, and
@@ -2510,6 +2529,7 @@ static bool send_buffer_update(mg_proto_t *p)
     put16(m + 10, mg_play_queued_ms(p->cfg.play));
     if (send_control_now(p, m, sizeof(m))) {
         p->grant_limit = rx + avail;   /* the latest grant: received + available */
+        p->grant_left = avail;
         p->update_ms = now_ms(p);
         p->update_avail = avail;
         p->update_seq = p->ctl_sent;
@@ -2728,6 +2748,7 @@ static void cmd_start_streaming(mg_proto_t *p, const uint8_t *a, size_t n)
         p->rx_hold = false;
     }
     p->grant_limit = 0;   /* this stream's first buffer_update grants its credit */
+    p->grant_left = 0;
     p->audio_got_bytes = false;
     mark(p, MG_LCT_T6S_AUDIO_START);
     if (p->ops.stream_starting) {
@@ -3419,7 +3440,10 @@ void mg_proto_video_credit_overruns(const mg_proto_t *p, uint32_t *writes, uint3
 
 static void audio_bytes(mg_proto_t *p, mg_play_t *pl, const uint8_t *d, size_t n)
 {
-    if (n && (uint64_t)mg_play_received(pl) + n > p->grant_limit) {
+    /* A kept grant (play_keep_issued) is its budget; every routed write spends it, taken or dropped. */
+    bool past = play_keep_issued(p) ? n > p->grant_left : (uint64_t)mg_play_received(pl) + n > p->grant_limit;
+    p->grant_left = n < p->grant_left ? p->grant_left - (uint32_t)n : 0;
+    if (n && past) {
         /* mgcommands.h (every build): past the latest buffer_update's received + available (a
          * live depth's window is less than the ring) dropped whole and counted, never buffered, though it fits;
          * received still counts it, so the client's credit stays in step. */

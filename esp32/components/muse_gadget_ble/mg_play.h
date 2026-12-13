@@ -43,13 +43,15 @@
 #define MG_PLAY_MAX_CHANNELS 1
 /*
  * Live reply audio (mgcommands.h "Live reply audio"): the stream
- * starts once it holds MG_PLAY_PREBUFFER_US (at most 40 ms; under a live
- * depth, sooner once the credit can't admit another frame or the client
- * sends nothing for MG_PLAY_SLOW_END_US) and never
+ * starts once it holds MG_PLAY_PREBUFFER_US (by default, see Video-call
+ * start below; at most 40 ms; under a live depth, sooner once the credit
+ * can't admit another frame or the client sends nothing for
+ * MG_PLAY_SLOW_END_US) and never
  * re-buffers: a gap is concealed (mg_dec_conceal: LC3's and Opus's packet loss
  * concealment, else a faded repeat, then silence) and playout resumes with
- * the next frame that arrives. With the output path's 30 ms of I2S DMA and
- * the client's 60 ms start burst, the whole depth stays under 100 ms.
+ * the next frame that arrives. With a 30 ms output path and the client's
+ * 60 ms start burst, the whole depth stays under 100 ms by default (see
+ * Video-call start below).
  */
 #define MG_PLAY_PREBUFFER_US 30000         /* start with this much (once: a gap is concealed, not re-buffered) */
 /*
@@ -70,13 +72,15 @@
  * outside a Live call starts at mg_play_t.start_us held, MG_PLAY_PREBUFFER_US
  * at connect. A reply that underran in its first second of audio
  * (MG_PLAY_EARLY_US; st.early_underruns) raises the next one's start
- * MG_PLAY_START_STEP_UP_US, up to the live depth's floor
- * (mg_play_live_floor_us, the listed 70 ms) at most; each clean reply (no
+ * MG_PLAY_START_STEP_UP_US, up to the live depth's floor without a
+ * video-call start (30 ms + the chunk + the output path: 70 ms with 30 ms of
+ * output) at most; each clean reply (no
  * underrun at all) eases it back MG_PLAY_START_STEP_DOWN_US, never below
  * MG_PLAY_PREBUFFER_US. A reply with only later underruns leaves it. Judged
  * when the next stream starts (mg_play_start), on the stream before it if it
  * played audio and wasn't a call's; mg_play_live_forget (a new connection)
- * resets it. A Live call's stream keeps MG_PLAY_PREBUFFER_US and the slow
+ * resets it. A Live call's stream keeps MG_PLAY_PREBUFFER_US (by default:
+ * Video-call start, below, is the opt-in exception) and the slow
  * link's MG_PLAY_SLOW_START_US is unchanged. Each move is left in
  * mg_play_t.start_note for the owner to log (`start threshold 50 ms (early
  * underrun last reply)`); early underruns still count as underruns.
@@ -84,6 +88,35 @@
 #define MG_PLAY_EARLY_US 1000000
 #define MG_PLAY_START_STEP_UP_US 20000
 #define MG_PLAY_START_STEP_DOWN_US 10000
+/*
+ * Video-call start (a platform's opt-in, mg_play_t.call_start_us; 0, the
+ * default, is off): mgcommands.h lets a live stream's start threshold reach
+ * 100 ms while a video stream runs, since video makes reply writes burstier.
+ * With it, a stream paced at a live depth (parameter 6) that the owner marks
+ * as an owner's Live call with its moving video visible
+ * (mg_play_t.call_start_video) waits in its initial prebuffer for
+ * mg_play_call_start_us() held instead of MG_PLAY_PREBUFFER_US. The live
+ * depth's own rules still end that wait: once the credit can't admit another
+ * frame or no data came for MG_PLAY_SLOW_END_US, what is held becomes
+ * eligible to play, and an A/V anchor can still hold its first sample. Only
+ * before the stream's first flush: a flush during the prebuffer falls back to
+ * MG_PLAY_PREBUFFER_US, and a gap after playout began is concealed as ever. A
+ * stream without a live depth starts as before.
+ *
+ * The start needs the platform's visibility hook (mg_play_t.call_video_hook)
+ * and a known output depth (out_us), and is cut so that the listed
+ * live_depth floor (start + chunk + output) stays within
+ * MG_PLAY_LIVE_TOTAL_US; no hook, an unknown output, or one that leaves no
+ * room above MG_PLAY_PREBUFFER_US, leaves the start and the baseline floor as
+ * they are (a deep output can put that floor over 100 ms on its own). The
+ * floor is one listed value per board, so on an opted-in board with the hook
+ * every live-paced stream (calls with or without video, a non-owner's,
+ * replies outside a call) holds at least the raised floor: 100 ms with 30 ms
+ * of output, not 70. A reply outside a call keeps the adaptive start's cap
+ * (the floor without the video-call start).
+ */
+#define MG_PLAY_CALL_START_MAX_US 60000
+#define MG_PLAY_LIVE_TOTAL_US 100000
 #define MG_PLAY_SLOW_END_US 100000
 #define MG_PLAY_CHUNK_US 10000             /* what the playback task pops, decodes and writes at a time */
 #define MG_PLAY_CONCEAL_MAX_US 60000       /* a gap concealed this long, then silence until data */
@@ -116,9 +149,10 @@
  * - The depth is audio held on the device (queued ms: the ring, what the
  *   playback task holds, the output path): max(asked, the floor). The floor,
  *   listed as the capability's value, is the start threshold, the decoder's
- *   pending chunk and the board's output path (mg_play_live_floor_us: 30 +
- *   10 + the I2S DMA's depth, 30 ms on every board with musegadgets
- *   playback, so 70 ms).
+ *   pending chunk and the board's output path (mg_play_live_floor_us: by
+ *   default 30 + 10 + the reported output path, including any DSP
+ *   look-ahead, so 70 ms with a 30 ms output path; see Video-call start
+ *   above).
  * - Audio in flight doesn't count against it (with ~70 ms in
  *   flight, a cap on queued + in flight left ~20 ms on the device, ~180
  *   underrun blocks a reply). The credit is depth - queued, plus what the
@@ -208,6 +242,16 @@ typedef struct {
     /* The output path after the speaker write (the I2S DMA's buffers at the
      * output rate), set by the owner; MG_PLAY_DEPTH_UNKNOWN when it can't say. */
     uint32_t out_us;
+    /* Video-call start (above), set by the owner: the start opted in to (0:
+     * off); whether the platform has a hook that tells when a call's moving
+     * video is visible (without one no start is in effect); and, set just
+     * before each pop that the first prebuffer (before any flush) could use,
+     * whether the stream belongs to an owner's Live call whose moving video
+     * is visible; only that prebuffer reads it, and it isn't kept current
+     * otherwise. */
+    uint32_t call_start_us;
+    bool call_video_hook;
+    bool call_start_video;
     mg_play_state_t state;
     mg_play_params_t params;
     uint32_t generation;        /* bumped by every start and stop */
@@ -360,9 +404,14 @@ uint32_t mg_play_available(const mg_play_t *p);
  */
 uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us);
 /* The live depth's floor (mgcommands.h capability live_depth): the start
- * threshold, the decoder's pending chunk and the output path (left out when
- * unknown). */
+ * threshold (the video-call start when one is in effect), the decoder's
+ * pending chunk and the output path (left out when unknown). */
 uint32_t mg_play_live_floor_us(const mg_play_t *p);
+/* The video-call start in effect (above): call_start_us within
+ * MG_PLAY_CALL_START_MAX_US and the live total, or 0 (off) without
+ * call_video_hook, when out_us is unknown, or when that leaves no more than
+ * MG_PLAY_PREBUFFER_US. */
+uint32_t mg_play_call_start_us(const mg_play_t *p);
 /* A new link: the in-flight allowance starts over (mg_proto's measurement
  * too), and the adaptive start goes back to MG_PLAY_PREBUFFER_US. */
 void mg_play_live_forget(mg_play_t *p);

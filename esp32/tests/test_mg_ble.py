@@ -556,6 +556,16 @@ class MgBleTest(unittest.TestCase):
                 self.assertIn("PASS mg_proto", out)
                 if lc3:
                     self.assertIn("lc3 fits the link: a 96 kb/s capture at MTU 100 takes 96-byte frames", out)
+                    # The opted-in owner's live-paced call keeps what its last sent grant still allows (every
+                    # byte the client was allowed taken, none past it); off, or a call that isn't the owner's, the
+                    # latest grant alone, as before. Refused grants grant nothing, a malformed write spends the
+                    # grant, and neither a new stream (one started over a live stream with grant left included),
+                    # the call's end, 2^31 B past a spent grant nor the count's wrap reopens one.
+                    self.assertIn("kept grant: off or not the owner's call, 40 B the last grant allowed dropped; "
+                                  "opted in, the owner's call keeps it, 0 dropped, past it dropped; refused grants, "
+                                  "a malformed write, a new stream, a replacement with the old grant "
+                                  "unspent, the call's end, 2^31 B past a spent grant and the count's wrap hold",
+                                  out)
                 if not lc3:
                     self.check_stream_vectors(out)
                 # speaker_volume reports owed until they leave (the volume report check).

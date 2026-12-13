@@ -9001,6 +9001,221 @@ static void test_credit_overrun(void)
     }
 }
 
+#if MG_WITH_LC3
+/* ---- a kept grant on an owner's Live call (mg_ble.h call_audio_start_ms) ----
+ * A live depth's credit contracts when the in-flight measure falls, while Data the client wrote under the last
+ * grant is already on its way. With the video-call start opted in, an owner's live-paced call keeps what the last
+ * grant the stack took still allows (a budget every routed write spends) and takes nothing past it; off, or for a
+ * call that isn't the owner's, the latest grant alone counts, as before. An LC3 reply (16 kHz, 40 B frames of
+ * synthetic bytes, in writes of at most 240 B), 100 ms depth, 30 ms output path, no visibility hook (keeping needs
+ * none), on a set-up gadget; the grants are read on the wire (cs_ctl). */
+static mg_play_t kg_pl;
+
+static void kg_write(mg_proto_t *p, uint64_t n)
+{
+    static const uint8_t frames[240];
+    while (n) {
+        size_t k = n < sizeof(frames) ? (size_t)n : sizeof(frames);
+        mg_proto_write(p, MG_CH_DATA, frames, k);
+        n -= k;
+    }
+}
+
+static void kg_start(mg_proto_t *p)
+{
+    write_hex(p, MG_CH_CONTROL, "1d 02 04 01 13 02 803e0000 05 2800 06 6400");
+}
+
+/* The stack takes no notification (refuse) or room for plenty again. */
+static void kg_refuse(bool refuse)
+{
+    cs_slots = refuse ? cs_inflight : 1000;
+}
+
+/* The last Control notification: a buffer_update granting avail at received rx. */
+static bool kg_granted(uint32_t avail, uint32_t rx)
+{
+    int i = cs_nctl - 1;
+    return i >= 0 && cs_ctl[i].len == 12 && cs_ctl[i].m[0] == mg_command_stream_audio &&
+           cs_ctl[i].m[1] == mg_stream_audio_buffer_update && le32(cs_ctl[i].m + 2) == avail &&
+           le32(cs_ctl[i].m + 6) == rx;
+}
+
+/* Plays out n 10 ms chunks of what the stream holds. */
+static void kg_play(int n)
+{
+    uint8_t out[MG_PLAY_MAX_POP];
+    for (int i = 0; i < n; i++) {
+        mg_play_pop(&kg_pl, out, sizeof(out), MG_PLAY_CHUNK_US);
+        mg_play_set_pending(&kg_pl, 0);
+    }
+}
+
+/* The call, on a 4 KB ring: the owner's (the proof before the call's states) or not (the states came unproven, the
+ * proof after them). */
+static void kg_call(mg_proto_t *p, uint32_t call_start_us, bool owner)
+{
+    mg_play_init(&kg_pl, 4096);
+    kg_pl.out_us = 30000;
+    kg_pl.call_start_us = call_start_us;
+    mg_proto_config_t cfg = { .play = &kg_pl, .live_call = true };
+    og_setup(p, true, &cfg);
+    now = 30000;
+    if (owner) {
+        og_prove(p, true);
+    }
+    write_hex(p, MG_CH_CONTROL, "85 01");
+    write_hex(p, MG_CH_CONTROL, "85 02");
+    if (!owner) {
+        og_prove(p, true);
+    }
+    CHECK(mg_proto_proof_matched(p) && p->call.owner_on == owner);
+}
+
+/* ...and its reply stream: the first grant, 70 ms (280 B). */
+static void kg_setup(mg_proto_t *p, uint32_t call_start_us, bool owner)
+{
+    kg_call(p, call_start_us, owner);
+    kg_start(p);
+    CHECK(mg_play_active(&kg_pl) && kg_pl.keep_open && kg_pl.live_us == 100000 && kg_granted(280, 0));
+}
+
+/* The link's end: the stream with it, and its buffer freed. */
+static void kg_end(mg_proto_t *p)
+{
+    mg_proto_disconnect(p);
+    CHECK(!mg_play_active(&kg_pl));
+    mg_play_release(&kg_pl);
+    kg_refuse(false);
+}
+
+/* 40 B 80 ms after the first grant (80 ms in flight), a new grant (560 B at 40), 280 B 15 ms after it (the measure
+ * falls to 71.875 ms), a new grant whose live credit is 240 B, then the 240 + 40 B the grant before it allowed. */
+static void kg_contract(mg_proto_t *p)
+{
+    now += 80;
+    kg_write(p, 40);
+    write_hex(p, MG_CH_CONTROL, "1d 04");   /* request_buffer_update */
+    CHECK(p->flight_us == 80000 && kg_granted(560, 40));
+    now += 15;
+    kg_write(p, 280);
+    CHECK(p->flight_us == 71875);
+    write_hex(p, MG_CH_CONTROL, "1d 04");
+    kg_write(p, 240);
+    kg_write(p, 40);
+}
+
+static void test_call_kept_grant(void)
+{
+    static mg_proto_t p;
+    int bad0 = failures;
+    uint32_t w, b;
+    /* Off, or a call that isn't the owner's: the latest grant alone (240 B at 320), the last 40 B the one before
+     * allowed dropped. */
+    for (int k = 0; k < 2; k++) {
+        kg_setup(&p, k ? 60000 : 0, k == 0);
+        kg_contract(&p);
+        CHECK(kg_granted(240, 320) && kg_pl.len == 560 && kg_pl.st.bytes_dropped == 40);
+        kg_end(&p);
+    }
+    /* Opted in, the owner's call: the grant stays (280 B at 320), every byte it allowed taken; past it dropped. */
+    kg_setup(&p, 60000, true);
+    kg_contract(&p);
+    CHECK(kg_granted(280, 320) && kg_pl.len == 600 && kg_pl.st.bytes_dropped == 0);
+    kg_write(&p, 40);
+    mg_proto_credit_overruns(&p, &w, &b);
+    CHECK(kg_pl.len == 600 && kg_pl.st.bytes_dropped == 40 && w == 1 && b == 40);
+    /* Stopped (drop): Data goes nowhere. A new stream's grant starts from nothing (560 B, the live credit). */
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    uint32_t rx = kg_pl.st.bytes_received;
+    kg_write(&p, 40);
+    CHECK(!mg_play_active(&kg_pl) && kg_pl.st.bytes_received == rx);
+    kg_start(&p);
+    CHECK(mg_play_active(&kg_pl) && kg_granted(560, 0));
+    now += 15;
+    kg_write(&p, 280);
+    /* The call's end: its grant isn't kept any more, and the next one contracts (240 B, the live credit). */
+    mg_proto_live_call_request(&p, false);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    CHECK(!p.call.owner_on && !kg_pl.keep_open && kg_granted(240, 280));
+    kg_write(&p, 240);
+    kg_write(&p, 40);
+    CHECK(kg_pl.len == 520 && kg_pl.st.bytes_dropped == 40);
+    kg_end(&p);
+
+    /* Grants the stack refuses grant nothing (nothing in flight: the live credit is 70 ms less what's held). */
+    kg_call(&p, 60000, true);
+    kg_refuse(true);
+    int n0 = cs_nctl;
+    kg_start(&p);   /* its first buffer_update refused */
+    kg_write(&p, 40);
+    CHECK(mg_play_active(&kg_pl) && cs_nctl == n0 && kg_pl.len == 0 && kg_pl.st.bytes_dropped == 40);
+    kg_refuse(false);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    CHECK(kg_granted(280, 40));
+    kg_write(&p, 240);   /* 40 B of it left */
+    kg_play(6);          /* played out: the live credit would be 280 B again */
+    kg_refuse(true);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");   /* that raised grant refused */
+    kg_write(&p, 120);   /* past it: dropped, and it spends what was left (received counts it) */
+    kg_write(&p, 40);
+    CHECK(cs_nctl == n0 + 1 && kg_pl.len == 0 && kg_pl.st.bytes_dropped == 200);
+    /* A malformed write spends the grant as received counts it, and is dropped whole. */
+    kg_refuse(false);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    CHECK(kg_granted(280, 440));
+    kg_write(&p, 41);    /* not whole frames: 239 B left */
+    kg_write(&p, 200);
+    kg_write(&p, 40);    /* 39 B left: past it */
+    CHECK(kg_pl.len == 200 && kg_pl.st.bad_frames == 1 && kg_pl.st.bytes_dropped == 200 + 41 + 40);
+    kg_end(&p);
+
+    /* A start over the live stream replaces it and never inherits what it still allowed: with 240 B of the old
+     * grant unspent, the stack taking the old stream's stop and refusing the new stream's first buffer_update,
+     * the new stream's Data is dropped until a grant the stack takes. */
+    kg_setup(&p, 60000, true);
+    kg_write(&p, 40);   /* 240 B of the grant left */
+    cs_slots = cs_inflight + 1;   /* the stack takes one more notification: the old stream's stop */
+    n0 = cs_nctl;
+    kg_start(&p);
+    kg_write(&p, 40);
+    CHECK(mg_play_active(&kg_pl) && cs_nctl == n0 + 1 && cs_ctl[n0].len == 3 &&
+          cs_ctl[n0].m[0] == mg_command_stream_audio && cs_ctl[n0].m[1] == mg_stream_audio_stop_streaming &&
+          cs_ctl[n0].m[2] == mg_stream_audio_buffer_drop && kg_pl.len == 0 && kg_pl.st.bytes_dropped == 40);
+    kg_refuse(false);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    CHECK(kg_granted(280, 40));
+    kg_write(&p, 40);
+    CHECK(kg_pl.len == 40 && kg_pl.st.bytes_dropped == 40);
+    kg_end(&p);
+
+    /* A spent grant stays spent however far the received count runs on while no grant can go (past half its
+     * range, then up to its wrap), and a grant across the wrap takes what it allows and nothing past it. */
+    kg_setup(&p, 60000, true);
+    kg_write(&p, 280);
+    kg_play(7);
+    kg_refuse(true);
+    kg_write(&p, (1ull << 31) + 560);   /* dropped, in 240 B writes */
+    kg_write(&p, 40);
+    CHECK(kg_pl.len == 0 && kg_pl.st.bytes_dropped == (1u << 31) + 600);
+    kg_write(&p, (uint64_t)(UINT32_MAX - 119) - kg_pl.st.bytes_received);
+    kg_refuse(false);
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    CHECK(kg_granted(280, UINT32_MAX - 119));
+    kg_write(&p, 280);
+    CHECK(kg_pl.len == 280 && kg_pl.st.bytes_received == 160);
+    kg_write(&p, 40);
+    CHECK(kg_pl.len == 280 && kg_pl.st.bytes_received == 200);
+    kg_end(&p);
+    if (failures == bad0) {
+        printf("kept grant: off or not the owner's call, 40 B the last grant allowed dropped; opted in, the owner's "
+               "call keeps it, 0 dropped, past it dropped; refused grants, a malformed write, a new stream, a "
+               "replacement with the old grant unspent, the call's end, 2^31 B past a spent grant and the count's "
+               "wrap hold\n");
+    }
+}
+#endif
+
 /* On a set-up gadget's release build haptic_play (and its patterns) answers proof_required until this connection's
  * proof matched; haptic_stop always runs. Bench and automation builds take play unproven. */
 static void test_haptic_needs_proof(void)
@@ -9327,6 +9542,9 @@ int main(int argc, char **argv)
     test_video_audio_interleave();
     test_framed();
     test_credit_overrun();
+#if MG_WITH_LC3
+    test_call_kept_grant();
+#endif
     test_device_end_hold();
     test_video_playout();
     test_video_bands();

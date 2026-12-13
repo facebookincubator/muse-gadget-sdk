@@ -681,9 +681,14 @@ typedef struct {
     uint32_t ptt_nothing;        /* held turns that never rose, none of them sent (the status line's ptt_nothing) */
     uint32_t update_ms;          /* when the last buffer_update went */
     uint32_t update_avail;       /* ...and what it said */
-    /* the most the client may have sent since start_streaming (the highest received + available a
-     * buffer_update granted), and what came past it (dropped, counted). */
+    /* the most the client may have sent since start_streaming (the latest buffer_update the stack took: its
+     * received + available; 0 until the stream's first), and what came past it (dropped, counted). A kept
+     * grant (play_keep_issued) goes by grant_left instead. */
     uint32_t grant_limit;
+    /* What the latest buffer_update the stack took still allows: its available, less every audio write routed
+     * to the stream since (taken or dropped), never below 0; 0 at each start_streaming. A kept grant's budget
+     * (play_keep_issued), apart from the wrapping counts. */
+    uint32_t grant_left;
     uint32_t credit_overrun_writes, credit_overrun_bytes;
     uint32_t video_overrun_writes, video_overrun_bytes;   /* the same for video */
     /* A live depth's view of the link (mg_play.h, Live depth): what's in flight, as the time from a

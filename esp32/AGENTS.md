@@ -2041,19 +2041,21 @@ its constants.
   first), into a 16 KB ring
   (`CONFIG_MUSE_GADGET_BLE_PLAY_BUFFER`) with buffer_update flow control.
   Live reply audio (at most ~100 ms of depth): playout starts
-  at 30 ms held (`MG_PLAY_PREBUFFER_US`), in 10 ms chunks, and never
-  re-buffers. A reply that starts while the link isn't active (on the
+  at 30 ms held by default (`MG_PLAY_PREBUFFER_US`; a link that isn't
+  active, the adaptive start and the opt-in video-call start below change
+  it), in 10 ms chunks, and never re-buffers. A reply that starts while the link isn't active (on the
   Watcher a chat reply on a ready
   link played with 6 underruns at 30 ms) starts at 150 ms held
   (`MG_PLAY_SLOW_START_US`), or at its end of data when the clip is shorter
   (stop_streaming keep, or no data for 100 ms), and at 30 ms once active is
   granted (`mg_play_t.slow_link`, from `mg_linkpol_link_active`); a Live
-  call's stream keeps 30 ms (the call holds active); start_streaming asks
+  call's stream keeps 30 ms by default (the call holds active; the opt-in
+  video-call start below is the exception); start_streaming asks
   for active before its first buffer_update (`ops.stream_starting`).
   Adaptive start (`mg_play_t.start_us`): per
   connection, a reply outside a Live call that underran in its first second
   of audio makes the next one start 20 ms higher, up to the live depth's
-  floor (70 ms); each clean reply (no underrun) eases it back 10 ms, never
+  floor without a video-call start (70 ms with 30 ms of DMA); each clean reply (no underrun) eases it back 10 ms, never
   below 30; a reply with only later underruns leaves it; a new connection
   resets it to 30. Judged at the next stream's start, logged `mg.play: start
   threshold 50 ms (early underrun last reply)` (`clean reply`); early
@@ -2109,8 +2111,9 @@ its constants.
   40 ms (no longer than video alone) and 0 reply underruns. Live depth (mgcommands.h parameter 6 and capability 7)
   is the client's choice: the
   stream_audio capabilities list `live_depth` (uint16, the smallest depth
-  held: the 30 ms start + the decoder's 10 ms chunk + the board's I2S DMA
-  depth, 70 ms; `mg_play_live_floor_us`), and only a stream whose
+  held: the start (30 ms, or the opt-in video-call start below) + the
+  decoder's 10 ms chunk + the reported output path, 70 ms with a 30 ms
+  output path; `mg_play_live_floor_us`), and only a stream whose
   start_streaming carries parameter 6 (uint16 ms; 0 or over 1000:
   `invalid_value`) is capped. Without it the credit is the whole ring, in a
   call too. With it the device holds queued ms at max(asked, floor), and
@@ -2143,7 +2146,25 @@ its constants.
   ~88 ms held, where counting in flight against the depth underran 109
   times; and on a modeled ready link,
   slave latency 5 skipped unless a notification is pending, the 7.7 KB
-  reply written in 65 ms with active granted after 0.9 s: 0 underruns). One reply stream per Live call (mgcommands.h
+  reply written in 65 ms with active granted after 0.9 s: 0 underruns). A
+  board may opt in to the video-call start
+  (`mg_ble_platform_t.call_audio_start_ms`, off by default, experimental;
+  mg_ble.h): the call's reply stream (the reply stream open while an owner's
+  Live call is connecting or live, whenever it started), when live-paced,
+  keeps what its last sent grant still allows (while an A/V anchor holds, no
+  new credit past the depth, but an earlier grant stands); with the platform's
+  `call_video_visible` hook and a known output depth that leaves headroom
+  above 30 ms the listed floor holds the start (up to 60 ms, within 100 ms in
+  all) for every live-paced stream, else (no hook included) it stays at its
+  baseline (which a deep output can put over 100 ms);
+  and while the platform's `call_video_visible` says the call's moving video
+  is on the panel (the call not held), the reply's initial prebuffer waits
+  for that start until a flush, and while the reply is prebuffering or
+  playing with less than the start and neither a turn, a talk press's
+  touch-down nor the device's own sound holds it, its update is tried
+  before video's unless the current video stream has no update the stack
+  took yet or its last one is 40 ms old or more (the order of attempts only).
+  One reply stream per Live call (mgcommands.h
   "Live reply audio"): a stream opened in a call
   (`mg_play_t.keep_open`) stays open however long it runs empty (silence
   after the concealment fade, never the 10 s end, which stays for streams
