@@ -87,6 +87,7 @@ export const STRINGS = Object.freeze({
     "already.checkVersion": "Check version",
     "already.holds": "Disconnect Device settings below first.",
     "already.needToken": "Enter your SDK token in step 1 first.",
+    "port.pickFailed": "Couldn't open the port picker ({error}). Reload the page and try again; if it keeps happening, save the log and report it.",
 
     "version.asking": "Asking the gadget for its version…",
     "version.none": "The gadget didn't report its version. Check it runs firmware from this page and you picked its console port.",
@@ -248,6 +249,7 @@ export const STRINGS = Object.freeze({
     "already.checkVersion": "バージョンを確認",
     "already.holds": "先に下の「デバイス設定」で切断してください。",
     "already.needToken": "先にステップ1でSDKトークンを入力してください。",
+    "port.pickFailed": "ポートの選択画面を開けませんでした（{error}）。ページを再読み込みしてもう一度お試しください。繰り返し起きる場合は、ログを保存して報告してください。",
 
     "version.asking": "実機にバージョンを問い合わせています…",
     "version.none": "実機からバージョンの応答がありませんでした。このページのファームウェアが動作していること、またコンソールポートを選択したことを確認してください。",

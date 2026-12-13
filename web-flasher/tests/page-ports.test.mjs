@@ -134,6 +134,7 @@ class SerialPort {
 // The port the user picks next, if any.
 const picks = [];
 let portRequests = 0;
+let requestError = null;   // when set, the picker rejects with it
 globalThis.SerialPort = SerialPort;
 globalThis.window = { localStorage: null, SerialPort, addEventListener() {} };
 Object.defineProperty(globalThis, "navigator", {
@@ -143,6 +144,7 @@ Object.defineProperty(globalThis, "navigator", {
     serial: {
       requestPort: async () => {
         portRequests++;
+        if (requestError) throw requestError;
         if (!picks.length) throw Object.assign(new Error("No port selected"), { name: "NotFoundError" });
         return picks.shift();
       },
@@ -394,4 +396,28 @@ test("the version read back is the one the installer wrote, not an older manifes
   await closing;
   assert.match(status, /runs 2\.0\.0/);
   assert.doesNotMatch(status, /didn't take/);
+});
+
+test("a cancelled picker leaves its status alone, any other picker failure says why", async () => {
+  try {
+    el("token").value = `mgst_${"a".repeat(42)}A`;
+    await el("token").dispatch("input");
+    await until(() => !el("send-token").disabled && !el("check-version").disabled && !el("settings-connect").disabled,
+      "the buttons that ask for a port are on");
+    for (const [button, status] of [["send-token", "token-status"], ["check-version", "token-status"], ["settings-connect", "settings-status"]]) {
+      el(status).textContent = "unchanged";
+      requestError = Object.assign(new Error("No port selected"), { name: "NotFoundError" });
+      const asked = portRequests;
+      await el(button).click();
+      assert.equal(portRequests, asked + 1, `${button} asks for a port`);
+      assert.equal(el(status).textContent, "unchanged", `${button}: cancelling says nothing`);
+      requestError = Object.assign(new Error("blocked"), { name: "SecurityError" });
+      await el(button).click();
+      assert.match(el(status).textContent, /Couldn't open the port picker \(blocked\)/, button);
+      assert.equal(el(status).className, "status error", button);
+    }
+    assert.equal(el("settings-reload").hidden, true, "the card stays disconnected");
+  } finally {
+    requestError = null;
+  }
 });
