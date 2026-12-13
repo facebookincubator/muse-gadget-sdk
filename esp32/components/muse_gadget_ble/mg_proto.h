@@ -173,6 +173,23 @@ typedef struct {
      * idle when a client with a call goes away.
      */
     void (*live_call)(void *ctx, uint8_t state);
+    /* Optional: the board's consent for the owner call's mic (mg_ble_platform_t.call_capture_lease), nonzero while
+     * it allows capture. Once the call is live, a capture starts only with it, and zero or a new value ends that
+     * capture and revokes its queued audio. Still connecting, a talk hold is an ordinary turn, given the call's
+     * consent if it still captures when the call goes live, or ended; a staged local capture is refused until the
+     * call is live and, as outside the call, while push-to-talk is off (turning it off ends one under way); a held
+     * call refuses every capture and ends one under way. Must read local atomics only: invoked while the protocol
+     * lock is held. */
+    uint32_t (*call_capture_lease)(void *ctx);
+    /* Optional: whether the board's Mic for the owner's call is on (mg_ble_platform_t.call_mic_on). While that call is
+     * asked, connecting or live, a capture without the call's consent, or its output still queued, ends once this
+     * reads false, as one does when the call is held (call_capture_check); it is also read once as the call ends,
+     * before the call clears and before live_call hands the board a client's end (a board reports a new call's Mic
+     * before it asks for the call and from inside live_call, and the ending call's until its end request returns). A
+     * client start_mic capture under way when the call starts is only asked to stop (start_mic is ignored during the
+     * call): if this reads false while its tail is still queued, that tail goes unsent with its stop_mic, nothing owed,
+     * as at a held call. Must read local atomics only: invoked while the protocol lock is held. */
+    bool (*call_mic_on)(void *ctx);
     /*
      * ---- UI input (mg_command_ui_input; cfg.ui_input 0: unsupported) ----
      * hid_map: the client's map for the gadget's HID (parsed and checked);
@@ -356,6 +373,11 @@ typedef struct mg_creds_cache mg_creds_cache_t;   /* mg_proto.c */
  * Nothing in it ever blocks the voice task.
  */
 #define MG_CAPQ_CTL_MAX 12        /* control messages waiting: four a turn, three turns */
+/* ...and two more only for an utterance's close (its button_up and stop_mic): a turn admitted under the limit
+ * always has room for its own close, in order after its audio. A turn's opening controls are admitted only below
+ * MG_CAPQ_CTL_MAX, so the queue never holds more than one turn's close beyond it. */
+#define MG_CAPQ_CTL_CLOSE 2
+#define MG_CAPQ_CTL_SLOTS (MG_CAPQ_CTL_MAX + MG_CAPQ_CTL_CLOSE)
 #define MG_CAPQ_CTL_BYTES 12      /* the longest: change_data_type with its format (10) */
 #define MG_CAPQ_FALLBACK 512      /* the built-in buffer when nothing else is given */
 
@@ -398,6 +420,14 @@ void mg_capture_meter_reset(mg_capture_meter_t *m);
 void mg_capture_meter_add(mg_capture_meter_t *m, const int16_t *pcm, size_t n);
 void mg_capture_meter_level(const mg_capture_meter_t *m, uint32_t rate_hz, mg_capture_level_t *out);
 
+/* The device's latest talk press (mg_proto_press_down): its id and how far its controls went. */
+typedef struct {
+    uint16_t id;                  /* 0: none open */
+    bool down_sent, up_sent;      /* its button_down / button_up reached the stack */
+    bool utterance;               /* push-to-talk on at its button_down, a held live turn's own (from when it is held),
+                                   * or a capture after it: else a gesture only */
+} mg_press_t;
+
 typedef struct {
     uint32_t at;                  /* the audio position (mg_capq_t.wseq) it goes at */
     uint32_t queued_ms;           /* when it was queued (an end's wait, for the log) */
@@ -407,6 +437,11 @@ typedef struct {
     bool end;                     /* stop_mic: the end of an utterance */
     bool passed;                  /* dropped audio went past it: its fb already applies */
     bool held;                    /* a held turn's (mg_proto_turn_hold): waits until it's released or dropped */
+    bool ptt;                     /* push-to-talk on when it was queued, or a held live turn's own button_down (from
+                                   * when it is held) or that of a capture begun while the turn is held (from that
+                                   * begin; for a client's capture, which has none, the last one held then): a
+                                   * button_down's press carries an utterance */
+    uint16_t press;               /* the device's own press it belongs to (mg_proto_t.press.id), 0: none */
     uint8_t msg[MG_CAPQ_CTL_BYTES];
 } mg_capq_ctl_t;
 
@@ -419,7 +454,7 @@ typedef struct {
     uint16_t wfb, rfb;            /* frame bytes of the audio being queued and taken */
     bool rone;                    /* what's taken goes one frame per notification (audio_opus) */
     uint8_t nctl;
-    mg_capq_ctl_t ctl[MG_CAPQ_CTL_MAX];
+    mg_capq_ctl_t ctl[MG_CAPQ_CTL_SLOTS];
     /* The utterance being drained: bytes sent, frames dropped, most bytes held. */
     uint32_t utt_sent, utt_dropped, utt_held_max;
     /* Ends delivered since boot, and the last one's numbers (mg.voice logs them). */
@@ -451,6 +486,9 @@ typedef struct {
     uint32_t proof_releases;      /* holds sent at a proof's match (or the bench switch) */
     uint32_t proof_discards;      /* holds discarded (a failed proof, no proof key) */
     uint32_t proof_discarded;     /* ...their audio bytes */
+    /* Captures their own gates ended (a call's mic consent, hold or end; a staged capture's abort: its opt-in, lease
+     * or cancel), and the bytes they had held, discarded unsent: counted apart from the proof's. */
+    uint32_t revokes, revoked;
     /* The held live turn (mg_proto_held_turn_begin): a press during the connect burst. Its
      * control messages (held) and its audio from ht_at wait, none sent, until the client is proven
      * and ready (released: it goes live) or it's taken for the clip queue. */
@@ -607,6 +645,19 @@ typedef struct {
 
     /* ---- this connection ---- */
     bool connected;
+    uint32_t listen_epoch, live_epoch;   /* local opt-in and capture cancellation tokens, never on wire */
+    uint32_t capture_call_lease;        /* optional local mute/call context of queued microphone audio */
+    uint32_t capture_call_epoch;        /* listen_epoch that call capture was admitted under (carried to the next one
+                                         * when push-to-talk goes off, unless it is a staged local capture, and only
+                                         * while it is still current: a consent an earlier move ended stays ended) */
+    bool wire_held, wire_open;          /* the client heard a button_down without its button_up / its stop_mic yet */
+    bool wire_utterance;                /* ...and that press carries an utterance (wire_note): its stop_mic follows */
+    bool ends_owed;                     /* an up or stop_mic the device sent itself waits among the replies */
+    bool owe_up, owe_stop;              /* ...or found no room even there: still owed, ahead of any later press */
+    /* The device's latest press (mg_proto_press_down's button_down) and how far its controls went, for its rollback if
+     * its capture never starts (mg_proto_press_abandon): its own record, whatever else the queue holds. */
+    mg_press_t press;
+    uint16_t press_next, ctl_tag;       /* the next press id; the press capq_control tags its control with */
     bool setup_changing;   /* mg_proto_proof_reset running: a sealed clear the old session took is dropped */
     uint16_t mtu;
     bool subs_caps_sent;         /* subtitle capabilities answered on this connection (resent if the MTU changes) */
@@ -625,6 +676,13 @@ typedef struct {
     mg_audio_format_t data_fmt;  /* the audio format last labeled (data_type an audio codec) */
     bool live;                   /* an utterance is streaming */
     mg_capq_t capq;              /* what a capture sends, in order (mg_capq_t) */
+    struct {
+        bool active, starting, aborted, complete;
+        bool down_sent;                        /* its button_down left (an abort then sends up and stop) */
+        uint32_t token, lease, generation;
+        uint32_t call_lease;                   /* the owner call's mic consent its admission read (0: none) */
+        bool (*wanted)(uint32_t generation);   /* nonblocking local opt-in/call-context predicate */
+    } local_capture;             /* owns its output through drain, not just encoding */
     bool reports_state;          /* the client has sent assistant_state */
     /* Who is connected (client_app 19; client_name 18 is reserved):
      * per connection, empty at connect and disconnect; as it went on the wire
@@ -1061,7 +1119,29 @@ bool mg_proto_utf8_text_ok(const uint8_t *s, size_t n);
 /* Charging started or stopped: an unsolicited report_battery_status to a
  * ready client. Nothing without ops.battery_status. */
 void mg_proto_report_battery(mg_proto_t *p);
+/* A gesture of a caller with no press of its own (mg_voice_gesture): a button_up with no button_down held on the wire
+ * or waiting in the capture's outbox sends nothing (false): the client never hears an up alone. */
 bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture);
+/* The device's own talk press, carried by its id from its button_down to its release or rollback:
+ * mg_proto_press_down opens it and returns its id (0: refused, no press; also refused while a staged local capture is
+ * under way, mg_proto_local_capture_begin, and when a drop of an earlier capture's output on its way discarded its
+ * button_down). mg_proto_press_up sends its button_up only
+ * while that press is still the one open (not rolled back, no link reset since): a delayed release of a closed press
+ * sends nothing. mg_proto_press_abandon(id): its capture never started (mg_proto_live_begin_fmt refused): whatever
+ * of it still waits goes unsent; if the client heard its button_down, it owes exactly the button_up (unless that
+ * went) and stop_mic, as ends the device sends itself; nothing of any other control or press changes. A press also
+ * ends when the device closes its utterance itself (send_end: a call's mute or lease loss, a local abort) or its
+ * unsent controls are dropped (link reset, proof discard, a held turn's drop), and one that carries no utterance
+ * (push-to-talk off at its button_down, not a held live turn's own, no capture after it) once its button_up is taken
+ * or queued. Ids are 16-bit and skip 0. */
+uint16_t mg_proto_press_down(mg_proto_t *p);
+bool mg_proto_press_up(mg_proto_t *p, uint16_t id);
+void mg_proto_press_abandon(mg_proto_t *p, uint16_t id);
+/* The press's turn ends normally (its capture's end follows: mg_proto_live_end): its one button_up, unless it went
+ * or waits already, goes now: at once when no capture control waits, else queued in order at the audio's current
+ * end (ahead of that stop_mic, which follows the audio); and the press is over: a release already on its way sends
+ * nothing. False only if that up could not go or be queued (the stack and every slot refused). */
+bool mg_proto_press_close(mg_proto_t *p, uint16_t id);
 /* A press the device detected, from src (mg_press_src.h). A physical one opens start_mic for MG_PRESS_WINDOW_MS;
  * any other source does nothing. */
 void mg_proto_press(mg_proto_t *p, uint8_t src);
@@ -1078,6 +1158,19 @@ void mg_proto_video_credit_overruns(const mg_proto_t *p, uint32_t *writes, uint3
 bool mg_proto_live_begin(mg_proto_t *p, uint8_t codec);
 /* The same at a format (mg_proto_turn_format, or a start_mic's): its label says it. */
 bool mg_proto_live_begin_fmt(mg_proto_t *p, const mg_audio_format_t *fmt);
+/* Reserve a lossless hold before any gesture/audio, then bind a locally staged
+ * utterance to its proven connection and opt-in generation through outbox drain.
+ * Refused while push-to-talk is off, in the owner's call too (turning it off
+ * ends one under way and every lease given before), while the device's press
+ * is open or the client still has an utterance open (a button_down without its
+ * stop_mic), and, in the owner's call with the board's consent hook, until that
+ * call is live with its consent and while it is held. The press, the client's
+ * utterance and the call's state and hold are checked before anything of it is
+ * reserved; the hold may be reserved before the opt-in and the call's consent
+ * are read (once, together), but nothing is claimed or put on the wire before
+ * that read. */
+bool mg_proto_local_capture_begin(mg_proto_t *p, const mg_audio_format_t *fmt, size_t encoded_bytes,
+                                  uint32_t lease, uint32_t generation, bool (*wanted)(uint32_t));
 /* The format of the user's push-to-talk: LC3 in a call else
  * setting 7, at capture_sample_rate where that codec takes it (else 16 kHz),
  * at capture_bitrate_kbps clamped into its range. */
@@ -1094,13 +1187,32 @@ bool mg_proto_live(const mg_proto_t *p);
  * central is proven. */
 bool mg_proto_send_data(mg_proto_t *p, const uint8_t *data, size_t len);
 /* Closes the utterance; notify_stop queues [stop_mic], which marks the end of
- * every capture: sent after the audio held before it, never dropped. */
+ * every capture: sent after the audio held before it, never dropped. With the
+ * client not ready (a subscription went on a kept link) the end can't wait in
+ * order: what of the capture still waits goes unsent and a press the client
+ * heard is closed, its ends owed; a client capture's unsent tail is dropped
+ * with nothing owed for it (no stop_mic goes). */
 void mg_proto_live_end(mg_proto_t *p, bool notify_stop);
 /* A capture not kept (the mute switch, a press too short) that's still held for this connection's token proof:
- * discarded whole, never sent and never queued as a clip, with no stop_mic (nothing of it went). False, and
- * nothing done, when output may go (the proof matched, the bench switch, no gate): mg_proto_live_end then ends
- * it after what went. */
+ * discarded whole, none of its audio sent and none of it queued as a clip; a press the client heard (a button_down
+ * goes before the proof) is closed once, the button_up and stop_mic it needs owed as ends the device sends itself.
+ * False, and nothing done, when output may go (the proof matched, the bench switch, no gate): mg_proto_live_end then
+ * ends it after what went. */
 bool mg_proto_live_discard(mg_proto_t *p);
+/* Abort only the local capture named by live_epoch, including its still-draining
+ * audio after live_end. Never clears a later or non-local capture. */
+bool mg_proto_local_capture_abort(mg_proto_t *p, uint32_t live_epoch);
+/* listen_epoch, which a local capture's lease carries, read from any task without the stack's lock: each move is
+ * stored atomically under it. */
+uint32_t mg_proto_listen_epoch(const mg_proto_t *p);
+/* The board revokes the consent of the press's capture under way (a call's Mic turned off during the press's joining
+ * turn, which has no call lease; start_mic is ignored while an owner call is asked, connecting or live, and a client
+ * capture under way when the call starts is asked to stop), as a lease change does for a live call's capture:
+ * everything the capture outbox still holds goes unsent, an earlier utterance's tail included (a client capture's
+ * tail with its stop_mic, nothing owed, as at a held call), never sent nor kept for the clip queue; what the client
+ * heard of a press is closed once, its ends owed; that press is over (a late release or close sends nothing).
+ * Nothing under way, or a staged local capture: nothing. */
+void mg_proto_capture_revoke(mg_proto_t *p);
 /*
  * The bench guard (console word ptt.minrise=N, automation; off at every
  * boot, never stored; added after five unheard turns were
@@ -1288,7 +1400,8 @@ uint8_t mg_proto_live_call_failure_reason(const mg_proto_t *p);
  * the screen for it, and never lets it hold off the passcode lock. */
 bool mg_proto_live_call_unproven(const mg_proto_t *p);
 /* The UI holds the phone's call behind the passcode keypad: until it's released (the unlock), the call's
- * reply audio is refused busy. Ends with the call. */
+ * reply audio is refused busy, and with the board's consent hook (call_capture_lease) every capture is refused
+ * and one under way ends. Ends with the call. */
 void mg_proto_live_call_held(mg_proto_t *p, bool held);
 bool mg_proto_live_call_pending(const mg_proto_t *p);
 /* The codec of the user's push-to-talk: LC3 in a call, else setting 7. */

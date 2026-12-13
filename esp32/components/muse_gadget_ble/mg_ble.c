@@ -63,6 +63,7 @@
 #include "mg_lct.h"
 #include "mg_codec.h"
 #include "mg_chain.h"   /* the board's speech chain on the player's output */
+#include "mg_speaker_energy.h"
 #include "mg_play.h"
 #include "mg_config.h"
 #include "mg_ui.h"
@@ -656,6 +657,18 @@ static volatile bool s_call_unproven;
 bool mg_ble_live_call_unproven(void)
 {
     return s_call_unproven;
+}
+
+static uint32_t op_call_capture_lease(void *ctx)
+{
+    (void)ctx;
+    return s_platform.call_capture_lease();
+}
+
+static bool op_call_mic_on(void *ctx)
+{
+    (void)ctx;
+    return s_platform.call_mic_on();
 }
 
 static void op_live_call(void *ctx, uint8_t state)
@@ -4225,6 +4238,15 @@ int mg_ble_reply_stats(bool json, char *out, size_t n)
     return mg_reply_stats_format(&st, json, out, n);
 }
 
+bool mg_ble_call_control_lock(void)
+{
+    if (!s_ready) return false;
+    mg_lock();
+    return true;
+}
+
+void mg_ble_call_control_unlock(void) { mg_unlock(); }
+
 void mg_ble_call_stats(mg_ble_call_stats_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -4401,15 +4423,17 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             s_nus_inflight = 0;
         } else {
             mg_lock();
+            bool control_on = false;
             for (int ch = 0; ch < MG_CH_COUNT; ch++) {
                 if (s_handle[ch] && h == s_handle[ch]) {
                     mg_proto_subscribe(&s_proto, (mg_ch_t)ch, on);
+                    control_on = control_on || (ch == MG_CH_CONTROL && on);
                 }
             }
             bool ready = mg_proto_ready(&s_proto);
             mg_unlock();
-            if (ready) {
-                kick();   /* an owed speaker_volume report goes at the connection's ready, from the worker */
+            if (ready || control_on) {
+                kick();   /* an owed speaker_volume report goes at the connection's ready, owed ends at Control's */
             }
         }
         break;
@@ -4944,14 +4968,16 @@ static void nus_command(char *line)
         if (!visible) {
             ESP_LOGI(TAG, "output: %s", mg_proto_output_state(p));
         } else {
-            /* Where mic output may go, and what the proof hold did (counts only). */
+            /* Where mic output may go, what the proof hold did, and the captures their own gates ended (counts
+             * only). */
             ESP_LOGI(TAG, "output: %s held=%d full=%d fills=%u releases=%u discards=%u discarded=%u stale=%u "
-                     "stale_bytes=%u no_key=%u start_refused=%u held_turns live=%u queued=%u",
+                     "stale_bytes=%u revokes=%u revoked=%u no_key=%u start_refused=%u held_turns live=%u queued=%u",
                      mg_proto_output_state(p), mg_proto_output_held(p), p->capq.proof_full,
                      (unsigned)p->capq.proof_fills, (unsigned)p->capq.proof_releases, (unsigned)p->capq.proof_discards,
                      (unsigned)p->capq.proof_discarded, (unsigned)p->capq.proof_stale,
-                     (unsigned)p->capq.proof_stale_bytes, (unsigned)p->out_no_key, (unsigned)p->out_start_refused,
-                     (unsigned)p->capq.ht_live, (unsigned)p->capq.ht_queued);
+                     (unsigned)p->capq.proof_stale_bytes, (unsigned)p->capq.revokes, (unsigned)p->capq.revoked,
+                     (unsigned)p->out_no_key, (unsigned)p->out_start_refused, (unsigned)p->capq.ht_live,
+                     (unsigned)p->capq.ht_queued);
         }
         mg_unlock();
         char replies[192];
@@ -5379,9 +5405,58 @@ static void log_boost(void)
     }
 }
 
+/* Until when energetic PCM the speaker took may still be heard (esp_timer
+ * us; 64 bits, so an old deadline never comes back). */
+static _Atomic int64_t s_speaker_until_us;
+/* The player task while it is inside speaker_write (read once by a report
+ * from any task), and whether the platform said what that write handed to
+ * the speaker (mg_ble_speaker_played; the player's own). */
+static _Atomic(TaskHandle_t) s_speaker_writer;
+static volatile bool s_speaker_noted;
+
+/* Energetic PCM just went to the speaker: room for the board's output depth
+ * and the speaker's decay from now. */
+static void speaker_tail(void)
+{
+    uint32_t depth = s_platform.speaker_depth_us ? s_platform.speaker_depth_us() : 30000;
+    if (depth == UINT32_MAX || depth > 100000) depth = 100000;
+    atomic_store(&s_speaker_until_us, mg_spk_tail_until(esp_timer_get_time(), depth));
+}
+
+bool mg_ble_speaker_active(void)
+{
+    return s_ready && mg_spk_tail_active(atomic_load(&s_speaker_until_us), esp_timer_get_time());
+}
+
+void mg_ble_speaker_played(const int16_t *pcm, size_t frames)
+{
+    TaskHandle_t writer = atomic_load(&s_speaker_writer);
+    if (!writer || writer != xTaskGetCurrentTaskHandle()) {
+        return;   /* not the player's own write (the device's sounds, a diagnostic) */
+    }
+    s_speaker_noted = true;
+    /* The writer's own account of what went out: muted pieces come as 0
+     * frames. A setting changed since can't take back samples already sent. */
+    if (mg_spk_pcm_energetic(pcm, frames)) {
+        speaker_tail();
+    }
+}
+
 static void speaker(const int16_t *pcm, size_t n)
 {
-    if (!s_platform.speaker_write(pcm, n)) {
+    bool energetic = !speaker_muted() && mg_spk_pcm_energetic(pcm, n);
+    s_speaker_noted = false;
+    atomic_store(&s_speaker_writer, xTaskGetCurrentTaskHandle());
+    bool played = s_platform.speaker_write(pcm, n);
+    atomic_store(&s_speaker_writer, NULL);
+    /* A platform that reports what each write actually handed to the speaker
+     * renewed the tail piece by piece, the played part of a failed write
+     * included. Otherwise the blocking write handed this chunk to DMA only
+     * if it succeeded. Silence never renews it. */
+    if (played && energetic && !s_speaker_noted) {
+        speaker_tail();
+    }
+    if (!played) {
         vTaskDelay(pdMS_TO_TICKS(n * 1000 / MG_PLAY_OUT_RATE));   /* codecs off: keep the pace */
     }
 }
@@ -6259,6 +6334,8 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     }
     if (cfg.live_call) {
         ops.live_call = op_live_call;
+        if (s_platform.call_capture_lease) ops.call_capture_lease = op_call_capture_lease;
+        if (s_platform.call_mic_on) ops.call_mic_on = op_call_mic_on;
         ops.mark = op_mark;
     }
     if (cfg.subtitles) {

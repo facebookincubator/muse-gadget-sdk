@@ -43,7 +43,8 @@ extern "C" {
  *
  * The policy is CONFIG_MUSE_GADGET_BLE_ROUTE_*. PCM is 16 kHz mono in any
  * chunk size. Call these from the voice task only (the one that reads the
- * mic); mg_voice_gesture from wherever presses are seen.
+ * mic); a talk press's gestures (mg_voice_press_down/up) from wherever presses
+ * are seen.
  */
 
 /*
@@ -60,8 +61,13 @@ extern "C" {
 /* wifi_ready: the existing path could start a turn now. */
 mg_route_t mg_voice_route(bool wifi_ready);
 
-/* Every press and release, whatever the route: an mg client that's ready
- * gets [gesture]. False if it didn't go. */
+/* A gesture for a caller that keeps no press of its own (a client's capture,
+ * the local sender, main/voice.c): an mg client that's ready gets [gesture].
+ * False if it didn't go. A button_up goes only while the client holds a
+ * button_down without its up, or one still waits to go: not once the device
+ * has closed that press itself (a token clear, a new setup, a given-up close)
+ * or a new link began. The device's talk press uses mg_voice_press_down/up
+ * instead, which carry its id to its release and rollback. */
 bool mg_voice_gesture(bool down);
 
 /*
@@ -94,6 +100,32 @@ uint8_t mg_voice_minrise(void);
 uint32_t mg_voice_nothing_heard(void);
 bool mg_voice_hold(void);
 bool mg_voice_turn_dropped(void);
+/* A live press whose button_down didn't go (mg_voice_press_down returned 0): no ready client, recovery mode, a staged
+ * local capture under way, the capture's control queue full with an earlier utterance's close, owed ends or held
+ * output ahead of it, or a drop of an earlier capture's output on its way that took its button_down too. The turn
+ * never starts. This drops the bench guard's held turn (mg_voice_hold) and any held
+ * live turn (mg_voice_held_begin), whichever press began it: none of their audio is sent or kept for the clip queue. */
+void mg_voice_press_refused(void);
+/* A talk press carried by its id (mg_proto_press_down/up/abandon): its button_down (0: refused), its release's
+ * button_up (nothing if that press is over: rolled back, closed by the device, or its link went), and its rollback
+ * when its capture couldn't start (mg_voice_begin false): unsent if it still waits, else closed with what of its
+ * button_up and stop_mic hasn't gone. A press with push-to-talk off at its button_down, not a held live turn's own,
+ * and no capture is a gesture only, over once its button_up is taken or queued. Ids are 16-bit, skip 0 and keep
+ * counting across links: a stale id names the open press again only after 65535 newer presses. */
+uint16_t mg_voice_press_down(void);
+void mg_voice_press_up(uint16_t id);
+void mg_voice_press_abandon(uint16_t id);
+/* The press's turn ends normally, before mg_voice_end: its one button_up (unless it went or waits) goes at once
+ * when no capture control waits, else queued in order at the audio's current end; the stop_mic follows the audio.
+ * Then the press is over (mg_proto_press_close): a release already on its way sends nothing. */
+void mg_voice_press_close(uint16_t id);
+/* The press's capture under way lost its consent before its end (the board's own check: a call's Mic turned off during
+ * the press's joining turn; start_mic is ignored while an owner call is asked, connecting or live, and a client capture
+ * under way when the call starts is asked to stop): everything the capture outbox still holds goes unsent, an earlier
+ * utterance's tail included (a client capture's tail with its stop_mic, nothing owed, as at a held call), and what the
+ * client heard of a press is closed once, its ends owed (mg_proto_capture_revoke). mg_voice_press_close and
+ * mg_voice_end(false) after it send nothing more. */
+void mg_voice_revoke(void);
 
 /*
  * Opens an utterance on `route` (BLE or QUEUE). For push-to-talk
@@ -112,6 +144,38 @@ bool mg_ble_haptic_talk_cue(uint16_t ms);
 /* Closes it: a live one always ends with [stop_mic]. keep: the utterance
  * counts (a queued clip is stored, a short tap's isn't). */
 void mg_voice_end(bool keep);
+#if CONFIG_MUSE_GADGET_BLE_LOCAL_CAPTURE
+/* A staged local capture's lease. Both return the same token, this
+ * connection's listen epoch (a new token proof, lost readiness, or push-to-talk
+ * turned off moves it, and a staged capture under way ends with it), or 0 while
+ * no staged capture may start: the client must be proven and ready, with
+ * push-to-talk on and no bench override, in an owner call too. Those are
+ * necessary, not sufficient: a lease can still be refused or end.
+ * mg_voice_handsfree_lease: no call needed.
+ * mg_voice_call_capture_lease: nonzero only while a proven, unheld owner call is
+ * also live. That says only that such a call is live now: the token isn't tied
+ * to the call. */
+uint32_t mg_voice_handsfree_lease(void);
+uint32_t mg_voice_call_capture_lease(void);
+/* That listen epoch, read without waiting for the stack's lock (0 while the stack is down). The same value before and
+ * after one of the look-ups above, which can wait for the lock, means no lease ended while it waited; a lease that
+ * became usable meanwhile has the same value, and a caller checks the call itself. */
+uint32_t mg_voice_handsfree_epoch(void);
+/* Cancels only the staged local capture this predicate began under this
+ * generation (the pair it passed to mg_voice_handsfree_send), whether it still
+ * stages or drains: mg_voice_handsfree_cancel(current, generation). Never a
+ * capture of a later generation, nor a manual one. */
+void mg_voice_handsfree_cancel(bool (*owner)(uint32_t), uint32_t generation);
+/* A complete locally staged utterance. It goes to the client as a press's turn (button_down, its label, the audio,
+ * button_up, stop_mic) with no physical press and no press window (it opens none for a client's start_mic), and has
+ * no Wi-Fi or clip fallback. Not with an older capture pending, nor while a talk press or the client's utterance is
+ * open. current() is a cheap local opt-in generation check, and must bind a call's staged utterance to its call: one
+ * committed after that call ended is otherwise admitted as an ordinary capture while push-to-talk is on. A board that
+ * stages captures sends its presses through the press calls (mg_voice_press_*), which are refused while a staged
+ * capture stages or drains; the plain mg_voice_gesture() isn't. */
+bool mg_voice_handsfree_send(const int16_t *pcm, size_t frames, uint32_t lease,
+                             bool (*current)(uint32_t generation), uint32_t generation);
+#endif
 
 /* The client asked for capture with start_mic and still wants it. */
 bool mg_voice_capture_requested(void);
@@ -139,6 +203,9 @@ bool mg_voice_playing(void);
  * last 300 ms; not an open stream's silence between replies. The speaking
  * face, the panel hold and "playback over" follow this. */
 bool mg_voice_audible(void);
+/* Echo suppression uses actual speaker PCM energy, not encoded/pending
+ * activity; legacy face/stream ownership keep mg_voice_audible semantics. */
+bool mg_voice_speaker_active(void);
 
 /* The connected client has sent assistant_state; older clients never do. */
 bool mg_voice_client_reports_state(void);

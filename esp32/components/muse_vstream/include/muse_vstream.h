@@ -85,6 +85,7 @@ typedef struct {
     uint32_t ui_max_frame;
     uint8_t ui_tiles;
     uint8_t ui_still;            /* still patch formats, 1 << mg_video_still_format_t each; 0: none */
+    bool max_fps_enforced;       /* a start asking more than max_fps is refused, not just advised against */
 } muse_video_caps_t;
 
 typedef struct {

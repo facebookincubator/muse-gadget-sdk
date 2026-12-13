@@ -602,6 +602,7 @@ bool mg_voice_turn_dropped(void) { return false; }
 /* The held live turn: not modeled here (its routing and protocol are test_mg_ble's). */
 bool mg_voice_held_begin(void) { return false; }
 bool mg_voice_turn_queued(void) { return false; }
+void mg_voice_press_refused(void) {}   /* (no held turn to drop: neither is modeled) */
 /*
  * The barge-in echo rule: a client's reply,
  * modeled as a sample counter that the speaker advances 320 samples (20 ms)

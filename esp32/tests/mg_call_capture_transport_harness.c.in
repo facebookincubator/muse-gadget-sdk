@@ -1,0 +1,361 @@
+/* Copyright (c) Meta Platforms, Inc. and affiliates.
+ * SPDX-License-Identifier: Apache-2.0
+ * Template: test_mg_call_capture_transport.py inserts unmodified production
+ * voice state/function bodies. The protocol and codecs are linked as real C.
+ * No hardware or media input: only a deterministic synthetic tone.
+ */
+#include <assert.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mg_voice.h"
+#include "mg_ble_priv.h"
+#include "mg_codec.h"
+#include "mg_play.h"
+#include "mg_proto.h"
+#include "mgcommands.h"
+#include "mg_proof_vectors.h"
+
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+#define MALLOC_CAP_INTERNAL 4
+#define pdMS_TO_TICKS(n) (n)
+#define mg_haptic_reason_in_use 1
+#define ESP_LOGI(tag, ...) do { (void)(tag); if (0) fprintf(stderr, __VA_ARGS__); } while (0)
+#define ESP_LOGW ESP_LOGI
+#define ESP_LOGE ESP_LOGI
+
+static mg_proto_t proto;
+static mg_capture_req_t request;
+static unsigned lock_depth;
+static int64_t clock_us = 1000000;
+static unsigned local_generation = 7;
+static bool local_wanted = true, data_room = true;
+static uint32_t call_consent;   /* nonzero: the board's local call-mic consent lease (ops.call_capture_lease) */
+static size_t capq_allocations;
+static unsigned submit_attempts;
+static uint8_t proof_key[MG_TOKEN_PROOF_KEY_LEN], device_nonce[MG_TOKEN_PROOF_NONCE_LEN];
+
+bool mg_active(void) { return true; }
+void mg_lock(void) { ++lock_depth; }
+void mg_unlock(void) { assert(lock_depth); --lock_depth; }
+mg_proto_t *mg_proto_get(void) { assert(lock_depth); return &proto; }
+mg_capture_req_t *mg_capture_req(void) { return &request; }
+uint32_t mg_now_ms(void) { return (uint32_t)(clock_us / 1000); }
+int64_t mg_unix_ms_now(void) { return 0; }
+static int64_t esp_timer_get_time(void) { return clock_us; }
+static void *heap_caps_malloc(size_t n, unsigned caps) { (void)caps; return malloc(n); }
+/* The sender yields between slices with no BLE lock held. */
+static void vTaskDelay(unsigned ticks) { assert(!lock_depth); clock_us += ticks * 1000; }
+void mg_ble_kick(void) {}
+void mg_play_kick(void) {}
+void mg_ble_link_turn(void) {}
+void mg_ble_link_activity(void) {}
+void mg_ble_link_action(const char *why) { (void)why; }
+void mg_haptic_interrupt(uint8_t why) { (void)why; }
+bool mg_vibrate(uint16_t freq, uint16_t ms, uint8_t volume) { (void)freq;(void)ms;(void)volume;assert(0);return false; }
+void mg_capture_note(void) {}
+bool mg_queue_submit(uint8_t codec, uint32_t start, uint64_t unix_ms, uint8_t *data, uint32_t bytes)
+{ (void)codec;(void)start;(void)unix_ms;(void)data;(void)bytes;++submit_attempts;assert(0);return false; }
+
+@VOICE_STATE@
+@LOCAL_STAGE@
+static bool begin(mg_route_t, bool, const mg_local_stage_t *);
+static void end_live(mg_route_t, bool);
+/* Unsupported hardware/queue branches must never be taken by these tests. */
+static size_t clip_alloc(const mg_audio_format_t *fmt, size_t need) { (void)fmt;(void)need;assert(0);return 0; }
+static bool held_to_clip(void) { assert(0);return false; }
+static void released(void) { assert(0); }
+@VOICE_FUNCTIONS@
+
+#define MAX_NOTES 512
+#define MAX_AUDIO 32768
+static struct { mg_ch_t ch; size_t len; uint8_t bytes[256]; } notes[MAX_NOTES];
+static size_t note_count, audio_bytes;
+static uint8_t audio[MAX_AUDIO];
+static bool f_notify(void *ctx, mg_ch_t ch, const uint8_t *data, size_t n)
+{
+    (void)ctx;assert(lock_depth);assert(n <= sizeof(notes[0].bytes));assert(note_count < MAX_NOTES);
+    notes[note_count].ch=ch;notes[note_count].len=n;memcpy(notes[note_count].bytes,data,n);++note_count;
+    if(ch==MG_CH_DATA){assert(audio_bytes+n <= sizeof(audio));memcpy(audio+audio_bytes,data,n);audio_bytes+=n;}
+    return true;
+}
+static bool f_room(void *ctx) { (void)ctx;return data_room; }
+static uint32_t f_now(void *ctx) { (void)ctx;return mg_now_ms(); }
+static int64_t f_mono(void *ctx) { (void)ctx;return clock_us/1000; }
+static void *f_alloc(void *ctx,size_t want,size_t *got)
+{ (void)ctx;void *p=malloc(want);*got=p?want:0;if(p)++capq_allocations;return p; }
+static void f_free(void *ctx,void *p) { (void)ctx;if(p){assert(capq_allocations);--capq_allocations;free(p);} }
+static bool f_key(void *ctx,uint8_t out[MG_TOKEN_PROOF_KEY_LEN])
+{ (void)ctx;memcpy(out,proof_key,sizeof(proof_key));return true; }
+static bool f_random(void *ctx,uint8_t *out,size_t n)
+{ (void)ctx;for(size_t i=0;i<n;++i)out[i]=device_nonce[i%sizeof(device_nonce)];return true; }
+static void f_clear(void *ctx) { (void)ctx;assert(0); }
+static uint32_t f_call_lease(void *ctx) { (void)ctx;return call_consent; }
+static bool wanted(unsigned gen) { return local_wanted && gen==local_generation; }
+static bool other_owner(unsigned gen) { return wanted(gen); }
+static void clear_notes(void) { note_count=audio_bytes=0; }
+static void unhex(const char *hex,uint8_t *out,size_t n)
+{ for(size_t i=0;i<n;++i){unsigned x;assert(sscanf(hex+2*i,"%2x",&x)==1);out[i]=(uint8_t)x;} }
+static void command(const uint8_t *bytes,size_t n)
+{ mg_lock();mg_proto_write(&proto,MG_CH_CONTROL,bytes,n);mg_unlock(); }
+static void challenge(void)
+{
+    uint8_t m[2+MG_TOKEN_PROOF_NONCE_LEN]={mg_command_token_proof,mg_token_proof_challenge};
+    unhex(PROOF_VECTORS[0].cn,m+2,MG_TOKEN_PROOF_NONCE_LEN);command(m,sizeof(m));
+}
+static void confirm(bool good)
+{
+    uint8_t m[2+MG_TOKEN_PROOF_MAC_LEN]={mg_command_token_proof,mg_token_proof_confirm};
+    unhex(PROOF_VECTORS[0].cmac,m+2,MG_TOKEN_PROOF_MAC_LEN);
+    if(!good)m[2]^=1;
+    command(m,sizeof(m));
+    assert(mg_proto_proof_matched(&proto)==good);
+}
+static void prove(bool good) { challenge();confirm(good); }
+static void call_state(uint8_t state)
+{ const uint8_t bytes[]={mg_command_live_call,state};command(bytes,sizeof(bytes)); }
+static void ptt(bool on)
+{ const uint8_t bytes[]={mg_command_set_settings,mg_setting_parameter_push_to_talk_enabled,on};command(bytes,sizeof(bytes));assert(proto.ptt_enabled==on); }
+static void setup(bool proven)
+{
+    assert(!capq_allocations);clock_us=1000000;local_generation=7;local_wanted=true;data_room=true;
+    unhex(PROOF_VECTORS[0].k,proof_key,sizeof(proof_key));unhex(PROOF_VECTORS[0].dn,device_nonce,sizeof(device_nonce));
+    mg_proto_config_t cfg={.live_call=true,.output_proof=true,.proof_inputs=true};
+    mg_proto_ops_t ops={.notify=f_notify,.data_room=f_room,.capq_alloc=f_alloc,.capq_free=f_free,
+        .now_ms=f_now,.mono_ms=f_mono,.proof_key=f_key,.proof_clear=f_clear,.random=f_random,
+        .call_capture_lease=call_consent?f_call_lease:NULL};
+    mg_lock();mg_proto_init(&proto,&cfg,&ops,NULL);mg_proto_connect(&proto);
+    mg_proto_set_mtu(&proto,247);mg_proto_subscribe(&proto,MG_CH_CONTROL,true);mg_proto_subscribe(&proto,MG_CH_DATA,true);mg_unlock();
+    if(proven)prove(true);
+    call_state(mg_live_call_state_live);
+    assert(proto.call.state==mg_live_call_state_live);assert(proto.call.owner_on==proven);assert(!proto.ptt_enabled);
+    clear_notes();
+}
+static void drain(void)
+{
+    for(unsigned i=0;i<100;++i){
+        mg_lock();(void)mg_proto_capture_pump(&proto);bool pending=mg_proto_capture_pending(&proto)||proto.local_capture.active;mg_unlock();
+        if(!pending)return;
+        clock_us+=5000;
+    }
+    assert(!"capture did not drain in bounded synthetic rounds");
+}
+static void teardown(void)
+{
+    mg_lock();mg_proto_disconnect(&proto);mg_unlock();assert(!capq_allocations);assert(!lock_depth);
+    assert(!submit_attempts);assert(s_route==MG_ROUTE_NONE);
+}
+#define PCM_FRAMES 1600
+static void tone(int16_t *pcm,size_t frames,unsigned period)
+{ for(size_t i=0;i<frames;++i)pcm[i]=(int16_t)(12000*sin(2*3.141592653589793*(double)i/period)); }
+static bool send_tone(unsigned period,uint32_t lease)
+{ int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,period);return mg_voice_handsfree_send(pcm,PCM_FRAMES,lease,wanted,local_generation); }
+static void verify_audio(unsigned period, bool delayed)
+{
+    int16_t pcm[PCM_FRAMES],decoded[PCM_FRAMES+320];uint8_t expected[1024];tone(pcm,PCM_FRAMES,period);
+    mg_audio_format_t fmt;assert(mg_codec_format(mg_data_type_audio_lc3,&fmt));assert(fmt.frame_bytes==40&&fmt.frame_us==10000);
+    mg_encoder_t encoder;assert(mg_encoder_open_fmt(&encoder,&fmt));
+    size_t n=mg_encoder_feed(&encoder,pcm,PCM_FRAMES,expected,sizeof(expected));n+=mg_encoder_flush(&encoder,expected+n,sizeof(expected)-n);
+    assert(n==400&&audio_bytes==n);assert(memcmp(audio,expected,n)==0);
+    mg_play_params_t pp={.codec=fmt.type,.rate=fmt.rate_hz,.channels=1,.frame_bytes=fmt.frame_bytes};
+    mg_dec_t decoder;assert(mg_dec_open(&decoder,&pp));
+    assert(mg_dec_run(&decoder,audio,audio_bytes,decoded,sizeof(decoded)/sizeof(decoded[0]))==PCM_FRAMES);
+    assert(decoder.frames==10&&decoder.bad==0&&decoder.peak>1000);mg_dec_close(&decoder);
+    int down=-1,label=-1,first_data=-1,last_data=-1,up=-1,stop=-1;
+    for(size_t i=0;i<note_count;++i){
+        if(notes[i].ch==MG_CH_DATA){assert(notes[i].len%40==0);if(first_data<0)first_data=(int)i;last_data=(int)i;continue;}
+        const uint8_t *b=notes[i].bytes;
+        if(notes[i].len==2&&b[0]==mg_command_gesture&&b[1]==mg_gesture_button_down)down=(int)i;
+        if(notes[i].len==9&&b[0]==mg_command_change_data_type){assert(b[1]==mg_data_type_audio_lc3);assert(b[5]==40&&b[6]==0);label=(int)i;}
+        if(notes[i].len==2&&b[0]==mg_command_gesture&&b[1]==mg_gesture_button_up)up=(int)i;
+        if(notes[i].len==1&&b[0]==mg_command_stop_mic)stop=(int)i;
+    }
+    /* A release gesture may pass held Data when no capture control is queued
+     * (mg_proto_gesture); stop_mic must still follow every audio byte. */
+    assert(down>=0&&label>down&&first_data>label&&up>label&&stop>last_data&&stop>up);
+    if(!delayed)assert(up>last_data);
+}
+static void test_gates(void)
+{
+    /* Push-to-talk off: in a proven, live owner call, with or without the board's call-mic consent hook, no lease is
+     * given, and a staged capture under the current listen epoch is refused before anything is claimed or sent. */
+    for(unsigned hook=0;hook<2;++hook){
+        call_consent=hook?42:0;setup(true);
+        assert(!mg_voice_call_capture_lease()&&!mg_voice_handsfree_lease());
+        int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,32);
+        assert(!mg_voice_handsfree_send(pcm,PCM_FRAMES,proto.listen_epoch,wanted,local_generation));
+        assert(audio_bytes==0&&!proto.local_capture.active&&!proto.live);assert(note_count==0);teardown();
+    }
+    /* Invalid state before admission, with push-to-talk on and the board's call-mic consent hook set: no Data or
+     * capture gesture may leave; the owner call's gate refuses before anything is claimed or sent. */
+    for(unsigned kind=0;kind<10;++kind){
+        call_consent=42;setup(kind!=0);ptt(true);uint32_t lease=proto.listen_epoch;
+        switch(kind){
+        case 0: break; /* no matched proof and unproven call */
+        case 1: mg_proto_live_call_held(&proto,true);break;
+        case 2: ++lease;break;
+        case 3: local_wanted=false;break;
+        case 4: ++local_generation;break;
+        case 5: mg_proto_subscribe(&proto,MG_CH_DATA,false);break;
+        case 6: proto.cfg.recovery_mode=mg_device_mode_recovery;break;
+        case 7: prove(false);break;
+        case 8: call_state(mg_live_call_state_ended);call_state(mg_live_call_state_connecting);break;
+        case 9: call_consent=0;break; /* the call's Mic off */
+        }
+        clear_notes();int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,32);
+        unsigned gen=kind==4?local_generation-1:local_generation;
+        assert(!mg_voice_handsfree_send(pcm,PCM_FRAMES,lease,wanted,gen));
+        assert(audio_bytes==0&&!proto.local_capture.active&&!proto.live);assert(note_count==0);teardown();
+    }
+    /* Revoke a fully encoded but unsent capture before its delayed Data pump (push-to-talk on, the consent hook set:
+     * its call's end, hold or owner change ends it there). */
+    for(unsigned kind=0;kind<7;++kind){
+        call_consent=42;setup(true);ptt(true);uint32_t lease=mg_voice_call_capture_lease();data_room=false;
+        assert(send_tone(32,lease));assert(proto.local_capture.active&&mg_proto_capture_held(&proto)==400&&audio_bytes==0);
+        switch(kind){
+        case 0: local_wanted=false;break;
+        case 1: ++local_generation;break;
+        case 2: call_state(mg_live_call_state_ended);break;
+        case 3: mg_lock();mg_proto_live_call_held(&proto,true);mg_unlock();break;
+        case 4: proto.call.owner_on=false;break;
+        case 5: ++proto.listen_epoch;break;
+        case 6: prove(false);break;
+        }
+        data_room=true;drain();assert(audio_bytes==0&&!proto.local_capture.active);teardown();
+    }
+    call_consent=0;
+    puts("PASS gates: push-to-talk off refuses the lease and the capture in a live owner call, with or without a call "
+         "consent hook; 10 admission refusals with it on and the hook, and 7 delayed-output revocations");
+}
+static void test_cancel(void)
+{
+    setup(true);ptt(true);uint32_t lease=mg_voice_call_capture_lease();data_room=false;
+    assert(send_tone(32,lease));uint32_t old=proto.local_capture.token;
+    assert(proto.local_capture.active&&mg_proto_capture_held(&proto)==400&&audio_bytes==0);
+    unsigned staged=local_generation;
+    mg_voice_handsfree_cancel(other_owner,staged);assert(proto.local_capture.active&&proto.local_capture.token==old);
+    mg_voice_handsfree_cancel(wanted,staged+1);assert(proto.local_capture.active&&proto.local_capture.token==old);
+    local_wanted=false;++local_generation;mg_voice_handsfree_cancel(wanted,staged);
+    assert(!proto.local_capture.active&&proto.local_capture.aborted&&mg_proto_capture_held(&proto)==0);
+    data_room=true;drain();assert(audio_bytes==0);
+    ptt(true);clear_notes();assert(mg_voice_gesture(true));assert(mg_voice_begin(MG_ROUTE_BLE,false));
+    uint32_t manual_epoch=proto.live_epoch;
+    assert(!mg_proto_local_capture_abort(&proto,old)&&proto.live&&proto.live_epoch==manual_epoch);
+    int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,40);
+    assert(mg_voice_audio(pcm,PCM_FRAMES));assert(mg_voice_gesture(false));mg_voice_end(true);mg_voice_claim_turn(false);drain();
+    verify_audio(40,false); /* only the new manual utterance, bit-identical to an independent encoder */
+    /* A later call on the same proven link, push-to-talk still on: the same lease. */
+    call_state(mg_live_call_state_ended);call_state(mg_live_call_state_live);++local_generation;
+    clear_notes();data_room=false;local_wanted=true;
+    assert(mg_voice_call_capture_lease()==lease);
+    assert(send_tone(40,lease));uint32_t fresh=proto.local_capture.token;assert(fresh!=old);
+    assert(!mg_proto_local_capture_abort(&proto,old));assert(proto.local_capture.active&&proto.local_capture.token==fresh);
+    mg_voice_handsfree_cancel(wanted,staged);   /* a late cancel of the old generation, the same predicate */
+    assert(proto.local_capture.active&&proto.local_capture.token==fresh);
+    data_room=true;drain();verify_audio(40,true);teardown();
+    puts("PASS cancel: owner predicate and generation, queued discard, manual admission, stale token and stale "
+         "cancel isolation");
+}
+static void manual_utterance(unsigned period)
+{
+    int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,period);ptt(true);clear_notes();data_room=false;
+    assert(mg_voice_gesture(true));assert(mg_voice_begin(MG_ROUTE_BLE,false));
+    assert(mg_voice_audio(pcm,PCM_FRAMES));assert(mg_voice_gesture(false));mg_voice_end(true);mg_voice_claim_turn(false);
+    assert(mg_proto_capture_held(&proto)>0&&audio_bytes==0);
+}
+static size_t stops_heard(void);
+static void test_reproof(void)
+{
+    /* A manual press in an owner call, still unsent when the same owner proves
+     * again: the new proof never releases audio admitted under the old one. */
+    call_consent=42;setup(true);manual_utterance(40);assert(proto.capture_call_lease==42);
+    prove(true);data_room=true;drain();
+    assert(audio_bytes==0&&!mg_proto_capture_pending(&proto)&&!proto.capture_call_lease&&!proto.live);
+    /* Ordinary push-to-talk outside a call keeps its re-proof hold. */
+    call_state(mg_live_call_state_ended);manual_utterance(40);assert(!proto.capture_call_lease);
+    prove(true);data_room=true;drain();assert(audio_bytes>0&&!mg_proto_capture_pending(&proto));
+    teardown();call_consent=0;
+    /* A staged utterance the client heard, still draining when the same client proves again: the new proof retires
+     * it and the stop_mic it owes still goes, behind the proof's answer, so once the proof matches and push-to-talk is
+     * on again a new staged utterance is admitted. */
+    setup(true);ptt(true);uint32_t lease=mg_voice_call_capture_lease();data_room=false;
+    assert(send_tone(32,lease)&&proto.local_capture.active&&proto.wire_open&&audio_bytes==0);
+    challenge();drain();
+    assert(audio_bytes==0&&!proto.local_capture.active&&!proto.wire_open&&stops_heard()==1);
+    confirm(true);ptt(true);clear_notes();data_room=true;lease=mg_voice_call_capture_lease();
+    assert(send_tone(32,lease));drain();verify_audio(32,false);teardown();
+    /* A malformed challenge (its nonce cut short) is refused and changes nothing: the proof, push-to-talk and a
+     * staged utterance still going out stay. */
+    setup(true);ptt(true);lease=mg_voice_call_capture_lease();data_room=false;
+    assert(send_tone(32,lease));uint32_t epoch=proto.listen_epoch;
+    const uint8_t cut[]={mg_command_token_proof,mg_token_proof_challenge,1,2};command(cut,sizeof(cut));
+    bool refused=false;
+    for(size_t i=0;i<note_count;++i)refused=refused||(notes[i].len==5&&notes[i].bytes[0]==mg_command_error&&
+        notes[i].bytes[1]==mg_command_token_proof&&notes[i].bytes[3]==mg_error_code_invalid_length);
+    assert(refused&&mg_proto_proof_matched(&proto)&&proto.ptt_enabled&&proto.listen_epoch==epoch&&proto.local_capture.active);
+    data_room=true;drain();verify_audio(32,true);teardown();
+    puts("PASS reproof: unsent call audio retired by a new proof; legacy push-to-talk hold unchanged; a heard staged "
+         "utterance's stop_mic still goes; a malformed challenge changes nothing");
+}
+static size_t gestures_heard(uint8_t g)
+{ size_t k=0;for(size_t i=0;i<note_count;++i)k+=notes[i].ch==MG_CH_CONTROL&&notes[i].len==2&&notes[i].bytes[0]==mg_command_gesture&&notes[i].bytes[1]==g;return k; }
+static size_t stops_heard(void)
+{ size_t k=0;for(size_t i=0;i<note_count;++i)k+=notes[i].ch==MG_CH_CONTROL&&notes[i].len==1&&notes[i].bytes[0]==mg_command_stop_mic;return k; }
+static void connecting(void)
+{ call_consent=42;setup(true);call_state(mg_live_call_state_ended);call_state(mg_live_call_state_connecting);assert(proto.call.owner_on);ptt(true);clear_notes(); }
+static void test_joining(void)
+{
+    /* A talk hold while the owner call connects is an ordinary turn (the client keeps it as the call's joining
+     * speech): still capturing when the call goes live, it takes the call's consent and goes on whole... */
+    int16_t pcm[PCM_FRAMES];tone(pcm,PCM_FRAMES,40);
+    connecting();
+    uint16_t id=mg_voice_press_down();assert(id&&mg_voice_begin(MG_ROUTE_BLE,false)&&proto.live&&!proto.capture_call_lease);
+    assert(mg_voice_audio(pcm,PCM_FRAMES/2));
+    call_state(mg_live_call_state_live);
+    assert(mg_voice_audio(pcm+PCM_FRAMES/2,PCM_FRAMES/2)&&proto.capture_call_lease==42);
+    mg_voice_press_close(id);mg_voice_end(true);mg_voice_claim_turn(false);drain();verify_audio(40,false);teardown();
+    /* ...or, muted as it goes live, ends at that edge: its unsent audio dropped, its press closed once, even when it
+     * is released frame-aligned (no last frame to send) before anything else checks it. */
+    connecting();data_room=false;
+    id=mg_voice_press_down();assert(id&&mg_voice_begin(MG_ROUTE_BLE,false));
+    assert(mg_voice_audio(pcm,PCM_FRAMES/2)&&mg_proto_capture_held(&proto)>0);
+    call_consent=0;call_state(mg_live_call_state_live);
+    assert(!proto.live&&!mg_proto_capture_pending(&proto));
+    mg_voice_press_close(id);mg_voice_end(true);mg_voice_claim_turn(false);data_room=true;drain();
+    assert(audio_bytes==0&&gestures_heard(mg_gesture_button_down)==1&&gestures_heard(mg_gesture_button_up)==1&&stops_heard()==1);
+    teardown();
+    /* Joining speech still capturing when the call is held behind the keypad ends there: nothing more of it goes. */
+    connecting();
+    id=mg_voice_press_down();assert(id&&mg_voice_begin(MG_ROUTE_BLE,false)&&!proto.capture_call_lease);
+    assert(mg_voice_audio(pcm,PCM_FRAMES/2));size_t sent=audio_bytes;
+    mg_lock();mg_proto_live_call_held(&proto,true);mg_unlock();
+    assert(!proto.live&&!mg_proto_capture_pending(&proto));
+    assert(!mg_voice_audio(pcm+PCM_FRAMES/2,PCM_FRAMES/2));
+    mg_voice_press_close(id);mg_voice_end(true);mg_voice_claim_turn(false);drain();
+    assert(audio_bytes==sent&&gestures_heard(mg_gesture_button_down)==1&&gestures_heard(mg_gesture_button_up)==1&&stops_heard()==1);
+    teardown();
+    /* A staged local capture is refused until the call is live, before anything of it goes; a call held behind the
+     * keypad refuses the press's capture. */
+    connecting();
+    assert(!send_tone(32,mg_voice_handsfree_lease())&&audio_bytes==0&&!proto.local_capture.active&&!proto.live);
+    assert(note_count==0);
+    mg_lock();mg_proto_live_call_held(&proto,true);mg_unlock();clear_notes();
+    id=mg_voice_press_down();assert(id&&!mg_voice_begin(MG_ROUTE_BLE,false)&&!proto.live);
+    mg_voice_press_abandon(id);drain();assert(audio_bytes==0);
+    teardown();call_consent=0;
+    puts("PASS joining: a hold while the owner call connects is an ordinary turn, given the call's consent or ended as it goes live, "
+         "and ended when the call is held");
+}
+int main(int argc,char **argv)
+{
+    assert(argc==2);assert(s_minrise_db==0); /* no bench rise override in normal call transport */
+    if(!strcmp(argv[1],"gates"))test_gates();
+    else if(!strcmp(argv[1],"cancel"))test_cancel();
+    else if(!strcmp(argv[1],"reproof"))test_reproof();
+    else if(!strcmp(argv[1],"joining"))test_joining();else return 2;
+    free(s_enc);free(s_meter.loud.e);return 0;
+}

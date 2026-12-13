@@ -114,7 +114,8 @@ mg_route_t mg_voice_route(bool wifi_ready)
     return r;
 }
 
-bool mg_voice_gesture(bool down)
+/* id: a talk press's (mg_voice_press_down/up); NULL: a plain gesture (mg_voice_gesture). */
+static bool gesture(bool down, uint16_t *id)
 {
     if (!mg_active()) {
         return false;
@@ -133,7 +134,15 @@ bool mg_voice_gesture(bool down)
         }
     }
     mg_lock();
-    bool sent = mg_proto_gesture(mg_proto_get(), down ? mg_gesture_button_down : mg_gesture_button_up);
+    bool sent;
+    if (!id) {
+        sent = mg_proto_gesture(mg_proto_get(), down ? mg_gesture_button_down : mg_gesture_button_up);
+    } else if (down) {
+        *id = mg_proto_press_down(mg_proto_get());
+        sent = *id != 0;
+    } else {
+        sent = mg_proto_press_up(mg_proto_get(), *id);
+    }
     mg_unlock();
     if (held) {
         return sent;   /* held: its link turn comes with its release (released()), if it rises */
@@ -142,6 +151,24 @@ bool mg_voice_gesture(bool down)
         mg_ble_link_turn();   /* the gadget's own turn: active until its reply has played */
     }
     return sent;
+}
+
+bool mg_voice_gesture(bool down)
+{
+    return gesture(down, NULL);
+}
+
+uint16_t mg_voice_press_down(void)
+{
+    uint16_t id = 0;
+    return gesture(true, &id) ? id : 0;
+}
+
+void mg_voice_press_up(uint16_t id)
+{
+    if (id) {
+        (void)gesture(false, &id);
+    }
 }
 
 void mg_voice_set_minrise(uint8_t db)
@@ -183,6 +210,49 @@ bool mg_voice_hold(void)
 bool mg_voice_turn_dropped(void)
 {
     return s_dropped;
+}
+
+void mg_voice_press_close(uint16_t id)
+{
+    if (!mg_active() || !id) {
+        return;
+    }
+    mg_lock();
+    (void)mg_proto_press_close(mg_proto_get(), id);
+    mg_unlock();
+}
+
+void mg_voice_revoke(void)
+{
+    if (!mg_active()) {
+        return;
+    }
+    mg_lock();
+    mg_proto_capture_revoke(mg_proto_get());
+    mg_unlock();
+    mg_ble_kick();   /* owed ends the stack refused: the worker sends them now */
+    mg_play_kick();  /* the turn's claim went: a reply waiting for it plays */
+}
+
+void mg_voice_press_abandon(uint16_t id)
+{
+    if (!mg_active()) {
+        return;
+    }
+    mg_lock();
+    mg_proto_press_abandon(mg_proto_get(), id);
+    mg_unlock();
+}
+
+void mg_voice_press_refused(void)
+{
+    if (!mg_active()) {
+        return;
+    }
+    mg_lock();
+    mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's held turn (mg_voice_hold): none of it goes */
+    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor a held live turn, whichever press began it */
+    mg_unlock();
 }
 
 bool mg_voice_held_begin(void)
@@ -369,6 +439,8 @@ bool mg_voice_audible(void)
     return r;
 }
 
+bool mg_voice_speaker_active(void) { return mg_active() && mg_ble_speaker_active(); }
+
 bool mg_voice_capture_requested(void)
 {
     if (!mg_active()) {
@@ -400,7 +472,12 @@ bool mg_voice_capturing(void)
  * at it until the board's mic runs at 24 kHz (cfg.capture_24k). */
 #define MG_MIC_RATE_HZ 16000
 
-static bool begin(mg_route_t route, bool from_client);
+typedef struct {
+    size_t frames;
+    uint32_t lease, generation;
+    bool (*wanted)(uint32_t);
+} mg_local_stage_t;
+static bool begin(mg_route_t route, bool from_client, const mg_local_stage_t *local);
 
 bool mg_voice_begin(mg_route_t route, bool from_client)
 {
@@ -415,7 +492,7 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
     }
     s_dropped = false;
     s_queued = false;
-    if (begin(route, from_client)) {
+    if (begin(route, from_client, NULL)) {
         mg_lock();
         s_gate = !from_client && route == MG_ROUTE_BLE && mg_proto_turn_held(mg_proto_get());
         mg_unlock();
@@ -435,7 +512,7 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
     return false;
 }
 
-static bool begin(mg_route_t route, bool from_client)
+static bool begin(mg_route_t route, bool from_client, const mg_local_stage_t *local)
 {
     if (route != MG_ROUTE_BLE && route != MG_ROUTE_QUEUE && route != MG_ROUTE_HELD) {
         return false;
@@ -479,7 +556,7 @@ static bool begin(mg_route_t route, bool from_client)
         uint16_t kbps = (uint16_t)(fmt.frame_bytes * 8000u / (fmt.frame_us ? fmt.frame_us : 10000));
         mg_codec_format_at(fmt.type, MG_MIC_RATE_HZ, kbps, &fmt);
     }
-    bool haptics = route == MG_ROUTE_BLE && !from_client && mg_proto_haptics(p);
+    bool haptics = !local && route == MG_ROUTE_BLE && !from_client && mg_proto_haptics(p);
     uint16_t freq = set->buzz_freq_hz, ms = set->buzz_ms;
     uint8_t vol = set->buzz_volume;
     bool ready = route == MG_ROUTE_QUEUE || mg_proto_ready(p) || (route == MG_ROUTE_HELD && mg_proto_held_turn(p));
@@ -502,7 +579,15 @@ static bool begin(mg_route_t route, bool from_client)
         mg_vibrate(freq, ms, vol);   /* only boards with a vibration motor list haptics */
     }
     mg_lock();
-    bool ok = mg_proto_live_begin_fmt(mg_proto_get(), &fmt);
+    size_t encoded = 0;
+    if (local && fmt.frame_us && fmt.rate_hz && fmt.frame_bytes) {
+        uint64_t per_frame = (uint64_t)fmt.frame_us * fmt.rate_hz;
+        uint64_t count = ((uint64_t)local->frames * 1000000u + per_frame - 1) / per_frame + 4u;
+        encoded = count <= SIZE_MAX / fmt.frame_bytes ? (size_t)count * fmt.frame_bytes : 0;
+    }
+    bool ok = local ? encoded && mg_proto_local_capture_begin(mg_proto_get(), &fmt, encoded,
+                        local->lease, local->generation, local->wanted)
+                    : mg_proto_live_begin_fmt(mg_proto_get(), &fmt);
     bool gated = !ok && !mg_proto_output_ok(mg_proto_get());
     bool full = mg_proto_output_full(mg_proto_get());
     bool held = ok && !mg_proto_output_ok(mg_proto_get());
@@ -588,12 +673,13 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
             size_t out = mg_encoder_feed(s_enc, pcm, n, s_out, sizeof(s_out));
             mg_lock();
             bool live = mg_proto_live(mg_proto_get());
-            /* A new token proof's challenge turned push-to-talk off: a
-             * press's turn ends at once (device-ended: no post-roll). */
+            /* Push-to-talk went off (the client's setting, or a new token
+             * proof's challenge): this turn ends at once (device-ended: no
+             * post-roll). */
             bool cut = !s_from_client && s_route == MG_ROUTE_BLE && !mg_proto_ptt_enabled(mg_proto_get());
             mg_unlock();
             if (cut) {
-                ESP_LOGI(TAG, "push-to-talk turn ends: a new token proof turned push-to-talk off");
+                ESP_LOGI(TAG, "push-to-talk turn ends: push-to-talk is off");
                 return false;
             }
             if (!live || (out && !queue_out(out))) {
@@ -766,3 +852,75 @@ static void end_live(mg_route_t route, bool keep)
         mg_ble_kick();   /* the worker drains the rest every 5 ms */
     }
 }
+
+#if CONFIG_MUSE_GADGET_BLE_LOCAL_CAPTURE
+static uint32_t local_capture_lease(bool call_only)
+{
+    if (!mg_active()) return 0;
+    mg_lock();
+    const mg_proto_t *p = mg_proto_get();
+    bool call = p->cfg.live_call && p->call.owner_on && !p->call.held && p->call.state == mg_live_call_state_live;
+    bool ready = mg_proto_ready(p) && mg_proto_ptt_enabled(p) && (!call_only || call) &&
+                 mg_proto_proof_matched(p) && !mg_proto_output_bench(p) && !p->cfg.recovery_mode && !p->setup_changing;
+    uint32_t epoch = ready ? p->listen_epoch : 0;
+    mg_unlock();
+    return epoch;
+}
+
+uint32_t mg_voice_handsfree_lease(void) { return local_capture_lease(false); }
+uint32_t mg_voice_call_capture_lease(void) { return local_capture_lease(true); }
+uint32_t mg_voice_handsfree_epoch(void) { return mg_active() ? mg_proto_listen_epoch(mg_proto_get()) : 0; }
+
+void mg_voice_handsfree_cancel(bool (*owner)(uint32_t), uint32_t generation)
+{
+    if (!owner || !mg_active()) return;
+    mg_lock();
+    mg_proto_t *p = mg_proto_get();
+    if (p->local_capture.active && p->local_capture.wanted == owner && p->local_capture.generation == generation)
+        (void)mg_proto_local_capture_abort(p, p->local_capture.token);
+    mg_unlock();
+    mg_ble_kick();
+    mg_play_kick();
+}
+
+bool mg_voice_handsfree_send(const int16_t *pcm, size_t frames, uint32_t lease,
+                             bool (*current)(uint32_t), uint32_t generation)
+{
+    if (!pcm || !frames || frames > 16u * 15400u || !lease || !current || !mg_active() ||
+        !current(generation) || s_route != MG_ROUTE_NONE) return false;
+    int64_t began = esp_timer_get_time();
+    mg_local_stage_t local = { frames, lease, generation, current };
+    s_dropped = s_queued = s_gate = false;
+    if (!begin(MG_ROUTE_BLE, false, &local)) return false;   /* reserves full hold before any gesture/audio */
+    mg_lock();
+    uint32_t token = mg_proto_get()->local_capture.token;
+    mg_unlock();
+    mg_ble_link_turn();
+    mg_play_kick();
+    bool ok = true;
+    for (size_t at = 0; ok && at < frames; at += SLICE) {
+        size_t n = frames - at < SLICE ? frames - at : SLICE;
+        ok = current(generation) && mg_voice_audio(pcm + at, n);
+        if ((at / SLICE & 7u) == 7u) vTaskDelay(1);   /* bounded slices let UI, proof loss and worker cancellation run */
+    }
+    mg_lock();
+    mg_proto_t *p = mg_proto_get();
+    ok = ok && current(generation) && p->local_capture.token == token && !p->local_capture.aborted;
+    if (ok) {
+        mg_voice_gesture(false);
+        mg_voice_end(true);
+        ok = p->local_capture.token == token && !p->local_capture.aborted;
+    } else {
+        (void)mg_encoder_flush(s_enc, s_out, sizeof(s_out));
+        (void)mg_proto_local_capture_abort(p, token);
+        s_route = MG_ROUTE_NONE;
+    }
+    mg_voice_claim_turn(false);
+    mg_unlock();
+    mg_ble_kick();
+    mg_play_kick();
+    ESP_LOGI(TAG, "hands-free staged utterance: %u frames, %s, commit %u ms", (unsigned)frames,
+             ok ? "queued" : "discarded", (unsigned)((esp_timer_get_time() - began) / 1000));
+    return ok;
+}
+#endif

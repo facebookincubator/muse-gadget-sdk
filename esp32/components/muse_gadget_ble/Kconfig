@@ -396,6 +396,26 @@ menu "Muse Gadget BLE audio (musegadgets protocol)"
             later. Needs the mg_queue partition (partitions_muse.csv has
             one); without it the queue isn't offered.
 
+    config MUSE_GADGET_BLE_LOCAL_CAPTURE
+        bool "Staged local captures (mg_voice_handsfree_send)"
+        default n
+        help
+            Builds mg_voice_handsfree_send(), its cancel and its two lease
+            readers (include/mg_voice.h): a board that stages a complete
+            utterance itself (its own speech detection, say) sends it to a
+            proven, ready client with push-to-talk on (in an owner's Live call
+            too), with its whole hold reserved before anything goes. It goes
+            as a press's turn (button_down, its label, the audio, button_up,
+            stop_mic) with no physical press, no press window and no Wi-Fi or
+            clip fallback. What hasn't gone is dropped when the connection or
+            the board's opt-in changes, when push-to-talk turns off, or, in an
+            owner's Live call, when the call's consent changes. A board that
+            stages captures sends its presses through the press calls
+            (mg_voice_press_*): the plain mg_voice_gesture() isn't refused
+            while a staged capture stages or drains. Nothing in this component
+            calls it: off by default, and a board that uses it selects it from
+            its own option.
+
     config MUSE_GADGET_BLE_LINK_WAKE
         bool "Listen at every connection event during a link-mode switch, by default (experimental)"
         default n

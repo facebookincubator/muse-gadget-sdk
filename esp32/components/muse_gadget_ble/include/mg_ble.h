@@ -364,6 +364,45 @@ typedef struct {
      * keeping doesn't need the hook). No in-tree provider sets it yet.
      */
     bool (*call_video_visible)(void);
+    /*
+     * Optional: the board's local consent for the Live call's microphone, as
+     * a generation (nonzero while it allows capture). Once the owner's call
+     * is live, a capture starts only with it and keeps the value it started
+     * with: zero or a new value ends the capture and drops its audio not yet
+     * handed to the stack (one notification already being handed over still
+     * goes). A talk hold while the call is still connecting is an ordinary
+     * turn (the client keeps it as the call's joining speech); if it is still
+     * capturing when the call goes live, it takes the call's consent then, or
+     * ends. A staged local capture is refused until the call is live and, as
+     * outside the call, while push-to-talk is off (turning it off ends one
+     * under way); a call held behind the keypad refuses every capture and ends
+     * one under way. It isn't read while the call connects: refusing a talk
+     * hold while that call's mic is off is the board's own (call_mic_on,
+     * below, ends one under way). Read with the protocol locked: read a flag,
+     * don't block. NULL: no such gate.
+     */
+    uint32_t (*call_capture_lease)(void);
+    /*
+     * Optional: whether the board's Mic for the owner's Live call is on
+     * (false outside such a call). While that call is asked, connecting or
+     * live, a capture without the call's consent (a talk hold while the call
+     * connects, or what of one is still queued after its release or once the
+     * call is live) ends at the next pump or send once this reads false, or
+     * at the call's end if it reads false then: its audio not yet handed to
+     * the stack is dropped (one notification already being handed over still
+     * goes) and what the client heard of a press is closed once. start_mic is
+     * ignored while an owner call is asked, connecting or live, and a client
+     * capture under way when the call starts is asked to stop; if this reads
+     * false while its tail is still queued, that tail goes unsent with its
+     * stop_mic, nothing owed (as at a held call). A board reports a new call's
+     * Mic before it asks for the call and from inside its live_call callback,
+     * and keeps reporting the ending call's Mic until its end request returns:
+     * the transport reads it once as the call ends, before clearing the call
+     * and before live_call hands the board a client's end. Read with the
+     * protocol locked: read a flag, don't block. NULL: such a capture ends
+     * only with a held call.
+     */
+    bool (*call_mic_on)(void);
 } mg_ble_platform_t;
 
 struct ble_gatt_svc_def;
@@ -447,6 +486,26 @@ typedef struct {
     uint32_t silence_ms;   /* that stream's silence for underruns and prebuffering */
 } mg_ble_call_stats_t;
 void mg_ble_call_stats(mg_ble_call_stats_t *out);
+/* Native generation-checked call controls may bracket their existing End
+ * action with this recursive lock (the protocol's own, which the BLE host task
+ * takes too). Hold it only around non-blocking work, take no other lock (the
+ * UI's, LVGL's) inside it, and never take it from an ISR. false: BLE not
+ * initialized, no lock held. */
+bool mg_ble_call_control_lock(void);
+void mg_ble_call_control_unlock(void);
+/* Energetic PCM submitted to the speaker, with a bounded output decay tail. Silent encoded traffic/FIFO residue
+ * cannot keep this true. Counted exactly for a speaker_write that reports what its driver accepted
+ * (mg_ble_speaker_played); for any other writer, estimated: the whole write's success, with its PCM and the volume
+ * sampled before it. */
+bool mg_ble_speaker_active(void);
+/* From inside the platform's speaker_write, on the player's task: each piece
+ * it actually handed to the speaker's DMA, as it went, counted as the writer
+ * decided when it wrote it (frames 0 for silence written in its place, or a
+ * zero volume). The tail then follows these, the played part of a failed
+ * write included, instead of the write's result; a setting changed after
+ * the write doesn't take back what went out. Calls from any other task or
+ * outside speaker_write are ignored. */
+void mg_ble_speaker_played(const int16_t *pcm, size_t frames);
 
 /* Control's queue counts (no silent drops), as on the BLE
  * console's status line: replies dropped (no room in the outbox), held for

@@ -1653,7 +1653,9 @@ its constants.
   bytes held go first` / `no valid proof, N bytes discarded unsent`) and
   `mg.voice`; the BLE console's `status` adds `output: unproven|proven|bench
   held= full= fills= releases= discards= discarded= stale= stale_bytes=
-  no_key= start_refused= held_turns live= queued=` (counts only).
+  revokes= revoked= no_key= start_refused= held_turns live= queued=` (counts
+  only; `revokes=`/`revoked=`: captures a call's mic consent, hold or end, or a
+  staged capture's own abort ended, and their bytes, apart from the proof's).
   **Held live turn:** on a set-up gadget a talk press while a client's link is up
   but the client isn't proven or ready yet (the connect burst: no proof, not
   subscribed, or push-to-talk not enabled) routes `MG_ROUTE_HELD`:
@@ -2531,6 +2533,26 @@ its constants.
   some), nothing more per sample; the Wi-Fi `recorded` line carries it too. `test_mg_ble` runs a 3.3 s turn on a
   modeled sleep link whose request is never answered, the overflow and a
   fast link (the component README, The voice transport layer).
+  The button_up and stop_mic the gadget owes for a press the client heard
+  when it ends that press itself (a forced close, a dropped turn, an aborted
+  capture), closes it while the talk key is still held (a token clear, a
+  new setup, a challenge on a gadget with no key) or gives up its close (a
+  subscription lost mid-turn, a failed or stale re-proof; what of it still
+  waits goes unsent) stay owed until they go, also through a re-proof, ahead
+  of the next press's button_down; a plain release after that sends nothing
+  (no button_up without a button_down held or waiting). The outbox
+  keeps two slots for closes (`MG_CAPQ_CTL_CLOSE`), and a new button_down is
+  refused while it is full with an end owed or waiting. A talk press can carry an id
+  (`mg_voice_press_down`, `_up`, `_close`, `_abandon`), so a late release or a
+  rollback never ends a newer press. `CONFIG_MUSE_GADGET_BLE_LOCAL_CAPTURE`
+  (off by default; a board's own option selects it) adds
+  `mg_voice_handsfree_send`: a finite staged utterance sent as a press's, its
+  whole hold reserved first, bound to the connection's lease and the caller's
+  opt-in generation, refused while push-to-talk is off (in an owner's call
+  too; turning it off ends one under way), refused while a press or the
+  client's utterance is open and, in the owner's call with the board's consent
+  hook, until that call is live with its consent. `test_mg_press_transport`
+  and `test_mg_call_capture_transport`.
 - **A ~200 ms post-roll on release**: a press's
   capture for the client goes on `BLE_POSTROLL_FRAMES` (200 ms) after
   button_up, then its last frame, then stop_mic, all through the outbox;
@@ -2539,9 +2561,10 @@ its constants.
   frame and stop_mic, and the press goes straight to its own turn (the mic
   runs on into its pre-roll; no refused press, two complete utterances).
   Device-ended turns get none: the 15 s cap, the client stopping it, a mic
-  error, the link's loss, and the re-proof cut (a new token proof's challenge
-  turns push-to-talk off: the press's turn ends at once, logged `push-to-talk
-  turn ends: a new token proof ...`). The Wi-Fi paths keep their 120 ms tail
+  error, the link's loss, and the push-to-talk cut (push-to-talk turned off,
+  by the client's setting or a new token proof's challenge: the press's turn
+  ends at once, logged `push-to-talk turn ends: push-to-talk is off`). The
+  Wi-Fi paths keep their 120 ms tail
   (`TAIL_FRAMES`). `test_muse_ptt_ui` (voice 72: ~200 ms after the release,
   the ring up through it; 73: a press 100 ms into the post-roll, DUEDUE, no
   gap; 67/68: the cap and the client's stop, nothing after button_up).

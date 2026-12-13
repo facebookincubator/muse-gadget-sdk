@@ -508,6 +508,11 @@ jobs:
           - board: muse-m5stack-stopwatch-video-ble-face-matte
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stopwatch;devices/sdkconfig.muse-video-ble;devices/sdkconfig.muse-m5stack-stopwatch-video-ble;devices/sdkconfig.muse-avatar-face-matte"
+          # Staged local captures (off by default; a board that uses them selects them) on the 1.75C's gadget
+          # profile: a CI build only, no board's profile.
+          - board: muse-waveshare-s3-175c-gadget-local-capture
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-waveshare-s3-175c-gadget;devices/sdkconfig.muse-gadget-local-capture"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
