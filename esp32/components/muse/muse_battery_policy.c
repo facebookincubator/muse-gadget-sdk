@@ -35,6 +35,25 @@ static muse_battery_level_t by_percent(muse_battery_level_t was, int pct)
     return MUSE_BATTERY_LEVEL_OK;
 }
 
+bool muse_battery_policy_low(const muse_battery_thresholds_t *t, int pct, int mv, bool usb)
+{
+    if (usb) {
+        return false;
+    }
+    bool low_mv = t->shutdown_mv > 0 && mv > 0 && mv <= t->shutdown_mv;
+    bool low_pct = t->shutdown_below_pct > 0 && pct >= 0 && pct <= 100 && pct < t->shutdown_below_pct;
+    return low_mv || low_pct;
+}
+
+bool muse_battery_policy_holds(const muse_battery_thresholds_t *t, int pct, int mv, bool usb)
+{
+    muse_battery_thresholds_t held = *t;
+    if (held.shutdown_below_pct > 0) {
+        held.shutdown_below_pct += MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT;
+    }
+    return muse_battery_policy_low(&held, pct, mv, usb);
+}
+
 muse_battery_level_t muse_battery_policy_step(muse_battery_policy_t *p, const muse_battery_thresholds_t *t,
                                               int pct, int mv, bool usb)
 {
@@ -47,10 +66,12 @@ muse_battery_level_t muse_battery_policy_step(muse_battery_policy_t *p, const mu
         }
         return p->level;
     }
-    if (p->level == MUSE_BATTERY_LEVEL_CRITICAL) {
+    bool low = muse_battery_policy_low(t, pct, mv, false);
+    if (p->level == MUSE_BATTERY_LEVEL_CRITICAL
+        && (muse_battery_policy_holds(t, pct, mv, false) || t->shutdown_below_pct <= 0)) {
         return p->level;   /* shutting down: stays until power comes back */
     }
-    if (t->shutdown_mv > 0 && mv > 0 && mv <= t->shutdown_mv) {
+    if (low) {
         if (++p->low_readings >= MUSE_BATTERY_SHUTDOWN_READINGS) {
             p->level = MUSE_BATTERY_LEVEL_CRITICAL;
             return p->level;

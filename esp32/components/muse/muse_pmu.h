@@ -53,8 +53,19 @@ esp_err_t muse_pmu_set_key_shutdown(bool on);
 
 /* Returns and clears latched MUSE_PMU_KEY_* events. */
 unsigned muse_pmu_poll_key(void);
+/* Checked variant: reads, then clears, the latched MUSE_PMU_KEY_* events.
+ * *seen is what a read that succeeded saw, even when its clear then failed
+ * (a clear that fails may or may not have taken effect); 0 when the read
+ * failed. Only ESP_OK, the read and any clear both done, makes *seen a
+ * complete sample: a failed read or clear is not a no-edge read. */
+esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen);
 
 esp_err_t muse_pmu_read_power(muse_power_t *out);
+/* The same, for a board that shuts down by the gauge's percentage: the
+ * percentage counts only while the fuel gauge reads back on (REG18[3]);
+ * off, or that read failing, is no percentage (battery_pct -1). A battery
+ * there with no percentage sets battery_pct_unknown. */
+esp_err_t muse_pmu_read_power_gauged(muse_power_t *out);
 
 /* Charge dark: attaches the PMU on bus if muse_pmu_init() hasn't (it
  * then reuses it), logs what turned the board on and off the first time, and
@@ -64,3 +75,11 @@ esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out);
 
 /* Soft power-off: the AXP2101 cuts every rail. PWR turns the board back on. */
 esp_err_t muse_pmu_power_off(void);
+/* The same for a low battery, only if it's still low where it cuts: on
+ * battery with the fuel gauge on and its percentage strictly below pct (1 to
+ * 100, else ESP_ERR_INVALID_ARG), by the last sample before the write
+ * (VBUS-good, read last). ESP_ERR_INVALID_STATE only when it isn't (or
+ * without a PMU); a failed read or write is ESP_FAIL, whatever the I2C
+ * driver returned, and a failed read cuts nothing. VBUS that rises after
+ * that sample isn't seen: no interlock with the PMU's own power path. */
+esp_err_t muse_pmu_power_off_if_battery_below(int pct);

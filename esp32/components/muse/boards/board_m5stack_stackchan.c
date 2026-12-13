@@ -39,11 +39,14 @@
 #include "freertos/task.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "muse_board.h"
 #include "muse_audio.h"
+#include "muse_battery_policy.h"   /* MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT: the low-battery cut's own check */
+#include "muse_link.h"   /* MUSE_LINK_PRESS_SETTLE_MS, pairing's settle time (KEY_FRESH_MS) */
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "muse_state.h"
@@ -51,6 +54,11 @@
 #define TAG "stackchan"
 
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
+/* A press is reported within this long of its start (muse_board_t.poll_buttons): pairing's settle time, which
+ * takes a press as having begun no earlier than that long before it handles it, later in the same poll. A press
+ * is reported only while, with its read, its clear and the hold-off update all done, no longer than this has
+ * passed since the last complete read began; an edge read later may be older, and counts for no press. */
+#define KEY_FRESH_MS MUSE_LINK_PRESS_SETTLE_MS
 
 /* Servo UART settings (matches M5Stack StackChan hal_servo.cpp: UART1, 1 Mbps, TX=G6, RX=G7) */
 #define SCS_UART_NUM           UART_NUM_1
@@ -75,6 +83,9 @@
 #define PITCH_CENTER           690
 #define PITCH_MIN              636
 #define PITCH_MAX              880
+
+/* Idle settles in the center for this many motion loops (40 ms each, ~1.4 s) before it lets go of torque */
+#define IDLE_SETTLE_LOOPS      35
 
 /* Feetech SCSCL registers & instructions */
 #define SCS_INST_READ          0x02
@@ -111,6 +122,9 @@
 #define PY32_BOOT_RETRY_MS     150
 
 #define MOTION_STOP_WAIT_MS    500   /* power_off's wait for the motion task: its start-up centring and a loop */
+/* Low-battery shutdown by the AXP2101's gauge: strictly below this, on
+ * battery, for MUSE_BATTERY_SHUTDOWN_READINGS good readings in a row. */
+#define BATTERY_OFF_BELOW_PCT  5
 
 typedef struct {
     int runtime_min;
@@ -128,10 +142,31 @@ static bool s_pmu = false;
 static bool s_servos_ready = false;
 static i2c_master_dev_handle_t s_py32_dev = NULL;
 static TaskHandle_t s_motion_task = NULL;
-/* power_off asks the motion task to stop (s_motion_stop) and waits until it
- * has (s_motion_stopped): the servo bus and the base's LEDs then have one
- * writer, power_off. */
-static volatile bool s_motion_stop, s_motion_stopped;
+/* A power-off asks the motion task to stop with one word, s_motion_req: 0
+ * for none, else that request's own generation (s_motion_gen, never 0). The
+ * task acknowledges the exact word it loaded as it parks (s_motion_ack) and
+ * stays parked while the word isn't 0: the servo bus and the base's LEDs then
+ * have one writer, the power-off. The acknowledgement is the task's, between
+ * its writes; it says nothing of where the servos physically are. */
+static atomic_uint s_motion_req, s_motion_ack;
+/* The request word whose power-off released torque and turned the LEDs off:
+ * the motion task takes those as off only for the word it parked on. */
+static atomic_uint s_motion_released;
+static unsigned s_motion_gen;   /* the power-offs' (input task) */
+/* The power key's reads (input task). s_keys_stale: the PMU's key latch
+ * holds edges of unknown age until stale_keys_drain() empties it
+ * (muse_board_t.keys_stale, a failed read or one too long after the last).
+ * s_key_read_us: when the last complete read (read, and cleared) began;
+ * 0: none yet. s_stale_release_sent: a release reported since it went
+ * stale. */
+static bool s_keys_stale, s_stale_release_sent;
+static int64_t s_key_read_us;
+/* The PMU's hold-to-off follows the power key (key_hold_sync()):
+ * s_hold_wanted, off while PWR is down (a talk can outlast it) and on while
+ * it's up; s_hold_applied, what the PMU last took: 1 on, 0 off, -1 not known
+ * (a write that failed, or none yet). */
+static bool s_hold_wanted = true;
+static int s_hold_applied = -1;
 static pitch_stall_t s_pitch_stall = {
     .runtime_min = PITCH_MIN,
     .runtime_max = PITCH_MAX,
@@ -481,6 +516,22 @@ static void stackchan_set_leds_rgb(uint8_t r, uint8_t g, uint8_t b)
     py32_write_reg8(PY32_REG_LED_CFG, (PY32_LED_COUNT & 0x3F) | (1 << 6));
 }
 
+/* Between the motion task's writes: parked while a power-off holds the servo
+ * bus and the LEDs (s_motion_req). It acknowledges each request word it loads
+ * and goes on only once the word is 0. Returns the last word it parked on;
+ * 0: it didn't park. */
+static unsigned motion_park(void)
+{
+    unsigned req = atomic_load(&s_motion_req), parked = 0;
+    while (req) {
+        parked = req;
+        atomic_store(&s_motion_ack, req);   /* this word, the one it parks on */
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* the power-off writes now; it wakes us if it fails */
+        req = atomic_load(&s_motion_req);
+    }
+    return parked;
+}
+
 /* -------------------------------------------------------------------------
  * Background Motion & Expressive State Animation Task
  * ------------------------------------------------------------------------- */
@@ -503,22 +554,27 @@ static void stackchan_motion_task(void *arg)
     bool torque_active = true;
     uint32_t idle_settle_ticks = 0;
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
+    bool low_pct = false;   /* the last percentage's verdict (20 % or less), kept across a reading without one */
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(40)); /* 25 Hz loop */
-        if (s_motion_stop) {
-            s_motion_stopped = true;
-            while (s_motion_stop) {
-                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* power_off writes now; it wakes us if it fails */
-            }
-            s_motion_stopped = false;
-            quiet = true;   /* power_off released torque and turned the LEDs off */
+        unsigned parked = motion_park();
+        if (parked && atomic_load(&s_motion_released) == parked) {
+            quiet = true;   /* the power-off released torque and turned the LEDs off */
             torque_active = false;
-        }
+        }   /* else nothing was written for it: the task's own state stands */
         tick++;
 
         float secs_in_mode = 0.0f;
         muse_mode_t mode = muse_state_mode(&secs_in_mode);
+
+        /* Check battery power on every loop, asleep or not, so a low percentage read while the screen is
+         * dark still keeps torque off when it wakes. */
+        muse_power_t power = muse_state_power();
+        bool on_battery = !power.usb;
+        if (!on_battery || power.battery_pct >= 0) {
+            low_pct = on_battery && power.battery_pct <= 20;
+        }   /* else no percentage (the gauge off, or its control unread): the last one's verdict stands */
 
         /* Asleep (the screen dark) or powered off: torque and LEDs off once,
          * then no servo or LED writes until it wakes. */
@@ -538,11 +594,7 @@ static void stackchan_motion_task(void *arg)
         float level = muse_state_level();
         float t = (float)(esp_timer_get_time() % 31415926) / 1000000.0f;
 
-        /* Check battery power */
-        muse_power_t power = muse_state_power();
-        bool on_battery = !power.usb;
-        bool low_battery = on_battery && ((power.battery_pct >= 0 && power.battery_pct <= 20) ||
-                                          (power.battery_mv > 0 && power.battery_mv <= 3500));
+        bool low_battery = on_battery && (low_pct || (power.battery_mv > 0 && power.battery_mv <= 3500));
 
         /* Low battery safety guard: release servo torque and turn off LEDs to protect battery cell */
         if (low_battery && torque_active) {
@@ -586,27 +638,21 @@ static void stackchan_motion_task(void *arg)
         case MUSE_MODE_IDLE: {
             target_pitch = PITCH_CENTER;
             target_yaw = YAW_CENTER;
-            idle_settle_ticks++;
+            bool settle = false;   /* this loop ends the settle */
+            if (idle_settle_ticks <= IDLE_SETTLE_LOOPS) {
+                settle = ++idle_settle_ticks > IDLE_SETTLE_LOOPS;   /* it stops one past the settle: no wrap */
+            }
 
-            /* After 35 ticks (~1.4s) settled in center: release servo torque and turn off LEDs (saves ~500mA!) */
-            if (idle_settle_ticks > 35 && torque_active) {
+            /* Settled in center after IDLE_SETTLE_LOOPS (~1.4s): release servo torque if it's on (saves ~500mA!)
+             * and turn off the LEDs once either way. The head then stays still until the mode leaves idle. */
+            if (idle_settle_ticks > IDLE_SETTLE_LOOPS && torque_active) {
                 scs_set_torque(SERVO_ID_YAW, false);
                 scs_set_torque(SERVO_ID_PITCH, false);
                 pitch_stall_reset();
                 torque_active = false;
-                stackchan_set_leds_rgb(0, 0, 0); /* LEDs off in idle saves ~80mA */
             }
-
-            /* On USB power only, do a subtle glance once every 30 seconds */
-            if (power.usb && idle_settle_ticks > 750) { /* 750 * 40ms = 30s */
-                idle_settle_ticks = 0;
-                scs_set_torque(SERVO_ID_YAW, true);
-                scs_set_torque(SERVO_ID_PITCH, true);
-                pitch_stall_reset();
-                torque_active = true;
-                int glance = (tick / 750 % 2 == 0) ? 55 : -55;
-                target_yaw = YAW_CENTER + glance;
-                target_pitch = PITCH_CENTER + 15;
+            if (settle) {
+                stackchan_set_leds_rgb(0, 0, 0); /* LEDs off in idle saves ~80mA */
             }
             break;
         }
@@ -686,6 +732,8 @@ static void stackchan_motion_task(void *arg)
  * Muse Board Interface Implementation
  * ------------------------------------------------------------------------- */
 
+static void key_hold_sync(void);
+
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c init");
@@ -696,7 +744,7 @@ static esp_err_t init(void)
         ESP_LOGW(TAG, "PMU unavailable (%s): no talk button or battery status", esp_err_to_name(err));
     } else {
         s_pmu = true;
-        (void)muse_pmu_set_key_shutdown(true);
+        key_hold_sync();   /* the hold-to-off on (PWR up); a write that fails is tried again from the first read */
     }
 
     /* Initialize PY32L020 Base IO Expander & WS2812C LEDs (with boot retry) */
@@ -743,7 +791,12 @@ static bool display_lock(int timeout_ms)
 
 static void set_brightness(int pct)
 {
-    bsp_display_brightness_set(pct);
+    /* One write. With CONFIG_BSP_ERROR_CHECK (the default) a level the PMU refuses aborts in the BSP; an error
+     * returned here is its LDO-enable step's, after the level was written. */
+    esp_err_t err = bsp_display_brightness_set(pct);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "backlight %d%%: %s", pct, esp_err_to_name(err));
+    }
 }
 
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
@@ -771,23 +824,118 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
     esp_codec_dev_set_in_gain(mic, db == 33 ? 34.5f : (float)db);
 }
 
+static void keys_stale(void)
+{
+    s_keys_stale = true;
+    s_stale_release_sent = false;
+}
+
+/* The hold-off follows the key, as for any edge a read saw: off at a lone
+ * press, on at a lone release (both edges in one read leave it as it was). */
+static void key_hold_follows(unsigned key)
+{
+    bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
+    if (press != release) {
+        s_hold_wanted = release;
+    }
+}
+
+/* The PMU takes the wanted hold-off unless it already has it (I2C: it may
+ * take a while, or time out). A write that fails leaves it not known, and
+ * each read after tries again, an empty latch's too, until one succeeds; no
+ * key edge comes of it. */
+static void key_hold_sync(void)
+{
+    if (s_hold_applied != s_hold_wanted) {
+        s_hold_applied = muse_pmu_set_key_shutdown(s_hold_wanted) == ESP_OK ? s_hold_wanted : -1;
+    }
+}
+
+/* What one read saw while the latch is stale (its hold-off already
+ * followed): a press is no press now (the key goes up and down again for the
+ * next one); a release ends what it ends, reported once, even when the clear
+ * after its read failed. */
+static unsigned stale_edges(unsigned key)
+{
+    bool release = key & MUSE_PMU_KEY_RELEASE;
+    if (!release || s_stale_release_sent) {
+        return 0;
+    }
+    s_stale_release_sent = true;
+    return MUSE_BTN_TALK_RELEASE;
+}
+
+/* Empties the PMU's key latch of edges of unknown age: a complete read (read
+ * and cleared), then a complete read that finds it empty, which starts the
+ * next fresh read's window. Until both succeed it stays stale. */
+static unsigned stale_keys_drain(void)
+{
+    static bool logged;
+    unsigned key = 0, again = 0;
+    int64_t at = 0;
+    esp_err_t err = muse_pmu_poll_key_witnessed(&key);
+    if (err == ESP_OK) {
+        at = esp_timer_get_time();
+        err = muse_pmu_poll_key_witnessed(&again);
+        if (err == ESP_OK && again) {
+            err = ESP_ERR_INVALID_STATE;   /* latched since the first read: not empty yet */
+        }
+    }
+    key_hold_follows(key);
+    key_hold_follows(again);
+    key_hold_sync();
+    unsigned ev = stale_edges(key);
+    ev |= stale_edges(again);
+    if (err == ESP_OK) {
+        s_keys_stale = logged = false;
+        s_key_read_us = at;
+    } else if (!logged) {
+        logged = true;
+        ESP_LOGW(TAG, "power key's latch not emptied yet (%s): no press counts", esp_err_to_name(err));
+    }
+    return ev;
+}
+
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
     if (!s_pmu || tick++ % PMU_KEY_EVERY) {
         return 0;
     }
-    unsigned key = muse_pmu_poll_key();
-    bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    if (press != release) {
-        (void)muse_pmu_set_key_shutdown(release);
+    if (s_keys_stale) {
+        return stale_keys_drain();
     }
+    int64_t at = esp_timer_get_time();
+    unsigned key = 0;
+    esp_err_t err = muse_pmu_poll_key_witnessed(&key);
+    key_hold_follows(key);
+    key_hold_sync();
+    /* The last step before a press goes out, after everything here that may block: a failed read or clear, or
+     * edges that may be older than a press may be by now, are drained first, so none of them counts as a
+     * press. */
+    if (err != ESP_OK || !s_key_read_us || esp_timer_get_time() - s_key_read_us > (int64_t)KEY_FRESH_MS * 1000) {
+        keys_stale();
+        return stale_edges(key);
+    }
+    s_key_read_us = at;
+    bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
     return (press ? MUSE_BTN_TALK_PRESS : 0) | (release ? MUSE_BTN_TALK_RELEASE : 0);
 }
 
 static esp_err_t read_power(muse_power_t *out)
 {
-    return s_pmu ? muse_pmu_read_power(out) : ESP_ERR_INVALID_STATE;
+    /* The percentage only while the gauge reads back on: it decides the low-battery shutdown. */
+    return s_pmu ? muse_pmu_read_power_gauged(out) : ESP_ERR_INVALID_STATE;
+}
+
+/* A power-off's last writes before the PMU's: torque off, the LEDs off, for
+ * the request it holds the motion task with (s_motion_released). */
+static void motion_release(void)
+{
+    scs_set_torque(SERVO_ID_YAW, false);
+    scs_set_torque(SERVO_ID_PITCH, false);
+    stackchan_set_leds_rgb(0, 0, 0);
+    atomic_store(&s_motion_released, atomic_load(&s_motion_req));
 }
 
 static esp_err_t power_off_now(void)
@@ -803,29 +951,77 @@ static esp_err_t power_off_now(void)
     if (s_mic) {
         esp_codec_dev_close(s_mic);
     }
-    scs_set_torque(SERVO_ID_YAW, false);
-    scs_set_torque(SERVO_ID_PITCH, false);
-    stackchan_set_leds_rgb(0, 0, 0);
+    motion_release();
     return muse_pmu_power_off();
+}
+
+/* A new stop request, published: its word (never 0). */
+static unsigned motion_request(void)
+{
+    if (!++s_motion_gen) {
+        ++s_motion_gen;
+    }
+    atomic_store(&s_motion_req, s_motion_gen);
+    return s_motion_gen;
+}
+
+/* The motion task stops between writes first, so a power-off's own servo
+ * and LED writes are the last ones. True once it has acknowledged this
+ * request's word within MOTION_STOP_WAIT_MS of asking (esp_timer, read before
+ * the request goes out); an older word's acknowledgement, or one seen only
+ * after the deadline, is no stop. */
+static bool motion_pause(void)
+{
+    if (!s_motion_task) {
+        return true;
+    }
+    int64_t deadline = esp_timer_get_time() + (int64_t)MOTION_STOP_WAIT_MS * 1000;
+    unsigned req = motion_request();
+    for (;;) {
+        bool acked = atomic_load(&s_motion_ack) == req;
+        if (esp_timer_get_time() > deadline) {
+            return false;
+        }
+        if (acked) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+/* Not powered off after all: the motion task carries on. */
+static void motion_resume(void)
+{
+    atomic_store(&s_motion_req, 0);
+    if (s_motion_task) {
+        xTaskNotifyGive(s_motion_task);
+    }
 }
 
 static esp_err_t power_off(void)
 {
     ESP_RETURN_ON_FALSE(s_pmu, ESP_ERR_INVALID_STATE, TAG, "no PMU");
-    /* The motion task stops between writes first, so power_off's own servo
-     * and LED writes are the last ones. */
-    if (s_motion_task) {
-        s_motion_stop = true;
-        for (int waited = 0; !s_motion_stopped && waited < MOTION_STOP_WAIT_MS; waited += 10) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-    }
+    (void)motion_pause();   /* a person asked: it goes ahead after the wait either way */
     esp_err_t err = power_off_now();
-    /* Only reached if it didn't power off: the motion task carries on. */
-    s_motion_stop = false;
-    if (s_motion_task) {
-        xTaskNotifyGive(s_motion_task);
+    motion_resume();   /* only reached if it didn't power off */
+    return err;
+}
+
+/* muse_board_t.power_off_low_battery: the display, codecs and Muse stay as
+ * they are until the AXP2101 cuts, and it cuts only while it still reads no
+ * VBUS and a battery the rechecks keep the shutdown for (below
+ * BATTERY_OFF_BELOW_PCT + MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT), so a cut it
+ * calls off needs nothing put back. A motion task that hasn't stopped calls
+ * it off too, with nothing written. */
+static esp_err_t power_off_low_battery(void)
+{
+    ESP_RETURN_ON_FALSE(s_pmu, ESP_ERR_INVALID_STATE, TAG, "no PMU");
+    esp_err_t err = ESP_ERR_TIMEOUT;
+    if (motion_pause()) {
+        motion_release();
+        err = muse_pmu_power_off_if_battery_below(BATTERY_OFF_BELOW_PCT + MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT);
     }
+    motion_resume();   /* only reached if it didn't power off */
     return err;
 }
 
@@ -860,7 +1056,11 @@ static const muse_board_t s_board = {
     .poll_buttons = poll_buttons,
     .read_power = read_power,
     .charged = MUSE_CHARGED_DONE,   /* the AXP2101's charge-done state */
+    .screen_on_external_power = true,
     .power_off = power_off,
+    .power_off_low_battery = power_off_low_battery,
+    .battery_shutdown_below_pct = BATTERY_OFF_BELOW_PCT,
+    .keys_stale = keys_stale,
 };
 
 const muse_board_t *muse_board_get(void)

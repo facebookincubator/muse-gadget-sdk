@@ -42,8 +42,13 @@ typedef enum {
 } muse_mode_t;
 
 typedef struct {
-    int battery_pct;   /* -1 when no battery is connected */
+    int battery_pct;   /* -1 when no battery is connected, or when battery_pct_unknown */
     int battery_mv;    /* 0 when the board can't measure it */
+    /* A battery is connected but this reading has no percentage for it
+     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
+     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
+     * elsewhere. */
+    bool battery_pct_unknown;
     bool charging;
     bool usb;
     /* The charger reports charge done (its done or termination status), on
@@ -92,6 +97,13 @@ float muse_state_progress(void);
 #endif
 
 void muse_state_set_caption(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* The same, as a new write even of the text already shown, and returns its
+ * token (never 0): muse_state_replace_caption() takes it. */
+uint32_t muse_state_set_caption_owned(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Replaces the caption with text (translated as a caption is; "" clears it)
+ * only while the write token names is still the one shown, checked and
+ * replaced in one step under the caption's lock. Returns whether it did. */
+bool muse_state_replace_caption(uint32_t token, const char *text);
 /* Copies the caption if it changed since *version; returns true on change. */
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
 
@@ -153,6 +165,9 @@ void muse_state_set_latin_page(int cols, int lines);
 void muse_state_page(const char *text, int *cols, int *lines);
 
 void muse_state_set_power(const muse_power_t *power);
+/* A power reading that failed: no USB known until the next good one
+ * (muse_state_usb_hold); the last good reading stays muse_state_power(). */
+void muse_state_set_power_unknown(void);
 muse_power_t muse_state_power(void);
 /* A battery and no USB power (charger or computer), or a bench nap's as-if
  * battery (below). Power saving asleep (the voice task resting, the display
@@ -168,6 +183,10 @@ bool muse_state_on_battery_real(void);
  * for MUSE_AS_IF_BATTERY_US at most (logged), so a bench that lost the
  * device gets it back. */
 void muse_state_set_as_if_battery(bool on);
+/* USB keeps the screen on (muse_board_t.screen_on_external_power): the
+ * latest reading succeeded and showed USB, and no bench nap says battery;
+ * one state, under one lock. */
+bool muse_state_usb_hold(void);
 
 /* ---- the pieces above as plain C (host tests) ---- */
 
@@ -198,7 +217,7 @@ static inline bool muse_as_if_on(muse_as_if_t *a, int64_t now_us, bool *expired)
 
 static inline bool muse_power_real_battery(const muse_power_t *p)
 {
-    return !p->usb && p->battery_pct >= 0;
+    return !p->usb && (p->battery_pct >= 0 || p->battery_pct_unknown);
 }
 
 /* A software power-off may go ahead: not on a board whose latch USB holds on
@@ -217,6 +236,10 @@ float muse_state_idle_secs(void);
 
 /* Screen sleep (display dark, rendering paused). Waking also pokes. */
 void muse_state_set_asleep(bool asleep);
+/* Display > Sleep now on a board USB keeps on: asleep, unless
+ * muse_state_usb_hold(), checked and set in one step against the USB
+ * readings. Returns whether it went to sleep. */
+bool muse_state_sleep_unless_usb(void);
 bool muse_state_asleep(void);
 /* For a task with nothing to do asleep: returns once awake, nudged
  * (muse_state_nudge, which doesn't wake the screen) or timeout_ms passes. */

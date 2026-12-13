@@ -61,23 +61,44 @@ int64_t muse_battery_reading_us(void);
  * Low battery, only on battery, never with USB
  * power: 15 % = MUSE_BATTERY_LEVEL_WARN15 (the UI shows its battery icon
  * low), 10 % = WARN10 (the UI shows a "Battery low" toast once per
- * discharge), and at the board's shutdown voltage (muse_board_t
- * .battery_shutdown_mv, MUSE_BATTERY_SHUTDOWN_READINGS readings in a row) a
+ * discharge), and at the board's shutdown cutoff (muse_board_t
+ * .battery_shutdown_mv, or .battery_shutdown_below_pct by the gauge;
+ * MUSE_BATTERY_SHUTDOWN_READINGS readings in a row) a
  * clean power-off: muse_ui_notify_low_battery(CRITICAL), a marker in NVS
  * that the next boot logs ("boot: after a low-battery shutdown"), then the
- * board's power-off through muse_input_request_power_off() (settings are
- * already saved as they change).
+ * board's power-off through muse_input_request_low_battery_off() (settings
+ * are already saved as they change).
  */
 void muse_battery_set_shutdown_mv(int mv);   /* from muse_app_run(), the board's threshold; 0: none */
+/* From muse_app_run(), the board's gauge cutoff: 1 to 100 minus
+ * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT; 0 (or any other value): none. */
+void muse_battery_set_shutdown_below_pct(int pct);
+/* A reading taken again on the way to a low-battery power-off
+ * (muse_board_t.power_off_low_battery), NULL if it failed; input task.
+ * True while the shutdown stands: a percentage back at the cutoff keeps it,
+ * and only USB, one MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT past it, a
+ * percentage the gauge doesn't know or no reading ends the run and the
+ * shutdown (muse_battery_policy_holds). It never counts as one of the
+ * readings in a row, and the next shutdown needs a whole new run of low
+ * readings (strictly below the cutoff). */
+bool muse_battery_recheck(const muse_power_t *p);
+/* Ends a run of low readings, and calls a confirmed shutdown off, where no
+ * reading decides it (a person's power-off going first, a low-battery
+ * power-off that returned); input task. why goes in the log. */
+void muse_battery_call_off(const char *why);
 muse_battery_level_t muse_battery_low_level(void);   /* the level now, for the battery icon */
 /* The UI's hook (weak no-op here; the UI defines it): called from the input
  * task when the level changes, WARN10 once per discharge, CRITICAL just
- * before the power-off. pct is the battery percentage. Don't block. */
-void muse_ui_notify_low_battery(int pct, muse_battery_level_t level);
+ * before the power-off. pct is the battery percentage. Don't block. Returns
+ * the token of the caption it set for CRITICAL (muse_state_set_caption_owned),
+ * which the power-off takes back if it's called off; 0: none. */
+uint32_t muse_ui_notify_low_battery(int pct, muse_battery_level_t level);
 
 /* From the input task: every battery reading, with muse_state_on_battery(),
  * which ">nap" sets on USB so the bench can measure; and the screen and CPU
- * state. */
+ * state. A reading whose battery has no percentage (battery_pct_unknown)
+ * keeps the last one; a run that begins without one starts over at the first
+ * reading with one. */
 void muse_battery_note_power(const muse_power_t *p, bool on_battery);
 void muse_battery_note_state(bool screen_off, bool resting);
 

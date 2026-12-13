@@ -317,6 +317,43 @@ typedef struct {
      * overflow cropped evenly (muse_video_fit's fill), rather than two times
      * upscaled and centered with black around it. */
     bool video_fill;
+    /* External power keeps the screen on, charging or charged, in place of
+     * Sleep when charged (hidden then): a dark screen lights, and Sleep now
+     * is hidden while it holds. By read_power's USB on the latest reading;
+     * a failed read is unknown power and holds nothing, and a bench nap's
+     * as-if battery never holds. The screen timeout counts on battery, from
+     * the reading that first shows the unplug. */
+    bool screen_on_external_power;
+    /* Low-battery shutdown by the fuel gauge: on battery, a percentage
+     * strictly below this for MUSE_BATTERY_SHUTDOWN_READINGS good readings
+     * in a row (a failed read or one at or past it starts the count again).
+     * Once confirmed, only USB, no usable reading or a percentage
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT past it calls it off
+     * (muse_battery_recheck). From 1 to 100 minus
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT, so that call-off is a percentage
+     * the gauge can read; 0 (or any other value): none. */
+    int battery_shutdown_below_pct;
+    /* The power-off a confirmed low battery asks for (muse_battery.h), in
+     * place of power_off. It leaves the display, audio and Muse as they are
+     * until the cut and checks the power once more where it cuts (the same
+     * call-off: a gauge cut goes on below battery_shutdown_below_pct +
+     * MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT); returns (only) when it didn't
+     * cut: ESP_ERR_INVALID_STATE when that check found the battery no
+     * longer low (USB, the gauge off or past the cutoff's hysteresis), which
+     * calls the shutdown off as a recheck does; any other error (a read
+     * failed, anything else not ready in time) shows "Couldn't power off".
+     * NULL: power_off, as before. A board
+     * that sets it and reports latched key edges (an AXP2101's PWR, through
+     * muse_pmu_poll_key) sets keys_stale too. */
+    esp_err_t (*power_off_low_battery)(void);
+    /* Called (input task) once a low-battery power-off that didn't happen
+     * has held the input task up: every key edge the board latched until
+     * now is of unknown age. The board reports none of them as a press: it
+     * drops them with a checked read and clear of its latch at the next
+     * poll, reports no press until one succeeds, and still reports a release
+     * a read saw among them (once). NULL: the board's keys latch nothing that
+     * could outlast a poll. */
+    void (*keys_stale)(void);
 } muse_board_t;
 
 /* The running board, set by muse_app_run(). */

@@ -358,6 +358,8 @@ void muse_input_clear_call_pending(uint32_t mark)
 }
 static bool s_cpu_low;      /* display stopped and the CPU allowed to sleep */
 static volatile bool s_power_off_requested;
+static volatile bool s_low_battery_off_requested;   /* muse_board_t.power_off_low_battery's turn */
+static uint32_t s_low_caption;   /* the shutdown warning's caption token (muse_ui_notify_low_battery) */
 static volatile bool s_restart_requested;
 static volatile bool s_power_off_armed;   /* the console's power.off=N: at s_power_off_at */
 static volatile TickType_t s_power_off_at;
@@ -418,10 +420,41 @@ static void post(muse_ptt_t type, bool wake)
 
 static bool update_power(void);
 
-static void power_off(void)
+static void power_observed(const muse_power_t *p, bool ok);
+
+/* A fresh reading on the way to a low-battery power-off: whether the
+ * shutdown still stands (muse_battery_recheck). USB, a gauge past the
+ * cutoff's hysteresis or a failed read calls the power-off off. */
+static bool battery_still_low(void)
+{
+    muse_power_t p = { .battery_pct = -1 };
+    bool ok = muse_board->read_power && muse_board->read_power(&p) == ESP_OK;
+    power_observed(&p, ok);
+    return muse_battery_recheck(ok ? &p : NULL);
+}
+
+/* A low-battery power-off that didn't happen held this task up: the key edges
+ * the board latched meanwhile are of unknown age (muse_board_t.keys_stale). */
+static void low_battery_off_returned(void)
+{
+    if (muse_board->keys_stale) {
+        muse_board->keys_stale();
+    }
+}
+
+/* low_battery: muse_input_request_low_battery_off()'s, through the board's
+ * power_off_low_battery, only while the battery is still low before the
+ * goodbye and after it. */
+static void shut_down(bool low_battery)
 {
     if (!muse_board->power_off) {
         return;   /* a physical switch powers it off */
+    }
+    if (low_battery && !battery_still_low()) {
+        ESP_LOGI(TAG, "low-battery power-off called off");
+        (void)muse_state_replace_caption(s_low_caption, "");   /* its warning, unless a newer caption shows */
+        low_battery_off_returned();
+        return;
     }
     muse_power_t now = muse_state_power();
     if (!muse_power_off_ok(muse_board->power_off_battery_only, &now)) {
@@ -439,8 +472,22 @@ static void power_off(void)
     muse_state_set_progress(0);
     muse_state_set_level(0);
     muse_state_set_mode(MUSE_MODE_OFF);
-    muse_state_set_caption("Goodbye!");
+    uint32_t goodbye = 0;   /* the low-battery power-off's own "Goodbye!" */
+    if (low_battery) {
+        goodbye = muse_state_set_caption_owned("Goodbye!");
+    } else {
+        muse_state_set_caption("Goodbye!");
+    }
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
+    if (low_battery && !battery_still_low()) {
+        /* USB came while the call ended or the goodbye played. */
+        ESP_LOGI(TAG, "low-battery power-off called off after the goodbye");
+        muse_voice_cancel_shutdown();
+        muse_state_set_mode(MUSE_MODE_IDLE);
+        (void)muse_state_replace_caption(goodbye, "");
+        low_battery_off_returned();
+        return;
+    }
 #if CONFIG_PM_ENABLE
     /* Automatic light sleep leaves the timer armed, and a deep sleep would
      * wake on it at once (with s_cpu_pd light sleep stays configured). Only
@@ -450,13 +497,61 @@ static void power_off(void)
     esp_sleep_enable_timer_wakeup(UINT64_C(24) * 3600 * 1000000);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 #endif
-    esp_err_t err = muse_board->power_off();
+    esp_err_t err = low_battery && muse_board->power_off_low_battery ? muse_board->power_off_low_battery()
+                                                                    : muse_board->power_off();
     /* Only reached if the board couldn't power off. */
     vTaskDelay(pdMS_TO_TICKS(500));
-    ESP_LOGE(TAG, "power-off failed (%s)", esp_err_to_name(err));
+    if (low_battery) {
+        /* After the wait, so a cut the PMU took never erases its marker while the power goes down. The next try
+         * takes a whole new run of low readings. */
+        muse_battery_call_off("not powered off");
+    }
+    /* A low-battery cut its own check refused (muse_board_t.power_off_low_battery: USB, the gauge off or no longer
+     * low) is called off as at the rechecks; anything else failed. */
+    bool called_off = low_battery && err == ESP_ERR_INVALID_STATE;
+    if (called_off) {
+        ESP_LOGI(TAG, "low-battery power-off called off at the cut");
+    } else {
+        ESP_LOGE(TAG, "power-off failed (%s)", esp_err_to_name(err));
+    }
     muse_voice_cancel_shutdown();
     muse_state_set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("Couldn't power off");
+    if (low_battery) {
+        /* In place of its "Goodbye!", unless a newer caption shows. */
+        (void)muse_state_replace_caption(goodbye, called_off ? "" : "Couldn't power off");
+        low_battery_off_returned();
+    } else {
+        muse_state_set_caption("Couldn't power off");
+    }
+}
+
+static void power_off(void)
+{
+    shut_down(false);
+}
+
+/* The power-offs asked for since the last poll. A person's goes first and covers a low-battery one asked for
+ * meanwhile: that one's run of low readings ends first, and its marker for the next boot is erased (best effort:
+ * an erase that fails is tried again only if this power-off returns, and never holds it up, so the next boot may
+ * still report the battery's shutdown); if it returns, the gauge asks again only after a whole new run. */
+static void power_requests(void)
+{
+    if (s_power_off_armed && (int32_t)(xTaskGetTickCount() - s_power_off_at) >= 0) {
+        s_power_off_armed = false;
+        s_power_off_requested = true;
+    }
+    if (s_power_off_requested) {
+        s_power_off_requested = false;
+        if (s_low_battery_off_requested) {
+            s_low_battery_off_requested = false;
+            muse_battery_call_off("a person's power-off goes first");
+        }
+        power_off();
+    }
+    if (s_low_battery_off_requested) {
+        s_low_battery_off_requested = false;
+        shut_down(true);
+    }
 }
 
 static void restart(void)
@@ -922,6 +1017,28 @@ static void announce_confirm(bool confirm)
 
 /* Sleep when charged, from every power reading (muse_charged.h). */
 static muse_charged_t s_charged;
+static bool s_usb_seen, s_usb_last;   /* the last good reading's USB (power_observed) */
+/* check_sleep's: the last time a lit panel was held (a turn, a reply, USB), or, on a screen_on_external_power
+ * board, the reading that first showed the unplug. The timeout runs from there. Input task. */
+static int64_t s_held_seen_us;
+
+/* Each power reading, the regular ones and a low-battery power-off's rechecks alike, into the state before
+ * anything slower (the battery meter, its log and flash): what muse_state_usb_hold() goes by (a failed read: no
+ * USB known), and on a screen_on_external_power board the reading that first shows the unplug restarts the
+ * battery timeout. Input task. */
+static void power_observed(const muse_power_t *p, bool ok)
+{
+    if (!ok) {
+        muse_state_set_power_unknown();
+        return;
+    }
+    muse_state_set_power(p);
+    if (muse_board->screen_on_external_power && s_usb_seen && s_usb_last && !p->usb) {
+        s_held_seen_us = esp_timer_get_time();   /* unplugged: the battery timeout from here, prompt or not */
+    }
+    s_usb_seen = true;
+    s_usb_last = p->usb;
+}
 
 /* Each power reading; ok false when it failed (unknown: a % board isn't
  * charged, a done board keeps its latch, and nothing holds until a good
@@ -944,8 +1061,25 @@ static void note_power(const muse_power_t *p, bool ok)
     }
 }
 
+/* The power reading every POWER_MS (REST_POWER_MS while paused). */
+static void power_sample(void)
+{
+    muse_power_t p = { .battery_pct = -1 };
+    bool ok = muse_board->read_power(&p) == ESP_OK;
+    power_observed(&p, ok);
+    if (ok) {
+        muse_battery_note_power(&p, muse_state_on_battery());
+    } else if (muse_board->battery_shutdown_below_pct) {
+        (void)muse_battery_recheck(NULL);   /* the gauge's readings in a row are good ones */
+    }
+    note_power(&p, ok);
+}
+
 bool muse_input_charged_hold(void)
 {
+    if (muse_board->screen_on_external_power) {
+        return muse_state_usb_hold();
+    }
     return muse_charged_holds(muse_board->charged, !muse_settings_sleep_when_charged(), muse_state_on_battery(),
                               &s_charged);
 }
@@ -1038,9 +1172,18 @@ static void check_sleep(void)
         set_asleep(false, "pairing");
         return;
     }
+    if (muse_board->screen_on_external_power && muse_input_charged_hold()) {
+        /* USB keeps this board's screen on: a dark one lights, but not while it powers off. */
+        s_held_seen_us = esp_timer_get_time();
+        if (muse_state_asleep() && muse_state_mode(NULL) != MUSE_MODE_OFF) {
+            set_asleep(false, "USB power");
+        }
+        return;
+    }
     if (muse_voice_in_call()) return;
     /* On USB the screen times out as on battery (no
-     * USB keep-alive); only Sleep when charged: Never holds a lit
+     * USB keep-alive; a screen_on_external_power board's USB, above, is the
+     * exception); only Sleep when charged: Never holds a lit
      * one, below. The mic captures for someone: the ring stays in sight. */
     if (muse_mic_ring_on()) return;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -1062,16 +1205,15 @@ static void check_sleep(void)
     /* Sleep when charged at Never holds a lit panel while on USB with
      * the battery charged (muse_charged.h: from the charger's first done of
      * the plug-in until unplug, tracked at Always too, so a switch to Never
-     * holds at once), the same way: it never lights a dark one (this
-     * function only ever darkens), and once it lets go the usual timeout
-     * runs from there. */
-    static int64_t held_seen_us;
+     * holds at once), the same way: it never lights a dark one (only the
+     * screen_on_external_power branch above lights one), and once it lets go
+     * the usual timeout runs from there. */
     bool turn = mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING;
     if ((turn && muse_state_own_turn()) || muse_voice_reply_holds_panel() || muse_input_charged_hold()) {
-        held_seen_us = now;
+        s_held_seen_us = now;
         return;
     }
-    bool rested = !held_seen_us || now - held_seen_us > (int64_t)after * 1000000;
+    bool rested = !s_held_seen_us || now - s_held_seen_us > (int64_t)after * 1000000;
     if (after && !muse_state_asleep() && (mode == MUSE_MODE_IDLE || turn) && rested
         && muse_state_idle_secs() > after) {
         set_asleep(true, "auto-sleep");
@@ -1833,14 +1975,7 @@ static void input_task(void *arg)
         }
 
         muse_wdt_feed(MUSE_WDT_MUSE_INPUT);   /* the gadget watchdog (muse_wdt.h) */
-        if (s_power_off_armed && (int32_t)(xTaskGetTickCount() - s_power_off_at) >= 0) {
-            s_power_off_armed = false;
-            s_power_off_requested = true;
-        }
-        if (s_power_off_requested) {
-            s_power_off_requested = false;
-            power_off();
-        }
+        power_requests();
         if (s_restart_requested) {
             s_restart_requested = false;
             restart();
@@ -1861,14 +1996,8 @@ static void input_task(void *arg)
 
         if (now - powered >= pdMS_TO_TICKS(paused ? REST_POWER_MS : POWER_MS)) {
             powered = now;
-            muse_power_t p = { .battery_pct = -1 };
             if (muse_board->read_power) {
-                bool ok = muse_board->read_power(&p) == ESP_OK;
-                if (ok) {
-                    muse_state_set_power(&p);
-                    muse_battery_note_power(&p, muse_state_on_battery());
-                }
-                note_power(&p, ok);
+                power_sample();
             }
         }
 
@@ -3393,6 +3522,16 @@ void muse_input_keep_lit(const char *why)
 void muse_input_request_power_off(void)
 {
     s_power_off_requested = true;
+}
+
+void muse_input_request_low_battery_off(uint32_t caption)
+{
+    if (muse_board->power_off_low_battery) {
+        s_low_caption = caption;
+        s_low_battery_off_requested = true;
+    } else {
+        s_power_off_requested = true;   /* the board's power_off, as for any other */
+    }
 }
 
 void muse_input_request_restart(void)
