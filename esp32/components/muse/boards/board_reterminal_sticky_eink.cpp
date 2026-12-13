@@ -75,6 +75,7 @@ static bool s_presented_valid;
 static int s_fast_count;
 static StickySettling s_settling;
 static constexpr int CLEAN_EVERY = 120;
+static constexpr unsigned DRIVES = 5;   // short pulses that take a changed pixel all the way
 
 static void sticky_begin(void *display)
 {
@@ -149,7 +150,7 @@ static void sticky_present(bool force_clean)
     if (clean) {
         s_settling.reset();
     } else {
-        turn_off = !s_settling.prepare(s_presented_frame, frame, 5);
+        turn_off = !s_settling.prepare(s_presented_frame, frame, DRIVES);
         window = refresh_window(s_settling.baseline, frame, row_bytes, rows);
         // The public single-buffer cleanup API seeds RED RAM, but also copies
         // its argument into the write buffer. Preserve and restore the target.
@@ -186,7 +187,8 @@ static bool sticky_pending() { return s_settling.pending != 0; }
 namespace muse_eink {
 const BoardRendering *board_rendering()
 {
-    static const BoardRendering rendering = {sticky_begin, sticky_present, sticky_invalidate, sticky_pending};
+    static const BoardRendering rendering = {sticky_begin, sticky_present, sticky_invalidate, sticky_pending,
+                                                DRIVES};
     return &rendering;
 }
 }  // namespace muse_eink

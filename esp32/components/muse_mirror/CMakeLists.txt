@@ -25,5 +25,5 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "."
-    PRIV_REQUIRES muse esp_timer
+    PRIV_REQUIRES muse esp_timer log_tee
 )

@@ -55,7 +55,8 @@ tools/board.sh seeed-respeaker-lite flash /dev/cu.usbmodemXXXX
 Use the actual serial port; Linux normally exposes `/dev/ttyACM0`.
 See [the flashing guide](../AGENTS.md#flash) for identification and backup steps.
 
-In Muse, enable Settings > Devices > Developer mode and add
+In Muse, turn on **Allow community devices** (Settings > Devices > Developer mode)
+and add
 `MuseGadget-respeaker-XXXXXX`. Press XIAO BOOT when prompted, then finish
 Wi-Fi setup. With the XIAO's silver label facing you and USB-C at the top,
 BOOT is the tiny button to the right of USB-C, marked **B**; **R** is RESET.

@@ -21,6 +21,8 @@
 
 #include "esp_lv_adapter.h"
 
+#include "../muse_board_win.h"   /* muse_board_win_t (beside muse_board.h) */
+
 /*
  * LVGL on a QSPI panel, drawn in a few tall bands in PSRAM.
  *
@@ -69,6 +71,19 @@ void muse_lcd_bands_run(void (*fn)(void *arg), void *arg);
  */
 void muse_lcd_bands_set_te(int gpio);
 
+/* The GPIO ISR service, installed once whoever asks first (muse_board.c: the board's buttons, the tearing line). */
+esp_err_t muse_gpio_isr_service(void);
+
+/*
+ * The scan's phase against TE as measured on the board's glass, before muse_lcd_bands_set_te: the scan starts
+ * lead_us before TE's falling edge, and every band LVGL sends starts behind the scan at its own first row. `glass`
+ * names it in the boot log. Not called: the scan taken to start at the edge, bands held clear as before.
+ */
+void muse_lcd_bands_set_te_phase(int lead_us, const char *glass);
+
+/* Video frames and window groups written with TE on so far, and how many met the scan (a call's end line). */
+void muse_lcd_bands_video_met(uint32_t *frames, uint32_t *met, uint32_t *groups, uint32_t *groups_met);
+
 /*
  * Draws the rectangle (x1, y1)-(x2, y2) (end exclusive) without LVGL, in
  * pieces of `rows` rows (even; fewer if a piece wouldn't fit chunk_bytes):
@@ -88,3 +103,23 @@ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fil
 uint32_t muse_lcd_bands_submitted(void);
 uint32_t muse_lcd_bands_completed(void);
 uint32_t muse_lcd_bands_failures(void);
+/*
+ * muse_board_t.draw_windows: n windows of a picture whose top left is (x0,
+ * y0), each its own panel window (CASET / RASET, then its pieces as Memory
+ * Write and Write Continue), the rest of the panel left as it was. Each piece
+ * is as many of its window's rows as a DMA buffer holds (in fours; rows is
+ * muse_board_t's and unused), filled while the one
+ * before is on the wire, the mic ring and the turn dot painted on it as on a
+ * frame. Timed against the scan a group of touching windows at a time (each
+ * group's write held clear of the scan over its own rows; its own stats line:
+ * "video window group"). Same rules as muse_lcd_bands_frame.
+ */
+typedef void (*muse_lcd_fill_win_fn)(uint8_t *dst, int stride, int x, int y, int w, int rows, void *arg);
+void muse_lcd_bands_windows(int x0, int y0, const muse_board_win_t *win, int n, int rows, muse_lcd_fill_win_fn fill,
+                            void *arg);
+/* muse_board_t.panel_writes: bumped by every band LVGL sends and every muse_lcd_bands_run (frames and
+ * windows included). */
+uint32_t muse_lcd_bands_writes(void);
+
+/* The send task's stack never used yet, in bytes (0: not started): muse_board_t.panel_stack_free. */
+uint32_t muse_lcd_bands_stack_free(void);

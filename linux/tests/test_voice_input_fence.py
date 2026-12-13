@@ -37,7 +37,7 @@ def test_queued_microphone_is_rechecked_under_send_lock(gate):
                 yield b"\x01\0" * 960
                 await asyncio.Future()
 
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(), Output(), realtime_input=True))
             media, start = await admit(vm)
             original = call._event

@@ -23,10 +23,10 @@
 
 #include "esp_mac.h"
 #include "esp_log.h"
-#if CONFIG_ESP_HOSTED_ENABLED
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_ESP_HOSTED_ENABLED
+#include "esp_wifi.h"
 #endif
 
 #include "config_store.h"
@@ -35,25 +35,51 @@ static const char *TAG = "link.identity";
 
 // Device identity. The device advertises over BLE as "MuseGadget-XXXXXX" and
 // identifies itself to the remote service by its node id (device-token
-// mint/refresh): the one its setup stored, or the "homelink-XXXXXX" a device
-// set up by earlier firmware keeps (identity.h). XXXXXX = last 3
-// WiFi STA MAC octets in hex. Builds may change the visible BLE prefix
+// mint/refresh): a new setup offers "gadget-XXXXXX", and a set-up device
+// keeps the id its setup stored (identity.h). XXXXXX = last 3 WiFi STA MAC
+// octets in hex. Builds may change the visible BLE prefix
 // (CONFIG_HOMEHUB_BLE_NAME_PREFIX) and bench boards add a suffix
-// (CONFIG_HOMEHUB_BLE_NAME_SUFFIX); neither changes the node id.
+// (CONFIG_HOMEHUB_BLE_NAME_SUFFIX). A product in the Muse Gadget catalog adds
+// its model code (CONFIG_HOMEHUB_BLE_PRODUCT_CODE): MuseGadget-<PRODUCT>-XXXXXX,
+// XXXXXX then from its Bluetooth address, or still from the Wi-Fi MAC on the
+// ESP32 catalog boards (name_tail_is_bt_address()). None of them changes the
+// node id.
 #define BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_PREFIX CONFIG_HOMEHUB_BLE_NAME_SUFFIX
-// Earlier firmware's node ids, which devices it set up keep, and what a new
-// setup offers while gadget ids are off (CONFIG_MUSE_GADGET_NODE_ID_PREFIX).
-#define LEGACY_NODE_ID_PREFIX "homelink"
-#if CONFIG_MUSE_GADGET_NODE_ID_PREFIX
-#define NODE_ID_PREFIX "gadget"
-#else
-#define NODE_ID_PREFIX LEGACY_NODE_ID_PREFIX
+// Every build of this SDK offers gadget-XXXXXX. Firmware for a product whose
+// devices hold Muse's Home Link device token defines MUSE_NODE_ID_PREFIX
+// "homelink" (docs/product-integration.md).
+#ifndef MUSE_NODE_ID_PREFIX
+#define MUSE_NODE_ID_PREFIX "gadget"
 #endif
+_Static_assert(sizeof(MUSE_NODE_ID_PREFIX) > 1 && sizeof(MUSE_NODE_ID_PREFIX) - 1 <= 16,
+               "MUSE_NODE_ID_PREFIX must be 1 to 16 characters");
+// The id setups offered before setup stored it (identity_unstored_id_usable()).
+#define UNSTORED_NODE_ID_PREFIX "homelink"
+#define PRODUCT_CODE CONFIG_HOMEHUB_BLE_PRODUCT_CODE
+// The name has to fit the scan response with the -XXXXXX tail.
+_Static_assert(sizeof(BLE_NAME_PREFIX) - 1 + (sizeof(PRODUCT_CODE) > 1 ? sizeof(PRODUCT_CODE) : 0) <= 22,
+               "BLE name prefix, suffix and product code together exceed 22 characters");
+
+// The catalog names a product MuseGadget-<PRODUCT>-XXXXXX, XXXXXX the last
+// three bytes of its Bluetooth address (what a BLE scan shows): a product
+// code brings that tail with it, and CONFIG_HOMEHUB_BLE_NAME_BT_ADDRESS asks
+// for it without one. Otherwise the tail is the Wi-Fi STA MAC's, as SDK
+// boards have always advertised (MuseGadget-XXXXXX, the node_id's digits).
+// ESP32 catalog boards may keep that tail with their code:
+// CONFIG_HOMEHUB_BLE_NAME_TAIL_WIFI_MAC.
+static bool name_tail_is_bt_address(void) {
+#if CONFIG_HOMEHUB_BLE_NAME_BT_ADDRESS
+    return true;
+#elif CONFIG_HOMEHUB_BLE_NAME_TAIL_WIFI_MAC
+    return false;
+#else
+    return PRODUCT_CODE[0] != '\0';
+#endif
+}
 
 static char s_setup_node_id[32];
-static char s_legacy_node_id[32];
 // The stored id, in two buffers so a reader of the one in use never sees it
-// rewritten (it changes only when setup stores new credentials).
+// rewritten (it changes only when a setup commits).
 static char s_stored_node_id[2][32];
 static int s_stored_slot;
 static _Atomic(const char *) s_node_id = "";
@@ -85,13 +111,17 @@ void identity_init(void) {
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "STA MAC unavailable (%s); using zeros", esp_err_to_name(err));
     }
-    snprintf(s_setup_node_id, sizeof(s_setup_node_id),
-             NODE_ID_PREFIX "-%02x%02x%02x", mac[3], mac[4], mac[5]);
-    snprintf(s_legacy_node_id, sizeof(s_legacy_node_id),
-             LEGACY_NODE_ID_PREFIX "-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_setup_node_id, sizeof(s_setup_node_id), "%s-%02x%02x%02x",
+             MUSE_NODE_ID_PREFIX, mac[3], mac[4], mac[5]);
     identity_refresh_node_id();
-    snprintf(s_ble_name, sizeof(s_ble_name),
-             BLE_NAME_PREFIX "-%02X%02X%02X", mac[3], mac[4], mac[5]);
+    uint8_t tail[6];
+    memcpy(tail, mac, sizeof(tail));
+    if (name_tail_is_bt_address() && esp_read_mac(tail, ESP_MAC_BT) != ESP_OK) {
+        ESP_LOGW(TAG, "no Bluetooth address; the name ends in the Wi-Fi MAC's bytes");
+        memcpy(tail, mac, sizeof(tail));
+    }
+    snprintf(s_ble_name, sizeof(s_ble_name), BLE_NAME_PREFIX "%s%s-%02X%02X%02X",
+             PRODUCT_CODE[0] ? "-" : "", PRODUCT_CODE, tail[3], tail[4], tail[5]);
     snprintf(s_mac, sizeof(s_mac), "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     snprintf(s_device_id, sizeof(s_device_id), "hatch-link:%s", s_mac);
@@ -107,29 +137,61 @@ void identity_init(void) {
     }
 }
 
+// identity_refresh_node_id() runs on more than one task (a setup's commit, a token refresh, a connect): one at a time.
+static atomic_flag s_refreshing = ATOMIC_FLAG_INIT;
+#define NODE_ID_READ_TRIES 3
+
 bool identity_refresh_node_id(void) {
+    while (atomic_flag_test_and_set(&s_refreshing)) vTaskDelay(1);
     const char *before = atomic_load(&s_node_id);
     const char *use;
     char stored[sizeof(s_stored_node_id[0])];
-    if (config_get_node_id(stored, sizeof(stored))) {
+    config_key_lookup_t found = config_read_node_id(stored, sizeof(stored));
+    for (int i = 1; found == CONFIG_KEY_LOOKUP_ERROR && i < NODE_ID_READ_TRIES; i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        found = config_read_node_id(stored, sizeof(stored));
+    }
+    if (found == CONFIG_KEY_FOUND) {
         // The id this device was set up with: never renamed.
-        if (strcmp(stored, before) == 0) return false;
+        if (strcmp(stored, before) == 0) {
+            atomic_flag_clear(&s_refreshing);
+            return false;
+        }
         s_stored_slot ^= 1;
         memcpy(s_stored_node_id[s_stored_slot], stored, sizeof(stored));
         use = s_stored_node_id[s_stored_slot];
-    } else if (config_is_provisioned()) {
-        // Credentials from earlier firmware, which stored no id: they were
-        // issued for the homelink- id.
-        use = s_legacy_node_id;
+    } else if (found == CONFIG_KEY_LOOKUP_ERROR) {
+        // A stored id that can't be read is no proof there's none: no id until it reads (identity_paired_node_id()
+        // reads it again), never the setup id in its place.
+        ESP_LOGW(TAG, "the stored node id can't be read; none in use until it can");
+        use = "";
+    } else if ((config_key_lookup("access_token") != CONFIG_KEY_NOT_FOUND
+                || config_key_lookup("auth_token") != CONFIG_KEY_NOT_FOUND)
+               && !identity_unstored_id_usable()) {
+        // Credentials stored with none (firmware before ids were stored: their tokens are homelink-XXXXXX's), or
+        // ones that can't be read: the setup id only once both tokens read as absent. No id to use them under
+        // (boot unpairs such a setup, app.c).
+        use = "";
     } else {
-        use = s_setup_node_id;
+        use = s_setup_node_id;   // not set up
     }
     atomic_store(&s_node_id, use);
+    atomic_flag_clear(&s_refreshing);
     return strcmp(before, use) != 0;
 }
 
 const char *identity_node_id(void) { return atomic_load(&s_node_id); }
+
+const char *identity_paired_node_id(void) {
+    const char *node = identity_node_id();
+    if (!node[0]) {
+        identity_refresh_node_id();   // read again: one that couldn't be read before may read now
+        node = identity_node_id();
+    }
+    return node;
+}
 const char *identity_setup_node_id(void) { return s_setup_node_id; }
+bool identity_unstored_id_usable(void) { return strcmp(MUSE_NODE_ID_PREFIX, UNSTORED_NODE_ID_PREFIX) == 0; }
 const char *identity_ble_name(void) { return s_ble_name; }
 const char *identity_mac(void) { return s_mac; }
 const char *identity_device_id(void) { return s_device_id; }

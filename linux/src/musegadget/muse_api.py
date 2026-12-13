@@ -17,10 +17,14 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import logging
 import platform
+import re
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +36,8 @@ API_BASE = "https://api.muse.ai"
 FETCH_PATH = "/fetch_vms"
 REFRESH_PATH = "/device_token/refresh"
 FETCH_TIMEOUT_S = 15   # the VM lookup's socket timeout (callers may bound the whole lookup by it)
+MAX_REDIRECTS = 5      # followed within the origin, as on the ESP32
+_DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 
 
 def api_root(api_url_v2: str = "") -> str:
@@ -44,6 +50,107 @@ def api_root(api_url_v2: str = "") -> str:
         log.warning("saved Muse API server not allowed; using the default")
         api_url_v2 = ""
     return (api_url_v2 or API_BASE).rstrip("/")
+
+
+# A URL's host and port as written: an IPv6 literal in brackets, or a name with
+# no brackets, colons or user name; then an optional port.
+_NETLOC = re.compile(r"(?:\[([^\[\]@]*)\]|([^\[\]:@]+))(?::[0-9]*)?")
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """``url``'s scheme, host and port, normalized, or None if it has no origin.
+
+    The host is read from the URL itself, not from ``urlsplit``'s ``hostname``:
+    Pythons before the bracketed-host check take ``api.muse.ai`` as the host
+    of ``https://[api.muse.ai].evil.example``. Brackets hold only an IPv6
+    address. A URL with a user name, or without a host, has no origin.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    m = _NETLOC.fullmatch(parts.netloc)
+    if scheme not in _DEFAULT_PORTS or not m:
+        return None
+    if m.group(1) is not None:
+        try:
+            host = ipaddress.IPv6Address(m.group(1)).compressed
+        except ValueError:
+            return None
+    else:
+        host = m.group(2).lower()
+    return scheme, host, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
+def same_origin(url: str, target: str) -> bool:
+    """True when ``target`` has ``url``'s scheme, host and port.
+
+    Every request that carries a token follows a redirect only this far, as
+    the ESP32 does (``vm_api.c``): never to another host or port, nor from
+    https to http.
+    """
+    here = _origin(url)
+    return here is not None and here == _origin(target)
+
+
+class _RedirectWithinOrigin(urllib.request.HTTPRedirectHandler):
+    """Repeats a request at a redirect's target only within its origin.
+
+    A GET follows any redirect there, and a POST only a 307 or 308, which
+    repeat it with its body, for at most five redirects in all. Any other
+    redirect, or one urllib can't parse, ends as an ``HTTPError`` with its
+    3xx status before anything goes to the target: a failure worth retrying,
+    never a rejected token.
+    """
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        # urllib parses Location before redirect_request sees it. A ValueError
+        # there, or while following, is a redirect not followed, not a crash.
+        try:
+            return super().http_error_302(req, fp, code, msg, headers)
+        except ValueError as exc:
+            log.warning("HTTP %d: couldn't follow the redirect: %s", code, type(exc).__name__)
+            return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        method = req.get_method()
+        followed = getattr(req, "redirects_followed", 0)
+        if not same_origin(req.full_url, newurl):
+            log.warning("HTTP %d: not following a redirect to another origin", code)
+            return None
+        if method != "GET" and code not in (307, 308):
+            log.warning("HTTP %d: not following a redirect of a %s", code, method)
+            return None
+        if followed >= MAX_REDIRECTS:
+            log.warning("HTTP %d: not following more than %d redirects", code, MAX_REDIRECTS)
+            return None
+        # A proxy's credential belongs to the proxy: the proxy handler adds it
+        # again if the new request goes through one.
+        headers = {k: v for k, v in req.headers.items() if k.lower() != "proxy-authorization"}
+        new = urllib.request.Request(newurl, data=req.data, headers=headers, method=method,
+                                     origin_req_host=req.origin_req_host, unverifiable=True)
+        new.redirects_followed = followed + 1
+        return new
+
+
+_opener: urllib.request.OpenerDirector | None = None
+_opener_lock = threading.Lock()
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    """Send ``req`` through the one opener every API request uses: the shared
+    TLS context, and redirects only within the origin. It reads the proxy
+    settings once, when it is built."""
+    global _opener
+    with _opener_lock:
+        if _opener is None:
+            _opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=tls.client_context()), _RedirectWithinOrigin())
+    return _opener.open(req, timeout=timeout)
 
 
 def user_agent() -> str:
@@ -62,6 +169,24 @@ def user_agent() -> str:
     )
 
 
+_VM_LABEL = re.compile(r"[A-Za-z0-9-]+")
+
+
+def vm_session_id(vm: dict) -> str:
+    """The VM id a session names for this fetch_vms entry: its vm_id, else the first host label of its vm_url
+    (wss://<id>.<domain>/: letters, digits and dashes only), as the ESP32 derives it (esp32/main/vm_connect.h). A
+    VM's name is never an id. "": none to take, so no session can name it."""
+    vm_id = vm.get("vm_id")
+    if isinstance(vm_id, str) and vm_id:
+        return vm_id
+    url = vm.get("vm_url")
+    if not isinstance(url, str) or "://" not in url:
+        return ""
+    host = url.split("://", 1)[1]
+    label, dot, _ = host.partition(".")
+    return label if dot and _VM_LABEL.fullmatch(label) else ""
+
+
 def fetch_vms_with_status(
     access_token: str, root: str = api_root()
 ) -> tuple[list[dict], int | None]:
@@ -76,7 +201,7 @@ def fetch_vms_with_status(
     req.add_header("X-API-Version", "1.0.0")
     req.add_header("User-Agent", user_agent())
     try:
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S, context=tls.client_context()) as resp:
+        with _open(req, FETCH_TIMEOUT_S) as resp:
             status = resp.getcode()
             data = json.loads(resp.read())
     except urllib.error.HTTPError as exc:
@@ -130,7 +255,7 @@ def _post_refresh(
     req.add_header("Authorization", auth_header)
     req.add_header("Content-Type", "application/json")
     req.add_header("User-Agent", user_agent())
-    with urllib.request.urlopen(req, timeout=15, context=tls.client_context()) as resp:
+    with _open(req, 15) as resp:
         data = json.loads(resp.read())
     if isinstance(data, dict) and isinstance(data.get("payload"), dict):
         data = data["payload"]

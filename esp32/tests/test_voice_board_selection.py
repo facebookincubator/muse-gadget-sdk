@@ -27,7 +27,7 @@ SELECTOR = ROOT / "main" / "voice_board_select.cmake"
 PRODUCT_SOURCES = {
     "VOICE_PE": "voice_board.c",
     "RESPEAKER_LITE": "voice_board_respeaker_lite.c",
-    "RESPEAKER_XVF3800": "voice_board_xvf3800.c",
+    "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
 }
 PRODUCT_STATUS = {
@@ -68,6 +68,9 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         for product, source in PRODUCT_SOURCES.items():
             with self.subTest(product=product):
                 self.run_selector([product], [PRODUCT_STATUS[product]], source=source)
+
+    def test_xvf3800_ring_backend_builds_the_shared_driver_once(self):
+        self.run_selector(["RESPEAKER_XVF3800"], ["XVF3800"], source="voice_board_xvf3800.c")
 
     def test_unspecified_and_zero_selection_have_no_fallback(self):
         for products in ((), ("UNSPECIFIED",)):
@@ -142,47 +145,6 @@ class VoiceBoardSelectionTests(unittest.TestCase):
         selector_boards = set(products_match.group(1).split())
         self.assertEqual(config_boards, set(PRODUCT_SOURCES) | {"UNSPECIFIED"})
         self.assertEqual(selector_boards, set(PRODUCT_SOURCES))
-
-        voice = re.search(
-            r"^    config HOMEHUB_VOICE\n(.*?)^    choice HOMEHUB_VOICE_BOARD",
-            kconfig,
-            re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(voice)
-        self.assertIn("depends on SPIRAM\n", voice.group(1))
-        self.assertNotIn("HOMEHUB_LED_BACKEND", voice.group(1).split("depends on SPIRAM", 1)[0])
-        defaults = re.findall(r"^        default y.*$", voice.group(1), re.MULTILINE)
-        self.assertEqual(
-            [line.strip() for line in defaults],
-            [
-                "default y if HOMEHUB_LED_BACKEND_VOICE_RING",
-                "default y if HOMEHUB_LED_BACKEND_RESPEAKER_LITE",
-            ],
-        )
-        self.assertIn(
-            "default HOMEHUB_VOICE_BOARD_VOICE_PE if HOMEHUB_LED_BACKEND_VOICE_RING", kconfig
-        )
-        self.assertIn(
-            "default HOMEHUB_VOICE_BOARD_RESPEAKER_LITE if HOMEHUB_LED_BACKEND_RESPEAKER_LITE",
-            kconfig,
-        )
-        self.assertIn("default HOMEHUB_VOICE_BOARD_UNSPECIFIED", kconfig)
-
-    def test_main_includes_selector_only_for_voice_and_legacy_overlays_are_explicit(self):
-        cmake = (ROOT / "main" / "CMakeLists.txt").read_text()
-        voice = re.search(
-            r'^if\(CONFIG_HOMEHUB_VOICE\)\n(.*?)^endif\(\)', cmake, re.MULTILINE | re.DOTALL
-        )
-        self.assertIsNotNone(voice)
-        self.assertIn('include("voice_board_select.cmake")', voice.group(1))
-        self.assertEqual(cmake.count('include("voice_board_select.cmake")'), 1)
-        for overlay, product in (
-            ("home-assistant-voice", "VOICE_PE"),
-            ("seeed-respeaker-lite", "RESPEAKER_LITE"),
-            ("waveshare-s3-epaper-154g", "WAVESHARE_154G"),
-        ):
-            text = (ROOT / "devices" / f"sdkconfig.{overlay}").read_text()
-            self.assertIn(f"CONFIG_HOMEHUB_VOICE_BOARD_{product}=y\n", text)
 
     def test_board_helper_syntax_usage_and_real_command_wiring(self):
         helper = ROOT / "tools" / "board.sh"

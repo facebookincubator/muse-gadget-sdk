@@ -20,8 +20,14 @@ limitations under the License.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Muse Gadget Web Flasher</title>
-  <!-- Pinned: flasher-hooks.js relies on how this version works. -->
-  <script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+  <!-- Scripts come only from this site: the page takes the SDK token and
+       drives the board over Web Serial. Styles: the page's own and ESP Web
+       Tools' components. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- ESP Web Tools 10.4.0, vendored (vendor/esp-web-tools/SOURCE.json):
+       flasher-hooks.js relies on how this version works. -->
+  <script type="module" src="vendor/esp-web-tools/install-button.js"></script>
+  <script type="module" src="page.js"></script>
   <style>
     :root {
       --bg: #f5f6f8; --card: #fff; --text: #1d1f23; --muted: #646b75; --line: #e1e4e9;
@@ -114,6 +120,13 @@ limitations under the License.
     .status-table td { border-top: 1px solid var(--line); padding: 0.3rem 0.5rem 0.3rem 0; vertical-align: top; overflow-wrap: anywhere; }
     .status-table td:first-child { color: var(--muted); width: 45%; }
 
+    .remember { margin-top: 0.75rem; }
+    .remember-row { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+    .remember-row .checkbox { margin-top: 0; }
+    .remember .note { margin: 0.35rem 0 0; }
+    .button.small { padding: 0.35rem 0.75rem; font-size: 0.85rem; }
+    .log-row { display: flex; gap: 0.75rem; align-items: center; margin-top: 1rem; }
+
     details.card summary { cursor: pointer; font-weight: 600; }
     details.card[open] summary { margin-bottom: 0.75rem; }
     footer { text-align: center; margin-top: 2rem; }
@@ -154,14 +167,21 @@ limitations under the License.
         <span class="summary" id="token-saved" hidden>
           <code id="token-hint"></code>
           <a href="#" id="change-token" data-i18n="token.change">Change</a>
-          <a href="#" id="forget-token" data-i18n="token.forget">Forget</a>
+          <a href="#" id="clear-token" data-i18n="token.clear">Clear</a>
         </span>
       </div>
       <div class="step-body" id="token-entry">
-        <p><span data-i18n="token.intro.before">A gadget needs your SDK token to pair. Get it from </span><a href="https://gadgets.muse.ai/settings/sdk-tokens">gadgets.muse.ai</a><span data-i18n="token.intro.after"> (Account &gt; SDK tokens). It's sent to the gadget over USB after installing, the gadget keeps it through updates, and this browser remembers it for next time.</span></p>
+        <p><span data-i18n="token.intro.before">A gadget needs your SDK token to pair. Get it from </span><a href="https://gadgets.muse.ai/settings/sdk-tokens">gadgets.muse.ai</a><span data-i18n="token.intro.after"> (Account &gt; SDK tokens). It's sent to the gadget over USB after installing, and the gadget keeps it through updates.</span></p>
         <label class="field" for="token" data-i18n="token.label">SDK token</label>
         <input id="token" type="password" placeholder="mgst_…" autocomplete="off" spellcheck="false">
         <p id="token-check" class="status"></p>
+      </div>
+      <div class="remember">
+        <div class="remember-row">
+          <label class="checkbox"><input type="checkbox" id="token-remember"> <span data-i18n="token.remember">Remember this token on this computer</span></label>
+          <button id="token-forget" class="button secondary small" hidden data-i18n="token.forgetSaved">Forget saved token</button>
+        </div>
+        <p class="note" id="token-remember-note" data-i18n="token.rememberNote">Off unless you tick it. When it's on, the page saves the token in this browser's local storage once it reaches a gadget, unencrypted, so anyone who uses this browser profile on this computer can read it. Untick it or press Forget saved token to delete it.</p>
       </div>
     </section>
 
@@ -174,28 +194,36 @@ limitations under the License.
         <label class="field" for="board" data-i18n="install.board">Board</label>
         <select id="board"></select>
         <p id="board-note" class="warning"></p>
+        <p id="worn-note" class="warning" hidden data-i18n="transfer.wrist">Take the gadget off your wrist and set it down first: moving it can wake it and stall the update.</p>
         <label class="checkbox" id="all-ports-row">
           <input type="checkbox" id="all-ports"> <span data-i18n="install.allPorts">Show all serial ports, not just this board's USB device</span>
         </label>
         <p id="token-warning" class="warning" hidden data-i18n="install.noToken">You haven't entered your SDK token yet. You can install without it, but the gadget can't pair until it has one.</p>
         <div class="install-row">
           <esp-web-install-button id="install">
-            <button slot="activate" class="button" id="install-activate" data-i18n="install.button">Connect &amp; install</button>
+            <button slot="activate" class="button" id="install-activate" data-i18n="install.button" disabled>Connect &amp; install</button>
             <span slot="unsupported" data-i18n="install.unsupported">Your browser doesn't support Web Serial. Use Chrome or Edge on a desktop computer.</span>
             <span slot="not-allowed" data-i18n="install.notAllowed">Web Serial needs a secure (https) connection.</span>
           </esp-web-install-button>
         </div>
-        <p class="note" data-i18n="install.note">Keep this tab in front while installing. Updating keeps your pairing, Wi-Fi settings and token. When it's done, close the installer: the page sends your token, and you set the gadget up in the Muse app.</p>
+        <p class="note" data-i18n="install.note">Keep this tab in front while installing. Updating keeps your pairing, Wi-Fi settings and token. Once the firmware is written, the page checks the version the gadget runs, sends your token and says Done; then you set the gadget up in the Muse app.</p>
         <p class="note" data-i18n="install.dialogLanguage"></p>
         <p id="install-status" class="status"></p>
         <p id="settings-holds-port" class="note" hidden data-i18n="install.holdsPort">Device settings below is connected to a gadget. Disconnect it there to install.</p>
+        <div class="log-row">
+          <button id="save-log" class="button secondary" data-i18n="log.save">Save log</button>
+          <span class="note" data-i18n="log.note">Something went wrong? Save this page's log and attach it to your report. Your token shows only as its length and a fingerprint.</span>
+        </div>
       </div>
     </section>
 
     <details class="card" id="already">
-      <summary data-i18n="already.summary">Already installed? Send your token to a gadget</summary>
+      <summary data-i18n="already.summary">Already installed? Send your token or check the version</summary>
       <p class="note" data-i18n="already.note">For a gadget running firmware from this page. Pick its port when asked.</p>
-      <button id="send-token" class="button secondary" data-i18n="already.send">Send token to gadget</button>
+      <div class="button-row">
+        <button id="send-token" class="button secondary" data-i18n="already.send">Send token to gadget</button>
+        <button id="check-version" class="button secondary" data-i18n="already.checkVersion">Check version</button>
+      </div>
       <p class="note" id="settings-holds-token" hidden data-i18n="already.holds">Disconnect Device settings below first.</p>
       <p id="token-status" class="status"></p>
     </details>
@@ -253,387 +281,5 @@ limitations under the License.
       <span data-i18n="footer.boot.before">Board not showing up? Some boards need you to hold </span><strong>BOOT</strong><span data-i18n="footer.boot.after"> while plugging in USB.</span><span data-i18n="footer.built.before"> Built from </span><a id="commit" href="https://github.com/facebookincubator/muse-gadget-sdk">main</a><span data-i18n="footer.built.after">.</span>
     </footer>
   </main>
-
-  <script type="module">
-    import { installFlasherHooks } from "./flasher-hooks.js";
-    import { installPacedSerial } from "./paced-serial.js";
-    import { isSdkToken, sendSdkToken } from "./sdk-token.js";
-    import { DeviceSettingsSession, SETTINGS, statusRows } from "./device-settings.js";
-    import { LocalizedError, hasString, initLanguage, message, render, renderRich, setLanguage, t, translatePage } from "./i18n.js";
-
-    const $ = (id) => document.getElementById(id);
-
-    // The page's language: the visitor's choice, kept in this browser, else
-    // the browser's own until they choose. Switching redraws every text,
-    // the status lines included, so they keep what they show as messages.
-    const statuses = new Map();   // status element -> [message, kind]
-    const redraws = [];
-    initLanguage({ storage: localStorage, languages: navigator.languages ?? [navigator.language] });
-    const redraw = () => {
-      translatePage(document);
-      for (const [el, [text]] of statuses) el.textContent = render(text);
-      for (const fn of redraws) fn();
-    };
-    for (const button of document.querySelectorAll("[data-lang]")) {
-      button.addEventListener("click", () => {
-        setLanguage(button.dataset.lang, { storage: localStorage });
-        redraw();
-      });
-    }
-    redraw();
-
-    const select = $("board");
-    const button = $("install");
-    const tokenInput = $("token");
-    const allPorts = $("all-ports");
-    const pacing = "SerialPort" in window ? installPacedSerial(SerialPort) : null;
-    // text: a message(), an Error, or text from elsewhere (shown as it is).
-    const showStatus = (el, text, kind = "") => {
-      statuses.set(el, [text, kind]);
-      el.textContent = render(text);
-      el.className = `status ${kind}`;
-    };
-
-    const [boards, build] = await Promise.all([
-      fetch("boards.json").then((r) => r.json()),
-      fetch("build.json").then((r) => r.json()).catch(() => null),
-    ]);
-    for (const { board, name } of boards) {
-      select.add(new Option(name, board));
-    }
-
-    // The selected board, and how much flash its build needs (its manifest).
-    let board;
-    let minFlashBytes = 0;
-    let manifestRequest = 0;
-    const update = async () => {
-      const request = ++manifestRequest;
-      board = boards.find((b) => b.board === select.value);
-      const manifestPath = `firmware/${board.board}/manifest.json`;
-      button.setAttribute("manifest", manifestPath);
-      // Boards whose USB bridge drops bytes get their writes paced.
-      pacing?.set(board.pacing ?? null);
-      showBoardNote();
-      $("all-ports-row").hidden = !board.usb;
-      minFlashBytes = 0;
-      const manifest = await fetch(manifestPath).then((r) => r.json()).catch(() => null);
-      // The selection may have changed while this request was pending.
-      if (request === manifestRequest) minFlashBytes = manifest?.min_flash_bytes ?? 0;
-    };
-    // A board's note is "note.<board>" in i18n.js, if it has one.
-    const showBoardNote = () => {
-      const key = `note.${board.board}`;
-      renderRich($("board-note"), hasString(key) ? t(key) : "");
-    };
-    redraws.push(() => board && showBoardNote());
-    select.addEventListener("change", update);
-    await update();
-
-    // The token, remembered in this browser. Once saved, step 1 folds to its
-    // first 12 characters (the hint the gadget logs and gadgets.muse.ai
-    // shows) and step 2 takes the focus.
-    const TOKEN_KEY = "muse-sdk-token";
-    let saved = localStorage.getItem(TOKEN_KEY);
-    if (!isSdkToken(saved ?? "")) saved = null;
-    const token = () => saved;
-    const showToken = (entering = false) => {
-      const done = Boolean(saved) && !entering;
-      $("step-token").className = `card step ${done ? "done" : "active"}`;
-      $("step-install").className = `card step ${done ? "active" : "waiting"}`;
-      $("token-badge").textContent = done ? "✓" : "1";
-      $("token-saved").hidden = !done;
-      $("token-entry").hidden = done;
-      $("token-hint").textContent = saved ? `${saved.slice(0, 12)}…` : "";
-      $("token-warning").hidden = Boolean(saved);
-    };
-    tokenInput.addEventListener("input", () => {
-      const value = tokenInput.value.trim();
-      if (isSdkToken(value)) {
-        saved = value;
-        localStorage.setItem(TOKEN_KEY, value);
-        tokenInput.value = "";
-        showStatus($("token-check"), "");
-        showToken();
-        select.focus();
-      } else {
-        showStatus($("token-check"), value ? message("token.invalid") : "", "error");
-      }
-    });
-    tokenInput.addEventListener("blur", () => {
-      if (!tokenInput.value.trim()) showToken();   // changed their mind
-    });
-    $("change-token").addEventListener("click", (e) => {
-      e.preventDefault();
-      showToken(true);
-      tokenInput.focus();
-    });
-    $("forget-token").addEventListener("click", (e) => {
-      e.preventDefault();
-      saved = null;
-      localStorage.removeItem(TOKEN_KEY);
-      showToken();
-      tokenInput.focus();
-    });
-    showToken();
-    if (saved) select.focus();
-
-    // While the token goes out, Device settings can't take a port.
-    let tokenSending = false;
-    const send = async (port, statusEl) => {
-      if (tokenSending) return;
-      showStatus(statusEl, message("token.sending"));
-      tokenSending = true;
-      renderSettings();
-      try {
-        await sendSdkToken(port, token(), {
-          onWriteTimeout: (error) => showStatus(statusEl, error, "error"),
-        });
-        showStatus(statusEl, message("token.sent"), "ok");
-      } catch (e) {
-        showStatus(statusEl, e, "error");
-      } finally {
-        tokenSending = false;
-        renderSettings();
-      }
-    };
-
-    // After an install, closing the installer sends the token over its port.
-    let installedPort = null;
-    if (pacing) {
-      installFlasherHooks({
-        getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes }),
-        onInstalled: (port) => (installedPort = port),
-      });
-    }
-    document.addEventListener("closed", async (e) => {
-      if (e.target.localName !== "ewt-install-dialog" || !installedPort) return;
-      const port = installedPort;
-      installedPort = null;
-      if (!token()) {
-        showStatus($("install-status"), message("install.needToken"), "error");
-        tokenInput.focus();
-        return;
-      }
-      // The installer closes the port as it goes; wait for that.
-      for (let i = 0; i < 20 && (port.readable || port.writable); i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      await send(port, $("install-status"));
-    });
-
-    $("send-token").disabled = !pacing;
-    $("send-token").addEventListener("click", async () => {
-      if (!token()) {
-        showStatus($("token-status"), message("already.needToken"), "error");
-        tokenInput.focus();
-        return;
-      }
-      let port;
-      try {
-        port = await navigator.serial.requestPort();
-      } catch {
-        return;   // no port picked
-      }
-      await send(port, $("token-status"));
-    });
-
-    // Device settings: reads ">status" and changes the five settings
-    // device-settings.js allows, each confirmed by the gadget and read back.
-    const SETTING_KEYS = Object.keys(SETTINGS);
-    const field = (key) => $(`set-${key}`);
-    let settings = null;   // the open DeviceSettingsSession
-    let confirmed = null;  // the gadget's last status
-    let settingsBusy = false;
-    let settingsClosing = null;   // close() of the last session, until it finishes
-    const draft = () =>
-      Object.fromEntries(SETTING_KEYS.map((key) => [
-        key,
-        key === "speaker" ? field(key).checked : field(key).value === "" ? NaN : Number(field(key).value),
-      ]));
-    const edits = () => {
-      if (!confirmed) return [];
-      const values = draft();
-      return SETTING_KEYS.filter((key) => values[key] !== confirmed.device[key]);
-    };
-    const renderSettings = () => {
-      const online = Boolean(settings?.online);
-      const changed = edits();
-      $("settings-connect").textContent = t(online ? "settings.disconnect" : "settings.connect");
-      $("settings-connect").disabled = settingsBusy || !pacing || Boolean(settingsClosing) || tokenSending;
-      // While the card holds a port, or is still giving one back, the
-      // installer and the token step can't open it: they stay off until then.
-      // (Closing first on their click wouldn't do: the port picker needs the
-      // click's user activation, and closing can take a moment.)
-      const holding = Boolean(settings || settingsClosing);
-      $("install-activate").disabled = holding || tokenSending;
-      $("send-token").disabled = !pacing || holding || tokenSending;
-      $("settings-holds-port").hidden = $("settings-holds-token").hidden = !holding;
-      $("settings-reload").hidden = !online;
-      $("settings-reload").disabled = settingsBusy;
-      $("settings-form").hidden = !confirmed;
-      $("settings-fields").disabled = settingsBusy || !online;
-      $("settings-save").disabled =
-        settingsBusy || !online || !changed.length || !$("settings-form").checkValidity();
-      $("settings-changes").textContent = changed.length ? t("settings.unsaved", { count: changed.length }) : "";
-      $("out-brightness").textContent = `${field("brightness").value}%`;
-      $("out-volume").textContent = `${field("volume").value}%`;
-      $("out-mic_gain").textContent = `${field("mic_gain").value} dB`;
-      $("settings-device").hidden = $("settings-all").hidden = !confirmed;
-      if (confirmed) {
-        const { name, fw, wifi } = confirmed.device;
-        const unknown = message("settings.unknown");
-        $("settings-device").textContent = t("settings.device", {
-          board: confirmed.board, name: name || "Muse Gadget", fw: fw || unknown, wifi: wifi?.state || unknown,
-        });
-      }
-      $("settings-rows").replaceChildren(
-        ...(confirmed ? statusRows(confirmed) : []).map((cells) => {
-          const tr = document.createElement("tr");
-          for (const text of cells) {
-            const td = document.createElement("td");
-            td.textContent = text;
-            tr.append(td);
-          }
-          return tr;
-        }),
-      );
-    };
-    const showSettings = (status) => {
-      confirmed = status;
-      if (status) {
-        for (const key of SETTING_KEYS) {
-          if (key === "speaker") field(key).checked = status.device[key];
-          else field(key).value = status.device[key];
-        }
-      }
-      renderSettings();
-    };
-    const settingsTask = async (fn) => {
-      settingsBusy = true;
-      renderSettings();
-      try {
-        await fn();
-      } catch (e) {
-        showStatus($("settings-status"), e instanceof Error && e.code ? e : message("settings.talkFailed"), "error");
-      } finally {
-        settingsBusy = false;
-        renderSettings();
-      }
-    };
-    // Gives the port back; the installer and token step wait for it.
-    const closeSettings = async () => {
-      const old = settings;
-      settings = null;
-      if (!old) return;
-      const closing = old.close();
-      settingsClosing = closing;
-      showSettings(null);
-      try {
-        await closing;
-        showStatus($("settings-status"), message("settings.disconnected"));
-      } catch (e) {
-        showStatus($("settings-status"), e, "error");
-      } finally {
-        if (settingsClosing === closing) settingsClosing = null;
-        renderSettings();
-      }
-    };
-    $("settings-connect").addEventListener("click", () =>
-      settingsTask(async () => {
-        if (settings) return closeSettings();
-        let port;
-        try {
-          port = await navigator.serial.requestPort();
-        } catch {
-          return;   // no port picked
-        }
-        const session = new DeviceSettingsSession(port, {
-          // The card keeps the port until it has closed; meanwhile it says why.
-          onCloseStuck: (e) => showStatus($("settings-status"), e, "error"),
-          onDisconnect: (e) => {
-            if (settings !== session) return;
-            settings = null;
-            const closing = session.close().catch(() => {});
-            settingsClosing = closing;
-            showSettings(null);
-            showStatus($("settings-status"), e.message ? e : message("settings.unplugged"), "error");
-            closing.then(() => {
-              if (settingsClosing === closing) settingsClosing = null;
-              renderSettings();
-            });
-          },
-        });
-        settings = session;
-        renderSettings();   // the installer and token step go off from here
-        showStatus($("settings-status"), message("settings.reading"));
-        let status;
-        try {
-          status = await session.connect();
-        } catch (e) {
-          if (settings !== session) return;   // closed meanwhile; it said so
-          settings = null;
-          throw e;
-        }
-        if (settings !== session) return;
-        showSettings(status);
-        showStatus($("settings-status"), message("settings.current"), "ok");
-      }),
-    );
-    // Results from a session closed meanwhile (the board changed) are
-    // dropped: closeSettings() already cleared the card.
-    $("settings-reload").addEventListener("click", () =>
-      settingsTask(async () => {
-        const session = settings;
-        if (!session) return;
-        const status = await session.query();
-        if (settings !== session) return;
-        showSettings(status);
-        showStatus($("settings-status"), message("settings.current"), "ok");
-      }),
-    );
-    $("settings-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (settingsBusy || !settings || !$("settings-form").reportValidity()) return;
-      void settingsTask(async () => {
-        const session = settings;
-        const values = draft();
-        let status = confirmed;
-        let key;
-        try {
-          for (key of edits()) {
-            showStatus($("settings-status"), message("settings.saving"));
-            status = await session.set(key, values[key]);
-          }
-        } catch (e) {
-          if (settings !== session) return;
-          // Show what the gadget has now; edits not yet saved are dropped.
-          try {
-            if (session.online) showSettings(await session.query());
-          } catch {}
-          const setting = message(`setting.${key}`);
-          throw Object.assign(
-            e.code ? new LocalizedError("settings.saveFailed", { setting, error: e }) : new LocalizedError("settings.notSaved", { setting }),
-            { code: "SAVE" },
-          );
-        }
-        if (settings !== session) return;
-        showSettings(status);
-        showStatus($("settings-status"), message("settings.saved"), "ok");
-      });
-    });
-    for (const key of SETTING_KEYS) field(key).addEventListener("input", renderSettings);
-    // The selected board sets the port filter and pacing; changing it closes
-    // the gadget's port.
-    select.addEventListener("change", closeSettings);
-    window.addEventListener("pagehide", () => settings?.close().catch(() => {}));
-    redraws.push(renderSettings);
-    renderSettings();
-
-    if (build?.commit) {
-      const link = $("commit");
-      link.href += `/commit/${build.commit}`;
-      link.textContent = build.commit.slice(0, 7);
-    }
-  </script>
 </body>
 </html>

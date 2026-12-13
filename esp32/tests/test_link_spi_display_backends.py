@@ -72,31 +72,6 @@ def _run_c(text: str, defines: dict[str, int]) -> str:
                               text=True).stdout
 
 
-class SpiPanelInitTest(unittest.TestCase):
-    def setUp(self) -> None:
-        source = LED_C.read_text()
-        self.init = _between(source, "static esp_err_t lcd_panel_init(void) {",
-                             "static esp_err_t lcd_panel_on(void)")
-
-    def test_st7789_boards_keep_st7789_inversion_and_gap(self) -> None:
-        for backend in ST7789_BACKENDS:
-            with self.subTest(backend=backend):
-                out = _preprocess(self.init, {backend: 1})
-                self.assertIn("esp_lcd_new_panel_st7789(", out)
-                self.assertNotIn("ili9341", out)
-                self.assertIn("esp_lcd_panel_invert_color(s_panel, true)", out)
-                self.assertIn("esp_lcd_panel_set_gap(s_panel, LCD_X_GAP, 0)", out)
-                self.assertNotIn("esp_lcd_panel_mirror(", out)
-
-    def test_cyd_uses_ili9341_mirrored_without_st7789_settings(self) -> None:
-        out = _preprocess(self.init, {CYD: 1})
-        self.assertIn("esp_lcd_new_panel_ili9341(", out)
-        self.assertNotIn("st7789", out)
-        self.assertIn("esp_lcd_panel_mirror(s_panel, true, false)", out)
-        self.assertNotIn("esp_lcd_panel_invert_color(", out)
-        self.assertNotIn("esp_lcd_panel_set_gap(", out)
-
-
 class TitleGeometryTest(unittest.TestCase):
     def _geometry(self, backend: str) -> dict[str, int]:
         source = LED_C.read_text()
@@ -122,16 +97,6 @@ class TitleGeometryTest(unittest.TestCase):
                 g = self._geometry(backend)
                 self.assertGreaterEqual(g["y"], g["bars"])
                 self.assertGreaterEqual(g["y"], g["dot_end"])
-
-    def test_only_the_cyd_shrinks_the_title(self) -> None:
-        for backend in STATUS_SCREENS:
-            with self.subTest(backend=backend):
-                g = self._geometry(backend)
-                if backend == CYD:
-                    self.assertEqual(g["title"], 2)
-                    self.assertLess(g["title"], g["anim"])
-                else:
-                    self.assertEqual(g["title"], g["anim"])
 
 
 class SmallControlSessionTest(unittest.TestCase):

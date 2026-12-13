@@ -24,7 +24,7 @@ next decoded frame (skipped frames repeat the last one). Prints luma PSNR
 (from the mean MSE), SSIM (Gaussian 11x11, sigma 1.5, mean over the circle),
 the bitrate, and the frames encoded and skipped. Both are compared at the
 panel, so runs at different encode sizes can be compared."""
-import os, struct, subprocess, sys
+import os, struct, subprocess, sys, tempfile
 import numpy as np
 
 T = os.path.dirname(os.path.abspath(__file__))   # tinyhost (build.sh)
@@ -67,12 +67,14 @@ src, aus, p, nbytes = [], [], 0, 0
 while p + 8 <= len(enc):
     n, i = struct.unpack_from('<II', enc, p); p += 8
     aus.append(enc[p:p + n]); src.append(i); p += n; nbytes += n + 8
-with open('/tmp/_s.au', 'wb') as f:
-    for a in aus:
-        f.write(struct.pack('<I', len(a))); f.write(a)
-subprocess.run([T + '/tinyhost', '/tmp/_s.au', '/tmp/_s_dec.yuv', '1', str(W), str(W)], check=True, capture_output=True)
+with tempfile.TemporaryDirectory() as tmp:   # private, not a fixed name in a shared /tmp
+    au, yuv = os.path.join(tmp, 'aus'), os.path.join(tmp, 'dec.yuv')
+    with open(au, 'wb') as f:
+        for a in aus:
+            f.write(struct.pack('<I', len(a))); f.write(a)
+    subprocess.run([T + '/tinyhost', au, yuv, '1', str(W), str(W)], check=True, capture_output=True)
+    dec = np.fromfile(yuv, np.uint8)
 fs = W * W * 3 // 2
-dec = np.fromfile('/tmp/_s_dec.yuv', np.uint8)
 nd = dec.size // fs
 assert nd == len(src), (nd, len(src))
 decY = [dec[k * fs:k * fs + W * W].reshape(W, W).astype(np.float64) for k in range(nd)]

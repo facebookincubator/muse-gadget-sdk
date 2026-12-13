@@ -40,7 +40,7 @@ endif()
 # Old generated profiles retain 64 KiB TCP buffers and can exhaust the DMA heap
 # during tunnel bursts even when sdkconfig.defaults has been updated.
 # TCP limits: the no-PSRAM Cardputer and AI Passport have no tunnel and use
-# four-MSS windows.
+# 5760-byte windows.
 # The C5 may use up to 96 KiB (sdkconfig.defaults.esp32c5), and only with the
 # setup that was measured: PSRAM with lwIP and Wi-Fi buffers preferring it, a
 # receive path that takes a whole window (at least 64 dynamic RX buffers and a
@@ -72,6 +72,28 @@ if((NOT CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 16384 OR
         CONFIG_LWIP_TCP_WND_DEFAULT EQUAL 5760))
     message(FATAL_ERROR
         "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; 5760 on the no-tunnel Cardputer ADV and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# A generated sdkconfig from before keeps lwIP's 1440-byte MSS, whose uploads
+# stall on paths narrower than 1480 bytes (sdkconfig.defaults).
+if(CONFIG_LWIP_TCP_MSS GREATER 1200 AND NOT CONFIG_HOMEHUB_PIPELINE_BENCH)
+    message(FATAL_ERROR
+        "ESP32 Device SDK requires a TCP MSS of at most 1200. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# Both watchdogs on in every BLE gadget profile (the overlays that turn on
+# CONFIG_MUSE_GADGET_BLE_AUDIO): a generated sdkconfig from before keeps them
+# off, so a rebuild in an old build directory would ship a gadget that stays
+# hung. Tighter values are fine; off or looser are not. Other boards keep
+# sdkconfig.defaults' (off).
+if(CONFIG_MUSE_GADGET_BLE_AUDIO AND
+   (NOT CONFIG_ESP_INT_WDT OR CONFIG_ESP_INT_WDT_TIMEOUT_MS GREATER 1500 OR
+    (CONFIG_FREERTOS_NUMBER_OF_CORES GREATER 1 AND NOT CONFIG_ESP_INT_WDT_CHECK_CPU1) OR
+    NOT CONFIG_ESP_TASK_WDT_EN OR NOT CONFIG_ESP_TASK_WDT_INIT OR NOT CONFIG_ESP_TASK_WDT_PANIC OR
+    CONFIG_ESP_TASK_WDT_TIMEOUT_S GREATER 15 OR NOT CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 OR
+    (CONFIG_FREERTOS_NUMBER_OF_CORES GREATER 1 AND NOT CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1)))
+    message(FATAL_ERROR
+        "ESP32 Device SDK requires both watchdogs on in a musegadgets BLE build: the interrupt watchdog at 1.5 s or less on every core, the task watchdog at 15 s or less with a panic, watching every idle task. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
 # With BLE kept up after setup, the gadget keeps advertising a connectable
@@ -131,6 +153,20 @@ else()
     endif()
 endif()
 
+# Skipping VM attestation is a bench-only escape hatch (Kconfig makes it
+# depend on the dev build; this also catches a -D or stale-config override).
+if(CONFIG_HOMEHUB_DEV_SKIP_ATTESTATION AND NOT CONFIG_HOMEHUB_DEV_BUILD)
+    message(FATAL_ERROR
+        "HOMEHUB_DEV_SKIP_ATTESTATION is only allowed in dev builds. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
+# A VM attestation verifier only means something with device-key auth.
+# (The product sets DEVICE_KEY_ATTESTATION_COMPONENT before project.cmake.)
+if(DEVICE_KEY_ATTESTATION_COMPONENT AND NOT CONFIG_HOMEHUB_DEVICE_KEY_AUTH)
+    message(FATAL_ERROR
+        "DEVICE_KEY_ATTESTATION_COMPONENT needs CONFIG_HOMEHUB_DEVICE_KEY_AUTH=y. ${GADGET_CONFIG_REGEN_HINT}")
+endif()
+
 # Manufacturer attestation must remain inaccessible to unsigned firmware.
 # Community pairing is independent of logging, OTA signing, and board selection.
 if(CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH)
@@ -169,3 +205,8 @@ if(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL)
     message(WARNING
         "This build trusts ESP-IDF's full root CA bundle, but sdkconfig.defaults picks the common one. If you didn't choose it in menuconfig: ${GADGET_CONFIG_REGEN_HINT}")
 endif()
+
+# Production builds never sign with the repository's dev key (cmake/signing_key.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/signing_key.cmake")
+muse_check_signing_key("${CONFIG_HOMEHUB_DEV_BUILD}" "${CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES}"
+                       "${CONFIG_SECURE_BOOT_SIGNING_KEY}" "${CMAKE_SOURCE_DIR}")

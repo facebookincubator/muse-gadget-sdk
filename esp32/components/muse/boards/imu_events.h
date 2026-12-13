@@ -17,7 +17,7 @@
 
 /*
  * The well-known accel device's events (components/muse_apps/sdk/api/api.json: tap, double_tap,
- * shake, face_up, face_down), told from its readings in software for an IMU
+ * shake and held orientations), told from its readings in software for an IMU
  * whose own feature engine doesn't have them. Plain C with no IDF, so the
  * host tests run it (tests/test_apps_dev.py).
  *
@@ -42,14 +42,18 @@ extern "C" {
 #define IMU_SHAKE (1u << 2)
 #define IMU_FACE_UP (1u << 3)
 #define IMU_FACE_DOWN (1u << 4)
+#define IMU_TILT_LEFT (1u << 5)
+#define IMU_TILT_RIGHT (1u << 6)
+#define IMU_UPRIGHT (1u << 7)
+#define IMU_UPSIDE_DOWN (1u << 8)
 
 typedef struct {
     bool primed;
     float grav[3];      /* gravity: the readings, low-passed */
     float prev[3];      /* the last reading */
-    /* Lying flat: the last orientation found (2 none yet, 1 up, -1 down, 0
-     * neither), and one being confirmed. The first is taken without an event. */
-    int face, face_cand, face_n;
+    struct imu_axis_pose {
+        int settled, candidate, samples;
+    } pose[3];
     /* Taps: a short, sharp spike out of stillness that settles again. */
     int quiet_n;        /* still readings in a row */
     int spike_n;        /* readings into a spike; 0 none */

@@ -21,6 +21,7 @@ import time
 import pytest
 
 from musegadget import config
+from musegadget import pair as pair_module
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.identity import Identity
@@ -29,15 +30,9 @@ from musegadget.pairing import PairingState
 import test_pairing
 from test_pairing import Mobile
 
-# With gadget node ids on, a new pairing offers gadget-000001, so the
-# transcript the app checks carries it: the gadget vector. (Off, the default,
-# it offers homelink-000001: test_device_info_without_gadget_node_ids.)
+# A new pairing offers gadget-000001, so the transcript the app checks carries
+# it: the gadget vector.
 APP = test_pairing.APP_GADGET
-
-
-@pytest.fixture(autouse=True)
-def gadget_node_ids(monkeypatch):
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
 
 
 def hello(**overrides) -> dict:
@@ -199,6 +194,27 @@ def test_full_setup_flow():
     assert h.pairing.state is PairingState.PROVISIONING
 
 
+def test_setup_and_unpair_leave_no_wifi_behind(tmp_path, monkeypatch):
+    """This client stores no Wi-Fi: setup drops the network the app sends (it sets up only when already online), and
+    unpairing, which forgets the saved networks on every board that keeps them, leaves no Wi-Fi state of its own."""
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status", lambda *args: ([{"vm_id": "vm"}], 200))
+    h = Harness(provision=lambda credentials, commit: pair_module._verify_and_save(credentials, commit, APP["node_id"]))
+    h.pair()
+    h.send_encrypted({**PROVISION, "ssid": "OwnerHomeNet", "password": "owner-wifi-secret"})
+    h.wait_for_status("auth_ok")
+    assert config.load_json(config.PAIRING_FILE)["access_token"] == "device-access"
+
+    def wifi_left() -> list[str]:
+        return [p.name for p in tmp_path.rglob("*")
+                if p.is_file() and any(w in p.read_bytes() for w in (b"OwnerHomeNet", b"owner-wifi-secret"))]
+
+    assert wifi_left() == []
+    assert config.forget_owner()
+    assert config.load_json(config.PAIRING_FILE) is None
+    assert wifi_left() == []
+
+
 def test_setup_commands_need_encryption():
     h = Harness()
     h.send({"action": "wifi_scan"})
@@ -266,6 +282,29 @@ def test_provision_requires_device_tokens(change):
     h.send_encrypted({**PROVISION, **change})
     assert h.statuses()[-1] == "error_missing_credentials"
     assert h.pairing.state is PairingState.READY
+
+
+@pytest.mark.parametrize(
+    "value, kept",
+    [
+        ("4e024627-69ec-4c83-a7fa-9ff8b8d73c61", "4e024627-69ec-4c83-a7fa-9ff8b8d73c61"),
+        ("x" * 64, "x" * 64),
+        (None, ""),
+        ("", ""),
+        ("vm one", ""),
+        ("x" * 65, ""),
+        (42, ""),
+    ],
+)
+def test_provision_passes_on_the_vm_the_app_named(value, kept):
+    # preferred_vm_id is the VM the Muse app was connected to during setup. It
+    # is only a hint: a value that isn't a VM id is dropped, never refused.
+    h = Harness()
+    h.pair()
+    command = dict(PROVISION) if value is None else {**PROVISION, "preferred_vm_id": value}
+    h.send_encrypted(command)
+    h.wait_for_status("auth_ok")
+    assert h.saved[0].preferred_vm_id == kept
 
 
 def test_offline_device_reports_wifi_failure_and_can_retry():
@@ -337,11 +376,3 @@ def test_provision_refusal_without_session_keys_does_not_deadlock():
     worker.join(2.0)
     assert not worker.is_alive(), "provision refusal deadlocked on the state lock"
     assert h.pairing.encrypt_status("probe") is None
-
-
-def test_device_info_without_gadget_node_ids(monkeypatch):
-    # Off by default.
-    monkeypatch.delenv(config.GADGET_NODE_ID_ENV)
-    h = Harness()
-    h.send({"action": "get_device_info"})
-    assert h.transport.messages[-1]["node_id"] == test_pairing.APP["node_id"] == "homelink-000001"

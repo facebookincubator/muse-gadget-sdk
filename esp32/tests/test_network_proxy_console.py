@@ -18,20 +18,22 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from host_cjson import cjson_source
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
 ROOT = Path(__file__).resolve().parents[1]
-JSON = Path(os.environ.get("CJSON_SOURCE_DIR", ROOT / "managed_components/espressif__cjson/cJSON"))
+JSON = cjson_dir()
 
 
 class ProxyConsole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (JSON / "cJSON.c").is_file():
-            raise unittest.SkipTest("cJSON sources missing; run idf.py build")
+        require_cjson(JSON)
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         folder = Path(cls.tmp.name)
@@ -48,6 +50,8 @@ class ProxyConsole(unittest.TestCase):
 typedef struct { struct { unsigned char ssid[32]; } sta; } wifi_config_t;
 static network_proxy_config_t saved;
 static bool known(const char *s) { return !strcmp(s, "Office"); }
+/* A person's proxy change ends a Wi-Fi trial (wifi_known.h). */
+static __attribute__((unused)) bool wifi_known_trial_end(void) { fputs("trial_end\n", stderr); return true; }
 static bool wifi_known_set_proxy(const char *s, const network_proxy_config_t *p) {
     if (!known(s)) return false;
     saved = *p;
@@ -95,8 +99,8 @@ int main(void) {
             cls.binaries.append(binary)
 
     def run_commands(self, binary, commands):
-        result = subprocess.run([str(binary)], input="".join("wifi_proxy=" + json.dumps(c) + "\n" for c in commands),
-                                capture_output=True, text=True, timeout=3)
+        result = run_child([str(binary)], input="".join("wifi_proxy=" + json.dumps(c) + "\n" for c in commands),
+                           capture_output=True, text=True, timeout=3)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
 
@@ -125,20 +129,6 @@ int main(void) {
     def test_headless_save_requires_durable_readback(self):
         lines = self.run_commands(self.binaries[0], [{"ssid": "Office", "proxy": {"type": "http", "host": "proxy.example", "port": 99}}])
         self.assertEqual(lines, ["@wifi_proxy error storage_or_unknown_network"])
-
-    def test_provisioning_applies_proxy_before_cloud_credentials(self):
-        ble = (ROOT / "main/ble_server.c").read_text()
-        start = ble.index('strcmp(act, "provision_v2") == 0')
-        provision = ble[start:]
-        self.assertLess(provision.index("network_proxy_parse(proxy, &a->proxy)"),
-                        provision.index("link_pairing_mark_provisioning_active()"))
-        self.assertIn("a->proxy_present ? &a->proxy : NULL", ble)
-        app = (ROOT / "main/app.c").read_text()
-        provision = app[app.index("static void on_provision("):]
-        self.assertLess(provision.index("wifi_known_set_proxy(ssid, proxy)"),
-                        provision.index("accept_pairing_credentials("))
-        self.assertLess(provision.index("network_proxy_set_active(proxy)"),
-                        provision.index("connect_preferred_vm_with_gate_held("))
 
 
 if __name__ == "__main__":

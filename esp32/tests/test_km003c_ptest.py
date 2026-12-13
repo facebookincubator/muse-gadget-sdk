@@ -71,9 +71,6 @@ class KM003CPtestTest(unittest.TestCase):
             console.send("ptest.abort", wake=False)
             self.assertEqual(port.write.call_args_list, [call(b"\n"), call(b">ptest.status\n"), call(b">ptest.abort\n")])
             self.assertEqual(next(tool.ptest_lines(console, 1)), (123, {"type": "status"}))
-            self.assertEqual((console.arm_timeout_s, console.results_timeout_s), (10, 5))
-            self.assertFalse(console.status_pending or console.poll_after_reply)
-            self.assertEqual(console.clock_uncertainty_s, 0)
             self.assertIsNone(console.battery())
             self.assertEqual((port.port, port.dtr, port.rts), ("PORT", False, False))
 

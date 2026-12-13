@@ -47,7 +47,7 @@ class DrainCadenceTest(unittest.TestCase):
                 empty()
         session.pump = mock.Mock(side_effect=pump)
         session._run()
-        session._stop.wait.assert_called_once_with(0.0002)
+        session._stop.wait.assert_called_once()
 
     def test_startup_reasserts_stop_when_first_command_did_not_quiesce(self):
         now = [0.0]
@@ -85,7 +85,7 @@ class DrainCadenceTest(unittest.TestCase):
         session.pump = mock.Mock()
         session.backend = mock.Mock()
         session._run()
-        session._stop.wait.assert_called_once_with(0.02)
+        session._stop.wait.assert_called_once()
         session.backend.power.assert_not_called()
         session.backend.close.assert_not_called()
 

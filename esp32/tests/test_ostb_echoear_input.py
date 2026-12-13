@@ -43,7 +43,12 @@ static atomic_uint s_touch_talk_events;
 static bool s_talk_down, pending_pair;
 static int down, up, confirmed;
 static int fake_audio(void) { return 0; }
-static struct { const char *talk_button; bool keyboard, touch_talk; int (*audio_init)(void), (*mic_init)(void); } board = {"screen", false, true, fake_audio, 0};
+static struct {
+    const char *talk_button;
+    bool keyboard, touch_talk;
+    int (*audio_init)(void), (*mic_init)(void);
+    bool pairing_on_screen, app_touch_exit;
+} board = {.talk_button = "screen", .touch_talk = true, .audio_init = fake_audio};
 typedef int lv_event_t;
 #define LV_EVENT_PRESSED 1
 #define LV_EVENT_RELEASED 2
@@ -51,25 +56,56 @@ typedef int lv_event_t;
 #define MUSE_LINK_CONFIRM 1
 static int link_state;
 static int lv_event_get_code(lv_event_t *e) { return *e; }
-static int muse_link_state(void) { return link_state; }
+__attribute__((unused)) static int muse_link_state(void) { return link_state; }
 #define muse_board (&board)
 static bool muse_link_talk_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
-static bool muse_link_confirm_press(int64_t released_us) { (void)released_us; return muse_link_talk_press(); }
-static int64_t esp_timer_get_time(void) { return 0; }
+static bool muse_link_confirm_press(int64_t released_us, uint32_t down_seq) { (void)released_us; (void)down_seq; return muse_link_talk_press(); }
+static uint32_t muse_link_prompt_seq(void) { return 0; }   /* the press-before-the-prompt rule: test_pairing_fresh_press */
+static atomic_uint s_touch_down_seq;
+static uint32_t s_down_seq;
+static bool muse_link_confirm_key_press(void) { if (pending_pair) { confirmed++; return true; } return false; }
 static int64_t s_talk_released_us;
 static bool muse_state_asleep(void) { return false; }
 static bool muse_menu_is_open(void) { return false; }
+#define MUSE_PASS_WHY_TALK 2
+static bool muse_passcode_locked_at_press(void) { return false; }   /* test_muse_passcode covers the lock */
+static void muse_passcode_request_keypad(int why) { (void)why; }
 static void muse_state_poke(void) {}
+static int64_t s_press_us;   /* when the touch went down (muse_ui.c) */
+static void swipe_down(void) {}   /* the swipe tracker (muse_ui.c) */
+static int64_t esp_timer_get_time(void) { return 1; }
 static void muse_menu_key(int key) { (void)key; }
 static void set_asleep(bool sleep, const char *why) { (void)sleep; (void)why; }
 static void post(int type, bool wake) { (void)wake; if (type==MUSE_PTT_DOWN) down++; else up++; }
 static bool s_touch_talk_down;
 static int swipe_updates;
 static void update_tileview_swipe(void) { swipe_updates++; }
+typedef enum { PAIR_OK_NONE, PAIR_OK_SETUP, PAIR_OK_UPDATE } pair_ok_t;   /* whose Confirm (muse_ui.c) */
+static pair_ok_t s_pair_ok;
+/* The press sources (test_mg_ble, test_touch_privacy cover them): a finger on the panel here. */
+#define TAG "muse_ui"
+#define ESP_LOGW(tag, ...) ((void)(tag))
+#define MUSE_PRESS_PANEL 2
+static bool muse_touch_real(void) { return true; }
+static bool touch_confirms(void) { return muse_touch_real(); }   /* a release image (muse_ui.c) */
+/* Confirm's tap (muse_ui.c on_pair_ok): down on the control, lifted on it. */
+typedef int lv_event_code_t;
+#define LV_EVENT_CLICKED 4
+typedef struct { int x, y; } lv_point_t;
+typedef struct lv_indev lv_indev_t;
+static int s_pair_code_obj, indev_obj;
+static void *s_pair_code = &s_pair_code_obj;
+static bool s_ok_down;
+static uint32_t s_ok_seq;   /* the setup prompt's showing at the tap's down (muse_link_prompt_seq) */
+static lv_indev_t *lv_indev_active(void) { return (lv_indev_t *)&indev_obj; }
+static void lv_indev_get_point(lv_indev_t *indev, lv_point_t *pt) { (void)indev; pt->x = pt->y = 0; }
+static bool lv_obj_hit_test(void *obj, const lv_point_t *pt) { (void)obj; (void)pt; return true; }
+static void muse_input_press(int src) { (void)src; }
+static bool muse_input_talk_ok(bool real) { return real; }   /* a release image: the finger here is real */
 '''
-        code += function(source, 'muse_input_touch_talk') + '\n' + function(source, 'talk_input') + '\n' + function(source, 'talk_button')
+        code += function(source, 'muse_input_touch_down') + '\n' + function(source, 'muse_input_touch_talk') + '\n' + function(source, 'talk_input') + '\n' + function(source, 'talk_button')
         ui = (ROOT / 'components/muse/muse_ui.c').read_text()
-        code += '\n' + function(ui, 'on_touch_mic') + '\n' + function(ui, 'on_any_press')
+        code += '\n' + function(ui, 'on_touch_mic') + '\n' + function(ui, 'on_pair_ok') + '\n' + function(ui, 'on_any_press')
         code += r'''
 int main(void) {
     uint16_t x=9,y=8;
@@ -100,8 +136,13 @@ int main(void) {
     event=LV_EVENT_RELEASED;on_touch_mic(&event);
     talk_button(atomic_exchange(&s_touch_talk_events,0));assert(down==4 && up==4);
     on_any_press(&event);assert(atomic_load(&s_touch_talk_events)==0);
+    /* The pairing prompt: one tap on the card's Confirm pairs (a first setup or a re-setup, as a confirm key, never
+     * the talk key); a tap elsewhere does nothing: no talk press, no confirm, no dismiss. */
     pending_pair=true;link_state=MUSE_LINK_CONFIRM;on_any_press(&event);
     talk_button(atomic_exchange(&s_touch_talk_events,0));
+    assert(confirmed==1 && down==4 && up==4 && !s_talk_down);
+    s_pair_ok=true;event=LV_EVENT_PRESSED;on_pair_ok(&event);assert(confirmed==1);   /* at the tap's release */
+    event=LV_EVENT_CLICKED;on_pair_ok(&event);
     assert(confirmed==2 && down==4 && up==4 && !s_talk_down);
     board.touch_talk=false;on_any_press(&event);assert(atomic_load(&s_touch_talk_events)==0);
     return 0;
@@ -112,6 +153,104 @@ int main(void) {
             (path / 'check.c').write_text(code)
             subprocess.run(cc + ['-std=c11', '-Wall', '-Wextra', '-Werror',
                             '-I', str(ROOT / 'components/muse/boards'),
+                            str(path / 'check.c'), '-o', str(path / 'check')], check=True)
+            subprocess.run([str(path / 'check')], check=True)
+
+    def test_vocat_touch_retries_and_cancels_on_i2c_errors(self):
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        if not cc or not shutil.which(cc[0]):
+            self.skipTest('C compiler unavailable')
+        board = (ROOT / 'components/muse/boards/board_echoear.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#define CONFIG_MUSE_BOARD_ESP_VOCAT_1_2 1
+#define LCD_RES 360
+#define ESP_OK 0
+enum { LV_INDEV_STATE_RELEASED, LV_INDEV_STATE_PRESSED };
+typedef int lv_indev_t;
+typedef struct { uint16_t x, y; } esp_lcd_touch_point_data_t;
+typedef struct { int state; esp_lcd_touch_point_data_t point; } lv_indev_data_t;
+static atomic_bool s_touch_irq;
+static lv_indev_t device;
+static lv_indev_t *active = &device;
+static int s_touch, reads, cancellations;
+static bool fail, touching = true;
+static int64_t clock_us;
+static uint16_t x_sample = 100;
+static int64_t esp_timer_get_time(void) { return clock_us; }
+static lv_indev_t *lv_indev_active(void) { return active; }
+static void lv_indev_wait_release(lv_indev_t *indev) { assert(indev == active); cancellations++; }
+static int esp_lcd_touch_read_data(int touch) { (void)touch; reads++; return fail ? -1 : ESP_OK; }
+static int esp_lcd_touch_get_data(int touch, esp_lcd_touch_point_data_t *point, uint8_t *count, int max)
+{
+    (void)touch;
+    assert(max == 1);
+    *count = touching ? 1 : 0;
+    *point = (esp_lcd_touch_point_data_t){x_sample, 170};
+    return ESP_OK;
+}
+''' + function(board, 'touch_read') + r'''
+int main(void)
+{
+    lv_indev_data_t data;
+    touch_read(&device, &data);
+    assert(reads == 0 && data.state == LV_INDEV_STATE_RELEASED);
+
+    /* Retry an IRQ whose first read fails, even without another IRQ. */
+    fail = s_touch_irq = true;
+    touch_read(&device, &data);
+    assert(reads == 1 && data.state == LV_INDEV_STATE_RELEASED);
+    fail = false;
+    clock_us = 10000;
+    touch_read(&device, &data);
+    assert(reads == 2 && data.state == LV_INDEV_STATE_PRESSED && data.point.x == 100);
+
+    /* A failed read while held keeps the point until a successful sample. */
+    fail = true;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && data.point.x == 100 && cancellations == 0);
+    fail = false;
+    x_sample = 200;
+    clock_us = 40000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && data.point.x == 200);
+    touching = false;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 0);
+
+    /* Sustained failure cancels the gesture, then waits for a new IRQ. */
+    touching = s_touch_irq = true;
+    touch_read(&device, &data);
+    fail = true;
+    touch_read(&device, &data);
+    clock_us += 100000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 1);
+    const int reads_at_timeout = reads;
+    touch_read(&device, &data);
+    assert(reads == reads_at_timeout && cancellations == 1);
+    fail = false;
+    s_touch_irq = true;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_PRESSED && reads == reads_at_timeout + 1);
+
+    /* Polling on the video task does not change LVGL's state. */
+    active = 0;
+    fail = true;
+    touch_read(&device, &data);
+    clock_us += 100000;
+    touch_read(&device, &data);
+    assert(data.state == LV_INDEV_STATE_RELEASED && cancellations == 1);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            (path / 'check.c').write_text(code)
+            subprocess.run(cc + ['-std=c11', '-Wall', '-Wextra', '-Werror',
                             str(path / 'check.c'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 

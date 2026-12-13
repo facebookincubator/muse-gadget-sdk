@@ -121,6 +121,38 @@ int CheckLargeExactInPlaceAesGcm(tn::PsaCryptoBackend& backend) {
   return 0;
 }
 
+// Empty plaintext through empty (null) spans: PsaCryptoBackend maps them to a
+// valid address because some PSA builds reject NULL even with length 0.
+int CheckEmptySpanAesGcm(tn::PsaCryptoBackend& backend) {
+  std::array<uint8_t, tn::CryptoBackend::kAes256GcmKeySize> key{};
+  std::array<uint8_t, tn::CryptoBackend::kAes256GcmNonceSize> nonce{};
+  key.fill(0x42);
+  std::array<uint8_t, tn::CryptoBackend::kAes256GcmTagSize> tag{};
+  if (!backend
+           .Aes256GcmSeal(tn::ConstByteSpan(key), tn::ConstByteSpan(nonce),
+                          tn::ConstByteSpan(), tn::ConstByteSpan(),
+                          tn::ByteSpan(tag))
+           .ok()) {
+    return 16;
+  }
+  if (!backend
+           .Aes256GcmOpen(tn::ConstByteSpan(key), tn::ConstByteSpan(nonce),
+                          tn::ConstByteSpan(), tn::ConstByteSpan(tag),
+                          tn::ByteSpan())
+           .ok()) {
+    return 17;
+  }
+  tag[0] ^= 1;
+  if (backend
+          .Aes256GcmOpen(tn::ConstByteSpan(key), tn::ConstByteSpan(nonce),
+                         tn::ConstByteSpan(), tn::ConstByteSpan(tag),
+                         tn::ByteSpan())
+          .ok()) {
+    return 18;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -133,6 +165,10 @@ int main() {
   const int inPlaceAesGcmResult = CheckLargeExactInPlaceAesGcm(backend);
   if (inPlaceAesGcmResult != 0) {
     return inPlaceAesGcmResult;
+  }
+  const int emptySpanResult = CheckEmptySpanAesGcm(backend);
+  if (emptySpanResult != 0) {
+    return emptySpanResult;
   }
 
   std::array<uint8_t, tn::CryptoBackend::kX25519KeySize> clientPrivate{};

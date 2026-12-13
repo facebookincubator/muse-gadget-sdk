@@ -32,10 +32,14 @@ command.
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5 or Zero 2 W. Other Linux
   computers work too, as long as they have Bluetooth LE.
 - **Raspberry Pi OS Bullseye or later**, Debian 11 or later, Ubuntu 22.04
-  or later, Arch, or [Fedora](docs/fedora.md), already on your network.
-  Debian/Ubuntu support 32-bit and 64-bit; Arch/Fedora require x86_64 or aarch64.
+  or later, Arch, [Fedora](docs/fedora.md), openSUSE Tumbleweed or Leap 16,
+  or Gentoo (with OpenRC), or Chimera (with dinit), already on your
+  network. Debian/Ubuntu support 32-bit and 64-bit;
+  Arch/Fedora/openSUSE/Gentoo/Chimera require x86_64 or aarch64.
 - **Python 3.9 or later**, using the distro's Python and Bluetooth bindings.
-- **An account with sudo** on the machine.
+- **An account with sudo** on the machine (doas on Chimera). Chimera
+  doesn't ship bash, which runs the installer: install it first with
+  `doas apk add bash`.
 - **An SDK token** from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens)
   (Account > SDK tokens). Every gadget needs one to pair, including ones you
   build for yourself. Read the [Gadget SDK Terms](https://gadgets.muse.ai/sdk-terms)
@@ -67,11 +71,11 @@ bash install.sh --sdk-token mgst_… --proxy http://proxy.example:3128
 ```
 
 The installer uses the proxy for its own downloads and for pairing, and saves
-it for the service in `/etc/systemd/system/musegadget.service.d/`, in a file
-only root can read, since the URL can hold a password
-(`http://user:password@host:port`). Later runs reuse it. `--no-proxy HOSTS`
-lists hosts to reach directly, `--proxy none` removes the proxy, and
-`--uninstall` removes it too.
+it for the service in `/etc/systemd/system/musegadget.service.d/` (on
+OpenRC, `/etc/conf.d/musegadget`), in a file only root can read, since the
+URL can hold a password (`http://user:password@host:port`). Later runs reuse
+it. `--no-proxy HOSTS` lists hosts to reach directly, `--proxy none` removes
+the proxy, and `--uninstall` removes it too.
 
 Avoid a user name or password that needs percent-encoding in the URL, such
 as `p%40ss` for `p@ss`. websockets before 17.2, which the installer uses,
@@ -94,7 +98,7 @@ calls send their media directly, not through the proxy.
 
 When the installer says pairing is open, go to the Muse app:
 
-1. Turn on **Settings > Devices > Developer mode**.
+1. Turn on **Allow community devices** (**Settings > Devices > Developer mode**).
 2. Add a device (**Settings > Devices > Add Device**, the **+** icon in the
    top right). It shows up as `MuseGadgetXXXXXX`, with the name the
    installer printed.
@@ -164,7 +168,7 @@ normal VM lookup. `--vm-id` never changes your account's default VM and never
 falls back to it. If lookup rejects an expired device token, let the normal
 `musegadget run` service refresh it first. Do not copy tokens into command-line
 arguments. The voice connection uses a **voice-only Noise transport**: it never
-opens `/link-control` or sends `link.register`, so it cannot replace the normal
+opens the control stream or sends `link.register`, so it cannot replace the normal
 run service's live transport for the same persistent device identity. That
 identity is used only for call attribution. Use `--thread-id` when targeting a
 particular conversation. Every invocation admits a fresh call; resume/session-ID
@@ -381,28 +385,24 @@ control channel. `send_chat()` still returns its buffered acknowledgment.
 ### History and user-VM files
 
 On servers that enable these device-token operations, the existing
-`LinkSession.request()` API can use `GET /chat/history?limit=1` and
-`POST /fs/read` / `POST /fs/write`. File paths follow the server's existing
-home-relative rules; they are not limited to `workspace/`. No list, stat,
-upload, or deletion API is implied by this access.
+`LinkSession.request()` API can use `GET /chat/history?limit=1`,
+`GET /fs/raw/<path>` and `POST /fs/upload`. File paths are relative to the
+server's file root (percent-encode them in `/fs/raw/`, except for slashes).
+No list, stat or deletion API is implied by this access, and `POST /fs/read` /
+`POST /fs/write` are owner-only: a device's credentials get 403 there.
 
-Send file requests with `Content-Type: application/json`. For example:
+- **Read:** `GET /fs/raw/gadget-data/example.txt` returns the file's raw bytes.
+  Send `Range: bytes=0-65535` (and so on) to read it in parts: the reply is a
+  `206` with that range, or a `200` with the whole file.
+- **Write:** `POST /fs/upload` with a `multipart/form-data` body: text fields
+  `path` (required), `overwrite` (`true` or `1` replaces an existing file) and
+  `create_parent` (missing folders are made unless it is `false` or `0`), then
+  the bytes in a `file` part. Each upload writes the whole file; there's no
+  append.
 
-```json
-{"path":"gadget-data/example.txt","offset":0,"len":4096}
-```
-
-```json
-{"path":"gadget-data/example.txt","text":"hello","overwrite":false,"append":false,"create_parent":true}
-```
-
-`read` returns `data_base64`, optional UTF-8 `text`, and `eof` under the
-existing `{ok,result}` response envelope. Read until `eof`, not a guessed file
-size. `write` accepts exactly one of `text` or `data_base64`; the three booleans
-are required. `append` supports chunked writes, but several requests are not one
-atomic upload. Buffered SDK replies are limited to 1 MiB, so use modest read
-lengths and history pages. Keep the acknowledgment from `send_chat()` when
-correlating history entries with your request.
+Buffered SDK replies are limited to 1 MiB, so use modest ranges and history
+pages. Keep the acknowledgment from `send_chat()` when correlating history
+entries with your request.
 
 ## Hack and extend it
 
@@ -568,8 +568,11 @@ sudo musegadget pair                     # pair again
 bash install.sh --uninstall              # remove it (add --purge to forget the pairing)
 ```
 
-`doctor` checks saved pairing credentials, SDK token format, the systemd
-service, Bluetooth controller power, TCP connectivity to the default
+On OpenRC, use `sudo rc-service musegadget status` and
+`sudo tail -f /var/log/musegadget.log` instead.
+
+`doctor` checks saved pairing credentials, SDK token format, the systemd or
+OpenRC service, Bluetooth controller power, TCP connectivity to the default
 Muse API on port 443 (through the proxy, if one is set), and whether the
 system trust store is safe to use.
 Each check prints `OK`, `FAIL`, or `WARN` and a next step. It exits with code
@@ -591,16 +594,25 @@ linked to eMudhra:
   musegadget won't start or connect (exit code 78), and `doctor` reports
   `FAIL`, while the store can't be read or still trusts either. Update the
   `ca-certificates` package, then restart musegadget. The installer updates
-  that package, and stops if the store still trusts one of these roots.
+  that package, and stops before it downloads uv or musegadget (exit code 78)
+  if the store still trusts one of these roots.
+  Debian 11 and Raspberry Pi OS Bullseye get no more `ca-certificates`
+  updates, and their last one still has both roots, which Debian 12 and later
+  dropped. There, once, stop trusting them on the machine with the two
+  commands below, which the installer prints when it stops, then run the
+  installer again.
+  openSUSE's store still includes Comodo AAA Services root (for email), so
+  on openSUSE put it in the blocklist, as described below, before installing.
 - **Retired:** emSign Root CA - C1 and emSign ECC Root CA - C3, which Mozilla
   removed at eMudhra's request as it retires its dual-purpose roots, not
   because of a compromise. Some distros' `ca-certificates` packages still
   include them. musegadget still connects, but logs a warning, `doctor`
   reports `WARN`, and the installer prints a warning.
 
-To stop trusting the retired roots yourself on Debian, Ubuntu or Raspberry Pi
-OS, put `!` in front of their lines in `/etc/ca-certificates.conf` (change the
-existing lines rather than adding new ones), then rebuild the store:
+To stop trusting one of these roots yourself on Debian, Ubuntu or Raspberry
+Pi OS, put `!` in front of its line in `/etc/ca-certificates.conf` (change the
+existing line rather than adding a new one), then rebuild the store. For the
+retired roots:
 
 ```sh
 sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
@@ -608,12 +620,22 @@ sudo sed -i -e 's|^mozilla/emSign_Root_CA_-_C1\.crt$|!&|' \
 sudo update-ca-certificates
 ```
 
+For the compromised roots on Debian 11 or Raspberry Pi OS Bullseye (the
+commands the installer prints):
+
+```sh
+sudo sed -i -e 's|^mozilla/Comodo_AAA_Services_root\.crt$|!&|' \
+    -e 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' /etc/ca-certificates.conf
+sudo update-ca-certificates
+```
+
 `sudo dpkg-reconfigure ca-certificates` lets you deselect them interactively
 instead. On Fedora and Arch, put a copy of each certificate in the p11-kit
 blocklist (`/etc/pki/ca-trust/source/blocklist/` on Fedora,
 `/etc/ca-certificates/trust-source/blocklist/` on Arch), then run
-`sudo update-ca-trust`. The PEM block for each root, under its name, is in
-[`tests/vectors/distrusted_roots.pem`](tests/vectors/distrusted_roots.pem).
+`sudo update-ca-trust`. On openSUSE, put them in `/etc/pki/trust/blocklist/`
+and run `sudo update-ca-certificates`. The PEM block for each root, under its
+name, is in [`tests/vectors/distrusted_roots.pem`](tests/vectors/distrusted_roots.pem).
 
 ## Develop
 
@@ -625,6 +647,9 @@ uv run --with pytest --with . pytest
 
 The tests run anywhere, with no Bluetooth or Muse needed. To try a change on a
 device, copy this directory to it and run `bash install.sh --from .`.
+`--from` takes a local checkout of this directory, a wheel file, or a URL
+(`git+https://…`, `https://…`, `file:///…`), alone or as `NAME @ URL`, and
+nothing else: uv runs as root there, so it is never given a path to parse.
 
 ## Community
 

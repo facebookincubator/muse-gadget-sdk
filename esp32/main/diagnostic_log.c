@@ -16,17 +16,15 @@
 
 #include "diagnostic_log.h"
 
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
-#include "esp_log_write.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "log_tee.h"
 
 #define DIAGNOSTIC_LOG_RECORD_BYTES 512
 #define DIAGNOSTIC_LOG_TRUNCATION_MARKER " [line truncated]"
@@ -36,8 +34,8 @@ static size_t s_head = 0;
 static size_t s_len = 0;
 static uint32_t s_overwritten_lines = 0;
 static uint32_t s_truncated_lines = 0;
+static uint32_t s_missed_base = 0;   // log_tee_missed() at the last clear
 static SemaphoreHandle_t s_lock = NULL;
-static _Atomic(vprintf_like_t) s_previous_vprintf = ATOMIC_VAR_INIT(vprintf);
 static atomic_bool s_installed = ATOMIC_VAR_INIT(false);
 static atomic_flag s_initializing = ATOMIC_FLAG_INIT;
 static atomic_uint_fast32_t s_dropped_lines = ATOMIC_VAR_INIT(0);
@@ -48,47 +46,37 @@ static bool should_capture_record(const char *record) {
     if (!tag) return false;
     tag++;
     if (*tag == ' ') tag++;
-    return strncmp(tag, "link.", 5) == 0
-           && strncmp(tag, "link.heartbeat:", 15) != 0;
+    if (strncmp(tag, "link.", 5) == 0) {
+        return strncmp(tag, "link.heartbeat:", 15) != 0;
+    }
+    // These shared device-auth components used link.* tags before the SDK
+    // split. Keep their operational failures in support reports without
+    // admitting arbitrary library logs (which may contain credentials/URLs).
+    return strncmp(tag, "device_key.time:", sizeof("device_key.time:") - 1) == 0
+           || strncmp(tag, "device_key.auth:", sizeof("device_key.auth:") - 1) == 0
+           || strncmp(tag, "device_key.attest:", sizeof("device_key.attest:") - 1) == 0;
 }
 
-static size_t normalize_record(char record[DIAGNOSTIC_LOG_RECORD_BYTES],
-                               int formatted_len, bool *truncated) {
-    if (truncated) *truncated = false;
-    if (formatted_len <= 0) return 0;
-
-    size_t len = (size_t)formatted_len;
-    bool was_truncated = len >= DIAGNOSTIC_LOG_RECORD_BYTES;
-    if (was_truncated) len = DIAGNOSTIC_LOG_RECORD_BYTES - 1;
-
-    while (len > 0 && (record[len - 1] == '\n' || record[len - 1] == '\r')) {
-        len--;
+// How much of the line a record keeps: what a DIAGNOSTIC_LOG_RECORD_BYTES
+// buffer holds, less trailing line ends, and room for the truncation marker
+// and the record's own newline when the line was cut.
+static size_t record_length(const char *text, size_t len, size_t full,
+                            bool *truncated) {
+    size_t n = len < DIAGNOSTIC_LOG_RECORD_BYTES - 1
+                   ? len : DIAGNOSTIC_LOG_RECORD_BYTES - 1;
+    bool cut = full > n;
+    while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    if (n > DIAGNOSTIC_LOG_RECORD_BYTES - 2) {
+        n = DIAGNOSTIC_LOG_RECORD_BYTES - 2;
+        cut = true;
     }
-    if (len > DIAGNOSTIC_LOG_RECORD_BYTES - 2) {
-        len = DIAGNOSTIC_LOG_RECORD_BYTES - 2;
-        was_truncated = true;
+    if (cut) {
+        const size_t max_prefix = DIAGNOSTIC_LOG_RECORD_BYTES
+                                  - (sizeof(DIAGNOSTIC_LOG_TRUNCATION_MARKER) - 1) - 2;
+        if (n > max_prefix) n = max_prefix;
     }
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)record[i];
-        if (c == '\r' || c == '\n') {
-            record[i] = ' ';
-        } else if ((c < 0x20 && c != '\t') || c == 0x7f) {
-            record[i] = '.';
-        }
-    }
-
-    if (was_truncated) {
-        static const char marker[] = DIAGNOSTIC_LOG_TRUNCATION_MARKER;
-        const size_t marker_len = sizeof(marker) - 1;
-        const size_t max_prefix = DIAGNOSTIC_LOG_RECORD_BYTES - marker_len - 2;
-        if (len > max_prefix) len = max_prefix;
-        memcpy(record + len, marker, marker_len);
-        len += marker_len;
-    }
-    record[len++] = '\n';
-    record[len] = '\0';
-    if (truncated) *truncated = was_truncated;
-    return len;
+    *truncated = cut;
+    return n;
 }
 
 static void evict_oldest_record_locked(void) {
@@ -102,56 +90,64 @@ static void evict_oldest_record_locked(void) {
     s_overwritten_lines++;
 }
 
-static void append_record_locked(const char *record, size_t len) {
-    if (!record || len == 0 || len > DIAGNOSTIC_LOG_CAPACITY_BYTES) return;
-    while (DIAGNOSTIC_LOG_CAPACITY_BYTES - s_len < len) {
+// Writes n bytes at the ring's tail; with clean, line ends become spaces and
+// other control bytes dots, so a record is one printable line.
+static void put_locked(const char *src, size_t n, bool clean) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (clean && (c == '\r' || c == '\n')) {
+            c = ' ';
+        } else if (clean && ((c < 0x20 && c != '\t') || c == 0x7f)) {
+            c = '.';
+        }
+        s_ring[(s_head + s_len) % DIAGNOSTIC_LOG_CAPACITY_BYTES] = (char)c;
+        s_len++;
+    }
+}
+
+static void append_record_locked(const char *text, size_t n, bool truncated) {
+    static const char marker[] = DIAGNOSTIC_LOG_TRUNCATION_MARKER;
+    size_t total = n + (truncated ? sizeof(marker) - 1 : 0) + 1;
+    while (DIAGNOSTIC_LOG_CAPACITY_BYTES - s_len < total) {
         evict_oldest_record_locked();
     }
-
-    size_t tail = (s_head + s_len) % DIAGNOSTIC_LOG_CAPACITY_BYTES;
-    size_t first = DIAGNOSTIC_LOG_CAPACITY_BYTES - tail;
-    if (first > len) first = len;
-    memcpy(s_ring + tail, record, first);
-    if (first < len) memcpy(s_ring, record + first, len - first);
-    s_len += len;
+    put_locked(text, n, true);
+    if (truncated) put_locked(marker, sizeof(marker) - 1, false);
+    put_locked("\n", 1, false);
 }
 
-static int diagnostic_log_vprintf(const char *format, va_list args) {
-    uint_fast32_t generation = atomic_load_explicit(
-        &s_generation, memory_order_acquire);
-    va_list output_args;
-    va_list capture_args;
-    va_copy(output_args, args);
-    va_copy(capture_args, args);
+// The line's capture generation, taken as the line comes in (before it waits
+// for the log tee's lock): a setup reset can clear the ring while it waits.
+static bool line_wanted(uint32_t *token) {
+    *token = (uint32_t)atomic_load_explicit(&s_generation, memory_order_acquire);
+    return true;
+}
 
-    vprintf_like_t output = atomic_load_explicit(
-        &s_previous_vprintf, memory_order_acquire);
-    if (!output) output = vprintf;
-    int output_result = output(format, output_args);
-    va_end(output_args);
-
-    char record[DIAGNOSTIC_LOG_RECORD_BYTES];
-    int formatted_len = vsnprintf(record, sizeof(record), format, capture_args);
-    va_end(capture_args);
-    bool line_truncated = false;
-    size_t record_len = normalize_record(
-        record, formatted_len, &line_truncated);
-    if (record_len == 0 || !should_capture_record(record)) return output_result;
-
-    if (!s_lock || xSemaphoreTake(s_lock, 0) != pdTRUE) {
+// A log line from the log tee (log_tee.h): formatted once, off the logging
+// task's stack. Only a line that began in the current capture generation is
+// kept, so nothing logged before a reset lands after it.
+static void capture_line(const char *text, size_t len, size_t full,
+                         uint32_t generation) {
+    if (!should_capture_record(text)) return;
+    bool truncated = false;
+    size_t n = record_length(text, len, full, &truncated);
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
         atomic_fetch_add_explicit(
             &s_dropped_lines, 1, memory_order_relaxed);
-        return output_result;
+        return;
     }
-    // A callback can be delayed in the console sink while setup is reset.
-    // Only append records that began in the current capture generation.
-    if (generation == atomic_load_explicit(&s_generation, memory_order_relaxed)) {
-        if (line_truncated) s_truncated_lines++;
-        append_record_locked(record, record_len);
+    if (generation == (uint32_t)atomic_load_explicit(&s_generation, memory_order_relaxed)) {
+        if (truncated) s_truncated_lines++;
+        append_record_locked(text, n, truncated);
     }
     xSemaphoreGive(s_lock);
-    return output_result;
 }
+
+static const log_tee_sink_t s_sink = {
+    .line_bytes = DIAGNOSTIC_LOG_RECORD_BYTES,
+    .wanted = line_wanted,
+    .line = capture_line,
+};
 
 bool diagnostic_log_init(void) {
     if (atomic_load_explicit(&s_installed, memory_order_acquire)) return true;
@@ -178,17 +174,17 @@ bool diagnostic_log_init(void) {
     s_len = 0;
     s_overwritten_lines = 0;
     s_truncated_lines = 0;
+    s_missed_base = log_tee_missed();
     s_lock = lock;
     atomic_store_explicit(&s_dropped_lines, 0, memory_order_relaxed);
 
-    // Keep a valid fallback during the atomic sink swap in case another task
-    // logs before esp_log_set_vprintf() returns the previous sink.
-    atomic_store_explicit(
-        &s_previous_vprintf, vprintf, memory_order_release);
-    vprintf_like_t previous = esp_log_set_vprintf(diagnostic_log_vprintf);
-    if (previous) {
-        atomic_store_explicit(
-            &s_previous_vprintf, previous, memory_order_release);
+    if (!log_tee_add(&s_sink)) {
+        s_ring = NULL;
+        s_lock = NULL;
+        vSemaphoreDelete(lock);
+        free(ring);
+        atomic_flag_clear_explicit(&s_initializing, memory_order_release);
+        return false;
     }
     atomic_store_explicit(&s_installed, true, memory_order_release);
     atomic_flag_clear_explicit(&s_initializing, memory_order_release);
@@ -205,6 +201,7 @@ void diagnostic_log_clear(void) {
     s_len = 0;
     s_overwritten_lines = 0;
     s_truncated_lines = 0;
+    s_missed_base = log_tee_missed();
     atomic_store_explicit(&s_dropped_lines, 0, memory_order_relaxed);
     xSemaphoreGive(s_lock);
 }
@@ -236,8 +233,11 @@ bool diagnostic_log_snapshot(diagnostic_log_snapshot_t *snapshot) {
     snapshot->data = copy;
     snapshot->len = s_len;
     snapshot->overwritten_lines = s_overwritten_lines;
+    // Lines the tee couldn't hand out (log_tee_missed) count too: some were
+    // probably not support-log lines, but none can be ruled out.
     snapshot->dropped_lines = (uint32_t)atomic_load_explicit(
-        &s_dropped_lines, memory_order_relaxed);
+        &s_dropped_lines, memory_order_relaxed)
+                              + (log_tee_missed() - s_missed_base);
     snapshot->truncated_lines = s_truncated_lines;
     snapshot->truncated = snapshot->overwritten_lines > 0
                           || snapshot->dropped_lines > 0

@@ -14,8 +14,11 @@ from pathlib import Path
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / 'components/muse/boards'
@@ -45,6 +48,7 @@ FAKES = {
     'esp_log.h': '#pragma once\n#define ESP_LOG_NONE 0\nvoid esp_log_level_set(const char *tag, int level);\n#include <stdio.h>\n#define ESP_LOGE(tag,...) ((void)(tag), (void)fprintf(stderr,__VA_ARGS__))\n#define ESP_LOGW ESP_LOGE\n#define ESP_LOGI ESP_LOGE\n',
     'esp_timer.h': '#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
     'freertos/FreeRTOS.h': FREERTOS,
+    'freertos/semphr.h': 'typedef void *SemaphoreHandle_t;\n#define xSemaphoreCreateMutex() ((void *)1)\n#define xSemaphoreTake(m,t) ((void)(m))\n#define xSemaphoreGive(m) ((void)(m))\n',
     'freertos/task.h': '#include "FreeRTOS.h"\n',
     'freertos/idf_additions.h': '#include "FreeRTOS.h"\n',
     'driver/i2c_master.h': '''#pragma once
@@ -121,6 +125,9 @@ HARNESS = r'''
 static struct bmi2_dev vendor;
 static int creates, deletes, tasks, descriptors, pushes, resets, delete_failures;
 static bool enabled[33], aps, fail_create, fail_config, fail_suspend;
+static struct bmi2_sens_data sensor_data = {
+    .acc = {4096, 8192, 12288}, .status = BMI2_DRDY_ACC | BMI2_DRDY_GYR,
+};
 static uint32_t step_count=100;
 static int64_t clock_us=1000000;
 int64_t esp_timer_get_time(void) { return clock_us; }
@@ -173,7 +180,7 @@ int8_t bmi270_set_sensor_config(struct bmi2_sens_config *c,uint8_t n,bmi270_hand
     return fail_config ? BMI2_E_COM_FAIL : BMI2_OK;
 }
 int8_t bmi2_get_sensor_data(struct bmi2_sens_data *out,bmi270_handle_t d) {
-    assert(d->valid); *out=(struct bmi2_sens_data){.acc={4096,8192,12288},.gyr={0,0,0},.status=0xC0}; return BMI2_OK;
+    assert(d->valid); *out=sensor_data; return BMI2_OK;
 }
 int8_t bmi270_get_feature_data(struct bmi2_feat_sensor_data *out,uint8_t n,bmi270_handle_t d) {
     assert(d->valid && n==1 && out->type==BMI2_STEP_COUNTER); out->sens_data.step_counter_output=step_count; return BMI2_OK;
@@ -181,7 +188,7 @@ int8_t bmi270_get_feature_data(struct bmi2_feat_sensor_data *out,uint8_t n,bmi27
 int main(int argc,char **argv) {
     assert(argc==2); int mode=atoi(argv[1]);
     const bmi270_device_cfg_t cfg={.bus=(void *)1,.addr=0x68,.axis={1,0,2},.sign={1,-1,1}};
-    assert(bmi270_device_register(&cfg)); assert(descriptors==3 && !creates && !tasks);
+    assert(bmi270_device_register(&cfg)); assert(descriptors==4 && !creates && !tasks);
     assert(!imu_start(&s_devs[DEV_ACCEL],50)); assert(tasks==1 && !creates);
     fail_create=mode==1 || mode==4; fail_config=mode==2; fail_suspend=mode==3;
     delete_failures=mode==4 ? 2 : 0;
@@ -205,6 +212,104 @@ int main(int argc,char **argv) {
     assert(!imu_start(&s_devs[DEV_GYRO],20)); apply(&s.want);
     assert(creates==1 && !aps && enabled[BMI2_GYRO] && !enabled[BMI2_ACCEL]);
     imu_stop(&s_devs[DEV_GYRO]); apply(&s.want); assert(aps && !enabled[BMI2_GYRO]);
+    /* Cache a left tilt, close accel, and open orientation while it is still fresh. */
+    const capability_t *orientation = &s_devs[DEV_ORIENTATION];
+    assert(!imu_start(&s_devs[DEV_ACCEL], 0)); apply(&s.want);
+    sensor_data.acc = (struct bmi2_sens_axes_data){0, 4096, 0};
+    sample(clock_us);
+    imu_stop(&s_devs[DEV_ACCEL]); apply(&s.want);
+    assert(!imu_start(orientation, 100)); apply(&s.want);
+    int before = pushes;
+    float angles[7];
+    sensor_data.status = BMI2_DRDY_GYR;
+    clock_us += 10000;
+    sample(clock_us);
+    assert(imu_read(orientation, angles) < 0 && pushes == before);
+    /* Accel and gyro may become ready in different polls. */
+    sensor_data.acc = (struct bmi2_sens_axes_data){-4096, 0, 0};
+    sensor_data.status = BMI2_DRDY_ACC;
+    clock_us += 10000;
+    sample(clock_us);
+    assert(imu_read(orientation, angles) < 0 && pushes == before);
+    sensor_data.status = BMI2_DRDY_GYR;
+    clock_us += 10000;
+    sample(clock_us);
+    assert(imu_read(orientation, angles) == 7 && pushes == before + 1);
+    assert(fabsf(angles[0]) < 0.1f);
+
+    /* Missing motion can invert the unit without a gyro sample. Wait for
+     * usable gravity and recover even when it is opposite the old estimate. */
+    before = pushes;
+    sensor_data.acc = (struct bmi2_sens_axes_data){0, 0, 0};
+    sensor_data.status = BMI2_DRDY_ACC | BMI2_DRDY_GYR;
+    clock_us += 300000;
+    sample(clock_us);
+    assert(imu_read(orientation, angles) < 0 && pushes == before);
+    sensor_data.acc = (struct bmi2_sens_axes_data){4096, 0, 0};
+    clock_us += 10000;
+    sample(clock_us);
+    assert(imu_read(orientation, angles) == 7 && pushes == before + 1);
+    assert(fabsf(fabsf(angles[0]) - 180.0f) < 0.1f);
+    /* A close/reopen before the worker applies the new epoch. */
+    imu_stop(orientation);
+    assert(!imu_start(orientation, 100));
+    before = pushes;
+    clock_us += 10000;
+    sample(clock_us);
+    assert(pushes == before && imu_read(orientation, angles) < 0);
+    apply(&s.want);
+    clock_us += 10000;
+    sample(clock_us);
+    assert(pushes == before + 1 && imu_read(orientation, angles) == 7);
+    imu_stop(orientation); apply(&s.want);
+
+    assert(!imu_start(&s_devs[DEV_ORIENTATION],25)); apply(&s.want);
+    assert(enabled[BMI2_ACCEL] && enabled[BMI2_GYRO]);
+    float up[]={0,1,0}, spin[]={0,90,0}, zero[]={0,0,0};
+    assert(attitude(clock_us,up,zero,angles));
+    for(int i=0;i<100;i++){clock_us+=10000;assert(attitude(clock_us,up,spin,angles));}
+    assert(fabsf(angles[2]-90)<0.1f && fabsf(angles[0])<0.1f && fabsf(angles[1])<0.1f);
+    s.fusion_us=0;
+    float left[]={1,0,0};
+    assert(attitude(clock_us,left,zero,angles) && fabsf(angles[0]-90)<0.1f);
+    s.fusion_us=0;
+    float tilted[]={0,0.8660254f,-0.5f};
+    assert(attitude(clock_us,tilted,zero,angles) && fabsf(angles[1]-30)<0.1f);
+    /* A flip the gyro missed: opposite gravity re-seeds, and yaw starts over. */
+    s.fusion_us=0;
+    assert(attitude(clock_us, up, zero, angles));
+    clock_us += 10000;
+    float down_g[]={0,-1,0};
+    assert(attitude(clock_us, down_g, zero, angles));
+    assert(fabsf(fabsf(angles[0]) - 180.f) < 0.1f && fabsf(angles[2]) < 0.1f);
+    /* A constant gyro offset while gravity stays valid is learned as bias.
+     * Screen +X is the pitch axis, so the tilt returns to level instead of
+     * sitting against the proportional term. */
+    s.fusion_us = 0;
+    memset(s.bias, 0, sizeof(s.bias));
+    assert(attitude(clock_us, up, zero, angles));
+    float offset[] = {5.f, 0.f, 0.f};
+    for (int i = 0; i < 2000; i++) {
+        clock_us += 10000;
+        assert(attitude(clock_us, up, offset, angles));
+    }
+    assert(fabsf(angles[0]) < 0.1f && fabsf(angles[1]) < 0.1f && fabsf(angles[2]) < 0.1f);
+    assert(fabsf(s.bias[0] + 5.f * 0.01745329252f) < 0.01f);
+    /* A fast disagreement is a slew, not a bias. It must not stick after the gyro stops. */
+    s.fusion_us = 0;
+    memset(s.bias, 0, sizeof(s.bias));
+    assert(attitude(clock_us, up, zero, angles));
+    float slew[] = {40.f, 0.f, 0.f};
+    for (int i = 0; i < 200; i++) {
+        clock_us += 10000;
+        assert(attitude(clock_us, up, slew, angles));
+    }
+    for (int i = 0; i < 200; i++) {
+        clock_us += 10000;
+        assert(attitude(clock_us, up, zero, angles));
+    }
+    assert(fabsf(angles[1]) < 1.f && fabsf(s.bias[0]) < 0.02f);
+    imu_stop(&s_devs[DEV_ORIENTATION]); apply(&s.want); assert(aps);
     return 0;
 }
 '''
@@ -221,7 +326,7 @@ class Bmi270AdapterTest(unittest.TestCase):
             (root / 'harness.c').write_text(HARNESS)
             binary = root / 'harness'
             command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-                       '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                       '-Wno-unused-parameter', *sanitizer_flags(),
                        '-I', str(root), '-I', str(BOARD), '-I', str(ROOT / 'components/capabilities_registry/include'),
                        str(root / 'harness.c'), str(BOARD / 'imu_events.c'), '-lm', '-o', str(binary)]
             compiled = subprocess.run(command, capture_output=True, text=True)

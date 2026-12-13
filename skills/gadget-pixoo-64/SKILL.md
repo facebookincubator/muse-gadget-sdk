@@ -89,7 +89,7 @@ Draw text over a frame you have pushed:
 
 ## Sources
 
-- Official Divoom local API documentation:
+- Divoom's local API documentation:
   http://doc.divoom-gz.com/web/#/12?page_id=196
-- Community command references are linked from the official doc index above;
-  prefer the official docs when they disagree.
+- Community command references are linked from Divoom's doc index above;
+  prefer Divoom's docs when they disagree.

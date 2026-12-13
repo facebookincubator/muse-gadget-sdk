@@ -23,9 +23,14 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +50,7 @@ class MarkdownCaptionTest(unittest.TestCase):
             [
                 *cc, "-include", str(ROOT / "tests" / "host_compat.h"),
                 "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                *sanitizer_flags(),
                 "-I", str(ROOT / "components" / "muse"),
                 str(ROOT / "tests" / "muse_serial_chat_harness.c"),
                 str(ROOT / "components" / "muse" / "muse_chat_text.c"),
@@ -62,7 +67,7 @@ class MarkdownCaptionTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def run_harness(self, mode: str, text: str, *args: str) -> str:
-        proc = subprocess.run(
+        proc = run_child(
             [str(self.binary), mode, *args], input=text.encode(), capture_output=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr.decode())

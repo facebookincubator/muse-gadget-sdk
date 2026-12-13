@@ -63,6 +63,75 @@ def render(binary: Path, scenario: Path, output: Path) -> tuple[str, subprocess.
     return hashlib.sha256(pixels).hexdigest(), proc
 
 
+def lit(pixels: bytes, x0: int, y0: int, x1: int, y1: int) -> int:
+    """Pixels brighter than black inside the box."""
+    n = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            i = (y * WIDTH + x) * 3
+            if max(pixels[i : i + 3]) > 24:
+                n += 1
+    return n
+
+
+def check_turn_dot(binary: Path, tmp: Path) -> None:
+    """On a screen without Muse a turn's thinking shows a breathing
+    #E07BFF dot and responding a #6FF0BF one, top center inside the ring
+    (412 px: ring 9, gap 4, radius 7: center (206, 20)); nothing where
+    Muse shows it (the home)."""
+    cx, cy, r = WIDTH // 2, 20, 7
+    box = (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2)
+    base = "wifi=connected\nble=connected\npaired=true\nbattery=72\nclock=10:09\n"
+
+    def shot(name: str, extra: str) -> bytes:
+        path = tmp / f"dot_{name}.txt"
+        path.write_text(base + extra + "advance=900\n")
+        render(binary, path, tmp / f"dot_{name}.ppm")
+        return read_ppm(tmp / f"dot_{name}.ppm")
+
+    def center(pixels: bytes) -> tuple[int, int, int]:
+        i = (cy * WIDTH + cx) * 3
+        return pixels[i], pixels[i + 1], pixels[i + 2]
+
+    def like(rgb: tuple[int, int, int], want: int) -> bool:
+        """rgb is want, faded toward black (the breath at any step over black)."""
+        w = ((want >> 16) & 255, (want >> 8) & 255, want & 255)
+        k = max(rgb) / max(w)
+        return k >= 0.45 and all(abs(rgb[i] - w[i] * k) <= 16 for i in range(3))
+
+    thinking = shot("thinking", "face=thinking\npage=settings\n")
+    assert like(center(thinking), 0xE07BFF), f"settings: thinking dot {center(thinking)}"
+    speaking = shot("speaking", "face=speaking\npage=settings\n")
+    assert like(center(speaking), 0x6FF0BF), f"settings: responding dot {center(speaking)}"
+    for face in ("thinking", "speaking"):
+        assert lit(shot(f"home_{face}", f"face={face}\n"), *box) == 0, f"home: Muse shows {face}, no dot"
+
+
+def check_wg1200_board(binary: Path, tmp: Path) -> None:
+    """MUSE_SIM_BOARD=wg1200 renders the WeatherXM WG1200's 480 x 480 square
+    panel: the home is drawn, and the same twice."""
+    side = 480
+    scenario = tmp / "wg1200.txt"
+    scenario.write_text("face=idle\nwifi=connected\nble=connected\npaired=true\nbattery=72\nclock=10:09\nadvance=900\n")
+    env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy", "MUSE_SIM_BOARD": "wg1200"}
+    header = f"P6\n{side} {side}\n255\n".encode()
+    shots = []
+    for n in (1, 2):
+        output = tmp / f"wg1200-{n}.ppm"
+        proc = subprocess.run(
+            [str(binary), "--headless", "--scenario", str(scenario), "--run-ms", "200", "--screenshot", str(output)],
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        assert proc.returncode == 0, f"wg1200:\n{proc.stdout}\n{proc.stderr}"
+        raw = output.read_bytes()
+        assert raw.startswith(header), "wg1200: not a 480 x 480 screenshot"
+        pixels = raw[len(header):]
+        assert len(pixels) == side * side * 3, "wg1200: truncated framebuffer"
+        assert len(set(pixels)) > 8, "wg1200: framebuffer has too few colours"
+        shots.append(pixels)
+    assert shots[0] == shots[1], "wg1200: framebuffer is not deterministic"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
@@ -81,6 +150,9 @@ def main() -> None:
             hashes[scenario.stem] = first
 
         assert len(set(hashes.values())) == len(hashes), f"scenarios rendered identically: {hashes}"
+
+        check_turn_dot(binary, tmp_path)
+        check_wg1200_board(binary, tmp_path)
 
         # Showing shutdown must not lock subsequent preview state selections.
         after_off = tmp_path / "after-off.txt"

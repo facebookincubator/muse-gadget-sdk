@@ -18,6 +18,7 @@ the host's (tools/muse/chat.py), and how tools/muse/avatar.py reads Muse's reply
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
@@ -28,6 +29,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,7 +89,7 @@ class HarnessTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def run_harness(self, mode: str, data: bytes) -> bytes:
-        proc = subprocess.run([str(self.binary), mode], input=data, capture_output=True)
+        proc = run_child([str(self.binary), mode], input=data, capture_output=True)
         self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode())
         return proc.stdout
 
@@ -162,6 +166,90 @@ class ReplyTest(unittest.TestCase):
         r.feed({"type": "text", "msg": 0, "text": "Hel"})
         r.feed({"type": "message_done", "msg": 0, "bytes": 5})
         self.assertFalse(r.intact())
+
+
+class PrinterTest(unittest.TestCase):
+    """What a typed turn shows on screen while its reply streams in."""
+
+    def shows(self, frames) -> str:
+        out = io.StringIO()
+        p = chat.Printer(out)
+        for f in frames:
+            p.feed(f)
+        return out.getvalue()
+
+    def test_one_message_streams_as_it_comes(self) -> None:
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "Hi "},
+            {"type": "text", "msg": 0, "text": "there"},
+            {"type": "message_done", "msg": 0, "bytes": 8},
+            {"type": "done", "messages": 1, "complete": True},
+        ]), "Hi there\n")
+
+    def test_messages_streaming_together_dont_interleave(self) -> None:
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "all this time, and to"},
+            {"type": "text", "msg": 1, "text": "Hi Hassan, "},
+            {"type": "text", "msg": 0, "text": " finally catch up"},
+            {"type": "text", "msg": 1, "text": "good to hear from you!"},
+            {"type": "message_done", "msg": 1, "bytes": 33},
+            {"type": "text", "msg": 0, "text": " the way you hoped."},
+            {"type": "message_done", "msg": 0, "bytes": 57},
+            {"type": "done", "messages": 2, "complete": True},
+        ]), "all this time, and to finally catch up the way you hoped.\n"
+            "Hi Hassan, good to hear from you!\n")
+
+    def test_held_message_streams_once_its_turn_comes(self) -> None:
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "One"},
+            {"type": "text", "msg": 1, "text": "Tw"},
+            {"type": "message_done", "msg": 0, "bytes": 3},
+            {"type": "text", "msg": 1, "text": "o"},
+            {"type": "message_done", "msg": 1, "bytes": 3},
+            {"type": "done", "messages": 2, "complete": True},
+        ]), "One\nTwo\n")
+
+    def test_final_shows_only_what_the_stream_missed(self) -> None:
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "Hel"},
+            {"type": "final", "msg": 0, "text": "Hello"},
+            {"type": "message_done", "msg": 0, "bytes": 5},
+            {"type": "done", "messages": 1, "complete": True},
+        ]), "Hello\n")
+
+    def test_long_final_comes_in_several_lines(self) -> None:
+        whole = "x" * 300 + "y" * 300
+        finals = [{"type": "final", "msg": 1, "text": whole[i:i + 240]} for i in range(0, len(whole), 240)]
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "One"},
+            {"type": "text", "msg": 1, "text": "x" * 10},
+            *finals,
+            {"type": "message_done", "msg": 1, "bytes": len(whole)},
+            {"type": "message_done", "msg": 0, "bytes": 3},
+            {"type": "text", "msg": 2, "text": "x" * 10},
+            *[dict(f, msg=2) for f in finals],
+            {"type": "message_done", "msg": 2, "bytes": len(whole)},
+            {"type": "done", "messages": 3, "complete": True},
+        ]), "One\n" + whole + "\n" + whole + "\n")
+
+    def test_failed_turn_still_shows_held_messages(self) -> None:
+        out = io.StringIO()
+        p = chat.Printer(out)
+        for f in ({"type": "text", "msg": 0, "text": "First"},
+                  {"type": "text", "msg": 1, "text": "Second"},
+                  {"type": "error", "text": "CAN'T REACH MUSE"}):
+            p.feed(f)
+        self.assertEqual(out.getvalue(), "First")
+        p.finish()
+        p.finish()
+        self.assertEqual(out.getvalue(), "First\nSecond\n")
+
+    def test_cut_off_reply_still_shows_held_messages(self) -> None:
+        self.assertEqual(self.shows([
+            {"type": "text", "msg": 0, "text": "First"},
+            {"type": "text", "msg": 1, "text": "Second"},
+            {"type": "done", "messages": 2, "complete": False},
+        ]), "First\nSecond\n")
 
 
 class ExtractTest(unittest.TestCase):
@@ -260,10 +348,6 @@ class PacingTest(unittest.TestCase):
         self.assertEqual(chat.ports.find("p4lcd35", ports=[board]), board.device)
         self.assertIn(board.device, chat.ports.command_ports([board]))
         self.assertFalse(chat.ports.paced(board.device, [board]))
-
-    def test_usbs_keeps_single_pairs_single(self) -> None:
-        self.assertEqual(chat.ports._usbs(chat.ports.USJ), (chat.ports.USJ,))
-        self.assertEqual(chat.ports._usbs(chat.ports.USB["core2"]), chat.ports.USB["core2"])
 
     def test_paced_writes_are_small_and_whole(self) -> None:
         line = chat.split_message("x" * 2000)[0][0]

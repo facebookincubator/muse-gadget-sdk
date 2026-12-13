@@ -343,6 +343,7 @@ void muse_vc_reply_gate_init(muse_vc_reply_gate_t *g);
 void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g);
 /* What to do with an audio event's PCM. HOLD: keep it until the wait ends:
  * then it plays if muse_vc_reply_gate_playing, else it's dropped. */
+bool muse_vc_hands_free_audio(muse_vc_reply_gate_t *g, muse_vc_span_t id, bool audible);
 muse_vc_gate_verdict_t muse_vc_reply_gate_audio(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);
 /* Speech start, turn start, input suppression, response.created. */
 void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);
@@ -484,8 +485,11 @@ uint32_t muse_vc_call_lost(muse_vc_call_t *c, int64_t now_us);
 /* Deadlines, and the next step of an ending call. */
 uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
 
-/* The admission record line (newline-terminated). device_id may be empty. */
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, char *out, size_t cap);
+/* The admission record line (newline-terminated). device_id may be empty. It
+ * names no device class: the wearable one drops speech Muse takes as not
+ * addressed to it, such as a call's opening sentences (#344). Without a
+ * screen it adds "screen":false; with one it leaves the key out. */
+bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
 /* The capability offer that follows the admission record: the gadget ends the
  * call on a session_control stop (it drains playback, then sends end-call), so
  * Muse may end a call that way when the caller says goodbye, instead of a

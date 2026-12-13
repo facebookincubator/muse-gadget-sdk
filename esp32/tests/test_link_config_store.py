@@ -48,6 +48,8 @@ class LinkConfigStoreHarnessTest(unittest.TestCase):
                     str(ROOT / "main"),
                     str(ROOT / "tests" / "link_config_store_harness.c"),
                     str(ROOT / "main" / "config_store.c"),
+                    str(ROOT / "main" / "device_key.c"),
+                    str(ROOT / "tests" / "link_fakes" / "cJSON.c"),
                     "-o",
                     str(binary),
                 ],

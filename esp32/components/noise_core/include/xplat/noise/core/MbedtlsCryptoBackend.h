@@ -47,6 +47,11 @@ class MbedtlsCryptoBackend final : public CryptoBackend {
       ConstByteSpan suffix,
       ByteSpan digest32) noexcept override;
 
+  Status HmacSha256(
+      ConstByteSpan key,
+      Span<const ConstByteSpan> inputs,
+      ByteSpan digest32) noexcept override;
+
   Status HkdfSha256(
       ConstByteSpan salt,
       ConstByteSpan ikm,

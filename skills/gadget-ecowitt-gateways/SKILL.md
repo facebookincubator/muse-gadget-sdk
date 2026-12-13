@@ -69,5 +69,5 @@ A station with both a tipping-bucket gauge and a piezo sensor reports both `rain
 
 ## Sources
 
-- [Ecowitt Official Integration for Home Assistant](https://github.com/Ecowitt/ha-ecowitt-iot): local HTTP API and supported models
+- [Ecowitt's Home Assistant integration](https://github.com/Ecowitt/ha-ecowitt-iot): local HTTP API and supported models
 - [wittiot](https://pypi.org/project/wittiot/), the library it uses: endpoint names and field ids

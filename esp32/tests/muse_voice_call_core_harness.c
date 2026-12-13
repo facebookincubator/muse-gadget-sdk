@@ -270,11 +270,11 @@ static int mode_time(void)
 
 static muse_vc_turns_t s_turns;
 
-/* admission CALL_ID DEVICE_ID GREETING, endcall CALL_ID THREAD WALL_MS ELAPSED_MS */
-static int mode_admission(const char *id, const char *dev, int greeting)
+/* admission CALL_ID DEVICE_ID GREETING SCREEN, endcall CALL_ID THREAD WALL_MS ELAPSED_MS */
+static int mode_admission(const char *id, const char *dev, int greeting, int screen)
 {
     char out[MUSE_VC_ADMISSION_MAX];
-    if (!muse_vc_admission(id, dev, greeting, out, sizeof(out))) {
+    if (!muse_vc_admission(id, dev, greeting, screen, out, sizeof(out))) {
         printf("!toolong\n");
         return 0;
     }
@@ -817,7 +817,7 @@ int main(int argc, char **argv)
     if (!strcmp(m, "resample") && argc == 5) return mode_resample(atoi(argv[2]), atoi(argv[3]), (size_t)atol(argv[4]));
     if (!strcmp(m, "down") && argc == 4) return mode_down((unsigned)atoi(argv[2]), argv[3]);
     if (!strcmp(m, "time")) return mode_time();
-    if (!strcmp(m, "admission") && argc == 5) return mode_admission(argv[2], argv[3], atoi(argv[4]));
+    if (!strcmp(m, "admission") && argc == 6) return mode_admission(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]));
     if (!strcmp(m, "endcall") && argc == 6) return mode_endcall(argv[2], argv[3], atoll(argv[4]), atoll(argv[5]));
     if (!strcmp(m, "unit")) {
         unit_lifecycle();

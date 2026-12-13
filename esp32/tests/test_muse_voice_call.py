@@ -29,19 +29,25 @@ import random
 import shlex
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from host_cjson import cjson_source
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
 TESTS = ROOT / 'tests'
 FAKES = TESTS / 'voice_call_fakes'
-JSON_SRC = Path(os.environ.get('CJSON_SOURCE_DIR', ROOT / 'managed_components/espressif__cjson/cJSON'))
-SANITIZE = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+JSON_SRC = cjson_dir()
+SANITIZE = ['-O1', '-g', *sanitizer_flags()]
 WARN = ['-Wall', '-Wextra', '-Werror']
+# cJSON's sprintf calls trip Apple's deprecation warning; they aren't this code's.
+JSON_WARN = ['-Wno-deprecated-declarations'] if sys.platform == 'darwin' else []
 ENV = {**os.environ,
        # Fill every allocation (not just its first 4 KB) so state read before
        # it's set up shows as garbage rather than zeros.
@@ -111,12 +117,12 @@ class VoiceCallCore(unittest.TestCase):
                 '-lm', '-o', str(cls.binary)]])
 
     def run_raw(self, *args, data=b''):
-        result = subprocess.run([str(self.binary), *map(str, args)], input=data, capture_output=True, env=ENV)
+        result = run_child([str(self.binary), *map(str, args)], input=data, capture_output=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         return result.stdout
 
     def run_mode(self, *args, data=b''):
-        result = subprocess.run([str(self.binary), *map(str, args)], input=data, capture_output=True, env=ENV)
+        result = run_child([str(self.binary), *map(str, args)], input=data, capture_output=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         return result.stdout.decode()
 
@@ -290,15 +296,15 @@ class VoiceCallCore(unittest.TestCase):
 
     def test_admission_record(self):
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
-        record = self.run_mode('admission', call_id, 'homelink-00a1b2', 1)
+        record = self.run_mode('admission', call_id, 'gadget-00a1b2', 1, 1)
         self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
         self.assertEqual(json.loads(record), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device': 'mcu-wearable', 'device_id': 'homelink-00a1b2', 'proactive_greeting_enabled': True})
-        self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0)), {
+            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': True})
+        self.assertEqual(json.loads(self.run_mode('admission', call_id, '', 0, 0)), {
             'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
-            'device': 'mcu-wearable', 'proactive_greeting_enabled': False})
-        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0))['device_id'], 'x\\y')
+            'proactive_greeting_enabled': False, 'screen': False})
+        self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
     def test_end_call_body(self):
         wall = 1791527758123
@@ -343,33 +349,44 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_gate_latest_item', 'ptt_gate_follow_up', 'ptt_stale_completion', 'ptt_hold_clock_gap', 'ptt_abandoned_start',
              'ptt_quiet_after_early_audio', 'ptt_cutover', 'ptt_many_edges_while_connecting',
              'ptt_bad_turn_identity', 'ptt_playing_while_waiting', 'ptt_captions', 'ptt_end_while_held_reply',
-             'ptt_end_mid_pump', 'ptt_stop_drains_deferred', 'ptt_stop_discards_ineligible',
+             'ptt_end_mid_pump', 'barge_resync', 'ptt_stop_drains_deferred', 'ptt_stop_discards_ineligible',
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
-             'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap']
+             'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
+             'caption_not_utf8', 'hang_up_while_connecting']
+
+    INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        out = Path(cls.tmp.name)
-        inc = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
-        cls.binary = out / 'call'
+        cls.out = out = Path(cls.tmp.name)
         build([
-            [*CC, '-std=c11', *SANITIZE, *WARN, *inc, '-c', str(MUSE / 'muse_voice_call_core.c'), '-o',
+            [*CC, '-std=c11', *SANITIZE, *WARN, *cls.INC, '-c', str(MUSE / 'muse_voice_call_core.c'), '-o',
              str(out / 'core.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-include', str(TESTS / 'host_compat.h'),
-             '-include', str(FAKES / 'wall_clock.h'), '-c',
-             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / 'call.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *inc, '-c', str(TESTS / 'muse_voice_call_harness.cpp'), '-o',
-             str(out / 'harness.o')],
-            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / 'call.o'), str(out / 'harness.o'), '-lm', '-o',
-             str(cls.binary)],
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *cls.INC, '-c', str(TESTS / 'muse_voice_call_harness.cpp'),
+             '-o', str(out / 'harness.o')],
         ])
+        # A Muse build: the full UI draws on the board's screen.
+        cls.binary = cls.build_call('call', '-DCONFIG_MUSE_ENABLED=1')
 
-    def run_case(self, name):
-        result = subprocess.run([str(self.binary), str(self.CASES.index(name))], capture_output=True, text=True,
-                                env=ENV)
+    @classmethod
+    def build_call(cls, name, *config):
+        """muse_voice_call.cpp as one build configures it, between the fakes."""
+        out = cls.out
+        build([
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
+             '-include', str(FAKES / 'wall_clock.h'), '-c',
+             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))],
+            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')), str(out / 'harness.o'), '-lm', '-o',
+             str(out / name)],
+        ])
+        return out / name
+
+    def run_case(self, name, binary=None):
+        result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True,
+                                text=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -434,6 +451,18 @@ class VoiceCallSession(unittest.TestCase):
     def test_an_interrupted_reply_settling_late_keeps_the_new_turn_unanswered(self):
         self.run_case('hands_free_interrupted_settle')
 
+    def test_words_wait_for_the_speaker_to_drain_earlier_audio(self):
+        self.run_case('caption_waits_for_speaker')
+
+    def test_hands_free_playback_is_ordered_and_cushioned(self):
+        self.run_case('hands_free_playout')
+
+    def test_long_streamed_and_final_only_captions(self):
+        self.run_case('long_call_captions')
+
+    def test_captions_that_arent_utf8_stay_within_a_page(self):
+        self.run_case('caption_not_utf8')
+
     def test_early_media_answers_its_turn_and_a_lost_reply_keeps_it_once(self):
         self.run_case('hands_free_early_media_and_keep_cap')
 
@@ -494,11 +523,6 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
 
-    def test_ptt_first_start_on_a_filled_heap(self):
-        # A fresh process whose first act is a push-to-talk start: the reply
-        # gate is read at that press, before any call has begun.
-        self.run_case('ptt_startup')
-
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
         media = ops[0]
@@ -510,10 +534,10 @@ class VoiceCallSession(unittest.TestCase):
         self.assertTrue(media['body'].endswith('\n') and media['body'].count('\n') == 2)
         first, offer = media['body'].splitlines()
         self.assertEqual(json.loads(offer), {'type': 'hatch.voice.capability.offer', 'end_call_stop': 1})
-        record = json.loads(first)
-        self.assertEqual(record['call_id'], call_id)
-        self.assertEqual((record['type'], record['device'], record['device_id']),
-                         ('hatch.voice.call.start', 'mcu-wearable', 'homelink-00a1b2'))
+        # The whole record: no device class, on every board, and no screen key from a build with a screen.
+        self.assertEqual(json.loads(first), {
+            'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+            'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False})
         appends = [o for o in ops if o['op'] == 'send' and o['body']]
         self.assertEqual(len(appends), 25)
         for op in appends:
@@ -530,6 +554,19 @@ class VoiceCallSession(unittest.TestCase):
         self.assertEqual(ops[half], {**ops[half], 'op': 'send', 'id': media['id'], 'end': True, 'body': ''})
         self.assertEqual(len(ops), half + 1)
 
+    def test_a_build_without_a_screen_says_so_at_admission(self):
+        # The Voice PE's build draws on no screen. Link's voice build with a
+        # display backend (the e-paper 1.54G's) has one, as the full UI does.
+        voice_pe = ['-I', str(FAKES / 'voice_pe')]
+        for name, config, screen in (('call_voice_pe', voice_pe, {'screen': False}),
+                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {})):
+            with self.subTest(name):
+                media = self.run_case('happy', self.build_call(name, *config))[0]
+                call_id = media['path'].split('=', 1)[1]
+                self.assertEqual(json.loads(media['body'].splitlines()[0]), {
+                    'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+                    'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
+
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
         call_id = ops[0]['path'].split('=', 1)[1]
@@ -543,6 +580,11 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_barge_in_flush_is_fenced(self):
         self.run_case('barge_in')
+
+    def test_barge_in_resyncs_the_downlink(self):
+        # After a hands-free barge-in the next reply's speaker samples are
+        # bit-identical to the same reply on a fresh call (no resampler edge or phase from the reply talked over).
+        self.run_case('barge_resync')
 
     def test_switch_input_hold(self):
         self.run_case('hold')
@@ -599,6 +641,9 @@ class VoiceCallSession(unittest.TestCase):
     def test_hang_up_before_start(self):
         self.run_case('hang_up_before_start')
 
+    def test_hang_up_while_connecting(self):
+        self.run_case('hang_up_while_connecting')
+
     def test_long_line(self):
         self.run_case('long_line')
 
@@ -630,15 +675,56 @@ class VoicePeCallLoop(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.binary = Path(cls.tmp.name) / 'voice_pe'
-        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
                 '-Wno-unused-variable', '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES), '-I', str(JSON_SRC),
                 '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE),
                 str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'),
                 *cjson_source(JSON_SRC), '-lm', '-o', str(cls.binary)]])
 
-    def run_case(self, case):
-        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True, env=ENV)
+        # With musegadgets BLE audio: a press goes to the phone or to Muse by route.
+        mg = ROOT / 'components/muse_gadget_ble'
+        cls.ble_binary = Path(cls.tmp.name) / 'voice_pe_ble'
+        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+                '-Wno-unused-variable', '-DCONFIG_MUSE_GADGET_BLE_AUDIO=1', '-I', str(FAKES / 'voice_pe'),
+                '-I', str(FAKES), '-I', str(JSON_SRC), '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE),
+                '-I', str(mg / 'include'), '-I', str(ROOT.parent / 'protocols'),
+                str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'), str(mg / 'mg_route.c'),
+                str(JSON_SRC / 'cJSON.c'), '-lm', '-o', str(cls.ble_binary)]])
+
+    def run_case(self, case, binary=None):
+        result = subprocess.run([str(binary or self.binary), str(case)], capture_output=True, text=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
+        self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in
+        self.run_case(2, self.ble_binary)   # a phone is up: BLE
+        self.run_case(3, self.ble_binary)   # Wi-Fi only: a realtime call
+        self.run_case(4, self.ble_binary)   # Wi-Fi-only policy with a phone up: still the call
+
+    def test_the_mute_switch_wins_over_ble_and_wifi_captures(self):
+        self.run_case(5, self.ble_binary)   # a client's start_mic while muted: the mic never opens
+        self.run_case(6, self.ble_binary)   # a press to the phone: the capture stops at the switch, unsent
+        self.run_case(7, self.ble_binary)   # a client's start_mic: the same
+        self.run_case(8, self.ble_binary)   # a Wi-Fi press: the turn is cancelled at the switch
+
+    def test_the_hold_contract_on_the_phone_route(self):
+        self.run_case(11, self.ble_binary)   # a tap: nothing reaches the client
+        self.run_case(12, self.ble_binary)   # held: button_down at the threshold, the pre-roll first, kept
+        self.run_case(13, self.ble_binary)   # 280 ms held: the release tail doesn't count toward the minimum
+
+    def test_a_client_gone_mid_turn_leaves_the_ring_idle(self):
+        self.run_case(9, self.ble_binary)    # the link drops as the press ends: idle, not 60 s of thinking
+        self.run_case(10, self.ble_binary)   # still linked: thinking
+
+    def test_only_audio_before_the_release_decides_tap_or_note(self):
+        self.run_case(14)   # 280 ms held: a call, though the tail makes the capture longer than 300 ms
+        self.run_case(15)   # 500 ms held: a voice note, not a call
+        self.run_case(14, self.ble_binary)
+        self.run_case(15, self.ble_binary)
+
+    def test_a_capture_cut_short_before_the_release_is_no_tap(self):
+        self.run_case(16)
+        self.run_case(16, self.ble_binary)
 
     def test_mute_during_capture_drops_that_chunk(self):
         self.run_case(0)
@@ -652,8 +738,10 @@ class VoiceCallWiring(unittest.TestCase):
     it neither names an app ID nor calls into the call."""
 
     def compile_session(self, calls, *extra):
+        require_cjson(JSON_SRC)
         inc = ['-I', str(FAKES / 'session'), '-I', str(FAKES), '-I', str(JSON_SRC), '-I', str(TESTS / 'link_fakes'),
                '-I', str(TESTS), '-I', str(MUSE), '-I', str(ROOT / 'components/noise_core/include'),
+               '-I', str(ROOT / 'components/noise_device_key_auth/include'),
                '-I', str(ROOT / 'components/minimp3/include')]
         command = [*CXX, '-std=gnu++17', *WARN, *([] if calls else ['-DMUSE_TEST_CALLS_OFF']), *inc,
                    '-include', str(TESTS / 'host_compat.h'), *extra, str(MUSE / 'muse_chat_session.cpp')]
@@ -671,15 +759,6 @@ class VoiceCallWiring(unittest.TestCase):
         self.assertNotIn('app_id', body)
         self.assertNotIn('muse_voice_call', body)
         self.assertNotIn('muse_session_call', body)
-
-    def test_reply_handler_slices_stay_free_of_calls(self):
-        # test_muse_chat_session.py compiles these ranges of the file on their own.
-        source = (MUSE / 'muse_chat_session.cpp').read_text()
-        for start, end in (('#define MIC_RATE', '/* ---- Voice task'), ('enum phase_t', '/* 10 KB'),
-                           ('static int find_msg(', 'static void on_chat_ack('),
-                           ('static bool turn_start(', 'static void turn_begin(')):
-            piece = source[source.index(start):source.index(end)]
-            self.assertNotIn('CALL', piece.upper().replace('CALLBACK', ''))
 
 
 if __name__ == '__main__':

@@ -40,6 +40,19 @@ static psa_status_t test_sign_hash(psa_key_id_t, psa_algorithm_t, const uint8_t 
 #undef psa_import_key
 #undef psa_sign_hash
 
+// secure_random() (components/secure_random, compiled in): the BT controller
+// "enabled" unless a test turns it off, after test_bt_on_left more queries.
+#include "esp_bt.h"
+#include "esp_random.h"   // the phone side's nonce in hello()
+int test_rng_draws;
+static int test_bt_on_left = -1;   // -1: on for good; 0: off; N: N more queries on
+esp_bt_controller_status_t esp_bt_controller_get_status(void) {
+    if (test_bt_on_left < 0) return ESP_BT_CONTROLLER_STATUS_ENABLED;
+    if (test_bt_on_left == 0) return ESP_BT_CONTROLLER_STATUS_INITED;
+    test_bt_on_left--;
+    return ESP_BT_CONTROLLER_STATUS_ENABLED;
+}
+
 #define TEST_POLICY PAIRING_POLICY_BUTTON
 
 static psa_status_t test_import_key(const psa_key_attributes_t *a, const uint8_t *data, size_t n, psa_key_id_t *id) {
@@ -147,6 +160,39 @@ static void check_device_info(bool community, int epoch) {
     assert(cJSON_GetObjectItem(info, "pairing_auth_epoch")->valueint == epoch);
     assert(strcmp(cJSON_GetObjectItem(info, "pairing_auth")->valuestring,
                   community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH) == 0);
+    // Without gadget support both fields stay absent ("wifi" absent = required).
+    assert(link_pairing_wifi_mode() != LINK_WIFI_REQUIRED
+           || (cJSON_GetObjectItem(info, "wifi") == NULL
+               && cJSON_GetObjectItem(info, "mgcommands") == NULL));
+    cJSON_Delete(info);
+}
+static void check_gadget_device_info(void) {
+    static const struct { link_wifi_mode_t mode; const char *wifi; } cases[] = {
+        { LINK_WIFI_OPTIONAL, "optional" }, { LINK_WIFI_NONE, "none" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        link_pairing_set_gadget(cases[i].mode, true);
+        assert(link_pairing_wifi_mode() == cases[i].mode && link_pairing_mgcommands());
+        cJSON *info = cJSON_CreateObject();
+        link_pairing_add_device_info(info);
+        assert(strcmp(cJSON_GetObjectItem(info, "wifi")->valuestring, cases[i].wifi) == 0);
+        assert(cJSON_GetObjectItem(info, "mgcommands")->valueint == 1);
+        // The Wi-Fi kinds provision_v2's "auth" takes, where there's Wi-Fi.
+        const cJSON *kinds = cJSON_GetObjectItem(info, "wifi_auth");
+        if (cases[i].mode == LINK_WIFI_NONE) {
+            assert(!kinds);
+        } else {
+            assert(cJSON_IsArray(kinds) && cJSON_GetArraySize(kinds) >= 3);
+            assert(!strcmp(cJSON_GetArrayItem(kinds, 0)->valuestring, "open"));
+        }
+        assert(cJSON_GetObjectItem(info, "pairing_protocol")->valueint == 5);
+        cJSON_Delete(info);
+    }
+    link_pairing_set_gadget(LINK_WIFI_REQUIRED, false);
+    cJSON *info = cJSON_CreateObject();
+    link_pairing_add_device_info(info);
+    assert(!cJSON_GetObjectItem(info, "wifi") && !cJSON_GetObjectItem(info, "mgcommands"));
+    assert(cJSON_IsArray(cJSON_GetObjectItem(info, "wifi_auth")));   // Wi-Fi required: the kinds too
     cJSON_Delete(info);
 }
 static void verify_official_proof(cJSON *ready) {
@@ -199,6 +245,48 @@ static void accept(bool community) {
     assert(!link_pairing_provisioning_session_valid(0) && s_state == PAIRING_WAIT_CLIENT_FINISHED);
     cJSON_Delete(j); cJSON_Delete(r); free(reply);
 }
+// The hello's ephemeral key, device nonce and ECDH blinding
+// are security draws. With no radio on at any one of them the hello is
+// refused as error_pairing_unavailable, with nothing drawn from then on and no
+// session left; with the radio on throughout it's accepted as before.
+static void no_radio_refuses_hello(bool community) {
+    const char *auth = community ? PAIRING_COMMUNITY_AUTH : PAIRING_AUTH;
+    unsigned char b[8] = {1};
+    test_bt_on_left = 0;
+    int before = test_rng_draws;
+    assert(rng_cb(NULL, b, sizeof(b)) == MBEDTLS_ERR_ECP_RANDOM_FAILED);
+    assert(test_rng_draws == before && b[0] == 0);
+    test_bt_on_left = -1;
+    bool refused_after_key = false;
+    int accepted_from = -1;
+    for (int left = 0; left < 64 && accepted_from < 0; left++) {
+        cJSON *j = hello(5, auth);   // the phone's side, drawn with the radio on
+        static const uint8_t zero[NONCE_BYTES];
+        test_bt_on_left = left;
+        int draws = test_rng_draws;
+        char *reply = (char *)1;
+        const char *err = link_pairing_handle_client_hello(j, &reply);
+        int drawn = test_rng_draws - draws;
+        test_bt_on_left = -1;
+        if (err) {
+            if (strcmp(err, "error_pairing_unavailable") != 0) fprintf(stderr, "no radio: %s\n", err);
+            assert(strcmp(err, "error_pairing_unavailable") == 0 && !reply);
+            assert(drawn == left);   // every query that passed drew once; the refused one none
+            assert(s_state == PAIRING_IDLE && !link_pairing_session_confirmed());
+            assert(memcmp(s_device_nonce, zero, sizeof(zero)) == 0 && s_device_pub_b64[0] == 0);
+            // Refused after the key's first draw (its later draws, the nonce, the ECDH).
+            if (left > 0) refused_after_key = true;
+        } else {
+            assert(reply && s_state == PAIRING_WAIT_CLIENT_FINISHED);
+            free(reply);
+            accepted_from = left;
+        }
+        cJSON_Delete(j);
+    }
+    assert(accepted_from > 1 && refused_after_key);
+    printf("no radio: hello refused at each of its %d security draws\n", accepted_from);
+    accept(community);   // the radio on: as before
+}
 static cJSON *encrypted_finished(void) {
     const char *plain="{\"action\":\"pairing_client_finished\"}";
     uint8_t cipher[128], tag[16];
@@ -216,10 +304,18 @@ static void finished_confirm_and_replay(void) {
     assert(!link_pairing_confirm_active_session(test_now)); // The prompt is not emitted yet.
     test_now += 1000;
     assert(link_pairing_arm_confirmation(link_pairing_session_generation()));
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // A Muse Gadget: the prompt has no timer (an hour on it's still up), and one press confirms it, whenever it
+    // began.
+    test_now += 3600LL * 1000000LL;
+    assert(link_pairing_confirmation_required() && !link_pairing_session_confirmed());
+    assert(link_pairing_confirm_active_session(0));
+#else
     // A press that began before the prompt was armed doesn't confirm it.
     assert(!link_pairing_confirm_active_session(test_now - 1));
     assert(link_pairing_confirmation_required() && !link_pairing_session_confirmed());
     assert(link_pairing_confirm_active_session(test_now));
+#endif
     assert(link_pairing_session_confirmed());
     // A duplicate record resets the session instead of accepting nonce reuse.
     assert(strcmp(link_pairing_decrypt_command(j,&plain),"error_pairing_decrypt")==0 && !plain);
@@ -236,7 +332,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(prompt_generation != 0 && link_pairing_session_is_current(prompt_generation));
     assert(!link_pairing_confirm_active_session(test_now)); // Early press before the prompt.
     uint32_t record_generation = 0;
-    char *status = link_pairing_encrypt_status("confirm_required", prompt_generation,
+    char *status = link_pairing_encrypt_status("confirm_required", NULL, prompt_generation,
                                               &record_generation);
     assert(status); free(status);
     assert(link_pairing_arm_confirmation(prompt_generation));
@@ -244,10 +340,10 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(old_generation != 0 && old_generation != prompt_generation);
     assert(!link_pairing_reset_session(prompt_generation));
     assert(!link_pairing_arm_confirmation(prompt_generation));
-    assert(!link_pairing_encrypt_status("confirm_required", prompt_generation, NULL));
+    assert(!link_pairing_encrypt_status("confirm_required", NULL, prompt_generation, NULL));
     assert(s_tx_counter == 1); // Rejected late prompt must not consume a nonce.
     assert(link_pairing_record_session_is_current(record_generation));
-    status = link_pairing_encrypt_status("pairing_confirmed", old_generation, NULL);
+    status = link_pairing_encrypt_status("pairing_confirmed", NULL, old_generation, NULL);
     assert(status); free(status);
     assert(s_tx_counter == 2);
 
@@ -255,7 +351,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     link_pairing_mark_provisioning_active();
     assert(link_pairing_provisioning_session_valid(0));
     assert(!link_pairing_reset_session(old_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", old_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, old_generation, NULL));
     assert(link_pairing_record_session_is_current(record_generation));
     old_generation = link_pairing_session_generation();
 
@@ -265,7 +361,7 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     assert(current_generation != 0 && current_generation != old_generation);
     assert(!link_pairing_session_is_current(old_generation));
     assert(!link_pairing_record_session_is_current(record_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirmed", old_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, old_generation, NULL));
     assert(s_tx_counter == 0);
     assert(!link_pairing_reset_session(old_generation));
     assert(!link_pairing_arm_confirmation(prompt_generation));
@@ -274,17 +370,206 @@ static void stale_confirmation_work_cannot_affect_replacement(void) {
     // Explicit reset/disconnect invalidates the token before another hello.
     link_pairing_reset();
     assert(!link_pairing_session_is_current(current_generation));
-    assert(!link_pairing_encrypt_status("pairing_confirmed", current_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, current_generation, NULL));
     assert(!link_pairing_reset_session(current_generation));
 
     // Expiry clears keys, but its own timeout can still close that connection.
     accept(true);
     current_generation = link_pairing_session_generation();
     test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US + 1;
-    assert(!link_pairing_encrypt_status("pairing_confirmed", current_generation, NULL));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, current_generation, NULL));
     assert(s_state == PAIRING_IDLE);
     assert(link_pairing_reset_session(current_generation));
     assert(!link_pairing_reset_session(current_generation));
+}
+
+// A takeover hello refused on its own key or nonce wipes nothing (the portable core's #524 finding): the session
+// is as it was, armed, with its keys and token, so its error can go under those keys (ble_server.c answers it
+// there, then ends the session and the link). One that fails after the wipe (a security draw refused) has ended
+// that session already: its token is no longer current. A dismissed prompt takes no press.
+static void reject_takeover(cJSON *j, const char *want) {
+    char *reply = (char *)1;
+    const char *err = link_pairing_handle_client_hello(j, &reply);
+    assert(err && strcmp(err, want) == 0 && !reply);
+    cJSON_Delete(j);
+}
+static uint32_t armed_prompt(void) {
+    accept(true);
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt));
+    return prompt;
+}
+static void bad_takeover_hello_changes_nothing(void) {
+    uint32_t prompt = armed_prompt();
+    uint8_t rx[KEY_BYTES];
+    memcpy(rx, s_rx_key, sizeof(rx));
+    uint8_t off_curve[P256_POINT_BYTES] = {4}, short_nonce[4] = {1};
+    char b64[96];
+    cJSON *j = hello(5, PAIRING_COMMUNITY_AUTH);
+    assert(base64url_encode(off_curve, sizeof(off_curve), b64, sizeof(b64)));
+    cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString(b64));
+    reject_takeover(j, "error_pairing_invalid_hello");
+    j = hello(5, PAIRING_COMMUNITY_AUTH);
+    cJSON_ReplaceItemInObject(j, "mobile_pub", cJSON_CreateString("AAAA"));
+    reject_takeover(j, "error_pairing_invalid_hello");
+    j = hello(5, PAIRING_COMMUNITY_AUTH);
+    assert(base64url_encode(short_nonce, sizeof(short_nonce), b64, sizeof(b64)));
+    cJSON_ReplaceItemInObject(j, "mobile_nonce", cJSON_CreateString(b64));
+    reject_takeover(j, "error_pairing_invalid_hello");
+    assert(link_pairing_session_is_current(prompt) && link_pairing_session_generation() == prompt);
+    assert(link_pairing_confirmation_required() && s_confirmation_armed && memcmp(rx, s_rx_key, sizeof(rx)) == 0);
+    char *status = link_pairing_encrypt_status("error_pairing_invalid_hello", NULL, 0, NULL);
+    assert(status); free(status);
+    // Fails after the wipe: no radio at its first security draw.
+    j = hello(5, PAIRING_COMMUNITY_AUTH);
+    test_bt_on_left = 0;
+    reject_takeover(j, "error_pairing_unavailable");
+    test_bt_on_left = -1;
+    assert(!link_pairing_session_is_current(prompt) && link_pairing_session_generation() == 0);
+    assert(!link_pairing_confirmation_required() && !link_pairing_confirm_active_session(test_now));
+    // A dismissed prompt: still waiting (its status and the link's end follow), but no press confirms it.
+    prompt = armed_prompt();
+    link_pairing_disarm_confirmation(prompt);
+    assert(link_pairing_confirmation_required() && !link_pairing_confirm_active_session(test_now));
+    assert(link_pairing_reset_session(prompt));
+}
+
+// What the phone does with a record the device sealed under key: the session id it names, its counter and the
+// plaintext it opens to. The session's own id is put back for the open (the AAD names it) and cleared again.
+static void phone_opens(const char *envelope, const uint8_t key[KEY_BYTES], const char *session_id,
+                        uint64_t counter, const char *want) {
+    cJSON *j = cJSON_Parse(envelope); assert(j);
+    assert(strcmp(cJSON_GetObjectItem(j, "type")->valuestring, "pairing_encrypted") == 0);
+    assert(strcmp(cJSON_GetObjectItem(j, "session_id")->valuestring, session_id) == 0);
+    assert(strtoull(cJSON_GetObjectItem(j, "counter")->valuestring, NULL, 10) == counter);
+    uint8_t cipher[256], tag[GCM_TAG_BYTES], plain[257];
+    size_t n = 0, tag_len = 0;
+    assert(base64url_decode(cJSON_GetObjectItem(j, "ciphertext")->valuestring, cipher, sizeof(cipher), &n));
+    assert(base64url_decode(cJSON_GetObjectItem(j, "tag")->valuestring, tag, sizeof(tag), &tag_len));
+    assert(tag_len == GCM_TAG_BYTES);
+    char kept[sizeof(s_session_id_b64)];
+    memcpy(kept, s_session_id_b64, sizeof(kept));
+    strcpy(s_session_id_b64, session_id);
+    assert(aes_gcm_decrypt(key, cipher, n, tag, 1, counter, plain));
+    memcpy(s_session_id_b64, kept, sizeof(kept));
+    plain[n] = 0;
+    assert(strcmp((const char *)plain, want) == 0);
+    cJSON_Delete(j);
+}
+
+// A session that runs out of time can still say so: its keys go at the deadline, but pairing_confirm_timeout is
+// sealed under them first (at the counter the phone expects) and handed to the timeout's send once, for that
+// session only. A reset or a new hello drops it, and a handshake that never finished seals none.
+static void timeout_status_outlives_the_keys(void) {
+    static const char *timeout = "{\"type\":\"status\",\"status\":\"pairing_confirm_timeout\"}";
+    uint8_t tx[KEY_BYTES];
+    char session_id[sizeof(s_session_id_b64)];
+
+    // Confirmed, then no provision_v2 within PAIRING_TIMEOUT_US (2 minutes after the press).
+    uint32_t prompt = armed_prompt();
+    uint32_t confirmed = link_pairing_confirm_active_session(test_now);
+    assert(confirmed && confirmed != prompt);
+    uint32_t record_generation = 0;
+    char *status = link_pairing_encrypt_status("pairing_confirmed", NULL, confirmed, &record_generation);
+    assert(status); free(status);
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    uint64_t next = s_tx_counter;
+    test_now += PAIRING_TIMEOUT_US + 1;
+    assert(!link_pairing_session_confirmed());   // the first look past the deadline clears the keys
+    static const uint8_t zero[KEY_BYTES];
+    assert(s_state == PAIRING_IDLE && memcmp(s_tx_key, zero, sizeof(zero)) == 0);
+    assert(link_pairing_session_is_current(confirmed));
+    assert(!link_pairing_encrypt_status("pairing_confirmed", NULL, confirmed, NULL));   // nothing else can be sealed
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, prompt, NULL));   // another session's token
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, 0, NULL));
+    uint32_t timeout_record = 0;
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, &timeout_record);
+    assert(status && timeout_record == record_generation);
+    assert(link_pairing_record_session_is_current(timeout_record));   // the BLE sender's check passes
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, NULL));   // once
+    assert(link_pairing_reset_session(confirmed));
+
+    // Expiry seen first by the timeout's own send (Home Link's press timer does this): sealed then, still under
+    // the keys, and the BLE sender's check passes.
+    prompt = armed_prompt();
+    confirmed = link_pairing_confirm_active_session(test_now);
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    next = s_tx_counter;
+    test_now += PAIRING_TIMEOUT_US + 1;
+    timeout_record = 0;
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, &timeout_record);
+    assert(status && s_state == PAIRING_IDLE && link_pairing_record_session_is_current(timeout_record));
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(link_pairing_reset_session(confirmed));
+
+    // A failed Wi-Fi join keeps the session for a retry (app.c extends the provisioning deadline); no retry in
+    // time ends it the same way.
+    prompt = armed_prompt();
+    confirmed = link_pairing_confirm_active_session(test_now);
+    uint32_t provisioning = link_pairing_mark_provisioning_active();
+    assert(provisioning && link_pairing_extend_provisioning_deadline(provisioning));
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    next = s_tx_counter;
+    test_now += PAIRING_PROVISIONING_TIMEOUT_US + 1;
+    assert(!link_pairing_provisioning_session_valid(0));   // app.c's idle timer looks here first
+    timeout_record = 0;
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, provisioning, &timeout_record);
+    assert(status && link_pairing_record_session_is_current(timeout_record));
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(link_pairing_reset_session(provisioning));
+
+    // A reset before the send drops it, and so does a new hello.
+    prompt = armed_prompt();
+    confirmed = link_pairing_confirm_active_session(test_now);
+    test_now += PAIRING_TIMEOUT_US + 1;
+    assert(!link_pairing_session_confirmed() && s_timeout_record);
+    link_pairing_reset();
+    assert(!s_timeout_record && !link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, NULL));
+    prompt = armed_prompt();
+    confirmed = link_pairing_confirm_active_session(test_now);
+    test_now += PAIRING_TIMEOUT_US + 1;
+    assert(!link_pairing_session_confirmed() && s_timeout_record);
+    accept(true);
+    assert(!s_timeout_record && !link_pairing_encrypt_status("pairing_confirm_timeout", NULL, confirmed, NULL));
+
+    // A handshake that never finished has no timeout status to send.
+    uint32_t unfinished = link_pairing_session_generation();
+    test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US + 1;
+    assert(!link_pairing_encrypt_status("pairing_confirm_timeout", NULL, unfinished, NULL));
+    assert(s_state == PAIRING_IDLE && !s_timeout_record);
+    assert(link_pairing_reset_session(unfinished));
+
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // A gadget's prompt has no timer: past Home Link's window it still waits, and nothing is sealed.
+    prompt = armed_prompt();
+    test_now += PAIRING_CONFIRM_TIMEOUT_US + 1;
+    assert(link_pairing_confirmation_required() && s_state == PAIRING_CONFIRM_REQUIRED && !s_timeout_record);
+    assert(link_pairing_reset_session(prompt));
+#else
+    // Home Link's press window: no press in time ends the same way.
+    prompt = armed_prompt();
+    memcpy(tx, s_tx_key, sizeof(tx));
+    strcpy(session_id, s_session_id_b64);
+    next = s_tx_counter;
+    test_now += PAIRING_CONFIRM_TIMEOUT_US + 1;
+    assert(!link_pairing_confirm_active_session(test_now) && s_state == PAIRING_IDLE);
+    status = link_pairing_encrypt_status("pairing_confirm_timeout", NULL, prompt, NULL);
+    assert(status);
+    phone_opens(status, tx, session_id, next, timeout);
+    free(status);
+    assert(link_pairing_reset_session(prompt));
+#endif
 }
 
 static int test_commits;
@@ -353,12 +638,12 @@ static void provisioning_and_scan_work_cannot_cross_sessions(void) {
 
 static void pairing_confirmed_carries_sdk_token(void) {
     static const char token[] = "mgst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    char *plain = status_plain_json("pairing_confirmed");
+    char *plain = status_plain_json("pairing_confirmed", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
     free(plain);
 
     link_pairing_init("node-test", "device-test", "00:11:22:33:44:55", "0.2.1", token);
-    plain = status_plain_json("pairing_confirmed");
+    plain = status_plain_json("pairing_confirmed", NULL);
     cJSON *json = cJSON_Parse(plain);
     assert(json);
     assert(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "status") == 0);
@@ -366,11 +651,24 @@ static void pairing_confirmed_carries_sdk_token(void) {
     assert(strcmp(cJSON_GetObjectItem(json, "sdk_token")->valuestring, token) == 0);
     cJSON_Delete(json);
     free(plain);
-    plain = status_plain_json("confirm_required");
+    plain = status_plain_json("confirm_required", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
     free(plain);
-    plain = status_plain_json("auth_ok");
+    plain = status_plain_json("auth_ok", NULL);
     assert(plain && !strstr(plain, "sdk_token"));
+    free(plain);
+    // wifi_failed's reason rides in the same record; none, no field.
+    plain = status_plain_json("wifi_failed", "wrong_password");
+    json = cJSON_Parse(plain);
+    assert(json);
+    assert(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "status") == 0);
+    assert(strcmp(cJSON_GetObjectItem(json, "status")->valuestring, "wifi_failed") == 0);
+    assert(strcmp(cJSON_GetObjectItem(json, "reason")->valuestring, "wrong_password") == 0);
+    assert(!cJSON_GetObjectItem(json, "sdk_token"));
+    cJSON_Delete(json);
+    free(plain);
+    plain = status_plain_json("wifi_failed", "");
+    assert(plain && !strstr(plain, "reason"));
     free(plain);
     reboot(0);
 }
@@ -386,10 +684,307 @@ static void token_fingerprints_show_no_characters(void) {
     token_fp_text(FAKE_SDK_TOKEN, fp);
     assert(strncmp(fp, "48 chars, sha256 ", 17) == 0 && strlen(fp) == 25 && !strstr(fp, "mgst"));
     printf("FP %s\n", fp);
+    unsigned len = 99;
+    char hex[TOKEN_FP_HEX_LEN] = "x";
+    assert(!token_fp_parts(NULL, &len, hex) && len == 0 && hex[0] == 0);
+    assert(!token_fp_parts("", &len, hex) && len == 0 && hex[0] == 0);
+    assert(token_fp_parts("abc", &len, hex) && len == 3 && strcmp(hex, "ba7816bf") == 0);
+    assert(token_fp_parts(FAKE_SDK_TOKEN, &len, hex) && len == 48 && strstr(fp, hex));   /* what Settings shows */
 }
 
-int main(void) {
+/* The record counter. The phone's records are built here as it builds them: sealed under the session's receive key
+ * at the counter the gadget expects next, then given another "counter" label, so the label alone can be wrong. */
+static cJSON *record_at(uint64_t sealed_at, cJSON *label) {
+    const char *plain = "{\"action\":\"pairing_client_finished\"}";
+    uint8_t cipher[128], tag[16];
+    assert(aes_gcm_encrypt(s_rx_key, (const uint8_t *)plain, strlen(plain), 0, sealed_at, cipher, tag));
+    char *envelope = make_envelope("action", sealed_at, cipher, strlen(plain), tag);
+    assert(envelope);
+    cJSON *j = cJSON_Parse(envelope);
+    free(envelope);
+    assert(j);
+    if (label) assert(cJSON_ReplaceItemInObject(j, "counter", label));
+    return j;
+}
+static bool record_accepted(cJSON *j) {
+    char *plain = (char *)1;
+    const char *err = link_pairing_decrypt_command(j, &plain);
+    cJSON_Delete(j);
+    if (err) {
+        assert(strcmp(err, "error_pairing_decrypt") == 0 && !plain);
+        return false;
+    }
+    assert(plain);
+    free(plain);
+    return true;
+}
+/* A new session whose records up to `next` were accepted. */
+static void session_expecting(uint64_t next) {
+    accept(true);
+    for (uint64_t i = 0; i < next; i++) assert(record_accepted(record_at(i, NULL)));
+}
+/* The record sealed at `next` is accepted with its own label and refused with `label`. */
+static void refused_label(uint64_t next, cJSON *label) {
+    char *shown = cJSON_PrintUnformatted(label);
+    assert(shown);
+    session_expecting(next + 1);
+    session_expecting(next);
+    bool accepted = record_accepted(record_at(next, label));
+    if (accepted) fprintf(stderr, "counter %s accepted with %" PRIu64 " next\n", shown, next);
+    free(shown);
+    assert(!accepted);
+}
+static cJSON *text_label(const char *format, uint64_t next) {
+    char digits[24], text[64];
+    snprintf(digits, sizeof(digits), "%" PRIu64, next);
+    snprintf(text, sizeof(text), format, digits);
+    return cJSON_CreateString(text);
+}
+/* k * 2^64 + next in decimal (next < 4): what a wrapping parser reads as `next`. */
+static cJSON *wrapped_label(const char *k_times_2_64, uint64_t next) {
+    char text[32];
+    snprintf(text, sizeof(text), "%s", k_times_2_64);
+    text[strlen(text) - 1] += (char)next;
+    return cJSON_CreateString(text);
+}
+static const char *const NOT_DECIMAL[] = {"", "+%s", "-%s", " %s", "%s ", "%s.0", "%se0", "0x%s"};
+static const char *const PAST_UINT64[] = {"18446744073709551616", "36893488147419103232", "184467440737095516160"};
+
+static void counter_not_decimal(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        refused_label(next, cJSON_CreateNumber((double)next));
+        for (size_t i = 0; i < sizeof(NOT_DECIMAL) / sizeof(NOT_DECIMAL[0]); i++) {
+            refused_label(next, text_label(NOT_DECIMAL[i], next));
+        }
+    }
+}
+static void counter_past_uint64(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        for (size_t i = 0; i < sizeof(PAST_UINT64) / sizeof(PAST_UINT64[0]); i++) {
+            refused_label(next, wrapped_label(PAST_UINT64[i], next));
+        }
+    }
+}
+static void counter_not_next(void) {
+    for (uint64_t next = 0; next < 3; next++) {
+        if (next) refused_label(next, text_label("%s", next - 1));   // one already taken
+        refused_label(next, text_label("%s", next + 1));             // one ahead
+        refused_label(next, cJSON_CreateString("18446744073709551615"));
+    }
+}
+/* A refused record ends the session: the record after it is refused too, and a session whose first record was
+ * refused never counts as finished. */
+static void refused_ends_session(void) {
+    for (uint64_t next = 0; next < 2; next++) {
+        cJSON *labels[] = {cJSON_CreateNumber((double)next), text_label("+%s", next),
+                           wrapped_label(PAST_UINT64[0], next), text_label("%s", next + 1)};
+        for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+            char *shown = cJSON_PrintUnformatted(labels[i]);
+            assert(shown);
+            fprintf(stderr, "refusing counter %s with %" PRIu64 " next\n", shown, next);
+            free(shown);
+            session_expecting(next);
+            assert(!record_accepted(record_at(next, labels[i])));
+            if (next == 0) assert(!link_pairing_handle_client_finished());
+            assert(!record_accepted(record_at(next + 1, NULL)));
+        }
+    }
+}
+
+#ifdef TEST_APP_CONFIRM_SOURCE
+#include TEST_APP_CONFIRM_SOURCE   // app.c's setup confirmation timers (test_link_pairing_handshake.py)
+
+static void fire_confirm_timer(void) {
+    assert(test_timer_armed);
+    if (test_now < test_timer_due + 1000) test_now = test_timer_due + 1000;   // at its time or just after, never earlier
+    test_timer_armed = false;
+    test_timer_cb(NULL);
+}
+
+// A confirmed session (with app.c's idle limit from the press) whose provision_v2 failed its Wi-Fi join
+// (setup_fail_for_session(): wifi_failed, the session kept for a retry).
+static uint32_t failed_join_session(void) {
+    accept(true);
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt));
+    uint32_t confirmed = link_pairing_confirm_active_session(test_now);
+    assert(confirmed);
+    uint32_t generation = advance_confirm_generation_locked();
+    assert(start_confirm_timeout(CONFIRM_TO_IDLE, generation, confirmed) == pdPASS);
+    test_now += 10 * 1000000LL;
+    uint32_t provisioning = link_pairing_mark_provisioning_active();   // provision_v2 accepted (ble_server.c)
+    assert(provisioning);
+    test_now += 20 * 1000000LL;
+    test_failed_join(provisioning);
+    assert(test_timer_armed && test_timer_due == test_now + 120 * 1000000LL);
+    test_sent = test_warned = NULL;
+    test_sealed = false;
+    test_disconnects = 0;
+    return provisioning;
+}
+
+// After a failed Wi-Fi join, a retry accepted 3 s before the 2 minutes run out (what the bench did) runs to its end:
+// the timer that fires then sends nothing and leaves the session, and the retry has 2 minutes of its own.
+static void setup_retry_before_timeout(void) {
+    uint32_t provisioning = failed_join_session();
+    int64_t accepted = test_timer_due - 3 * 1000000LL;
+    test_now = accepted;
+    assert(link_pairing_mark_provisioning_active() == provisioning);   // the retry, in the same session (ble_server.c)
+    assert(test_provision_starts(provisioning, NULL));                 // and its worker (app.c on_provision())
+    fire_confirm_timer();
+    assert(!test_sent && test_disconnects == 0 && link_pairing_provisioning_session_valid(provisioning));
+    test_now = accepted + PAIRING_PROVISIONING_TIMEOUT_US - 1000000LL;
+    assert(link_pairing_provisioning_session_valid(provisioning));
+    test_commits = 0;
+    test_commit_result = true;
+    assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker) && test_commits == 1);
+    assert(link_pairing_reset_session(provisioning));
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // A set-up gadget's retry whose journal copy (written once it starts) runs past the failure's deadline: it
+    // started before the copy, so it still has its whole window.
+    provisioning = failed_join_session();
+    test_now = test_timer_due - 1000;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    test_set_up = true;
+    test_journal_us = 2 * 1000000LL;
+    assert(test_provision_starts(provisioning, NULL));
+    test_set_up = false;
+    test_journal_us = 0;
+    assert(link_pairing_provisioning_session_valid(provisioning));
+    fire_confirm_timer();
+    assert(!test_sent && test_disconnects == 0 && link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
+#endif
+}
+
+// A retry that starts but outlasts its own window (a slow join, then VM checks that go unanswered): the old idle
+// limit passed it by, so its failure ends the session with the sealed pairing_confirm_timeout and a disconnect.
+static void setup_retry_outlasts_its_window(void) {
+    uint32_t provisioning = failed_join_session();
+    int64_t accepted = test_timer_due - 3 * 1000000LL;
+    test_now = accepted;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    assert(test_provision_starts(provisioning, NULL));
+    fire_confirm_timer();
+    assert(!test_sent && test_disconnects == 0);
+    test_now = accepted + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    test_failed_join(provisioning);
+    assert(test_sent && strcmp(test_sent, "pairing_confirm_timeout") == 0 && test_sealed && test_disconnects == 1);
+    assert(!test_timer_armed);
+}
+
+// A retry refused before it starts (on_provision(): another operation holds the gate, or a VM key this build can't
+// check) renews nothing: when the 2 minutes run out the session ends as if none had come.
+static void setup_retry_refused_at_gate(void) {
+    static const struct { bool busy; const char *refusal; } refused[] = {
+        {true, "error_operation_in_progress"}, {false, "error_attestation_unsupported"},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        uint32_t provisioning = failed_join_session();
+        test_now = test_timer_due - 3 * 1000000LL;
+        assert(link_pairing_mark_provisioning_active() == provisioning);
+        device_key_binding_t attested = {.vm_kind = DEVICE_VM_KIND_ATTESTED, .vm_kind_name = "tdx"};
+        test_gate_busy = refused[i].busy;
+        test_attestation = false;
+        assert(!test_provision_starts(provisioning, refused[i].busy ? NULL : &attested));
+        test_gate_busy = false;
+        assert(test_sent && strcmp(test_sent, refused[i].refusal) == 0);
+        test_sent = NULL;
+        fire_confirm_timer();
+        assert(test_sent && strcmp(test_sent, "pairing_confirm_timeout") == 0 && test_sealed);
+        assert(test_disconnects == 1);
+    }
+}
+
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A Link whose BLE stays up after setup (CONFIG_HOMEHUB_BLE_PERSISTENT) keeps the session that set it up: another
+// provision_v2 on it after the commit isn't a retry, and keeps what's left of the window (no new 2 minutes).
+static void setup_duplicate_after_commit(void) {
+    accept(true);
+    cJSON *finished = encrypted_finished();
+    char *plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    uint32_t prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt) && link_pairing_confirm_active_session(test_now));
+    int64_t queued = test_now;
+    uint32_t provisioning = link_pairing_mark_provisioning_active();
+    assert(provisioning && test_provision_starts(provisioning, NULL));
+    test_commits = 0;
+    test_commit_result = true;
+    assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker) && test_commits == 1);
+    test_now = queued + PAIRING_PROVISIONING_TIMEOUT_US - 20 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning);
+    assert(test_provision_starts(provisioning, NULL));
+    test_now = queued + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    assert(!link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
+
+    // Nor after such a request's failed join: the request after it isn't a retry of a setup in progress.
+    accept(true);
+    finished = encrypted_finished();
+    plain = NULL;
+    assert(!link_pairing_decrypt_command(finished, &plain));
+    free(plain); cJSON_Delete(finished);
+    prompt = link_pairing_handle_client_finished();
+    assert(prompt && link_pairing_arm_confirmation(prompt) && link_pairing_confirm_active_session(test_now));
+    provisioning = link_pairing_mark_provisioning_active();
+    assert(provisioning && test_provision_starts(provisioning, NULL));
+    assert(link_pairing_commit_provisioning(provisioning, commit_setup_marker));
+    test_now += 10 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning && test_provision_starts(provisioning, NULL));
+    int64_t failed = test_now;
+    test_failed_join(provisioning);
+    test_now = test_timer_due - 3 * 1000000LL;
+    assert(link_pairing_mark_provisioning_active() == provisioning && test_provision_starts(provisioning, NULL));
+    test_now = failed + PAIRING_PROVISIONING_TIMEOUT_US + 1000000LL;
+    assert(!link_pairing_provisioning_session_valid(provisioning));
+    assert(link_pairing_reset_session(provisioning));
+}
+#endif
+
+// The other order: no retry in the 2 minutes after a failed Wi-Fi join ends the session with
+// pairing_confirm_timeout, the log saying no retry came, and a retry after it finds no session.
+static void setup_timeout_without_retry(void) {
+    failed_join_session();
+    fire_confirm_timer();
+    assert(test_sent && strcmp(test_sent, "pairing_confirm_timeout") == 0 && test_sealed && test_disconnects == 1);
+    assert(!link_pairing_mark_provisioning_active());
+    assert(test_warned && strstr(test_warned, "retry") && !strstr(test_warned, "before provisioning"));
+}
+#endif
+
+int main(int argc, char **argv) {
     assert(psa_crypto_init()==PSA_SUCCESS);
+    if (argc > 1) {
+        static const struct { const char *name; void (*run)(void); } scenarios[] = {
+            {"counter-not-decimal", counter_not_decimal}, {"counter-past-uint64", counter_past_uint64},
+            {"counter-not-next", counter_not_next}, {"refused-ends-session", refused_ends_session},
+#ifdef TEST_APP_CONFIRM_SOURCE
+            {"setup-retry-before-timeout", setup_retry_before_timeout},
+            {"setup-retry-refused-at-gate", setup_retry_refused_at_gate},
+            {"setup-retry-outlasts-its-window", setup_retry_outlasts_its_window},
+            {"setup-timeout-without-retry", setup_timeout_without_retry},
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+            {"setup-duplicate-after-commit", setup_duplicate_after_commit},
+#endif
+#endif
+        };
+        for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+            if (strcmp(argv[1], scenarios[i].name) == 0) {
+                reboot(0);
+                scenarios[i].run();
+                printf("ok %s\n", scenarios[i].name);
+                return 0;
+            }
+        }
+        fprintf(stderr, "unknown scenario %s\n", argv[1]);
+        return 2;
+    }
     token_fingerprints_show_no_characters();
     reboot(0);
     reject_auth_selection(true);
@@ -399,6 +994,7 @@ int main(void) {
     cJSON_ReplaceItemInObject(invalid,"mobile_pub",cJSON_CreateString(invalid_b64));
     reject(invalid,"error_pairing_invalid_hello");
     assert(link_pairing_plaintext_setup_blocked());
+    no_radio_refuses_hello(true);
     accept(true); assert(test_imports==0 && test_signs==0);
     char previous_pub[sizeof(s_device_pub_b64)];strcpy(previous_pub,s_device_pub_b64);
     finished_confirm_and_replay();
@@ -407,7 +1003,13 @@ int main(void) {
     assert(!link_pairing_decrypt_command(j,&plain));free(plain);cJSON_Delete(j);
     assert(link_pairing_handle_client_finished());
     test_now += PAIRING_CONFIRM_TIMEOUT_US+1;
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // No timer on a gadget's prompt: past Home Link's window the session still waits for its press.
+    assert(link_pairing_confirmation_required() && s_state==PAIRING_CONFIRM_REQUIRED);
+    assert(link_pairing_reset_session(link_pairing_session_generation()) && s_state==PAIRING_IDLE);
+#else
     assert(!link_pairing_confirm_active_session(test_now) && s_state==PAIRING_IDLE);
+#endif
     accept(true);
     test_now += PAIRING_CLIENT_FINISHED_TIMEOUT_US+1;
     assert(!link_pairing_handle_client_finished() && s_state==PAIRING_IDLE);
@@ -430,10 +1032,13 @@ int main(void) {
     accept(true); assert(test_efuse_reads==0 && test_imports==0 && test_signs==0);
 #endif
     reboot(0);
+    bad_takeover_hello_changes_nothing();
+    timeout_status_outlives_the_keys();
     stale_confirmation_work_cannot_affect_replacement();
     provisioning_and_scan_work_cannot_cross_sessions();
     pairing_confirmed_carries_sdk_token();
-    printf("PASS actual pairing: eFuse=%d, explicit auth/policy agreement, encrypted finished/confirmation/replay/timeouts\n",
+    check_gadget_device_info();
+    printf("PASS actual pairing: eFuse=%d, explicit auth/policy agreement, encrypted finished/confirmation/replay/timeouts, gadget device_info\n",
            TEST_PAIRING_EFUSE_AUTH);
     return 0;
 }

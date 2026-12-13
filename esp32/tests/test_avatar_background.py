@@ -11,7 +11,10 @@
 """Bounded background detection and the independent theme adapter."""
 import os,subprocess,shlex,tempfile
 from pathlib import Path
+import sys
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 ROOT=Path(__file__).resolve().parents[1]
 class Background(unittest.TestCase):
  def test_detection_padding_and_revision_cache(self):
@@ -70,7 +73,41 @@ int main(void) {
    p=Path(tmp);(p/'test.c').write_text(source);(p/'sdkconfig.h').write_text('#define CONFIG_MUSE_UI_THEME 1\n')
    if not (ROOT/'components/muse/muse_theme.h').exists():
     (p/'muse_theme.h').write_text('#include <stdbool.h>\n#include <stdint.h>\nvoid muse_theme_set_hint(bool valid,uint32_t rgb);\n')
-   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror',*sanitizer_flags(),
+    '-I',tmp,'-I',str(ROOT/'components/muse'),str(p/'test.c'),
+    *[str(ROOT/'components/muse'/f) for f in ['muse_avatar_background.c','muse_avatar_render.c','muse_avatar_theme.c']],'-o',str(p/'test')],check=True)
+   subprocess.run([str(p/'test')],check=True)
+ def test_a_matted_still_gives_no_backdrop_hint(self):
+  # Its transparent cells are zero: they would read as a black backdrop.
+  source=r"""
+#include "muse_avatar.h"
+#include "muse_avatar_theme.h"
+#include "muse_theme.h"
+#include <assert.h>
+#include <stdio.h>
+static uint16_t pixels[64*64];
+static uint8_t mask[64*64];
+static muse_avatar_image_t image={.data={pixels,64,64},.revision=1};
+static bool valid,matted;static uint32_t hint;
+uint32_t muse_avatar_content_epoch(void) {return 1;}
+muse_avatar_source_t muse_avatar_source(void) {return MUSE_AVATAR_PERSONAL;}
+const muse_avatar_image_t *muse_avatar_acquire(void) {return &image;}
+void muse_avatar_release(const muse_avatar_image_t *p) {(void)p;}
+const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *p) {(void)p;return matted?mask:NULL;}
+void muse_theme_set_hint(bool v,uint32_t rgb) {valid=v;hint=rgb;}
+int main(void) {
+ muse_avatar_theme_tick();assert(valid && hint==0); /* an opaque black backdrop is one */
+ matted=true;image.revision++;muse_avatar_theme_tick();assert(!valid);
+ matted=false;image.revision++;muse_avatar_theme_tick();assert(valid && hint==0);
+ puts("PASS matted stills give no hint");
+}
+"""
+  with tempfile.TemporaryDirectory() as tmp:
+   p=Path(tmp);(p/'test.c').write_text(source)
+   (p/'sdkconfig.h').write_text('#define CONFIG_MUSE_UI_THEME 1\n#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n')
+   if not (ROOT/'components/muse/muse_theme.h').exists():
+    (p/'muse_theme.h').write_text('#include <stdbool.h>\n#include <stdint.h>\nvoid muse_theme_set_hint(bool valid,uint32_t rgb);\n')
+   subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-Wall','-Wextra','-Werror',*sanitizer_flags(),
     '-I',tmp,'-I',str(ROOT/'components/muse'),str(p/'test.c'),
     *[str(ROOT/'components/muse'/f) for f in ['muse_avatar_background.c','muse_avatar_render.c','muse_avatar_theme.c']],'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)

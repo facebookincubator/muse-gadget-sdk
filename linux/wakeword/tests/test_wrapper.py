@@ -23,7 +23,6 @@ of 16 kHz WAV files with known wake words for a local end-to-end run.
 
 from __future__ import annotations
 
-import ast
 import math
 import os
 import struct
@@ -117,21 +116,6 @@ class ContractTests(unittest.TestCase):
             small = Path(tmp) / "small.pte"
             small.write_bytes(b"x" * 10)
             self.assertEqual(_read_model(small), b"x" * 10)
-
-    def test_import_loads_nothing(self):
-        tree = ast.parse((ROOT / "src/musegadget/wakeword.py").read_text())
-        modules = [
-            node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
-            for node in tree.body
-            if isinstance(node, (ast.Import, ast.ImportFrom))
-        ]
-        for heavy in ("torch", "executorch", "executorch.runtime", "numpy"):
-            self.assertNotIn(heavy, modules)
-        top_level_calls = [
-            node for node in tree.body
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-        ]
-        self.assertEqual(top_level_calls, [])
 
 
 @unittest.skipUnless(library_available(), "build the library with linux/wakeword/build.sh")

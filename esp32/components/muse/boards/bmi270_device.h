@@ -16,8 +16,8 @@
 #pragma once
 
 /*
- * A Bosch BMI270 on a board's I2C bus, as the well-known devices accel, gyro
- * and steps (components/capabilities_registry, components/muse_apps/sdk/api/api.json). One per gadget.
+ * A Bosch BMI270 on a board's I2C bus, as the well-known devices accel, gyro,
+ * steps and orientation (components/capabilities_registry, components/muse_apps/sdk/api/api.json). One per gadget.
  */
 
 #include <stdbool.h>

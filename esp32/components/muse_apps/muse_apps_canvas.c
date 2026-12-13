@@ -38,21 +38,45 @@ typedef struct {
 
 /* ---- The buffer (from the object table) ------------------------------------------------------ */
 
+static canvas_t *canvas_ext(void **ext)
+{
+    canvas_t *c = *ext;
+    if (!c) {
+        c = muse_apps_calloc(1, sizeof(canvas_t));
+        if (c) {
+            c->opa = LV_OPA_COVER;
+        }
+        *ext = c;
+    }
+    return c;
+}
+
+static int32_t resize(lv_obj_t *obj, canvas_t *c, int32_t w, int32_t h);
+
 int32_t muse_apps_canvas_size(lv_obj_t *obj, void **ext, bool width, int32_t px)
 {
     if (px < 1 || px > MAX_SIDE) {
         return GADGET_ERR_ARG;   /* pixels only: no PCT or SIZE_CONTENT */
     }
-    canvas_t *c = *ext;
+    canvas_t *c = canvas_ext(ext);
     if (!c) {
-        c = muse_apps_calloc(1, sizeof(canvas_t));
-        if (!c) {
-            return GADGET_ERR_NO_MEMORY;
-        }
-        c->opa = LV_OPA_COVER;
-        *ext = c;
+        return GADGET_ERR_NO_MEMORY;
     }
-    int32_t w = width ? px : c->want_w, h = width ? c->want_h : px;
+    return resize(obj, c, width ? px : c->want_w, width ? c->want_h : px);
+}
+
+int32_t muse_apps_canvas_resize(lv_obj_t *obj, void **ext, int32_t w, int32_t h)
+{
+    if (w < 1 || w > MAX_SIDE || h < 1 || h > MAX_SIDE) {
+        return GADGET_ERR_ARG;
+    }
+    canvas_t *c = canvas_ext(ext);
+    return c ? resize(obj, c, w, h) : GADGET_ERR_NO_MEMORY;
+}
+
+/* The buffer for w x h, once both are known (0 until then). */
+static int32_t resize(lv_obj_t *obj, canvas_t *c, int32_t w, int32_t h)
+{
     if (!w || !h || (c->buf && w == c->w && h == c->h)) {
         c->want_w = w;
         c->want_h = h;

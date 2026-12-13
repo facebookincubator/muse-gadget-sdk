@@ -22,6 +22,7 @@ struct BoardRendering {
     void (*present)(bool clean);
     void (*invalidate)();
     bool (*pending)();
+    unsigned settle_presents;   // presents a changed pixel takes to be fully drawn while pending() is true
 };
 const BoardRendering *board_rendering();
 }

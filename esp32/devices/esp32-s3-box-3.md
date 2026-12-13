@@ -83,7 +83,8 @@ Replace `COM7` below with that port. To retain the factory firmware, make a
 full flash backup before the first Muse flash:
 
 ```powershell
-python -m esptool --chip esp32s3 -p COM7 read-flash 0 0x1000000 box3-factory.bin
+python tools\flash_backup.py box3 --chip esp32s3 -p COM7 0 0x1000000   # %LOCALAPPDATA%\muse-gadgets\backups\box3-MAC.bin
+if ($LASTEXITCODE -ne 0) { throw "No new backup (see above): don't flash yet." }
 idf.py @box3Args -p COM7 flash monitor
 ```
 

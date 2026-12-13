@@ -39,7 +39,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic", cleanup_timeout=0.2)
+            call = VoiceCall(session, device_id="gadget-synthetic", cleanup_timeout=0.2)
             task = asyncio.create_task(call.run(source(TONE), output))
             try:
                 media, start = await admit(vm)
@@ -66,7 +66,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
 def test_eof_silence_does_not_renew_call_deadlines(deadline):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic",
+            call = VoiceCall(session, device_id="gadget-synthetic",
                              idle_timeout=0.35 if deadline == "idle" else 10,
                              overall_timeout=0.35 if deadline == "overall" else 10)
             task = asyncio.create_task(call.run(source(TONE), Output()))
@@ -87,7 +87,7 @@ def test_eof_quiet_frames_respect_gates_and_cancellation(gate, realtime):
     async def scenario():
         async with connected(register_device=False) as (session, vm, unused):
             output = Output()
-            call = VoiceCall(session, device_id="homelink-synthetic")
+            call = VoiceCall(session, device_id="gadget-synthetic")
             task = asyncio.create_task(call.run(source(TONE), output, realtime_input=realtime))
             media, start = await admit(vm)
             await next_event(vm)
@@ -129,7 +129,7 @@ def test_threshold_quiet_is_replaced_with_pcm_without_manual_commits():
             yield TONE
 
         async with connected(register_device=False) as (session, vm, unused):
-            call = VoiceCall(session, device_id="homelink-synthetic", mic_threshold=500)
+            call = VoiceCall(session, device_id="gadget-synthetic", mic_threshold=500)
             task = asyncio.create_task(call.run(microphone(), Output()))
             media, start = await admit(vm)
             assert base64.b64decode((await next_event(vm))["audio"]) == TONE

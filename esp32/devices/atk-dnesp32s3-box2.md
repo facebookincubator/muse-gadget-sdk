@@ -51,7 +51,7 @@ port. To keep the factory firmware, back up the whole flash first and store it
 outside version control:
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 atk-box2-factory.bin
+tools/flash_backup.py atk-box2 --chip esp32s3 -p PORT 0 0x1000000
 ```
 
 ### Options

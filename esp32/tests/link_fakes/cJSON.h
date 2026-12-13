@@ -43,6 +43,10 @@ enum {
     for ((element) = ((array) ? (array)->child : NULL); (element); (element) = (element)->next)
 
 cJSON *cJSON_ParseWithLength(const char *value, size_t buffer_length);
+/* As cJSON's: *return_parse_end just past the value; anything after it is
+ * accepted unless require_null_terminated. */
+cJSON *cJSON_ParseWithLengthOpts(const char *value, size_t buffer_length, const char **return_parse_end,
+                                 int require_null_terminated);
 void cJSON_Delete(cJSON *item);
 
 cJSON *cJSON_CreateObject(void);
@@ -63,6 +67,7 @@ void cJSON_free(void *object);
 int cJSON_IsArray(const cJSON *item);
 int cJSON_IsFalse(const cJSON *item);
 int cJSON_IsNull(const cJSON *item);
+int cJSON_IsNumber(const cJSON *item);
 int cJSON_IsObject(const cJSON *item);
 int cJSON_IsString(const cJSON *item);
 int cJSON_IsTrue(const cJSON *item);

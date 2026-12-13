@@ -18,8 +18,13 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_freeink import freeink_dir  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EINK = ROOT / "components/muse/eink"
@@ -33,23 +38,18 @@ def section(source, start, end):
 class _CompiledFixture(unittest.TestCase):
     @classmethod
     def compile(cls, harness, parts):
-        source = Path(os.environ.get("FREEINK_SOURCE_DIR", ROOT / "managed_components/freeink-sdk"))
+        source = freeink_dir()
         ui = source / "libs/ui/FreeInkUI"
-        if not (ui / "include/FreeInkApp.h").is_file():
-            raise AssertionError("Set FREEINK_SOURCE_DIR to the unchanged pinned FreeInk checkout")
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         out = Path(cls.temp.name)
         for name, content in parts.items():
             (out / name).write_text(content)
-        sanitizer = os.environ.get("MUSE_EINK_SANITIZERS", "address,undefined")
-        if sanitizer not in ("address,undefined", "thread"):
-            raise AssertionError("Required sanitizer checks must remain enabled")
         cls.binary = out / "fixture"
         result = subprocess.run(
             [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-             "-UNDEBUG", "-pthread", "-g", "-fno-omit-frame-pointer", f"-fsanitize={sanitizer}",
-             "-fno-sanitize-recover=all", "-I", str(out), "-I", str(EINK), "-I", str(ui / "include"),
+             "-UNDEBUG", "-pthread", "-g", *sanitizer_flags("-fno-sanitize-recover=all"),
+             "-I", str(out), "-I", str(EINK), "-I", str(ui / "include"),
              str(ROOT / "tests" / harness), str(ui / "src/FreeInkUI.cpp"), "-o", str(cls.binary)],
             capture_output=True, text=True, timeout=120,
         )

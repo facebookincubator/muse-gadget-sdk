@@ -26,6 +26,8 @@
 #              M5Stack CoreMatrix (ESP32-C61) with a 16x16 LED matrix status
 #   esp32-2432s028
 #              ESP32-2432S028 Cheap Yellow Display with a 240x320 status screen
+#   olighker-esp32-aio-01-epd420-4c-muse
+#              OLIGHKER display-only ESP32 with a 400x300 four-ink e-paper
 #   sensecap-indicator
 #              Seeed SenseCAP Indicator (ESP32-S3) with a 4 inch display
 #   home-assistant-voice
@@ -33,7 +35,7 @@
 #   seeed-respeaker-lite
 #              reSpeaker Lite with XIAO ESP32-S3 (experimental voice profile)
 #   seeed-respeaker-xvf3800
-#              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice)
+#              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice profile)
 #   reterminal-e1001
 #              Seeed reTerminal E1001 (ESP32-S3) with a 7.5 inch e-paper
 #   reterminal-e1002
@@ -59,8 +61,9 @@
 # The action defaults to build. Without PORT, flash and monitor use the only
 # matching serial port, if there is exactly one.
 set -euo pipefail
+umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -100,7 +103,7 @@ case "$BOARD" in
     # The C61's own USB-Serial-JTAG.
     PORTS="/dev/cu.usbmodem* /dev/ttyACM*"
     ;;
-  esp32-2432s028)
+  esp32-2432s028|olighker-esp32-aio-01-epd420-4c-muse)
     TARGET=esp32
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # CH340 bridge.
@@ -186,6 +189,7 @@ if [ "$ACTION" != build ]; then
 fi
 
 BUILD_DIR="$PROJECT/build-$BOARD"
+[ -d "$BUILD_DIR" ] && chmod -R go= "$BUILD_DIR"   # one made before umask 077 (or by hand): private too
 cd "$PROJECT"
 exec idf.py -B "$BUILD_DIR" \
   -DIDF_TARGET="$TARGET" \

@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #define VM_API_MAX_VMS 8
 #define VM_API_ERR_FAILED -1
@@ -37,7 +38,48 @@ typedef struct {
 typedef struct {
     char *access_token;
     char *refresh_token;
+    // The access token's lifetime in seconds, from the response's expires_in
+    // (0: absent or not a positive number).
+    int64_t expires_in_s;
+    // The response's Date header, unix seconds (0: none, not a strict
+    // IMF-fixdate, or before 2024): the server's clock, for a gadget whose
+    // own isn't set.
+    int64_t server_date_s;
 } vm_device_tokens_t;
+
+// An HTTP Date header in RFC 7231's IMF-fixdate form ("Sun, 06 Nov 1994
+// 08:49:37 GMT", the weekday matching the date), as unix seconds; 0 if it's
+// anything else.
+int64_t vm_api_parse_http_date(const char *s);
+
+// A Retry-After header's delta-seconds (capped at a day); 0 for none, an
+// HTTP-date or anything else.
+unsigned vm_api_parse_retry_after(const char *s);
+
+// A wait of ms plus a random part of its half, so devices that failed
+// together don't retry in the same instant. Never shorter than ms.
+uint32_t vm_api_jittered_ms(uint32_t ms);
+
+// Bounds the vm_api calls the calling task makes until vm_api_budget_end(),
+// for an answer someone is waiting on (device.list_vms): no request starts,
+// and no retry waits, past ms from now; the call fails then, never as an auth
+// failure. A request already started keeps its own timeout (a refresh cut
+// short could lose the tokens issued in its place), and ESP-IDF applies that
+// to each read and write, so it doesn't bound a call in time: not for a
+// watched task. One budget at a time (its callers hold the operation gate);
+// other tasks' calls are unaffected.
+void vm_api_budget_begin(uint32_t ms);
+void vm_api_budget_end(void);
+
+// When the API last answered, with any HTTP status (esp_timer time; 0: not
+// since boot). Over HTTPS, so over a connection whose certificate checked out:
+// the network the device is on reaches Muse.
+int64_t vm_api_last_answer_us(void);
+// Called as each such answer comes in, on the task that asked (set once, at
+// boot).
+void vm_api_on_answer(void (*hook)(void));
+// When a request to the API last went out (esp_timer time; 0: none since boot).
+int64_t vm_api_last_request_us(void);
 
 typedef enum {
     VM_TOKEN_REFRESH_NONE = 0,

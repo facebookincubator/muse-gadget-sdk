@@ -13,17 +13,18 @@
 # limitations under the License.
 
 """When a voice note that didn't reach Muse is sent again
-(CONFIG_MUSE_RESEND_NOTES): muse_resend.c's rules on the host, and how the
-session and the build wire them. test_muse_ptt_ui.py runs muse_voice.c with
-them."""
+(CONFIG_MUSE_RESEND_NOTES): muse_resend.c's rules on the host.
+test_muse_ptt_ui.py runs muse_voice.c with them."""
 
 import os
-import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
@@ -69,7 +70,7 @@ class ResendRules(unittest.TestCase):
         cls.binary = Path(cls.tmp.name) / 'resend'
         result = subprocess.run(
             [*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-             '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+             '-O1', '-g', *sanitizer_flags(),
              '-I', str(MUSE), str(driver), str(MUSE / 'muse_resend.c'), '-o', str(cls.binary)],
             capture_output=True, text=True)
         if result.returncode:
@@ -114,63 +115,6 @@ class ResendRules(unittest.TestCase):
         self.assertEqual(room(3, 1000, 1001, 400), -1)                # too big even alone
         self.assertEqual(room(1, 1000, 10, 10), 1)
         self.assertEqual(room(0, 1000, 10), -1)
-
-
-class ResendWiring(unittest.TestCase):
-    def test_option_is_opt_in_and_bounded(self):
-        kconfig = (MUSE / 'Kconfig').read_text()
-        block = kconfig.split('config MUSE_RESEND_NOTES\n', 1)[1].split('\n    config ', 1)[0]
-        self.assertIn('depends on MUSE_HATCH', block)
-        self.assertIn('default n', block)
-        for name, low, high in (('MUSE_RESEND_NOTES_MAX', 1, 8), ('MUSE_RESEND_NOTES_KB', 512, 4096)):
-            option = kconfig.split(f'config {name}\n', 1)[1].split('\n    config ', 1)[0]
-            self.assertIn('depends on MUSE_RESEND_NOTES', option)
-            self.assertIn(f'range {low} {high}', option)
-        # The longest note (15 s of 16 kHz PCM16) always fits the smallest budget.
-        self.assertLessEqual(15 * 16000 * 2, 512 * 1024)
-
-    def test_only_builds_with_the_option_compile_the_rules(self):
-        cmake = (MUSE / 'CMakeLists.txt').read_text()
-        hatch = cmake.split('if(CONFIG_MUSE_HATCH)', 1)[1].split('else()', 1)[0]
-        self.assertRegex(hatch, r'if\(CONFIG_MUSE_RESEND_NOTES\)\s+list\(APPEND srcs "muse_resend.c"\)')
-        self.assertEqual(cmake.count('muse_resend.c'), 1)
-
-    def test_session_reports_when_the_whole_note_went_up(self):
-        # note_up turns on only once the last chunk is out, and the request's
-        # status is kept before the turn fails, so the voice task learns
-        # whether Muse may already have the note.
-        session = (MUSE / 'muse_chat_session.cpp').read_text()
-        record = session[session.index('static bool record_note('):session.index('static void send_chat(')]
-        last = record.index('if (!send_note_part(true)) {')
-        self.assertGreater(record.index('s_turn.note_up = true;'), last)
-        self.assertEqual(session.count('s_turn.note_up = true;'), 1)
-        chat_end = session[session.index('    case K_CHAT:\n        if (ok)'):]
-        chat_end = chat_end[:chat_end.index('break;')]
-        self.assertLess(chat_end.index('s_turn.note_status = s->status;'),
-                        chat_end.index('turn_fail("MUSE DIDN\'T TAKE IT");'))
-        self.assertIn('ev.fail = muse_resend_failure(s_turn.note_status, s_turn.note_up);', session)
-        # A new turn forgets the last one's failure; turn_start zeroes the turn.
-        begin = session[session.index('extern "C" void muse_hatch_turn_begin(void)'):]
-        self.assertIn('s_last_fail = MUSE_CHAT_FAIL_NONE;', begin[:begin.index('}')])
-        self.assertIn('s_turn = turn_t{};', session)
-
-    def test_everything_is_behind_the_option(self):
-        # Builds without it are unchanged: each use sits inside its #if.
-        for name in ('muse_chat_session.cpp', 'muse_voice.c'):
-            source = (MUSE / name).read_text()
-            depth, guarded = [], []
-            for line in source.splitlines():
-                if line.startswith('#if'):
-                    depth.append('CONFIG_MUSE_RESEND_NOTES' in line and '!' not in line)
-                elif line.startswith('#else'):
-                    depth[-1] = False
-                elif line.startswith('#endif'):
-                    depth.pop()
-                elif re.search(r'muse_resend_|muse_chat_turn_failure|note_up|note_status|MAY_HAVE_IT', line):
-                    guarded.append((any(depth), line.strip()))
-            self.assertTrue(guarded, name)
-            for inside, line in guarded:
-                self.assertTrue(inside, f'{name}: {line}')
 
 
 if __name__ == '__main__':

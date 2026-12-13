@@ -16,9 +16,9 @@
 
 #pragma once
 
-// lwIP input hook for tunnel builds, compiled into ESP-IDF's lwIP as
-// ESP_IDF_LWIP_HOOK_FILENAME (main/CMakeLists.txt); lwIP calls it before NAPT
-// (ip4_input). It drops two kinds of packet from the LAN:
+// lwIP input hook for tunnel builds, included from gadget_hooks.h (the file
+// ESP-IDF compiles into its lwIP) when main/CMakeLists.txt defines
+// HOMEHUB_LWIP_NAPT_GUARD; lwIP calls it before NAPT (ip4_input). It drops two kinds of packet from the LAN:
 // - too short for NAPT: ESP-IDF's NAPT rewrites the ports and checksum of a
 //   TCP, UDP or ICMP packet addressed to the station before lwIP checks that
 //   its header is there, so it would read and write past the packet's end;

@@ -49,7 +49,12 @@ esp_err_t nvs_commit(nvs_handle_t h) { assert(h == 1); return ESP_OK; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t h, TickType_t wait) { (void)wait; assert(h == (void *)1); return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h == (void *)1); return pdTRUE; }
-static void changed(muse_setting_t what) { assert(what == MUSE_SETTING_HATCH); notices++; }
+static int accounts;   /* another server: another account, under any token (MUSE_SETTING_ACCOUNT) */
+static void changed(muse_setting_t what) {
+    assert(what == MUSE_SETTING_HATCH || what == MUSE_SETTING_ACCOUNT);
+    if (what == MUSE_SETTING_ACCOUNT) accounts++;
+    else notices++;
+}
 
 static void expect_host(const char *want) {
     char host[MUSE_HOST_MAX + 1];
@@ -73,7 +78,7 @@ int main(void) {
     for (size_t i = 0; i < n; i++) {
         assert(muse_settings_set_hatch_host(refused[i]) == (bool)CUSTOM_HOSTS);
         if (!CUSTOM_HOSTS) {
-            assert(!writes && !notices);
+            assert(!writes && !notices && !accounts);
             expect_host(DEFAULT_HOST);
         }
     }

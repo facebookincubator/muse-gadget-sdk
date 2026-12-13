@@ -20,9 +20,10 @@
     python3 tools/muse/app.py [--port PORT] --vm PATH      run an app from the VM, over Noise, as
                                                            app.run does: its folder
                                                            (workspace/gadgets/apps/clock) or a .wasm file
-    python3 tools/muse/app.py [--port PORT] --put PATH APP write APP to PATH on the VM through the board;
-                                                           a PATH not ending in .wasm is an app's
-                                                           folder, and APP goes in as PATH/app.wasm
+    python3 tools/muse/app.py [--port PORT] --put PATH APP write APP to PATH on the VM through the board,
+                                                           in an app's folder (workspace/gadgets/apps/NAME);
+                                                           a PATH not ending in .wasm is that folder, and
+                                                           APP goes in as PATH/app.wasm
     python3 tools/muse/app.py [--port PORT] --install PATH [--id ID] [--name NAME] [--icon GLYPH] [--color COLOUR]
                                                            install an app from the VM, as app.install does:
                                                            what isn't given comes from its manifest
@@ -49,6 +50,10 @@
                                                            the machine-readable API (app.api,
                                                            every part); --out writes the API's parts,
                                                            joined: api.capabilities.json, for components/muse_apps/sdk/build.py --capabilities
+    python3 tools/muse/app.py [--port PORT] --lvgl-api [--out lvgl.capabilities.json]
+                                                           LVGL's own API, as app.api with file
+                                                           lvgl.capabilities.json gives it (with the
+                                                           app's side of LVGL), for build.py beside it
     python3 tools/muse/app.py [--port PORT] --event TYPE,A,B
                                                            hand the app an input event, as a touch or
                                                            press would (EV_ numbers in components/muse_apps/sdk/gadget.h)
@@ -57,7 +62,7 @@ Prints the board's answer as JSON: {"ok": true, "payload": {...}}, or
 {"ok": false, "error": {...}}. The console lines behind it are in muse_apps.h:
 the upload goes in base64 pieces of "app+=" lines, each acknowledged before the
 next. --vm and --put need the board paired and connected to its VM: --put
-writes with the gadget's own credentials (POST /fs/write), so Muse can then run
+writes with the gadget's own credentials (POST /fs/upload), so Muse can then run
 the app with app.run. A VM that doesn't let gadgets write answers HTTP 403.
 Build apps with components/muse_apps/sdk/build.py. Needs pyserial.
 """
@@ -122,9 +127,11 @@ def send(board, data, put=None, install=None, file=None):
     return answer(board, 30)
 
 
-def fetch_api(board, out=None):
-    """Fetch app.api parts without duplicating device.guide's runtime discovery."""
-    first = command(board, "app.api=0")
+def fetch_api(board, out=None, lvgl=False):
+    """Fetch app.api parts without duplicating device.guide's runtime discovery (lvgl:
+    lvgl.capabilities.json, LVGL's own API)."""
+    line = "app.api.lvgl=%d" if lvgl else "app.api=%d"
+    first = command(board, line % 0)
     if not first.get("ok"):
         return first
     payload = first.get("payload")
@@ -133,7 +140,7 @@ def fetch_api(board, out=None):
         raise BoardError("The API's part count is invalid")
     texts = []
     for k in range(parts):
-        response = first if k == 0 else command(board, "app.api=%d" % k)
+        response = first if k == 0 else command(board, line % k)
         if not response.get("ok"):
             return response
         part = response.get("payload")
@@ -146,9 +153,10 @@ def fetch_api(board, out=None):
         api = json.loads(text)
     except ValueError as e:
         raise BoardError("The API's parts don't join into JSON: %s" % e)
-    if not isinstance(api, dict) or not isinstance(api.get("functions"), dict) or not isinstance(api.get("api"), str):
+    version = "lvgl" if lvgl else "api"
+    if not isinstance(api, dict) or not isinstance(api.get("functions"), dict) or not isinstance(api.get(version), str):
         raise BoardError("The joined API has no version or functions")
-    result = {"ok": True, "payload": {"api": api["api"], "parts": parts,
+    result = {"ok": True, "payload": {version: api[version], "parts": parts,
               "bytes": len(text.encode("utf-8")), "functions": len(api["functions"])}}
     if out:
         with open(out, "w", encoding="utf-8") as fh:
@@ -183,7 +191,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
     ap.add_argument("--vm", metavar="PATH", help="an app's folder or a .wasm file on the VM, as app.run takes it")
-    ap.add_argument("--put", metavar="PATH", help="write APP to PATH on the VM instead of running it")
+    ap.add_argument("--put", metavar="PATH",
+                    help="write APP to PATH on the VM, in an app's folder (workspace/gadgets/apps/NAME), instead of running it")
     ap.add_argument("--install", metavar="PATH", help="install an app from the VM (its folder or a .wasm file)")
     ap.add_argument("--install-file", metavar="APP", help="install an app from this machine, over USB")
     ap.add_argument("--id", help="with --install or --install-file: its id (else its manifest's name)")
@@ -204,18 +213,19 @@ def main():
     ap.add_argument("--status", action="store_true", help="app.status")
     ap.add_argument("--logs", action="store_true", help="app.logs")
     ap.add_argument("--api", action="store_true", help="fetch all app.api parts")
-    ap.add_argument("--out", metavar="FILE", help="with --api: write the API as api.capabilities.json here")
+    ap.add_argument("--lvgl-api", action="store_true", help="fetch LVGL's own API (lvgl.capabilities.json)")
+    ap.add_argument("--out", metavar="FILE", help="with --api or --lvgl-api: write the joined parts here")
     ap.add_argument("--event", metavar="TYPE,A,B", help="hand the app an input event")
     ap.add_argument("app", nargs="?", metavar="APP", help="a .wasm file or an app's folder")
     args = ap.parse_args()
     actions = [bool(args.app and not args.put), bool(args.vm), bool(args.put), args.stop, args.status, args.logs,
-               args.api, bool(args.event), bool(args.install), bool(args.install_file), bool(args.run),
+               args.api, args.lvgl_api, bool(args.event), bool(args.install), bool(args.install_file), bool(args.run),
                bool(args.remove), args.list, args.launcher, args.key, args.files, bool(args.file_put),
                bool(args.file_upload), bool(args.file_remove)]
     if sum(actions) != 1:
         ap.error("give one of APP, --vm PATH, --put PATH APP, --install PATH, --install-file APP, --run ID, "
                  "--remove ID, --list, --launcher, --key, --files, --file-put PATH, --file-upload FILE, "
-                 "--file-remove NAME, --stop, --status, --logs, --api or --event")
+                 "--file-remove NAME, --stop, --status, --logs, --api, --lvgl-api or --event")
     if args.as_name and not (args.file_put or args.file_upload):
         ap.error("--as goes with --file-put or --file-upload")
     if (args.id or args.name or args.icon or args.color) and not (args.install or args.install_file):
@@ -224,8 +234,8 @@ def main():
         ap.error("an id or path with a space can't go through the console")
     if args.put and not args.app:
         ap.error("--put PATH needs an APP to write")
-    if args.out and not args.api:
-        ap.error("--out goes with --api")
+    if args.out and not (args.api or args.lvgl_api):
+        ap.error("--out goes with --api or --lvgl-api")
     try:
         with Board(args.port or pick_port()) as board:
             board.drain(0.2)
@@ -235,8 +245,8 @@ def main():
                 f = command(board, "app.status")
             elif args.logs:
                 f = command(board, "app.logs")
-            elif args.api:
-                f = fetch_api(board, args.out)
+            elif args.api or args.lvgl_api:
+                f = fetch_api(board, args.out, lvgl=args.lvgl_api)
             elif args.event:
                 f = command(board, "app.event=" + args.event)
             elif args.vm:

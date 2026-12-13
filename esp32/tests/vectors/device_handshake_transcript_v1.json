@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "name": "device-key Noise handshake transcript",
+  "description": "Fixed-key Noise_XX device-key handshake (the msg1/msg2/msg3 payloads and proofs in noise_core's PrivateAuth.h and DeviceAuthInitiator.h). Every implementation of the device-key handshake must reproduce each case byte for byte.",
+  "noise_protocol": "Noise_XX_25519_AESGCM_SHA256",
+  "prologue_hex": "",
+  "generator": "A reference device-key handshake built on the snow Noise library (0.9.6), cross-checked against an independent Noise implementation",
+  "conventions": [
+    "All byte strings are lowercase hex; *_len fields are byte counts.",
+    "Private keys are already RFC 7748 clamped; *_public_hex = X25519(private, 9).",
+    "msgN_wire_hex is the whole Noise handshake message, which is exactly the payload of one WebSocket binary message (no length prefix, no envelope).",
+    "msg1 = e(32) || msg1_payload (cleartext, but mixed into h). msg2 = e(32) || enc(s)(48) || enc(msg2_payload)(len + 16). msg3 = enc(s)(48) || enc(msg3_payload)(34 + 16).",
+    "h1 = handshake hash after msg1 (initiator after writing it, responder after reading it). h2 = handshake hash after msg2. final_handshake_hash = handshake hash after msg3; both sides agree on it.",
+    "device_vm_proof = proof (PrivateAuth.h) over h1; device_client_proof = proof (PrivateAuth.h) over h2. device_key_hex is K_dev. Field names match device_key_known_answer.json.",
+    "msg2_payload is NoiseHandshakeMessage2{attestation, state = PROVISIONED (2), vm_nonce, vm_proof}, fields in order 1, 2, 3, 4, prost canonical encoding."
+  ],
+  "websocket": {
+    "path": "/v1/noise",
+    "framing": "Each handshake message is one WebSocket binary message (opcode 0x2). Client frames are masked with a random key (RFC 6455), so only the unmasked payload is fixed. Server frames are unmasked.",
+    "auth": "The device bearer is sent on the HTTP upgrade (Authorization: Bearer or ?auth_token=), never inside a Noise payload."
+  },
+  "replay": {
+    "all_sides": [
+      "Load every case and run it end to end; compare bytes, not just success.",
+      "Both cases have msg2 payloads over 96 bytes, so decrypting msg2 into a buffer that aliases msg2 shows up as an h2 / msg3_wire mismatch while vm_proof still verifies. Always compare h2 and msg3_wire.",
+      "attestation_hex is synthetic opaque bytes. Treat it as opaque (standard posture, or stub the verifier); do not expect it to verify.",
+      "transport_check holds raw Noise transport messages: nonce 0, empty associated data, initiator sends with the first Split() key. They are not NoiseTransportFrame/ServiceRequest frames."
+    ],
+    "cpp_initiator": {
+      "applies_to": "noise_core: ClientSession + DeviceAuthInitiator, built with NOISE_BUILDING_TESTS",
+      "inject": [
+        "session.SetStaticKeypairForTesting(initiator_static_private, initiator_static_public) and session.SetEphemeralKeypairForTesting(initiator_ephemeral_private, initiator_ephemeral_public), before WriteMessage1",
+        "a CryptoBackend whose Random() returns client_nonce; with both keypairs injected, that 32-byte draw is the only RNG call",
+        "DeviceAuthInitiator(backend, session, device_key, key_id)"
+      ],
+      "expect": "WriteMessage1 writes msg1_wire (84 bytes) and session.handshakeHash() == h1; ReadMessage2(msg2_wire, scratch) succeeds with a separate scratch of at least msg2_payload_len bytes; then attestation() == attestation, responderStaticPublicKey() == responder_static_public, clientNonce() == client_nonce and handshakeHash() == h2; WriteMessage3 writes msg3_wire (98 bytes). For transport_check, use the InitiatorHandshake directly: Finalize(send, recv), then Transport::Seal of the plaintext == initiator_to_responder (ClientSession's outbound path adds NoiseTransportFrame framing first).",
+      "responder_peer": "An in-test responder (CoreDeviceAuthInitiatorTest) can inject responder_static/responder_ephemeral and vm_nonce and must reproduce msg2_wire, h1, h2 and final_handshake_hash"
+    },
+    "esp32_initiator": {
+      "applies_to": "The ESP32 firmware (noise_device_key_auth over noise_core; host harness built with NOISE_BUILDING_TESTS)",
+      "inject": "the same as cpp_initiator: both initiator keypairs, a backend RNG that yields client_nonce, device_key and key_id",
+      "expect": "the same as cpp_initiator. large_attestation needs the large msg2 scratch (1573-byte payload, more than the legacy 256-byte peer_extra) and must not alias the WebSocket receive buffer. msg2 arrives as one unmasked server binary frame starting with msg2_ws_server_frame_header_hex. msg1 and msg3 go out as single masked binary frames (headers 82 d4 and 82 e2, then a random 4-byte mask key, so the masked bytes are not fixed)."
+    }
+  },
+  "cases": [
+    {
+      "name": "large_attestation",
+      "description": "1500-byte attestation (byte i = i % 251): two-byte length varint, a 1573-byte msg2 payload that needs a large scratch buffer (more than the 96-byte msg2 header), and a 16-bit WebSocket length",
+      "initiator_static_private_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e7f",
+      "initiator_static_public_hex": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+      "initiator_ephemeral_private_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "initiator_ephemeral_public_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+      "responder_static_private_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "responder_static_public_hex": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f",
+      "responder_ephemeral_private_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e5f",
+      "responder_ephemeral_public_hex": "493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d",
+      "device_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "key_id_hex": "55555555555555555555555555555555",
+      "client_nonce_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "vm_nonce_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "msg2_state": 2,
+      "attestation_len": 1500,
+      "attestation_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+      "msg1_payload_hex": "0a2033333333333333333333333333333333333333333333333333333333333333331a1055555555555555555555555555555555",
+      "msg1_wire_len": 84,
+      "msg1_wire_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a0a2033333333333333333333333333333333333333333333333333333333333333331a1055555555555555555555555555555555",
+      "h1_hex": "50cdce87404999462261fc60549c0fe96d87e2c4d4b91ad5cee482842912423a",
+      "device_vm_proof_hex": "6eebedb2dbdf41c62fb4454ba900b7d54aa9d8b9634f2f0539808c1fb9c3a002",
+      "msg2_payload_len": 1573,
+      "msg2_payload_hex": "0adc0b000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f410021a20444444444444444444444444444444444444444444444444444444444444444422206eebedb2dbdf41c62fb4454ba900b7d54aa9d8b9634f2f0539808c1fb9c3a002",
+      "msg2_wire_len": 1669,
+      "msg2_wire_hex": "493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531db3807191787daf00d2f46beaa8be16e650fa4c3de86a5b80748e55b02ed2f7520795176be8f4d6082cbd6fffd03f7d3d33d45b3fb8dc5534422314506cfd1cc1132534e42a13fdb679595149b53a22954451d01b36f1d173a5b8eacd91f1bffc309ff588fdd31d151ed7615929b302b584cc04f2240d8d842fedec243af32f6450e85351a599721d4e522179b4ed96ff2e489c27822f9cd796c332ed050ac83182371ea984766b45f125a2f5584c9ff933896d8c0acedf324ee77e650c71003282dff581ee86fb0f765a621e934650d1c4ba2019c81cd21f6d7c27a53c4e62113583c9099de53de9ace63f25b1728b743d4c68af4bb758eb2bcb7f50a5e74431c386a024442f5542d6c23587b5be6b1ef9b7e39aa9dda3fa64453894be68b07d0f3e60b78f7129bc80d439d3c1524402d7e3748ed86e714843986500725933814839f7bc7cb09ed79a2fbbbfd64c82099f08306119ccafe0b08325809ca4af2a9f589493e0c3d43d77000fd0b3bf14455ede95e12cdcd5aa3a25ea911795f125116b06063adc12de57739703341cc0c8860275d8830ff5e729a1bb5461b795cdd11282206153f08470298e1e68e6864ef88fa1d3290065da2462b249bd8608ed388e504f4e6ae4f9abac4fd487db0c52d23083733e92f9dcf2405e2f62c5a75b0b01ad9cf8ba7c0702981d87046643e4db777b29c05e2fc058b28018d0cc488bcc9c102a783f7127ea58be42537286e83e8feae6bbeb57c93fd7d938bf769db83e2f950544fa7666ee85598bb1398303d2615f48781f1c51b9d73998ab102c64f815241027d5f9cd540a900a530372a71069e790008477cbb7690a4ab0a7ccf36ba04bcb07f08eaa3991b0f164225a3fa5f51a5fec841eacc69a0bb98bf67d5d1b9607ef51363f17174b612c0b19e52664b9380d037c23e46516a83a420a2ea35401921261f6c418496dcb85b5bd63f44f828b3b11403e507347bd244fc90c34ece90395ce9120cf517033b72848cfbb902c689879fd52e0e3fc38b544e1b0abb4aa714f1e0eecf33a19e600f005499c9b69dd0533033294d910df656f760d1a398182277ddc7c4151ea7520abe0b8dcbcfac72d19bc01db5990752fab296c459371729a7a6400b5cee663b321649d672bdf9b4867b6b3dcb2497353975dbc1f18b3cd8c578dd8127e368ddbbcce0ac505002c0ab444574d656926e9c60027a4a3958935bfd924436b0e8826b66525426049d8f53ab4654ebcc6a86e025c964b2506b1abf45910041a7183c22cadd4206eddba257a48bca325a7c3d2dc7db8d8a1ecd03aa628a5cf6092e58c99585cb2a6680aa90c62eb5f28fb035d541889e53a8e62828ba1eba2debd56588021ade0c27d693cb5525e4b117eb315e42a3cb1227f64c5bd9f7ffa8b5017eb2edc131b1f88da881d16d5494fd81f846e5cf341ce67baa44a3a2e20264ab08e559875eb0b8e4e58956bdd77427a567d2cb88f96d964092ba67b49633fd1e1e4d7691e32db5fc1c8cdf46849f7cb6960b91793fc5e42e921fdc9f6ab7ad5e910318377751e6db1a6c7d90a1e28c3e38933536ce1b6e23634207f577e9a231504abd9476d0fa3830a06d9837cfe0e8239a5258264d4d4c6a6d0791cfbb8432bdf02b9b613f972e00078711579ea96cc45b8234a4c8a120a958c2f1b0a93e1bcd0e2b7846aaac56bfda88d3acdca3af937b65004420f94f4ce35777e51a613fce2ec175530e52a8de30732babf1dce88473ed07985d8bab961b5c425cab077400d6fc476022a6dffa6ccd55a59beac79c098148bb0d8d903b9c71e8bad77d84613c81b26906536bbb1c6ca29b73840eb853a71a132e6b79ec58f8db1b75301480ed0eb91d7659156d04750c44572c0860fabafdcd91b1c16c7f7b912118a424e4895df4fec944ce43db0c8de797f84dfc2e43d19d073973f4f6b2aa4fbcca92e44ea7dee20df2521f04fbc02015bcce383e012f712d2ae2129bc99978ff5dad00da57ccd70b1bf6439ce9deca696bd3a8223adb435910a252b53f94b0530d90de585a3cea5104ddd5f3a1c7979f55b375b611033c82a97c10d30b1c64d433c90086007ae0efa35b5106070aeb7da25476229a75cd9093cddf2480b422b28d23ee4e07ee9652725dfcce256f53a792a23683d78308eddbcd378a07ebd4e6729ec3409ba7b8087b7c0ac74ec50b7b957f2a4e51dfa535e685717d42a571cef8247502aba541c40c1b6c4da8118b812909e15d6e34b56edef37bd6c7b7664bb76970533274e76f27c66736b4a11cf471f248433a2732e0dd808da64",
+      "msg2_ws_server_frame_header_hex": "827e0685",
+      "h2_hex": "a15f163fb87f74d0ee4e966cf8ec89658780ba1405ab87b731d4d491ea010681",
+      "device_client_proof_hex": "43dca63614494ae8f6a35986bea2815080f25b540b579ba84f8663174be56843",
+      "msg3_payload_hex": "1a2043dca63614494ae8f6a35986bea2815080f25b540b579ba84f8663174be56843",
+      "msg3_wire_len": 98,
+      "msg3_wire_hex": "d779c85fe260829e1d40b62c312c831920c74d59d5f1026ffab20b6aa651c15e13652abcf174b1dc9d23a10487c164f54beadc532dd7130a3502bc7c4d9eaecd1c8952258da8079414f67a19be00ac2b3a579b25f61f91d5c680d56dabe115e2f532",
+      "final_handshake_hash_hex": "1c947bd774add12f06f451321cf1a215ef48283fd12bdd7fd90bbf965b2eaab8",
+      "transport_check": {
+        "initiator_to_responder_plaintext_hex": "686174636820646576696365207472616e73637269707420763120696e69746961746f722d3e726573706f6e646572",
+        "initiator_to_responder_hex": "aebb8f20b76b5bb833aa56e3d5bc3f9488aeb7b8a70a72e988b2441ac5948aa66e7d1153856e0b2c0eca0049a8cd54a42114299bb49f59347aec401df3cc71",
+        "responder_to_initiator_plaintext_hex": "686174636820646576696365207472616e73637269707420763120726573706f6e6465722d3e696e69746961746f72",
+        "responder_to_initiator_hex": "2e50891cc6c51e406b3855e8948db189d0de7aa034df9614eb6afaaedfa008f97a7d2e86542d8a3423cbbd1ce47cf39fbe5c52fec1f69739d4595ada94542a"
+      }
+    },
+    {
+      "name": "small_attestation",
+      "description": "64-byte attestation (byte i = 0xa0 ^ i): one-byte length varint and a 136-byte msg2 payload",
+      "initiator_static_private_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e7f",
+      "initiator_static_public_hex": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+      "initiator_ephemeral_private_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "initiator_ephemeral_public_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+      "responder_static_private_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "responder_static_public_hex": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f",
+      "responder_ephemeral_private_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e5f",
+      "responder_ephemeral_public_hex": "493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d",
+      "device_key_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "key_id_hex": "55555555555555555555555555555555",
+      "client_nonce_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "vm_nonce_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "msg2_state": 2,
+      "attestation_len": 64,
+      "attestation_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "msg1_payload_hex": "0a2033333333333333333333333333333333333333333333333333333333333333331a1055555555555555555555555555555555",
+      "msg1_wire_len": 84,
+      "msg1_wire_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a0a2033333333333333333333333333333333333333333333333333333333333333331a1055555555555555555555555555555555",
+      "h1_hex": "50cdce87404999462261fc60549c0fe96d87e2c4d4b91ad5cee482842912423a",
+      "device_vm_proof_hex": "6eebedb2dbdf41c62fb4454ba900b7d54aa9d8b9634f2f0539808c1fb9c3a002",
+      "msg2_payload_len": 136,
+      "msg2_payload_hex": "0a40a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f10021a20444444444444444444444444444444444444444444444444444444444444444422206eebedb2dbdf41c62fb4454ba900b7d54aa9d8b9634f2f0539808c1fb9c3a002",
+      "msg2_wire_len": 232,
+      "msg2_wire_hex": "493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531db3807191787daf00d2f46beaa8be16e650fa4c3de86a5b80748e55b02ed2f7520795176be8f4d6082cbd6fffd03f7d3d3348f09e1b7df295e182bbf1cf5cbb60b0848b4589b25a17daf8fee8169b8534e7f04fba955076d20619456c3250185d933e4a295e72bab4bd76cef88a12a514276d2bb07f6f8a842eefef2837fd206c59e25845b08f650d5f403265a9f389e737528703a709dd939d4eb837b7bfe29bc0ed34925c04afe4cefa0d344279cb8077779e13328ffcb48d330912cf1246449b59453627075bdb",
+      "msg2_ws_server_frame_header_hex": "827e00e8",
+      "h2_hex": "5148de85e440d8223c9a3add40f2298c66a336fd990a5aee6ed7633893efac2d",
+      "device_client_proof_hex": "f272392f825bad5a085c791add757f4349394bc9e30843907d1270ee1ad65908",
+      "msg3_payload_hex": "1a20f272392f825bad5a085c791add757f4349394bc9e30843907d1270ee1ad65908",
+      "msg3_wire_len": 98,
+      "msg3_wire_hex": "d779c85fe260829e1d40b62c312c831920c74d59d5f1026ffab20b6aa651c15eb019a2a4b359e367baed310be7c235754bea6dfdb2ce8518d2b042836d02cd1ae29a9bee9d35efcbccce488dadf9fd180b1cc837b109d42e25213ad1a3a7c673a498",
+      "final_handshake_hash_hex": "a33e066fdb0e5c894ce031b88e73d4b99ff061868051866f50cf49d5bc74700e",
+      "transport_check": {
+        "initiator_to_responder_plaintext_hex": "686174636820646576696365207472616e73637269707420763120696e69746961746f722d3e726573706f6e646572",
+        "initiator_to_responder_hex": "aebb8f20b76b5bb833aa56e3d5bc3f9488aeb7b8a70a72e988b2441ac5948aa66e7d1153856e0b2c0eca0049a8cd54a42114299bb49f59347aec401df3cc71",
+        "responder_to_initiator_plaintext_hex": "686174636820646576696365207472616e73637269707420763120726573706f6e6465722d3e696e69746961746f72",
+        "responder_to_initiator_hex": "2e50891cc6c51e406b3855e8948db189d0de7aa034df9614eb6afaaedfa008f97a7d2e86542d8a3423cbbd1ce47cf39fbe5c52fec1f69739d4595ada94542a"
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@
  * limitations under the License.
  */
 #include "muse_avatar_motion.h"
+#include "muse_mem.h"
 #include "muse_vdec.h"
 #include "muse_vstream.h"
 #include "muse_state.h"
@@ -106,6 +107,23 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
 }
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
+#if defined(MUSE_AVATAR_BUILTIN_PACK)
+    /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
+     * It has no paired-VM binding and plays whatever the current avatar, so
+     * neither its source nor a binding is checked; the parse still validates
+     * every length and CRC before the decoder sees a byte. */
+    extern const uint8_t pack_start[] asm("_binary_avatar_motion_mav_start");
+    extern const uint8_t pack_end[] asm("_binary_avatar_motion_mav_end");
+    size_t size=(size_t)(pack_end-pack_start);
+    (void)source;(void)binding;
+    uint8_t *data=size>96 && size<=MUSE_AVATAR_PACK_MAX &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
+        heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    if(!data) return NULL;
+    memcpy(data,pack_start,size);
+    if(!muse_avatar_pack_parse(data,size,data+28,p)) {heap_caps_free(data);return NULL;}
+    return data;
+#else
     if(!muse_avatar_files_mount()) return NULL;
     FILE *f=fopen(PACK_FILE,"rb");if(!f)return NULL;
     uint8_t stored_binding[32];
@@ -120,6 +138,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     if(ok) ok=muse_avatar_pack_parse(data,size,source,p);
     if(!ok) {heap_caps_free(data);return NULL;}
     return data;
+#endif
 }
 static uint16_t rgb(int y,int u,int v) {
     int c=298*(y-16),r=(c+409*(v-128)+128)>>8,g=(c-100*(u-128)-208*(v-128)+128)>>8,b=(c+516*(u-128)+128)>>8;
@@ -172,7 +191,7 @@ static void run(void *arg) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
             if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+768*1024 ||
-               heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<48*1024) break;
+               heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
@@ -242,8 +261,10 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
         bool expected=false;
         if(atomic_compare_exchange_strong(&s_running,&expected,true) &&
             /* Match the SDK video decoder: core 0 leaves the UI/audio core
-             * free, rather than letting first FPU use pin this task to it. */
-            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",6144,NULL,1,NULL,0,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS)
+             * free, rather than letting first FPU use pin this task to it,
+             * and the decoder works in this stack, so main SRAM, never LP RAM
+             * (muse_mem.h). */
+            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",6144,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
             atomic_store(&s_running,false);
     }
 }

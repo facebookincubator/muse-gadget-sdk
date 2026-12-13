@@ -13,8 +13,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,6 +42,7 @@ class AvatarContext(unittest.TestCase):
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include "muse_avatar.h"
 #define portENTER_CRITICAL(guard) ((void)0)
 #define portEXIT_CRITICAL(guard) ((void)0)
@@ -55,6 +59,7 @@ static void motion_binding(const void *identity) {(void)identity;}
 muse_avatar_source_t muse_avatar_source(void) {return (muse_avatar_source_t)atomic_load(&s_source);}
 static void *heap_caps_calloc(size_t n,size_t size,unsigned caps) {(void)caps;return calloc(n,size);}
 static void heap_caps_free(void *p) {free(p);}
+static void *request_alloc(size_t n) {return heap_caps_calloc(1,n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);}
 static void muse_webp_free(void *p) {free(p);}
 static uint32_t avatar_cache_crc(const void *p,size_t bytes) {(void)p;(void)bytes;return 1;}
 '''
@@ -87,6 +92,6 @@ int main(void) {
             (stage / 'context.c').write_text(harness + image_type + '\nstatic image_t *s_image;\n' + functions + main)
             exe = str(stage / 'context')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                '-fsanitize=address,undefined', '-I', tmp, '-I', str(ROOT / 'components/muse'),
+                *sanitizer_flags(), '-I', tmp, '-I', str(ROOT / 'components/muse'),
                 str(stage / 'context.c'), '-o', exe], check=True)
             subprocess.run([exe], check=True)

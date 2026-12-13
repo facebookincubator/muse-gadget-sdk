@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// The /link-control stream's framing (process_inbound_body_chunk in
+// The control stream's framing (process_inbound_body_chunk in
 // main/noise_control.cpp, sliced in by test_link_control_stream.py): u32-LE
 // prefixed JSON messages cut across BodyChunks anywhere, a message too long
 // to hold skipped whole, and a partial message dropped with its session.
@@ -44,6 +44,7 @@ static void log_line(const char *, const char *, ...) {}
 static const char *TAG = "test";
 static char s_register_req_id[40] = {0};
 static bool s_register_acked = false;
+static bool s_register_rejected = false;   /* noise_control.cpp: a rejected link.register is answered */
 static bool s_heartbeat_registered = false;
 
 struct handled {

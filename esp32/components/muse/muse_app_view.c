@@ -24,6 +24,7 @@
 #include "lvgl.h"
 #include "muse_board.h"
 #include "muse_link.h"
+#include "muse_local_press.h"
 #include "muse_state.h"
 #include "muse_voice.h"
 #if CONFIG_MUSE_VIDEO
@@ -40,6 +41,7 @@ static atomic_uint s_app_down;      /* held buttons (bit per muse_app_view_butto
 static atomic_bool s_talk_to_muse;  /* the talk key records for Muse, not the app */
 static muse_app_view_cbs_t s_cbs;
 static lv_obj_t *s_root;            /* under LVGL's lock */
+static lv_obj_t *s_close;
 static bool s_touch_down;           /* LVGL's task */
 static esp_timer_handle_t s_long_timer;
 static atomic_int s_long_button;    /* the button whose long press is pending, 0 for none */
@@ -127,6 +129,7 @@ static void on_exit_hold(void *arg)
 
 int muse_app_view_exit_button(void)
 {
+    if (muse_board && muse_board->app_touch_exit) return 0;
     return MUSE_APP_BUTTON_PRIMARY;
 }
 
@@ -137,6 +140,19 @@ static bool video_open(void)
 #else
     return false;
 #endif
+}
+
+static void on_close_click(lv_event_t *e)
+{
+    (void)e;
+    if (muse_link_state() != MUSE_LINK_CONFIRM && !muse_local_press_prompting())
+        muse_app_view_power();
+}
+
+static void remove_close(void)
+{
+    if (s_close) lv_obj_delete(s_close);
+    s_close = NULL;
 }
 
 bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
@@ -157,10 +173,27 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
         }
     }
     muse_app_view_lock();
+    remove_close();
     if (s_root) {
         lv_obj_delete(s_root);
     }
     s_root = lv_obj_create(lv_screen_active());
+    /* A sibling of the app root stays above widgets the app creates later. */
+    if (s_root && muse_board->app_touch_exit) {
+        s_close = lv_button_create(lv_screen_active());
+        lv_obj_t *label = s_close ? lv_label_create(s_close) : NULL;
+        if (label) {
+            lv_obj_set_size(s_close, 64, 34);
+            lv_obj_align(s_close, LV_ALIGN_TOP_MID, 0, 8);
+            lv_label_set_text(label, "Close");
+            lv_obj_center(label);
+            lv_obj_add_event_cb(s_close, on_close_click, LV_EVENT_CLICKED, NULL);
+        } else {
+            remove_close();
+            lv_obj_delete(s_root);
+            s_root = NULL;
+        }
+    }
     if (s_root) {
         lv_obj_remove_style_all(s_root);
         lv_obj_set_pos(s_root, 0, 0);
@@ -176,7 +209,7 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
         lv_obj_add_event_cb(s_root, on_touch, LV_EVENT_RELEASED, NULL);
         lv_obj_add_event_cb(s_root, on_touch, LV_EVENT_PRESS_LOST, NULL);
         lv_obj_add_event_cb(s_root, on_gesture, LV_EVENT_GESTURE, NULL);
-        lv_obj_move_foreground(s_root);
+        lv_obj_move_foreground(s_close ? s_close : s_root);
         s_touch_down = false;
         s_cbs = *cbs;
         atomic_store(&s_talk_to_muse, false);
@@ -192,6 +225,7 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
          * buttons stay its own, and the video keeps the screen. */
         if (muse_voice_in_call() || video_open()) {
             atomic_store(&s_open, false);
+            remove_close();
             lv_obj_delete(s_root);
             s_root = NULL;
         }
@@ -218,6 +252,7 @@ void muse_app_view_close(void)
         return;
     }
     muse_app_view_lock();
+    remove_close();
     if (s_root) {
         lv_obj_delete(s_root);   /* and every object the app made */
         s_root = NULL;
@@ -253,7 +288,7 @@ unsigned muse_app_view_buttons_present(void)
     if (!muse_board) {
         return 0;
     }
-    unsigned b = 1u << MUSE_APP_BUTTON_PRIMARY;
+    unsigned b = muse_app_view_exit_button() ? 1u << MUSE_APP_BUTTON_PRIMARY : 0;
     /* Both arrive as SECONDARY. An aux label naming the talk button (one
      * button doing both, as on the JC3248W535) isn't a second button. */
     const char *aux = muse_board->aux_button, *talk = muse_board->talk_button;
@@ -358,6 +393,7 @@ unsigned muse_app_view_buttons(unsigned ev)
     };
     bool talk_to_muse = atomic_load(&s_talk_to_muse);
     for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); i++) {
+        if (muse_board && muse_board->app_touch_exit && held[i].button == MUSE_APP_BUTTON_PRIMARY) continue;
         if (talk_to_muse && held[i].button == MUSE_APP_BUTTON_PRIMARY) {
             if (ev & (held[i].press | held[i].release)) {
                 /* The firmware's gesture now: its release must reach the

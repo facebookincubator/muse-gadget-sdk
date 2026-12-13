@@ -14,13 +14,22 @@
  * limitations under the License.
  */
 
+#include "muse_restart.h"
+#include "muse_bootguard.h"
+#include "muse_stack.h"
 #include "muse_glue.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "avatar_sync.h"
 #include "muse_avatar.h"
+#if CONFIG_MUSE_PIXEL_AVATAR && CONFIG_LV_USE_SNAPSHOT
+#include "muse_pixel_avatar.h"
+#endif
+#elif CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
 #endif
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,7 +48,13 @@
 #include "config_store.h"
 #include "identity.h"
 #include "noise_control.h"
+#if CONFIG_GADGET_SDK_TOKEN_CONSOLE
 #include "sdk_token_console.h"
+#endif
+#include "session_image.h"
+#include "mg_face.h"
+#include "muse_clock.h"
+#include "token_fp.h"
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
@@ -55,12 +70,26 @@
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_input.h"
+#include "muse_ui.h"
+#include "muse_local_press.h"
+#include "muse_passcode.h"
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #if CONFIG_MUSE_REALTIME_VOICE
 #include "muse_voice_call.h"
+#endif
+#if CONFIG_MUSE_GATT_DBHASH
+#include "gatt_dbhash.h"
+#endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+#include "mg_ble.h"
+
+// A talk press the gadget itself detected, as mg's source (start_mic's press rule).
+static void glue_press(muse_press_t src) {
+    mg_ble_press(src == MUSE_PRESS_PANEL ? MG_PRESS_SRC_PANEL : MG_PRESS_SRC_KEY);
+}
 #endif
 
 static const char *TAG = "link.muse";
@@ -92,8 +121,11 @@ _Static_assert(MUSE_WIFI_SAVED_MAX >= WIFI_KNOWN_MAX, "room for every saved netw
 
 static EventGroupHandle_t s_ready;
 static TaskHandle_t s_keeper;
+/* muse_stack.h: the boot task (once; its worker then stays parked). */
+static muse_task_slot_t s_boot_slot;
 
-// Link config lives in NVS, which tasks with PSRAM stacks must not touch, so
+// Link config lives in NVS, which tasks with PSRAM stacks must not touch
+// (unless flash writes leave the cache on: CONFIG_MUSE_STACKS_IN_PSRAM), so
 // Muse reads these copies and the keeper task does the flash I/O.
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_ssid[MUSE_SSID_MAX + 1];      // the first saved network
@@ -121,6 +153,7 @@ EXT_RAM_BSS_ATTR static network_proxy_config_t s_proxy_next;
 // Muse changed the saved networks and the keeper hasn't written them yet, so
 // NVS is behind the copies here.
 static volatile bool s_editing;
+static unsigned s_edit_setup_gen;   // the setup the oldest unwritten change was made under
 static volatile bool s_chosen;  // s_ssid was just chosen: join it, not whichever is nearest
 static volatile bool s_away;    // no saved network showed up in the last scan
 
@@ -196,6 +229,12 @@ static void set_fail(const char *why) {
 // ---- Wi-Fi ------------------------------------------------------------------
 
 static void op_wifi_status(muse_wifi_status_t *out) {
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // A BLE-only gadget never brings Wi-Fi up.
+    memset(out, 0, sizeof(*out));
+    out->state = MUSE_WIFI_OFF;
+    return;
+#endif
     memset(out, 0, sizeof(*out));
     portENTER_CRITICAL(&s_lock);
     first_ssid_locked(out->ssid, sizeof(out->ssid));
@@ -269,6 +308,7 @@ static void op_wifi_set(const char *ssid, const char *pass) {
     strlcpy(s_pass, ssid[0] ? pass : "", sizeof(s_pass));
     s_creds_gen++;
     s_fail[0] = '\0';
+    if (!s_editing) s_edit_setup_gen = app_setup_generation();
     s_editing = true;
     s_chosen = ssid[0] != '\0';
     s_away = false;
@@ -280,8 +320,10 @@ static void op_wifi_set(const char *ssid, const char *pass) {
         while (at < s_saved_count && strcmp(s_saved[at].ssid, ssid) != 0) at++;
         network_proxy_config_t proxy = {0};
         if (at < s_saved_count) proxy = s_saved[at].proxy;
-        // Picked from a scan, it broadcasts its name; typed, it may not.
-        bool hidden = !seen_in_scan_locked(ssid) && (at == s_saved_count || s_saved[at].hidden);
+        // Picked from a scan, it broadcasts its name; typed, a saved one stays
+        // as it was, and whether a new one is hidden isn't known (Link saves
+        // it so, app_wifi_set_credentials()), not taken to be.
+        bool hidden = !seen_in_scan_locked(ssid) && at < s_saved_count && s_saved[at].hidden;
         if (at == s_saved_count && s_saved_count < MUSE_WIFI_SAVED_MAX) s_saved_count++;
         if (at == MUSE_WIFI_SAVED_MAX) at--;
         memmove(&s_saved[1], &s_saved[0], at * sizeof(s_saved[0]));
@@ -352,6 +394,7 @@ static void op_wifi_forget(const char *ssid) {
     for (int i = 0; i < s_saved_count; i++) {
         if (strcmp(s_saved[i].ssid, ssid) == 0) {
             s_saved[i].forgotten = true;
+            if (!s_editing) s_edit_setup_gen = app_setup_generation();
             s_editing = true;
             found = true;
         }
@@ -360,6 +403,7 @@ static void op_wifi_forget(const char *ssid) {
     if (found) keeper_kick(KEEP_FORGET);
 }
 
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE   // the Wi-Fi scan (BLE-only builds refuse it: op_wifi_scan)
 // Whether ssid is a saved network. Call with s_lock held.
 static bool saved_locked(const char *ssid) {
     for (int i = 0; i < s_saved_count; i++) {
@@ -367,6 +411,9 @@ static bool saved_locked(const char *ssid) {
     }
     return false;
 }
+
+/* muse_stack.h: the Wi-Fi scan's task, started again for each scan. */
+static muse_task_slot_t s_scan_slot;
 
 static void scan_task(void *arg) {
     (void)arg;
@@ -380,7 +427,7 @@ static void scan_task(void *arg) {
             muse_wifi_ap_t *ap = &s_aps[s_ap_count++];
             strlcpy(ap->ssid, found[i].ssid, sizeof(ap->ssid));
             ap->rssi = found[i].rssi;
-            ap->secure = found[i].auth_mode != WIFI_AUTH_OPEN;
+            ap->secure = wifi_mgr_authmode_asks_password(found[i].auth_mode);   // not OWE either
             if (saved_locked(ap->ssid)) s_saw_saved_us = now;
         }
         s_scan_gen++;
@@ -391,18 +438,25 @@ static void scan_task(void *arg) {
     }
     s_scanning = false;
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    MUSE_TASK_END();
 }
+#endif
 
 static esp_err_t op_wifi_scan(void) {
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // BLE only: Link's session never starts, so BIT_LINK never comes and the
+    // scan is refused, as below; this keeps the Wi-Fi scan out of the image.
+    return ESP_ERR_INVALID_STATE;
+#else
     if (!(xEventGroupGetBits(s_ready) & BIT_LINK) || s_joining) return ESP_ERR_INVALID_STATE;
     if (s_scanning) return ESP_OK;
     s_scanning = true;
-    if (xTaskCreate(scan_task, "muse_scan", 4096, NULL, 4, NULL) != pdPASS) {
+    if (muse_task_slot_run(&s_scan_slot, scan_task, "muse_scan", 4096, NULL, 4, NULL, tskNO_AFFINITY) != pdPASS) {
         s_scanning = false;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+#endif
 }
 
 static bool op_wifi_scanning(void) {
@@ -433,8 +487,18 @@ static bool op_hatch_linked(void) {
 }
 
 static bool op_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *vm_name, size_t name_cap,
-                        char **vm_token) {
-    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token);
+                        char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth) {
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // BLE only: its one caller, the Muse session's VM lookup, never runs (no
+    // Wi-Fi), and the account API it would reach needs the network.
+    (void)want_vm; (void)vm_id; (void)id_cap; (void)vm_name; (void)name_cap; (void)vm_token;
+    (void)host; (void)host_cap;
+    *auth = (muse_device_auth_t){ .mode = MUSE_DEVICE_AUTH_KEYLESS };   // set even on failure (muse_link.h)
+    return false;
+#else
+    return s_linked && app_hatch_vm_credentials(want_vm, vm_id, id_cap, vm_name, name_cap, vm_token,
+                                                host, host_cap, auth);
+#endif
 }
 
 // Pairing and the API client take the SDK token at boot, so a new one
@@ -443,7 +507,7 @@ static bool op_sdk_token_set(const char *token) {
     if (!identity_set_sdk_token(token)) return false;
     char fp[TOKEN_FP_TEXT_LEN];
     ESP_LOGI(TAG, "SDK token (%s) set in settings, restarting to use it", token_fp_text(token, fp));
-    esp_restart();
+    muse_restart_soon(MUSE_RESTART_SETUP);   // off the UI task's stack
     return true;
 }
 
@@ -451,8 +515,20 @@ static bool op_sdk_token_changed(void) {
     return identity_sdk_token_changed_since_pairing(NULL, 0);
 }
 
-static bool op_talk_press(int64_t pressed_after_us) {
-    return app_confirm_pairing_press(pressed_after_us);
+// What Settings shows of it: its length and SHA-256 prefix, never any of it.
+static bool op_sdk_token_fp(unsigned *len, char hex[TOKEN_FP_HEX_LEN]) {
+    return token_fp_parts(identity_sdk_token(), len, hex);
+}
+
+static bool op_talk_press(int64_t pressed_after_us, bool talk_key) {
+    return app_confirm_pairing_press(pressed_after_us, talk_key);
+}
+
+bool muse_glue_talk_key_only(void) {
+    // No touch screen (its Confirm), no menu keys (Enter) and no second key (aux): only the talk key, which never
+    // confirms a re-setup, so the board takes one only in setup mode (app_resetup_open).
+    const muse_board_t *b = muse_board_get();
+    return !b || (!b->touch && !b->keyboard && !b->aux_button);
 }
 
 static void op_reset_setup(void) {
@@ -471,11 +547,17 @@ static const muse_link_ops_t s_ops = {
     .ble_apply = op_ble_apply,
     .ble_started = op_ble_started,
     .hatch_linked = op_hatch_linked,
+    .token_stored = config_is_provisioned,   // the device token Link setup stored (else "Not set up")
+    .set_up_or_unreadable = config_set_up_or_unreadable,
+    .setup_gate_take = app_setup_gate_take,
+    .setup_gate_give = app_setup_gate_give,
     .sdk_token = identity_sdk_token,
     .sdk_token_set = op_sdk_token_set,
     .sdk_token_changed = op_sdk_token_changed,
+    .sdk_token_fp = op_sdk_token_fp,
     .hatch_vm = op_hatch_vm,
     .talk_press = op_talk_press,
+    .confirm_dismiss = app_dismiss_pairing_prompt,
     .reset_setup = op_reset_setup,
     .req_ready = noise_ctrl_is_connected,
     .req_open = noise_ctrl_req_open,
@@ -491,9 +573,21 @@ static const muse_link_ops_t s_ops = {
     .wifi_forget = op_wifi_forget,
     .wifi_proxy_get = op_wifi_proxy_get,
     .wifi_proxy_set = op_wifi_proxy_set,
+#if CONFIG_MUSE_SESSION_IMAGE
+    .image_ask = session_image_ask,
+    .image_status = session_image_status,
+#endif
+#if CONFIG_MUSE_AVATAR_FACE
+    .face_label = mg_face_label,
+    .face_avatar_picked = mg_face_avatar_picked,
+    .face_pick = mg_face_pick,
+    .face_size_small = mg_face_size_small,
+    .face_size_set = mg_face_size_set,
+#endif
 };
 
 // ---- Keeper: joins a saved network and applies BLE, on an internal stack ----
+// (in PSRAM with CONFIG_MUSE_STACKS_IN_PSRAM, where flash writes keep the cache on)
 
 // Refreshes the copies after a change that needs no rejoin (Link saving the
 // network it's on, or a network moving up or being forgotten): if joined_gen
@@ -505,13 +599,24 @@ static void reload_creds(uint32_t *joined_gen) {
 
 // Writes Muse's changes to the saved networks: s_ssid/s_pass go first, then
 // the ones marked forgotten go. Leaves a forgotten network that's in use.
-static void save_saved(uint32_t pending, int64_t *next_try) {
-    // Before reading the copies: a change after this marks them again.
-    s_editing = false;
+// Under the setup operation gate, so none lands during a reset's erase (held
+// until its restart); changes made under an earlier setup are dropped and the
+// copies reload from NVS. false: the gate was busy, try again soon.
+static bool save_saved(uint32_t pending, int64_t *next_try) {
+    static bool waiting;   // logged once per wait, not at every retry
+    if (!app_setup_gate_try()) {
+        if (!waiting) ESP_LOGI(TAG, "saved networks: another setup operation is active; the change waits for it");
+        waiting = true;
+        return false;
+    }
+    waiting = false;
     char gone[MUSE_WIFI_SAVED_MAX][MUSE_SSID_MAX + 1];
     int n_gone = 0;
     char ssid[MUSE_SSID_MAX + 1], pass[MUSE_PASS_MAX + 1];
     portENTER_CRITICAL(&s_lock);
+    // Before reading the copies: a change after this marks them again.
+    s_editing = false;
+    bool stale = s_edit_setup_gen != app_setup_generation();
     for (int i = 0; i < s_saved_count; i++) {
         if (s_saved[i].forgotten) strlcpy(gone[n_gone++], s_saved[i].ssid, sizeof(gone[0]));
     }
@@ -520,6 +625,11 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
     // As op_wifi_set() judged it.
     bool hidden = ssid[0] && s_saved_count && strcmp(s_saved[0].ssid, ssid) == 0 && s_saved[0].hidden;
     portEXIT_CRITICAL(&s_lock);
+    if (stale) {
+        ESP_LOGW(TAG, "wifi changes made before the pairing changed hands; dropped");
+        pending = 0;
+        n_gone = 0;
+    }
 
     if (pending & KEEP_SAVE) {
         // Link's boot scan may have seen it where Muse's list hadn't.
@@ -539,6 +649,8 @@ static void save_saved(uint32_t pending, int64_t *next_try) {
             if (!app_wifi_forget(gone[i])) ESP_LOGW(TAG, "couldn't forget a wifi network");
         }
     }
+    app_setup_gate_give();
+    return true;
 }
 
 // Whether a look has just found no saved network nearby and no scan of Muse's
@@ -559,6 +671,9 @@ static bool none_nearby_lately(void) {
 
 static void save_proxy(int64_t *next_try) {
     // s_proxy_pending owns these fields until the result is published.
+    // The person's own change ends a Wi-Fi trial first, so a revert never
+    // undoes it (this runs outside the setup gate the trial's revert takes).
+    (void)wifi_known_trial_end();
     bool ok = wifi_known_set_proxy(s_proxy_ssid, &s_proxy_next);
     network_proxy_config_t check;
     if (ok) ok = wifi_known_get_proxy(s_proxy_ssid, &check)
@@ -598,6 +713,7 @@ static void keeper_task(void *arg) {
     uint32_t pending = KEEP_BLE;
     bool napped = false;
     bool wifi_stopped = false;
+    uint32_t retry = 0;   // changes the setup operation gate kept from being written
     bool setup_done = config_setup_complete();
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
@@ -608,8 +724,9 @@ static void keeper_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
     for (;;) {
-        if (pending & (KEEP_SAVE | KEEP_FORGET)) {
-            save_saved(pending, &next_try);
+        if ((pending & (KEEP_SAVE | KEEP_FORGET)) && !save_saved(pending, &next_try)) {
+            retry = pending & (KEEP_SAVE | KEEP_FORGET);
+        } else if (pending & (KEEP_SAVE | KEEP_FORGET)) {
             reload_creds(&joined_gen);
             next_try = 0;
             backoff = RETRY_MIN_US;
@@ -647,6 +764,9 @@ static void keeper_task(void *arg) {
         bool have = s_ssid[0] != '\0' || WIFI_OVERRIDE;
         napped = napped && s_nap;
         bool stop_wifi = !muse_settings_wifi_on() || !have;
+#if CONFIG_MUSE_PIXEL_AVATAR && CONFIG_LV_USE_SNAPSHOT
+        stop_wifi=stop_wifi || muse_pixel_avatar_test_boot_offline();
+#endif
         wifi_stopped = wifi_stopped && stop_wifi;
         if (stop_wifi) {
             // A dropped connection may still have a reconnect timer pending.
@@ -732,7 +852,9 @@ static void keeper_task(void *arg) {
 
         pending = 0;
         // Napped, there's nothing to check until the nap ends (KEEP_WIFI).
-        xTaskNotifyWait(0, UINT32_MAX, &pending, napped ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        xTaskNotifyWait(0, UINT32_MAX, &pending, napped && !retry ? portMAX_DELAY : pdMS_TO_TICKS(1000));
+        pending |= retry;
+        retry = 0;
         stack_monitor_poll(&stack);
     }
 }
@@ -740,6 +862,37 @@ static void keeper_task(void *arg) {
 static void boot_task(void *arg) {
     (void)arg;
     xEventGroupWaitBits(s_ready, BIT_STORAGE, pdFALSE, pdTRUE, portMAX_DELAY);
+    if (muse_bootguard_mode() == MUSE_BOOT_SAFE) {
+        // SAFE mode (muse_bootguard.h): no display, audio or input, only
+        // the state the link and BLE code touch.
+        muse_state_init();
+        const muse_board_t *b = muse_board_get();
+        if (b && b->safe_init && b->safe_init() != ESP_OK) {
+            ESP_LOGE(TAG, "SAFE mode: the board's minimum setup failed");
+        }
+        // The panel dark (the C6: an AMOLED keeps the last frame
+        // across the reset, so SAFE looked like a working home), without its
+        // display init or LVGL: a reset held or a backlight off.
+        if (b && b->safe_display_off) {
+            b->safe_display_off();
+            ESP_LOGW(TAG, "SAFE mode: the panel is off");
+        } else {
+            ESP_LOGW(TAG, "SAFE mode: this board's panel can't be turned off without its display");
+        }
+        ESP_LOGW(TAG, "SAFE mode: the Muse UI, audio and input stay off");
+        // The way out without a phone: the USB
+        // console's recovery words, and a 5 s hold of the talk key where the
+        // board reads it without Muse (muse_board_t.safe_key). No UI in SAFE.
+        if (muse_input_safe_console_start() != ESP_OK) {
+            ESP_LOGE(TAG, "SAFE mode: no USB console");
+        }
+        if (b && b->safe_key) {
+            muse_bootguard_safe_watch(b->safe_key, NULL);
+        } else {
+            ESP_LOGW(TAG, "SAFE mode: no key hold on this board (safe.off or >safe=0 leaves SAFE)");
+        }
+        MUSE_TASK_END();
+    }
     load_creds();
     muse_app_run(muse_board_get());
 #if CONFIG_CAPABILITIES_REGISTRY
@@ -749,13 +902,56 @@ static void boot_task(void *arg) {
 #endif
     xEventGroupSetBits(s_ready, BIT_MUSE);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    MUSE_TASK_END();
 }
 
+static bool glue_console_command(const char *line);
+static bool glue_link_console(const char *line);
+
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE && !CONFIG_MUSE_GADGET_BLE_AUDIO
+// SAFE mode on a Wi-Fi Muse build without musegadgets: Link's boot
+// connect joined Wi-Fi once; with no keeper (it needs Muse), this rejoins the
+// saved networks whenever Wi-Fi drops, so the Link session stays
+// reachable. muse_keep_vm_session (app.c) brings the session back after.
+static void safe_wifi_task(void *arg) {
+    (void)arg;
+    xEventGroupWaitBits(s_ready, BIT_LINK, pdFALSE, pdTRUE, portMAX_DELAY);   // Link's boot connect is done
+    if (WIFI_OVERRIDE) {
+        ESP_LOGI(TAG, "SAFE mode: Wi-Fi override, no rejoin loop");
+        vTaskDelete(NULL);
+    }
+    int64_t backoff = RETRY_MIN_US;
+    int64_t next_try = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (wifi_mgr_is_connected()) {
+            backoff = RETRY_MIN_US;
+            continue;
+        }
+        if (esp_timer_get_time() < next_try) {
+            continue;
+        }
+        app_wifi_join_t r = app_wifi_join_saved(CONNECT_TIMEOUT_MS, false);
+        if (r == APP_WIFI_JOINED) {
+            ESP_LOGI(TAG, "SAFE mode: Wi-Fi back");
+            backoff = RETRY_MIN_US;
+            continue;
+        }
+        int64_t wait = r == APP_WIFI_BUSY ? 1000 * 1000 : backoff;
+        next_try = esp_timer_get_time() + wait;
+        if (r != APP_WIFI_BUSY) {
+            backoff = backoff * 2 > RETRY_MAX_US ? RETRY_MAX_US : backoff * 2;
+            ESP_LOGI(TAG, "SAFE mode: no Wi-Fi; looking again in %d s", (int)(wait / 1000000));
+        }
+    }
+}
+#endif
+
 #if CONFIG_MUSE_WASM_APPS || CONFIG_MUSE_AVATAR_SYNC
-// The console's setup lines: the SDK token, then the app loader (muse_apps.h).
+// The console's lines: the gadget's own (glue_console_command, which ends
+// with the SDK token's), then avatar sync's and the app loader (muse_apps.h).
 static bool console_line(const char *line) {
-    if (sdk_token_console_command(line)) return true;
+    if (glue_console_command(line)) return true;
 #if CONFIG_MUSE_AVATAR_SYNC
     if (avatar_sync_console(line)) return true;
 #endif
@@ -767,6 +963,19 @@ static bool console_line(const char *line) {
 #endif
 
 void muse_glue_start(void) {
+    // The user's way into SAFE (muse_bootguard.h): the board's SAFE key
+    // pressed in the first 3 s and held 10 s. Watched from here, the boot's
+    // start, so the window is still open; the key is read raw as in SAFE.
+    const muse_board_t *board = muse_board_get();
+    if (board && board->safe_key) {
+        muse_bootguard_entry_watch(board->safe_key);
+    }
+    // An update's ask wakes the screen; a passcode lock asks for the passcode before the confirm press
+    // (muse_local_press.h).
+    muse_local_press_set_ui(muse_passcode_locked, muse_input_update_wake);
+#if !CONFIG_MUSE_UI_FREEINK   // the e-paper UI draws no update card: every prompted press counts
+    muse_local_press_set_shown(muse_ui_update_prompt_shown);   // a press counts only while the card is on show
+#endif
     // First, before Link's Wi-Fi, BLE and tunnel and Muse's display take and
     // fragment internal RAM: the CPU's light-sleep retention memory.
     muse_input_power_init();
@@ -778,9 +987,41 @@ void muse_glue_start(void) {
     muse_apps_start(noise_ctrl_send_command_result);
 #endif
 #else
-    muse_input_set_console_hook(sdk_token_console_command);
+    muse_input_set_console_hook(glue_console_command);
+#endif
+    muse_input_set_safe_console_hook(glue_link_console);
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    muse_input_set_press_hook(glue_press);   // a press the gadget itself detected opens start_mic
 #endif
     muse_ble_set_name(identity_ble_name());
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // A BLE-only gadget: no phone setup service (it configures Wi-Fi and the
+    // Muse session) and no keeper (it joins Wi-Fi).
+    (void)keeper_task;
+    // Pinned to the UI core as below: the display's SPI interrupt is set up
+    // in it, and must land beside the panel's send task, not on the core
+    // that decodes video (muse_lcd_bands.h).
+    if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "failed to start Muse");
+    }
+#else
+    if (muse_bootguard_mode() == MUSE_BOOT_SAFE) {
+        // SAFE mode: no phone setup service (it configures Wi-Fi and the
+        // Muse session) and no keeper (it serves Muse's Wi-Fi settings);
+        // boot_task leaves the Muse UI off. With musegadgets it's Bluetooth
+        // only (app.c run_safe_bluetooth_only); without, Link stays up for
+        // recovery (device.health, the VM management commands), so a small loop rejoins Wi-Fi in the keeper's
+        // place.
+        if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS) {
+            ESP_LOGE(TAG, "failed to start Muse");
+        }
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+        if (muse_task_create(safe_wifi_task, "safe_wifi", 6144, NULL, 4, NULL, tskNO_AFFINITY) != pdPASS) {
+            ESP_LOGE(TAG, "SAFE mode: no Wi-Fi rejoin");
+        }
+#endif
+        return;
+    }
     ble_companion_t companion = {
         .svcs = muse_ble_services(),
         .configure_host = muse_ble_configure_host,
@@ -789,15 +1030,138 @@ void muse_glue_start(void) {
     ble_server_set_companion(&companion);
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
-    if (xTaskCreatePinnedToCore(boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
-        || xTaskCreate(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper) != pdPASS) {
+    if (muse_task_slot_run(&s_boot_slot, boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
+        || muse_task_create(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper, tskNO_AFFINITY) != pdPASS) {
         ESP_LOGE(TAG, "failed to start Muse tasks");
     }
+#endif
 }
 
 void muse_glue_storage_ready(void) {
     muse_ble_set_name(identity_ble_name());
     xEventGroupSetBits(s_ready, BIT_STORAGE);
+}
+
+/* Link's own console lines on the Muse console: the device session's ping,
+ * session images, the avatar face and the clock (these reach Muse), then
+ * glue_link_console's. */
+static bool glue_console_command(const char *line) {
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    // One link.heartbeat on the device session; the answer is on mg.session.
+    if (!strcmp(line, "session.ping")) {
+        noise_ctrl_ble_ping();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_SESSION_IMAGE
+    // img.ask, img.show=PATH[,MS], img? (session_image.h).
+    if (session_image_console(line)) {
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_AVATAR_FACE
+    // face?, face.check, face.pick=avatar|pixel, face.size=, face.erase (mg_face.h).
+    if (mg_face_console(line)) {
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_PIXEL_AVATAR && !CONFIG_MUSE_AVATAR_SYNC
+    // pixel, pixel.*, avatar: the avatar face's pixel pack (muse_pixel_avatar.h).
+    if (muse_pixel_avatar_console(line)) {
+        return true;
+    }
+#endif
+    // clock=UNIX_SECONDS[,OFFSET_MINUTES]: the time as a phone sets it
+    // (device action set_unix_time, muse_clock.h), for a bench gadget with no
+    // phone to set it (a Wi-Fi build's home shows no clock until then).
+    if (!strncmp(line, "clock=", 6)) {
+        char *end = NULL;
+        long long s = strtoll(line + 6, &end, 10);
+        bool off = end && *end == ',';
+        long m = off ? strtol(end + 1, &end, 10) : 0;
+        bool ok = s > 1600000000LL && end && *end == '\0' && m >= -840 && m <= 840;
+        if (ok) {
+            muse_clock_set((int64_t)s * 1000, off, (int16_t)m, false, 0, true);
+        }
+        printf("@clock %s\n", ok ? "set" : "usage: clock=UNIX_SECONDS[,OFFSET_MINUTES]");
+        fflush(stdout);
+        return true;
+    }
+    return glue_link_console(line);
+}
+
+/* The console words that reach no Muse feature: the GATT table walk behind the
+ * Database Hash, musegadgets BLE's bench words, and Link's (sdk_token_console:
+ * version, the SDK token, hang=). The normal console takes them through
+ * glue_console_command, and SAFE mode's USB console too (muse_input.c,
+ * safe_console_line), since SAFE runs musegadgets BLE and Link. */
+static bool glue_link_console(const char *line) {
+#if CONFIG_MUSE_GATT_DBHASH
+    if (!strcmp(line, "gatt.dump")) {
+        gatt_dbhash_dump();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    // ble.pause=SECS[,AA:BB:CC:DD:EE:FF] (1-600 s): off the phone for a while,
+    // for A/B tests: the link dropped and no advertising, or with an address
+    // only that central may connect (a phone's app that can't let a gadget
+    // go), then as before (mg_ble_bench_pause; logged on mg.ble). No unpair,
+    // nothing stored, a restart ends it. The ESP-Mosaico's console (ESP-Iris
+    // over USB) reaches it here too.
+    if (!strncmp(line, "ble.pause=", 10)) {
+        mg_ble_bench_pause_text(line + 10);
+        return true;
+    }
+    // bench.out=0|1 / bench.out?: the bench switch (mg_ble_bench_out_word):
+    // mic output to a Mac bench client without this connection's token proof.
+    // Off at every boot, RAM only, kept across connections (the Nordic UART's
+    // own bench.out is for its connection only: mg_ble.c's nus_bench_out).
+    if (!strncmp(line, "bench.out", 9)) {
+        char out[96];
+        if (mg_ble_bench_out_word(line, out, sizeof(out))) {
+            printf("@%s\n", out);
+            fflush(stdout);
+            return true;
+        }
+    }
+    // link.wake=0|1 / link.wake?: listening at every connection event during
+    // a link-mode switch (mg_ble_link_wake_word, on by default, RAM only).
+    if (!strncmp(line, "link.wake", 9)) {
+        char out[160];
+        if (mg_ble_link_wake_word(line, out, sizeof(out))) {
+            printf("@%s\n", out);
+            fflush(stdout);
+            return true;
+        }
+    }
+    // link.sleep=ITVL_MIN,ITVL_MAX,LAT / link.sleep=0 / link.sleep?: the sleep
+    // mode's request for the link policy's sleep-parameter A/B (mg_ble_link_sleep_word,
+    // RAM only, kept across connections).
+    if (!strncmp(line, "link.sleep", 10)) {
+        char out[288];
+        if (mg_ble_link_sleep_word(line, out, sizeof(out))) {
+            printf("@%s\n", out);
+            fflush(stdout);
+            return true;
+        }
+    }
+    // pair.auto / pair.auto=0: the bench pairing auto-confirm, one pairing
+    // within 10 min, as the Nordic UART's !PAIR AUTO (for a bench on the USB
+    // console, the ESP-Mosaico's ESP-Iris included).
+    if (!strcmp(line, "pair.auto") || !strcmp(line, "pair.auto=0")) {
+        bool on = line[9] == 0;
+        bool ok = mg_ble_pair_auto_arm(on);
+        printf("@pair.auto %s\n", !ok ? "unavailable" : on ? "on" : "off");
+        fflush(stdout);
+        return true;
+    }
+#endif
+#if CONFIG_GADGET_SDK_TOKEN_CONSOLE
+    return sdk_token_console_command(line);
+#else
+    return false;
+#endif
 }
 
 void muse_glue_link_ready(void) {
@@ -835,7 +1199,15 @@ void muse_glue_led_state(led_state_t state) {
             st = MUSE_LINK_OFFLINE;
             break;
         case LED_STATE_ERROR:
+        case LED_STATE_DEVICE_RELINK_NEEDED:
+        case LED_STATE_DEVICE_REJECTED:
+        case LED_STATE_VM_PROOF_MISMATCH:
+        case LED_STATE_ATTESTATION_FAILED:
             st = MUSE_LINK_ERROR;
+            break;
+        case LED_STATE_DEVICE_WAITING_UNLOCK:
+        case LED_STATE_DEVICE_AUTH_UNAVAILABLE:
+            st = MUSE_LINK_OFFLINE;
             break;
     }
     muse_link_set_state(st);
@@ -854,3 +1226,8 @@ const char *muse_voice_call_device_id(void) {
     return identity_node_id();
 }
 #endif
+
+// Every chat turn names Link's node (muse_chat_priv.h; a RAM string set at boot).
+const char *muse_chat_node_id(void) {
+    return identity_node_id();
+}

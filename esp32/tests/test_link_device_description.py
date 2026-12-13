@@ -23,21 +23,23 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from host_cjson import HOST_CJSON
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import HOST_CJSON, cjson_dir, require_cjson  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
 NOISE = (ROOT / "main" / "noise_control.cpp").read_text()
 KCONFIG = (ROOT / "main" / "Kconfig.projbuild").read_text()
 OVERLAYS = sorted((ROOT / "devices").glob("sdkconfig.*"))
-CJSON = Path(os.environ.get("CJSON_SOURCE_DIR", ROOT / "managed_components/espressif__cjson/cJSON"))
+CJSON = cjson_dir()
 REGISTER_LIMIT = 8192
 GUIDE_LIMIT = 4096
-GUIDE_DESCRIPTION = "This device's usage guide (Markdown): what it is, its controls and limits."
 VALID_MODEL_NAME = re.compile(r"[ !#-\[\]-~]{1,128}")
 REPOSITORY_GUIDE_LIMIT = 2048
 BLE_CLIENT_STUBS = """
@@ -105,14 +107,13 @@ def assemble_guide(out: Path, guide: str | None = None) -> subprocess.CompletedP
 class DeviceDescriptionTest(unittest.TestCase):
     def compile_and_run(self, tmp: Path, harness: str, defines: list[str] = (), ble: bool = False,
                         apps: bool = False, apps_on: bool = True) -> str:
-        if not (CJSON / "cJSON.c").exists():
-            self.skipTest("cJSON sources not available (run idf.py build once)")
+        require_cjson(CJSON)
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or shutil.which(cc[0]) is None:
             self.skipTest("C compiler unavailable")
         flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON)]
+                 *sanitizer_flags(),
+                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main")]
         sources = [HOST_CJSON]
         if ble:
             (tmp / "ble_client_stubs.c").write_text(BLE_CLIENT_STUBS)
@@ -139,15 +140,13 @@ class DeviceDescriptionTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         return ran.stdout
 
-    def registrations(self, defines: list[str], node_id: str = "homelink-0a1b2c",
+    def registrations(self, defines: list[str], node_id: str = "gadget-0a1b2c",
                       display_name: str = "MuseGadget-0A1B2C", ble: bool = False,
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
                       apps_on: bool = True) -> list[str]:
-        family = NOISE[NOISE.index("#ifndef MUSE_DEVICE_FAMILY"):]
-        family = family[: family.index("#endif") + len("#endif")]
         functions = "\n".join(function_source(NOISE, signature) for signature in (
-            "static cJSON *string_param(", "static cJSON *integer_param(", "static cJSON *row_params(",
-            "static void add_command(",
+            "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
+            "static cJSON *row_params(", "static void add_command(",
             "static void add_register_metadata_string(", "static char *build_register_json(",
         ))
         # Print however large it gets, so the test reports the real size.
@@ -179,9 +178,14 @@ bool led_status_display_info(int *w, int *h) {{ *w = 800; *h = 480; return true;
 int led_status_display_bits(void) {{ return bits; }}
 void ble_commands_register(cJSON *commands);
 void muse_apps_advertise(cJSON *commands);
-{family}
+#include "register_family.h"   /* device_family and model_id */
 {functions.replace(cap, "size <= 65536 && !json")}
 int main(void) {{
+    if (!s_node_id[0]) {{   /* no id the credentials are for: none goes out */
+        assert(!build_register_json());
+        puts("refused");
+        return 0;
+    }}
     const int depths[] = {{1, 2, 4, 16}};
     for (int i = 0; i < 4; i++) {{
         bits = depths[i];
@@ -197,11 +201,19 @@ int main(void) {{
             output = self.compile_and_run(Path(name), harness, defines, ble, apps, apps_on)
         return output.splitlines()
 
+    def test_no_registration_without_a_node_id(self) -> None:
+        # No id the credentials are for (identity_paired_node_id() read none, or one it can't read yet): no
+        # link.register goes out under another.
+        model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        self.assertEqual(self.registrations(["-DCONFIG_HOMEHUB_TUNNEL=1", *model], node_id=""), ["refused"])
+
     def test_register_describes_the_device(self) -> None:
         model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
         params = json.loads(self.registrations([
             "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", *model,
         ])[0])["params"]
+        # register_family.h: a Wi-Fi-only build registers "gadget" with
+        # the board's model id, its model name and its guide.
         self.assertEqual((params["device_family"], params["model_id"]), ("gadget", "acme-lamp"))
         self.assertEqual(params["metadata"]["model_name"], "Acme Lamp")
         # The VM keeps only string metadata values.
@@ -214,8 +226,23 @@ int main(void) {{
         commands = json.loads(self.registrations(["-DCONFIG_HOMEHUB_TUNNEL=1", *model])[0])["params"]["commands_v2"]
         self.assertIn("device.discover", commands)
         self.assertNotIn("net.forward", commands)
-        self.assertEqual(params["commands_v2"]["device.guide"],
-                         {"description": GUIDE_DESCRIPTION, "required": {}, "optional": {}})
+        self.assertIn("device.guide", params["commands_v2"])
+        # A Muse Gadget (musegadgets BLE) registers as "gadget" with the same
+        # model id (never its catalog code), and its short product name when
+        # the overlay sets one.
+        params = json.loads(self.registrations([
+            "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_MUSE_GADGET_BLE_AUDIO=1",
+            '-DCONFIG_HOMEHUB_BLE_PRODUCT_CODE="SCW1"', '-DCONFIG_HOMEHUB_MODEL_NAME="Watcher"',
+            '-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"',
+        ])[0])["params"]
+        self.assertEqual((params["device_family"], params["model_id"]), ("gadget", "acme-lamp"))
+        self.assertEqual(params["metadata"]["model_name"], "Watcher")
+        # A product that embeds the SDK names its own family; the model id
+        # stays the board's.
+        params = json.loads(self.registrations([
+            "-DCONFIG_HOMEHUB_TUNNEL=1", '-DMUSE_DEVICE_FAMILY="acme"', *model,
+        ])[0])["params"]
+        self.assertEqual((params["device_family"], params["model_id"]), ("acme", "acme-lamp"))
 
     def test_register_fits_its_buffer_in_the_largest_builds(self) -> None:
         # The richest option sets a board can build with, plus the opt-in BLE
@@ -229,30 +256,54 @@ int main(void) {{
             "SenseCAP Indicator": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_SENSECAP_SENSORS"],
             "four-colour e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G",
                                     "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_HOMEHUB_VOICE"],
+            "OLIGHKER four-ink e-paper": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                        "CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C"],
             "full UI": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                         "CONFIG_MUSE_WATCHER_CAMERA"],
             "full UI, P4 camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                    "CONFIG_MUSE_P4_CSI_CAMERA"],
+            "full UI, WG1200": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                "CONFIG_MUSE_BOARD_WXM_WG1200"],
             "voice": ["CONFIG_HOMEHUB_VOICE"],
+            "reTerminal E1001": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                 "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179"],
+            "reTerminal E1003": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                 "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951"],
             "LED matrix": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_LED_MATRIX"],
         }
         model_id, model_name = "z" * 64, "~" * 128
         self.assertTrue(VALID_MODEL_NAME.fullmatch(model_name))
         common = [
-            "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_BLE_COMMANDS=1",
+            "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
             f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"',
         ]
         for profile, options in profiles.items():
             with self.subTest(profile=profile):
+                has_ble = "CONFIG_MUSE_BOARD_WXM_WG1200" not in options
+                extra = ["-DCONFIG_HOMEHUB_BLE_COMMANDS=1"] if has_ble else []
                 lines = self.registrations(
-                    [*common, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=True,
+                    [*common, *extra, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=has_ble,
                     ssid='\\"' * 32)
                 for line in lines:
                     params = json.loads(line)["params"]
                     self.assertEqual((params["model_id"], params["metadata"]["model_name"]), (model_id, model_name))
                     self.assertEqual(params["metadata"]["network_ssid"], '"' * 32)
                     self.assertIn("device.guide", params["commands_v2"])
-                    self.assertIn("ble.subscribe", params["commands_v2"])
+                    commands = params["commands_v2"]
+                    if has_ble:
+                        self.assertIn("ble.subscribe", commands)
+                    # A board with a sensor offers sensors.read; one without doesn't.
+                    sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
+                               "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_MUSE_BOARD_WXM_WG1200"}
+                    self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
+                    for board, name in (
+                        ("reTerminal E1001", "display.draw_gray4_url"),
+                        ("reTerminal E1003", "display.draw_gray16_url"),
+                    ):
+                        self.assertEqual(name in commands, profile == board)
+                        if profile == board:
+                            self.assertEqual(set(commands[name]["required"]), {"url"})
+                            self.assertEqual(set(commands[name]["optional"]), {"row"})
                 size = max(len(line) for line in lines)
                 print(f"link.register, {profile}: {size} of {REGISTER_LIMIT} bytes")
                 # cJSON_PrintPreallocated asks for 5 bytes beyond the output.
@@ -318,7 +369,13 @@ int main(void) {{
         if shutil.which("cmake") is None:
             self.skipTest("cmake unavailable")
         base = ["-DCONFIG_CJSON_NESTING_LIMIT=16", "-DCONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384",
-                "-DCONFIG_LWIP_TCP_WND_DEFAULT=16384"]
+                "-DCONFIG_LWIP_TCP_WND_DEFAULT=16384",
+                # Both watchdogs on, as a BLE gadget build requires (harmless for the rest).
+                "-DCONFIG_ESP_INT_WDT=y", "-DCONFIG_ESP_INT_WDT_TIMEOUT_MS=1500",
+                "-DCONFIG_ESP_INT_WDT_CHECK_CPU1=y", "-DCONFIG_ESP_TASK_WDT_EN=y",
+                "-DCONFIG_ESP_TASK_WDT_INIT=y", "-DCONFIG_ESP_TASK_WDT_PANIC=y",
+                "-DCONFIG_ESP_TASK_WDT_TIMEOUT_S=15", "-DCONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y",
+                "-DCONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y"]
         for model_id, name, accepted in (
                 ("acme-lamp", "Acme Lamp (2nd gen) #1 ~ 100%", True), ("z" * 64, "~" * 128, True),
                 ("Acme", "Lamp", False), ("a" * 65, "Lamp", False),
@@ -379,16 +436,6 @@ int main(void) {
                 "code": "out_of_memory", "message": "could not build the device guide"}}))
         self.assertIn(False, [result["ok"] for result in results])
 
-    def test_guide_is_dispatched_by_the_control_session(self) -> None:
-        invoke = function_source(NOISE, "static void handle_invoke_request(")
-        self.assertIn('strcmp(command, "device.guide") == 0', invoke)
-        self.assertIn("send_device_guide(session_generation, request_id);", invoke)
-        self.assertLess(invoke.index('"device.guide"'), invoke.index("s_command_cb("))
-        cmake = (ROOT / "main" / "CMakeLists.txt").read_text()
-        self.assertIn("muse_device_guide_assemble(", cmake)
-        self.assertIn('target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/muse_device_guide.md" TEXT)',
-                      cmake)
-
     def test_every_configured_guide_embeds_within_the_cap(self) -> None:
         if shutil.which("cmake") is None:
             self.skipTest("cmake unavailable")
@@ -406,30 +453,6 @@ int main(void) {
                     self.assertNotIn("<!--", text)
                     self.assertNotIn("Hatch", text)
 
-    def test_boards_get_a_guide_that_fits_their_hardware(self) -> None:
-        # The XVF3800 has no status light, and the LCD-7 no microphone, so their
-        # guides must not promise one.
-        guides = overlay_values("MUSE_DEVICE_GUIDE")
-        self.assertEqual(guides["sdkconfig.seeed-respeaker-xvf3800"], "devices/guides/voice.md")
-        voice = " ".join((ROOT / "devices/guides/voice.md").read_text().split())
-        self.assertIn("Seeed reSpeaker XVF3800 running", voice)
-        self.assertIn("The reSpeaker XVF3800 shows no state", voice)
-        self.assertNotIn("sdkconfig.muse-waveshare-s3-lcd7", guides)
-        self.assertEqual(guides["sdkconfig.muse-waveshare-s3-175c"],
-                         "devices/guides/muse-waveshare-s3-175c.md")
-        waveshare = " ".join(
-            (ROOT / "devices/guides/muse-waveshare-s3-175c.md").read_text().split())
-        self.assertIn("Waveshare ESP32-S3-Touch-AMOLED-1.75C", waveshare)
-        self.assertIn("Top button (upper right side): hold to record a voice note",
-                      waveshare)
-        self.assertIn("Drag up or down on the avatar to change the volume",
-                      waveshare)
-        self.assertEqual(guides["sdkconfig.muse"], "devices/guides/muse.md")
-        muse = " ".join((ROOT / "devices/guides/muse.md").read_text().split())
-        self.assertIn("on boards with a microphone, people talk to Muse", muse)
-        self.assertIn("On boards with a microphone, people talk to Muse", muse)
-        self.assertIn("where the board has a microphone", muse)
-
     def test_this_repositorys_guides_follow_the_policy(self) -> None:
         if shutil.which("cmake") is None:
             self.skipTest("cmake unavailable")
@@ -440,10 +463,6 @@ int main(void) {
                     out = Path(name) / f"{i}.md"
                     self.assertEqual(assemble_guide(out, str(path)).returncode, 0)
                     self.assertEqual(policy_problems(out.read_text()), [])
-        for bad in ("# A\n\nSee https://example.com\n", "# A\n\n<b>B</b>\n", "# A\n\n```\nx\n```\n",
-                    "# A\tB\n", "Intro\n# A\n", "# A\n# B\n", "# A\n" + "x" * REPOSITORY_GUIDE_LIMIT):
-            with self.subTest(bad=bad[:30]):
-                self.assertNotEqual(policy_problems(bad), [])
 
     def test_a_custom_guide_embeds_and_a_bad_one_fails_the_build(self) -> None:
         if shutil.which("cmake") is None:

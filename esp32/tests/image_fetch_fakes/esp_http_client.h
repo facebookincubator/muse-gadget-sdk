@@ -21,7 +21,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef int esp_err_t;
+#include "esp_err.h"
 
 #define ESP_OK 0
 #define ESP_FAIL -1
@@ -29,6 +29,7 @@ typedef int esp_err_t;
 #define ESP_ERR_TIMEOUT 0x107
 
 #define ESP_ERR_HTTP_EAGAIN 0x7007
+#define ESP_ERR_HTTP_REDIRECT_DOWNGRADE 0x700d
 
 struct fake_esp_http_client;
 typedef struct fake_esp_http_client *esp_http_client_handle_t;

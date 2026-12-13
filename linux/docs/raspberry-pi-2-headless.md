@@ -79,7 +79,7 @@ Note the identity:
 
 ```sh
 sudo musegadget info
-# node id:   homelink-XXXXXX (when paired)
+# node id:   gadget-XXXXXX (when paired)
 # BLE name:  MuseGadgetXXXXXX
 # paired:    no
 ```
@@ -109,8 +109,9 @@ cd muse-gadget-sdk/linux
 bash install.sh --from . --yes
 ```
 
-In the Muse app, within the ten-minute window, turn on **Settings > Devices >
-Developer mode**, then **Settings > Devices > Add Device**, pick
+In the Muse app, within the ten-minute window, turn on **Allow community
+devices** (**Settings > Devices > Developer mode**), then **Settings > Devices >
+Add Device**, pick
 `MuseGadgetXXXXXX`, accept the community-device warning, and pick the network
 shown when asked for Wi-Fi. If the window closes, reopen it with
 `sudo musegadget pair`.
@@ -156,7 +157,7 @@ session and a registration, with no Bluetooth activity:
 ```
 VM fetch: 1 VMs
 link_client: Noise session established
-link_client: sent link.register as homelink-XXXXXX
+link_client: sent link.register as gadget-XXXXXX
 link_client: registered with the Muse
 ```
 
@@ -182,7 +183,7 @@ paired.
   pairing might need to be redone: run `sudo musegadget pair` there, then
   repeat the move and the unpair.
 - Only one host may hold a pairing at a time. Leaving the pairing machine's
-  service enabled gives two live `link-control` sessions for the same device.
+  service enabled gives two live control sessions for the same device.
 - Tested on one board and one image. 1 GB of RAM is sufficient because the
   only PyPI dependency is `websockets`, but heavier models of the same
   generation are untested.

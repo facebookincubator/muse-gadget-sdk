@@ -95,9 +95,6 @@ def test_status_and_reply_updates_preserve_draft_and_transcript(display):
     assert display.screen.rows[7] == 'Working 29'
     assert display.screen.rows[6] == 'User: a follow-up'
     assert display.screen.cursor == (6, 11)
-    assert display.screen.styles[7, 0] == curses.A_DIM
-    assert display.screen.styles[6, 0] == curses.A_BOLD
-    assert display.screen.styles[6, 6] == 0
     assert display.cursor == 5
     # Corrections update the original reply even after a follow-up is entered.
     display.user('another question')

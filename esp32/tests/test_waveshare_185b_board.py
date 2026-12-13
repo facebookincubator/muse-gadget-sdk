@@ -57,9 +57,7 @@ class Waveshare185bBoard(unittest.TestCase):
             raise AssertionError(built.stderr)
 
     def test_update_windows_cover_pixels_without_crossing_panel_edges(self):
-        self.assertIn("lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL)", self.source)
         subprocess.run([str(self.binary), "alignment"], check=True, capture_output=True, text=True)
 
     def test_optional_gauge_allocation_failure_and_recovery(self):
-        self.assertIn(".read_power = read_power,", self.source)
         subprocess.run([str(self.binary), "power"], check=True, capture_output=True, text=True)

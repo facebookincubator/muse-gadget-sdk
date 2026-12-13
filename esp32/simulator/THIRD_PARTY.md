@@ -18,7 +18,7 @@ limitations under the License.
 
 The simulator uses these upstream projects at build and runtime:
 
-- [LVGL 9.5.0](https://github.com/lvgl/lvgl/releases/tag/v9.5.0), licensed
+- [LVGL 9.6.0](https://github.com/lvgl/lvgl/releases/tag/v9.6.0), licensed
   under the MIT License.
 - [SDL 2.32.10](https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10),
   licensed under the zlib License.

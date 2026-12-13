@@ -1,5 +1,5 @@
 /*
- * gadget.h: the Muse gadget apps API, version 1.2 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.3 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 2
+#define GADGET_API_MINOR 3
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -61,7 +61,7 @@
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF
@@ -508,12 +508,12 @@
 #define P_BG_GRAD_COLOR 102  /* rgb, style. The gradient's end colour. */
 #define P_BG_GRAD_DIR 103  /* grad_dir, style */
 #define P_BORDER_COLOR 104  /* rgb, style */
-#define P_BORDER_WIDTH 105  /* int, style */
+#define P_BORDER_WIDTH 105  /* int, style. Not negative. */
 #define P_BORDER_OPA 106  /* opa, style */
 #define P_BORDER_SIDE 107  /* border_side, style */
 #define P_OUTLINE_COLOR 108  /* rgb, style */
-#define P_OUTLINE_WIDTH 109  /* int, style */
-#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. */
+#define P_OUTLINE_WIDTH 109  /* int, style. Not negative. */
+#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. Not negative. */
 #define P_SHADOW_COLOR 111  /* rgb, style */
 #define P_SHADOW_WIDTH 112  /* int, style. Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. */
 #define P_SHADOW_OPA 113  /* opa, style */
@@ -521,13 +521,13 @@
 #define P_SHADOW_OFFSET_Y 115  /* int, style. -64 to 64. */
 #define P_SHADOW_SPREAD 116  /* int, style. 0 to 64. */
 #define P_RADIUS 117  /* int, style. Corner radius, 0 to 64; RADIUS_CIRCLE for round. */
-#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. */
-#define P_PAD_LEFT 119  /* int, style */
-#define P_PAD_RIGHT 120  /* int, style */
-#define P_PAD_TOP 121  /* int, style */
-#define P_PAD_BOTTOM 122  /* int, style */
-#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. */
-#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. */
+#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. Not negative. */
+#define P_PAD_LEFT 119  /* int, style. Not negative. */
+#define P_PAD_RIGHT 120  /* int, style. Not negative. */
+#define P_PAD_TOP 121  /* int, style. Not negative. */
+#define P_PAD_BOTTOM 122  /* int, style. Not negative. */
+#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. Not negative. */
+#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. Not negative. */
 #define P_TEXT_COLOR 125  /* rgb, style */
 #define P_TEXT_OPA 126  /* opa, style */
 #define P_TEXT_FONT 127  /* font, style */
@@ -536,13 +536,13 @@
 #define P_TEXT_LINE_SPACE 130  /* int, style. Not negative. */
 #define P_TEXT_DECOR 131  /* text_decor, style */
 #define P_LINE_COLOR 132  /* rgb, style */
-#define P_LINE_WIDTH 133  /* int, style */
+#define P_LINE_WIDTH 133  /* int, style. Not negative. */
 #define P_LINE_OPA 134  /* opa, style */
 #define P_LINE_ROUNDED 135  /* bool, style */
 #define P_LINE_DASH_WIDTH 136  /* int, style. 0 to 64. */
 #define P_LINE_DASH_GAP 137  /* int, style. 0 to 64. */
 #define P_ARC_COLOR 138  /* rgb, style */
-#define P_ARC_WIDTH 139  /* int, style */
+#define P_ARC_WIDTH 139  /* int, style. Not negative. */
 #define P_ARC_OPA 140  /* opa, style */
 #define P_ARC_ROUNDED 141  /* bool, style */
 #define P_IMAGE_OPA 142  /* opa, style */
@@ -557,7 +557,7 @@
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */
@@ -622,7 +622,7 @@
 #define DEV_VOC_INDEX 0  /* field */
 #define DEV_LIGHT "light"  /* Ambient light. */
 #define DEV_LIGHT_LUX 0  /* field, lx */
-#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one. */
+#define DEV_ACCEL "accel"  /* Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor. */
 #define DEV_ACCEL_X 0  /* field, g */
 #define DEV_ACCEL_Y 1  /* field, g */
 #define DEV_ACCEL_Z 2  /* field, g */
@@ -631,6 +631,18 @@
 #define DEV_ACCEL_SHAKE 2  /* event */
 #define DEV_ACCEL_FACE_UP 3  /* event */
 #define DEV_ACCEL_FACE_DOWN 4  /* event */
+#define DEV_ACCEL_TILT_LEFT 5  /* event */
+#define DEV_ACCEL_TILT_RIGHT 6  /* event */
+#define DEV_ACCEL_UPRIGHT 7  /* event */
+#define DEV_ACCEL_UPSIDE_DOWN 8  /* event */
+#define DEV_ORIENTATION "orientation"  /* Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled. */
+#define DEV_ORIENTATION_ROLL 0  /* field, deg */
+#define DEV_ORIENTATION_PITCH 1  /* field, deg */
+#define DEV_ORIENTATION_YAW 2  /* field, deg */
+#define DEV_ORIENTATION_QW 3  /* field */
+#define DEV_ORIENTATION_QX 4  /* field */
+#define DEV_ORIENTATION_QY 5  /* field */
+#define DEV_ORIENTATION_QZ 6  /* field */
 #define DEV_GYRO "gyro"  /* Rotation rate, in accel's axes. */
 #define DEV_GYRO_X 0  /* field, deg/s */
 #define DEV_GYRO_Y 1  /* field, deg/s */

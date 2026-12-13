@@ -24,6 +24,10 @@ import tempfile
 import unittest
 import zlib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 try:
     import numpy as np
 except ImportError:
@@ -43,7 +47,7 @@ class MirrorCore(unittest.TestCase):
         cls.exe = Path(cls.tmp.name) / 'mirror-core'
         command = shlex.split(os.environ.get('CC', 'cc')) + [
             '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-            '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+            *sanitizer_flags(),
             '-I' + str(ROOT / 'components/muse'), '-I' + str(ROOT / 'components/muse_mirror'),
             str(ROOT / 'components/muse_mirror/muse_mirror_core.c'),
             str(ROOT / 'tests/muse_mirror_harness.c'), '-o', str(cls.exe)]
@@ -61,8 +65,8 @@ class MirrorCore(unittest.TestCase):
         h, w = source.shape
         commands = self.update(0, 0, source) if updates is None else updates
         data = struct.pack('<HHI', w, h, cap) + commands + b'SD\x02B\x00'
-        result = subprocess.run([self.exe], input=data, capture_output=True, timeout=20,
-                                env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
+        result = run_child([self.exe], input=data, capture_output=True, timeout=20,
+                           env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:abort_on_error=1',
                                      'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'})
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         fb = np.zeros_like(source)
@@ -269,7 +273,7 @@ class CableFramingTests(unittest.TestCase):
             exe = folder / 'serial-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
                 '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
-                '-fsanitize=address,undefined', '-I' + str(folder),
+                *sanitizer_flags(), '-I' + str(folder),
                 str(ROOT / 'tests/muse_mirror_serial_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, 'TMPDIR': tempfile.gettempdir()})
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -297,7 +301,7 @@ class CableFramingTests(unittest.TestCase):
             (folder / 'session_types.inc').write_text(declarations)
             exe = folder / 'session-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(ROOT / 'components/muse_mirror'),
                 str(ROOT / 'tests/muse_mirror_session_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, 'TMPDIR': tempfile.gettempdir()})

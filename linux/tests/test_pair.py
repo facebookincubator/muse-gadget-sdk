@@ -126,10 +126,21 @@ def test_the_pairing_remembers_the_sdk_token_it_presented(state, monkeypatch):
         access_token="a", refresh_token="r", username="u", noise_host="",
         api_url="https://api.example", api_url_v2="https://api.example")
 
-    pair_module._verify_and_save(credentials, lambda save: save(), "mgst_AbC1234token")
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef", "mgst_AbC1234token")
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "mgst_AbC1234"
-    pair_module._verify_and_save(credentials, lambda save: save())
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["sdk_token_hint"] == "none"
+
+
+@pytest.mark.parametrize("preferred", ["vm-setup", ""])
+def test_the_pairing_keeps_the_vm_setup_named(state, monkeypatch, preferred):
+    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
+                        lambda *args: ([{"vm_id": "vm"}], 200))
+    credentials = types.SimpleNamespace(**vars(_credentials()), preferred_vm_id=preferred)
+    pair_module._verify_and_save(credentials, lambda save: save(), "gadget-abcdef")
+    saved = config.load_json(config.PAIRING_FILE)
+    assert saved.get("preferred_vm_id") == (preferred or None)
+    assert saved["node_id"] == "gadget-abcdef"
 
 
 class CapturingController(CompletingController):
@@ -148,14 +159,11 @@ def _credentials(access: str = "a"):
         api_url="https://api.example", api_url_v2="https://api.example")
 
 
-@pytest.mark.parametrize("gadget_ids, offered", [("1", "gadget-abcdef"), (None, "homelink-abcdef")])
-def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch, gadget_ids, offered):
+def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch):
     # A new pairing offers gadget- + the identity's six hex digits in
     # get_device_info and the transcript, and stores it in the same write as
     # the tokens it was issued for.
-    # Off (the default), the offer is homelink- as before; stored either way.
-    if gadget_ids:
-        monkeypatch.setenv(config.GADGET_NODE_ID_ENV, gadget_ids)
+    offered = "gadget-abcdef"
     monkeypatch.setattr(pair_module, "SetupController", CapturingController)
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
@@ -168,15 +176,15 @@ def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch, gadget_
 
 
 def test_pairing_again_replaces_a_homelink_node_id(state, monkeypatch, capsys):
-    # A pairing made before ids were stored keeps homelink- until the device is
-    # paired again; the new pairing stores the gadget id with its tokens.
-    (state / config.PAIRING_FILE).write_text(json.dumps({"access_token": "old", "refresh_token": "r"}))
+    # A pairing stored with homelink- keeps it until the device is paired
+    # again; the new pairing stores the gadget id with its tokens.
+    (state / config.PAIRING_FILE).write_text(json.dumps(
+        {"access_token": "old", "refresh_token": "r", "node_id": "homelink-abcdef"}))
     assert cli.main(["info"]) == 0
     assert "node id:   homelink-abcdef\n" in capsys.readouterr().out
     monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status",
                         lambda *args: ([{"vm_id": "vm"}], 200))
-    monkeypatch.setenv(config.GADGET_NODE_ID_ENV, "1")
-    pair_module._verify_and_save(_credentials("new"), lambda save: save(), None, "gadget-abcdef")
+    pair_module._verify_and_save(_credentials("new"), lambda save: save(), "gadget-abcdef")
     assert config.load_json(config.PAIRING_FILE)["node_id"] == "gadget-abcdef"
     assert cli.main(["info"]) == 0
     assert "node id:   gadget-abcdef\n" in capsys.readouterr().out
@@ -184,3 +192,36 @@ def test_pairing_again_replaces_a_homelink_node_id(state, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["info"]) == 0
     assert "node id:   gadget-abcdef (when paired)\n" in capsys.readouterr().out
+
+
+def test_a_pairing_without_a_node_id_is_paired_again(state, capsys):
+    # Made before ids were stored: its tokens are another id's, so it isn't
+    # used, and info says to pair again.
+    (state / config.PAIRING_FILE).write_text(json.dumps({"access_token": "old", "refresh_token": "r"}))
+    assert cli.main(["info"]) == 0
+    out = capsys.readouterr().out
+    assert "node id:   gadget-abcdef (when paired)\n" in out
+    assert "paired:    no. Saved pairing has no node id" in out and "musegadget pair --force" in out
+
+
+def test_setup_closed_before_its_shutdown_delay_leaves_nothing_running(state, monkeypatch):
+    # Paired, then the window closed (or Ctrl-C) before the delay that lets the phone read the last status: pair()
+    # returns and nothing stops the next setup's server later.
+    class PairedThenClosed(CompletingController):
+        def start(self):
+            self.on_complete()
+            self.transport.stop()
+
+    monkeypatch.setattr(pair_module, "SetupController", PairedThenClosed)
+    monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 3)
+    before = set(threading.enumerate())
+    try:
+        assert pair(on_open=lambda window: None, timeout_s=60) == PairResult(PairOutcome.PAIRED)
+        left = [t for t in set(threading.enumerate()) - before if isinstance(t, threading.Timer)]
+        for timer in left:
+            timer.join(0.5)
+        assert [t for t in left if t.is_alive()] == []
+    finally:
+        for timer in set(threading.enumerate()) - before:
+            if isinstance(timer, threading.Timer):
+                timer.cancel()

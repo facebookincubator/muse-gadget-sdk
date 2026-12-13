@@ -17,6 +17,9 @@
 #include "image_fetch.h"
 #include "vm_file_path.h"
 #include "led_status.h"
+#if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
+#include "epd_panel.h"
+#endif
 #include "noise_control.h"
 #include "sdkconfig.h"
 
@@ -36,6 +39,15 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "noise_tunnel_internal.h"
+
+// A BLE-only gadget has no network of its own: only files from the VM, over
+// the device session; a URL is refused, and the HTTP client stays out of the
+// image (esp32/AGENTS.md, BLE only).
+#if CONFIG_MUSE_GADGET_BLE_STANDALONE
+#define IMAGE_FETCH_HTTP 0
+#else
+#define IMAGE_FETCH_HTTP 1
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -46,18 +58,21 @@
 #else
 #include "rom/tjpgd.h"
 #endif
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+#include "mg_ble.h"
+#endif
 
 static const char *TAG = "link.image";
 
-// The download task's stack. The TLS handshake runs on it for HTTPS.
+// Task stacks: for a file from the VM, and for a URL, whose TLS handshake
+// runs on it.
 #define FETCH_STACK_BYTES   6144
 #define FETCH_TLS_STACK     8192
-// Free byte-addressable RAM a download needs before it may start, beyond its
-// stack: the decoder pool, HTTP client and socket buffers. HTTPS adds
-// mbedTLS's 16 KB receive and 4 KB send record buffers plus handshake
-// scratch, and the receive buffer needs one contiguous block, so without
-// PSRAM it rarely fits next to the Noise session.
-#define FETCH_HTTP_BYTES    (6 * 1024)
+// Free byte-addressable RAM a URL's download needs before it may start, beyond
+// its stack: the decoder pool, HTTP client and socket buffers, and mbedTLS's
+// 16 KB receive and 4 KB send record buffers plus handshake scratch. The
+// receive buffer needs one contiguous block, so without PSRAM it rarely fits
+// next to the Noise session.
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_SPIRAM && CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
 // On boards with the full UI, mbedTLS allocates from PSRAM, so HTTPS only adds a little
 // socket state and needs no large internal block. The display backends keep
@@ -119,14 +134,12 @@ typedef struct {
     char *url;  // or, for a file from the VM, the request path
     bool vm;
     int row;
+    int gray_levels;
+    bool gray_started;
     image_fetch_done_cb done;
     void *user;
     esp_http_client_handle_t http;
     int width, height;
-    // The scheme the task's stack and memory budget were sized for. Redirects
-    // may not change it: TLS on the HTTP stack overflows it, and an HTTPS
-    // fetch must not continue in cleartext.
-    bool https;
     int64_t deadline_us;
     // A file from the VM: the buffer for one range, what is in it, and where
     // the next range starts.
@@ -140,7 +153,7 @@ typedef struct {
     bool eof;
     bool low_memory;
     bool timed_out;
-    bool scheme_changed;
+    bool left_https;   // a redirect went somewhere other than https
     // JPEG output placement and one MCU converted for the panel.
     int x0, y0;
 #if !JPEG_PERIPHERAL
@@ -169,7 +182,15 @@ bool image_fetch_busy(void) { return atomic_load(&s_busy); }
 // Bands downloads have drawn, ever: see image_fetch_drawn().
 static atomic_uint s_bands_drawn;
 
-static bool draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
+static bool draw_rect(fetch_t *f, int x, int y, int w, int h, const uint16_t *pixels) {
+#if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
+    if (f->gray_levels && !f->gray_started) {
+        led_status_draw_gray_begin();
+        f->gray_started = true;
+    }
+#else
+    (void)f;
+#endif
     if (!led_status_draw_rect(x, y, w, h, pixels)) return false;
     atomic_fetch_add(&s_bands_drawn, 1);
     return true;
@@ -195,6 +216,7 @@ static void log_memory(const char *stage) {
 
 // Bound the next socket operation by the time left. False once it is up,
 // when the next operation is left 1 ms so that a call in progress returns.
+#if IMAGE_FETCH_HTTP
 static bool within_deadline(fetch_t *f) {
     int64_t left_ms = (f->deadline_us - esp_timer_get_time()) / 1000;
     if (left_ms <= 0) {
@@ -206,6 +228,7 @@ static bool within_deadline(fetch_t *f) {
                                    left_ms < FETCH_TIMEOUT_MS ? (int)left_ms : FETCH_TIMEOUT_MS);
     return true;
 }
+#endif
 
 static int vm_read(fetch_t *f, uint8_t *buf, size_t len);
 
@@ -222,6 +245,7 @@ static int fetch_read(fetch_t *f, uint8_t *buf, size_t len) {
         int n = vm_read(f, buf + have, len - have);
         return n < 0 ? -1 : (int)have + n;
     }
+#if IMAGE_FETCH_HTTP
     while (have < len && !f->eof) {
         if (internal_free() < FETCH_FLOOR_BYTES) {
             f->low_memory = true;
@@ -237,6 +261,7 @@ static int fetch_read(fetch_t *f, uint8_t *buf, size_t len) {
         have += (size_t)n;
         f->bytes += (size_t)n;
     }
+#endif
     return (int)have;
 }
 
@@ -263,7 +288,7 @@ static const char *draw_raw(fetch_t *f, int *rows_drawn) {
             err = "image runs past the last row";
             break;
         }
-        if (rows && !draw_rect(0, y, f->width, rows, (const uint16_t *)buf)) {
+        if (rows && !draw_rect(f, 0, y, f->width, rows, (const uint16_t *)buf)) {
             err = "display write failed";
             break;
         }
@@ -307,7 +332,7 @@ static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *rect) {
         uint16_t px = ((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3);
         f->mcu[i] = (uint16_t)((px >> 8) | (px << 8));
     }
-    return draw_rect(f->x0 + rect->left, f->y0 + rect->top, w, h, f->mcu);
+    return draw_rect(f, f->x0 + rect->left, f->y0 + rect->top, w, h, f->mcu);
 }
 
 static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale) {
@@ -557,7 +582,7 @@ static const char *draw_jpeg(fetch_t *f, int *out_w, int *out_h, int *out_scale)
                     o[1] = v & 0xFF;
                 }
             }
-            if (!draw_rect(f->x0, f->y0 + y, *out_w, n, (const uint16_t *)band)) {
+            if (!draw_rect(f, f->x0, f->y0 + y, *out_w, n, (const uint16_t *)band)) {
                 err = "display write failed";
             }
         }
@@ -639,6 +664,13 @@ static void vm_get_range(fetch_t *f, vm_reply_t *out) {
     s_vm.done = s_vm.complete = s_vm.too_large = false;
     xSemaphoreGive(s_vm.lock);
 
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    // Over the device session the file comes through the phone's BLE link:
+    // the gadget's own activity (link modes' active), so each range
+    // arrives at the short interval, not the ready mode's 30 ms (a
+    // 47 KB picture took 13 s at ready).
+    mg_ble_link_action("VM file download");
+#endif
     int64_t id = noise_ctrl_req_open("GET", f->url, headers, true, vm_on_frame,
                                      (void *)(uintptr_t)token);
     while (id && !vm_done()) {
@@ -730,6 +762,7 @@ static bool vm_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_t 
 
 // ---- Task --------------------------------------------------------------------
 
+#if IMAGE_FETCH_HTTP
 // esp_http_client_read keeps reading until it has all it was asked for, so a
 // server trickling bytes holds a single call far past the deadline. It
 // raises an event after each socket read, which re-clamps the next one.
@@ -741,13 +774,13 @@ static esp_err_t on_http_event(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-// Does the client's current URL still use the scheme the fetch was sized for?
-static bool same_scheme(fetch_t *f) {
+// Is the client's current URL still https? A URL is fetched over HTTPS only,
+// through every redirect: never in cleartext.
+static bool still_https(fetch_t *f) {
     // get_url truncates; the scheme is all that is needed.
     char url[16];
     if (esp_http_client_get_url(f->http, url, sizeof(url)) != ESP_OK) return false;
-    return f->https ? strncasecmp(url, "https://", 8) == 0
-                    : strncasecmp(url, "http://", 7) == 0;
+    return strncasecmp(url, "https://", 8) == 0;
 }
 
 static esp_err_t open_following_redirects(fetch_t *f, int *status) {
@@ -762,9 +795,13 @@ static esp_err_t open_following_redirects(fetch_t *f, int *status) {
         if (!redirect || i == FETCH_MAX_REDIRECTS) return ESP_OK;
         err = esp_http_client_set_redirection(f->http);
         esp_http_client_close(f->http);
+#ifdef ESP_ERR_HTTP_REDIRECT_DOWNGRADE
+        // ESP-IDF's own check (v6.0.3) refuses it before following it.
+        if (err == ESP_ERR_HTTP_REDIRECT_DOWNGRADE) f->left_https = true;
+#endif
         if (err != ESP_OK) return err;
-        if (!same_scheme(f)) {
-            f->scheme_changed = true;
+        if (!still_https(f)) {
+            f->left_https = true;
             return ESP_FAIL;
         }
     }
@@ -787,8 +824,8 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
     int status = 0;
     esp_err_t err = f->http ? open_following_redirects(f, &status) : ESP_ERR_NO_MEM;
     log_memory("image download connected");
-    if (f->scheme_changed) {
-        result->message = "redirect changed scheme";
+    if (f->left_https) {
+        result->message = "redirect left https";
     } else if (f->timed_out) {
         result->message = "download timed out";
     } else if (err != ESP_OK) {
@@ -802,6 +839,7 @@ static bool http_open(fetch_t *f, image_fetch_result_t *result, char *msg, size_
     }
     return false;
 }
+#endif  // IMAGE_FETCH_HTTP
 
 static void fetch_task(void *arg) {
     fetch_t *f = arg;
@@ -811,8 +849,28 @@ static void fetch_task(void *arg) {
     log_memory("image download start");
 
     char msg[64];
-    if (f->vm ? vm_open(f, &result, msg, sizeof(msg))
-              : http_open(f, &result, msg, sizeof(msg))) {
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool reserved = epd420_begin_image();
+    if (!reserved) {
+        result.code = "busy";
+        result.message = "the e-paper is refreshing; retry when it finishes";
+    }
+#endif
+#if IMAGE_FETCH_HTTP
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && (f->vm ? vm_open(f, &result, msg, sizeof(msg)) :
+                                       http_open(f, &result, msg, sizeof(msg)));
+#else
+    bool opened = f->vm ? vm_open(f, &result, msg, sizeof(msg)) : http_open(f, &result, msg, sizeof(msg));
+#endif
+#else
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    bool opened = reserved && vm_open(f, &result, msg, sizeof(msg));
+#else
+    bool opened = vm_open(f, &result, msg, sizeof(msg));   // start() refuses a URL
+#endif
+#endif
+    if (opened) {
         int n = fetch_read(f, f->peek, sizeof(f->peek));
         f->peek_len = n > 0 ? (size_t)n : 0;
         const char *fail;
@@ -827,13 +885,29 @@ static void fetch_task(void *arg) {
             fail = draw_raw(f, &rows);
             result.height = rows;
         }
-        // Show what arrived, even if the download broke off.
-        led_status_draw_done();
+#if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
+        if (f->gray_levels) {
+            if (fail) {
+                if (f->gray_started) led_status_show_animation();
+            } else if (!led_status_draw_gray_done(f->gray_levels)) {
+                led_status_show_animation();
+                result.code = "display_failed";
+                fail = "grayscale refresh failed";
+            }
+        } else
+#endif
+        {
+#if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+            // Show what arrived, even if the download broke off.
+            led_status_draw_done();
+#endif
+        }
         if (fail && f->timed_out) fail = "download timed out";
         if (fail) {
             result.message = fail;
             if (f->low_memory) result.code = "out_of_memory";
-            else if (!f->timed_out && strcmp(fail, "download failed") != 0) {
+            else if (!f->timed_out && strcmp(result.code, "download_failed") == 0
+                     && strcmp(fail, "download failed") != 0) {
                 result.code = "invalid_image";
             }
         } else {
@@ -841,8 +915,17 @@ static void fetch_task(void *arg) {
             result.code = NULL;
         }
     }
+#if IMAGE_FETCH_HTTP
     if (f->http) esp_http_client_cleanup(f->http);
+#endif
     free(f->body);
+#if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+    if (reserved && !epd420_finish_image(result.ok) && result.ok) {
+        result.ok = false;
+        result.code = "display_failed";
+        result.message = "e-paper refresh failed";
+    }
+#endif
 
     result.bytes = f->bytes;
     result.ms = (int)((esp_timer_get_time() - start) / 1000);
@@ -902,7 +985,8 @@ static bool vm_allocate_body(fetch_t *f, size_t stack, int width) {
         && heap_caps_get_largest_free_block(BYTE_CAPS) >= block_need;
 }
 
-static bool start(const char *target, bool vm, int row, image_fetch_done_cb done,
+static bool start(const char *target, bool vm, int row, int gray_levels,
+                  image_fetch_done_cb done,
                   void *user, const char **code, const char **message) {
     int width, height;
     if (!led_status_display_info(&width, &height)) {
@@ -910,7 +994,6 @@ static bool start(const char *target, bool vm, int row, image_fetch_done_cb done
         *message = "no display";
         return false;
     }
-    bool https = !vm && strncasecmp(target, "https://", 8) == 0;
     if (vm) {
         const char *name = target + strspn(target, "/");
         if (!*name) {
@@ -918,9 +1001,13 @@ static bool start(const char *target, bool vm, int row, image_fetch_done_cb done
             *message = "path names no file";
             return false;
         }
-    } else if (!https && strncasecmp(target, "http://", 7) != 0) {
+    } else if (!IMAGE_FETCH_HTTP) {
+        *code = "unsupported";
+        *message = "no network on a BLE-only gadget: draw_file takes a file from the VM";
+        return false;
+    } else if (strncasecmp(target, "https://", 8) != 0) {
         *code = "invalid_params";
-        *message = "url must be http:// or https://";
+        *message = "url must be https://";
         return false;
     }
     if (row < MIN_ROW || row >= height) {
@@ -941,17 +1028,14 @@ static bool start(const char *target, bool vm, int row, image_fetch_done_cb done
         return false;
     }
 
-    size_t stack = https ? FETCH_TLS_STACK : FETCH_STACK_BYTES;
-    size_t need = stack + FETCH_RESERVE_BYTES
-                + (https ? FETCH_TLS_BYTES : FETCH_HTTP_BYTES);
+    size_t stack = vm ? FETCH_STACK_BYTES : FETCH_TLS_STACK;
+    size_t need = stack + FETCH_RESERVE_BYTES + FETCH_TLS_BYTES;
     size_t block = heap_caps_get_largest_free_block(BYTE_CAPS);
-    if (!vm && (internal_free() < need || block < stack
-        || (https && block < FETCH_TLS_BLOCK))) {
+    if (!vm && (internal_free() < need || block < stack || block < FETCH_TLS_BLOCK)) {
         log_memory("image download refused");
         atomic_store(&s_busy, false);
         *code = "out_of_memory";
-        *message = https ? "not enough free memory for an HTTPS download; try http://"
-                         : "not enough free memory for a download";
+        *message = "not enough free memory for an HTTPS download: draw_file takes a file from the VM";
         return false;
     }
 
@@ -971,8 +1055,8 @@ static bool start(const char *target, bool vm, int row, image_fetch_done_cb done
         return false;
     }
     f->vm = vm;
-    f->https = https;
     f->row = row;
+    f->gray_levels = gray_levels;
     f->done = done;
     f->user = user;
     f->width = width;
@@ -991,12 +1075,19 @@ static bool start(const char *target, bool vm, int row, image_fetch_done_cb done
 
 bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
                        void *user, const char **code, const char **message) {
-    return start(url, false, row, done, user, code, message);
+    return start(url, false, row, 0, done, user, code, message);
 }
+
+#if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
+bool image_fetch_start_gray(const char *url, int row, int levels, image_fetch_done_cb done,
+                            void *user, const char **code, const char **message) {
+    return start(url, false, row, levels, done, user, code, message);
+}
+#endif
 
 bool image_fetch_start_vm(const char *path, int row, image_fetch_done_cb done,
                           void *user, const char **code, const char **message) {
-    return start(path, true, row, done, user, code, message);
+    return start(path, true, row, 0, done, user, code, message);
 }
 
 bool image_fetch_claim(void) {

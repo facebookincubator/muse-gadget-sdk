@@ -17,7 +17,7 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 
 Authentication is mandatory on current servers. The gadget must use a long-lived token created by the user in the Music Assistant settings under their profile. That token is valid for one year and is revocable. It must be created on the user's own Music Assistant server under their own profile — never use a token issued for another person's server or account, and never share or publish the token. Keep it in user-only approved storage, send it as a Bearer header for HTTP or as the first auth command on a WebSocket session, and never paste it into chat, put it in a URL, or log it. Use HTTPS when the user's server is set up with it; over plain HTTP, keep to the trusted LAN. Short-lived login tokens are for interactive sign-in, not for a gadget, so do not use them for gadget access. The Home Assistant add-on internal webserver shortcut is not usable from a gadget, so a gadget always uses the 8095 server with a token, subject to the confirmed actual port.
 
-There is no stable hand-written REST specification. Pin behavior to the official music-assistant-client library or to the live generated API documentation served at /api-docs on the target server where it provides it, and expect schema drift between server versions. The WebSocket API at /ws is primary and an HTTP JSON-RPC endpoint lives at /api. Describe and resolve operations in terms of the client's player and queue calls checked against the live docs, and do not invent endpoint payloads beyond the transport and authentication facts in this skill.
+There is no stable hand-written REST specification. Pin behavior to the Music Assistant project's music-assistant-client library or to the live generated API documentation served at /api-docs on the target server where it provides it, and expect schema drift between server versions. The WebSocket API at /ws is primary and an HTTP JSON-RPC endpoint lives at /api. Describe and resolve operations in terms of the client's player and queue calls checked against the live docs, and do not invent endpoint payloads beyond the transport and authentication facts in this skill.
 
 ## Workflow
 
@@ -35,11 +35,11 @@ Verify every write by reading the player and queue state back from the server an
 
 ## Limits
 
-This skill covers named players only and does not cover providers or server configuration. Do not set up providers, enter credentials for streaming services, or change server settings. Do not change multi-room groups, make announcements, or control a server over the open internet. Do not use port 8097 as an API, do not use short-lived login tokens for gadget access, and do not rely on a fixed REST payload where the official client library or the live /api-docs on the target server disagrees.
+This skill covers named players only and does not cover providers or server configuration. Do not set up providers, enter credentials for streaming services, or change server settings. Do not change multi-room groups, make announcements, or control a server over the open internet. Do not use port 8097 as an API, do not use short-lived login tokens for gadget access, and do not rely on a fixed REST payload where the project's client library or the live /api-docs on the target server disagrees.
 
 ## Sources
 
 - [Music Assistant documentation](https://www.music-assistant.io/)
 - [Music Assistant API](https://www.music-assistant.io/api/)
-- [music-assistant-client on PyPI](https://pypi.org/project/music-assistant-client/) — the official client, including long-lived tokens
+- [music-assistant-client on PyPI](https://pypi.org/project/music-assistant-client/) — the project's client, including long-lived tokens
 - The live API docs page at /api-docs on the user's own server

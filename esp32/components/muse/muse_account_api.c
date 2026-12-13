@@ -84,7 +84,12 @@ static int fetch(const char *auth, resp_t *r)
         if (transport) esp_transport_destroy(transport);
         return 0;
     }
-    esp_http_client_set_header(c, "Authorization", auth);
+    if (esp_http_client_set_header(c, "Authorization", auth) != ESP_OK) {
+        ESP_LOGE(TAG, "couldn't set the Authorization header");
+        esp_http_client_cleanup(c);
+        if (transport) esp_transport_destroy(transport);
+        return 0;
+    }
     esp_http_client_set_header(c, "X-API-Version", "1.0.0");
     esp_err_t err = esp_http_client_perform(c);
     int status = esp_http_client_get_status_code(c);

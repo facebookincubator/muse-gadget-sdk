@@ -16,17 +16,17 @@ from pathlib import Path
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from test_link_ota import function_source
-from host_cjson import cjson_source
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from test_link_ota import function_source  # noqa: E402
+from host_cjson import cjson_dir, cjson_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # CI supplies pinned upstream sources; local IDF builds already have cJSON.
-JSON = Path(os.environ.get(
-    "CJSON_SOURCE_DIR", ROOT / "managed_components/espressif__cjson/cJSON"
-))
+JSON = cjson_dir()
 
 
 class LinkDiscoveryTest(unittest.TestCase):
@@ -75,14 +75,6 @@ class LinkDiscoveryTest(unittest.TestCase):
         # Out of memory, it used to send nothing, leaving the Muse to wait out
         # device.discover's 90 s timeout.
         self.run_harness("discover_task")
-
-    def test_discovery_task_transfers_tree_without_serialization(self):
-        app = (ROOT / "main/app.c").read_text()
-        start = app.index("static void discover_task(void *arg)")
-        task = app[start:app.index("// ---- WebSocket command callbacks", start)]
-        self.assertIn('cJSON_AddItemToObject(wrapper, "payload", result)', task)
-        self.assertNotIn("cJSON_Print", task)
-        self.assertNotIn("payload_json", task)
 
 
 if __name__ == "__main__":

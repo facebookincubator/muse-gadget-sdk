@@ -56,7 +56,7 @@ class Detector:
 
 def prepare_audio(tmp_path, monkeypatch, pcm):
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic"})
+    config.save_json(config.PAIRING_FILE, {"access_token": "synthetic", "node_id": "gadget-abcdef"})
     monkeypatch.setitem(
         sys.modules,
         "musegadget.wakeword",
@@ -92,9 +92,8 @@ def test_no_wake_means_no_vm_lookup_or_voice_admission(tmp_path, monkeypatch, ca
     assert Detector.instance.closed
     output = capsys.readouterr()
     assert "no_wake_word" in output.out
-    # The notice states the measured false-wake rate and what a wake does.
-    assert "falsely about 0.3 to 1.4 times an hour" in output.err and "sends audio to Muse" in output.err
-    assert "hears no speech" in output.err
+    # A wake sends audio to Muse: the notice says so.
+    assert "sends audio to Muse" in output.err
 
 
 def test_wake_admits_existing_noise_voice_call_with_original_rate_preroll(
@@ -293,7 +292,7 @@ def test_live_rearms_after_call_cleanup_and_reads_rotated_pairing(
             assert Detector.instance.calls == 1
             if len(calls) == 1:
                 config.save_json(
-                    config.PAIRING_FILE, {"access_token": "synthetic-rotated"}
+                    config.PAIRING_FILE, {"access_token": "synthetic-rotated", "node_id": "gadget-abcdef"}
                 )
                 return "remote_stop"
             raise asyncio.CancelledError

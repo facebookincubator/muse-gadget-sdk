@@ -33,22 +33,63 @@ menu "Muse"
             default and can be selected without restarting. Requires PSRAM
             for bounded image decoding. Initially validated on the 1.75C.
 
+    config MUSE_AVATAR_WHITE_MATTE
+        bool "Remove uniform white personal-avatar backgrounds (experimental)"
+        depends on MUSE_AVATAR_SYNC
+        default n
+        help
+            Derives a conservative border-connected A8 foreground mask once
+            per still image. Original avatar/cache pixels are preserved.
+            This is not general segmentation; outlined/enclosed white details
+            are retained. Allocation failure keeps the original image and retries.
+            No phone UI, avatar generation, or pixel-style selection is changed.
+
+    config MUSE_PIXEL_AVATAR
+        bool "Data-only pixel-art personal avatars (experimental)"
+        depends on MUSE_AVATAR_SYNC || MUSE_AVATAR_FACE
+        default n
+        help
+            Adds a reusable local indexed-sprite renderer and USB asset-pack
+            installer. New avatars are data rather than custom firmware code.
+            Generic breathing, bob, tap and state feedback make no anatomical
+            assumptions. No camera, live voice or public listener is enabled.
+            A matching saved pixel pack restores offline independently of the
+            cloud session. Requires a writable files volume for installation.
+            Without avatar sync, the avatar face's stored picture is the
+            pack's source and the Watch face's Pixel choice shows the pack.
+
     config MUSE_AVATAR_ANIMATIONS
         bool "Experimental phone-avatar clip playback"
-        depends on MUSE_AVATAR_SYNC && IDF_TARGET_ESP32S3
+        depends on MUSE_AVATAR_SYNC && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32P4)
         default n
         help
             Adds bounded local H.264 clip packs to My Muse, rendered in the
-            existing home canvas. Requires conversion of phone MP4 assets.
-            Missing interactive clips keep the personal image with local
-            feedback. This does not provide a personal face or mouth rig.
+            existing home canvas. Uses the same TinyH264 software decoder and
+            scalar RGB565 conversion on the ESP32-S3, ESP32-S31 and ESP32-P4;
+            the P4's hardware H.264 encoder is not used. Requires conversion of phone
+            MP4 assets. Missing interactive clips keep the personal image with
+            local feedback. This does not provide a personal face or mouth rig.
             No camera view, Wi-Fi listener, or video transport is enabled.
+
+    config MUSE_AVATAR_ANIMATIONS_PACK
+        string "Clip pack built into the app (development)"
+        depends on MUSE_AVATAR_ANIMATIONS
+        default ""
+        help
+            Absolute path to a pack from tools/muse/avatar_clips.py convert,
+            embedded in the app and played instead of an installed pack. For
+            boards without a files partition or a USB console to install one
+            (the ESP-Mosaico's Vibe Mode 0.2 layout). It is played whatever
+            the current avatar, so rebuild after a daily avatar change. The
+            pack holds a personal avatar: keep it out of the source tree, and
+            don't give anyone an image built with it (clearing the avatar,
+            unpairing or a factory reset doesn't remove it). Empty embeds none.
 
     # Always present in sdkconfig.json, including when the bool is disabled.
     # The component manager resolves manifests before all managed Kconfigs.
     config MUSE_AVATAR_DEPS
         string
-        default "y" if MUSE_AVATAR_SYNC
+        default "y" if MUSE_AVATAR_SYNC || MUSE_PIXEL_AVATAR
         default "n"
 
     config MUSE_LATEST_REPLY
@@ -85,6 +126,10 @@ menu "Muse"
             bool "OSTB EchoEar-2ST (360px round touch LCD, experimental)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_ESP_VOCAT_1_2
+            bool "Espressif ESP-VoCat v1.2 (360px round touch LCD, experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_RETERMINAL_STICKY
             bool "Seeed reTerminal Sticky (480x800 touch e-paper, experimental)"
             depends on IDF_TARGET_ESP32S3
@@ -95,6 +140,10 @@ menu "Muse"
 
         config MUSE_BOARD_WAVESHARE_S3_206
             bool "Waveshare ESP32-S3-Touch-AMOLED-2.06"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_WAVESHARE_S3_RLCD42
+            bool "Waveshare ESP32-S3-RLCD-4.2"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_WAVESHARE_S3_185B
@@ -119,6 +168,10 @@ menu "Muse"
 
         config MUSE_BOARD_LILYGO_S3_AMOLED_175
             bool "LilyGO T-Display-S3 AMOLED 1.75 (H741-01; no audio)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_LILYGO_T_EMBED_CC1101
+            bool "LilyGO T-Embed CC1101 (320x170 ST7789 LCD, encoder, PDM mic, MAX98357A)"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_ESP_MOSAICO
@@ -189,6 +242,10 @@ menu "Muse"
             bool "M5Stack TriviaPOD (ESP32-S3, round touch AMOLED)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_SEEED_WIO_TRACKER_L2
+            bool "Seeed Wio Tracker L2 (3.2-inch IPS touch display)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_SEEED_XIAO_S3_147
             bool "Seeed XIAO ESP32-S3 1.47 Touch Display (PDM mic, no speaker)"
             depends on IDF_TARGET_ESP32S3
@@ -199,6 +256,10 @@ menu "Muse"
 
         config MUSE_BOARD_M5STACK_CORES3LITE
             bool "M5Stack CoreS3 Lite (ESP32-S3, 320x240 touch LCD, speaker and microphones)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_M5STACK_STACKCHAN
+            bool "M5Stack Stack-Chan (ESP32-S3, 320x240 touch LCD, speaker, microphones, servos and LEDs)"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_M5STACK_CORE2
@@ -229,6 +290,9 @@ menu "Muse"
         config MUSE_BOARD_AI_PASSPORT
             bool "FoloToy AI Passport (ESP32-C3, three buttons, no touch)"
             depends on IDF_TARGET_ESP32C3
+        config MUSE_BOARD_WXM_WG1200
+            bool "WeatherXM WG1200 (ESP32-S3, 480x480 touch LCD, BMP390 + SX1262 LoRa)"
+            depends on IDF_TARGET_ESP32S3
         config MUSE_BOARD_WAVESHARE_P4_LCD35
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (ESP32-P4 + C6)"
             depends on IDF_TARGET_ESP32P4
@@ -256,6 +320,10 @@ menu "Muse"
                 No panel, touch, keys or codec: the UI draws into PSRAM and
                 tools/muse/mirror.py shows it and gives it touch, keys and
                 sound. Size and shape: Muse mirror menu (components/muse_mirror).
+
+        config MUSE_BOARD_OPENGND_SKU01
+            bool "OpenGND S1 (ESP32-S3-N16R8, 320x240 touch LCD, rotary crown, ES8311+ES7210)"
+            depends on IDF_TARGET_ESP32S3
     endchoice
 
     config MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
@@ -276,6 +344,21 @@ menu "Muse"
             10 Hz awake and 4 Hz asleep. Battery use increases. Does not
             wake from a full power-off.
 
+    config MUSE_C6_DRAW_BUF_LINES
+        int "C6 display buffer height (lines)"
+        depends on MUSE_BOARD_WAVESHARE_C6_18
+        range 4 64
+        default 48 if MUSE_GADGET_BLE_STANDALONE && MUSE_PERF
+        default 16
+        help
+            Height of each of the two internal-RAM DMA buffers. More lines
+            reduce LVGL strip/walk overhead but take RAM from audio and offline
+            clips: every extra line costs 1472 bytes across the two buffers.
+            Keep the normal build at 16 until heap and gesture measurements
+            justify a larger value. BLE performance builds default to 48.
+            Set this in a per-build sdkconfig and rebuild to compare heights;
+            the live console cannot safely replace adapter-owned buffers.
+
     config MUSE_ENABLED
         bool
         default y if !MUSE_BOARD_NONE
@@ -288,15 +371,18 @@ menu "Muse"
         default "waveshare_s3_175c" if MUSE_BOARD_WAVESHARE_S3_175C
         default "waveshare_s3_175" if MUSE_BOARD_WAVESHARE_S3_175
         default "ostb_echoear_2st" if MUSE_BOARD_OSTB_ECHOEAR_2ST
+        default "esp_vocat_1_2" if MUSE_BOARD_ESP_VOCAT_1_2
         default "reterminal_sticky" if MUSE_BOARD_RETERMINAL_STICKY
         default "waveshare_s3_216" if MUSE_BOARD_WAVESHARE_S3_216
         default "waveshare_s3_206" if MUSE_BOARD_WAVESHARE_S3_206
+        default "waveshare_s3_rlcd42" if MUSE_BOARD_WAVESHARE_S3_RLCD42
         default "waveshare_s3_185b" if MUSE_BOARD_WAVESHARE_S3_185B
         default "waveshare_s3_185c" if MUSE_BOARD_WAVESHARE_S3_185C
         default "waveshare_s3_143c" if MUSE_BOARD_WAVESHARE_S3_143C
         default "waveshare_s3_143" if MUSE_BOARD_WAVESHARE_S3_143
         default "waveshare_s3_146" if MUSE_BOARD_WAVESHARE_S3_146
         default "lilygo_s3_amoled_175" if MUSE_BOARD_LILYGO_S3_AMOLED_175
+        default "lilygo_t_embed_cc1101" if MUSE_BOARD_LILYGO_T_EMBED_CC1101
         default "esp_mosaico" if MUSE_BOARD_ESP_MOSAICO
         default "dfrobot_unihiker_k10" if MUSE_BOARD_DFROBOT_UNIHIKER_K10
         default "aipi" if MUSE_BOARD_AIPI
@@ -314,9 +400,11 @@ menu "Muse"
         default "m5stack_atoms3" if MUSE_BOARD_M5STACK_ATOMS3
         default "m5stack_stopwatch" if MUSE_BOARD_M5STACK_STOPWATCH
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
+        default "seeed_wio_tracker_l2" if MUSE_BOARD_SEEED_WIO_TRACKER_L2
         default "seeed_xiao_s3_147" if MUSE_BOARD_SEEED_XIAO_S3_147
         default "m5stack_cores3" if MUSE_BOARD_M5STACK_CORES3
         default "m5stack_cores3lite" if MUSE_BOARD_M5STACK_CORES3LITE
+        default "m5stack_stackchan" if MUSE_BOARD_M5STACK_STACKCHAN
         default "m5stack_core2" if MUSE_BOARD_M5STACK_CORE2
         default "fnk0104b" if MUSE_BOARD_FNK0104B
         default "guition_jc3248w535" if MUSE_BOARD_GUITION_JC3248W535
@@ -325,6 +413,7 @@ menu "Muse"
         default "waveshare_s3_lcd349" if MUSE_BOARD_WAVESHARE_S3_LCD349
         default "vn_s3_183" if MUSE_BOARD_VN_S3_183
         default "ai_passport" if MUSE_BOARD_AI_PASSPORT
+        default "wxm_wg1200" if MUSE_BOARD_WXM_WG1200
         default "waveshare_p4_lcd35" if MUSE_BOARD_WAVESHARE_P4_LCD35
         default "deotaland_rorolee" if MUSE_BOARD_DEOTALAND_ROROLEE
         default "viewe_smartring_plus" if MUSE_BOARD_VIEWE_SMARTRING_PLUS
@@ -332,6 +421,7 @@ menu "Muse"
         default "spotpear_esp32_ai_128" if MUSE_BOARD_SPOTPEAR_ESP32_AI_128
         default "waveshare_s3_lcd_35" if MUSE_BOARD_WAVESHARE_S3_LCD_35
         default "virtual_display" if MUSE_BOARD_VIRTUAL_DISPLAY
+        default "opengnd_sku01" if MUSE_BOARD_OPENGND_SKU01
         default "none"
 
     # E-paper boards draw Muse with FreeInk (components/muse/eink/) instead
@@ -362,9 +452,11 @@ menu "Muse"
     # (the Watcher's USB-C goes to a CH342) or the chip has none.
     config MUSE_CONSOLE_UART
         bool
-        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WAVESHARE_P4_LCD35 || !SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y if MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_CROWPANEL_ADVANCE_43 || MUSE_BOARD_WAVESHARE_S3_LCD7 || MUSE_BOARD_WAVESHARE_S3_LCD128 || MUSE_BOARD_RETERMINAL_STICKY || MUSE_BOARD_WXM_WG1200 || MUSE_BOARD_WAVESHARE_P4_LCD35 || !SOC_USB_SERIAL_JTAG_SUPPORTED
 
-    # A board overlay can raise this for a quiet speaker.
+    # A board overlay can raise this for a quiet speaker (the CoreS3 sets
+    # 100; the BLE gadget profiles 50). Used only until a volume is saved: a
+    # stored one always wins.
     config MUSE_DEFAULT_VOLUME
         int "Speaker volume until one is chosen in settings (percent)"
         range 0 100
@@ -419,6 +511,18 @@ menu "Muse"
             per capture. devices/sdkconfig.muse-waveshare-p4-lcd35-camera
             turns it on with the sensor's settings.
 
+    config MUSE_WG1200_FORECAST_LOCATION
+        string "Swipe-down forecast place when the station has no GPS fix"
+        depends on MUSE_BOARD_WXM_WG1200
+        default ""
+        help
+            The swipe-down card asks Muse for today's hourly forecast at the
+            outdoor station's last GPS fix, scored against its live readings.
+            The station reports GPS only when WeatherXM's firmware asks for
+            it, so until a fix has arrived (and kept in muse_nvs) the request
+            names this fallback place when set. Anything you've told Muse about
+            where the station is, or how you like the card, takes precedence.
+
     config MUSE_MOSAICO_CAMERA
         bool "ESP-Mosaico Camera Module capture"
         depends on MUSE_BOARD_ESP_MOSAICO && SPIRAM
@@ -442,8 +546,10 @@ menu "Muse"
             Hangul jamo and Hangul syllables that the ASCII caption font
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
-            Takes about 1.2 MB of flash and no RAM. Without it those
-            characters show as boxes.
+            Call subtitles fall back to it too. Takes about 1.2 MB of
+            flash and no RAM. Without it those characters show as boxes,
+            and the subtitles' capabilities say Latin-1 only, so a client
+            sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
@@ -481,6 +587,22 @@ menu "Muse"
             an emoji with U+200D. Small screens, whose captions are 8 px
             text, keep dropping them. Takes about 150 KB of flash and 48
             bytes of RAM.
+
+    config MUSE_UI_PANEL_TYPE
+        bool "UI type drawn at the panel's size"
+        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        depends on MUSE_BOARD_M5STACK_STOPWATCH || MUSE_BOARD_ESP_MOSAICO || MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_C6_18
+        default n
+        help
+            The home, Settings and passcode screens in Montserrat Medium
+            subsets made for this board's panel (components/muse/fonts/type),
+            instead of LVGL's built-in Montserrat sizes. The board's
+            overlay turns it on. Flash: the set takes about 105 KB on the
+            Waveshare C6 1.8 (368 px), 107 KB on the SenseCAP Watcher
+            (412 px), 120 KB on the StopWatch (466 px) and 134 KB on the
+            ESP-Mosaico (480 px). Without it the home's time is LVGL's
+            Montserrat 28, or Montserrat 48 where a board's overlay turns
+            LV_FONT_MONTSERRAT_48 on (about 94 KB).
 
     choice MUSE_UI_LANGUAGE
         prompt "Language of the screen's own text"
@@ -555,12 +677,85 @@ menu "Muse"
             Places the zero-initialized statics of the avatar renderer
             (muse_pixel.c: its frame, mask and lookup tables) and the audio
             path (muse_audio.c: the I2S staging and chirp buffers), about
-            17 KB, in PSRAM instead of internal RAM (linker.lf). Only the
-            CPU touches them: the avatar is scaled into LVGL's draw buffer,
-            and the I2S driver copies to and from its own DMA buffers. Turn
-            it on where internal RAM is short, as the SenseCAP Watcher does
-            to pay for the CPU's light-sleep retention memory, which it
-            takes at boot and keeps.
+            17 KB, in PSRAM instead of internal RAM (linker.lf). The
+            captions' state (muse_subs.c, 4.7 KB) and the musegadgets
+            playback and encoder buffers (mg_ble.c, mg_voice.c, about 8 KB)
+            go too, on Wi-Fi and BLE-only builds alike. Only the CPU touches them: the avatar is
+            scaled into LVGL's draw buffer, and the I2S driver copies to and
+            from its own DMA buffers. Turn it on where internal RAM is
+            short: the SenseCAP Watcher (it pays for the CPU's light-sleep
+            retention memory, which it takes at boot and keeps) and the
+            Waveshare S3 1.75C (Wi-Fi and BLE audio together).
+
+    config MUSE_CHARGE_DARK
+        bool "Charge dark on a low cell after USB turns the gadget on"
+        depends on MUSE_ENABLED
+        default y
+        help
+            Plugging USB into a gadget that is off turns it on (its power
+            chip does). On a low cell it then charges dark, with no display
+            or radio, and boots by itself once the cell reads the board's
+            low-cell level (battery_shutdown_mv, the shutdown voltage)
+            plus 300 mV while charging; unplugged first, it powers off
+            again. Boards without early_power or battery_shutdown_mv boot
+            as before.
+            See muse_charge_dark.h.
+
+    config MUSE_CHARGE_DARK_TEST_MV
+        int "Bench: charge-dark threshold in mV (0: the board's)"
+        depends on MUSE_CHARGE_DARK
+        range 0 4400
+        default 0
+        help
+            Bench only: hold dark until the cell reads this instead of the
+            board's threshold, so the hold can be tested on a healthy
+            cell (4300: a USB power-up stays dark until a key, an unplug or
+            the 2 h limit). Never ship it.
+
+    config MUSE_PERF
+        bool "Log UI timing on mg.perf (bench)"
+        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        default n
+        help
+            Frame time (render, panel wait, flush), frames per second,
+            touch-to-redraw and talk-button-to-face latency, and each task's
+            share of the CPU, logged on mg.perf (and so on the Nordic UART
+            mirror). The CPU shares need FREERTOS_USE_TRACE_FACILITY and
+            FREERTOS_GENERATE_RUN_TIME_STATS. devices/sdkconfig.muse-bench
+            turns all three on.
+
+    config MUSE_PERF_PERIOD_MS
+        int "UI timing report period (ms)"
+        depends on MUSE_PERF
+        range 1000 60000
+        default 5000
+
+    config MUSE_BENCH_IMAGE
+        bool "A bench/debug image (on-screen diagnostics)"
+        depends on MUSE_ENABLED
+        default n
+        help
+            Bench and debug images only (devices/sdkconfig.muse-bench,
+            MUSE_BENCH=1): on-screen diagnostics a shipping image keeps off,
+            such as the calling screen's step line (what the call start
+            is doing and the seconds since the tap). A shipping image shows
+            that line only while the console word call.steps=1 is set (RAM
+            only, off at every boot).
+
+    config MUSE_PAIR_CONFIRM_CONSOLE
+        bool "Test rigs: confirm Muse app setup from the serial console (bench)"
+        depends on MUSE_ENABLED
+        default n
+        help
+            The console line >pair.confirm presses the talk button for a Muse
+            app setup waiting for it, so a rig runs setup with nobody at the
+            bench (tools/mg_confirm.py, tools/mg_ble_client.py setup
+            --confirm-serial). It goes through the button's own confirm path,
+            never push-to-talk. Test and bench builds only: the Muse Gadget
+            setup contract lets a gadget simulate the press only there, and a
+            shipping build never confirms without the button.
+            devices/sdkconfig.muse-bench (MUSE_BENCH=1) turns it on. Off, the
+            line answers "@pair.confirm disabled".
 
     config MUSE_SMALL_FULL_REPLY
         bool "Full-screen replies on small screens"
@@ -645,6 +840,7 @@ menu "Muse"
     config MUSE_REALTIME_VOICE
         bool "Live voice calls with Muse (experimental)"
         depends on (MUSE_HATCH || HOMEHUB_VOICE) && SPIRAM
+        select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help
             A tap on the talk button starts a live voice call with Muse over
@@ -657,6 +853,8 @@ menu "Muse"
             also ends when Muse ends it, when nothing has been said or
             played for the idle limit, or at the length limit. Muse's VM
             has to accept voice calls from this gadget's credentials.
+            On Muse UI boards, static avatar and audio buffers move to PSRAM
+            to leave internal DMA memory for the live audio path.
 
     config MUSE_VOICE_NOTE_TOGGLE
         bool "Press once to record a voice note, press again to send"
@@ -805,12 +1003,19 @@ endif
             _musevideo._tcp, so the phone finds it on the same network.
             protocols/VIDEO.md has the wire format.
 
+    config MUSE_VOCAT_TOUCH_TRACE
+        bool "Trace VoCat capacitive scans over USB"
+        depends on MUSE_BOARD_ESP_VOCAT_1_2
+        help
+            Record paired raw, smoothed and benchmark counts, sequence, and
+            classified contact state for calibrating an assembled board.
+
     # Always defined for component-manager rules, even when the registry bool
-    # is omitted from sdkconfig. Only the StopWatch family (the StopWatch and
-    # the TriviaPOD, one board file) uses this driver.
+    # is omitted from sdkconfig. The StopWatch family and ESP-VoCat use this driver.
     config MUSE_BMI270_DRIVER
         string
         default "y" if MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CAPABILITIES_REGISTRY
+        default "y" if MUSE_BOARD_ESP_VOCAT_1_2 && CAPABILITIES_REGISTRY
         default "n"
 
     # Always defined, so idf_component.yml can key mDNS on it in every build

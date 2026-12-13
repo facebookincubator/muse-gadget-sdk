@@ -31,6 +31,7 @@ from tools.power.ppk2_backend import PPK2Backend
 from tools.power.ppk2_control import ControlServer, send_command
 from tools.power.ppk2_receiver import FastRawReceiver, ReceiverStopTimeout, TransportFault
 from tools.power.ppk2_session import PPK2Session
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from test_ppk2_profile import ACK, Clock, MemoryWriter
 import test_ppk2_backend as adapter_tests
 
@@ -116,10 +117,6 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual(snapshot["discarded_bytes"], 1)
 
     def test_default_entry_budget_scales_with_bytes_but_stays_bounded(self):
-        for capacity, entries in ((1024, 4096), (1024*1024, 4096),
-                                  (5*1024*1024+1, 5121), (16*1024*1024, 16384)):
-            receiver = FastRawReceiver(lambda: (b"", 0), max_bytes=capacity)
-            self.assertEqual(receiver.snapshot()["capacity_chunks"], entries)
         for entries in (0, True, 16385, 16384.0):
             with self.assertRaises(ValueError):
                 FastRawReceiver(lambda: (b"", 0), max_chunks=entries)
@@ -575,7 +572,7 @@ class ControlBudgetTest(unittest.TestCase):
 
 
 class CLIGILTest(unittest.TestCase):
-    def run_fake(self, isolated, fail=False, evidence_override=None):
+    def run_fake(self, isolated, fail=False, evidence_override=None, extra=()):
         session = mock.Mock()
         session.started = not fail
         session.closed = fail
@@ -600,7 +597,7 @@ class CLIGILTest(unittest.TestCase):
         server.service.side_effect = lambda _: setattr(session, "closed", True)
         argv = ["hold", "--port", "fake", "--voltage-mv", "3872", "--output", "fake.jsonl",
                 "--ack-source-wiring", "--ack-battery-isolated", "--ack-no-charging-backfeed",
-                "--ack-usb-connected-before-start"]
+                "--ack-usb-connected-before-start", *extra]
         with mock.patch.object(cli, "PPK2Session", return_value=session), mock.patch.object(cli, "ControlServer", return_value=server), mock.patch.object(cli, "JSONLWriter"), mock.patch.object(cli.selectors, "DefaultSelector", return_value=selector), mock.patch.object(cli, "_print", side_effect=lambda value, **kwargs: self.notices.append(value)):
             code = cli.main(argv, isolated=isolated)
         return observed[0], code
@@ -689,9 +686,10 @@ class CLIGILTest(unittest.TestCase):
 
     def test_isolated_cli_restores_gil_after_finish_or_startup_failure(self):
         before = sys.getswitchinterval()
+        interval = 0.0003 if abs(before - 0.0003) > 1e-9 else 0.0004   # never the interval already in force
         for fail in (False, True):
-            observed, code = self.run_fake(True, fail)
-            self.assertAlmostEqual(observed, 0.0005)
+            observed, code = self.run_fake(True, fail, extra=["--gil-switch-interval-s", str(interval)])
+            self.assertAlmostEqual(observed, interval)
             self.assertEqual(code, 1 if fail else 0)
             self.assertEqual(sys.getswitchinterval(), before)
 

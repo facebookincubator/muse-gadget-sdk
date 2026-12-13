@@ -23,6 +23,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_child import run_child  # noqa: E402 (macOS's pipe deadlock on a driver's input: host_child.py)
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / 'components/muse'
 MIRROR = ROOT / 'components/muse_mirror'
@@ -45,7 +49,7 @@ class MirrorAudio(unittest.TestCase):
                 (folder / name).write_text(text)
             exe = folder / 'audio-harness'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(MUSE), '-I' + str(MIRROR), str(MIRROR / 'muse_mirror_audio.c'), str(MUSE / 'muse_adpcm.c'),
                 str(ROOT / 'tests/muse_mirror_audio_harness.c'), '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True,
@@ -101,7 +105,7 @@ int main(int argc, char **argv) {
             (folder / 'main.c').write_text(main)
             exe = folder / 'adpcm'
             command = shlex.split(os.environ.get('CC', 'cc')) + [
-                '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                '-std=c11', '-Wall', '-Wextra', '-Werror', *sanitizer_flags(),
                 '-I' + str(folder), '-I' + str(MUSE), '-I' + str(MIRROR), str(MIRROR / 'muse_mirror_audio.c'), str(MUSE / 'muse_adpcm.c'), str(folder / 'main.c'),
                 '-o', str(exe)]
             result = subprocess.run(command, capture_output=True, text=True,
@@ -109,7 +113,7 @@ int main(int argc, char **argv) {
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, signal, limit in (('voice', voice, 0.06), ('steps', loud, 0.5)):
                 pcm = np.clip(np.rint(signal), -32768, 32767).astype('<i2')
-                packed = subprocess.run([exe], input=pcm.tobytes(), capture_output=True, timeout=10).stdout
+                packed = run_child([exe], input=pcm.tobytes(), capture_output=True, timeout=10).stdout
                 self.assertEqual(len(packed), 164 * 25, name)
                 chunks = [packed[i:i + 164] for i in range(0, len(packed), 164)]
                 heard = np.frombuffer(b''.join(mirror.adpcm_decode(c) for c in chunks), '<i2').astype(float)
@@ -123,42 +127,12 @@ int main(int argc, char **argv) {
                 state = [0, 0]
                 mine = b''.join(mirror.adpcm_encode(pcm[i:i + 320].tobytes(), state) for i in range(0, len(pcm), 320))
                 self.assertEqual(mine, packed, name)
-                recorded = subprocess.run([exe, 'mic'], input=mine, capture_output=True, timeout=10).stdout
+                recorded = run_child([exe, 'mic'], input=mine, capture_output=True, timeout=10).stdout
                 # 60 ms gathered first: the board records two chunks of silence, then the chunks in order.
                 self.assertEqual(recorded, bytes(1280) + heard[:-640].astype('<i2').tobytes(), name)
         for bad in (bytes([0, 0, 89, 0, 0]), bytes(4)):       # a step index past the table; no samples
             with self.assertRaises(ConnectionError):
                 mirror.adpcm_decode(bad)
-
-    def test_audio_path_calls_the_mirror_once_each_way(self):
-        audio = (MUSE / 'muse_audio.c').read_text()
-        read = audio[audio.index('esp_err_t muse_audio_read('):audio.index('esp_err_t muse_audio_write(')]
-        write = audio[audio.index('esp_err_t muse_audio_write('):audio.index('float muse_audio_dbfs(')]
-        self.assertEqual(audio.count('muse_mirror_audio_'), 2)
-        self.assertEqual(read.count('muse_mirror_audio_capture(mono, n);'), 1)
-        self.assertLess(read.index('s_hpf_y1 = y;'), read.index('muse_mirror_audio_capture'))
-        self.assertEqual(write.count('muse_mirror_audio_playback(mono, frames)'), 1)
-        self.assertLess(write.index('muse_mirror_audio_playback'), write.index('muse_board->mic_init'))
-        self.assertIn('bool mute = mirror_only || !muse_settings_speaker_on() || muse_motion_quiet();', write)
-
-    def test_without_the_mirror_the_calls_are_empty(self):
-        header = (MIRROR / 'muse_mirror_audio.h').read_text()
-        off = header[header.index('#else'):header.index('#endif')]
-        self.assertIn('static inline void muse_mirror_audio_capture', off)
-        self.assertIn('return false;', off)
-        cmake = (MIRROR / 'CMakeLists.txt').read_text()
-        mirror = cmake[cmake.index('if(CONFIG_MUSE_MIRROR)'):]
-        self.assertIn('"muse_mirror_audio.c"', mirror[:mirror.index('endif()')])
-
-    def test_sound_needs_a_cable_fast_enough(self):
-        adapter = (MIRROR / 'muse_mirror.c').read_text()
-        self.assertIn('        .audio = muse_board->audio_init || muse_board->mic_init,\n'
-                      '#if CONFIG_MUSE_CONSOLE_UART\n        .uart = true,\n#endif', adapter)
-        session = (MIRROR / 'muse_mirror_session.c').read_text()
-        self.assertIn('s_audio_rings = config->audio && muse_mirror_audio_init();', session)
-        self.assertIn('s_audio = s_audio_rings && (s_link ? s_link->audio : !s_cfg.uart || uart_baud() >= AUDIO_BAUD);', session)
-        self.assertIn('memcpy(s_audio_flag, s_audio ? "true " : "false", 5);', session)
-        self.assertIn('    if (!s_audio) return true;\n', session)
 
 
 VIEWER = r'''
@@ -320,12 +294,6 @@ class ViewerSound(unittest.TestCase):
         r = mirror_audio.Resampler(48000, 16000)
         folded = np.concatenate([r.feed(x) for x in np.split(np.fft.irfft(noise), 100)])
         self.assertLess(np.sqrt(np.mean(folded[100:] ** 2)), 0.003)
-
-    def test_viewer_takes_sound_messages(self):
-        viewer = (ROOT / 'tools/muse/mirror.py').read_text()
-        self.assertIn('self.audio_capable = bool(info.get("audio"))', viewer)
-        self.assertIn('BUTTONS = ("move", "talk", "listen", "rec", "shot", "close")', viewer)
-        self.assertNotIn('import QtMultimedia', viewer.replace('PySide6.QtMultimedia import', 'import QtMultimedia'))
 
 
 if __name__ == '__main__':

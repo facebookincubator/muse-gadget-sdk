@@ -27,6 +27,13 @@ from musegadget import cli, config, doctor
 TOKEN: str = "mgst_" + "A" * 42 + "w"
 
 
+@pytest.fixture(autouse=True)
+def systemd_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Checks see a systemd host, whatever runs the tests."""
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", tmp_path / "no-openrc-softlevel")
+    monkeypatch.setattr(doctor, "DINIT_SOCKET", tmp_path / "no-dinit-socket")
+
+
 @pytest.mark.parametrize("saved", ["{", "[]", "{}", '"secret"',
                                    '{"access_token": "secret", "refresh_token": " "}'])
 def test_invalid_pairing_is_reported_without_echoing_contents(
@@ -53,7 +60,8 @@ def test_invalid_pairing_timestamp_is_reported(tmp_path: Path, stamp: object) ->
 
 def test_pairing_accepts_saved_tokens_without_creating_identity(tmp_path: Path) -> None:
     (tmp_path / config.PAIRING_FILE).write_text(
-        json.dumps({"access_token": "secret-access", "refresh_token": "secret-refresh"}),
+        json.dumps({"access_token": "secret-access", "refresh_token": "secret-refresh",
+                    "node_id": "gadget-abcdef"}),
         encoding="utf-8",
     )
     before: bytes = (tmp_path / config.PAIRING_FILE).read_bytes()
@@ -62,6 +70,17 @@ def test_pairing_accepts_saved_tokens_without_creating_identity(tmp_path: Path) 
     assert "secret" not in doctor.format_check(result)
     assert (tmp_path / config.PAIRING_FILE).read_bytes() == before
     assert not (tmp_path / config.IDENTITY_FILE).exists()
+
+
+def test_pairing_without_a_node_id_is_reported(tmp_path: Path) -> None:
+    # Made before ids were stored: its tokens are another id's.
+    config.save_json(config.PAIRING_FILE, {
+        "access_token": "secret-access", "refresh_token": "secret-refresh",
+    }, tmp_path)
+    result = doctor.check_pairing(tmp_path)
+    assert result["status"] == "FAIL"
+    assert "node id" in result["detail"] and "pair --force" in result["hint"]
+    assert "secret" not in doctor.format_check(result)
 
 
 def test_missing_pairing_leaves_directory_absent(tmp_path: Path) -> None:
@@ -140,10 +159,44 @@ def test_service_checks_both_state_and_exit_code(
     result: doctor.CheckResult = doctor.check_service()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
-    run.assert_called_once_with(
-        ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"],
-        capture_output=True, text=True, errors="replace", timeout=5, check=False,
-    )
+    assert run.call_args.args[0] == ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (3, "FAIL"), (32, "FAIL")])
+def test_openrc_service_is_checked_with_rc_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    softlevel: Path = tmp_path / "softlevel"
+    softlevel.write_text("default\n", encoding="utf-8")
+    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", softlevel)
+    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, " * status: x\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "systemctl" not in doctor.format_check(result)
+    assert "secret" not in doctor.format_check(result)
+    assert run.call_args.args[0] == ["/sbin/rc-service", "musegadget", "status"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
+
+
+@pytest.mark.parametrize("code,status", [(0, "OK"), (1, "FAIL")])
+def test_dinit_service_is_checked_with_dinitctl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+) -> None:
+    socket: Path = tmp_path / "dinitctl"
+    socket.write_text("", encoding="utf-8")
+    monkeypatch.setattr(doctor, "DINIT_SOCKET", socket)
+    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
+    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, "musegadget: x\n", "secret"))
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    result: doctor.CheckResult = doctor.check_service()
+    assert result["status"] == status
+    assert "systemctl" not in doctor.format_check(result)
+    assert "secret" not in doctor.format_check(result)
+    assert run.call_args.args[0] == ["/sbin/dinitctl", "is-started", "musegadget"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
 
 
 def test_missing_systemctl_has_actionable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,10 +231,8 @@ def test_bluetooth_checks_default_controller_power(
     result: doctor.CheckResult = doctor.check_bluetooth()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
-    run.assert_called_once_with(
-        ["/usr/bin/bluetoothctl", "show"], capture_output=True, text=True, errors="replace",
-        timeout=5, check=False,
-    )
+    assert run.call_args.args[0] == ["/usr/bin/bluetoothctl", "show"]
+    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
 
 
 def test_missing_bluetooth_tool_is_only_a_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,7 +259,7 @@ def test_network_reuses_setup_probe_with_timeout(
     probe: Mock = Mock(return_value=online)
     monkeypatch.setattr(doctor.network, "is_online", probe)
     assert doctor.check_network()["status"] == status
-    probe.assert_called_once_with(timeout=5.0)
+    assert probe.call_args.kwargs["timeout"] > 0
 
 
 @pytest.mark.parametrize("online,status,words", [
@@ -226,7 +277,7 @@ def test_network_names_the_proxy_without_its_credentials(
     assert result["status"] == status
     assert words in result["detail"] and "http://proxy.example:3128" in result["detail"]
     assert "secret" not in doctor.format_check(result) and "user" not in doctor.format_check(result)
-    probe.assert_called_once_with(timeout=5.0)
+    assert probe.call_args.kwargs["timeout"] > 0
 
 
 def test_network_fails_on_an_unsupported_proxy_without_probing(

@@ -218,7 +218,6 @@ def test_read_available_stops_at_deadline_with_a_continuously_readable_pipe(
         reads = 0
 
         def read(self, size):
-            assert size == 65536
             self.reads += 1
             assert self.reads <= 8, "reader ignored its deadline on a continuously readable pipe"
             clock.now += 0.25

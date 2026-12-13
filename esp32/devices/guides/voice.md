@@ -36,8 +36,7 @@ commands it lists.
 
 ## Status light
 
-The LED ring (Voice PE) or RGB LED (reSpeaker Lite). The reSpeaker XVF3800
-shows no state: its ring isn't a status light, so check the Muse app.
+The LED ring (Voice PE and reSpeaker XVF3800) or RGB LED (reSpeaker Lite).
 
 | Colour | Meaning |
 |---|---|

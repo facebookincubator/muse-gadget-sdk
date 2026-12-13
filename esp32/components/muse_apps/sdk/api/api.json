@@ -2,7 +2,7 @@
   "schema": 1,
   "title": "Muse gadget apps API",
   "module": "gadget",
-  "version": [1, 2],
+  "version": [1, 3],
   "status": "draft",
   "lvgl": "9.6",
   "doc": "What a WebAssembly app on a Muse gadget can call, the events it gets and the constants it uses. The firmware embeds its machine-readable projection and serves it in parts with app.api; gen_api.py makes the C header apps include, the reference, and the firmware's import table from it.",
@@ -57,7 +57,7 @@
       "UI_ROOT",
       "1",
       "handle",
-      "The app's screen: the parent of top-level objects. It can't be deleted."
+      "The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events."
     ],
     ["SIZE_CONTENT", "0x2FFFFFFF", "coord", "A width or height that fits the object's content."],
     ["PCT(p)", "(0x20000000 + (p))", "coord", "p percent (0 to 1000) of the parent's content area."],
@@ -93,7 +93,7 @@
     ["chat_text_bytes", 4096, "Text kept per chat message; longer messages are cut and marked."],
     ["text_bytes", 4096, "A text property or string argument."],
     ["read_bytes", 65536, "One file_read or state_load."],
-    ["state_bytes", 65536, "All of one app's state files on the VM."],
+    ["state_bytes", 65536, "A save is refused past this: one app's state files it saved or loaded since it started."],
     ["name_chars", 32, "A state name: a-z, 0-9, '-', '_' and '.'."],
     ["log_line_bytes", 200, "One sys_log line; longer ones are cut."],
     ["image_pixels", 0, "Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count)."],
@@ -692,7 +692,7 @@
         ["value", "int", ""]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT"],
+      "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED"],
       "doc": "Sets a style property for one part and state: ui_style(slider, PART_INDICATOR, P_BG_COLOR, 0x00C8FF). Each selector counts once toward limits.styles_per_object."
     },
     {
@@ -708,7 +708,7 @@
       "group": "style",
       "args": [["style", "handle", ""], ["prop", "prop", "A style property."], ["value", "int", ""]],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG"],
+      "errors": ["HANDLE", "ARG", "UNSUPPORTED"],
       "doc": "Sets a property in a shared style. Objects using it update."
     },
     {
@@ -720,7 +720,7 @@
         ["selector", "int", "A PART_ plus STATE_ bits."]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT"],
+      "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED"],
       "doc": "Gives an object a shared style. With the selectors ui_style has set on it, 32 per object (limits.styles_per_object). Properties set on the object itself still win."
     },
     {
@@ -734,7 +734,7 @@
         ["easing", "int", "An EASE_ plus ANIM_ flags."]
       ],
       "ret": ["result", ""],
-      "errors": ["HANDLE", "ARG", "LIMIT"],
+      "errors": ["HANDLE", "ARG", "LIMIT", "UNSUPPORTED"],
       "doc": "Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for with ui_on. A new animation of the same property replaces the old one."
     },
     {
@@ -1530,12 +1530,12 @@
     [102, "bg_grad_color", "rgb", "style", "rw", "The gradient's end colour."],
     [103, "bg_grad_dir", "grad_dir", "style", "rw", ""],
     [104, "border_color", "rgb", "style", "rw", ""],
-    [105, "border_width", "int", "style", "rw", ""],
+    [105, "border_width", "int", "style", "rw", "Not negative."],
     [106, "border_opa", "opa", "style", "rw", ""],
     [107, "border_side", "border_side", "style", "rw", ""],
     [108, "outline_color", "rgb", "style", "rw", ""],
-    [109, "outline_width", "int", "style", "rw", ""],
-    [110, "outline_pad", "int", "style", "rw", "Gap between the object and its outline."],
+    [109, "outline_width", "int", "style", "rw", "Not negative."],
+    [110, "outline_pad", "int", "style", "rw", "Gap between the object and its outline. Not negative."],
     [111, "shadow_color", "rgb", "style", "rw", ""],
     [112, "shadow_width", "int", "style", "rw", "Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects."],
     [113, "shadow_opa", "opa", "style", "rw", ""],
@@ -1543,13 +1543,13 @@
     [115, "shadow_offset_y", "int", "style", "rw", "-64 to 64."],
     [116, "shadow_spread", "int", "style", "rw", "0 to 64."],
     [117, "radius", "int", "style", "rw", "Corner radius, 0 to 64; RADIUS_CIRCLE for round."],
-    [118, "pad_all", "int", "style", "w", "Sets the four paddings."],
-    [119, "pad_left", "int", "style", "rw", ""],
-    [120, "pad_right", "int", "style", "rw", ""],
-    [121, "pad_top", "int", "style", "rw", ""],
-    [122, "pad_bottom", "int", "style", "rw", ""],
-    [123, "pad_row", "int", "style", "rw", "Gap between rows of a layout."],
-    [124, "pad_column", "int", "style", "rw", "Gap between columns of a layout."],
+    [118, "pad_all", "int", "style", "w", "Sets the four paddings. Not negative."],
+    [119, "pad_left", "int", "style", "rw", "Not negative."],
+    [120, "pad_right", "int", "style", "rw", "Not negative."],
+    [121, "pad_top", "int", "style", "rw", "Not negative."],
+    [122, "pad_bottom", "int", "style", "rw", "Not negative."],
+    [123, "pad_row", "int", "style", "rw", "Gap between rows of a layout. Not negative."],
+    [124, "pad_column", "int", "style", "rw", "Gap between columns of a layout. Not negative."],
     [125, "text_color", "rgb", "style", "rw", ""],
     [126, "text_opa", "opa", "style", "rw", ""],
     [127, "text_font", "font", "style", "rw", ""],
@@ -1558,13 +1558,13 @@
     [130, "text_line_space", "int", "style", "rw", "Not negative."],
     [131, "text_decor", "text_decor", "style", "rw", ""],
     [132, "line_color", "rgb", "style", "rw", ""],
-    [133, "line_width", "int", "style", "rw", ""],
+    [133, "line_width", "int", "style", "rw", "Not negative."],
     [134, "line_opa", "opa", "style", "rw", ""],
     [135, "line_rounded", "bool", "style", "rw", ""],
     [136, "line_dash_width", "int", "style", "rw", "0 to 64."],
     [137, "line_dash_gap", "int", "style", "rw", "0 to 64."],
     [138, "arc_color", "rgb", "style", "rw", ""],
-    [139, "arc_width", "int", "style", "rw", ""],
+    [139, "arc_width", "int", "style", "rw", "Not negative."],
     [140, "arc_opa", "opa", "style", "rw", ""],
     [141, "arc_rounded", "bool", "style", "rw", ""],
     [142, "image_opa", "opa", "style", "rw", ""],
@@ -1579,7 +1579,7 @@
     [151, "translate_y", "coord", "style", "rw", ""],
     [152, "length", "int", "style", "rw", "A scale's tick length (PART_INDICATOR major, PART_ITEMS minor)."],
     [153, "clip_corner", "bool", "style", "rw", "Clips children to the rounded corners."],
-    [154, "anim_duration", "int", "style", "rw", "Milliseconds for a widget's own animations: a label's scrolling, a roller's spin."],
+    [154, "anim_duration", "int", "style", "rw", "Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767."],
     [
       200,
       "text",
@@ -1719,10 +1719,35 @@
       ["light", "Ambient light.", [["lux", "lx"]], [], []],
       [
         "accel",
-        "Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one.",
+        "Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor.",
         [["x", "g"], ["y", "g"], ["z", "g"]],
         [],
-        ["tap", "double_tap", "shake", "face_up", "face_down"]
+        [
+          "tap",
+          "double_tap",
+          "shake",
+          "face_up",
+          "face_down",
+          "tilt_left",
+          "tilt_right",
+          "upright",
+          "upside_down"
+        ]
+      ],
+      [
+        "orientation",
+        "Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled.",
+        [
+          ["roll", "deg"],
+          ["pitch", "deg"],
+          ["yaw", "deg"],
+          ["qw", ""],
+          ["qx", ""],
+          ["qy", ""],
+          ["qz", ""]
+        ],
+        [],
+        []
       ],
       [
         "gyro",

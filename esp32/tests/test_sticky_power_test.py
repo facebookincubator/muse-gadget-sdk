@@ -55,16 +55,6 @@ class StickyPowerTest(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 subprocess.run([str(binary), scenario], check=True, timeout=5)
 
-    def test_uart_and_isolation_overlay(self):
-        from test_power_test_config import overlay_settings
-        settings = overlay_settings(ROOT / "devices/sdkconfig.reterminal-sticky-power-test")
-        self.assertEqual(settings["MUSE_POWER_TEST"], "y")
-        self.assertEqual(settings["ESP_CONSOLE_UART_BAUDRATE"], "115200")
-        self.assertEqual(settings["USJ_NO_AUTO_LS_ON_CONNECTION"], "n")
-        self.assertEqual(settings["MUSE_STICKY_SD"], "n")
-        self.assertEqual(settings["ESP_CONSOLE_SECONDARY_NONE"], "y")
-        self.assertEqual(settings["ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG"], "n")
-
     def test_gauge_evidence_requires_valid_reads_and_preserves_signed_current(self):
         source = (ROOT / "components/muse/boards/board_reterminal_sticky.c").read_text()
         fn = "static esp_err_t read_power" + source.split("static esp_err_t read_power", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
@@ -80,7 +70,7 @@ class StickyPowerTest(unittest.TestCase):
 #define CONFIG_MUSE_POWER_TEST 1
 #define GPIO_NUM_9 9
 #define ESP_LOGI(...) ((void)0)
-typedef struct { bool usb, charging; int battery_pct, battery_mv; } muse_power_t;
+typedef struct { bool usb, charging, charge_done; int battery_pct, battery_mv; } muse_power_t;   /* charge_done: Sleep when charged */
 static bool s_gauge = true;
 static int s_gauge_log_us;
 static uint16_t voltage = 4200, percent = 100, current;

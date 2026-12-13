@@ -30,20 +30,25 @@ namespace musegadgets::noise::core {
 // Exception-free initiator-side core for `Noise_XX_25519_AESGCM_SHA256`.
 //
 // Wire layout:
-//   msg1 (->): e_pub_i                                      (32 bytes)
+//   msg1 (->): e_pub_i || payload                           (32 + N bytes)
 //   msg2 (<-): e_pub_r || s_ct(48) || payload_ct(N + 16)    (96 + N bytes)
 //   msg3 (->): s_ct(48) || payload_ct(M + 16)               (64 + M bytes)
 class InitiatorHandshake {
  public:
   static constexpr size_t kKeySize = CryptoBackend::kX25519KeySize;
-  static constexpr size_t kMessage1Size = kKeySize;
+  static constexpr size_t kMaxMessageSize = 64u * 1024u;
+  static constexpr size_t kMinMessage1Size = kKeySize;
+  static constexpr size_t kMessage1Size = kMinMessage1Size;
+  static constexpr size_t kMaxMessage1PayloadSize =
+      kMaxMessageSize - kMinMessage1Size;
   static constexpr size_t kStaticCiphertextSize =
       kKeySize + CryptoBackend::kAes256GcmTagSize;
+  static constexpr size_t kMessage2HeaderSize =
+      kKeySize + kStaticCiphertextSize;
   static constexpr size_t kMinMessage2Size =
-      kKeySize + kStaticCiphertextSize + CryptoBackend::kAes256GcmTagSize;
+      kMessage2HeaderSize + CryptoBackend::kAes256GcmTagSize;
   static constexpr size_t kMinMessage3Size =
       kStaticCiphertextSize + CryptoBackend::kAes256GcmTagSize;
-  static constexpr size_t kMaxMessageSize = 64u * 1024u;
   static constexpr size_t kMaxMessage3PayloadSize =
       kMaxMessageSize - kMinMessage3Size;
 
@@ -57,10 +62,28 @@ class InitiatorHandshake {
 
   [[nodiscard]] StatusWithSize WriteMessage1(ByteSpan out) noexcept;
 
+  [[nodiscard]] StatusWithSize WriteMessage1(
+      ConstByteSpan initiatorPayload,
+      ByteSpan out) noexcept;
+
+  // Decrypts the msg2 payload into `peerExtraOut`, which needs
+  // `msg2.size() - kMinMessage2Size` bytes. It may be disjoint from `msg2`,
+  // start exactly at the payload ciphertext (`msg2.data() +
+  // kMessage2HeaderSize`, in place), or start before it (e.g. at `msg2.data()`,
+  // reusing the receive buffer); see `IsSupportedMessage2Output`. If this
+  // fails, overlapping bytes of `msg2` may have been overwritten.
   [[nodiscard]] Status ReadMessage2(
       ConstByteSpan msg2,
       ByteSpan peerExtraOut,
       size_t& peerExtraWritten) noexcept;
+
+  // False when `peerExtraOut` starts strictly inside the msg2 payload
+  // ciphertext and the payload is not empty: decrypting there would overwrite
+  // ciphertext before AES-GCM reads it. `ReadMessage2` returns
+  // `InvalidArgument` for such an output without changing any state.
+  [[nodiscard]] static bool IsSupportedMessage2Output(
+      ConstByteSpan msg2,
+      ByteSpan peerExtraOut) noexcept;
 
   [[nodiscard]] StatusWithSize WriteMessage3(
       ConstByteSpan initiatorPayload,
@@ -115,6 +138,9 @@ class InitiatorHandshake {
   [[nodiscard]] Status EnsureStaticKeypair() noexcept;
   [[nodiscard]] Status EnsureEphemeralKeypair() noexcept;
   [[nodiscard]] Status MixHash(ConstByteSpan data) noexcept;
+  [[nodiscard]] Status ComputeMixHash(
+      ConstByteSpan data,
+      std::array<uint8_t, kKeySize>& nextHashOut) noexcept;
   [[nodiscard]] Status MixKey(ConstByteSpan inputKeyMaterial) noexcept;
   [[nodiscard]] Status EncryptAndHash(
       ConstByteSpan plaintext,

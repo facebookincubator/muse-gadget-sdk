@@ -1,4 +1,4 @@
-# Muse gadget apps API 1.2 (draft)
+# Muse gadget apps API 1.3 (draft)
 
 <!-- Generated from api.json by gen_api.py. Don't edit: change api.json. -->
 
@@ -36,7 +36,7 @@ The same on every gadget that runs apps.
 | `chat_text_bytes` | 4,096 | Text kept per chat message; longer messages are cut and marked. |
 | `text_bytes` | 4,096 | A text property or string argument. |
 | `read_bytes` | 65,536 | One file_read or state_load. |
-| `state_bytes` | 65,536 | All of one app's state files on the VM. |
+| `state_bytes` | 65,536 | A save is refused past this: one app's state files it saved or loaded since it started. |
 | `name_chars` | 32 | A state name: a-z, 0-9, '-', '_' and '.'. |
 | `log_line_bytes` | 200 | One sys_log line; longer ones are cut. |
 | `image_pixels` | 0 | Decoded images and canvases together: no more pixels than the screen has (0 here means the screen's own count). |
@@ -570,7 +570,7 @@ Sets a style property for one part and state: ui_style(slider, PART_INDICATOR, P
 
 - `selector`: A PART_ plus STATE_ bits.
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiii)i`
 
 #### `ui_style_create`
@@ -593,7 +593,7 @@ int32_t ui_style_set(int32_t style, int32_t prop, int32_t value);
 Sets a property in a shared style. Objects using it update.
 
 - `prop`: A style property.
-- Errors: `ERR_HANDLE`, `ERR_ARG`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 #### `ui_style_add`
@@ -605,7 +605,7 @@ int32_t ui_style_add(int32_t obj, int32_t style, int32_t selector);
 Gives an object a shared style. With the selectors ui_style has set on it, 32 per object (limits.styles_per_object). Properties set on the object itself still win.
 
 - `selector`: A PART_ plus STATE_ bits.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iii)i`
 
 ### Animation
@@ -622,7 +622,7 @@ Animates a property from its value now to to. UI_ANIM_DONE follows, if asked for
 
 - `prop`: A property that isn't text.
 - `easing`: An EASE_ plus ANIM_ flags.
-- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`
+- Errors: `ERR_HANDLE`, `ERR_ARG`, `ERR_LIMIT`, `ERR_UNSUPPORTED`
 - WAMR signature: `(iiiii)i`
 
 #### `ui_animate_stop`
@@ -1118,12 +1118,12 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_BG_GRAD_COLOR` | rgb | style | rw | The gradient's end colour. |
 | `P_BG_GRAD_DIR` | grad_dir | style | rw |  |
 | `P_BORDER_COLOR` | rgb | style | rw |  |
-| `P_BORDER_WIDTH` | int | style | rw |  |
+| `P_BORDER_WIDTH` | int | style | rw | Not negative. |
 | `P_BORDER_OPA` | opa | style | rw |  |
 | `P_BORDER_SIDE` | border_side | style | rw |  |
 | `P_OUTLINE_COLOR` | rgb | style | rw |  |
-| `P_OUTLINE_WIDTH` | int | style | rw |  |
-| `P_OUTLINE_PAD` | int | style | rw | Gap between the object and its outline. |
+| `P_OUTLINE_WIDTH` | int | style | rw | Not negative. |
+| `P_OUTLINE_PAD` | int | style | rw | Gap between the object and its outline. Not negative. |
 | `P_SHADOW_COLOR` | rgb | style | rw |  |
 | `P_SHADOW_WIDTH` | int | style | rw | Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. |
 | `P_SHADOW_OPA` | opa | style | rw |  |
@@ -1131,13 +1131,13 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_SHADOW_OFFSET_Y` | int | style | rw | -64 to 64. |
 | `P_SHADOW_SPREAD` | int | style | rw | 0 to 64. |
 | `P_RADIUS` | int | style | rw | Corner radius, 0 to 64; RADIUS_CIRCLE for round. |
-| `P_PAD_ALL` | int | style | w | Sets the four paddings. |
-| `P_PAD_LEFT` | int | style | rw |  |
-| `P_PAD_RIGHT` | int | style | rw |  |
-| `P_PAD_TOP` | int | style | rw |  |
-| `P_PAD_BOTTOM` | int | style | rw |  |
-| `P_PAD_ROW` | int | style | rw | Gap between rows of a layout. |
-| `P_PAD_COLUMN` | int | style | rw | Gap between columns of a layout. |
+| `P_PAD_ALL` | int | style | w | Sets the four paddings. Not negative. |
+| `P_PAD_LEFT` | int | style | rw | Not negative. |
+| `P_PAD_RIGHT` | int | style | rw | Not negative. |
+| `P_PAD_TOP` | int | style | rw | Not negative. |
+| `P_PAD_BOTTOM` | int | style | rw | Not negative. |
+| `P_PAD_ROW` | int | style | rw | Gap between rows of a layout. Not negative. |
+| `P_PAD_COLUMN` | int | style | rw | Gap between columns of a layout. Not negative. |
 | `P_TEXT_COLOR` | rgb | style | rw |  |
 | `P_TEXT_OPA` | opa | style | rw |  |
 | `P_TEXT_FONT` | font | style | rw |  |
@@ -1146,13 +1146,13 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_TEXT_LINE_SPACE` | int | style | rw | Not negative. |
 | `P_TEXT_DECOR` | text_decor | style | rw |  |
 | `P_LINE_COLOR` | rgb | style | rw |  |
-| `P_LINE_WIDTH` | int | style | rw |  |
+| `P_LINE_WIDTH` | int | style | rw | Not negative. |
 | `P_LINE_OPA` | opa | style | rw |  |
 | `P_LINE_ROUNDED` | bool | style | rw |  |
 | `P_LINE_DASH_WIDTH` | int | style | rw | 0 to 64. |
 | `P_LINE_DASH_GAP` | int | style | rw | 0 to 64. |
 | `P_ARC_COLOR` | rgb | style | rw |  |
-| `P_ARC_WIDTH` | int | style | rw |  |
+| `P_ARC_WIDTH` | int | style | rw | Not negative. |
 | `P_ARC_OPA` | opa | style | rw |  |
 | `P_ARC_ROUNDED` | bool | style | rw |  |
 | `P_IMAGE_OPA` | opa | style | rw |  |
@@ -1167,7 +1167,7 @@ Object properties (any object) and style properties work with `ui_set` and `ui_g
 | `P_TRANSLATE_Y` | coord | style | rw |  |
 | `P_LENGTH` | int | style | rw | A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). |
 | `P_CLIP_CORNER` | bool | style | rw | Clips children to the rounded corners. |
-| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. |
+| `P_ANIM_DURATION` | int | style | rw | Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. |
 | `P_TEXT` | text | label, checkbox, textarea, dropdown | rw | The text. On a dropdown, fixed text to show in place of the selected option. |
 | `P_LONG_MODE` | long_mode | label | rw |  |
 | `P_VALUE` | int | arc, bar, slider | rw |  |
@@ -1246,7 +1246,8 @@ A device with one of these names has exactly these fields, actions and events, s
 | `co2` | ppm (ppm) | — | — | CO2. |
 | `voc` | index | — | — | Volatile organic compounds, as Sensirion's VOC index (1 to 500). |
 | `light` | lux (lx) | — | — | Ambient light. |
-| `accel` | x (g), y (g), z (g) | — | tap, double_tap, shake, face_up, face_down | Acceleration in the screen's frame: x right, y up, z out of the screen. Events from the IMU's own feature engine where it has one. |
+| `accel` | x (g), y (g), z (g) | — | tap, double_tap, shake, face_up, face_down, tilt_left, tilt_right, upright, upside_down | Acceleration in the screen's frame: x right, y up, z out of the screen. Held orientations use the top of the display as 12 o'clock: tilt_left at 9, tilt_right at 3, upright at 12, upside_down at 6. Face up and down refer to the glass facing the ceiling or floor. |
+| `orientation` | roll (deg), pitch (deg), yaw (deg), qw, qx, qy, qz | — | — | Screen attitude from accel and gyro. Degrees about intrinsic Y (yaw), X (pitch), then Z (roll). Roll is positive toward 9 o'clock, pitch positive with glass toward the floor, yaw positive when swiveling right. Yaw starts at zero, can drift, and resets when orientation recovers from a sample gap or when measured gravity points opposite the estimate. Use the unit quaternion (w,x,y,z; screen to reference frame) near face up or down, where roll and yaw are coupled. |
 | `gyro` | x (deg/s), y (deg/s), z (deg/s) | — | — | Rotation rate, in accel's axes. |
 | `steps` | count | — | — | Steps counted since dev_open, from the IMU's step counter. |
 | `battery` | percent (%), volts (V), charging, usb | — | — | charging and usb are 0 or 1; volts is 0 where the board can't measure it. |

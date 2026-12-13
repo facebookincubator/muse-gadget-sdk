@@ -79,6 +79,16 @@ class ClientSession {
   [[nodiscard]] StatusWithSize WriteHandshakeMessage1(
       ByteSpan websocketPayloadOut) noexcept;
 
+  [[nodiscard]] StatusWithSize WriteHandshakeMessage1(
+      ConstByteSpan payload,
+      ByteSpan websocketPayloadOut) noexcept;
+
+  // `peerExtraScratchOut` may alias `websocketPayload` as described on
+  // `InitiatorHandshake::ReadMessage2`. An unsupported overlap returns
+  // `InvalidArgument` and, like `ResourceExhausted` for a scratch smaller than
+  // `websocketPayload.size() - InitiatorHandshake::kMinMessage2Size`, leaves
+  // the session unchanged so the caller can retry with other scratch. Any
+  // other failure fails the session.
   [[nodiscard]] Status ReadHandshakeMessage2(
       ConstByteSpan websocketPayload,
       ByteSpan peerExtraScratchOut,
@@ -87,6 +97,14 @@ class ClientSession {
   [[nodiscard]] StatusWithSize WriteHandshakeMessage3(
       ConstByteSpan authPayload,
       ByteSpan websocketPayloadOut) noexcept;
+
+  [[nodiscard]] ConstByteSpan handshakeHash() const noexcept {
+    return handshake_.handshakeHash();
+  }
+
+  // The responder's static X25519 public key, learned from msg2. Empty until
+  // `ReadHandshakeMessage2` succeeds and after the session fails.
+  [[nodiscard]] ConstByteSpan peerStaticPublicKey() const noexcept;
 
   [[nodiscard]] StatusWithSize StartOutboundApplicationRequest(
       ServiceType service,
@@ -111,8 +129,10 @@ class ClientSession {
 
   // Uses `websocketPayloadScratchAndOut` first as plaintext transport-frame
   // scratch, then overwrites it in place with the encrypted websocket payload.
-  // To avoid consuming the ordered-framer state before output capacity is
-  // known, the buffer must be at least `kMaxOutboundWebSocketPayloadSize`.
+  // A buffer of `kMaxOutboundWebSocketPayloadSize` always fits the next frame.
+  // A smaller buffer (e.g. on memory-constrained devices) works while the next
+  // frame plus tag fits; otherwise this returns `ResourceExhausted` without
+  // advancing the ordered framer, and a larger buffer may be retried.
   [[nodiscard]] StatusWithSize WriteNextOutboundWebSocketPayload(
       ByteSpan websocketPayloadScratchAndOut) noexcept;
 

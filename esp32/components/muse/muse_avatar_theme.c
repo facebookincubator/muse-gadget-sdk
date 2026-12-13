@@ -25,7 +25,12 @@ void muse_avatar_theme_tick(void) {
     }
     const muse_avatar_image_t *image=muse_avatar_acquire();
     if(image && (!s_seen || image->revision!=s_revision)) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        /* A matted still composites over the canvas: its zeroed background is no backdrop. */
+        s_valid=!muse_avatar_image_alpha(image) && muse_avatar_background_estimate(&image->data,&s_background,NULL);
+#else
         s_valid=muse_avatar_background_estimate(&image->data,&s_background,NULL);
+#endif
         s_revision=image->revision;s_seen=true;
     }
     muse_avatar_release(image);

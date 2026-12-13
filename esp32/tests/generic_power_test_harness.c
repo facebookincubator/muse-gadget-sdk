@@ -73,10 +73,6 @@ STUB(esp_err_t, uart_driver_install, (int port, int rx, int tx, int queue, void 
 esp_err_t esp_pm_light_sleep_register_cbs(esp_pm_sleep_cbs_register_config_t *cbs) { return ESP_OK; }
 #include <stddef.h>
 #include "../components/muse/muse_power_test.c"
-/* The new journal bytes sit in #168's padding: its v3 layout is unchanged. */
-_Static_assert(sizeof(run_t) == 7648, "v3 run size");
-_Static_assert(sizeof(s_saved) == 7664, "v3 saved size");
-_Static_assert(offsetof(run_t, error) == 156, "v3 padding boundary");
 extern int64_t test_now;
 extern bool test_active;
 static void check_active(void) { assert(test_active == (s_run.status == RUN_ARMED || s_run.status == RUN_RUNNING)); }

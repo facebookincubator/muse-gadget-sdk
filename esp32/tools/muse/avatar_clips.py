@@ -213,8 +213,18 @@ def make_pack(source, clips, edge=240, fps=16):
     return header[:-4] + struct.pack('<I', zlib.crc32(header[:-4])) + payload
 
 
-def convert(directory, output, kinds, edge, fps, ffmpeg, crf=20):
+def convert(directory, output, kinds, edge, fps, ffmpeg, crf=20, unbound=False):
     directory = Path(directory)
+    if unbound:
+        # <kind>.mp4 files from anywhere, for a pack built into the app
+        # (CONFIG_MUSE_AVATAR_ANIMATIONS_PACK): no export manifest, and a zero
+        # source key, since that pack plays whatever the current avatar.
+        clips={kind: convert_clip(directory/(kind+'.mp4'),ffmpeg,edge,fps,crf)
+               for kind in kinds if (directory/(kind+'.mp4')).exists()}
+        pack = make_pack(bytes(32), clips, edge, fps)
+        private_write(output, pack)
+        print(json.dumps({'pack_bytes': len(pack), 'edge': edge, 'fps': fps, 'clips': list(clips), 'unbound': True}))
+        return
     manifest = json.loads((directory / 'manifest.json').read_text())
     clips={}
     for kind in kinds:
@@ -268,12 +278,14 @@ def main():
     conv = sub.add_parser('convert'); conv.add_argument('--directory', required=True); conv.add_argument('--output', required=True)
     conv.add_argument('--edge', type=int, default=192); conv.add_argument('--fps', type=int, default=20); conv.add_argument('--ffmpeg', default='ffmpeg')
     conv.add_argument('--crf', type=int, default=20, help='H.264 quality, 16..32; lower is sharper (default: 20)')
+    conv.add_argument('--unbound', action='store_true',
+                      help='convert <kind>.mp4 files without an export manifest, for CONFIG_MUSE_AVATAR_ANIMATIONS_PACK')
     for p in (exp, conv):
         p.add_argument('--clips', nargs='+', choices=KINDS, default=['idle', 'waking', 'working'])
     inst = sub.add_parser('install'); inst.add_argument('--port', required=True); inst.add_argument('pack')
     a = parser.parse_args()
     if a.action == 'export': export_clips(a.port, a.directory, a.clips)
-    elif a.action == 'convert': convert(a.directory, a.output, a.clips, a.edge, a.fps, a.ffmpeg,a.crf)
+    elif a.action == 'convert': convert(a.directory, a.output, a.clips, a.edge, a.fps, a.ffmpeg,a.crf,a.unbound)
     elif a.action == 'install': install(a.port, a.pack)
 
 

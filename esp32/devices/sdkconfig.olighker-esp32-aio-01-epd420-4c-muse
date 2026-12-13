@@ -1,0 +1,62 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE: ESP32-WROOM-32E-N4, 4 MiB flash, no PSRAM.
+# USB-to-UART console; the installer does not filter by bridge VID/PID.
+# Load after sdkconfig.defaults. Base configuration: sdkconfig.esp32-2432s028.
+# Panel source: https://olighker.com/wiki/4.2_inch_E-Paper_4c_Display
+# GPIO mapping: OLIGHKER board schematic, transcribed in the board README.
+
+# Target and discovery identity.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-olighker-esp32-aio-01-epd420-4c-muse"
+CONFIG_MUSE_DEVICE_MODEL_NAME="OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE"
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/olighker-esp32-aio-01-epd420-4c-muse.md"
+
+# JD79668 status display, BOOT pairing and UART token setup.
+CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C=y
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-Disp"
+CONFIG_GADGET_SDK_TOKEN_CONSOLE=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Single factory app on a 4 MiB module.
+CONFIG_ESP32_REV_MIN_3=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="devices/partitions.olighker-esp32-aio-01-epd420-4c-muse.csv"
+CONFIG_HOMEHUB_OTA_ENABLED=n
+CONFIG_SPIRAM=n
+
+# Keep BLE and TLS within internal RAM.
+CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=n
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n
+CONFIG_BTDM_CTRL_MODE_BTDM=n
+# Limit Wi-Fi buffering on the classic ESP32 without PSRAM.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+CONFIG_ESP_WIFI_RX_BA_WIN=4
+CONFIG_ESP_WIFI_TX_BA_WIN=16
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_LWIP_EXTRA_IRAM_OPTIMIZATION=n
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_HOMEHUB_TUNNEL=n

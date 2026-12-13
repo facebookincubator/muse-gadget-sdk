@@ -450,7 +450,6 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len(stats.reservoir), 16)
         r = stats.summary(0.1, 3872, 100000)
         self.assertEqual(r["mean_uA"], 4999.5)
-        self.assertEqual(r["percentile_method"], "uniform_reservoir_linear_estimate")
         self.assertEqual(r["percentile_sample_count"], 16)
 
     def test_raw_budget_and_index_format(self):

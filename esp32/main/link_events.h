@@ -44,6 +44,8 @@ typedef enum {
     LINK_EVENT_TUNNEL_DOWN,
     LINK_EVENT_TUNNEL_TX_BLOCKED,
     LINK_EVENT_STALL_PROBE,  // which hop failed when the session went silent
+    // A device-key session failed differently from the previous attempt.
+    LINK_EVENT_DEVICE_AUTH,
 } link_event_kind_t;
 
 // Allocates the PSRAM ring. Without PSRAM, recording is a no-op.

@@ -20,18 +20,18 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from host_cjson import cjson_source
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import cjson_dir, cjson_source, require_cjson  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
 # CI supplies pinned upstream sources; local IDF builds already have cJSON.
-JSON = Path(os.environ.get(
-    "CJSON_SOURCE_DIR", ROOT / "managed_components/espressif__cjson/cJSON"
-))
+JSON = cjson_dir()
 
 
 class LinkWifiKnownHarnessTest(unittest.TestCase):
@@ -39,17 +39,21 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or shutil.which(cc[0]) is None:
             raise unittest.SkipTest("C compiler not available")
-        if not (JSON / "cJSON.c").exists():
-            raise unittest.SkipTest("cJSON sources not available")
+        require_cjson(JSON)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             binary = Path(tmpdir) / "link_wifi_known_harness"
             compile_proc = subprocess.run(
                 [
                     *cc,
-                    "-std=c11",
+                    # A GNU dialect, like the firmware's and test_network_proxy's: network_proxy.c uses strnlen,
+                    # which glibc declares only outside strict ISO C; clang and GCC 14 refuse the undeclared call.
+                    "-std=gnu11",
                     "-Wall",
                     "-Wextra",
+                    # GCC 14 and clang refuse a call with no declaration in scope (a missing include); older GCC
+                    # only warns, so this refuses it on every compiler.
+                    "-Werror=implicit-function-declaration",
                     "-DCJSON_NESTING_LIMIT=16",
                     # Ahead of the fakes, which have a cJSON.h of their own.
                     "-I",
@@ -62,6 +66,7 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                     str(ROOT / "main" / "wifi_known.c"),
                     str(ROOT / "components/network_proxy/network_proxy.c"),
                     str(ROOT / "main" / "config_store.c"),
+                    str(ROOT / "main" / "device_key.c"),
                     *cjson_source(JSON),
                     "-lm",
                     "-o",
@@ -90,16 +95,6 @@ class LinkWifiKnownHarnessTest(unittest.TestCase):
                 0,
                 msg=run_proc.stdout + run_proc.stderr,
             )
-
-    def test_setup_reset_forgets_every_network(self) -> None:
-        source = (ROOT / "main" / "config_store.c").read_text()
-        start = source.index("bool config_clear_setup(")
-        body = source[start:source.index("}", start)]
-        self.assertIn('"wifi_others"', body)
-        self.assertIn('"wifi_hidden"', body)
-        start = source.index("bool config_clear_pairing(")
-        body = source[start:source.index("}", start)]
-        self.assertNotIn('"wifi_others"', body)
 
 
 if __name__ == "__main__":

@@ -35,17 +35,18 @@ pairing and control protocols, so the same app pairs either.
 | `ble_framing.py` | Chunked BLE framing (`0xFE`, index, total, payload) |
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
-| `identity.py` | Persistent identity: the pairing's node id (`homelink-xxxxxx`, or `gadget-xxxxxx` with `MUSEGADGET_GADGET_NODE_ID=1`), `MuseGadgetXXXXXX` BLE name |
+| `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
 | `muse_api.py` | `fetch_vms` and device token refresh |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
-| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/link-control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
+| `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
 | `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |
 | `video_call.py`, `voice_video.py`, `rtc/` | Video calls: JOIN over Noise, SRTP media (ICE-lite over UDP/TCP, Opus, H.264), H.264 outputs |
 | `wakeword.py`, `wakeword_input.py`, `wakeword_check.py` | Optional Hey Muse detector (the native library from `wakeword/`), wake-word admission in front of a voice call, local check |
 | `service.py` | `musegadget run`: reconnect loop, token rotation, local socket |
 | `reaper.py` | Reaps orphaned child processes when the service runs as PID 1 |
+| `error_report.py` | Notes how `musegadget run` ended and reports a crash to Muse on the next registration |
 | `terminal_chat.py`, `terminal_chat_ui.py` | Interactive terminal chat over the service socket, curses UI and plain-text fallback |
 | `muse_turn.py` | Follows one request through Muse's chat events to its replies |
 | `executor.py`, `fileops.py` | The commands Muse can run, as the chosen account |
@@ -54,7 +55,7 @@ pairing and control protocols, so the same app pairs either.
 | `config.py` | Device state: the state directory, its JSON files and the SDK token |
 | `doctor.py`, `network.py` | `musegadget doctor`'s read-only checks, connectivity checks during setup |
 | `noise/` | Noise XX handshake, framing and service envelopes |
-| `data/` | The systemd unit, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
+| `data/` | The systemd unit, the OpenRC service script, the dinit service description, the hash-pinned `requirements.lock` and the default `guide.md`, shipped in the package |
 
 ## Prerequisites
 
@@ -116,10 +117,32 @@ Upgrade through the installer only. It checks `/opt/musegadget/bin/uv`
 against a pinned checksum, and builds a new venv, before running anything there
 as root. Don't run that uv with `sudo` yourself.
 
+Before it downloads uv or musegadget, the installer checks the system trust
+store with the system Python, as `tls.py` does, and stops with exit code 78
+while it can't be read or still has a compromised root CA. Then curl, git and
+root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
+`/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
+`tests/test_install_sh.py` checks that, and that it refuses every store
+`tls.py` refuses. On Debian, when `/etc/ca-certificates.conf` still selects
+a compromised root the store has (Debian 11 gets no more `ca-certificates`
+updates), the check's message gives the exact commands that deselect it; the
+installer itself never changes that file. On Debian it also installs
+`python3-distutils` when uv needs it for the system Python (before 3.10).
+Root's uv runs in `/`, with a new cache, temporary and home directory under
+`/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
+in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
+`--from` takes a local checkout, a wheel file or a URL (alone or as
+`NAME @ URL`), and refuses anything else (`resolve_source`). A URL goes to uv
+as given; a local source goes as a link under that work directory, so uv
+never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
+
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
 `--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
-keep it that way. Root runs everything under `/opt/musegadget`, so the
-installer never runs a file there that another account could have changed.
+keep it that way. It writes files from a pipe with `write_root_file` (a new
+root-only file beside the target, then a rename), never `install /dev/stdin`,
+which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
+everything under `/opt/musegadget`, so the installer never runs a file there
+that another account could have changed.
 To move to a new uv, update `UV_VERSION` and both checksums for each target
 in `uv_release`, from the release's `.sha256` files and the binaries in the
 archives. `tests/test_install_sh.py` checks that each target has both.
@@ -133,8 +156,31 @@ sudo musegadget info                 # identity and pairing state
 ```
 
 State lives in `/var/lib/musegadget` (mode 0700): `identity.json` survives
-unpairing, `pairing.json` holds the device tokens. The local socket is
+unpairing, `pairing.json` holds the device tokens, and `error_report.json`
+exists only while the service runs or a crash report waits to be sent.
+Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
+token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
+token, the run record's file, and the pairing lock; a crash report waiting in
+it, or the record a stopped service left, goes with the owner), so a file
+added later goes with the owner too; the pairing goes last. There's no Wi-Fi
+to forget: the client never stores the network the app sends
+(`tests/test_ble_setup.py`).
+A running service follows the saved pairing (`config.pairing_owner()`): once
+it's removed or replaced from another process, local messages stop going to
+the old owner's session at once, the session ends and the service reads the
+pairing there is now. A token rotation keeps the owner, for a pairing saved
+before pairings had ids too: `config.pairing_owner()` names that one by its
+refresh token (a hash, never the token), and the rotation writes it into the
+rotated pairing as its id. Pairing, token rotation and unpairing hold
+`config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
+a new pairing, first or forced, starts from those files alone
+(`config.save_pairing()`, which writes the new pairing before anything of the
+old owner's goes, so a failed write keeps both). Only the default state directory, or one this package
+made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
+Besides messages, a local client can send `{"op": "muse_name"}` to get
+`{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
+until the service has read it.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -151,15 +197,18 @@ never has a command's parameters, output or error message.
   with **no hyphen**: the apps compare the text after the prefix with the six
   hex digits that end the node id. `get_device_info` must report
   `model: "hatch_link"`.
-- Node ids: with `MUSEGADGET_GADGET_NODE_ID=1` in the pairing's environment
-  (`sudo env MUSEGADGET_GADGET_NODE_ID=1 musegadget pair`), a new pairing
-  offers `gadget-` and those six digits (lowercase) in `get_device_info` and
-  the transcript; without it (the default) it offers `homelink-` and the same
-  digits. Either way it
-  stores the id in `pairing.json` with the tokens it was issued for. That stored id is the one in use
-  (`link.register`, token refresh, chat turns) until the device is paired
-  again, so a pairing made before ids were stored keeps `homelink-xxxxxx`.
-  Never rename a stored id.
+- Node ids: a new pairing offers `gadget-` and those six digits (lowercase)
+  in `get_device_info` and the transcript, and stores the id in
+  `pairing.json` with the tokens it was issued for. That stored id is the one
+  in use (`link.register`, token refresh, chat turns) until the device is
+  paired again, so one paired with `homelink-xxxxxx` by an earlier version
+  keeps it. A pairing made before ids were stored names none: its tokens are
+  another id's, so neither the service (`config.pairing_problem()`) nor
+  `voice-call` (`Identity.paired_node_id()`) uses it, and the device is paired
+  again (the installer does it with `--force`). `Identity.node_id` is the stored id
+  (`load_or_create()` reads it from the pairing, and `Service` follows the
+  pairing it connects with), or, while not paired, the one a new pairing
+  offers. Never rename a stored id.
 - The apps always scan Wi-Fi and send `provision_v2` with an SSID. When the
   device is online it offers one open network, "the current connection", and
   ignores the Wi-Fi fields it gets back. It never stores them.
@@ -183,12 +232,27 @@ never has a command's parameters, output or error message.
 ## Talking to the Muse
 
 - Connect to `wss://<noise_host>/v1/noise?vm_id=<vm_id>` with the per-VM bearer
-  from `fetch_vms` in an `Authorization` header. A 401 or 403 on the upgrade
+  from `fetch_vms` in an `Authorization` header. A VM listed without `vm_id`
+  is named by its URL's first host label (`muse_api.vm_session_id()`), as on
+  the ESP32, and chosen by that id when setup named it; its name never is
+  (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- After the Noise handshake, open `POST /link-control` and leave the body open.
-  Both directions carry JSON messages, each prefixed with a little-endian u32
-  length. The device sends `link.register`, then a `link.result` for each
-  `link.invoke`. `link.unpaired` means the Muse removed the device.
+- `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
+  follow at most five redirects, each within their origin
+  (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
+  refresh only on a 307 or 308. Any other redirect fails the request, which
+  the service retries and never takes for a rejected token.
+- After the Noise handshake, open `POST /api/gadget/control` on the VM's
+  Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
+  other request goes to the daemon (`SERVICE_DAEMON`). Both directions carry
+  JSON messages, each prefixed with a little-endian u32 length. The device
+  sends `link.register`, then a `link.result` for each `link.invoke`.
+  `link.unpaired` means the Muse removed the device.
+- After `musegadget run` ended in an exception, or was killed while the
+  machine stayed up, the next run sends one `link.error_report` once it has
+  registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
+  and where it was raised, never its message. `MUSEGADGET_ERROR_REPORT=0` in
+  the service's environment turns it off.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
@@ -207,24 +271,36 @@ never has a command's parameters, output or error message.
   chat at a time; the whole wait, queueing included, is bounded by its seconds,
   plus at most 2 s of cleanup. On a new side chat, an answer finished before
   the follow-up subscription opens is missed and the wait times out.
-- The VM accepts at most 256 KB per `/link-control` message, so command output
+- The VM accepts at most 256 KB per control message, so command output
   is cut at 96 KB per stream.
 
 ## Realtime voice
 
-- `musegadget voice-call` uses the paired store and exact `--vm-id`; never
-  add an owner-token fallback or change the account's default VM. Its
+- `musegadget voice-call` uses the paired store and exact `--vm-id` (the id a
+  session names the VM with, `muse_api.vm_session_id()`); never
+  add an owner-token fallback or change the account's default VM. Its audio
+  goes only while the pairing it started with is the saved one (`owner_guard`):
+  an unpair or a new pairing meanwhile ends the call. A video call's media,
+  which goes straight to its endpoint, asks the session (`LinkSession.owned()`)
+  before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
-  `/link-control` or `link.register`, preserving the normal run service's live
+  the control stream or `link.register`, preserving the normal run service's live
   transport. Reuse the persistent identity for attribution only.
 - Each voice invocation admits a fresh call. Omit the realtime `session_id`
   query (it is for an already-admitted call); optional `thread_id` belongs in
   the admission record. Do not imply that this client implements resumption.
 - Set the configured voice app ID on the Noise upgrade query. Per-request
   app-ID headers are not a substitute. Keep ordinary chat ACKs buffered.
-- Admit only `mcu-wearable` audio calls. Wait for HTTP success and matching
-  call/session readiness before microphone upload. Explicitly end the call
-  before upload EOS, including failure/cancellation paths, with bounded cleanup.
+- The admission record names no device class. Muse's wearable class
+  (`mcu-wearable`) drops speech it takes as not addressed to it, which loses a
+  call's opening sentences (#344). Spoken turns outside calls can still ask
+  for it (`device=` on `send_chat` and `send_voice`, below).
+- The admission record carries `"screen": false`: this client has no screen.
+  A gadget with its own display passes `VoiceCall(..., screen=True)`, which
+  leaves the key out; nothing sends `true`.
+- Wait for HTTP success and matching call/session readiness before microphone
+  upload. Explicitly end the call before upload EOS, including
+  failure/cancellation paths, with bounded cleanup.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
@@ -275,8 +351,9 @@ never has a command's parameters, output or error message.
   ICE-lite check over UDP and RFC 4571 TCP at once (the first to answer
   carries the call), repeated as consent. Accept media only from the endpoint's
   SSRCs, inside the SRTP replay window, and bound every parse and reassembly.
-  Admit only `mcu-wearable` video. End the call explicitly on every path. Video
-  never blocks or ends the call; drops resume at a keyframe (ask with a PLI).
+  The JOIN names no device class either. End the call explicitly on every
+  path. Video never blocks or ends the call; drops resume at a keyframe (ask
+  with a PLI).
   `rtc_fake_edge.py` is the loopback media endpoint for tests.
 
 ## Adding a command
@@ -310,27 +387,24 @@ listed here. Everything else is internal and can change.
 - `identity.load_or_create()` returns the device `Identity`. It creates one on
   first use and keeps it across unpairing.
 - `Identity.node_id` is the ID that Muse knows the device by: the one stored
-  with its pairing (a pairing made before ids were stored keeps
-  `homelink-xxxxxx`), or, while it isn't paired, the one a new pairing
-  offers (`Identity.setup_node_id`: `gadget-xxxxxx` when
-  `MUSEGADGET_GADGET_NODE_ID` is `1`, else `homelink-xxxxxx`). `load_or_create()` reads it from the pairing, and
-  `Service` follows the pairing it connects with.
+  with its pairing, or, while it isn't paired, the one a new pairing
+  offers (`Identity.setup_node_id`, `gadget-xxxxxx`). `load_or_create()`
+  reads it from the pairing, and `Service` follows the pairing it connects with.
   `Identity.ble_name` is the name the Muse app shows during pairing.
 - `config.state_dir()` is the directory for device state. Set
   `MUSEGADGET_STATE_DIR` to move it.
 - `config.load_json(name)`, `config.save_json(name, data)` and
   `config.delete_json(name)` read, write and remove one JSON file in the state
   directory. `save_json` writes atomically and makes the file readable only by
-  its owner.
+  its owner. Unpairing removes every file there but `config.KEEP_FILES`
+  (`config.forget_owner()`): keep what belongs to the device rather than its
+  owner somewhere else.
 - `config.sdk_token()` returns the SDK token from `MUSEGADGET_SDK_TOKEN` or the
   state directory, or `None`. It raises `ValueError` for a token that
   gadgets.muse.ai could not have issued.
 - `config.PAIRING_FILE` is the file that holds the pairing.
 - `config.STATE_DIR_ENV` and `config.SDK_TOKEN_ENV` hold the names of the two
   environment variables, `MUSEGADGET_STATE_DIR` and `MUSEGADGET_SDK_TOKEN`.
-  `config.GADGET_NODE_ID_ENV` names `MUSEGADGET_GADGET_NODE_ID`: `1` makes a
-  new pairing offer a `gadget-` node id. It is off by default; turn it on for
-  development.
 
 ### Pairing
 
@@ -365,12 +439,16 @@ listed here. Everything else is internal and can change.
   it calls the `Executor`. Return `{"ok": True, "payload": {...}}` on success
   or `{"ok": False, "error": "..."}` on failure.
 - `async serve(session, vm, stop)` runs each new `LinkSession` and returns its
-  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is the
-  service's `asyncio.Event`. The default awaits `session.run(stop)`.
+  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is an
+  `asyncio.Event` set when the service stops or the pairing is removed or
+  replaced. The default awaits `session.run(stop)`.
   An override must run the session, finish when it ends or `stop` is set,
   and clean up its background tasks before returning the outcome. `Service`
   logs exceptions from `serve()` and reconnects with backoff. Cancellation
   propagates to the caller.
+- `with error_report.watch_run(version):` around your program's whole run,
+  as `run_service` does, makes an exception that escapes it a crash that the
+  next run reports. `Service` sends a waiting report by itself.
 - `await Service.serve_local(path)` starts the optional local message socket
   at a `pathlib.Path`. It returns an `asyncio.Server` that the caller must
   close. The socket forwards to the registered session while `serve()` runs.
@@ -412,8 +490,24 @@ run_command=...)` is one encrypted session with a Muse VM.
   `stop` is set or the link ends. It returns an `Outcome`.
 - `run_command(name, params, timeout_ms)` is the synchronous callback, with
   the same threading and result contract as `Service.run_command`.
+- `owner_guard`, optional, is called under the send lock right before
+  anything is encrypted, and in the worker thread right before a command
+  Muse sent starts; when it returns false the send raises `ConnectionError`
+  and nothing goes, and the command doesn't run. `Service` and `voice-call`
+  pass `config.pairing_is()` for the pairing they started with, so nothing
+  reaches the Muse of a pairing that was removed or replaced, and none of its
+  commands runs, not even one that was waiting for the lock, a slot or a
+  worker. `owned()` asks it; what sends outside the session (a video call's
+  media) asks that before each send.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
+- `muse_name` is the name the user gave their Muse, or `None`. The session
+  reads it once after it registers, from the Gadget API's `GET /api/gadget/me`
+  (`SERVICE_GADGET`), as the ESP32 firmware does; a refusal leaves it `None`.
+  A rename shows up on the next connection.
+- `await request(method, path, body=b"", *, headers=None, timeout=60,
+  service="daemon")` sends one buffered request and returns a dict with `ok`,
+  `status` and `response`. `service="gadget"` addresses the Gadget API.
 - `send_chat(message, session_id=None, *, output_modality="text",
   device=None)` sends a user message as coming from this device. Without
   `session_id` it goes to the main chat.

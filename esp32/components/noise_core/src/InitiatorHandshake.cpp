@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace musegadgets::noise::core {
@@ -65,6 +66,13 @@ Status ValidateOutputExact(ByteSpan out, size_t required) noexcept {
 void CopyBytes(ConstByteSpan from, ByteSpan to) noexcept {
   for (size_t i = 0; i < from.size(); ++i) {
     to[i] = from[i];
+  }
+}
+
+// `CopyBytes` for ranges that may overlap.
+void MoveBytes(ConstByteSpan from, ByteSpan to) noexcept {
+  if (!from.empty() && from.data() != to.data()) {
+    std::memmove(to.data(), from.data(), from.size());
   }
 }
 
@@ -130,12 +138,32 @@ InitiatorHandshake::~InitiatorHandshake() noexcept {
 }
 
 StatusWithSize InitiatorHandshake::WriteMessage1(ByteSpan out) noexcept {
+  return WriteMessage1(ConstByteSpan(), out);
+}
+
+StatusWithSize InitiatorHandshake::WriteMessage1(
+    ConstByteSpan initiatorPayload,
+    ByteSpan out) noexcept {
   if (stage_ != Stage::Init) {
     return StatusWithSize(Status::FailedPrecondition(), 0);
   }
-  Status status = ValidateOutputAtLeast(out, kMessage1Size);
+  if (!IsValidInput(initiatorPayload)) {
+    return StatusWithSize(Status::InvalidArgument(), 0);
+  }
+  if (initiatorPayload.size() > kMaxMessage1PayloadSize) {
+    return StatusWithSize(Status::ResourceExhausted(), 0);
+  }
+  const size_t messageSize = kMinMessage1Size + initiatorPayload.size();
+  Status status = ValidateOutputAtLeast(out, messageSize);
   if (!status.ok()) {
     return StatusWithSize(status, 0);
+  }
+  if (RangesOverlap(
+          initiatorPayload.data(),
+          initiatorPayload.size(),
+          out.data(),
+          messageSize)) {
+    return StatusWithSize(Status::InvalidArgument(), 0);
   }
 
   status = EnsureStaticKeypair();
@@ -159,15 +187,17 @@ StatusWithSize InitiatorHandshake::WriteMessage1(ByteSpan out) noexcept {
     Poison();
     return StatusWithSize(status, 0);
   }
-  status = EncryptAndHash(ConstByteSpan(), ByteSpan());
+  status = EncryptAndHash(
+      initiatorPayload, out.subspan(kMinMessage1Size, initiatorPayload.size()));
   if (!status.ok()) {
     Poison();
     return StatusWithSize(status, 0);
   }
 
-  CopyBytes(ConstByteSpan(ephemeralPublicKey_), out.subspan(0, kMessage1Size));
+  CopyBytes(
+      ConstByteSpan(ephemeralPublicKey_), out.subspan(0, kMinMessage1Size));
   stage_ = Stage::WroteMessage1;
-  return StatusWithSize(OkStatus(), kMessage1Size);
+  return StatusWithSize(OkStatus(), messageSize);
 }
 
 Status InitiatorHandshake::ReadMessage2(
@@ -186,13 +216,15 @@ Status InitiatorHandshake::ReadMessage2(
     return Status::InvalidArgument();
   }
 
-  constexpr size_t kMessage2HeaderSize = kKeySize + kStaticCiphertextSize;
   const size_t payloadCiphertextSize = msg2.size() - kMessage2HeaderSize;
   const size_t payloadPlaintextSize =
       payloadCiphertextSize - CryptoBackend::kAes256GcmTagSize;
   Status status = ValidateOutputAtLeast(peerExtraOut, payloadPlaintextSize);
   if (!status.ok()) {
     return status;
+  }
+  if (!IsSupportedMessage2Output(msg2, peerExtraOut)) {
+    return Status::InvalidArgument();
   }
 
   const ConstByteSpan remoteEphemeral = msg2.subspan(0, kKeySize);
@@ -255,6 +287,22 @@ Status InitiatorHandshake::ReadMessage2(
   peerExtraWritten = payloadPlaintextSize;
   stage_ = Stage::ReadMessage2;
   return OkStatus();
+}
+
+bool InitiatorHandshake::IsSupportedMessage2Output(
+    ConstByteSpan msg2,
+    ByteSpan peerExtraOut) noexcept {
+  if (msg2.size() <= kMinMessage2Size || msg2.data() == nullptr ||
+      peerExtraOut.data() == nullptr) {
+    return true;
+  }
+  const uintptr_t ciphertextBegin =
+      reinterpret_cast<uintptr_t>(msg2.data()) + kMessage2HeaderSize;
+  const uintptr_t ciphertextEnd =
+      reinterpret_cast<uintptr_t>(msg2.data()) + msg2.size();
+  const uintptr_t outputBegin =
+      reinterpret_cast<uintptr_t>(peerExtraOut.data());
+  return outputBegin <= ciphertextBegin || outputBegin >= ciphertextEnd;
 }
 
 StatusWithSize InitiatorHandshake::WriteMessage3(
@@ -381,6 +429,19 @@ Status InitiatorHandshake::EnsureEphemeralKeypair() noexcept {
 }
 
 Status InitiatorHandshake::MixHash(ConstByteSpan data) noexcept {
+  std::array<uint8_t, kHashSize> nextHash{};
+  Status status = ComputeMixHash(data, nextHash);
+  if (!status.ok()) {
+    return status;
+  }
+  handshakeHash_ = nextHash;
+  Zeroize(ByteSpan(nextHash));
+  return OkStatus();
+}
+
+Status InitiatorHandshake::ComputeMixHash(
+    ConstByteSpan data,
+    std::array<uint8_t, kKeySize>& nextHashOut) noexcept {
   if (!IsValidInput(data)) {
     return Status::InvalidArgument();
   }
@@ -388,16 +449,12 @@ Status InitiatorHandshake::MixHash(ConstByteSpan data) noexcept {
     return Status::ResourceExhausted();
   }
 
-  std::array<uint8_t, kHashSize> nextHash{};
   Status status = backend_.Sha256Concat(
-      ConstByteSpan(handshakeHash_), data, ByteSpan(nextHash));
+      ConstByteSpan(handshakeHash_), data, ByteSpan(nextHashOut));
   if (!status.ok()) {
-    Zeroize(ByteSpan(nextHash));
-    return status;
+    Zeroize(ByteSpan(nextHashOut));
   }
-  handshakeHash_ = nextHash;
-  Zeroize(ByteSpan(nextHash));
-  return OkStatus();
+  return status;
 }
 
 Status InitiatorHandshake::MixKey(ConstByteSpan inputKeyMaterial) noexcept {
@@ -463,6 +520,10 @@ Status InitiatorHandshake::EncryptAndHash(
   return MixHash(ciphertextOut);
 }
 
+// `plaintextOut` may overlap `ciphertext` (see `ReadMessage2`), so the
+// post-MixHash value is computed from the ciphertext before anything is written
+// and committed only after decryption succeeds. The AEAD associated data is the
+// hash before the mix, as Noise requires.
 Status InitiatorHandshake::DecryptAndHash(
     ConstByteSpan ciphertext,
     ByteSpan plaintextOut) noexcept {
@@ -470,13 +531,20 @@ Status InitiatorHandshake::DecryptAndHash(
     return Status::InvalidArgument();
   }
 
+  std::array<uint8_t, kHashSize> nextHash{};
   if (!hasCipherKey_) {
     Status status = ValidateOutputExact(plaintextOut, ciphertext.size());
     if (!status.ok()) {
       return status;
     }
-    CopyBytes(ciphertext, plaintextOut);
-    return MixHash(ciphertext);
+    status = ComputeMixHash(ciphertext, nextHash);
+    if (!status.ok()) {
+      return status;
+    }
+    MoveBytes(ciphertext, plaintextOut);
+    handshakeHash_ = nextHash;
+    Zeroize(ByteSpan(nextHash));
+    return OkStatus();
   }
   if (ciphertext.size() < CryptoBackend::kAes256GcmTagSize) {
     return Status::InvalidArgument();
@@ -490,6 +558,10 @@ Status InitiatorHandshake::DecryptAndHash(
   if (cipherNonce_ == std::numeric_limits<uint64_t>::max()) {
     return Status::OutOfRange();
   }
+  status = ComputeMixHash(ciphertext, nextHash);
+  if (!status.ok()) {
+    return status;
+  }
 
   std::array<uint8_t, CryptoBackend::kAes256GcmNonceSize> nonce{};
   FormatAesGcmNonce(cipherNonce_, nonce);
@@ -501,10 +573,13 @@ Status InitiatorHandshake::DecryptAndHash(
       plaintextOut);
   Zeroize(ByteSpan(nonce));
   if (!status.ok()) {
+    Zeroize(ByteSpan(nextHash));
     return status;
   }
   ++cipherNonce_;
-  return MixHash(ciphertext);
+  handshakeHash_ = nextHash;
+  Zeroize(ByteSpan(nextHash));
+  return OkStatus();
 }
 
 Status InitiatorHandshake::Split(ByteSpan key1Out, ByteSpan key2Out) noexcept {

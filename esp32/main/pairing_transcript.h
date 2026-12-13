@@ -18,7 +18,7 @@
 
 #include <stdbool.h>
 
-// Setup protocol and transcript format for official and community devices.
+// Setup protocol and transcript format for manufacturer-attested and community devices.
 #define PAIRING_VERSION 5
 #define PAIRING_MODEL "hatch_link"
 #define PAIRING_SUITE "p256-hkdf-sha256-aes-gcm-v1"

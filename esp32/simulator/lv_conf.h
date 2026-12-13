@@ -16,14 +16,14 @@
 
 /**
  * @file lv_conf.h
- * LVGL 9.5 configuration for the desktop UI simulator.
+ * LVGL 9.6 configuration for the desktop UI simulator.
  */
 
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
 /* Match the display format and refresh period used by Muse firmware. */
-#define LV_COLOR_DEPTH 16
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 #define LV_DEF_REFR_PERIOD 15
 
 /* The host C library gives sanitizers visibility into LVGL allocations. */
@@ -37,7 +37,16 @@
 #define LV_USE_OS LV_OS_PTHREAD
 #define LV_DRAW_SW_DRAW_UNIT_CNT 2
 #define LV_DRAW_SW_COMPLEX 1
+/* The firmware's colour formats (devices/sdkconfig.muse), so a screen that
+ * needs another one shows up here too. */
+#define LV_DRAW_SW_SUPPORT_I1 0
+#define LV_DRAW_SW_SUPPORT_L8 0
+#define LV_DRAW_SW_SUPPORT_AL88 0
+#define LV_DRAW_SW_SUPPORT_RGB888 0
+#define LV_DRAW_SW_SUPPORT_XRGB8888 0
+#define LV_DRAW_SW_SUPPORT_ARGB8888_PREMULTIPLIED 0
 
+#define LV_USE_ASSERT 1   /* LV_ASSERT, on as in LVGL 9.5 (9.6 makes it optional) */
 #define LV_USE_ASSERT_NULL 1
 #define LV_USE_ASSERT_MALLOC 1
 #define LV_USE_ASSERT_STYLE 0
@@ -54,6 +63,7 @@
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_20 1
+#define LV_FONT_MONTSERRAT_24 1   /* the home info line on panels >= 400 px, balanced with the time */
 #define LV_FONT_MONTSERRAT_28 1
 #define LV_FONT_UNSCII_8 1
 #define LV_FONT_UNSCII_16 1
