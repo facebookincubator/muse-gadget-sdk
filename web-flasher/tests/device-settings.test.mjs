@@ -298,7 +298,7 @@ test("every status field is shown, with Muse names for the firmware's keys", () 
   const rows = statusRows(status);
   assert.equal(rows.length, flattenStatus(status).length);
   const shown = Object.fromEntries(rows);
-  assert.equal(shown["Has a Muse credential"], "true");
+  assert.equal(shown["Has a Muse credential"], "Yes");
   assert.equal(shown["Muse VM"], "");
   assert.equal(shown["Speaker on"], "false");
   assert.equal(shown["Wi-Fi network"], "日本語SSID");
@@ -309,6 +309,34 @@ test("every status field is shown, with Muse names for the firmware's keys", () 
   let deep = {};
   for (let i = 0; i < 5000; i++) deep = { d: deep };
   assert.equal(statusRows(deep).length, 1);
+});
+
+test("a hatch token is never shown, only whether one is set", () => {
+  const secret = "mgst_" + "x".repeat(42);
+  const rows = statusRows({
+    board: "StickS3",
+    device: {
+      name: "Gadget",
+      wifi: { ssid: "HomeNet" },
+      hatch: { host: "example.test", token: secret },
+    },
+  });
+  assert.ok(!JSON.stringify(rows).includes(secret));
+  const shown = Object.fromEntries(rows);
+  assert.equal(shown["Has a Muse credential"], "Yes");
+  assert.equal(shown["Muse host"], "example.test");
+  assert.equal(shown["Wi-Fi network"], "HomeNet");
+  assert.equal(shown["Name"], "Gadget");
+  // Nested values are masked too, never flattened into rows of their own.
+  for (const token of [{ value: secret }, [secret], { a: { b: secret } }]) {
+    const nested = statusRows({ device: { hatch: { token } } });
+    assert.ok(!JSON.stringify(nested).includes(secret), JSON.stringify(token));
+    assert.deepEqual(nested, [["Has a Muse credential", "Yes"]]);
+  }
+  for (const [token, expected] of [[true, "Yes"], [false, "No"], ["", "No"], [null, "No"], [{}, "No"], [[], "No"]]) {
+    const loopRows = statusRows({ device: { hatch: { token } } });
+    assert.equal(Object.fromEntries(loopRows)["Has a Muse credential"], expected, JSON.stringify(token));
+  }
 });
 
 test("the card loads every stored value without rounding, and draws device text as text", () => {
