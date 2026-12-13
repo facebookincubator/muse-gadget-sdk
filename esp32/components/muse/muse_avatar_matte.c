@@ -17,20 +17,23 @@ static unsigned limits(uint16_t p,unsigned *chroma) {
 }
 static bool white(uint16_t p) {unsigned c;return limits(p,&c)>=240 && c<=16;}
 static bool dimensions(int w,int h) {return w>=1 && h>=1 && w<=MATTE_EDGE && h<=MATTE_EDGE;}
-bool muse_avatar_white_candidate(const uint16_t *p,int w,int h) {
-    if(!p || !dimensions(w,h))return false;
-    size_t n=(size_t)w*h;
-    if(!white(p[0]) || !white(p[w-1]) || !white(p[n-w]) || !white(p[n-1]))return false;
+bool muse_avatar_white_candidate_strided(const uint16_t *p,int w,int h,int stride) {
+    if(!p || !dimensions(w,h) || stride<w)return false;
+    size_t last=(size_t)(h-1)*(size_t)stride;
+    if(!white(p[0]) || !white(p[w-1]) || !white(p[last]) || !white(p[last+w-1]))return false;
     unsigned total=0,matches=0;
     for(int x=0;x<w;x++) {
         total++;matches+=white(p[x]);
-        if(h>1) {total++;matches+=white(p[n-w+x]);}
+        if(h>1) {total++;matches+=white(p[last+x]);}
     }
     for(int y=1;y<h-1;y++) {
-        total++;matches+=white(p[(size_t)y*w]);
-        if(w>1) {total++;matches+=white(p[(size_t)y*w+w-1]);}
+        total++;matches+=white(p[(size_t)y*stride]);
+        if(w>1) {total++;matches+=white(p[(size_t)y*stride+w-1]);}
     }
     return matches*100u>=total*98u;
+}
+bool muse_avatar_white_candidate(const uint16_t *p,int w,int h) {
+    return muse_avatar_white_candidate_strided(p,w,h,w);
 }
 static void enqueue(const uint16_t *p,uint8_t *a,uint32_t *queue,size_t *tail,size_t i) {
     if(a[i]==255 && white(p[i])) {a[i]=0;queue[(*tail)++]=(uint32_t)i;}

@@ -35,13 +35,19 @@ menu "Muse"
 
     config MUSE_AVATAR_WHITE_MATTE
         bool "Remove uniform white personal-avatar backgrounds (experimental)"
-        depends on MUSE_AVATAR_SYNC
+        depends on MUSE_AVATAR_SYNC || MUSE_AVATAR_FACE
         default n
         help
             Derives a conservative border-connected A8 foreground mask once
             per still image. Original avatar/cache pixels are preserved.
             This is not general segmentation; outlined/enclosed white details
             are retained. Allocation failure keeps the original image and retries.
+            With the avatar face, the stored face.jpg is matted over black
+            each time it's drawn, before the scrim; the matte never rewrites
+            the stored JPEG, and pictures over 466 pixels on a side as
+            decoded are shown as they are. A stored picture that can't be
+            drawn for memory leaves the pictures shown as they were and is
+            drawn again later; a new one that can't be drawn isn't stored.
             No phone UI, avatar generation, or pixel-style selection is changed.
 
     config MUSE_PIXEL_AVATAR

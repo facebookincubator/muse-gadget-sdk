@@ -58,6 +58,10 @@ set(GADGET_SRCS
     "factory_test.c"
 )
 
+if(CONFIG_MUSE_AVATAR_FACE AND CONFIG_MUSE_AVATAR_WHITE_MATTE)
+    list(APPEND GADGET_SRCS "mg_face_matte.c" "mg_face_render_retry.c")
+endif()
+
 if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
 endif()
