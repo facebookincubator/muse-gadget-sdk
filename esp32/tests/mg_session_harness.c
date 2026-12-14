@@ -199,6 +199,7 @@ static void f_ring_release(void *p)
 }
 static uint8_t recovery;   /* the next setup's mg_proto_config_t.recovery_mode */
 static bool creds_only;   /* the next setup: no VM session, the credentials-only one (a Wi-Fi gadget) */
+static uint16_t rx_frames_cfg;   /* the next setup's mg_session_config_t.rx_frames */
 
 static bool csealed;
 static void setup(uint16_t mtu, bool offered, uint32_t max_message, uint32_t window, size_t out_max)
@@ -210,7 +211,9 @@ static void setup(uint16_t mtu, bool offered, uint32_t max_message, uint32_t win
     scfg = (mg_session_config_t){ .buf = lazy_ring ? NULL : session_buf, .alloc = f_ring_alloc,
                                   .release = f_ring_release, .max_message = max_message, .window = window,
                                   .out_max = out_max, .store_later = store_later,
-                                  .client_refreshes = client_refreshes, .sealed_clear = sealed_clear };
+                                  .client_refreshes = client_refreshes, .sealed_clear = sealed_clear,
+                                  .rx_frames = rx_frames_cfg };
+    rx_frames_cfg = 0;
     lazy_ring = false;
     ring_allocs = ring_frees = 0;
     ring_alloc_fails = false;
@@ -688,25 +691,16 @@ static void test_window(void)
     CHECK(mg_proto_session_room(&proto) == 5000 - SO && nnotes == 18);
 }
 
-/* A window smaller than max_message (mgcommands.h, Device session credit): once a message still arriving fills
- * the window, the device gives its bytes back, so a client message larger than the window completes. Window
- * 4096, max_message 16384, a 6 KB message sent strictly within credit. */
-static void test_window_under_max(void)
+/* Sends a sealed message strictly within a smaller receive window, cutting each write to remaining credit. */
+static void send_credited_sealed(const uint8_t *m, size_t mn, uint16_t mtu, uint32_t win)
 {
-    setup(247, true, 16384, 4096, 1u << 20);
-    encrypted = false;
-    prove();
-    s_hello(65536, 65536);
-    state(mg_session_state_open, 1);
-    static uint8_t m[6144], sb[sizeof(m) + MGSEAL_OVERHEAD];
-    for (size_t i = 0; i < sizeof(m); i++) {
-        m[i] = (uint8_t)(i * 7);
-    }
-    as_envelope(m, sizeof(m));
-    memcpy(sb + 4, m, sizeof(m));
-    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, sb, sizeof(m)) == MGSEAL_OK);
-    size_t sn = sizeof(sb), off = 0;
-    uint32_t credit = 4096, back = 0;
+    static uint8_t sb[16384 + MGSEAL_OVERHEAD], taken[16384 + MGSEAL_OVERHEAD];
+    size_t sn = mn + MGSEAL_OVERHEAD;
+    CHECK(sn <= sizeof(sb));
+    memcpy(sb + 4, m, mn);
+    CHECK(mgseal_seal(&ckeys, MGSEAL_DIR_CLIENT, cctr++, sb, mn) == MGSEAL_OK);
+    size_t off = 0;
+    uint32_t credit = win, back = 0;
     nnotes = 0;
     while (off < sn) {
         if (!credit) {
@@ -717,10 +711,11 @@ static void test_window_under_max(void)
             }
             back += more;
             credit += more;
+            CHECK(credit <= win);
         }
         bool first = off == 0;
         size_t hdr = first ? MG_SESSION_FIRST_HEADER : MG_SESSION_DATA_HEADER;
-        size_t n = 247 - 3 - hdr;
+        size_t n = (size_t)mtu - 3 - hdr;
         n = n < sn - off ? n : sn - off;
         n = n < credit ? n : credit;
         uint8_t f[MG_SESSION_FRAGMENT_MAX];
@@ -737,12 +732,60 @@ static void test_window_under_max(void)
         credit -= (uint32_t)n;
     }
     CHECK(off == sn && messages == 1 && !is_error(0, mg_error_code_invalid_value));
-    static uint8_t taken[sizeof(sb)];   /* room for the sealed bytes: it opens in place */
-    CHECK(mg_proto_session_take(&proto, sid(), taken, sizeof(taken)) == sizeof(m) && !memcmp(taken, m, sizeof(m)));
+    CHECK(mg_proto_session_take(&proto, sid(), taken, sizeof(taken)) == mn && !memcmp(taken, m, mn));
     CHECK(credit_in(0) == sn);   /* every byte back once: early, then the rest at the take */
+}
+
+/* A window smaller than max_message (mgcommands.h, Device session credit): once a message still arriving fills
+ * the window, the device gives its bytes back, so a client message larger than the window completes. Window
+ * 4096, max_message 16384, a 6 KB message sent strictly within credit. */
+static void test_window_under_max(void)
+{
+    setup(247, true, 16384, 4096, 1u << 20);
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    state(mg_session_state_open, 1);
+    static uint8_t m[6144];
+    for (size_t i = 0; i < sizeof(m); i++) {
+        m[i] = (uint8_t)(i * 7);
+    }
+    as_envelope(m, sizeof(m));
+    send_credited_sealed(m, sizeof(m), 247, 4096);
     if (!failures) {
         printf("PASS window under max_message: a 6 KB message completes through a 4 KB window\n");
     }
+}
+
+/* ACL-bounded receive window regression:
+ * rx_frames == 0 leaves hello's window unbounded (16,384); rx_frames == 37 bounds it
+ * at MTU 247 (8,676), and a 14,367 B plaintext (14,387 B sealed) message from a
+ * cut-to-credit client completes across the 8,676 B window with every byte credited
+ * back once. */
+static uint32_t rd32_le(const uint8_t *b);
+
+static void test_acl_window(void)
+{
+    setup(247, true, 16384, 16384, 1u << 20);
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    CHECK(nnotes >= 1 && notes[0].len == 12 && rd32_le(notes[0].d + 7) == 16384);
+
+    rx_frames_cfg = 37;
+    setup(247, true, 16384, 16384, 1u << 20);
+    encrypted = false;
+    prove();
+    s_hello(65536, 65536);
+    CHECK(nnotes >= 1 && notes[0].len == 12 && rd32_le(notes[0].d + 7) == 8676);
+    state(mg_session_state_open, 1);
+
+    static uint8_t m[14367];
+    for (size_t i = 0; i < sizeof(m); i++) {
+        m[i] = (uint8_t)(i * 13 + 5);
+    }
+    as_envelope(m, sizeof(m));
+    send_credited_sealed(m, sizeof(m), 247, 8676);
 }
 
 /* A client that takes max_message 4 KB, the protocol's minimum (MG_SESSION_MIN_MESSAGE):
@@ -3629,6 +3672,7 @@ int main(int argc, char **argv)
         test_full_stack();
         test_window();
         test_window_under_max();
+        test_acl_window();
         test_nudge();
         test_small_max_message();
         test_burst();
