@@ -1396,13 +1396,24 @@ class LostWrites(EspServerBase):
     claims more than the front holds starts the drop of an oversize request's rest, up to 64 KB. Like a partial
     request, that drop ends after 2 s with no write (MG_SMP_FRONT_GAP_MS): the app's resend after its chunk timeout
     is read as a request again, and the update goes on after one stall, as the core's own reassembly recovers. Before,
-    the drop swallowed every resend and the app gave up ("Upload stalled")."""
+    the drop swallowed every resend and the app gave up ("Upload stalled"). The test checks that the write after the
+    lost one does read as such a header, so it fails, rather than passing without the drop, if the envelope or the
+    chunk sizes change."""
 
     def test_an_update_goes_on_after_a_lost_write(self) -> None:
         srv = self.server()
         lk = srv.link(247)
         env = envelope("8.7.0", 60000, seed=48)   # seed 48: the next write claims more than the front holds
         armed = [True]
+        after: list[bytes] = []   # the writes from the lost one on, as the app wrote them
+        write = lk.write
+
+        def recorded(frag: bytes) -> None:
+            if not armed[0]:
+                after.append(bytes(frag))
+            write(frag)
+
+        lk.write = recorded
 
         def progress(acked: int) -> None:
             if armed[0] and acked >= 20000:
@@ -1411,9 +1422,13 @@ class LostWrites(EspServerBase):
 
         r = sl.AndroidFlow(lk, env, on_progress=progress).run()
         self.assertTrue(r.ok, f"{r.failure}: {r.log}\n{srv.log()[-2000:]}")
-        self.assertFalse(armed[0])   # a write was lost
-        self.assertTrue(any(line.startswith("stalled at") for line in r.log), r.log)   # and the app resent after it
-        self.assertEqual(self.wait_status(lk, lambda s: s["state"] == VALID)["running"], "8.7.0+0")
+        self.assertGreaterEqual(len(after), 2, "no write was lost")
+        claim = struct.unpack(">H", after[1][2:4])[0]   # the length the write after the lost one reads as
+        self.assertGreater(claim, 1024 - 8, after[1][:8].hex())   # more than the front holds (MG_SMP_FRONT_MAX)
+        self.assertEqual(sum(line.startswith("stalled at") for line in r.log), 1, r.log)   # one stall, one resend
+        st = self.wait_status(lk, lambda s: s["state"] == VALID)   # (the last status, on a timeout too)
+        self.assertEqual((st["state"], st["running"]), (VALID, "8.7.0+0"), st)
+
 
 class TheCoreMarksOnlyWhatItTook(EspServerBase):
     """The vendored core's local change (smp/VENDORED.md): a request the hooks allowed marks the transfer as this

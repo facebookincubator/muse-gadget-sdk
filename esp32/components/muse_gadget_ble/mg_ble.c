@@ -3007,8 +3007,10 @@ static uint16_t s_smp_handle;
  * writes: room for SMP_WINDOW requests even in 20-byte writes (4 bytes of
  * length apiece), so mcumgr_params can say buf_count 3 (Android's window)
  * and mean it. A write that still finds no room after SMP_FIFO_WAIT_MS (a
- * client past its window) is counted and lost; the core resyncs on the next
- * request and the client's timeout recovers.
+ * client past its window) is counted and lost. The request front drops what
+ * the loss left (a partial request, or the bytes a misread header claimed)
+ * once MG_SMP_FRONT_GAP_MS passes with no write, and reads the client's resend
+ * after its timeout as a request again (mg_smp_front.h).
  */
 #define SMP_BUF 512                          /* buf_size: the largest request (GATT's attribute maximum) */
 #define SMP_SLOT 1024                        /* the core's slot: a request, or the image state response */
@@ -3159,7 +3161,7 @@ static int smp_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     /* Room for the client's whole window; a client past it waits a little. */
     for (uint32_t waited = 0; !fifo_push(f, f->in, (uint16_t)(1 + n)); waited += 2) {
         if (waited >= SMP_FIFO_WAIT_MS) {
-            f->drops++;   /* the core resyncs, the client resends */
+            f->drops++;   /* lost: the client resends after its timeout, and the front resyncs (MG_SMP_FRONT_GAP_MS) */
             break;
         }
         kick();
