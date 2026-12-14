@@ -865,10 +865,10 @@ class VoiceCall:
         self._pending_output = kept
 
     def _gated(self) -> bool:
-        # _still_audible() before the estimate, so the settle it starts keeps this call shut too.
+        # _still_audible() first: drains settle during a hold, and the settle holds this call.
+        audible = self.half_duplex and self._still_audible()
         return self._remote_ended or self.held or (self.half_duplex and (
-            self._audible_frames > 0 or self._still_audible()
-            or time.monotonic() < self._playing_until))
+            self._audible_frames > 0 or audible or time.monotonic() < self._playing_until))
 
     def _still_audible(self) -> bool:
         """Whether a declared output still holds audible audio playback wrote at once: a device

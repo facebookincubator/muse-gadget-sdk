@@ -797,9 +797,9 @@ class DeviceOutput:
 
     write() returns the bytes still queued, as LiveAudio does; `preload` frames
     are queued before the call writes any, and the device starts pulling once
-    it holds `prebuffer` frames. The CPU stalls for 100 ms inside write number
-    `stall_at`, or just before write number `late_at` (playback wakes late for
-    it), for `stall` s; pulls during a stall don't count as short, since nothing
+    it holds `prebuffer` frames. The CPU stalls for `stall` s (default 0.1)
+    inside write number `stall_at`, or just before write number `late_at` (playback
+    wakes late for it); pulls during a stall don't count as short, since nothing
     can be written then. With a `capacity` in frames, a write that would hold
     more is refused, as LiveAudio refuses one past eight frames. With `room` in
     frames, it declares that much (`queue_bytes`, with `queued_bytes`), as
@@ -1109,7 +1109,7 @@ def test_a_dead_device_still_fails_the_call_when_every_wake_is_late(monkeypatch)
             await asyncio.gather(task, return_exceptions=True)
 
     elapsed, error = asyncio.run(scenario())
-    assert isinstance(error, OSError) and elapsed < 3  # main: 0.7 s
+    assert isinstance(error, OSError) and elapsed < 3
 
 
 def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatch):
@@ -1150,7 +1150,7 @@ def test_the_mic_stays_shut_while_a_late_starting_device_plays_a_short_reply(mon
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    assert asyncio.run(scenario()) == 0  # main: 0
+    assert asyncio.run(scenario()) == 0
 
 
 def played_at(output, frames):
@@ -1185,7 +1185,7 @@ def test_the_mic_reopens_after_a_reply_while_silent_frames_keep_coming(monkeypat
             await asyncio.gather(*tasks, return_exceptions=True)
 
     reopened = asyncio.run(scenario())
-    assert reopened is not None and reopened <= 0.3  # main: 0.21 s
+    assert reopened is not None and reopened <= 0.3
 
 
 def test_the_caller_is_heard_one_settle_after_a_reply_plays_on_a_declared_output(monkeypatch):
@@ -1222,7 +1222,58 @@ def test_the_caller_is_heard_one_settle_after_a_reply_plays_on_a_declared_output
             await asyncio.gather(*tasks, return_exceptions=True)
 
     heard = asyncio.run(scenario())
-    assert heard is not None and heard <= 0.3  # main: 0.25 s
+    assert heard is not None and heard <= 0.3
+
+
+def test_the_caller_is_heard_at_once_when_a_hold_ends_after_a_reply_played(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)  # half duplex
+        clock = output.clock  # input stamps each send with time.time()
+        monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0],
+                                                           time=lambda: clock[0]))
+        call.ready.set()
+        sent = []
+
+        async def on_the_wire(event):
+            if event["type"] == "input_audio_buffer.append":
+                sent.append(output.clock[0])
+            return output.clock[0]
+
+        async def caller():
+            while True:
+                yield TONE
+
+        def set_hold(held):  # as _receive() handles hatch.voice.switch_input_hold
+            if call.held != held:
+                call._mic_epoch += 1
+            call.held = held
+
+        call._event = on_the_wire
+        set_hold(True)
+        call._queue_pcm(TONE * 5, "r1")
+        start = output.clock[0]
+        tasks = [asyncio.create_task(call._play()),
+                 asyncio.create_task(call._input(caller(), realtime=False))]
+        try:
+            while (len(output.writes) < 5 or output.queued) and output.clock[0] < 1010:
+                await asyncio.sleep(0)
+            assert len(output.writes) == 5 and output.queued == 0
+            await voice.asyncio.sleep(start + 1.0 - output.clock[0])
+            assert not sent
+            released = output.clock[0]
+            set_hold(False)
+            while not sent and output.clock[0] < 1010:
+                await asyncio.sleep(0)
+            return sent[0] - released if sent else None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    heard = asyncio.run(scenario())
+    assert heard is not None and heard <= 0.05
 
 
 def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
