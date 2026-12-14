@@ -1101,7 +1101,8 @@ static void ble_server_send_chunked(const char *s) { (void)s; }
 static uint32_t link_pairing_session_generation(void) { return 0; }   /* no session: test_a_takeover_hello_... */
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return false; }
 static bool link_pairing_reset_session(uint32_t g) { (void)g; return false; }
-static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; }
+static uint32_t ble_server_link(void) { return 1; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; }
 static bool s_plaintext_status_blocked;
 static bool resetup_open = true;   /* app_resetup_open(): setup mode on a talk-key-only board, never SAFE */
 static bool app_resetup_open(void) { return resetup_open; }
@@ -1364,7 +1365,8 @@ static uint32_t s_conn_seq = 1;
 static int64_t now_us;
 static int64_t esp_timer_get_time(void) { return now_us; }
 static void send_hello_answer_plaintext(const char *s) { snprintf(status, sizeof(status), "%s", s); }
-static void ble_server_delayed_disconnect(uint32_t ms) { (void)ms; disconnects++; }
+static uint32_t ble_server_link(void) { return 1; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; disconnects++; }
 static void ble_server_resetup_prompt_shown(void) { resetup_gap_shown(&s_prompt_gap, s_conn_seq); }
 static void ble_server_resetup_prompt_ended(bool dismissed) { resetup_gap_ended(&s_prompt_gap, dismissed, now_us); }
 static bool ble_server_has_connection(void) { return connected; }

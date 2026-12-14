@@ -661,7 +661,8 @@ static bool link_pairing_extend_provisioning_deadline(uint32_t generation) { (vo
 static bool link_pairing_session_committed(uint32_t generation) { (void)generation; return false; }
 static void confirmed_idle_end(uint32_t generation) { (void)generation; }
 static uint32_t link_pairing_session_generation(void) { return 7; }
-static void ble_server_delayed_disconnect(int ms) { (void)ms; }
+static uint32_t ble_server_link(void) { return s_ble_connected; }
+static void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) { (void)link; (void)ms; }
 static int start_confirm_timeout(confirm_to_t kind, uint32_t generation, uint32_t session_generation) {
     (void)kind; (void)generation; (void)session_generation; return pdPASS;
 }

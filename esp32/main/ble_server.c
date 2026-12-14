@@ -368,46 +368,54 @@ static void pairing_client_finished_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-typedef struct {
-    struct ble_npl_event event;
-    uint32_t ms;
-    uint32_t conn_seq;   // the link it was asked for (s_conn_seq then)
-} delayed_disconnect_t;
+// One callout on the host queue serves every delayed disconnect, so a burst of asks (a phone in range repeating
+// rejected writes) is one pending event and one terminate, never a NimBLE event (a fixed pool that asserts when
+// empty) or a task each. s_dc_lock keeps the pending link and its due time, and orders the asks with
+// shutdown_stack(): once that has stopped the callout, nothing arms it again, and it goes with the stack.
+static SemaphoreHandle_t s_dc_lock;
+static struct ble_npl_callout s_dc_co;
+static bool s_dc_init;        // s_dc_co is set up (ble_server_start() to shutdown_stack())
+static bool s_dc_open;        // asks may arm it
+static uint32_t s_dc_link;    // the link the pending disconnect is for (0: none)
+static int64_t s_dc_due_us;   // when it's due
 
-// On the host task, ordered with the GAP events that change the link: closes it only while it's still the one the
-// disconnect was asked for. The phone may have dropped that link on the error and connected again meanwhile, on the
-// same handle.
-static void delayed_disconnect_event(struct ble_npl_event *event) {
-    delayed_disconnect_t *work = ble_npl_event_get_arg(event);
-    uint32_t ms = work->ms;
-    uint32_t conn_seq = work->conn_seq;
-    ble_npl_event_deinit(event);
-    free(work);
-    if (!s_shutting_down && s_conn_handle != BLE_HS_CONN_HANDLE_NONE && s_conn_seq == conn_seq) {
-        ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
+uint32_t ble_server_link(void) {
+    return s_conn_handle != BLE_HS_CONN_HANDLE_NONE ? s_conn_seq : 0;
+}
+
+// On the host task, ordered with the GAP events that change the link: closes the pending link only while it's still
+// the one up. The phone may have dropped it on the error and connected again meanwhile, on the same handle.
+static void delayed_disconnect_due(struct ble_npl_event *ev) {
+    (void)ev;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    uint32_t link = s_dc_link;
+    int64_t early_us = s_dc_due_us - esp_timer_get_time();
+    if (link && early_us > 0) {
+        // Fired for an ask since replaced by a later link's: that one's own time.
+        ble_npl_callout_reset(&s_dc_co, ble_npl_time_ms_to_ticks32((uint32_t)((early_us + 999) / 1000)));
+        link = 0;
+    } else {
+        s_dc_link = 0;
+    }
+    xSemaphoreGive(s_dc_lock);
+    if (link && !s_shutting_down && link == ble_server_link()) {
+        ESP_LOGI(TAG, "delayed disconnect");
         ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
 
-static void delayed_disconnect_task(void *arg) {
-    delayed_disconnect_t *work = arg;
-    vTaskDelay(pdMS_TO_TICKS(work->ms));
-    if (s_started && !s_shutting_down) {
-        ble_npl_event_init(&work->event, delayed_disconnect_event, work);
-        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &work->event);
-    } else {
-        free(work);
+void ble_server_delayed_disconnect(uint32_t link, uint32_t ms) {
+    if (!link || !s_dc_lock) return;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    int64_t due = esp_timer_get_time() + (int64_t)ms * 1000;
+    // An ask for a link that has ended closes nothing (s_conn_seq only grows); one for the link already pending keeps
+    // the earliest time asked.
+    if (s_dc_open && link == ble_server_link() && (link != s_dc_link || due < s_dc_due_us)) {
+        s_dc_link = link;
+        s_dc_due_us = due;
+        ble_npl_callout_reset(&s_dc_co, ble_npl_time_ms_to_ticks32(ms));
     }
-    stack_monitor_record(NULL);
-    vTaskDelete(NULL);
-}
-
-void ble_server_delayed_disconnect(uint32_t ms) {
-    delayed_disconnect_t *work = calloc(1, sizeof(*work));
-    if (!work) return;
-    work->ms = ms;
-    work->conn_seq = s_conn_seq;   // the link up now
-    if (xTaskCreate(delayed_disconnect_task, "ble_dc", 2048, work, 4, NULL) != pdPASS) free(work);
+    xSemaphoreGive(s_dc_lock);
 }
 
 // ---- Command dispatch ------------------------------------------------------
@@ -518,7 +526,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             } else {
                 send_hello_answer_plaintext(err);
             }
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         } else if (err) {
             ble_server_send_status(err);
         } else if (reply) {
@@ -531,7 +539,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         const char *err = link_pairing_decrypt_command(root, &plain);
         if (err) {
             ble_server_send_status(err);
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         } else if (plain) {
             dispatch_command_ex((const uint8_t *)plain, strlen(plain), true);
             mbedtls_platform_zeroize(plain, strlen(plain));
@@ -555,7 +563,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         } else {
             ble_server_send_status("error_pairing_decrypt");
             link_pairing_reset();
-            ble_server_delayed_disconnect(300);
+            ble_server_delayed_disconnect(ble_server_link(), 300);
         }
     } else if (decrypted && is_sensitive_setup_action(act)
                && !link_pairing_session_confirmed()) {
@@ -1105,6 +1113,15 @@ static void shutdown_stack(bool release_memory) {
     s_advertising_enabled = false;
     ESP_LOGI(TAG, "shutting down BLE");
     host_wdt_stop();   // the host task ends on purpose
+    // No delayed disconnect is armed or due from here on (s_dc_lock orders this with the asks); its callout goes
+    // with the stack, below.
+    if (s_dc_lock) {
+        xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+        s_dc_open = false;
+        s_dc_link = 0;
+        if (s_dc_init) ble_npl_callout_stop(&s_dc_co);
+        xSemaphoreGive(s_dc_lock);
+    }
 
     int rc = ble_gap_adv_stop();
     if (rc != 0) {
@@ -1132,6 +1149,10 @@ static void shutdown_stack(bool release_memory) {
         ESP_LOGE(TAG, "nimble_port_stop failed after retries — rebooting");
         stack_monitor_record(NULL);
         esp_restart();
+    }
+    if (s_dc_init) {   // the host task is gone: nothing runs the callout's event
+        ble_npl_callout_deinit(&s_dc_co);
+        s_dc_init = false;
     }
     esp_err_t err = nimble_port_deinit();
     if (err != ESP_OK) {
@@ -1651,6 +1672,7 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
         return;
     }
     s_tx_mutex = xSemaphoreCreateMutex();
+    if (!s_dc_lock) s_dc_lock = xSemaphoreCreateMutex();
     s_shutting_down = false;
     s_synced = false;
     s_advertising_enabled = false;
@@ -1670,6 +1692,14 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
 #endif
 
     nimble_port_init();
+    if (s_dc_lock) {   // delayed disconnects' callout, released in shutdown_stack()
+        xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+        s_dc_link = 0;
+        s_dc_init = ble_npl_callout_init(&s_dc_co, nimble_port_get_dflt_eventq(), delayed_disconnect_due, NULL) == 0;
+        s_dc_open = s_dc_init;
+        xSemaphoreGive(s_dc_lock);
+    }
+    if (!s_dc_open) ESP_LOGE(TAG, "no callout for delayed disconnects: an error's disconnect is left to the phone");
     ble_svc_gap_init();
 #if CONFIG_MUSE_GATT_DBHASH
     gatt_dbhash_init();   // Generic Attribute with the Database Hash (gatt_dbhash.h)

@@ -113,6 +113,16 @@ class BleServerTest(unittest.TestCase):
         # connects again before the delay is over (NimBLE gives the new link the same handle), the new link stays up.
         self.scenario("stale_delayed_disconnect")
 
+    def test_a_burst_of_rejected_records_is_one_pending_disconnect(self) -> None:
+        # 20 rejected records while the host task is busy: one event waits for it (NimBLE's event pool is fixed and
+        # asserts when empty), and the link is closed once.
+        self.scenario("delayed_disconnect_burst")
+
+    def test_no_delayed_disconnect_is_posted_after_ble_stops(self) -> None:
+        # BLE powers off between a delayed disconnect's wait and its post: nothing reaches the host queue after the
+        # host has stopped. Back on, a delayed disconnect closes its link again.
+        self.scenario("delayed_disconnect_at_shutdown")
+
 
 if __name__ == "__main__":
     unittest.main()
