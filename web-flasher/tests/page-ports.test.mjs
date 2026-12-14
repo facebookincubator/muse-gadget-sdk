@@ -305,6 +305,78 @@ test("the card can't take a port while the token goes out", async (t) => {
   assert.equal(el("settings-connect").disabled, false);
 });
 
+const STATUS_LINES = ["token-check", "install-status", "token-status", "settings-status"];
+
+test("the status lines are polite live regions from the start, errors included", async (t) => {
+  const input = el("token");
+  t.after(async () => {
+    input.value = "";
+    await input.dispatch("input");
+  });
+  input.value = "mgst_not-a-token";
+  await input.dispatch("input");
+  assert.equal(el("token-check").className, "status error");
+  for (const id of STATUS_LINES) {
+    assert.equal(el(id).attributes.role, "status", id);
+    assert.equal(el(id).attributes["aria-live"], undefined, `${id}: role="status" is polite on its own`);
+  }
+});
+
+test("a status line that hasn't changed isn't written again, so it isn't announced again", async (t) => {
+  const input = el("token");
+  const check = el("token-check");
+  let text = check.textContent;
+  const writes = [];
+  Object.defineProperty(check, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete check.textContent;
+    check.textContent = text;
+    input.value = "";
+    await input.dispatch("input");
+  });
+  for (const typed of ["mgst_a", "mgst_ab"]) {
+    input.value = typed;
+    await input.dispatch("input");
+  }
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /isn't an SDK token/);
+  input.value = "";
+  await input.dispatch("input");
+  assert.deepEqual(writes.slice(1), [""], "clearing the field clears the line once");
+  assert.equal(check.className, "status", "a cleared line isn't an error");
+});
+
+test("install progress that shows the same lines writes the install status once", async (t) => {
+  const status = el("install-status");
+  const select = el("board");
+  let text = status.textContent;
+  const writes = [];
+  Object.defineProperty(status, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete status.textContent;
+    status.textContent = text;
+    // A manifest that fails, then one that loads, clears the install status as the page does.
+    const path = `firmware/${select.value}/manifest.json`;
+    heldManifests.set(path, { promise: Promise.resolve({ version: "1.0.0" }) });
+    await select.dispatch("change");
+    heldManifests.delete(path);
+    await select.dispatch("change");
+    assert.equal(status.textContent, "");
+  });
+  const dialog = new InstallDialog();
+  for (const percentage of [10, 20]) dialog._installState = { state: "writing", details: { percentage } };
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /Don't unplug or touch the gadget/);
+});
+
 test("the installer stays off until ESP Web Tools' install dialog is defined", async (t) => {
   // The button opens the port before the dialog that closes it: a dialog module that
   // didn't load (a deploy or rollback took it away) must not leave a port held open.

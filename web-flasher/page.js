@@ -76,11 +76,14 @@ const pacing = "SerialPort" in window ? installPacedSerial(SerialPort) : null;
 // text: a message(), an Error, text from elsewhere (shown as it is), or a
 // list of them. A new status also goes to the session log.
 const showStatus = (el, text, kind = "") => {
-  const before = el.textContent;
   statuses.set(el, [text, kind]);
-  el.textContent = render(text);
-  el.className = `status ${kind}`;
-  if (el.textContent && el.textContent !== before) log.add("status", el.textContent);
+  const shown = render(text);
+  // Each text write to a live region can be announced again, so unchanged text is left alone.
+  if (el.textContent !== shown) {
+    el.textContent = shown;
+    if (shown) log.add("status", shown);
+  }
+  el.className = kind ? `status ${kind}` : "status";
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -185,7 +188,7 @@ tokenInput.addEventListener("input", () => {
     showToken();
     select.focus();
   } else {
-    showStatus($("token-check"), value ? message("token.invalid") : "", "error");
+    showStatus($("token-check"), value ? message("token.invalid") : "", value ? "error" : "");
   }
 });
 tokenInput.addEventListener("blur", () => {
