@@ -1135,15 +1135,19 @@ build picks up stale settings.
 
 ### CJK captions
 
-Chinese, Japanese and Korean captions are opt-in on every board, to save
-flash. To turn them on, add an overlay with `CONFIG_MUSE_CJK_FONT=y` after the
-board's overlays, or enable **Show Chinese, Japanese and Korean in captions**
-under **Muse** in the build's `menuconfig`, and rebuild. That's GNU Unifont,
-about 1.2 MB of flash and no RAM. Add `CONFIG_MUSE_CJK_FONT_NOTO=y` too for
-anti-aliased Noto Sans SC instead, about 910 KB: kana and GB2312's hanzi, no
-Hangul (not on the reTerminal Sticky, whose e-paper UI draws Unifont). Without
-the font, those characters show as boxes and call subtitles ask for Latin-1
-only.
+Chinese, Japanese and Korean captions are opt-in on every board with the Muse
+UI, to save flash. To turn them on, add
+[`devices/sdkconfig.muse-cjk`](sdkconfig.muse-cjk) after the board's overlays
+(`MUSE_CJK=1 tools/muse/board.sh build <board>`), or enable **Show Chinese,
+Japanese and Korean in captions** under **Muse** in the build's `menuconfig`,
+and rebuild. That's GNU Unifont, about 1.2 MB of flash.
+[`devices/sdkconfig.muse-cjk-noto`](sdkconfig.muse-cjk-noto) in its place
+draws anti-aliased Noto Sans SC instead, about 910 KB: kana and GB2312's
+hanzi, no Hangul. The reTerminal Sticky builds with `tools/board.sh`, which
+has no `MUSE_CJK`: add the overlay to its `idf.py` command or use
+`menuconfig`. Its e-paper UI draws Unifont only, even with the Noto overlay.
+Without the font, those characters show as boxes and call subtitles ask for
+Latin-1 only.
 
 ## Waveshare ESP32-S3-Touch-AMOLED-1.75C motion controls
 

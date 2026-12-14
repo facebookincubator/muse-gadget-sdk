@@ -34,6 +34,8 @@
 # MUSE_POWER_TEST=1 adds the board's diagnostic overlay and a -power-test suffix.
 # MUSE_APPS=1 adds devices/sdkconfig.muse-apps (WebAssembly apps: app.run) in
 # build-muse-<profile>-apps/.
+# MUSE_CJK=1 adds devices/sdkconfig.muse-cjk (Chinese, Japanese and Korean
+# captions) in build-muse-<profile>-cjk/.
 # MUSE_MIRROR=1 adds the cable mirror in build-muse-<profile>-mirror/.
 # mosaico (Espressif ESP-Mosaico, ESP32-S31) builds with ESP-IDF master
 # (IDF_EXPORT_S31) and Espressif's esp-mosaico-utils (MOSAICO_UTILS), and
@@ -167,6 +169,9 @@ if [ -n "${MUSE_HID:-}" ]; then
 fi
 if [ -n "${MUSE_APPS:-}" ]; then
     B=$B-apps; defaults="$defaults;devices/sdkconfig.muse-apps"
+fi
+if [ -n "${MUSE_CJK:-}" ]; then
+    B=$B-cjk; defaults="$defaults;devices/sdkconfig.muse-cjk"
 fi
 if [ -n "${MUSE_MIRROR:-}" ]; then
     B=$B-mirror; defaults="$defaults;devices/sdkconfig.muse-mirror"
