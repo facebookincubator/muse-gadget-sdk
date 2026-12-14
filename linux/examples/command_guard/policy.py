@@ -328,8 +328,8 @@ class Policy:
 
 
 def _holds_by_name(directory: str) -> bool:
-    """Whether ``directory`` may hold a file that is code by its name
-    (_loads_by_name): one is among its entries, or they couldn't all be
+    """Whether ``directory`` may hold code by its name (_loads_by_name, or
+    a site directory): one is among its entries, or they couldn't all be
     read (more than _MAX_LISTED, or an error)."""
     try:
         with os.scandir(directory) as entries:
@@ -338,7 +338,7 @@ def _holds_by_name(directory: str) -> bool:
         return False
     except OSError:
         return os.path.isdir(directory)
-    return len(names) > _MAX_LISTED or any(_loads_by_name(name) for name in names)
+    return len(names) > _MAX_LISTED or any(_loads_by_name(name) or name in _SITE_DIRS for name in names)
 
 
 _MAX_LISTED = 256
@@ -717,7 +717,8 @@ def _segmentize(tokens: list) -> tuple:
     current: list = []
     parent: list = []      # union-find over sub-commands
     places: list = []
-    groups: list = []      # open groups: [kind, first sub-command, pipe before it, sub-command it is in, side]
+    groups: list = []      # open: [kind, first sub-command, pipe before it, sub-command it is in, side, spelling]
+    feeds: list = []       # for each sub-command in a substitution: (the sub-command it is in, "$" or "<" or ">")
     state = {"left": None, "last": None, "carry": None, "closing": False}
 
     def find(k):
@@ -743,15 +744,18 @@ def _segmentize(tokens: list) -> tuple:
         segments.append(current)
         parent.append(len(parent))
         index = len(segments) - 1
-        into, side = next(((g[3], g[4]) for g in reversed(groups) if g[0] == "$"), (None, 0))
-        places.append(places[into] + side if into is not None else float(index))
+        group = next((g for g in reversed(groups) if g[0] == "$"), None)
+        into = group[3] if group is not None else None
+        depth = sum(g[0] == "$" for g in groups)
+        places.append(places[into] + group[4] * 0.5 ** (depth - 1) if into is not None else float(index))
+        feeds.append((into, group[5]) if into is not None else None)
         if state["carry"] is not None:
             join((state["carry"], state["carry"]), (index, index))
             state["carry"] = None
         current = []
         if state["closing"] and groups and groups[-1][0] in _OPENERS:
             state["closing"] = False
-            kind, first, left, _, _ = groups.pop()
+            kind, first, left, _, _, _ = groups.pop()
             state["left"] = left
             finished((first, index))
         else:
@@ -764,6 +768,7 @@ def _segmentize(tokens: list) -> tuple:
         tok = tokens[i]
         substitutes = tok in ("<(", ">(") or (tok == "(" and bool(current) and current[-1].endswith("$"))
         side = 0.5 if tok == ">(" else -0.5   # >(...) reads what its command writes; the others feed it
+        spelling = tok[0] if tok in ("<(", ">(") else "$"
         if tok in ("<(", ">("):
             tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
@@ -779,11 +784,13 @@ def _segmentize(tokens: list) -> tuple:
             if tok == ";" and previous == "|":
                 i += 1   # a pipe continues on the next line
                 continue
+            carry, before = state["carry"], len(segments)
             close()
             if tok == "(":
-                into = len(segments) - 1 if substitutes and segments else None
+                into = len(segments) - 1 if len(segments) > before else carry   # the command it is in
+                into = into if substitutes else None
                 left = None if substitutes else state["left"]
-                groups.append(["$" if substitutes else "(", len(segments), left, into, side])
+                groups.append(["$" if substitutes else "(", len(segments), left, into, side, spelling])
                 if not substitutes:
                     state["left"] = None
             elif tok == ")":
@@ -812,7 +819,7 @@ def _segmentize(tokens: list) -> tuple:
             i += 2
             continue
         if not current and tok in _OPENERS:
-            groups.append([tok, len(segments), state["left"], None, 0])
+            groups.append([tok, len(segments), state["left"], None, 0, ""])
             state["left"] = None
         elif not current and tok in _CLOSERS:
             state["closing"] = True
@@ -820,7 +827,7 @@ def _segmentize(tokens: list) -> tuple:
         previous = tok
         i += 1
     close()
-    return segments, redirs, [(find(k), places[k]) for k in range(len(segments))]
+    return segments, redirs, [(find(k), places[k], feeds[k]) for k in range(len(segments))]
 
 
 def _substitutions(word: str) -> list:
@@ -1057,7 +1064,9 @@ def _code_source(name: str, args: list) -> str:
         i += 1
         if arg == "-":
             return "input"
-        if arg == "--" or not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
+        if arg == "--":
+            return "file" if i < len(args) else "input"
+        if not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
             return "file"
         if arg.startswith("--"):
             option = arg.partition("=")[0]
@@ -1076,6 +1085,87 @@ def _code_source(name: str, args: list) -> str:
                 i += k == len(arg)   # its value is the next word
                 break
     return "input"
+
+
+def _code_words(name: str, args: list) -> tuple:
+    """Which of a command's arguments it runs as code, by index: the code
+    it is handed (an interpreter's inline code, a shell's -c script, eval's
+    words) and the script file it runs (a shell's, an interpreter's, the one
+    ``.`` and ``source`` read)."""
+    if name == "eval":
+        return set(range(len(args))), set()
+    if name in (".", "source"):
+        return set(), {0} if args else set()
+    if name in _SHELLS:
+        given, i = False, 0
+        while i < len(args) and args[i][:1] in ("-", "+") and args[i] not in ("-", "+", "--"):
+            arg = args[i]
+            i += 1
+            if arg in ("--rcfile", "--init-file"):
+                i += 1
+            elif not arg.startswith("--"):
+                given = given or (arg[0] == "-" and "c" in arg[1:])
+                i += arg.count("o") + arg.count("O")
+        i += i < len(args) and args[i] in ("-", "+", "--")
+        at = {i} if i < len(args) else set()
+        return (at, set()) if given else (set(), at)
+    interpreter = _interpreter(name)
+    if interpreter is None:
+        return set(), set()
+    inline, valued, modules = _INTERPRETERS[interpreter]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "-":
+            break
+        if arg == "--":
+            return set(), {i} if i < len(args) else set()
+        if not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
+            return set(), {i - 1}
+        if arg.startswith("--"):
+            option = arg.partition("=")[0]
+            if option in inline:
+                return {i - 1 if "=" in arg else i}, set()
+            if option in valued and "=" not in arg:
+                i += 1
+            continue
+        for k, letter in enumerate(arg[1:], 2):
+            option = "-" + letter
+            if option in inline:
+                return {i - 1 if k < len(arg) else i}, set()
+            if option in modules:
+                return set(), set()
+            if option in valued:
+                i += k == len(arg)
+                break
+    return set(), set()
+
+
+def _feeds_code(words: list, kind: str, depth: int) -> bool:
+    """Whether a substitution ending ``words`` (``$(...)``: their last word
+    ends in "$"; ``<(...)``: a file name after them) is where a command they
+    run takes code from: code it is handed, or for a file, a script it runs."""
+    words = words + ([] if kind == "$" else ["/dev/fd/63"])
+    for run in _runs(words, depth)[0]:
+        if len(run) < 2 or run[-1] != words[-1]:
+            continue
+        code, script = _code_words(os.path.basename(run[0]), run[1:])
+        if len(run) - 2 in code or (kind != "$" and len(run) - 2 in script):
+            return True
+    return False
+
+
+def _downloads(word: str, depth: int) -> bool:
+    """Whether a substitution inside ``word`` runs a downloader."""
+    for body in _substitutions(word):
+        try:
+            segments = _segmentize(_lex(body))[0]
+        except ValueError:
+            return True
+        if any(run[0] in _DOWNLOADERS for seg in segments for run in _commands(seg, depth + 1)):
+            return True
+    return False
 
 
 def _takes_code(run: list) -> bool:
@@ -1263,9 +1353,11 @@ def _globbed(word: str, lead: str) -> str:
     return "".join(out)
 
 
-def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
+def _touches_sensitive(policy: Policy, word: str, cwd: str, known: bool = False) -> bool:
+    """Whether a word may name a sensitive path; ``known`` for a flag the
+    command's table lists, which carries no path."""
     for expanded in _braces(word):
-        for candidate in _candidates(expanded):
+        for candidate in [expanded] if known else _candidates(expanded):
             path = policy.joined(candidate, cwd)
             if any(ch in candidate for ch in "*?["):
                 if policy.may_glob_sensitive(path):
@@ -1295,8 +1387,9 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
         return RuleDecision(BLOCK, "mkfs is blocked")
     if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
         return RuleDecision(BLOCK, "dd writing to a device is blocked")
+    flags = LITERAL_COMMANDS.get(runs[0][0], ({},))[0] if runs else {}
     for token in tokens:
-        if _touches_sensitive(policy, token, cwd):
+        if _touches_sensitive(policy, token, cwd, known=token in flags):
             return RuleDecision(BLOCK, f"command touches sensitive path {token}")
     nested = None
     for script in dict.fromkeys(scripts):   # each once
@@ -1347,43 +1440,41 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
                                      "confirmation required")
     segments, redirs, links = _segmentize(tokens)
     if policy.block_sudo:
-        # A command run, or any word (or its last name), but the path operands
-        # of a table command, which only reads them.
+        # Each of them as a command run; sudo also as any word (or its last
+        # name), but in the path operands of a table command, which only reads them.
         named: set = set()
         for seg in segments:
             runs = [run for run in _runs(seg, depth)[0] if run]
             named |= {os.path.basename(run[0]) for run in runs}
             first = runs[0][0] if runs else ""
-            if LITERAL_COMMANDS.get(first, (None, ""))[1] != "paths":
-                named |= set(seg) | {os.path.basename(t) for t in seg}
+            if "sudo" in {os.path.basename(t) for t in seg} and LITERAL_COMMANDS.get(first, (None, ""))[1] != "paths":
+                named.add("sudo")
         for name in _SUDO:
             if name in named:
                 return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
-    # A download reaching a command that takes code: earlier in its pipeline,
-    # or in a substitution or script of its own words.
+    # A download reaching where a command takes code: from earlier in a
+    # pipeline, or through a substitution in that place of its words.
     pipelines: dict = {}
-    for seg, (group, place) in zip(segments, links):
-        pipelines.setdefault(group, []).append((place, seg))
+    for index, (seg, (group, place, feed)) in enumerate(zip(segments, links)):
+        pipelines.setdefault(group, []).append((index, place, feed, seg))
     for members in pipelines.values():
-        taking, inline, fetching = [], [], []
-        for place, seg in members:
+        taking, fetching = [], []
+        for index, place, feed, seg in members:
             own = [[os.path.basename(run[0])] + run[1:] for run in _runs(seg, depth)[0] if run]
-            every = _commands(seg, depth)
-            codes = any(_code_source(run[0], run[1:]) == "inline" for run in own)
-            takes = any(_takes_code(run) for run in own)
-            if codes:
-                inline.append(place)   # a substitution in its words is in its code
-            if takes:
-                taking.append(place)
-            if (codes or takes) and any("$(" in t or "`" in t for t in seg) and any(
-                    run[0] in _DOWNLOADERS for run in every[len(own):]):
+            if any(_takes_code(run) for run in own):
+                taking.append((index, place))
+            for run in own:   # a quoted substitution in a word it runs as code
+                code = _code_words(run[0], run[1:])[0]
+                if any(("$(" in run[1 + k] or "`" in run[1 + k]) and _downloads(run[1 + k], depth) for k in code):
+                    return RuleDecision(BLOCK, "running a remote download as code is blocked")
+            if any(run[0] in _DOWNLOADERS for run in _commands(seg, depth)):
+                fetching.append((place, feed))
+        for place, feed in fetching:
+            into = feed[0] if feed else None
+            if any(place < later and index != into for index, later in taking):
                 return RuleDecision(BLOCK, "running a remote download as code is blocked")
-            if any(run[0] in _DOWNLOADERS for run in every):
-                fetching.append(place)
-        if taking and fetching and min(fetching) < max(taking):
-            return RuleDecision(BLOCK, "running a remote download as code is blocked")
-        if any(d % 1 and d < t for d in fetching for t in inline):   # d from a substitution
-            return RuleDecision(BLOCK, "running a remote download as code is blocked")
+            if feed and feed[1] != ">" and _feeds_code(segments[into], feed[1], depth):
+                return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
             continue   # none, or another file descriptor (2>&1)
@@ -1494,12 +1585,14 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
     a place code runs from, a system or a sensitive path, by where it leads
     too, or a directory above one (what lands in it by name can be one);
     or whose last name would be one in the working directory (a download
-    there keeps its name). A relative word without a working directory the
+    there keeps its name); or one of _SUDO, by name or absolute path. A relative word without a working directory the
     guard can follow counts."""
     seen = set()
     for word in words:
         if word.startswith("-") and not word.startswith("--") and len(word) > _MAX_CLUSTER:
             return word   # too long to read every value it may carry
+        if os.path.basename(word) in _SUDO and (word.startswith("/") or "/" not in word):
+            return word   # a program it may run
         for candidate in _candidates(word):
             if candidate in seen:
                 continue

@@ -116,8 +116,9 @@ and into `sh -c` (clustered options too: `bash -co errexit`), `eval`,
 inside a word) and a script a shell takes as its program from `<<<`, 8 levels
 deep at most (deeper is confirmed). Each of those scripts goes through every
 block rule. A download counts as run as code when it feeds a command that
-takes code, through a pipe (a group or loop in a pipeline included) or a
-substitution, not when it receives from one.
+takes code through a pipe (a group or loop in a pipeline included), or a
+substitution in the place a command takes code from (`python3 -c "$(curl …)"`,
+`bash <(curl …)`); not when it is data or receives from one.
 A command run through another, or a shell (whatever it reads its commands
 from, `.` and `source` included) or an interpreter handed code inline
 (`python3 -c`), is never allowed. A command the rules miss is still never
@@ -197,7 +198,7 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | `device.health` | allow |
 | A literal command line from the table (`ls -la`, `df -h`, `cat notes.txt`, `head -n 5 log.txt`, `systemctl status musegadget`, `mount` with no arguments, …) on existing, non-sensitive paths | allow |
 | `file.read` on a non-sensitive path; a single `file.write` inside the account home, outside its hidden files, that neither leaves an executable file nor changes a Python virtual environment's own files | allow |
-| `sudo`, `doas`, `pkexec` or `run0` in `system.run` | block |
+| `sudo`, `doas`, `pkexec` or `run0` run in `system.run` (`sudo` as any word) | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt` / `kexec`, `init` or `telinit` `0`/`6`, `loginctl` or `systemctl` `reboot` / `poweroff` / `halt` / `kexec`, also through `env`, `nice`, `strace`, `sh -c`, ... | block |
 | A download run as code: `curl … \| sh`, `wget … \| python3`, `sh -c "$(curl …)"`, `bash <(curl …)`, also through `env`, `nice`, `sh -c`, ... | block |
 | Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, other tools' credentials (`~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.pgpass`, `~/.aws/`, `~/.config/gh/`, `~/.docker/config.json`, `~/.gnupg/`, `~/.config/gcloud/`, `~/.kube/`), and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
