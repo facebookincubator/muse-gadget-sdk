@@ -196,6 +196,12 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_own
 static bool boot_forget_owner(const char *why) {
     return owner_data_forget(why, true) && config_unpair();
 }
+/* A boot that left the last owner's unpair for later, which a setup finishes first (app.c, run by
+ * test_link_token_refusal.py): none here. */
+static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+static __attribute__((unused)) bool setup_unpair_keeping_network(const char *ssid) { (void)ssid; return true; }
+static __attribute__((unused)) void wifi_known_drop(void *list) { (void)list; }
+static __attribute__((unused)) bool forget_owner_live(bool keep_phone) { (void)keep_phone; return true; }
 /* A setup boot can't use as stored (app.c, behaviour run by test_link_token_refusal.py). */
 @UNUSABLE@
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */

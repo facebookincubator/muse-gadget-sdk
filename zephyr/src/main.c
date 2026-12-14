@@ -91,6 +91,11 @@ void mg_app_owner_forget(void)
 	mg_health_forget_crash();
 }
 
+void mg_app_crash_forget(void)
+{
+	mg_health_forget_crash();
+}
+
 int mg_app_usb_present(void)
 {
 #if defined(CONFIG_MG_POWER_OFF)
