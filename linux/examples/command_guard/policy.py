@@ -693,8 +693,8 @@ def _spelled(command: str) -> str:
     shell runs spelled ``$(...)`` (so the lexer splits it like one), and one
     inside single quotes, which the shell keeps as text, marked so no rule
     reads it as a substitution (``$(`` as ``$\x00(``, a backtick as
-    ``\x00``). A script handed on (sh -c, eval, ...) is read again from its
-    own text (_unspelled)."""
+    ``\x00``), as one escaped with a backslash. A script handed on (sh -c,
+    eval, ...) is read again from its own text (_unspelled)."""
     if _INERT in command:
         return command   # (a NUL in the line: every substitution counts)
     out, quote, tick, i = [], "", False, 0
@@ -704,7 +704,12 @@ def _spelled(command: str) -> str:
             quote = "" if ch == "'" else quote
             out.append(_INERT if ch == "`" else ch + _INERT if command.startswith(("$(", "<(", ">("), i) else ch)
         elif ch == "\\" and i + 1 < len(command):
-            out.append(command[i:i + 2])
+            if command.startswith("$(", i + 1):
+                out.append("\\$" + _INERT)   # an escaped substitution is text, as in single quotes
+            elif command[i + 1] == "`":
+                out.append(_INERT)
+            else:
+                out.append(command[i:i + 2])
             i += 1
         elif ch == "`":
             out.append(")" if tick else "$(")
@@ -816,9 +821,9 @@ def _segmentize(tokens: list) -> tuple:
         index = len(segments) - 1
         group = next((g for g in reversed(groups) if g[0] == "$"), None)
         into = group[3] if group is not None else None
-        depth = sum(g[0] == "$" for g in groups)
-        places.append(places[into] + group[4] * 0.5 ** (depth - 1) + min(index - group[1], 1023) * 0.5 ** (depth + 10)
-                      if into is not None else float(index))   # in order, within its half step
+        # A substitution's sub-commands: just before (or after, >(...)) the one they are in, in their order.
+        places.append(places[into][:-1] + (places[into][-1] + group[4], index - group[1])
+                      if into is not None else (index,))
         feeds.append((into, group[5]) if into is not None else None)
         if state["carry"] is not None:
             join((state["carry"], state["carry"]), (index, index))
@@ -1318,18 +1323,6 @@ def _shell_script(args: list):
 _MAX_CLUSTER = 64   # a longer option word isn't read for an attached path (permissive: confirmed)
 
 
-def _attached(word: str) -> list:
-    """The paths a word names whole: itself, the value after "=", and the
-    value attached to its first option letter (``-Cbuild/``: ``build/``,
-    not the tails _candidates also tries)."""
-    found = [word]
-    if "=" in word:
-        found.append(word.split("=", 1)[1])
-    if word.startswith("-") and not word.startswith("--") and len(word) > 2:
-        found.append(word[2:])
-    return found
-
-
 def _candidates(word: str) -> list:
     """The paths one word may name, for the block rules: the word, the value
     after "=" in it, and what follows the option letters of an option word
@@ -1536,6 +1529,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     # A download reaching where a command takes code: from earlier in a
     # pipeline, or through a substitution in that place of its words.
     pipelines: dict = {}
+    redirected = {index for op, target, index in redirs if op in ("<", "<<", "<<<", "<>")}   # its input a file
     for index, (seg, (group, place, feed)) in enumerate(zip(segments, links)):
         pipelines.setdefault(group, []).append((index, place, feed, seg))
     for members in pipelines.values():
@@ -1543,7 +1537,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         for index, place, feed, seg in members:
             raw = [run for run in _runs(seg, depth)[0] if run]
             own = [[os.path.basename(run[0])] + run[1:] for run in raw]
-            if any(_takes_code(run, depth) for run in own):
+            if index not in redirected and any(_takes_code(run, depth) for run in own):
                 taking.append((index, place))
             for run, named in zip(own, raw):   # a quoted substitution in a word it runs as code, or as the command
                 words = [named[0]] + [run[1 + k] for k in sorted(_code_words(run[0], run[1:])[0]) if k < len(run) - 1]
@@ -1675,7 +1669,6 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
             return word   # too long to read every value it may carry
         if os.path.basename(word) in _SUDO and (word.startswith("/") or "/" not in word):
             return word   # a program it may run
-        operands = _attached(word)   # the paths it names as a whole: a directory there holds what lands in it
         for candidate in _candidates(word):
             if candidate in seen:
                 continue
@@ -1685,7 +1678,7 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
             joined = policy.joined(candidate, cwd or policy.home)
             for path in (joined, _walk(joined)[0]):
                 if path and (policy.is_sensitive(path) or policy.is_system_write(path) or policy.loads_code(path)
-                             or (candidate in operands and policy.holds_protected(path))):
+                             or policy.holds_protected(path)):
                     return word
             name = os.path.basename(candidate.rstrip("/"))
             here = os.path.join(cwd or policy.home, name)
