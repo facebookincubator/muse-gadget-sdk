@@ -16,9 +16,12 @@
 
 Input is an async iterator of PCM16LE mono 24 kHz frames (up to 960 samples).
 Output implements write(pcm) and flush(), both nonblocking. Buffered outputs
-can return queued bytes from write() and discarded bytes from flush() for exact
-flush events; None assumes immediate playback. The WAV and optional sounddevice
-adapters are in voice_audio. No device commands are advertised.
+can return queued bytes from write(), which paces playback and holds the
+half-duplex mic gate until they have played, and discarded bytes from flush()
+for exact flush events; None assumes immediate playback. One that also says
+how much it can hold (queue_bytes, at least two frames) and how much it holds
+now (a queued_bytes property on its class) gets each chunk as soon as it fits. The WAV and optional
+sounddevice adapters are in voice_audio. No device commands are advertised.
 An optional on_event callback receives the reply's lifecycle, transcript and
 accepted audio as VoiceEvent values.
 """
@@ -112,6 +115,21 @@ def audio_from_event(event: dict) -> bytes | None:
 def pcm_rms(pcm: bytes) -> float:
     samples = struct.unpack("<" + "h" * (len(pcm) // 2), pcm)
     return math.sqrt(sum(value * value for value in samples) / len(samples)) if samples else 0
+
+
+def next_slot(slot: float, started: float, sent: float, duration: float) -> float:
+    """When the next frame is due, after the frame due at `slot`.
+
+    `started` is when it got the send lock, `sent` when the send finished. The
+    schedule holds while a frame starts within a quarter frame (10 ms) of its
+    slot and its send ends before the next slot, so the time each pass and
+    each send takes never adds up (on a slow CPU, sleeping a frame after each
+    one runs slower than real time). After a longer wait, such as a gate, a
+    hold, the send lock or a slow source, it restarts from `sent`, so frames
+    never bunch up to catch up.
+    """
+    on_time = started - slot <= FRAME_SECONDS / 4 and sent - slot <= duration
+    return (slot if on_time else sent) + duration
 
 
 class _InputGated(Exception):
@@ -279,6 +297,10 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._next_write = self._output_until = 0.0
+        self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
+        self._audible_queued = 0  # audible bytes still queued in a declared output
+        self._audible_seen = 0.0  # when _audible_queued was last observed
+        self._quiet_since_audible = 0  # bytes written to it after its last audible write
         self._activity = time.monotonic()
         self._used = False
 
@@ -286,9 +308,12 @@ class VoiceCall:
         """Run until remote stop/EOF, idle/overall deadline, or cancellation.
 
         WAV input pauses while gated; a live input discards gated capture rather
-        than replaying stale microphone samples. EOF keeps a paced quiet-microphone
-        stream alive for provider endpointing until the call ends, without a
-        manual commit. Quiet PCM never counts as activity. Returns the termination reason.
+        than replaying stale microphone samples. A live input must arrive in real
+        time: it is sent as it arrives, not paced, unless it reports
+        `backlog_bytes` (the wake word listener), which catches up on a clock.
+        EOF keeps a paced quiet-microphone stream alive for provider endpointing
+        until the call ends, without a manual commit. Quiet PCM never counts as
+        activity. Returns the termination reason.
         """
         if self._used:
             raise ValueError("a VoiceCall can only run once")
@@ -405,18 +430,23 @@ class VoiceCall:
         await self._event(END_CALL_STOP_OFFER)
         await self._stream.wait_response()
 
-    async def _event(self, event: dict) -> None:
+    async def _event(self, event: dict) -> float | None:
+        """Send one event. For microphone input, returns when it got the send lock."""
         data = json.dumps(event, separators=(",", ":")).encode() + b"\n"
         epoch = self._mic_epoch
+        admitted = None
 
         def input_admissible():
+            nonlocal admitted
             if self._gated() or epoch != self._mic_epoch:
                 raise _InputGated
+            admitted = time.monotonic()  # under the send lock, before encryption
 
         check = input_admissible if event["type"] in (
             "input_audio_buffer.append", "input_audio_buffer.commit",
         ) else None
         await self._stream.send_body(data, check=check)
+        return admitted
 
     def _confirm(self, event: dict) -> None:
         if self.ready.is_set() or event.get("call_id") != self.call_id:
@@ -754,10 +784,24 @@ class VoiceCall:
         deadline = (max(time.monotonic(), self._output_until)
                     + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS)
         # Until the output has played it all, quiet frames too (the microphone gate waits only for
-        # audible ones).
-        while ((self._playback or time.monotonic() < max(self._playing_until, self._output_until))
-               and time.monotonic() < deadline):
+        # audible ones), and while one that declares its room still holds any: a device that
+        # starts late hasn't begun what playback wrote at once.
+        while True:
+            self._observe_audible()
+            now = time.monotonic()
+            if (now >= deadline or not (
+                    self._playback or now < max(self._playing_until, self._output_until)
+                    or self._output_holds())):
+                break
             await asyncio.sleep(FRAME_SECONDS)
+
+    def _output_holds(self) -> bool:
+        if self._output_room() is None:
+            return False
+        try:
+            return int(self._output.queued_bytes) > 0
+        except Exception:
+            return False
 
     async def barge_in(self) -> None:
         """Fence interrupted audio until a new caller turn; cancel agent work best-effort."""
@@ -792,13 +836,16 @@ class VoiceCall:
         self._playback.clear()
         self._playback_bytes = 0
         self._audible_frames = 0
+        self._audible_queued = 0
+        self._audible_seen = 0.0
+        self._quiet_since_audible = 0
         self._received_audio = False
         self._playing_until = self._output_until = 0
         error = None
         try:
             discarded = self._output.flush()
             if self._on_event is not None:
-                self._trim_output(discarded if isinstance(discarded, Integral)
+                self._trim_output(int(discarded) if isinstance(discarded, Integral)
                                   and not isinstance(discarded, bool) else 0)
                 queued = [response_id for _, response_id in self._pending_output] + queued
             self._pending_output.clear()
@@ -825,8 +872,30 @@ class VoiceCall:
         self._pending_output = kept
 
     def _gated(self) -> bool:
-        return self._remote_ended or self.held or (self.half_duplex and
-                             (self._audible_frames > 0 or time.monotonic() < self._playing_until))
+        return self._remote_ended or self.held or (self.half_duplex and (
+            self._audible_frames > 0 or self._audible_queued > 0
+            or time.monotonic() < self._playing_until))
+
+    def _read_queued(self) -> int:
+        try:
+            return max(0, int(self._output.queued_bytes))
+        except Exception:
+            return 0
+
+    def _observe_audible(self) -> None:
+        if not self._audible_queued:
+            return
+        now = time.monotonic()
+        audible = self._read_queued() - self._quiet_since_audible
+        if audible > 0:
+            self._audible_queued = audible
+            self._audible_seen = now
+            return
+        # Audible bytes left since _audible_seen; they could play at most that long past it.
+        finished = max(now, self._audible_seen + self._audible_queued / (SAMPLE_RATE * 2))
+        self._playing_until = max(self._playing_until, finished + SETTLE_SECONDS)
+        self._audible_queued = 0
+        self._audible_seen = 0.0
 
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
@@ -834,6 +903,9 @@ class VoiceCall:
         await self.ready.wait()
         last_speech = 0.0
         next_send = time.monotonic()
+        # Live capture arrives in real time, so it isn't paced, as in video
+        # calls: a backlog buffered during a stall goes out back to back.
+        live = realtime and not hasattr(source, "backlog_bytes")
         frames = source.__aiter__()
         eof = False
         while True:
@@ -865,7 +937,10 @@ class VoiceCall:
                 # Provider VAD owns turn boundaries. A manual commit can assign
                 # the final transcript to a different item than speech_started.
                 pcm = b"\0" * len(pcm)
-            await asyncio.sleep(max(0, next_send - now))
+            if eof or not live:
+                await asyncio.sleep(max(0, next_send - time.monotonic()))
+            else:
+                await asyncio.sleep(0)  # still yield once per frame
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
@@ -876,9 +951,9 @@ class VoiceCall:
                 while self._gated():
                     await asyncio.sleep(FRAME_SECONDS)
             try:
-                await self._event({"type": "input_audio_buffer.append",
-                                   "audio": base64.b64encode(pcm).decode("ascii"),
-                                   "send_timestamp_ms": int(time.time() * 1000)})
+                started = await self._event({"type": "input_audio_buffer.append",
+                                             "audio": base64.b64encode(pcm).decode("ascii"),
+                                             "send_timestamp_ms": int(time.time() * 1000)})
             except _InputGated:
                 continue  # Never replay a frame invalidated while it waited for the wire.
             if self._quiet_left is not None and (eof or position >= self._speech_after_bytes):
@@ -886,7 +961,13 @@ class VoiceCall:
             duration = len(pcm) / (SAMPLE_RATE * 2)
             queued = getattr(source, "backlog_bytes", None)
             if queued is None:
-                next_send = time.monotonic() + duration
+                sent = time.monotonic()
+                if live and not eof:
+                    # Live capture isn't paced; quiet frames after it start
+                    # one frame after its last send.
+                    next_send = sent + duration
+                else:
+                    next_send = next_slot(next_send, started, sent, duration)
             else:
                 # Queued capture (pre-roll and audio from before the call was
                 # ready) catches up instead of arriving later and later: pace
@@ -896,18 +977,51 @@ class VoiceCall:
                 step = duration / CATCH_UP_RATE if queued > FRAME_BYTES else duration
                 next_send = max(next_send + step, time.monotonic() - duration)
 
+    def _output_room(self) -> int | None:
+        """What the output says it can hold, if it also says what it holds now: None otherwise,
+        or under two frames (too little to keep fed by fits alone)."""
+        try:
+            room = getattr(self._output, "queue_bytes", None)
+        except Exception:
+            return None
+        if (not isinstance(room, Integral) or isinstance(room, bool) or room < 2 * FRAME_BYTES
+                or not hasattr(type(self._output), "queued_bytes")):
+            return None
+        return int(room)
+
     async def _play(self) -> None:
         while True:
+            self._observe_audible()
             if not self._playback:
                 self._next_write = 0.0   # the next write starts the clock again
-                await asyncio.sleep(0.01)
+                self._room_waited = 0.0
+                await asyncio.sleep(0.005 if 0 < self._audible_queued <= 2 * FRAME_BYTES else 0.01)
                 continue
             pcm, audible, response_id = self._playback[0]
+            room = self._output_room()
+            if room is not None:
+                # It gets each chunk as soon as it fits, so it stays full: a pass that runs late
+                # (a slow single core) or a device that pulls in bursts never runs it dry. One
+                # that hasn't made room while playback waited the time all it can hold takes to
+                # play, plus a frame, has stalled: the write goes anyway, and fails as it would
+                # have. Only the waits playback asked for count, so a freeze of the whole board is
+                # one wait, and a loop that wakes late every time can't keep a dead device alive.
+                queued = int(self._output.queued_bytes)
+                stalled = self._room_waited > room / (SAMPLE_RATE * 2) + FRAME_SECONDS
+                if queued + len(pcm) > room and not stalled:
+                    short = (queued + len(pcm) - room) / (SAMPLE_RATE * 2)
+                    step = min(max(short, FRAME_SECONDS / 4), FRAME_SECONDS)
+                    self._room_waited += step
+                    await asyncio.sleep(step)
+                    continue
+            self._room_waited = 0.0
             pending = self._output.write(pcm)
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
             self._audible_frames -= int(audible)
             reported = isinstance(pending, Integral) and not isinstance(pending, bool)
+            if reported:
+                pending = int(pending)  # an unsigned count (NumPy's) would wrap below zero
             if self._on_event is not None and reported:
                 self._pending_output.append((len(pcm), response_id))
                 self._trim_output(pending)
@@ -920,7 +1034,17 @@ class VoiceCall:
             if audible:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
-            if reported:
+                self._quiet_since_audible = 0
+                self._audible_seen = now
+                if room is not None:
+                    self._audible_queued = max(0, pending) if reported else self._read_queued()
+                else:
+                    self._audible_queued = 0
+            else:
+                self._quiet_since_audible += len(pcm)
+            if room is not None:
+                self._next_write = now   # the next chunk goes once it fits
+            elif reported:
                 # One that queues gets each chunk a chunk's time after the last, as before: never
                 # more than it plays. When it finishes is what it says it holds.
                 self._next_write = now + duration
@@ -938,8 +1062,10 @@ class VoiceCall:
                 return
             if not self.ready.is_set() and now >= self._ready_deadline:
                 raise asyncio.TimeoutError("voice readiness timed out")
+            # Audible audio still queued in the output counts as activity until it has played.
             if (self.ready.is_set() and not self._active_turns
-                    and now - self._activity >= self.idle_timeout):
+                    and now - max(self._activity, self._playing_until - SETTLE_SECONDS)
+                    >= self.idle_timeout):
                 self.reason = "idle_timeout"
                 return
             if self._quiet_left is not None and self._quiet_left <= 0:
