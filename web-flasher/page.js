@@ -314,12 +314,18 @@ window.addEventListener("beforeunload", (e) => {
   if (busy) e.preventDefault();
 });
 
+// The installer dialog's module didn't load: Connect & install stays off, and a note says why.
+let dialogFailed = false;
 if (pacing) {
   let lastLogged = "";
   // The install dialog's module, loaded with the page: an open page never needs it from
   // the site again (a later deploy or rollback may have removed it), and the button opens
   // the port before it loads the dialog, which is what closes the port.
-  import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch(() => {});
+  import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch((e) => {
+    log.add("install", `installer dialog failed to load (${e?.message ?? e})`);
+    dialogFailed = true;
+    renderControls();
+  });
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
     getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
@@ -545,6 +551,8 @@ const renderSettings = () => {
   const holding = Boolean(settings || settingsClosing);
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
   $("install-activate").disabled = holding || tokenSending || !minFlashBytes || !customElements.get("ewt-install-dialog");
+  const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
+  if (dialogNote) dialogNote.hidden = !dialogFailed || Boolean(customElements.get("ewt-install-dialog"));
   $("send-token").disabled = !pacing || holding || tokenSending;
   // Check version opens a port too, and while a version read holds one
   // the installer and the token step wait as well.
