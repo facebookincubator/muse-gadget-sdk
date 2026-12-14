@@ -1492,6 +1492,13 @@ static void turn_begin(uint32_t gen)
         return;
     }
     if (VOICE_NOTE) {
+        char node[MUSE_NOTE_HEAD_MAX];
+        if (!muse_chat_node_field(node, sizeof(node), muse_chat_node_id())) {
+            /* No node to name: nothing went out, so the turn fails and the connection (and a question waiting for
+             * its answer) stays. */
+            turn_fail("CAN'T REACH MUSE");
+            return;
+        }
         if (!open_note()) {
             disconnect("chat open failed");
             turn_fail("CAN'T REACH MUSE");
@@ -1712,10 +1719,19 @@ static bool record_note(void)
 static void send_chat(const char *text, const char *modality, bool spoken, cJSON *provided = nullptr)
 {
     s_turn.chat_posted = true;
-    cJSON *body = provided ? provided : cJSON_CreateObject();
-    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h). */
+    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h); none (""): no turn goes. */
     const char *node = muse_chat_node_id();
-    cJSON_AddStringToObject(body, "node_id", node ? node : "");
+    if (!node || !node[0]) {
+        cJSON_Delete(provided);
+        if (s_option_sending) {   // never sent: the answer can be given again
+            muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, "Muse isn't reachable yet. Try again.");
+            s_option_sending = false;
+        }
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    cJSON *body = provided ? provided : cJSON_CreateObject();
+    cJSON_AddStringToObject(body, "node_id", node);
     if (!provided) {
         cJSON_AddStringToObject(body, "message", text);
         cJSON_AddStringToObject(body, "output_modality", modality);
