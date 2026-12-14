@@ -282,7 +282,8 @@ class Policy:
         if any(_loads_by_name(*reversed(form.rsplit("/", 2)[-2:])) for form in forms):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
-        if any(form.startswith(home) and "bin" in form[len(home):].split("/")[:2] for form in forms for home in homes):
+        if any(form.startswith(home) and _in_bin(form, form[len(home):].split("/"))
+               for form in forms for home in homes):
             return True
         return _under(forms, _prefix_forms(self._code_prefixes()))
 
@@ -332,6 +333,13 @@ class Policy:
                     for name, pat in zip(want, parts)):
                 return True
         return False
+
+
+def _in_bin(path: str, parts: list) -> bool:
+    """Whether ``path`` (``parts`` below the home) is in or is a home bin
+    directory, up to two levels down (~/bin, ~/go/bin): a directory named
+    bin, not a file of that name."""
+    return any(part == "bin" and (k < len(parts) - 1 or os.path.isdir(path)) for k, part in enumerate(parts[:2]))
 
 
 def _holds_by_name(directory: str) -> bool:
@@ -809,6 +817,7 @@ def _segmentize(tokens: list) -> tuple:
     pipes: list = []       # ((first, last) writing, (first, last) reading)
     feeds: list = []       # per sub-command in a substitution: (its command, kind "$"/"<"/">", word there, order)
     pending: list = []     # substitutions closed in the words being read: (their sub-commands, kind, word)
+    waiting: list = []     # the redirections of the command being read: (operator, target)
     # Open groups: [kind, first sub-command, pipe before it, words and pending before it, spelling, word, the
     # sub-commands directly in it (a substitution's)].
     groups: list = []
@@ -822,7 +831,9 @@ def _segmentize(tokens: list) -> tuple:
         state["last"] = span
 
     def close():
-        nonlocal current, pending
+        nonlocal current, pending, waiting
+        redirs.extend((op, target, len(segments)) for op, target in waiting)   # its own, whatever closed before
+        waiting = []
         if not current:
             return
         segments.append(current)
@@ -846,29 +857,30 @@ def _segmentize(tokens: list) -> tuple:
     i = 0
     previous = None
     redirected = ""   # "<" or ">" before a process substitution: its command's input or output
+    target = ""       # a redirection's target is a $(...): "i" (a here-string: its input), else "n" (a name)
     while i < len(tokens):
         tok = tokens[i]
-        substitutes = tok in ("<(", ">(") or (tok == "(" and bool(current) and current[-1].endswith("$"))
-        spelling = tok[0] if tok in ("<(", ">(") else "$"
+        substitutes = (tok in ("<(", ">(") or bool(target and tok == "(")
+                       or (tok == "(" and bool(current) and current[-1].endswith("$")))
+        spelling = tok[0] if tok in ("<(", ">(") else target or "$"
         if spelling == "<" and redirected == "<":
             spelling = "i"   # its command's input, not a file among its words
-        redirected = ""
+        redirected = target = ""
         if tok in ("<(", ">("):
             tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
             # An operator spelling not listed above (">|", "&>>", "<>", "|&",
             # ";;" ...): a redirection if it has < or >, else a separator.
             if "<" in tok or ">" in tok:
-                redirs.append((">" if ">" in tok else "<",
-                               tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
+                waiting.append((">" if ">" in tok else "<", tokens[i + 1] if i + 1 < len(tokens) else ""))
                 i += 2
                 continue
             tok = "|" if "|" in tok else ";"
         if tok == "(" and substitutes:   # the command's words wait for it
             words = current + ([_PROCESS_FILE] if spelling == "<" else [])
-            groups.append(["$", len(segments), state["left"], (words, pending), spelling, len(words) - 1, []])
+            groups.append(["$", len(segments), state["left"], (words, pending, waiting), spelling, len(words) - 1, []])
             inside.append(groups[-1])
-            current, pending = [], []
+            current, pending, waiting = [], [], []
             state["left"] = None
             previous = tok
             i += 1
@@ -885,7 +897,7 @@ def _segmentize(tokens: list) -> tuple:
                 group = groups.pop() if groups and groups[-1][0] in ("$", "(") else None
                 if group is not None and group[0] == "$":
                     inside.pop()
-                    current, pending = group[3]
+                    current, pending, waiting = group[3]
                     if group[6]:
                         pending = pending + [(group[6], group[4], group[5])]
                     state["left"] = group[2]
@@ -904,11 +916,13 @@ def _segmentize(tokens: list) -> tuple:
                 previous = redirected = tok   # from or to a process substitution: read as one
                 i += 1
                 continue
-            redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
+            waiting.append((tok, tokens[i + 1] if i + 1 < len(tokens) else ""))
+            if tokens[i + 1:i + 2] and tokens[i + 1].endswith("$") and tokens[i + 2:i + 3] == ["("]:
+                target = "i" if tok == "<<<" else "n"   # its target a substitution
             previous = tok
             i += 2
             continue
-        if not current and tok in _OPENERS:
+        if tok in _OPENERS and all(word in _RESERVED for word in current):   # (then while ..., do if ...)
             groups.append([tok, len(segments), state["left"], None, "", 0, None])
             state["left"] = None
         elif not current and tok in _CLOSERS:
@@ -922,7 +936,7 @@ def _segmentize(tokens: list) -> tuple:
             groups.pop()
         groups.pop()
         close()
-        current, pending = group[3]
+        current, pending, waiting = group[3]
         if group[6]:
             pending = pending + [(group[6], group[4], group[5])]
     close()
@@ -1225,17 +1239,18 @@ def _code_words(name: str, args: list) -> tuple:
 
 def _reached(index: int, pipes: list, feeds: list) -> list:
     """Where sub-command ``index``'s output goes, directly or on: each
-    ``(sub-command, how)``, ``how`` None for its input (a pipe, a process
-    substitution it reads), else ``(kind, word)`` for a substitution in its
-    words (_segmentize). Bounded by the decision's work."""
+    ``(sub-command, how)``, ``how`` None for its input by a pipe, "input"
+    for a substitution it reads as its input (``< <(...)``, ``<<< $(...)``),
+    else ``(kind, word)`` for a substitution in its words (_segmentize).
+    Bounded by the decision's work."""
     found, seen, todo = [], set(), [index]
     while todo and _spend():
         k = todo.pop()
         nexts = [(t, None) for (first, last), (start, end) in pipes if first <= k <= last
                  for t in range(start, end + 1)]
-        if feeds[k] is not None and feeds[k][1] != ">":   # into the command it is in
+        if feeds[k] is not None and feeds[k][1] not in (">", "n"):   # into the command it is in
             into, kind, word = feeds[k]
-            nexts.append((into, None if kind == "i" else (kind, word)))
+            nexts.append((into, "input" if kind == "i" else (kind, word)))
         nexts += [(t, None) for t, feed in enumerate(feeds)
                   if feed is not None and feed[0] == k and feed[1] == ">"]   # a >(...) in its words reads it
         for target, how in nexts:
@@ -1587,8 +1602,8 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         if not any(run[0] in _DOWNLOADERS for run in _commands(seg, depth)):
             continue
         for target, how in _reached(index, pipes, feeds):
-            if how is None:   # its input
-                if target not in redirected and any(
+            if how is None or how == "input":   # its input (by a pipe, unless a file replaces it)
+                if (how == "input" or target not in redirected) and any(
                         _takes_code([os.path.basename(run[0])] + run[1:], depth)
                         for run in _runs(segments[target], depth)[0] if run):
                     return RuleDecision(BLOCK, "running a remote download as code is blocked")
@@ -1884,7 +1899,7 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
         if policy.in_hidden(path) or policy.in_hidden(entry):
             return RuleDecision(CONFIRM, f"{raw} is a hidden file of the home, where programs keep their "
                                          "startup, settings and hooks; confirmation required")
-        runs = _runs_later(policy, entry)
+        runs = _runs_later(policy, entry) or (_runs_later(policy, path) if path != entry else "")
         if runs:
             return RuleDecision(CONFIRM, f"{raw} {runs}; confirmation required")
         return RuleDecision(ALLOW, "single file write inside the account home")
