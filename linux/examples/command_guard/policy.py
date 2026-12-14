@@ -136,18 +136,25 @@ _SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, s
 _CODE_STEMS = ("sitecustomize", "usercustomize")
 
 
-def _loads_by_name(name: str) -> bool:
-    """Whether a file named ``name`` is code by its name: a desktop
-    launcher or a module Python imports when it starts."""
-    return name.endswith(".desktop") or _imports_at_start(name)
+def _loads_by_name(name: str, directory: str = "") -> bool:
+    """Whether a file named ``name`` (in a directory of that name) is code
+    by its name: a desktop launcher or a module Python imports when it starts."""
+    return name.endswith(".desktop") or _imports_at_start(name, directory)
 
 
-def _imports_at_start(name: str) -> bool:
+_PYC_TAG = re.compile(r"[a-z]+-?[0-9]+(\.opt-[0-9]+)?\.pyc")             # cpython-39.pyc, .opt-1.pyc
+_EXTENSION_TAG = re.compile(r"(cpython-[0-9]+[a-z]*-[A-Za-z0-9_-]+|abi3)\.so")   # cpython-311-x86_64-linux-gnu.so
+
+
+def _imports_at_start(name: str, directory: str = "") -> bool:
     """Whether ``name`` is a module Python imports when it starts: a
-    _CODE_STEMS package, source, bytecode (tagged too, as __pycache__ keeps
-    it) or extension module."""
+    _CODE_STEMS package, source, bytecode (tagged, in __pycache__) or
+    extension module."""
     stem, _, suffix = name.partition(".")
-    return stem in _CODE_STEMS and (suffix in ("", "py", "pyc", "so") or suffix.endswith((".pyc", ".so")))
+    if stem not in _CODE_STEMS:
+        return False
+    return (suffix in ("", "py", "pyc", "so") or bool(_EXTENSION_TAG.fullmatch(suffix))
+            or (directory == "__pycache__" and bool(_PYC_TAG.fullmatch(suffix))))
 
 
 def worse(a: str, b: str) -> str:
@@ -272,7 +279,7 @@ class Policy:
         forms = _forms(entry, follow_last=False)
         if any(name in _SITE_DIRS or name in _CODE_STEMS for form in forms for name in form.split("/")):
             return True
-        if any(_loads_by_name(form.rsplit("/", 1)[-1]) for form in forms):
+        if any(_loads_by_name(*reversed(form.rsplit("/", 2)[-2:])) for form in forms):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
         if any(form.startswith(home) and "bin" in form[len(home):].split("/")[:2] for form in forms for home in homes):
@@ -338,7 +345,8 @@ def _holds_by_name(directory: str) -> bool:
         return False
     except OSError:
         return os.path.isdir(directory)
-    return len(names) > _MAX_LISTED or any(_loads_by_name(name) or name in _SITE_DIRS for name in names)
+    here = os.path.basename(directory.rstrip("/"))
+    return len(names) > _MAX_LISTED or any(_loads_by_name(name, here) or name in _SITE_DIRS for name in names)
 
 
 _MAX_LISTED = 256
@@ -777,24 +785,32 @@ _OPENERS = ("while", "until", "for", "if", "case", "select", "{")   # compound c
 _CLOSERS = ("done", "fi", "esac", "}")                               # their closing word
 
 
+_PROCESS_FILE = "/dev/fd/63"   # the word a process substitution is in its command's words
+
+
 def _segmentize(tokens: list) -> tuple:
     """Split tokens into sub-command word lists, redirections (each with
-    the index of its sub-command), and for each sub-command its pipeline
-    and its place in it: sub-commands that feed one another (by ``|``, a
-    newline after one included, a group or compound command in a pipeline,
-    or a substitution: ``$(...)`` and ``<(...)`` feed the command they are
-    in, ``>(...)`` reads from it) share a pipeline number, and a feeding one
-    has a lower place than the one it feeds. Operators are consumed, not kept as
-    words."""
+    the index of its sub-command), and for each sub-command its pipeline,
+    its place in it, and the substitution it is in. Sub-commands that feed
+    one another (by ``|``, a newline after one included, a group or compound
+    command in a pipeline, or a substitution: ``$(...)`` and ``<(...)`` feed
+    the command they are in, ``>(...)`` reads from it) share a pipeline
+    number, and a feeding one has a lower place than the one it feeds. A
+    command's words go on after a substitution in them (``echo $(date) x``
+    is one command); a process substitution is a file name in them
+    (_PROCESS_FILE). Operators are consumed, not kept as words."""
     tokens = _operators(tokens)
     segments: list = []
     redirs: list = []
     current: list = []
     parent: list = []      # union-find over sub-commands
-    places: list = []
-    groups: list = []      # open: [kind, first sub-command, pipe before it, sub-command it is in, side, spelling]
-    feeds: list = []       # for each sub-command in a substitution: (the sub-command it is in, "$" or "<" or ">")
-    state = {"left": None, "last": None, "carry": None, "closing": False}
+    feeds: list = []       # per sub-command in a substitution: (its command, kind "$"/"<"/">", word there, order)
+    pending: list = []     # substitutions closed in the words being read: (their sub-commands, kind, word)
+    # Open groups: [kind, first sub-command, pipe before it, words and pending before it, spelling, word, the
+    # sub-commands directly in it (a substitution's)].
+    groups: list = []
+    inside: list = []      # the open substitutions, innermost last
+    state = {"left": None, "last": None, "closing": False}
 
     def find(k):
         while parent[k] != k:
@@ -813,25 +829,23 @@ def _segmentize(tokens: list) -> tuple:
         state["last"] = span
 
     def close():
-        nonlocal current
+        nonlocal current, pending
         if not current:
             return
         segments.append(current)
         parent.append(len(parent))
+        feeds.append(None)
         index = len(segments) - 1
-        group = next((g for g in reversed(groups) if g[0] == "$"), None)
-        into = group[3] if group is not None else None
-        # A substitution's sub-commands: just before (or after, >(...)) the one they are in, in their order.
-        places.append(places[into][:-1] + (places[into][-1] + group[4], index - group[1])
-                      if into is not None else (index,))
-        feeds.append((into, group[5]) if into is not None else None)
-        if state["carry"] is not None:
-            join((state["carry"], state["carry"]), (index, index))
-            state["carry"] = None
-        current = []
+        if inside:
+            inside[-1][6].append(index)
+        for direct, kind, word in pending:   # the substitutions in its words, now it has an index
+            for order, k in enumerate(direct):
+                feeds[k] = (index, kind, word, order)
+                parent[find(k)] = find(index)   # (deeper ones are joined with theirs already)
+        current, pending = [], []
         if state["closing"] and groups and groups[-1][0] in _OPENERS:
             state["closing"] = False
-            kind, first, left, _, _, _ = groups.pop()
+            first, left = groups.pop()[1:3]
             state["left"] = left
             finished((first, index))
         else:
@@ -843,7 +857,6 @@ def _segmentize(tokens: list) -> tuple:
     while i < len(tokens):
         tok = tokens[i]
         substitutes = tok in ("<(", ">(") or (tok == "(" and bool(current) and current[-1].endswith("$"))
-        side = 0.5 if tok == ">(" else -0.5   # >(...) reads what its command writes; the others feed it
         spelling = tok[0] if tok in ("<(", ">(") else "$"
         if tok in ("<(", ">("):
             tok = "("
@@ -856,32 +869,38 @@ def _segmentize(tokens: list) -> tuple:
                 i += 2
                 continue
             tok = "|" if "|" in tok else ";"
+        if tok == "(" and substitutes:   # the command's words wait for it
+            words = current + ([] if spelling == "$" else [_PROCESS_FILE])
+            groups.append(["$", len(segments), state["left"], (words, pending), spelling, len(words) - 1, []])
+            inside.append(groups[-1])
+            current, pending = [], []
+            state["left"] = None
+            previous = tok
+            i += 1
+            continue
         if tok in _SEPARATORS:
             if tok == ";" and previous == "|":
                 i += 1   # a pipe continues on the next line
                 continue
-            carry, before = state["carry"], len(segments)
             close()
             if tok == "(":
-                into = len(segments) - 1 if len(segments) > before else carry   # the command it is in
-                into = into if substitutes else None
-                left = None if substitutes else state["left"]
-                groups.append(["$" if substitutes else "(", len(segments), left, into, side, spelling])
-                if not substitutes:
-                    state["left"] = None
+                groups.append(["(", len(segments), state["left"], None, "", 0, None])
+                state["left"] = None
             elif tok == ")":
                 group = groups.pop() if groups and groups[-1][0] in ("$", "(") else None
                 if group is not None and group[0] == "$":
-                    if group[3] is not None and group[1] < len(segments):
-                        join((group[3], group[3]), (group[1], len(segments) - 1))
-                    state["carry"] = group[3]   # the command goes on after it
+                    inside.pop()
+                    current, pending = group[3]
+                    if group[6]:
+                        pending = pending + [(group[6], group[4], group[5])]
+                    state["left"] = group[2]
                 elif group is not None:
                     state["left"] = group[2]
                     finished((group[1], len(segments) - 1))
             elif tok == "|":
                 state["left"] = state["last"]
             else:
-                state["left"] = state["carry"] = None
+                state["left"] = None
             previous = tok
             i += 1
             continue
@@ -895,14 +914,33 @@ def _segmentize(tokens: list) -> tuple:
             i += 2
             continue
         if not current and tok in _OPENERS:
-            groups.append([tok, len(segments), state["left"], None, 0, ""])
+            groups.append([tok, len(segments), state["left"], None, "", 0, None])
             state["left"] = None
         elif not current and tok in _CLOSERS:
             state["closing"] = True
         current.append(tok)
         previous = tok
         i += 1
+    while inside:   # an unclosed substitution: its command's words go on
+        group = inside.pop()
+        while groups and groups[-1] is not group:
+            groups.pop()
+        groups.pop()
+        close()
+        current, pending = group[3]
+        if group[6]:
+            pending = pending + [(group[6], group[4], group[5])]
     close()
+    # Places: a substitution's sub-commands just before (after, for >(...)) their command, in their order.
+    places: list = [None] * len(segments)
+    for k in range(len(segments) - 1, -1, -1):   # a command closes after the substitutions in it
+        if feeds[k] is None:
+            places[k] = (k,)
+        elif len(places[feeds[k][0]]) > _MAX_NESTING * 2:
+            places[k] = places[feeds[k][0]]   # deeper: beside its command, feeding nothing it runs
+        else:
+            into, kind, _, order = feeds[k]
+            places[k] = places[into][:-1] + (places[into][-1] + (0.5 if kind == ">" else -0.5), order)
     return segments, redirs, [(find(k), places[k], feeds[k]) for k in range(len(segments))]
 
 
@@ -1201,10 +1239,9 @@ def _code_words(name: str, args: list) -> tuple:
 
 
 def _feeds_code(words: list, kind: str, depth: int) -> bool:
-    """Whether a substitution ending ``words`` (``$(...)``: their last word
-    ends in "$"; ``<(...)``: a file name after them) is where a command they
-    run takes code from: code it is handed, or for a file, a script it runs."""
-    words = words + ([] if kind == "$" else ["/dev/fd/63"])
+    """Whether a substitution, the last of ``words`` (``$(...)``: a word
+    ending in "$"; ``<(...)``: _PROCESS_FILE), is where a command they run
+    takes code from: code it is handed, or for a file, a script it runs."""
     for run in _runs(words, depth)[0]:
         if run == ["$"]:
             return True   # in the command's place: its words are the command
@@ -1549,7 +1586,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
             into = feed[0] if feed else None
             if any(place < later and index != into for index, later in taking):
                 return RuleDecision(BLOCK, "running a remote download as code is blocked")
-            if feed and feed[1] != ">" and _feeds_code(segments[into], feed[1], depth):
+            if feed and feed[1] != ">" and _feeds_code(segments[into][:feed[2] + 1], feed[1], depth):
                 return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
