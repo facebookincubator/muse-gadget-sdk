@@ -147,7 +147,8 @@ class DeviceDescriptionTest(unittest.TestCase):
         functions = "\n".join(function_source(NOISE, signature) for signature in (
             "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
             "static cJSON *row_params(", "static void add_command(",
-            "static void add_register_metadata_string(", "static char *build_register_json(",
+            "static void add_register_metadata_string(", "static void add_register_boot(",
+            "static char *build_register_json(",
         ))
         # Print however large it gets, so the test reports the real size.
         cap = f"size <= {REGISTER_LIMIT} && !json"
@@ -168,6 +169,12 @@ static const char *s_node_id = "{node_id}", *s_display_name = "{display_name}";
 static void copy_wifi_ssid(char *out, size_t size) {{ snprintf(out, size, "%s", s_wifi_ssid); }}
 static void make_uuid(char *out, size_t size) {{ snprintf(out, size, "00000000-0000-4000-8000-000000000000"); }}
 static int bits = 16;
+/* The longest boot the registration can carry: the longest reset name, up for
+ * over 300 years. */
+typedef int esp_reset_reason_t;
+static esp_reset_reason_t esp_reset_reason(void) {{ return 0; }}
+static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "interrupt_watchdog"; }}
+static long long esp_timer_get_time(void) {{ return 9999999999LL * 1000000; }}
 /* The longest station address the registration can carry. */
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     snprintf(ip, size, "255.255.255.255");

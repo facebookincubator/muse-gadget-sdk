@@ -53,6 +53,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
+#include "reset_reason.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -2130,6 +2131,18 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
     cJSON_AddStringToObject(*metadata, key, value);
 }
 
+// params.boot: how this run started and how long it has been up, sent again
+// on every reconnect (protocols/ERROR_REPORT.md, How every run started).
+// Muse counts runs from it, so a reset that sends no error report (losing
+// power, a restart) still shows up.
+static void add_register_boot(cJSON *params) {
+    cJSON *boot = cJSON_CreateObject();
+    if (!boot) return;
+    cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()));
+    cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddItemToObject(params, "boot", boot);
+}
+
 static char *build_register_json(void) {
     // No id the credentials are for (identity_paired_node_id()): registering under another would name the wrong
     // device, so none goes out (the caller logs it).
@@ -2158,6 +2171,7 @@ static char *build_register_json(void) {
     cJSON_AddStringToObject(params, "device_family", register_device_family());
     cJSON_AddStringToObject(params, "model_id", register_model_id());
     cJSON_AddBoolToObject(params, "is_wakeup_supported", false);
+    add_register_boot(params);
     cJSON *metadata = nullptr;
     // metadata.model_name, once: the board's short product name where its
     // overlay sets one (StopWatch, Watcher, ...,
