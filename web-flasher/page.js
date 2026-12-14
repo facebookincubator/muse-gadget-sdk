@@ -277,22 +277,25 @@ const send = async (port, statusEl, says = {}) => {
   }
 };
 
-// Reads the gadget's version; resolves to { version, source } or null.
+// Reads the gadget's version; resolves to { version, source } or null, and
+// onFailed(error) hears why this read failed, if it did (a failed read at once,
+// though a stuck write may keep the port a while longer).
 // A read that opens the port holds it: the installer, the token step and
 // Device settings wait for it.
 let versionReading = false;
-const readVersion = async (port, what, options = {}) => {
+const readVersion = async (port, what, { onFailed, ...options } = {}) => {
   const holds = options.open !== false;
   if (holds) {
     versionReading = true;
     renderSettings();
   }
   try {
-    const found = await readGadgetVersion(port, { ...options, onLine: (line) => log.add("gadget", line) });
+    const found = await readGadgetVersion(port, { ...options, onReadError: onFailed, onLine: (line) => log.add("gadget", line) });
     log.add("version", found ? `${what}: ${found.version} (${found.source === "answer" ? "asked" : "boot log"})` : `${what}: the gadget didn't say`);
     return found;
   } catch (e) {
     log.add("version", `${what}: ${e.message}`);
+    onFailed?.(e);
     return null;
   } finally {
     if (holds) {
@@ -490,12 +493,17 @@ const afterInstall = async (s) => {
   showStatus(status, [message("install.checking"), ...transferLines(s.board)]);
   const expected = s.manifest?.version ?? null;
   let stalled = false;
+  let failed = false;
   const found = await readVersion(s.port, "after", {
     onWriteTimeout: (error) => { stalled = true; showStatus(status, error, "error"); },
+    onFailed: (error) => {
+      failed = true;
+      if (!stalled) showStatus(status, message("install.noVersionBecause", { error: error.reason ?? error }), "error");
+    },
   });
   busy = false;
   if (!found) {
-    if (!stalled) showStatus(status, message("install.noVersion"), "error");
+    if (!stalled && !failed) showStatus(status, message("install.noVersion"), "error");
     return;
   }
   const { version } = found;
@@ -566,12 +574,17 @@ $("check-version").addEventListener("click", async () => {
   const status = $("token-status");
   showStatus(status, message("version.asking"));
   let stalled = false;
+  let failed = false;
   const found = await readVersion(port, "check", {
     onWriteTimeout: (error) => { stalled = true; showStatus(status, error, "error"); },
+    onFailed: (error) => {
+      failed = true;
+      if (!stalled) showStatus(status, error, "error");
+    },
   });
   const expected = manifest?.version;
   if (!found) {
-    if (!stalled) showStatus(status, message("version.none"), "error");
+    if (!stalled && !failed) showStatus(status, message("version.none"), "error");
     return;
   }
   if (!board) {

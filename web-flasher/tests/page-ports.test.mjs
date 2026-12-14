@@ -450,6 +450,189 @@ test("with Web Serial the token and settings cards show no unsupported note, and
   await until(() => ids.every((id) => !el(id).disabled), "the page turns on the buttons the markup starts disabled");
 });
 
+// Waits by the clock, for what takes real time (a version read asks after 300 ms).
+const untilClock = async (cond, what, ms = 5000) => {
+  for (const end = Date.now() + ms; !cond() && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(cond(), `never: ${what}`);
+};
+// A gadget that's there but never answers.
+const quietPort = () => {
+  const port = new SerialPort();
+  port._writable = new WritableStream({ write() {} });
+  return port;
+};
+const givesBack = async (port) => {
+  await untilClock(() => port.closing, "the version read gives the port back");
+  port.closing();
+};
+// Runs a version read out to its 20 s timeout on mocked timers (enabled before the read starts), then gives the port back.
+const runsOut = async (t, port) => {
+  for (let i = 0; i < 1000 && !port.closing; i++) {
+    t.mock.timers.tick(50);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(port.closing, "the read runs out its time and gives the port back");
+  port.closing();
+};
+
+test("Check version says why it couldn't open or read the port, and a later read with no answer doesn't repeat it", async (t) => {
+  // An earlier test's token step may still hold its port.
+  await until(() => !el("check-version").disabled, "nothing holds a port");
+  const busyPort = new SerialPort();
+  const lostPort = new SerialPort();
+  const quiet = quietPort();
+  let checking;
+  t.after(async () => {
+    t.mock.timers.reset();
+    busyPort.opening?.reject(new Error("test over"));
+    lostPort.opening?.reject(new Error("test over"));
+    if (lostPort.isOpen) await givesBack(lostPort);
+    quiet.opening?.resolve();
+    if (quiet.isOpen) await givesBack(quiet);
+    await checking;
+  });
+  picks.push(busyPort);
+  checking = el("check-version").click();
+  await until(() => busyPort.opening, "the version read opens the port");
+  busyPort.opening.reject(new DOMException("Failed to open serial port.", "NetworkError"));
+  await checking;
+  assert.equal(
+    el("token-status").textContent,
+    "Couldn't open the port (Failed to open serial port). Close any other tab or program using it, then try again.",
+  );
+  assert.equal(el("token-status").className, "status error");
+  assert.equal(el("check-version").disabled, false, "Check version is back");
+  assert.equal(el("settings-connect").disabled, false, "Device settings can connect again");
+
+  picks.push(lostPort);
+  checking = el("check-version").click();
+  await until(() => lostPort.opening, "the version read opens the port");
+  lostPort.opening.resolve();
+  lostPort.controller.error(new DOMException("The device has been lost.", "NetworkError"));
+  await givesBack(lostPort);
+  await checking;
+  assert.equal(
+    el("token-status").textContent,
+    "Couldn't read the port (The device has been lost). Unplug the gadget, plug it back in and try again.",
+  );
+  assert.equal(el("token-status").className, "status error");
+
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  picks.push(quiet);
+  checking = el("check-version").click();
+  await until(() => quiet.opening, "the version read opens the port");
+  quiet.opening.resolve();
+  await runsOut(t, quiet);
+  await checking;
+  t.mock.timers.reset();
+  assert.match(el("token-status").textContent, /didn't report its version/);
+  assert.doesNotMatch(el("token-status").textContent, /Couldn't/);
+});
+
+test("a read's failure stays with that read when another runs alongside it", async (t) => {
+  // The buttons keep reads apart; this drives the installer's dialog directly so two overlap.
+  await until(() => !el("check-version").disabled, "nothing holds a port");
+  const quiet = quietPort();
+  const gone = new SerialPort();   // its streams are gone: the dialog's read of it fails
+  let checking;
+  let closing;
+  const closeDialog = () =>
+    Promise.all((documentListeners.closed ?? []).map((fn) => fn({ target: { localName: "ewt-install-dialog" } })));
+  t.after(async () => {
+    t.mock.timers.reset();
+    quiet.opening?.resolve();
+    if (quiet.isOpen) await givesBack(quiet);
+    await checking;
+    await (closing ?? closeDialog());
+  });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  picks.push(quiet);
+  checking = el("check-version").click();
+  await until(() => quiet.opening, "Check version opens its port");
+  const dialog = new InstallDialog();
+  dialog.port = gone;
+  await dialog._initialize();
+  quiet.opening.resolve();
+  await runsOut(t, quiet);
+  await checking;
+  t.mock.timers.reset();
+  assert.match(el("token-status").textContent, /didn't report its version/);
+  assert.doesNotMatch(el("token-status").textContent, /Couldn't read/);
+  closing = closeDialog();
+  await closing;
+});
+
+test("after an install, a version read that can't open the port says why and keeps the install's advice", async (t) => {
+  await until(() => !el("check-version").disabled, "nothing holds a port");
+  const port = new SerialPort();
+  let closing;
+  t.after(async () => {
+    port.opening?.reject(new Error("test over"));
+    await closing;
+  });
+  const opened = port.open({ baudRate: 115200 });
+  port.opening.resolve();
+  await opened;   // the dialog holds the port
+  const dialog = new InstallDialog();
+  dialog.port = port;
+  await dialog._initialize();
+  await dialog._confirmInstall();
+  dialog._manifest = { version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 };
+  dialog._startInstall(false);
+  dialog._installState = { state: "writing", details: { percentage: 100 }, manifest: dialog._manifest };
+  window.esploader = {
+    DETECTED_FLASH_SIZES: { 0x18: "16MB" },
+    readFlashId: async () => 0x180000,
+    flashSizeBytes: () => 16 * 1024 * 1024,
+    eraseFlash: async () => {},
+    writeFlash: async () => {},
+  };
+  await window.esploader.writeFlash({});
+  // The dialog lets the port go and closes.
+  port.isOpen = false;
+  closing = Promise.all((documentListeners.closed ?? []).map((fn) => fn({ target: { localName: "ewt-install-dialog" } })));
+  await until(() => port.opening, "the page opens the port to read the version back");
+  port.opening.reject(new DOMException("Failed to open serial port.", "NetworkError"));
+  await closing;
+  assert.equal(
+    el("install-status").textContent,
+    "The firmware is written, but this page couldn't check the gadget's version (Failed to open serial port). " +
+      "Unplug the gadget, plug it back in, then use Check version under “Already installed?”.",
+  );
+  assert.equal(el("install-status").className, "status error");
+});
+
+test("a read that fails while a write is stuck shows at once, and Check version waits for the write", async (t) => {
+  await until(() => !el("check-version").disabled, "nothing holds a port");
+  const port = new SerialPort();
+  let release;
+  port._writable = new WritableStream({ write: () => new Promise((resolve) => { release = resolve; }) });
+  let checking;
+  t.after(async () => {
+    port.opening?.reject(new Error("test over"));
+    release?.();
+    if (port.isOpen) await givesBack(port);
+    await checking;
+  });
+  picks.push(port);
+  checking = el("check-version").click();
+  await until(() => port.opening, "the version read opens the port");
+  port.opening.resolve();
+  await untilClock(() => release, "the version read asks");
+  port.controller.error(new DOMException("The device has been lost.", "NetworkError"));
+  await untilClock(() => /Couldn't read/.test(el("token-status").textContent), "the read failure shows");
+  assert.equal(
+    el("token-status").textContent,
+    "Couldn't read the port (The device has been lost). Unplug the gadget, plug it back in and try again.",
+  );
+  assert.equal(el("check-version").disabled, true, "the port stays reserved while the write is out");
+  release();
+  await givesBack(port);
+  await checking;
+  assert.equal(el("check-version").disabled, false, "Check version is back once the write has settled");
+  assert.match(el("token-status").textContent, /Couldn't read the port/);
+});
+
 test("the version read back is the one the installer wrote, not an older manifest the page loaded", async (t) => {
   // The page loaded the board's manifest for 1.0.0; a newer build (2.0.0) was
   // published before the installer fetched its own manifest and wrote it.
