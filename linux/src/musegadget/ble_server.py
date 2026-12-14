@@ -26,6 +26,7 @@ import logging
 import signal
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 import dbus
@@ -35,6 +36,7 @@ import dbus.service
 from gi.repository import GLib
 
 from musegadget.ble_framing import CHUNK_STAGGER_S, MAX_PACKET_BYTES
+from musegadget.ble_setup import BluetoothUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -64,13 +66,38 @@ ADV_PATH = "/org/musegadget/advertisement0"
 # 160-byte packets; phones running the Muse app negotiate at least that.
 _ASSUMED_MTU = MAX_PACKET_BYTES + 3
 
+SYSFS_CLASS = Path("/sys/class")
+
+
+def bluetooth_block(adapter: str | None = None) -> str | None:
+    """What to do about an rfkill block (a hard block wins) on ``adapter``, or on any Bluetooth radio, or None.
+
+    ``adapter`` is a BlueZ path such as /org/bluez/hci0. Only reads sysfs.
+    """
+    if adapter:  # the adapter's own switch, such as /sys/class/bluetooth/hci0/rfkill1
+        entries = (SYSFS_CLASS / "bluetooth" / adapter.rsplit("/", 1)[-1]).glob("rfkill*")
+    else:
+        entries = (SYSFS_CLASS / "rfkill").glob("*")
+    blocks = set()
+    for entry in entries:
+        try:
+            if (entry / "type").read_text().strip() == "bluetooth":
+                blocks.update(kind for kind in ("hard", "soft") if (entry / kind).read_text().strip() == "1")
+        except OSError:
+            continue
+    if "hard" in blocks:
+        return "Bluetooth is turned off by a hardware switch (rfkill hard block): turn the switch on and pair again."
+    if blocks:
+        return "Bluetooth is turned off (rfkill soft block): run `rfkill unblock bluetooth` as root and pair again."
+    return None
+
 
 def _find_adapter(bus: dbus.SystemBus) -> str:
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
     for path, ifaces in objects.items():
         if ADAPTER_IFACE in ifaces:
             return path
-    raise RuntimeError("no Bluetooth adapter found")
+    raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
 
 
 class Advertisement(dbus.service.Object):
@@ -235,14 +262,27 @@ class BleServer:
 
     # -- Lifecycle --------------------------------------------------------------
 
-    def run(self) -> None:
-        """Start advertising and serve until :meth:`stop`. Blocks."""
+    def open(self) -> None:
+        """Turn the adapter on, or raise ``BluetoothUnavailable`` saying why it won't."""
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bus = self._bus = dbus.SystemBus()
         self._adapter_path = _find_adapter(bus)
         adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, self._adapter_path), DBUS_PROP_IFACE)
         self._saved_adapter = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
-        adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
+        try:
+            adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
+        except dbus.exceptions.DBusException as exc:
+            if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
+                raise
+            log.debug("BlueZ didn't power the adapter: %s", exc)
+            block = bluetooth_block(self._adapter_path)
+            raise BluetoothUnavailable(block or "Bluetooth didn't turn on: check `rfkill list` "
+                                       "and `bluetoothctl show`, then pair again.") from None
+
+    def run(self) -> None:
+        """Start advertising and serve until :meth:`stop`, after :meth:`open`. Blocks."""
+        bus = self._bus
+        adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, self._adapter_path), DBUS_PROP_IFACE)
         # The phone reads the GAP name as well as the advertised one.
         adapter.Set(ADAPTER_IFACE, "Alias", dbus.String(self._local_name))
         adapter.Set(ADAPTER_IFACE, "Pairable", dbus.Boolean(False))
