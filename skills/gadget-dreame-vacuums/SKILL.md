@@ -16,9 +16,28 @@ vacuums only; Dreame vacuums bound to a Xiaomi/Mi Home account use a different c
 
 Control runs through `dreame_vacuum.py`, a standalone Python 3 client (standard library only) that speaks the
 Dreamehome cloud protocol and prints one JSON object per command. It is published separately at
-https://github.com/Brandawg93/dreame-vacuum-client — install it on the home server where the credentials
-live (clone the repo, follow its README for account setup and first-run verification), not from chat. If the
-client is not installed yet, walk the user through that setup before offering any operation.
+https://github.com/Brandawg93/dreame-vacuum-client. If the client is not installed yet, walk the user
+through the Setup section below before offering any operation; do not improvise a different install.
+
+## Setup
+
+1. Install the pinned client: clone https://github.com/Brandawg93/dreame-vacuum-client and check out commit
+   `d9b410ddb52131d274b9f53ec24b0d1ab226f9d4`, then verify `dreame_vacuum.py` has SHA-256 `f37cd716f8e3111505fdc54644c07a8252efc863fc8ebcefbd980f9f1d3c5221`. Install it on the machine
+   that runs Muse for the home — a Linux Home Link, or another always-on Linux host the user approves for
+   storing the account credentials — at a stable absolute path such as `/home/<user>/bin/dreame_vacuum.py`,
+   and make it executable. Commands run with a fixed PATH (`/usr/local/bin`, `/usr/bin`, `/bin` and the
+   sbin directories), so always invoke the client by its absolute path.
+
+2. Account and credentials: create a second Dreame account, share the vacuum to it from the main account,
+   and accept the share (see Prerequisites for why, and for the Google/Apple password caveat). On the host,
+   run `umask 077`, create `~/.config/dreame-vacuum/` (mode 0700), and write
+   `~/.config/dreame-vacuum/config.json` with mode 0600 *before* putting the password in it. The config
+   holds `username`, `password`, `region`, `country`, and `lang`. Session tokens cache next to it as
+   `token.json`, also mode 0600.
+
+3. Verify: run `login-check`, `devices`, `status`, and `rooms` by absolute path. Confirm the exact model
+   string and the room list before offering any control, and do the per-model mode-encoding check under
+   Limits before the first mode write on a new model.
 
 ## Identify the Device
 
@@ -47,8 +66,8 @@ as-is instead of retrying blindly.
 
 ## Prerequisites
 
-- The user's Dreamehome account username and password, stored only in the config file on the home server
-  (`~/.config/dreame-vacuum/config.json`, mode 600). Session tokens are cached next to it, also mode 600.
+- The user's Dreamehome account username and password, stored only in the config file on the host that
+  runs the client (`~/.config/dreame-vacuum/config.json`, mode 600). Session tokens are cached next to it, also mode 600.
   Credentials and tokens are never pasted into chat, never logged, and sent only to the Dreame cloud API
   through the client.
 
@@ -61,9 +80,11 @@ as-is instead of retrying blindly.
   login reaches a separate identity and the shared vacuum will not appear. If sign-in fails for that reason,
   give the user that step instead of improvising around it.
 
-- Region: the config carries `region` (`us`, `eu`, or `cn`), `country`, and `lang`. Device APIs must use the
-  account's home region; the login response reports it and the client adopts it, so a wrong starting region
-  self-corrects after the first successful login.
+- Region: the config carries `region` (`us`, `eu`, or `cn`), `country`, and `lang`. Accounts whose home
+  region is one Tasshack lists beyond those three (`ru`, `sg`, `kr`, `by`) are not supported yet. Device
+  APIs must use the account's home region; the login response reports it and the client adopts it, so a
+  wrong starting region self-corrects after the first successful login, within the supported
+  `us`/`eu`/`cn` set.
 
 - Room cleaning needs a saved map with named rooms, created in the Dreamehome app (run a full clean or
   mapping run first). On models whose saved map is encrypted, reading room names additionally needs the
@@ -80,9 +101,12 @@ as-is instead of retrying blindly.
    or error codes numerically, exactly as returned — never guess a meaning.
 
 3. Confirm the requested operation is allowed: writes are start, pause, dock, stop, suction level
-   (quiet/standard/strong/turbo), mop water level (low/medium/high), cleaning mode
-   (sweep/mop/sweep-mop/mop-after-sweep/customized), and room cleaning by room name or segment ID. For room cleaning, run
-   `rooms` first and use the exact room names it returns.
+   (quiet/standard/strong/turbo), mop water level (low/medium/high; the client refuses this write on
+   self-wash-base models, where it is unverified — see Limits), cleaning mode
+   (sweep/mop/sweep-mop/mop-after-sweep/customized), and room cleaning. For room cleaning, run `rooms`
+   first, confirm the room *and its numeric segment ID* with the user, and pass the numeric ID to
+   `clean-rooms`; do not pass cloud-returned room names on the command line, since names can collide
+   (two bathrooms) or change.
 
 4. Get clear consent for the change itself. A state question ("is it running?", "what's the battery at?") is
    never permission to start, move, or reconfigure the vacuum. A rejected or cancelled prompt is not
@@ -99,7 +123,9 @@ as-is instead of retrying blindly.
 
 After any write, the client re-reads status and includes it as `status_after`. Report that verified state, not
 just that a command was sent. Cloud state lags: a vacuum told to start may still report charging for a few
-seconds, and one told to dock reports returning before it reports charging. If the read-back fails, the client
+seconds, and one told to dock reports returning before it reports charging. For start and dock especially,
+wait a few seconds and run `status` once more before reporting the outcome; the immediate `status_after`
+can predate the cloud catching up. If the read-back fails, the client
 reports the change as unconfirmed (`status_after: null` with a `verify_error`) — pass that on plainly rather
 than trusting the command result alone. For a read-only request, report exactly what the cloud returned,
 including numeric codes for anything unrecognized.
@@ -128,21 +154,28 @@ including numeric codes for anything unrecognized.
 - Cleaning-mode encoding is verified on one model only: dreame.vacuum.r5025b (L40 Ultra Gen 2), where mode
   property 4/23 reads 0=sweep-mop, 1=mop, 2=sweep, 3=mop-after-sweep, companion property 2/6 reads
   1=sweep, 2=mop, 3=sweep-mop, 4=mop-after-sweep, and 4/26=1 selects per-room customized settings. This
-  differs from the enum documented by community integrations (0=sweep, 1=mop, 2=sweep-mop,
-  3=mop-after-sweep), so the encoding may vary by model or firmware. On any other model, verify before
+  matches Tasshack's enum (0=sweep, 1=mop, 2=sweep-mop, 3=mop-after-sweep) once its mop-pad-lifting swap
+  of raw 0 and 2 is accounted for. On self-wash-base models, 4/23 also packs the mop-wash area/time
+  (byte 1) and mop humidity (byte 2); the client reads 4/23 first and preserves those bytes on mode
+  writes. The encoding may still vary by model or firmware. On any other model, verify before
   trusting mode writes: set a mode in the Dreamehome app, read `status`, and confirm the reported mode
   matches the app; repeat for vacuum-only at minimum. If it does not match, do not use mode writes on that
   model — report the mismatch with the model string instead of guessing a corrected table.
 
+- Mop water writes are refused on self-wash-base models (the L40/X40/X50 class, including
+  dreame.vacuum.r5025b): Tasshack never writes property 4/5 on those models — mop water there goes
+  through the wetness level or the 4/23 humidity byte — so a 4/5 write is unverified and the client
+  refuses it rather than report a false success. Water reads work on all models.
+
 ## Sources
 
-- Tasshack/dreame-vacuum (github.com/Tasshack/dreame-vacuum, MIT) — the Home Assistant integration whose
+- [Tasshack/dreame-vacuum](https://github.com/Tasshack/dreame-vacuum) (MIT) — the Home Assistant integration whose
   protocol layer documents the Dreamehome cloud login, device discovery, MIoT property/action model, and
   segment-cleaning mechanics this client is built on. Original implementation; no code copied.
 
-- genericJE/dreame-mocker research notes (github.com/genericJE/dreame-mocker) — plain-text documentation of
+- [genericJE/dreame-mocker research notes](https://github.com/genericJE/dreame-mocker) — plain-text documentation of
   the Dreamehome endpoints, headers, request signing, and account caveats (Google/Apple-linked accounts,
   email-code identity split, region handling).
 
-- Dreame (dreametech.com) — model identification and manufacturer-stated capabilities for the L40/X50 vacuum
+- [Dreame](https://www.dreametech.com) — model identification and manufacturer-stated capabilities for the L40/X50 vacuum
   families.
