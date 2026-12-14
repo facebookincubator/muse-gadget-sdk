@@ -812,11 +812,12 @@ class DeviceOutput:
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
                  prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None,
-                 dies_at=None):
+                 dies_at=None, probe_gate=True):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
         self.stall_seconds, self.first_pull = stall, first_pull
         self.freeze, self.frozen, self.dies_at, self.dead = freeze, False, dies_at, False
+        self.probe_gate = probe_gate
         self.capacity = int(capacity * voice.FRAME_BYTES) if capacity else None
         self.refused = 0
         if room:
@@ -873,7 +874,7 @@ class DeviceOutput:
         target = self.clock[0] + seconds
         while self.next_pull is not None and self.next_pull <= target:
             self.clock[0] = self.next_pull
-            if self.queued and not self.call._playback and not self.call._gated():
+            if self.probe_gate and self.queued and not self.call._playback and not self.call._gated():
                 self.open_mic_pulls += 1
             if self.queued < self.size and self.call._playback and not self.stalling:
                 self.short_pulls += 1
@@ -1133,147 +1134,113 @@ def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatc
     assert asyncio.run(scenario()) == 0  # both frames played before the hangup
 
 
-def test_the_mic_stays_shut_while_a_late_starting_device_plays_a_short_reply(monkeypatch):
-    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=8, first_pull=0.31)
+def finished_at(output, reply_bytes):
+    """When the device finished playing the first ``reply_bytes`` bytes."""
+    before = 0
+    for pulled_at, total in output.pull_log:
+        if total >= reply_bytes:
+            return pulled_at + (reply_bytes - before) / (voice.SAMPLE_RATE * 2)
+        before = total
+    raise AssertionError("reply never finished pulling")
+
+
+@pytest.mark.parametrize("keepalives", [None, 0.04, 0.12], ids=["no_ka", "ka_40ms", "ka_120ms"])
+@pytest.mark.parametrize("hold", ["none", "mid_reply", "after_drain"])
+@pytest.mark.parametrize("stall", [False, True], ids=["no_stall", "capture_stall"])
+@pytest.mark.parametrize("device", [
+    (0.04, 1, None),
+    (0.32, 8, 0.31),
+    (0.32, 8, None),
+], ids=["fast", "late_starting", "burst"])
+def test_the_mic_reopens_one_settle_after_a_reply_finishes_playing(
+        monkeypatch, keepalives, hold, stall, device):
+    period, frames, first_pull = device
+    output = DeviceOutput([1000.0], period, frames, capacity=8, room=8,
+                          first_pull=first_pull, probe_gate=False)
+    reply_frames = 25
+    reply_bytes = reply_frames * voice.FRAME_BYTES
 
     async def scenario():
         call = device_call(monkeypatch, output)  # half duplex
-        call._queue_pcm(TONE * 2, "r1")
-        task = asyncio.create_task(call._play())
-        try:
-            async def played():
-                while call._playback or output.queued or not output.writes:
-                    await voice.asyncio.sleep(0.01)
-            await asyncio.wait_for(played(), 20)
-            return output.open_mic_pulls
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    assert asyncio.run(scenario()) == 0
-
-
-def played_at(output, frames):
-    """When the device took the last of the first ``frames`` frames."""
-    return next(t for t, total in output.pull_log if total >= frames * voice.FRAME_BYTES)
-
-
-@pytest.mark.parametrize("every", [0.04, 0.05, 0.08, 0.12])
-def test_the_mic_reopens_after_a_reply_while_silent_frames_keep_coming(monkeypatch, every):
-    # Server keepalives stream all call long and are written as room opens.
-    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
-
-    async def scenario():
-        call = device_call(monkeypatch, output)  # half duplex
-        call._queue_pcm(TONE * 25, "r1")  # a 1 s reply
-        tasks = [asyncio.create_task(call._play())]
-
-        async def keepalives():
-            while True:
-                await voice.asyncio.sleep(every)
-                call._queue_pcm(b"\0" * voice.FRAME_BYTES, "r1")
-        tasks.append(asyncio.create_task(keepalives()))
-        try:
-            while output.clock[0] < 1010:
-                await voice.asyncio.sleep(0.01)
-                if output.pulled >= 25 * voice.FRAME_BYTES and not call._gated():
-                    return output.clock[0] - played_at(output, 25)
-            return None
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-    reopened = asyncio.run(scenario())
-    assert reopened is not None and reopened <= 0.3
-
-
-def test_the_caller_is_heard_one_settle_after_a_reply_plays_on_a_declared_output(monkeypatch):
-    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
-
-    async def scenario():
-        call = device_call(monkeypatch, output)  # half duplex
-        clock = output.clock  # input stamps each send with time.time()
+        clock = output.clock
         monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0],
                                                            time=lambda: clock[0]))
         call.ready.set()
+        start = clock[0]
         sent = []
+        hold_release = 0.0
+        capture_resume = 0.0
 
         async def on_the_wire(event):
             if event["type"] == "input_audio_buffer.append":
-                sent.append(output.clock[0])
-            return output.clock[0]
-
-        async def caller():
-            while True:
-                yield TONE
-
-        call._event = on_the_wire
-        call._queue_pcm(TONE * 5, "r1")
-        tasks = [asyncio.create_task(call._play()),
-                 asyncio.create_task(call._input(caller(), realtime=False))]
-        try:
-            while not sent and output.clock[0] < 1010:
-                await asyncio.sleep(0)
-            return sent[0] - played_at(output, 5) if sent else None
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-    heard = asyncio.run(scenario())
-    assert heard is not None and heard <= 0.3
-
-
-def test_the_caller_is_heard_at_once_when_a_hold_ends_after_a_reply_played(monkeypatch):
-    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
-
-    async def scenario():
-        call = device_call(monkeypatch, output)  # half duplex
-        clock = output.clock  # input stamps each send with time.time()
-        monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0],
-                                                           time=lambda: clock[0]))
-        call.ready.set()
-        sent = []
-
-        async def on_the_wire(event):
-            if event["type"] == "input_audio_buffer.append":
-                sent.append(output.clock[0])
-            return output.clock[0]
-
-        async def caller():
-            while True:
-                yield TONE
+                sent.append(clock[0])
+            return clock[0]
 
         def set_hold(held):  # as _receive() handles hatch.voice.switch_input_hold
             if call.held != held:
                 call._mic_epoch += 1
             call.held = held
 
+        async def caller():
+            nonlocal capture_resume
+            stalled = False
+            while True:
+                if stall and not stalled and clock[0] >= start + 0.8:
+                    stalled = True
+                    await voice.asyncio.sleep(1.2)
+                    capture_resume = clock[0]
+                    yield TONE
+                    continue
+                await voice.asyncio.sleep(voice.FRAME_SECONDS)
+                yield TONE
+
         call._event = on_the_wire
-        set_hold(True)
-        call._queue_pcm(TONE * 5, "r1")
-        start = output.clock[0]
-        tasks = [asyncio.create_task(call._play()),
-                 asyncio.create_task(call._input(caller(), realtime=False))]
+        if hold != "none":
+            set_hold(True)
+        call._queue_pcm(TONE * reply_frames, "r1")
+        tasks = [
+            asyncio.create_task(call._play()),
+            asyncio.create_task(call._input(caller(), realtime=True)),
+        ]
+        if keepalives is not None:
+            async def send_keepalives():
+                while True:
+                    await voice.asyncio.sleep(keepalives)
+                    call._queue_pcm(b"\0" * voice.FRAME_BYTES, "r1")
+            tasks.append(asyncio.create_task(send_keepalives()))
+        if hold != "none":
+            release_at = 0.5 if hold == "mid_reply" else 1.8
+
+            async def release_hold():
+                nonlocal hold_release
+                await voice.asyncio.sleep(release_at)
+                hold_release = clock[0]
+                set_hold(False)
+            tasks.append(asyncio.create_task(release_hold()))
         try:
-            while (len(output.writes) < 5 or output.queued) and output.clock[0] < 1010:
+            finish = None
+            while clock[0] < start + 10:
+                if output.pulled >= reply_bytes:
+                    finish = finished_at(output, reply_bytes)
+                    if any(t >= finish for t in sent):
+                        break
                 await asyncio.sleep(0)
-            assert len(output.writes) == 5 and output.queued == 0
-            await voice.asyncio.sleep(start + 1.0 - output.clock[0])
-            assert not sent
-            released = output.clock[0]
-            set_hold(False)
-            while not sent and output.clock[0] < 1010:
-                await asyncio.sleep(0)
-            return sent[0] - released if sent else None
+            return sent, finish, hold_release, capture_resume
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    heard = asyncio.run(scenario())
-    assert heard is not None and heard <= 0.05
+    sent, finish, hold_release, capture_resume = asyncio.run(scenario())
+    assert finish is not None
+    assert all(t >= finish for t in sent), f"echo before finish ({finish:.4f}): {sent[:3]}"
+    after = [t for t in sent if t >= finish]
+    assert after, "caller was never heard after the reply"
+    target = max(finish + voice.SETTLE_SECONDS, hold_release, capture_resume)
+    assert after[0] <= target + voice.FRAME_SECONDS + 0.001, (
+        f"reopened late: sent={after[0]:.4f}, target={target:.4f}, "
+        f"margin={after[0] - target:.4f}s (finish={finish:.4f})"
+    )
 
 
 def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
