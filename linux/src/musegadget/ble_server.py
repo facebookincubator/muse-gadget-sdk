@@ -215,6 +215,7 @@ class BleServer:
         self._device_path: str | None = None
         self._lock = threading.Lock()
         self._loop: GLib.MainLoop | None = None
+        self._stopped = False   # stop() was called; under _lock
         self._bus: dbus.SystemBus | None = None
         self._adapter_path = ""
         self._saved_adapter: dict = {}
@@ -277,13 +278,17 @@ class BleServer:
             reply_handler=lambda: log.info("advertising as %s", self._local_name),
             error_handler=lambda e: self._fatal("advertising failed", e),
         )
-        self._loop = GLib.MainLoop()
+        loop = GLib.MainLoop()
         # The GLib loop blocks Python's own signal handling; without these a
         # `systemctl stop` would skip the teardown that restores the adapter.
         for signum in (signal.SIGTERM, signal.SIGINT):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, self._loop.quit)
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, loop.quit)
+        with self._lock:   # a stop() during start-up (the setup window, say) is kept
+            self._loop = loop
+            stopped = self._stopped
         try:
-            self._loop.run()
+            if not stopped:
+                loop.run()
         finally:
             # Setup ends when the loop does, before the D-Bus teardown, which
             # takes a while: nothing may be saved once the phone can't hear it.
@@ -294,8 +299,11 @@ class BleServer:
                 self._teardown()
 
     def stop(self) -> None:
-        if self._loop:
-            GLib.idle_add(self._loop.quit)
+        with self._lock:
+            self._stopped = True
+            loop = self._loop
+        if loop is not None:
+            GLib.idle_add(loop.quit)
 
     # -- Internals (GLib thread) ------------------------------------------------
 
