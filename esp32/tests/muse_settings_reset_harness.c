@@ -199,6 +199,17 @@ int main(void)
     assert(muse_settings_set_hatch_token(huge, true) == ESP_ERR_INVALID_SIZE && account_notices == accounts + 2);
     assert(muse_settings_set_hatch_token("", false) == ESP_OK && account_notices == accounts + 3);
     assert(token_len_at_account == 12);   /* told while "tok-bbb+more" was the token */
+    /* Another server or VM under the same token is another Muse to send to: told too, before it's in use. The same
+     * one again is no change. */
+    char at[MUSE_VM_MAX + 1];
+    accounts = account_notices;
+    muse_settings_set_hatch_vm("vm-c");
+    muse_settings_hatch_vm(at);
+    assert(account_notices == accounts + 1 && !strcmp(at, "vm-c"));
+    muse_settings_set_hatch_vm("vm-c");
+    assert(account_notices == accounts + 1);
+    assert(muse_settings_set_hatch_host("third.example.com") && account_notices == accounts + 2);
+    assert(muse_settings_set_hatch_host("third.example.com") && account_notices == accounts + 2);
 
     /* A token the store doesn't take: an error, and RAM keeps the token it had. */
     refuse = "token";

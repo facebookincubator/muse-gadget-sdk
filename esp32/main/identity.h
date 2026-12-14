@@ -38,13 +38,19 @@ const char *identity_node_id(void);
 const char *identity_setup_node_id(void);
 // Reads the stored setup again (identity_init() does it at boot): call once a
 // setup has committed (stored new credentials) or been erased. Returns true
-// when the id in use changed.
+// when the id in use changed. The id in use is "" while a stored id can't be
+// read (it's read again after a few tries, and by identity_paired_node_id()),
+// and for credentials stored with none (below): never the setup id in the
+// stored one's place.
 bool identity_refresh_node_id(void);
+// The id to mint, refresh or register with: identity_node_id(), read again
+// when it's "". "": none to use (no device token goes out under a guess).
+const char *identity_paired_node_id(void);
 // Credentials stored without a node id come from a setup that stored none
 // (firmware before ids were stored), which offered "homelink-XXXXXX" and had
 // tokens issued for it. They're usable only where that's the id this build
-// offers (the Home Link product); elsewhere boot clears them and the device
-// is set up again (app.c).
+// offers (the Home Link product); elsewhere the id in use is "" and boot
+// clears them, and the device is set up again (app.c).
 bool identity_unstored_id_usable(void);
 const char *identity_ble_name(void);
 const char *identity_mac(void);

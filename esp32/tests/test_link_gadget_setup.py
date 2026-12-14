@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -198,6 +199,7 @@ int main(void) {
 
 TOKEN_ONLY = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -209,6 +211,7 @@ TOKEN_ONLY = r"""
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
 #define CONFIG_MUSE_ENABLED @MUSE@   /* a first setup forgets what was set by hand, on every image (owner_change_forget()) */
 #define TAG "app"
+static atomic_uint s_setup_gen;   /* a commit bumps it: a reset asked for under an older pairing never erases this one */
 static void log_sink(const char *fmt, ...) { (void)fmt; }
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
@@ -246,6 +249,9 @@ static char saved_keys[32][16], saved_vals[32][128];
 static bool journal_open;
 static const char *journal_fails;   /* "begin" or "commit" */
 static bool config_reprovision_open(void) { return journal_open; }
+/* app.c's: a network the setup saved on trial (none here), owed back by a failure. */
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static bool wifi_known_trial_owe_revert(void) { return true; }
 static bool config_reprovision_begin(void) {
     if (journal_fails && !strcmp(journal_fails, "begin")) return false;
     memcpy(saved_keys, keys, sizeof(keys));
@@ -267,8 +273,8 @@ static bool config_reprovision_rollback(void) {
     return true;
 }
 static bool config_clear_setup(void) { memset(keys, 0, sizeof(keys)); journal_open = false; return true; }
-/* Boot's cleanup of an unfinished setup: everything but the binding. */
-static bool config_clear_unfinished_setup(void) {
+/* An unpair (boot's cleanup of an unfinished setup too): everything, Wi-Fi included, but the binding. */
+static bool config_unpair(void) {
     char vm[128] = "";
     if (get("bound_vm_id")) snprintf(vm, sizeof(vm), "%s", get("bound_vm_id"));
     config_clear_setup();
@@ -316,6 +322,8 @@ static void record(const char *what) {
 link_wifi_mode_t link_pairing_wifi_mode(void) { return mode; }
 bool link_pairing_mgcommands(void) { return true; }
 bool link_pairing_commit_provisioning(uint32_t g, bool (*commit)(void)) { return g != 0 && session_valid && commit(); }
+/* The attempt's provisioning window renewed as it starts (on_provision(); test_link_pairing_handshake runs it). */
+bool link_pairing_extend_provisioning_deadline(uint32_t g) { return g != 0 && session_valid; }
 /* The id device_info offers (a new setup's, identity.h) and the one in use:
  * the stored one, as identity.c reads it. */
 static const char *identity_setup_node_id(void) { return "@NODE@"; }
@@ -327,7 +335,16 @@ static bool identity_unstored_id_usable(void) { return false; }
 /* app.c's commit of an update still to be verified, asked for by a boot unpairing credentials without their node id
  * (test_setup_ota_round.py runs it). */
 static int updates_kept;
-static bool commit_pending_image_on_this_stack(const char *why) { (void)why; updates_kept++; return true; }
+/* A setup boot leaves for the next one, its tokens withheld meanwhile (config_store.h). */
+static bool withheld;
+static void config_withhold_credentials(void) { withheld = true; }
+static bool commit_fails;   /* an update to verify that can't be kept */
+static bool commit_pending_image_on_this_stack(const char *why) {
+    (void)why;
+    if (commit_fails) return false;
+    updates_kept++;
+    return true;
+}
 static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, identity_node_id())); noise_node_sets++; }
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
@@ -378,17 +395,26 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
 }
 /* The owner's apps, files and clips (main/owner_data.c, test_owner_data.py): a boot clearing an owned setup. */
 static int owner_wipes;
-static bool owner_data_forget(const char *why, bool forget_wifi) { (void)why; (void)forget_wifi; owner_wipes++; return true; }
+static bool owner_wipe_fails;   /* the wipe's record can't be stored */
+static bool owner_data_forget(const char *why, bool forget_wifi) {
+    (void)why;
+    (void)forget_wifi;
+    owner_wipes++;
+    return !owner_wipe_fails;
+}
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal): the owner's data,
  * then the pairing's erase. */
-static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
-    (void)forget_wifi;
-    return owner_data_forget(why, forget_wifi) && erase_pairing();
+static bool boot_forget_owner(const char *why) {
+    return owner_data_forget(why, true) && config_unpair();
 }
 /* An owner change (owner_data.h): the gadget restarts before a new owner uses it. */
 static int restarts, restart_events;
 static bool owner_data_restart_owed(void) { return restart_owed; }
 static void restart_after_setup_reset(void) { restarts++; restart_events = nevents; }
+/* An owner change's sweep of what was written back (owner_data.h): before the new owner's auth_ok, so what its phone
+ * writes once it has it outlives the restart. */
+static int swept_before_answer = -1;   /* events out when it ran; -1: it didn't */
+static void owner_data_sweep_before_answer(void) { swept_before_answer = nevents; }
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #ifndef pdMS_TO_TICKS
@@ -412,10 +438,15 @@ static bool provision_token_only_with_gate_held(const char *access_token, const 
                                                 uint32_t session_generation) {
 @TOKEN_ONLY@
 }
+@UNUSABLE@
 static bool standalone_boot(void) {
 @STANDALONE@
     return setup_complete;
 }
+static void setup_window_lock_take(void) {}
+static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 /* on_provision's start on a set-up gadget: the journal opens before anything
  * is written. */
 static bool provision_gate(uint32_t session_generation) {
@@ -430,6 +461,7 @@ static void reset(void) {
     journal_fails = NULL;
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
+    swept_before_answer = -1;
     owner_forget_fails = false;
     files_close = restart_owed = false;
     restarts = restart_events = 0;
@@ -469,8 +501,11 @@ int main(void) {
     /* Optional Wi-Fi: everything in one commit, auth_ok only after it. */
     mode = LINK_WIFI_OPTIONAL;
     reset();
+    unsigned gen = atomic_load(&s_setup_gen);
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
+    /* A new pairing: a reset asked for under the one before (a revoked token's unpair, a Forget) leaves it. */
+    assert(atomic_load(&s_setup_gen) != gen);
     assert(!strcmp(get("access_token"), "@ACCESS@") && !strcmp(get("refresh_token"), "refresh-token"));
     assert(!strcmp(get("mg_proof_k"), "@K@"));
     assert(config_wifi_skipped() && config_setup_complete() && !get("ssid"));
@@ -484,7 +519,7 @@ int main(void) {
      * setup on the unset gadget), on every image, the setting-up phone's kept, with no owner-change mark; nobody
      * owned it before, so it runs on with no restart. */
     assert(owner_forgets == 1 && owner_forget_kept_phone && !get(OWNER_WIPE_KEY));
-    assert(!owned_forgets && !restarts);
+    assert(!owned_forgets && !restarts && swept_before_answer == -1);   /* no owner before it: nothing to sweep */
     /* An avatar build without apps: the owner change closed the files until the next boot, so the setup restarts
      * once it's committed and auth_ok is out, the operation gate kept for it (on_provision returns holding it). */
     reset();
@@ -551,11 +586,26 @@ int main(void) {
     config_set_str("setup_complete", "1");       /* no key: set up by Wi-Fi firmware */
     config_set_str("node_id", "gadget-000001");
     config_set_str("access_token", "a");
-    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 0);
+    /* The same decision as a missing id: an update to verify is kept first, then the unpair. */
+    assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
     reset();
     config_set_str("setup_complete", "1");       /* nor an id: set up before ids were stored */
     config_set_str("access_token", "a");
     assert(!standalone_boot() && count() == 0 && owner_wipes == 1 && updates_kept == 1);
+    /* An update to verify that can't be kept: nothing erased under it; unset for this boot, its tokens withheld. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    commit_fails = true;
+    assert(!standalone_boot() && count() == 2 && owner_wipes == 0 && updates_kept == 0 && withheld);
+    commit_fails = withheld = false;
+    /* An unpair that doesn't go through (the wipe's record not stored) keeps the setup, set up, for the next boot. */
+    reset();
+    config_set_str("setup_complete", "1");
+    config_set_str("access_token", "a");
+    owner_wipe_fails = true;
+    assert(standalone_boot() && count() == 2 && owner_wipes == 1 && !withheld);
+    owner_wipe_fails = false;
     reset();
     config_set_str("setup_wifi", "skipped");     /* cut off midway */
     config_set_str("access_token", "a");
@@ -600,8 +650,10 @@ int main(void) {
      * until then (true). A first setup runs on (set_up_first). */
     set_up_first(LINK_WIFI_OPTIONAL);
     assert(provision_gate(10));
+    swept_before_answer = -1;
     assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    assert(swept_before_answer == 0);   /* before auth_ok: the restart doesn't take what the new phone wrote since */
     /* A boot's replay of a cut-short owner change: the restart comes once its mark is retired, never while the
      * cleanup still fails (it would restart in a loop). */
     reset();
@@ -1497,6 +1549,10 @@ class LinkGadgetSetupTest(unittest.TestCase):
                   .replace("@GATE@", gate).replace("@FAIL_RESTORE@", fail_restore)
                   .replace("@STANDALONE@", standalone).replace("@NODE@", basic["node_id"])
                   .replace("@ACCESS@", basic["access_token"]).replace("@K@", basic["K"]))
+        unusable = "static unusable_setup_t unusable_setup_at_boot(const char *why)"
+        source = source.replace("@UNUSABLE@", re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app,
+                                                         re.MULTILINE).group(0)
+                                + "\n" + unusable + " {" + _function_body(app, unusable) + "}")
         for muse in (1, 0):   # a Muse UI image, and a Link-only one
             with self.subTest(muse=muse):
                 out = self.build_and_run(source.replace("@MUSE@", str(muse)), [ROOT / "tests/mg_token_proof_ref.c"])

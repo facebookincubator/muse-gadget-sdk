@@ -45,7 +45,7 @@ is plaintext musegadgets.
 | `src/mg_setup_store.c` | What setup stores: tokens, proof key K and the commit record in settings (ZMS), boot recovery |
 | `src/mg_token_proof.c` | mg_command_token_proof (34): challenge, response, confirm, result, clear |
 | `src/mg_vm_session.c` | mg_command_session (0x89), the device side: hello gating, credentials (sealed only), state, data fragments, credit, credentials_update |
-| `src/mg_seal_crypto.c` | The shared seal's two crypto calls (`../portable/mg_device_session`) on PSA |
+| `src/mg_seal_crypto.c` | The shared seal's two crypto calls (`../xplat/mg_device_session`) on PSA |
 | `src/mg_vm_link.c` | The gadget's end of its VM session: POST /link-control, link.register, link.invoke -> link.result, link.heartbeat |
 | `src/mg_vm_commands.c` | The board's device commands (device.health, device.led) and the identity it registers with |
 | `src/mg_envelope.c` | ServiceRequest/ResponseEnvelopes and service frames, byte for byte as `esp32/components/noise_core` (ServiceCodec.cpp) |
@@ -583,7 +583,19 @@ statuses, `link_pairing.c` session, `app.c` phases):
   the commit, and the device session ends. The earlier owner's offline clips
   go too (Offline clips and updates share slot1, below). A session provisions once: another
   `provision_v2` on it gets `error_pairing_confirm_required`. A confirmed
-  session's `unpair` erases the setup.
+  session's `unpair` erases the setup. Every unpair and reset, and another
+  owner's re-setup, also erases what the owner left
+  beside it: every key under `mg/` but the setup's own and the power-off
+  state (the settings, the phone's clock offset, the last crash's
+  breadcrumb, and any key added later), listed until none is left and the
+  known ones looked up by name (host `owner_keys` holds that list to every
+  `mg/` key the firmware writes), with their live copies
+  (`mg_app_owner_forget()`). One that can't go fails the unpair, so the
+  gadget never changes hands with them left. A re-setup erases them right
+  after its commit, so one that fails before it keeps the old owner's
+  gadget whole; its commit record carries the erase (flag 0x40) until it's
+  done, and boot finishes it first if a power loss or a failed erase left it
+  owed (`mg_setup_owner_resume()`).
 - **Reset**: on a cold boot (power-on, the reset pin; never a wake from
   System OFF, so a talk from off can't do it),
   hold the button `CONFIG_MG_RESET_HOLD_MS` (5 s) until the LED flickers
@@ -690,7 +702,7 @@ supersedes.
   encrypted link: the gadget echoes the flag in its hello and sends the
   credentials sealed (`mg_session_flag_sealed`, total_len the sealed
   length) under keys from K, the proof's nonces and the node id, with the
-  shared seal `../portable/mg_device_session` (vendored unchanged; its
+  shared seal `../xplat/mg_device_session` (vendored unchanged; its
   `mglsc_hmac_sha256` / `mglsc_ct_equal` come from `src/mg_seal_crypto.c` on
   PSA). **One sealed session per proof**: the nonces are taken once
   (`mg_token_proof_take_nonces()`), so a second sealed hello before a new
@@ -929,10 +941,18 @@ supersedes.
   without a handler is taken and logged with its kind and size (`mg.link:
   in: ...`: a frame on a stream that isn't open, an unknown frame kind, a
   control message other than link.register's reply, link.invoke or an
-  event), and its bytes go back as credit like any other; nothing unknown
+  event; the VM's unpair, below, is the one event acted on), and its bytes go back as credit like any other; nothing unknown
   is an error. Out: link.register at every session open (logged), and the
   bench key `l` sends one control message, `{"method":"link.heartbeat"}`
   (`mg_vm_link_send_test()`), for testing a relay.
+- **The VM's unpair** (`link.unpaired` or `node.unpaired`, an event on
+  /link-control): the setup goes as at any unpair (`mg_setup_factory_reset()`
+  on the app's queue: tokens, K, the device key, the earlier owner's clips;
+  the session ends with it, Link setup advertises again), as the ESP32 and
+  Linux gadgets do. Only the setup the session opened on: a setup committed
+  or erased since (`mg_setup_store_generation()`; a token refresh is the same
+  setup's) is left alone, so an old session never clears a newer pairing. An erase that fails is logged; the
+  VM says it again at the next session (host `test_vm_unpaired`).
 - **Device commands** (`src/mg_vm_commands.c`): `device.health` (overall,
   metrics with uptime and battery, version, as a Wi-Fi gadget) and, with an
   LED, `device.led` (r, g, b 0-255, optional duration_ms; any colour lights
@@ -2298,7 +2318,8 @@ toolchain as an image for an x86-64 Linux host that has no Zephyr setup:
 
 ```sh
 docker build -t mgzephyr86 tests/docker
-tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat | \
+tar -C /path/to/muse-gadget-sdk -cf - zephyr protocols xplat esp32/main \
+  esp32/tests/vectors/link_pairing_v5.json | \
   docker run -i --rm -v "$HOME/zephyrproject:/zp" \
   -e ZEPHYR_BASE=/zp/zephyr -e BSIM_OUT_PATH=/zp/tools/bsim \
   -e BSIM_COMPONENTS_PATH=/zp/tools/bsim/components -w /zp mgzephyr86 \

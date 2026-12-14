@@ -491,6 +491,19 @@ INPUTS = [
         "counter": 1,
         "plaintext": creds_json("eyJ" + det("long access", 300).hex(), det("long refresh", 72).hex(), "gadget-a7f5b4"),
     },
+    {
+        # A set stored under homelink- (Home Link firmware, or a gadget set up before gadget- ids): its sessions
+        # derive their keys with that id, as they did before gadget- ids.
+        "name": "credentials under a homelink- node_id (device to client)",
+        "K": det("seal K basic", 32),
+        "client_nonce": bytes(range(16)),
+        "device_nonce": bytes(range(0xF0, 0x100)),
+        "node_id": "homelink-1a2b3c",
+        "direction": DEVICE_TO_CLIENT,
+        "counter": 0,
+        "plaintext": creds_json("mga_test_access_" + det("acc", 24).hex(), "mga_test_refresh_" + det("ref", 16).hex(),
+                                "homelink-1a2b3c"),
+    },
 ]
 
 

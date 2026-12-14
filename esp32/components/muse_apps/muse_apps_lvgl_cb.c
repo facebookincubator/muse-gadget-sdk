@@ -62,6 +62,7 @@ typedef struct {
     lv_timer_t *t;   /* NULL: free */
     uint32_t cb, user_data;
     bool auto_delete, pending;
+    bool running;    /* its callback is running (without LVGL's lock) */
     uint16_t gen;
 } timer_rec_t;
 
@@ -303,15 +304,25 @@ static void unregister(cb_t *s, reg_t *r)
 
 /* ---- Timers ---- */
 
+static void timer_free(timer_rec_t *m);
+
 static void on_timer(lv_timer_t *t)
 {
     cb_t *s = s_cb;
     timer_rec_t *m = lv_timer_get_user_data(t);
-    if (!s || m < s->timers || m >= s->timers + MAX_TIMERS || m->t != t || !m->cb || m->pending) {
+    if (!s || m < s->timers || m >= s->timers + MAX_TIMERS || m->t != t) {
         return;
     }
     q_t q = {.kind = Q_TIMER, .idx = (uint8_t)(m - s->timers), .gen = m->gen};
-    m->pending = push(&q);
+    if (!m->pending && m->cb) {
+        m->pending = push(&q);
+    }
+    /* Its last run with nothing queued (no callback, or the queue full) and
+     * no callback running: nothing would free it, as LVGL deletes such a
+     * timer. A running one's dispatch frees it after. */
+    if (!m->pending && !m->running && m->auto_delete && t->repeat_count == 0) {
+        timer_free(m);
+    }
 }
 
 static void timer_free(timer_rec_t *m)
@@ -900,6 +911,9 @@ void muse_apps_lvgl_cb_special(wasm_module_inst_t inst, const muse_lvgl_fn_t *f,
 static bool call_cb(cb_t *s, uint32_t fn, uint32_t a, uint32_t b, bool two, const char *where)
 {
     uint32_t argv[3] = {fn, a, b};
+    /* LVGL draws and takes input while the app's code runs, until its first
+     * LVGL call takes the lock (kept until it returns, as on_event's). */
+    muse_apps_ui_unlock();
     if (!muse_apps_call_cb(two ? s->cb2 : s->cb1, two ? 3 : 2, argv, where)) {
         return false;   /* it trapped: the app has stopped */
     }
@@ -948,10 +962,16 @@ bool muse_apps_lvgl_turn(void)
                 break;
             }
             m->pending = false;
+            m->running = true;
             ok = !m->cb || call_cb(s, m->cb, handle(MUSE_LVGL_TAG_TIMER, q.idx, q.gen), 0, false,
                                    "an LVGL timer callback");   /* cleared while its tick waited */
-            if (ok && s_cb && m->gen == q.gen && m->t && m->auto_delete && m->t->repeat_count == 0) {
-                timer_free(m);   /* its last run: LVGL would have deleted it */
+            if (ok && s_cb) {
+                m->running = false;
+            }
+            /* Its last run, unless LVGL ran it again while the app's code ran:
+             * LVGL would have deleted it after that one. */
+            if (ok && s_cb && m->gen == q.gen && m->t && m->auto_delete && m->t->repeat_count == 0 && !m->pending) {
+                timer_free(m);
             }
             break;
         }
@@ -961,7 +981,6 @@ bool muse_apps_lvgl_turn(void)
                 break;
             }
             uint32_t h = anim_handle(r);
-            r->pending--;
             switch (q.kind) {
             case Q_EXEC:
                 r->exec_queued = false;
@@ -981,6 +1000,7 @@ bool muse_apps_lvgl_turn(void)
             default: break;
             }
             if (ok && s_cb) {
+                r->pending--;   /* held while its callback ran: LVGL may finish it meanwhile */
                 rec_free_if_done(r);
             }
             break;

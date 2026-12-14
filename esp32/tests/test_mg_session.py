@@ -548,7 +548,8 @@ def link_code(directory: Path) -> None:
         "link_state.inc": constants + "\n"
         + slice_between(src, "static char s_node_id[64];", "static TaskHandle_t s_task = nullptr;")
         + slice_between(src, "// Only the single Noise session task advances", "// Forward declarations.")
-        + function(src, "static void notify_status(const char *s)"),
+        + function(src, "static void notify_status(const char *s)")
+        + function(src, 'extern "C" void noise_ctrl_set_node_id('),
         "link_sender.inc": slice_between(src, "static bool flush_outbound(", "// ---- Tunnel stream multiplexing"),
         "link_requests.inc": slice_between(src, "#if CONFIG_HOMEHUB_DAEMON_REQUESTS\n\n// Stream ids",
                                            "#endif  // CONFIG_HOMEHUB_DAEMON_REQUESTS", True),
@@ -803,6 +804,11 @@ class WholeGadgetTest(unittest.TestCase):
         # register reply, a small client max_message, too_large, and a failed
         # session asking the client for a new one.
         self.assertIn("PASS gadget extra", self.run_gadget_harness("extra"))
+
+    def test_no_device_session_without_its_request_queue(self) -> None:
+        # No memory for the request queue's lock: noise_ctrl_ble_start fails, so no session pass (whose
+        # link.register ack takes that lock) ever runs with it missing.
+        self.assertIn("PASS gadget noqueue", self.run_gadget_harness("noqueue"))
 
     def test_reask_series_backs_off_across_short_sessions(self) -> None:
         # mgcommands.h's re-ask series, noise_control.cpp itself: a server that opens and ends cleanly

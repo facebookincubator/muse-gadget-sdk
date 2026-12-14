@@ -194,6 +194,28 @@ commit (`cmake/version.cmake`). A product with a `version.txt` of its own beside
 its top-level `CMakeLists.txt` keeps that version: the SDK leaves `PROJECT_VER`
 to ESP-IDF, which reads the file. `-DPROJECT_VER=...` still overrides both.
 
+## LVGL
+
+The UI's LVGL is the `lvgl/lvgl` component that `components/muse/idf_component.yml`
+pins (`lvgl__lvgl` in ESP-IDF). The build compiles fixed copies of two of its
+files (`cmake/lvgl_transform_fix.cmake`, `cmake/lvgl_draw_buf_fix.cmake`) into
+that component only, so it stops if a product brings LVGL in a component of
+another name, alone or beside it (`cmake/lvgl_component.cmake` looks for LVGL's
+sources at the top of each component and one directory below), or if any other
+target compiles LVGL's library sources. Don't link a prebuilt LVGL, or add
+LVGL's sources through a generator expression: neither fix would reach it, and
+the check can't see it.
+
+The fixed `lv_draw_buf.c` refuses buffers its 16-bit header can't describe, and
+an image whose `data_size` doesn't cover all of it (an indexed palette, an
+RGB565A8 alpha plane): give an RGB565A8 canvas a buffer from
+`lv_draw_buf_create()` with `lv_canvas_set_draw_buf()` (one set with
+`lv_canvas_set_buffer()` isn't drawn), and declare an image's whole data.
+`lv_snapshot_take_to_buf()`, partial display buffers of any size or stride and
+buffers laid out for a display turned a quarter work as before, keeping the
+stride they're given (the build fixes `lv_snapshot.c` and `lv_display.c` for
+them), and a display handed buffers it can't take keeps its own.
+
 ## Transport compatibility
 
 Device control, tunnel (including in-place batches/resets), and agent identity use

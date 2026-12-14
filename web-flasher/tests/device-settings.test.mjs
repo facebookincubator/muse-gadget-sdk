@@ -22,6 +22,7 @@ const { DeviceSettingsSession, SETTINGS, flattenStatus, parseStatus, statusRows,
   await load("device-settings.js");
 const { installPacedSerial } = await load("paced-serial.js");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+const page = await readFile(new URL("../page.js", import.meta.url), "utf8");
 
 const initial = () => ({
   board: "M5Stack StickS3",
@@ -321,7 +322,7 @@ test("the card loads every stored value without rounding, and draws device text 
     assert.match(input, new RegExp(`\\bmax="${SETTINGS[key].max}"`), key);
   }
   assert.match(html, /<input id="set-speaker" type="checkbox">/);
-  const script = html.slice(html.indexOf("// Device settings:"), html.indexOf("if (build?.commit)"));
+  const script = page.slice(page.indexOf("// Device settings:"), page.indexOf("if (build?.commit)"));
   assert.ok(script.length > 1000);
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|console\./);
 });

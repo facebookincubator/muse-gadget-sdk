@@ -26,7 +26,7 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
   test_setup_crypto  vectors: esp32/tests/vectors/link_pairing_v5.json
   test_json          the JSON reader and writer
-  test_seal          the shared seal (portable/mg_device_session) on this app's
+  test_seal          the shared seal (xplat/mg_device_session) on this app's
                      PSA glue, against protocols/test-vectors/mg-session-seal-v1.json
   test_setup         Link setup as the app drives it, storage, rollback,
                      boot recovery, timeouts, the device key and its VM
@@ -120,7 +120,7 @@ def main():
         subprocess.check_call([sys.executable, str(HERE / "gen_sealed_data.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "sealed_data_vectors.h")])
-        seal_dir = ROOT / "portable/mg_device_session"
+        seal_dir = ROOT / "xplat/mg_device_session"
         subprocess.check_call([sys.executable, str(seal_dir / "tests/gen_seal_vectors.py"),
                                str(ROOT / "protocols/test-vectors/mg-session-seal-v1.json"),
                                str(tmp / "seal_vectors.h")])
@@ -128,7 +128,7 @@ def main():
                "-I" + str(ROOT / "protocols"), "-I" + str(ROOT / "esp32/main"),
                # After src: this app's own mg_token_proof.h comes first.
                "-I" + str(seal_dir / "include"),
-               "-I" + str(ROOT / "portable/mg_link_setup/include"),
+               "-I" + str(ROOT / "xplat/mg_link_setup/include"),
                # mgls_crypto.h's PSA types, as the board builds it.
                "-DMGLS_CRYPTO_PSA",
                # The test hooks (fixed keys and nonces), never in firmware.
@@ -234,6 +234,8 @@ def main():
         failed += flash_hex_check()
         failed += signing_key_check()
         failed += image_id_check()
+        failed += owner_keys_check()
+        failed += owner_resume_check()
         sys.exit(1 if failed else 0)
 
 
@@ -404,6 +406,38 @@ def signing_key_check():
     print(f"signing_key: {'ok' if not bad else 'FAILED'} ({len(cases)} cases"
           f"{': ' + '; '.join(bad) if bad else ''})")
     return 1 if bad else 0
+
+
+def owner_keys_check():
+    """mg_setup.c's forget_owner_settings(): a settings listing can end early, so every key the firmware writes
+    under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
+    store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
+    here, never left to a listing alone."""
+    import re
+    setup = (SRC / "mg_setup.c").read_text()
+    known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
+    written = set()
+    for path in sorted(ZEPHYR.rglob("*.[ch]")):
+        if HERE.parent in path.parents:
+            continue   # the tests' own keys
+        written |= set(re.findall(r'"(mg/[A-Za-z0-9_]+)', path.read_text(errors="replace")))
+    missing = sorted(k for k in written - known if k not in ("mg/setup", "mg/off"))
+    print("owner_keys: ok" if not missing and known
+          else f"owner_keys: FAILED (written but not in forget_owner_settings()'s known[]: {', '.join(missing)})")
+    return 0 if not missing and known else 1
+
+
+def owner_resume_check():
+    """main.c finishes a re-setup's owed erase of the last owner's settings right after the setup store's load, before
+    anything else at boot reads or saves them (test_setup's boot() does the same)."""
+    main_c = (SRC / "main.c").read_text()
+    load = main_c.find("(void)mg_setup_store_load();")
+    resume = main_c.find("mg_setup_owner_resume();", load)
+    between = main_c[load:resume] if load >= 0 and resume >= 0 else ""
+    ok = bool(between) and between.count(";") == 1
+    print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
+          "mg_setup_store_load())")
+    return 0 if ok else 1
 
 
 def image_id_check():

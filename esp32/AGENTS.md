@@ -492,7 +492,7 @@ python3 tools/muse/avatar.py --status           # host selection, checked builds
 
 It checks the board, asks their Muse for the renderer through the board,
 checks it on the host and builds the firmware with it in a copy of the tree
-(with the `portable/`, `protocols/` and `xplat/` beside it that the build reads),
+(with the `protocols/` and `xplat/` beside it that the build reads),
 and only then saves it to `components/muse/avatar/muse_pixel.c` (gitignored)
 and flashes. It doesn't rebuild their own `build-muse-*/`: flashing that with
 `tools/muse/board.sh` before a `board.sh build` puts the previous avatar back.
@@ -622,11 +622,15 @@ node id, the name Muse knows it by, ends in the same six hex digits in
 lowercase: setup offers `gadget-XXXXXX` and stores it with the device tokens.
 A device keeps its stored id (`homelink-XXXXXX` from an earlier setup
 included) until it is set up again. One set up by earlier firmware that
-stored no id holds tokens for `homelink-XXXXXX`: it is unpaired at boot as an
-unpair does it (`boot_forget_owner()`, Wi-Fi kept; an update still to be
-verified is kept first, or the unpair waits for the next boot) and must be set
-up again (`main/identity.h`, `tests/test_link_token_refusal.py`,
-`tests/test_link_gadget_setup.py`). Firmware for Muse's own Home Link product
+stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
+its tokens goes out), is unpaired at boot as an unpair does it
+(`boot_forget_owner()`, its saved Wi-Fi with it; an update still to be
+verified is kept first, or the unpair waits for the next boot and that boot
+runs unset, its tokens withheld) and must be set up again (`main/identity.h`,
+`tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
+gadget set up without its proof key goes the same way, in the same decision.
+A stored id that can't be read is never taken for none: no mint, refresh or
+`link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5
@@ -708,7 +712,8 @@ and wipes everything else the owner left, on every build, with or without the UI
 apps, the avatar or the queue (`main/owner_data.c`, `tests/test_owner_data.py`):
 every entry in the Muse's NVS partition but a short keep list
 (`components/muse/muse_owner_keys.h`: the unit's calibration and firmware state,
-its maker's SDK token, the wipe's own marks, and Wi-Fi on an unpair), whichever
+its maker's SDK token, the wipe's own marks, and, when a new setup changes the
+owner, the network it brings), whichever
 image or component wrote it, so a setting added later goes too; and every data
 partition but firmware state, NVS partitions and the kept labels (apps, files,
 offline clips, a crash dump, any partition a table adds). Keep something only
@@ -717,7 +722,25 @@ partition to `MUSE_KEEP_PARTITIONS` (the test runs every table here). The wake
 word, photo notes and voice notes turn off at once; the passcode lock, the avatar's face and
 what the owner left in Link's store go once the pairing's erase is verified,
 and a boot that finds that cut short on an unpaired gadget finishes it. A boot
-that finds an unpair cut short finishes it the same way. Every owner change
+that finds an unpair cut short finishes it the same way. Every unpair and reset
+also forgets the saved Wi-Fi with the pairing, whichever path started it (the
+BLE `unpair`, the Muse removing the device, a revoked device token, the reset
+hold, menu or token proof clear, and a boot that finishes one, which holds config
+writes until its restart as a revoked token's unpair does, and whose erase that
+keeps failing never restarts: the app task tries it again): Link's networks
+(names, passwords, the other known ones, a Wi-Fi trial's records), the Wi-Fi
+driver's and Muse's own copies, and the live connection, which drops with no
+reconnect before the restart (`tests/test_link_token_refusal.py`,
+`tests/test_link_config_store.py`). A reset that fails restarts only once its
+record is stored (boot finishes it); otherwise writes stay held, no saved
+network is joined, and the whole reset is queued again on the app task, never
+guessed at from what's left. A boot that finds any reset's record left
+(this firmware's or an older one's) finishes it as an unpair, the Wi-Fi
+driver's and Muse's copies first, while the record is still there. Setting the
+gadget up again isn't an unpair: the network the setup brings, a failed setup's
+clean-up and the Wi-Fi trial keep theirs (a failed setup's clean-up records
+`keep_wifi`, which older firmware reads too, so an update rolled back mid-way
+still boots; cut short, it finishes as an unpair). Every owner change
 restarts the gadget before a new owner uses it (after its answer, a new owner's
 `auth_ok`, or at boot), so nothing the last owner's settings left in RAM stays;
 the restart's last step erases again whatever a component wrote back meanwhile
@@ -728,7 +751,7 @@ The partitions are marked in NVS before the pairing's erase (no reset
 without the mark; with NVS too full for it or for the reset's own record, the
 last owner's entries a set-up gadget can do without, the refresh token among
 them, go first to make room, so a power cut never leaves an unpaired gadget
-with their data), asked again once the old session is gone, erased a sector at a
+with their data; a gadget nobody set up keeps its face, set by hand), asked again once the old session is gone, erased a sector at a
 time in the background, and finished by the next boot of whichever image if cut
 short; a mark that can't be read is a wipe owed. On avatar builds without apps
 the files close to the avatar until the next boot (erased at once unless it has
@@ -738,23 +761,37 @@ reads. Freed flash (erased NVS entries, those LittleFS blocks) stays until
 reused: an owner change doesn't encrypt or scrub it. A first Link setup forgets
 all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
-phone's bond: on a gadget before its setup marker, on the Wi-Fi build just before
-the setup stores its device key and tokens, so a setup that stops at its Wi-Fi
-or an update round keeps them, and one that fails after that has forgotten them
-(set the hand-set account again by phone setup or the console). With no pairing
+phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
+stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
+credentials, never taking them for a pair from older firmware,
+`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+report from before the setup goes just before that check, on every build that
+checks), so a setup
+that fails anywhere before its commit (a captive portal, refused tokens, an
+update round, a power cut) keeps what was set by hand. Its commit marks itself
+first (`SETUP_STAGED_COMMITTING`), so a boot that finds it cut short once what
+was set by hand began to go finishes it rather than drop it. With no pairing
 to erase first, its late part goes at once, and with no owner before it, it
-restarts only if it closed the avatar's files
+restarts only if it closed the avatar's files (avatar sync's or the pixel
+pack's, on a build without Apps), the boot that finishes it too
 (`owner_data_forget_unowned()`, `tests/test_link_gadget_setup.py`,
 `tests/test_link_token_refusal.py`, `tests/test_setup_ota_round.py`). What an
 owner change drops beside the records goes in one place on every path
 (`forget_owner_live()` in `main/app.c`, `tests/test_link_reset_forgets_pairings.py`):
 the bonded phones, Muse's hand-set account and session, the voice notes saved to
-send later, the latest reply, the clock's offset and the BLE gadget's HID keymap
-and settings; the VM session and
+send later, the latest reply, the clock's offset, the BLE gadget's HID keymap
+and settings, and a crash report waiting to be sent (retained RAM, which the
+restart keeps); the VM session and
 what's kept to resume it go with the setup they ran on (`forget_vm_session()`).
-Another hand-set token (Settings, phone setup) or none drops the saved voice
-notes and the latest reply too, before the new token can be read
-(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`). Settings' "Forget paired
+Another hand-set token, server or VM (Settings, phone setup) or no token drops
+the saved voice notes and the latest reply too, before the new one can be read
+(`MUSE_SETTING_ACCOUNT`, `muse_account_forget()`); `device.set_vm` and
+`device.reset_vm` leave nothing of the last VM's session to resume after a nap.
+A re-setup sweeps what was written back before its `auth_ok`, not at its
+restart, so what the new owner's phone writes meanwhile stays
+(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+power cut stopped with the gadget unpaired sweeps what was written back before
+the cut, the Wi-Fi copies included (`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
 (`tests/test_link_ble_lifecycle_contract.py`). Every
 build without BLE gadget audio, Home Link boards included, sends `auth_ok` only
@@ -767,7 +804,14 @@ way a phone sets Wi-Fi up. A setup that runs out of time (no `provision_v2`
 within 2 minutes of the press, no retry within 2 minutes of a failed Wi-Fi
 join, or on Home Link no press within its 60 s window) ends with an encrypted
 `pairing_confirm_timeout` and a disconnect, and the phone has to start again,
-press included. The status is sealed as the session's keys are cleared
+press included. A retry after a failed join that starts (past
+`on_provision()`'s refusals: the operation gate, attestation, a used session;
+before it writes anything) has 2 minutes of its own, as the first request has
+from when it was queued, so the idle limit never ends one in progress; a
+refused retry, or another request on a session that already set the device up
+(a persistent Link's), renews nothing. An attempt whose Wi-Fi failure comes
+after its own window ends the session the same way (`setup_fail_for_session()`). The limit's log says which ran out
+(`test_link_pairing_handshake`). The status is sealed as the session's keys are cleared
 (`link_pairing.c` `seal_timeout_status_locked()`), so it still goes out after
 the deadline.
 
@@ -919,8 +963,9 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   range (or a `200` with the whole file), and it has to fit the frame bound
   below. `main/image_fetch.c` (`vm_get_range()`, for `display.show_image`)
   and `main/mg_face.c` (the avatar face, `CONFIG_MUSE_AVATAR_FACE`: off by
-  default, on in the BLE gadget overlays; it only reads its own face.jpg)
-  read VM files this way.
+  default, on in the BLE gadget overlays; it only reads its own face.jpg,
+  and while there's none, the Muse's own avatar from `/api/gadget/identity`
+  on the Gadget API) read VM files this way.
 - `POST /fs/upload`: writes a file, as a `multipart/form-data` body with the
   text fields `path` (required), `overwrite` (`true` or `1` replaces an
   existing file; otherwise it is kept) and `create_parent` (missing parent
@@ -1694,7 +1739,7 @@ its constants.
   streams), sending ServiceRequestEnvelopes through `mg_ble_session_*` instead
   of TLS. Its shared senders (`send_json_body_chunk`, `control_tx_step`,
   `req_pump_tx`) are templates over the session type: keep Wi-Fi's
-  `ClientSession` path unchanged. The seal is `../portable/mg_device_session`'s,
+  `ClientSession` path unchanged. The seal is `../xplat/mg_device_session`'s,
   built from there unchanged (`mg_seal_crypto.c` is its crypto glue): change
   it there first. Link setup stores node_id with K and the pair in one
   commit (every gadget setup, with a proof key or without), and that stored
@@ -1728,7 +1773,7 @@ its constants.
   under a counter it has already sent;
   reset and the token proof's clear erase node_id with the rest. Wi-Fi
   gadget builds (BLE audio without the standalone option) run a
-  credentials-only device session instead: `../portable/mg_device_session`'s
+  credentials-only device session instead: `../xplat/mg_device_session`'s
   layer 2 under `mg_proto.c` (`cfg.creds_session`), hello, sealed
   credentials and credentials_update only, caps `[10 FE 89 caps]` with
   sealed, and client_refreshes only while the gadget holds no Wi-Fi
@@ -1833,10 +1878,16 @@ its constants.
   (On one gadget the old stay-online rule
   gave 136 reopens in 8 h.) **Never a re-check of what the gadget has**, on
   every build, Wi-Fi included: the avatar face looks once at boot, at the
-  face's selection, at setup (its restart) and on face.set, never per open
-  or on a timer, picture or not (the W175's 404 every 60 s); a failed look
-  again at the next open (`mg_face_core.h`, `face_sched_t`). It never asks
-  Muse to make the picture. Nothing else re-fetches
+  face's selection, at setup (its restart) and on face.set, and once per
+  open only while there's no face.jpg (no picture yet, or the Muse's own
+  avatar standing in for it): three small requests (face.jpg's probe, the
+  identity, the avatar copy's probe) on a session that's open anyway, never
+  holding it, and none while a look is owed; never on a timer (the W175's
+  404 every 60 s). A failed look (no answer, a server error, a broken read
+  or store) again 30 s doubling to 5 min, at the next open
+  (`mg_face_core.h`, `face_sched_t`); one that failed past face.jpg (the
+  avatar's) doesn't hold the session for its retries. It never asks Muse to
+  make the picture. Nothing else re-fetches
   periodically: the picture test waits for its one invoke (2 min), and
   link.register goes once per session.
 - **The device session asks again while a task is active, and requests
@@ -3339,16 +3390,42 @@ For app authoring and the guide to send Muse, see
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much
-  larger than the screen) gets an allocation smaller than its header says.
-  The build compiles a copy with the sizes in 64 bits that refuses shapes the
+  larger than the screen) gets an allocation smaller than its header says. The
+  build compiles a copy with the sizes in 64 bits that refuses shapes the
   header can't hold, strides shorter than a row, odd RGB565A8 strides (its
   alpha plane's rows are half the stride) and sizes past 2 GB,
-  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`,
-  the simulator through its own CMakeLists); configure stops unless LVGL is
-  9.6.0, each edit matches once and the result has the pinned sha256. **On an
-  LVGL version bump**, check whether the release has the fix (then drop the
-  file) or re-derive the edits and the hash (`tests/test_lvgl_draw_buf_fix.py`
-  runs them on `tests/vectors/lvgl/draw_buf_9.6.0.c`).
+  `cmake/lvgl_draw_buf_fix.cmake` (the firmware through `components/muse`, the
+  simulator through its own CMakeLists). A buffer over the caller's memory
+  gets the same checks: `lv_draw_buf_init()` asks for the colour rows (as LVGL
+  sizes canvas and display buffers), `lv_draw_buf_from_image()` for the whole
+  image (an indexed palette, an RGB565A8 alpha plane). So give an RGB565A8
+  canvas a buffer from `lv_draw_buf_create()` with `lv_canvas_set_draw_buf()`
+  (`lv_canvas_set_buffer()` records only the colour rows, and such a canvas
+  isn't drawn). Two LVGL callers that gave `lv_draw_buf_init()` more than the
+  header holds and reshaped it after get fixed copies too, so they work as
+  before: `lv_snapshot_take_to_buf()` (`src/draw/snapshot/lv_snapshot.c`,
+  which passed a buffer's size as a stride) and the display's buffers
+  (`src/display/lv_display.c`: described only as wide and high as their stride
+  and size hold, the stride kept, since each use reshapes them; so partial
+  buffers of any size or stride, and buffers laid out for the display turned a
+  quarter, work as before), and a display keeps its buffers when it's handed
+  ones it can't take, or a full-screen one LVGL can't draw either way round.
+  `lv_draw_buf_adjust_stride()` refuses RGB565A8, whose alpha plane it would
+  leave behind. Configure stops unless LVGL is 9.6.0, each edit matches once
+  and each fixed copy has its pinned sha256. **On an LVGL version bump**, check
+  whether the release has the fix (then drop the file) or re-derive the edits
+  and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
+  `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
+- Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
+  `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
+  stops a build with LVGL's sources at the top of, or one directory below, a
+  component of any other name, alone or beside it (a tree at a registered
+  component's top is that component's alone), one whose `lvgl__lvgl` holds
+  them a directory down rather than at its top, and, once every target
+  exists, one where any other target compiles an `lv_init.c` or a source under
+  `lvgl__lvgl`'s `src/` (`tests/test_lvgl_component.py`; listed headers, utility
+  targets and the tree's demos don't count). A prebuilt LVGL, or a source
+  added through a generator expression, isn't seen.
 - OTA is off by default (`CONFIG_HOMEHUB_OTA_ENABLED=n`), except on boards
   with the full UI. A Muse Gadget build (musegadgets BLE audio) refuses
   every Wi-Fi OTA whatever the option (an image built for an S3 would pass
@@ -3751,7 +3828,7 @@ without their runtimes, set `HOST_SANITIZERS=` (empty) to build them without;
 another value picks other sanitizers (race and UBSan-only tests keep their own,
 on or off with it). Every harness takes its flags from
 `tests/host_sanitizers.py` (`test_host_sanitizers` fails on one written
-anywhere else), and the Zephyr and portable host suites read it too.
+anywhere else), and the Zephyr and xplat library host suites read it too.
 
 A test that feeds its driver input passes it through a temporary file
 (`tests/host_child.py`): on macOS, feeding it through a pipe can deadlock
@@ -3778,8 +3855,8 @@ mirror viewer's PySide6 and numpy, pyserial); check the summary for
    the simulator, cJSON and ESP-IDF set up so nothing skips; `IDF_EXPORT` or
    `IDF_PATH` names ESP-IDF, `VERIFY_PY` a Python with the tests' packages; it
    prints every skip and fails on any, as on a setup failure; a simulator that
-   doesn't build fails it). It covers the Zephyr and portable checks the
-   ESP32 suite holds too, so run it for pushes that touch `portable/`,
+   doesn't build fails it). It covers the Zephyr and xplat library checks the
+   ESP32 suite holds too, so run it for pushes that touch `xplat/`,
    `protocols/` or `zephyr/` as well.
 3. If you flashed, the boot log reaches `starting`, and the log shows no
    panic or reboot loop.

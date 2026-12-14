@@ -17,12 +17,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-const start = html.indexOf("    let board;");
-const end = html.indexOf("    // A board's note", start);
+const page = await readFile(new URL("../page.js", import.meta.url), "utf8");
+const { flashMinimum } = await import(new URL("../flasher-hooks.js", import.meta.url));
+const start = page.indexOf("let board;");
+const end = page.indexOf("// A board's note", start);
 assert.ok(start >= 0 && end > start);
-const makeSelection = new Function("boards", "select", "button", "pacing", "showBoardNote", "$", "fetch",
-  html.slice(start, end) + "\nreturn { update, minimum: () => minFlashBytes };");
+const makeSelection = (...args) => new Function("boards", "select", "button", "pacing", "showBoardNote", "$", "fetch",
+  "showStatus", "message", "flashMinimum", page.slice(start, end) + "\nreturn { update, minimum: () => minFlashBytes };")(
+  ...args, flashMinimum);
 
 for (const latest of ["second", "first"]) {
   test(`a stale manifest cannot overwrite the newest selection of ${latest}`, async () => {
@@ -31,10 +33,11 @@ for (const latest of ["second", "first"]) {
     const requests = [];
     let activeManifest;
     const { update, minimum } = makeSelection(boards, select,
-      { setAttribute: (_, value) => { activeManifest = value; } },
+      { setAttribute: (_, value) => { activeManifest = value; }, removeAttribute: () => { activeManifest = undefined; } },
       null, () => {}, () => ({}),
       () => new Promise((resolve) => requests.push((bytes) =>
         resolve({ json: async () => ({ min_flash_bytes: bytes }) }))),
+      () => {}, (key) => key,
     );
 
     const stale = update();
@@ -56,3 +59,26 @@ for (const latest of ["second", "first"]) {
     assert.equal(minimum(), 16 * 1024 * 1024);
   });
 }
+
+test("ESP Web Tools gets a board's manifest only once the page has its minimum", async () => {
+  const select = { value: "first" };
+  let activeManifest = "firmware/earlier/manifest.json";
+  const statuses = [];
+  let answer;
+  const { update, minimum } = makeSelection([{ board: "first" }], select,
+    { setAttribute: (_, value) => { activeManifest = value; }, removeAttribute: () => { activeManifest = undefined; } },
+    null, () => {}, () => ({}),
+    () => new Promise((resolve) => { answer = (body) => resolve({ json: async () => body }); }),
+    (_, text) => statuses.push(text), (key) => key,
+  );
+  for (const [body, installs] of [[{ min_flash_bytes: 4 * 1024 * 1024 }, true], [{ version: "1.0.0" }, false],
+    [{ min_flash_bytes: -1 }, false]]) {
+    const pending = update();
+    assert.equal(activeManifest, undefined, "while the manifest loads");
+    assert.equal(minimum(), null, "while the manifest loads");
+    answer(body);
+    await pending;
+    assert.equal(activeManifest, installs ? "firmware/first/manifest.json" : undefined, JSON.stringify(body));
+    assert.equal(statuses.at(-1), installs ? statuses.at(-1) : "install.noManifest", JSON.stringify(body));
+  }
+});

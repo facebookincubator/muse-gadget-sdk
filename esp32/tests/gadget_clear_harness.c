@@ -102,7 +102,8 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     note(ERASE);
     return s_erase_ok;
 }
-static bool passcode_forget(const char *why) { (void)why; return true; }
+static bool s_passcode_ok = true;
+static bool passcode_forget(const char *why) { (void)why; return s_passcode_ok; }
 static bool ble_server_forget_bonds(void) { return true; }
 static bool ble_server_forget_bonds_but_connected(void) { return true; }
 static void muse_settings_forget_owner(void) {}
@@ -114,12 +115,16 @@ static void led_status_set_state(led_state_t state) { (void)state; }
 static void ble_server_send_status(const char *status) { (void)status; }
 static void finish_setup_reset_with_gate_held(void) {}
 static void muse_settings_factory_reset(void) {}
+static bool config_owner_reset_recorded(void) { return false; }   /* a failed erase stored no record */
+static int s_queued;
+static void queue_failed_reset(setup_reset_scope_t scope) { (void)scope; s_queued++; }
 #include "app_reset.inc"
 #else
-static bool reset_setup_with_gate_held(const char *source, setup_reset_scope_t scope) {
+static bool reset_setup_with_gate_held(const char *source, setup_reset_scope_t scope, bool *erased) {
     (void)source;
     (void)scope;
     note(ERASE);
+    if (erased) *erased = s_erase_ok;
     return s_erase_ok;
 }
 #endif
@@ -217,6 +222,13 @@ static void hand_set_token_decides(void) {
     CHECK(s_count == 2 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ANSWER_NOT_ERASED);
     CHECK(count(ERASE) == 0 && count(RESTART) == 0);
     s_token_forget_ok = true;
+    // The pairing erased but its passcode or bonds not: the clear answers [0], and the restart still follows that
+    // answer out (writes are held until then), so the gadget comes back unpaired, never left frozen.
+    s_passcode_ok = false;
+    run(true, 1000);
+    s_passcode_ok = true;
+    CHECK(s_count == 4 && s_events[0].what == TOKEN_FORGET && s_events[1].what == ERASE);
+    CHECK(s_events[2].what == ANSWER_NOT_ERASED && s_events[3].what == RESTART && s_events[3].at >= s_answered_at + 1000);
 }
 #endif
 

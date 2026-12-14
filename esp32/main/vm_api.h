@@ -75,6 +75,9 @@ void vm_api_budget_end(void);
 // since boot). Over HTTPS, so over a connection whose certificate checked out:
 // the network the device is on reaches Muse.
 int64_t vm_api_last_answer_us(void);
+// Called as each such answer comes in, on the task that asked (set once, at
+// boot).
+void vm_api_on_answer(void (*hook)(void));
 // When a request to the API last went out (esp_timer time; 0: none since boot).
 int64_t vm_api_last_request_us(void);
 

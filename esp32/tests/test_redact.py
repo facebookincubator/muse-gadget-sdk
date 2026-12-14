@@ -28,6 +28,7 @@ import io
 import json
 import re
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -39,6 +40,46 @@ import redact  # noqa: E402
 FAKE = "mgst_FAKEfakeFAKEfake0123456789abcdefghijklmnopq"   # made up: never a real token
 ACCESS = "AcXq7Zk2Pq9Lm4Rt8Wv1Yb3NuQ5sD6fG"
 REFRESH = "RfZt5Hj8Kd2Qw6Er9Ty0Ui4OpA7sS1dF3"
+
+
+# Where the protocols, firmware and clients name their JSON fields, and how.
+CREDENTIAL_PARTS = {"token", "key", "secret", "password", "passphrase", "pass", "psk", "passcode", "private",
+                    "priv", "scalar", "seed", "credential", "credentials", "creds"}
+FIELD_SOURCES = ["protocols", "esp32/main", "esp32/components", "linux/src", "zephyr/src",
+                 "xplat/mg_link_setup", "xplat/mg_device_session", "xplat/mg_rng", "web-flasher"]
+FIELD_NAMES = [
+    re.compile(r"""["']([a-z][a-z0-9_]*)["']\s*:"""),                                  # JSON, dicts, objects
+    re.compile(r'cJSON_\w*(?:Get|Add|Has|Delete|Detach|Replace)\w*\(\s*[^,()]+,\s*"([a-z][a-z0-9_]*)"'),
+    re.compile(r"""\.get\(\s*["']([a-z][a-z0-9_]*)["']"""),
+    re.compile(r"""\[\s*["']([a-z][a-z0-9_]*)["']\s*\]"""),
+    re.compile(r'mg_j\w+\(\s*[^,()]+,\s*"([a-z][a-z0-9_]*)"'),                         # Zephyr's JSON writer
+]
+
+
+def credential_fields(checkout: Path = ROOT.parent, sources: list[str] = FIELD_SOURCES) -> set[str]:
+    """Field names in those sources with a credential-like part ("device_key",
+    "vm_auth_token"); not function or message names (lv_*, mg_*, muse_*).
+    Fails if a source is missing or has no files to scan (a moved directory
+    would otherwise empty the scan without a word)."""
+    names: set[str] = set()
+    for top in sources:
+        if not (checkout / top).is_dir():
+            raise AssertionError(f"credential field source {top}/ is missing; update FIELD_SOURCES")
+        scanned = 0
+        for path in (checkout / top).rglob("*"):
+            within = path.relative_to(checkout).parts   # not the checkout's own path
+            if (path.suffix not in {".c", ".h", ".cpp", ".py", ".md", ".json", ".js"} or not path.is_file()
+                    or {"third_party", "managed_components", "vendor", "tests", "build"} & set(within)):
+                continue
+            scanned += 1
+            text = path.read_text(errors="ignore")
+            for pattern in FIELD_NAMES:
+                for name in pattern.findall(text):
+                    if set(name.split("_")) & CREDENTIAL_PARTS and not name.startswith(("lv_", "mg_", "muse_")):
+                        names.add(name)
+        if not scanned:
+            raise AssertionError(f"credential field source {top}/ has no files to scan; update FIELD_SOURCES")
+    return names
 
 
 class RedactTest(unittest.TestCase):
@@ -73,6 +114,56 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(out["ssid"], "home")
         self.assertTrue(out["access_token"].startswith("<redacted: 32 chars, sha256 "))
         self.assertEqual(redact.redact_record({"token": True})["token"], True)   # status flags stay
+
+    def test_session_credentials(self) -> None:
+        # mg_session_credentials and provision_v2 carry the gadget's private key
+        # and its VM token beside the tokens above.
+        creds = {"device_key": ACCESS, "vm_auth_token": REFRESH, "key_id": "k1", "key": "volume"}
+        for shown in (redact.record_text(creds), redact.redact_text(json.dumps(creds)),
+                      redact.redact_text(repr(creds))):
+            self.assert_clean(shown)
+        out = redact.redact_record(creds)
+        self.assertEqual((out["key_id"], out["key"]), ("k1", "volume"))   # not secrets: still readable
+
+    def test_the_credential_field_scan_fails_on_a_moved_source(self) -> None:
+        # A source directory that moved (or holds only skipped files) must not empty the scan.
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp)
+            (checkout / "a").mkdir()
+            (checkout / "a/fields.c").write_text('cJSON_AddStringToObject(o, "device_key", k);\n')
+            (checkout / "b/tests").mkdir(parents=True)
+            (checkout / "b/tests/fields.c").write_text('"vm_auth_token":\n')
+            (checkout / "b/notes.txt").write_text('"vm_auth_token":\n')
+            self.assertEqual(credential_fields(checkout, ["a"]), {"device_key"})
+            with self.assertRaisesRegex(AssertionError, r"source moved/ is missing"):
+                credential_fields(checkout, ["a", "moved"])
+            with self.assertRaisesRegex(AssertionError, r"source b/ has no files to scan"):
+                credential_fields(checkout, ["a", "b"])
+
+    def test_every_credential_field_is_masked(self) -> None:
+        # Every field the protocols, the firmware and the clients name like a
+        # credential (a token, key, secret, password, private scalar)
+        # is masked, unless it is listed here as not a secret.
+        not_secrets = {
+            "key": "a setting's or a button's name",
+            "key_id": "names a public key", "key_id_hint": "names a public key",
+            "device_key_id": "names the device's public key", "key_down": "a button event",
+            "device_key_auth": "the key-auth version number", "token_type": "the token's kind, e.g. Bearer",
+            "talk_key_only": "a flag", "sealed_credentials_saved": "a flag",
+            "credentials_wait": "a flag", "test_credentials": "the test vectors' made-up credentials",
+            "test_credentials_bound": "a flag", "access_token_saved_at": "a time",
+            "sdk_token_hint": "the token's first 12 characters, which gadgets.muse.ai shows",
+            "scalar": "a kind of LVGL field in the apps API generator",
+        }
+        found = credential_fields()
+        self.assertTrue({"device_key", "vm_auth_token", "access_token", "sdk_token", "password"} <= found, found)
+        for name in sorted(found - set(not_secrets)):
+            with self.subTest(field=name):
+                self.assertTrue(redact.is_secret_key(name), f"{name} is not masked")
+                self.assert_clean(redact.redact_text(json.dumps({name: ACCESS})))
+                self.assert_clean(redact.record_text({name: ACCESS}))
+        for name in not_secrets:
+            self.assertFalse(redact.is_secret_key(name), name)
 
     def test_log_lines(self) -> None:
         for line in (f"I (123) link.pairing: pairing_confirmed carries SDK token {FAKE[:12]}",

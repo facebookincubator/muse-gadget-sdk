@@ -86,7 +86,7 @@ void mg_settings_new_connection(void);
 /* Push-to-talk off (per connection, not stored), the rest kept. */
 void mg_settings_client_ready_reset(void);
 
-/* Test hook: forget the live settings and reset to defaults, not saved. */
+/* Forget the live settings and reset to defaults, not saved (an owner change, mg_app_owner_forget(); tests). */
 void mg_settings_reset(void);
 /* Stores the settings now if a change waits (a planned power off; tests). On
  * a gadget that isn't set up changes reach flash at most once per 10 min. */

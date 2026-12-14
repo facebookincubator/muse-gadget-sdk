@@ -243,16 +243,21 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
         ), muse_api.FETCH_TIMEOUT_S)
         if status != 200:
             raise ConnectionError("VM lookup failed; refresh the paired device credentials")
-        matches = [vm for vm in vms if vm["vm_id"] == args.vm_id]
+        # By the id a session names it with (muse_api.vm_session_id(): its vm_id, else its URL's first label).
+        matches = [vm for vm in vms if muse_api.vm_session_id(vm) == args.vm_id]
         if len(matches) != 1:
             raise ValueError("--vm-id must exactly match one leased VM")
         vm = matches[0]
+        owner = config.pairing_owner(current_pairing)
         session = LinkSession(
             noise_host=server_hosts.noise_host(current_pairing.get("noise_host")),
-            vm_id=vm["vm_id"], vm_auth_token=vm["vm_auth_token"], app_id=args.app_id,
+            vm_id=muse_api.vm_session_id(vm), vm_auth_token=vm["vm_auth_token"], app_id=args.app_id,
             register_device=False,
             device=DeviceDescription(node_id, "Muse voice", __version__, {}),
             run_command=lambda *unused: {"ok": False, "error": "unsupported command"},
+            # This call's audio goes only while its pairing is the saved one: an unpair or a new pairing meanwhile
+            # ends it, with nothing more sent to the old owner's Muse.
+            owner_guard=lambda: config.pairing_is(owner),
         )
         stop = asyncio.Event()
         connection = asyncio.create_task(session.run(stop))

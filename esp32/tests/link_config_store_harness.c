@@ -292,13 +292,16 @@ static void test_setup_clear_fails_closed_on_uncommitted_credential(void) {
           "failed setup clear deleted unrelated device state");
 }
 
-static void test_unpair_clears_pairing_and_marker_but_keeps_wifi(void) {
+static void test_unpair_clears_pairing_wifi_and_marker(void) {
     static const char *const pairing_keys[] = {
         "access_token", "refresh_token", "auth_token", "vm_url", "setup_vm", "username",
         "pair_sdk_hint", "api_url", "api_url_v2", "noise_host", "setup_complete",
     };
+    // Every saved network goes with the pairing: its name and password, the
+    // other known ones, a Wi-Fi trial's records (wifi_known.h).
     static const char *const wifi_keys[] = {
-        "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden",
+        "ssid", "password", "wifi_auth", "wifi_channel", "wifi_others", "wifi_hidden",
+        "wifi_proxy", "wifi_trial", "wifi_trial_f", "wifi_trial_o",
     };
     fake_reset();
     for (size_t i = 0; i < sizeof(pairing_keys) / sizeof(pairing_keys[0]); i++) {
@@ -315,8 +318,8 @@ static void test_unpair_clears_pairing_and_marker_but_keeps_wifi(void) {
               "%s was not deleted", pairing_keys[i]);
     }
     for (size_t i = 0; i < sizeof(wifi_keys) / sizeof(wifi_keys[0]); i++) {
-        CHECK(config_key_lookup(wifi_keys[i]) == CONFIG_KEY_FOUND,
-              "unpair deleted wifi key %s", wifi_keys[i]);
+        CHECK(config_key_lookup(wifi_keys[i]) == CONFIG_KEY_NOT_FOUND,
+              "unpair kept wifi key %s", wifi_keys[i]);
     }
     CHECK(config_key_lookup("device_state") == CONFIG_KEY_FOUND,
           "unpair deleted unrelated device state");
@@ -635,8 +638,9 @@ static void test_pairing_clear_keeps_device_key(void) {
 
 static void test_unpair_keeps_device_key(void) {
     // A revoked refresh token unpairs with config_unpair(): an unauthenticated
-    // server signal, so the device key and its binding stay (as does Wi-Fi).
-    // An owner unpair instead uses the durable config_unpair_owner() protocol.
+    // server signal, so the device key and its binding stay (Wi-Fi goes, as
+    // with every unpair). An owner unpair instead uses the durable
+    // config_clear_setup() protocol.
     static const char *const pairing_keys[] = {
         "access_token", "refresh_token", "auth_token", "vm_url", "username",
         "setup_complete", "api_url", "api_url_v2", "noise_host",
@@ -653,7 +657,7 @@ static void test_unpair_keeps_device_key(void) {
         CHECK(config_key_lookup(pairing_keys[i]) == CONFIG_KEY_NOT_FOUND,
               "%s was not deleted", pairing_keys[i]);
     }
-    CHECK(config_key_lookup("ssid") == CONFIG_KEY_FOUND, "unpair deleted wifi");
+    CHECK(config_key_lookup("ssid") == CONFIG_KEY_NOT_FOUND, "unpair kept wifi");
     CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT,
           "the device key and its binding must survive");
 }
@@ -683,10 +687,11 @@ static void test_plaintext_store_reports_insecure_storage(void) {
           "plaintext NVS must not report secure storage");
 }
 
-// A setup boot finds unfinished (a gadget's token-only setup cut short): it
-// goes as config_clear_setup() would erase it, but the binding stays for the
-// next pairing to replace, and it isn't an owner reset (writes go on).
-static void test_unfinished_setup_clear_keeps_device_key(void) {
+// An unpair (a setup boot finds unfinished, a gadget's token-only setup cut
+// short, or a revoked token's): it goes as config_clear_setup() would erase
+// it, but the binding stays for the next pairing to replace, and it isn't an
+// owner reset (writes go on).
+static void test_unpair_is_not_an_owner_reset(void) {
     static const char *const gone[] = {
         "access_token", "refresh_token", "mg_proof_k", "node_id", "api_url_v2",
         "ssid", "password", "wifi_channel", "setup_wifi", "setup_complete",
@@ -696,7 +701,7 @@ static void test_unfinished_setup_clear_keeps_device_key(void) {
     for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) fake_put(gone[i], "1");
     fake_put("device_state", "device-identity");
 
-    CHECK(config_clear_unfinished_setup(), "unfinished setup clear should succeed");
+    CHECK(config_unpair(), "unpair should succeed");
     for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) {
         CHECK(config_key_lookup(gone[i]) == CONFIG_KEY_NOT_FOUND, "%s was not deleted", gone[i]);
     }
@@ -708,7 +713,7 @@ static void test_unfinished_setup_clear_keeps_device_key(void) {
     s_commit_error_key = "setup_wifi";
     fake_put("setup_wifi", "skipped");
     fake_put("setup_complete", "1");
-    CHECK(!config_clear_unfinished_setup(), "an uncommitted erase must fail the clear");
+    CHECK(!config_unpair(), "an uncommitted erase must fail the unpair");
     CHECK(config_key_lookup("setup_complete") == CONFIG_KEY_FOUND, "the marker goes last");
     s_commit_error_key = NULL;
 }
@@ -909,6 +914,20 @@ static void test_unpair_retiring_an_open_journal_keeps_the_committed_binding(voi
     CHECK(!config_reprovision_open() && !find_entry("rp_dk") && !find_entry("access_token"), "journal and pair gone");
     CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT
           && strcmp(value_of("bound_vm_kind"), "attested") == 0, "the committed binding kept, live");
+    // The same with writes held until the restart (a revoked token's unpair at run time): putting the committed
+    // binding back is the erase's own step, never held; other writes are.
+    fake_reset();
+    put_counting_binding();
+    fake_put("access_token", "old-access");
+    fake_put("refresh_token", "old-refresh");
+    fake_put("ssid", "home");
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_clear_device_key(), "a keyless setup again, cut short here");
+    CHECK(config_unpair_until_restart(), "a revoked token's unpair, writes held");
+    CHECK(!config_reprovision_open() && !find_entry("access_token") && !find_entry("ssid"), "journal, pair and Wi-Fi gone");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT
+          && strcmp(value_of("bound_vm_kind"), "attested") == 0, "the committed binding not put back under the hold");
+    CHECK(!config_set_str("ssid", "saved-after"), "a write after the unpair, before its restart");
 
     // A committed keyless setup set up again keyed: the staged key goes.
     fake_reset();
@@ -964,6 +983,7 @@ static void test_the_owner_sweep_leaves_the_pairing_to_it(void) {
         "api_url_v2", "noise_host", "pair_sdk_hint", "vm_url", "node_id", "tok_exp", "dev_key", "dev_key_id",
         "bound_vm_id", "bound_vm_kind", "rp_open", "rp_at", "rp_dk", "setup_complete", "owner_reset", "tok_update",
         "ssid", "password", "wifi_channel", "wifi_others", "wifi_hidden", "wifi_proxy",
+        SETUP_STAGED_KEY,   /* a first Wi-Fi setup's own wipe runs with it there (app.c commit_setup()) */
     };
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) CHECK(config_store_owns(own[i]), own[i]);
     static const char *const others[] = {"voice_volume", "pixel_style", "pix_test_off", "a_new_setting",
@@ -971,7 +991,70 @@ static void test_the_owner_sweep_leaves_the_pairing_to_it(void) {
     for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) CHECK(!config_store_owns(others[i]), others[i]);
 }
 
+/* A Wi-Fi setup's staged mark goes only once all it staged is verified gone: a token whose erase failed keeps it, so
+ * no boot takes that token for a pair from older firmware (setup_boot.h). */
+static void test_the_staged_mark_goes_last(void) {
+    fake_reset();
+    fake_put("access_token", "staged");
+    fake_put("refresh_token", "staged");
+    fake_put(SETUP_STAGED_KEY, "1");
+    s_commit_error_key = "access_token";
+    CHECK(!config_clear_pairing(), "a failed erase was reported as cleared");
+    CHECK(find_entry(SETUP_STAGED_KEY) != NULL, "the staged mark went before the token it stood for");
+    s_commit_error_key = NULL;
+    CHECK(config_clear_pairing() && !find_entry(SETUP_STAGED_KEY) && !find_entry("access_token"), "clear again");
+}
+
+/* A Wi-Fi setup staged and never committed set nobody up: its clear keeps the face set by hand before it and drops the
+ * device key binding it stored; a committed pairing's clear takes the face and keeps the binding (config_store.h). */
+static void test_a_staged_setups_clear_keeps_the_face_set_by_hand(void) {
+    device_key_binding_t binding = counting_binding();
+    fake_reset();
+    fake_put("pick", "3");
+    fake_put("size", "1");
+    CHECK(config_set_device_key(&binding), "fixture binding");
+    fake_put("access_token", "staged");
+    fake_put("refresh_token", "staged");
+    fake_put(SETUP_STAGED_KEY, "1");
+    CHECK(config_clear_pairing(), "staged clear");
+    CHECK(find_entry("pick") != NULL && find_entry("size") != NULL, "a staged setup's clear took the face set by hand");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_ABSENT, "a staged setup's binding outlived it");
+    CHECK(!find_entry("access_token") && !find_entry(SETUP_STAGED_KEY), "a staged setup's clear left its tokens");
+
+    fake_reset();
+    fake_put("pick", "3");
+    CHECK(config_set_device_key(&binding), "fixture binding");
+    fake_put("access_token", "committed");
+    fake_put("refresh_token", "committed");
+    fake_put("setup_complete", "1");
+    CHECK(config_clear_pairing(), "committed clear");
+    CHECK(find_entry("pick") == NULL, "a pairing's clear kept its face");
+    CHECK(config_device_key_state() == CONFIG_DEVICE_KEY_PRESENT, "a pairing's clear took the device key");
+}
+
+/* Tokens a boot withheld read as none, and as no proof the gadget is unset, until a setup stores its own pair; the next
+ * boot decides again (config_store.h). */
+static void test_withheld_tokens_read_as_none(void) {
+    char access[16], refresh[16];
+    fake_reset();
+    fake_put("access_token", "left");
+    fake_put("refresh_token", "left");
+    CHECK(config_resume_owner_reset(), "boot");
+    config_withhold_credentials();
+    CHECK(!config_is_provisioned(), "withheld tokens read as provisioned");
+    CHECK(!config_get_token_pair(access, sizeof(access), refresh, sizeof(refresh)), "withheld tokens were read");
+    CHECK(config_set_up_or_unreadable(), "withheld tokens read as an unset gadget");
+    CHECK(config_set_token_pair("mine", "mine-r", 0) && config_is_provisioned(), "a setup's own pair stayed withheld");
+    CHECK(config_get_token_pair(access, sizeof(access), refresh, sizeof(refresh)) && !strcmp(access, "mine"),
+          "a setup's own pair unreadable");
+    config_withhold_credentials();
+    CHECK(config_resume_owner_reset() && config_is_provisioned(), "a boot kept the last boot's decision");
+}
+
 int main(void) {
+    test_a_staged_setups_clear_keeps_the_face_set_by_hand();
+    test_withheld_tokens_read_as_none();
+    test_the_staged_mark_goes_last();
     test_setup_marker_fails_closed();
     test_set_up_fails_closed();
     test_lookup_is_tri_state();
@@ -982,7 +1065,7 @@ int main(void) {
     test_setup_clear_verifies_credentials_and_preserves_identity();
     test_pairing_clear_preserves_wifi_channel();
     test_setup_clear_fails_closed_on_uncommitted_credential();
-    test_unpair_clears_pairing_and_marker_but_keeps_wifi();
+    test_unpair_clears_pairing_wifi_and_marker();
     test_unpair_keeps_marker_until_pairing_is_gone();
     test_reset_clears_endpoints_before_credentials();
     test_device_key_round_trips_as_base64_strings();
@@ -993,7 +1076,7 @@ int main(void) {
     test_unpair_keeps_device_key();
     test_device_key_clear_fails_closed_on_uncommitted_erase();
     test_plaintext_store_reports_insecure_storage();
-    test_unfinished_setup_clear_keeps_device_key();
+    test_unpair_is_not_an_owner_reset();
     test_reprovision_journal_keeps_the_binding_aside();
     test_unreadable_journal_marker_never_reads_keyless();
     test_binding_reads_survive_a_journal_change_midway();

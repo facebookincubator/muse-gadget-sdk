@@ -36,6 +36,7 @@ typedef enum {
     HTTP_EVENT_ERROR = 0,
     HTTP_EVENT_HEADERS_SENT = 2,
     HTTP_EVENT_ON_HEADER = 3,
+    HTTP_EVENT_ON_STATUS_CODE = 5,
     HTTP_EVENT_ON_DATA = 4,
     HTTP_EVENT_REDIRECT = 7,
 } esp_http_client_event_id_t;

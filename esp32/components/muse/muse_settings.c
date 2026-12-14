@@ -651,8 +651,13 @@ bool muse_settings_set_hatch_host(const char *host)
         ESP_LOGW(TAG, "Muse server not allowed in this build; keeping the current one");
         return false;
     }
+    const char *next = host && host[0] ? host : DEFAULT_HOST;
+    bool changes = false;
+    LOCKED({ changes = strncmp(s.host, next, sizeof(s.host) - 1) != 0; });
+    /* Another server is another account, under any token: what Muse holds for the last one goes first. */
+    if (changes) notify(MUSE_SETTING_ACCOUNT);
     LOCKED({
-        strlcpy(s.host, host && host[0] ? host : DEFAULT_HOST, sizeof(s.host));
+        strlcpy(s.host, next, sizeof(s.host));
         save_str(MUSE_SETTINGS_KEY_HOST, s.host);
     });
     notify(MUSE_SETTING_HATCH);
@@ -661,6 +666,10 @@ bool muse_settings_set_hatch_host(const char *host)
 
 void muse_settings_set_hatch_vm(const char *vm)
 {
+    bool changes = false;
+    LOCKED({ changes = strncmp(s.vm, vm ? vm : "", sizeof(s.vm) - 1) != 0; });
+    /* Another VM is another Muse to send to: notes saved for the last one never go to this one. */
+    if (changes) notify(MUSE_SETTING_ACCOUNT);
     LOCKED({
         strlcpy(s.vm, vm ? vm : "", sizeof(s.vm));
         save_str(MUSE_SETTINGS_KEY_VM, s.vm);

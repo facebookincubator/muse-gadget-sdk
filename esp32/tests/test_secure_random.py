@@ -80,8 +80,8 @@ SECURITY_FILES = [
     "components/muse/muse_ble.c",
     "components/muse/muse_passcode_esp.c",   # the passcode's salt
     "components/noise_core/src/PsaCryptoBackend.cpp",
-    "../portable/mg_device_session/src/mg_session_seal.c",
-    "../portable/mg_device_session/src/mg_device_session.c",
+    "../xplat/mg_device_session/src/mg_session_seal.c",
+    "../xplat/mg_device_session/src/mg_device_session.c",
 ]
 
 # Third-party code the scan skips (none of it calls the ESP-IDF RNG).

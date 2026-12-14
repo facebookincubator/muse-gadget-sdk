@@ -65,7 +65,7 @@ What it does, step by step:
    used. It builds the file on your computer with warnings as errors, runs every
    animation with the address sanitizer, and renders one GIF per animation.
    Then it builds the firmware with the file, with `tools/muse/board.sh build`
-   in a copy of this tree (with the `portable/`, `protocols/` and `xplat/` beside
+   in a copy of this tree (with the `protocols/` and `xplat/` beside
    it that the build reads), reusing your own build's configuration for that board
    (`build-muse-*/sdkconfig`), or the defaults if you have no build of it yet.
    If a check finds an error in the avatar, it sends the errors back to Muse

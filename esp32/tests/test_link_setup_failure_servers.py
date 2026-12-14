@@ -56,7 +56,7 @@ HARNESS = r"""
 #endif
 static const char *TAG = "t";
 #define LED_STATE_ERROR 1
-#define CONFIRM_TO_IDLE 0
+#define CONFIRM_TO_RETRY 0   /* a failed Wi-Fi join's idle limit again (app.c) */
 static char stored_api[256], stored_noise[256];
 static bool journal_open, rolled_back, wiped, rollback_fails, wipe_unrecorded;
 /* Why the Wi-Fi join failed (wifi_mgr.h), until something joins again. */
@@ -73,8 +73,24 @@ static bool config_get_str(const char *key, char *out, size_t cap) {
     snprintf(out, cap, "%s", v);
     return v[0] != '\0';
 }
-static bool config_erase_key(const char *key) { (void)key; return true; }
+/* The setup's mark to forget the last owner's clips: erased while its journal was still open. */
+static bool clips_mark_erased_open, wipe_mark_erased_open;
+static bool config_erase_key(const char *key) {
+    if (!strcmp(key, "mg_q_forget") && journal_open) clips_mark_erased_open = true;
+    if (!strcmp(key, "owner_wipe") && journal_open) wipe_mark_erased_open = true;
+    return true;
+}
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's mark, erased by a failed setup */
+/* A network the setup saved on trial (app.c's s_setup_wifi_out): its revert owed by the failure, with the journal
+ * still open. */
+static bool s_setup_wifi_out, s_setup_wifi_owed_now;
+static int owes;
+static bool owed_with_journal_open, owe_fails;
+static __attribute__((unused)) bool wifi_known_trial_owe_revert(void) {
+    owes++;
+    owed_with_journal_open = journal_open && !rolled_back;
+    return !owe_fails;
+}
 static bool config_reprovision_open(void) { return journal_open; }
 static bool config_reprovision_rollback(void) {
     if (rollback_fails) return false;   /* e.g. NVS too full to put a key back */
@@ -94,16 +110,23 @@ static void session_tokens_release(void) {
     assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
     releases++;
 }
-typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI } setup_reset_scope_t;
+typedef enum { SETUP_RESET_UNPAIR, SETUP_RESET_KEEP_DEVICE_KEY, SETUP_RESET_FAILED_SETUP } setup_reset_scope_t;
+static int s_queued;   /* a failed unpair queued again, writes held */
+static void queue_failed_reset(setup_reset_scope_t scope) { assert(scope == SETUP_RESET_UNPAIR); s_queued++; }
+static bool wipe_fails;   /* the erase fails part-way */
 static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
-    (void)scope;
+    /* A failed setup's clean-up keeps its network; one that leaves the gadget with no owner (its old setup not put
+     * back) is an unpair, the networks with it. */
+    assert(scope == (rollback_fails ? SETUP_RESET_UNPAIR : SETUP_RESET_FAILED_SETUP));
+    if (wipe_fails) return false;
     stored_api[0] = stored_noise[0] = '\0';
     wiped = true;
     join_failure = "";
     return true;
 }
 static bool owner_data_forget_making_room(const char *why, bool forget_wifi, bool locks_held) {
-    (void)why; (void)forget_wifi; (void)locks_held;
+    (void)why; (void)locks_held;
+    assert(forget_wifi);   /* only a gadget left with no owner gets here: its networks go */
     owner_wipes++;
     owner_wipe_before_erase = !wiped;
     return !wipe_unrecorded;
@@ -114,9 +137,16 @@ static bool forget_owner_live(bool keep_phone) { assert(wiped && !keep_phone); o
 static int restarts;
 static bool owner_data_restart_owed(void) { return owner_wipes > 0; }
 static void restart_after_setup_reset(void) { restarts++; }
+static bool s_unpair_took_part;   /* a fallback unpair whose record is stored, then failed */
+static bool config_owner_reset_recorded(void) { return s_unpair_took_part; }
+
 static void setup_window_lock_take(void) {}
 static void setup_window_lock_give(void) {}
+/* The session a failed Wi-Fi join kept for a retry (app.c, run by test_link_pairing_handshake). */
+static uint32_t s_retry_session;
 static bool link_pairing_session_is_current(uint32_t g) { (void)g; return true; }
+static bool link_pairing_session_committed(uint32_t g) { (void)g; return false; }
+static void confirmed_idle_end(uint32_t g) { (void)g; }   /* a session past its window (test_link_pairing_handshake) */
 static void setup_stage_set(const char *s) { (void)s; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
@@ -144,7 +174,9 @@ static void new_setup_live(void) {
     noise_ctrl_set_host(stored_noise);
     disconnects = releases = 0;
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
-    owner_wipes = passcode_forgets = owner_links = restarts = 0;
+    s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = clips_mark_erased_open = wipe_mark_erased_open = false;
+    owes = 0;
+    owner_wipes = passcode_forgets = owner_links = restarts = s_queued = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
 }
@@ -164,6 +196,25 @@ int main(void) {
         assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, OLD_API_IN_RAM) && !strcmp(s_noise_host, OLD_NOISE_IN_RAM));
         assert(owner_wipes == 0 && passcode_forgets == 0 && owner_links == 0 && restarts == 0);   /* the owner keeps it */
+        assert(owes == 0);   /* no network saved on trial: nothing owed */
+        /* Its mark to forget the last owner's clips goes before the journal does: a power cut after the rollback
+         * never leaves it for boot to erase the clips of the owner who keeps the gadget. */
+        assert(clips_mark_erased_open);
+        /* So does an owner change's mark (it would wipe that owner at the next boot). */
+        assert(wipe_mark_erased_open);
+        /* One that saved its network on trial owes its revert first, the journal still open: a power cut before
+         * the network is put back still reverts it at boot. */
+        new_setup_live();
+        journal_open = true;
+        s_setup_wifi_out = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(owes == 1 && owed_with_journal_open && s_setup_wifi_owed_now && rolled_back);
+        /* ...and one it couldn't owe says so (the put-back clears none). */
+        new_setup_live();
+        journal_open = true;
+        s_setup_wifi_out = owe_fails = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(owes == 1 && !s_setup_wifi_owed_now);
         /* A re-setup whose old setup can't be put back: the gadget ends up with no owner, so the last one's things
          * go as at any unpair, the wipe recorded before the pairing's erase. */
         new_setup_live();
@@ -180,12 +231,30 @@ int main(void) {
         rollback_fails = wipe_unrecorded = true;
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(!wiped && stored_api[0] && journal_open && passcode_forgets == 0 && owner_links == 0);
+        assert(restarts == 0 && s_queued == 1);   /* writes held, the whole unpair queued for the app task */
+        /* ...and one whose unpair stored its record before a later step failed restarts (boot finishes it), while one
+         * with no record stored is queued again, never restarted. */
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_fails = s_unpair_took_part = true;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(restarts == 1 && !strcmp(sent_status, "error_storage"));
+        new_setup_live();
+        journal_open = true;
+        rollback_fails = wipe_fails = true;
+        s_unpair_took_part = false;
+        setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
+        assert(restarts == 0 && s_queued == 1);
+        wipe_fails = false;
 #endif
-        /* A first setup: wiped, and the defaults in RAM. */
+        /* A first setup: wiped, and the defaults in RAM; no journal, nothing owed (a setup never finished reverts
+         * at boot by itself). */
         new_setup_live();
         journal_open = false;
+        s_setup_wifi_out = true;
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(wiped && !stored_api[0] && !stored_noise[0]);
+        assert(owes == 0);
         /* The phone hears the reason the caller passed, never an earlier join's. */
         assert(!strcmp(sent_status, "auth_failed") && !strcmp(sent_reason, reasons[i]));
         assert(!strcmp(s_api_base, VM_API_DEFAULT_BASE_URL) && !strcmp(s_noise_host, NOISE_DEFAULT_HOST));

@@ -53,6 +53,8 @@ typedef struct {
 static entry_t s_entries[MAX_ENTRIES];
 static const char *s_fail_set;     // nvs_set_str of this key fails
 static const char *s_fail_erase;   // nvs_erase_key of this key fails
+static const char *s_fail_get;     // nvs_get_str of this key fails, s_fail_get_times more times
+static int s_fail_get_times;
 static int s_writes;
 // A power cut: the write that would be number s_cut_at never happens, and
 // control returns to the setjmp in cut_power_during().
@@ -96,7 +98,8 @@ static int count(void) {
 
 static void reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
-    s_fail_set = s_fail_erase = NULL;
+    s_fail_set = s_fail_erase = s_fail_get = NULL;
+    s_fail_get_times = 0;
     s_writes = 0;
     s_cut_at = 0;
 }
@@ -114,6 +117,10 @@ esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_ha
 void nvs_close(nvs_handle_t handle) { (void)handle; }
 
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length) {
+    if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_times > 0) {
+        s_fail_get_times--;
+        return ESP_FAIL;   // a read that failed
+    }
     (void)handle;
     entry_t *e = find(key);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
@@ -341,6 +348,31 @@ static void test_failures(void) {
     check_old("a failed rollback, then a second setup");
 }
 
+static void test_an_unread_marker_is_never_a_rollback(void) {
+    // A committed setup (no journal), its marker's first read failing at boot:
+    // nothing restored, nothing reported restored (no revert of its Wi-Fi, no
+    // owner change's cleanup retired for it).
+    old_setup();
+    CHECK(config_reprovision_begin(), "begin");
+    overwrite();
+    CHECK(config_reprovision_commit(), "commit");
+    s_fail_get = "rp_open";
+    s_fail_get_times = 1;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_NONE, "a closed journal read again: nothing to recover");
+    s_fail_get = NULL;
+    CHECK(get("access_token") && strcmp(get("access_token"), "new-access") == 0, "the new setup stays");
+    // One that can't be read at all: left as it is, not reported restored.
+    old_setup();
+    CHECK(config_reprovision_begin(), "begin");
+    overwrite();
+    s_fail_get = "rp_open";
+    s_fail_get_times = 100;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_FAILED, "unreadable: left as it is");
+    s_fail_get = NULL;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED, "read again: the old setup back");
+    check_old("an unread marker, then a boot that reads it");
+}
+
 static void test_resets_erase_the_journal_first(void) {
     // A reset while a journal is open: boot must not bring the old setup back.
     old_setup_with_expiry();
@@ -488,6 +520,7 @@ int main(void) {
     test_power_loss_before_the_commit();
     test_failures();
     test_resets_erase_the_journal_first();
+    test_an_unread_marker_is_never_a_rollback();
     test_token_update();
     printf("PASS reprovision journal\n");
     return 0;

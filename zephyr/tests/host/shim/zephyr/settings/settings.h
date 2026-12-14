@@ -23,6 +23,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#define SETTINGS_MAX_NAME_LEN (8 * 8)
+
 typedef ssize_t (*settings_read_cb)(void *cb_arg, void *data, size_t len);
 typedef int (*settings_load_direct_cb)(const char *key, size_t len, settings_read_cb read_cb,
 				       void *cb_arg, void *param);

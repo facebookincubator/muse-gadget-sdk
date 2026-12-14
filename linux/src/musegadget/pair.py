@@ -138,9 +138,13 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         on_disconnect=lambda: controller.on_disconnect(),
     )
 
+    shutdown = threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop)   # time for the phone to read the last status
+    shutdown.daemon = True
+
     def finish() -> None:
-        completed.set()
-        threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop).start()
+        if not completed.is_set():
+            completed.set()
+            shutdown.start()
 
     controller = SetupController(
         pairing=pairing,
@@ -165,5 +169,6 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     finally:
         window.cancel()
         controller.stop()
+        shutdown.cancel()   # setup ended first (window, Ctrl-C): it never fires later
 
     return PairResult(PairOutcome.PAIRED if completed.is_set() else PairOutcome.WINDOW_CLOSED)

@@ -92,6 +92,12 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
 #include "muse_avatar_motion.h"
 #endif
+#elif CONFIG_MUSE_PIXEL_AVATAR
+/* The avatar face's pixel pack, without avatar sync: drawn where Pixel Muse is. */
+#include "muse_pixel_avatar.h"
+#if CONFIG_MUSE_UI_THEME
+#include "muse_theme_policy.h"
+#endif
 #endif
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
@@ -691,17 +697,27 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
 static lv_image_dsc_t s_muse_src;
 static lv_draw_buf_t *s_strips[STRIPS];
 static bool s_strip_busy[STRIPS];
+#if CONFIG_MUSE_PIXEL_AVATAR
+/* Without avatar sync (the avatar face's pixel pack) in PSRAM, as the face's own state. */
+#if CONFIG_MUSE_AVATAR_SYNC
+#define PIXEL_UI_PSRAM
+#else
+#define PIXEL_UI_PSRAM FACE_BG_PSRAM
+#endif
+static const muse_pixel_avatar_t *s_strip_pixels[STRIPS] PIXEL_UI_PSRAM;
+static muse_pixel_pose_t s_strip_pixel_pose[STRIPS] PIXEL_UI_PSRAM,s_pixel_pose PIXEL_UI_PSRAM;
+static muse_pixel_geometry_t s_pixel_geometry PIXEL_UI_PSRAM;
+static uint32_t s_pixel_revision PIXEL_UI_PSRAM;
+static bool s_pixel_visible PIXEL_UI_PSRAM;
+#endif
+#if CONFIG_MUSE_AVATAR_SYNC
+static uint16_t s_strip_background[STRIPS];
+#elif CONFIG_MUSE_PIXEL_AVATAR
+static uint16_t s_strip_background[STRIPS] PIXEL_UI_PSRAM;
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static const muse_avatar_image_t *s_strip_images[STRIPS];
-#if CONFIG_MUSE_PIXEL_AVATAR
-static const muse_pixel_avatar_t *s_strip_pixels[STRIPS];
-static muse_pixel_pose_t s_strip_pixel_pose[STRIPS],s_pixel_pose;
-static muse_pixel_geometry_t s_pixel_geometry;
-static uint32_t s_pixel_revision;
-static bool s_pixel_visible;
-#endif
 static muse_avatar_transform_t s_strip_transform[STRIPS];
-static uint16_t s_strip_background[STRIPS];
 static muse_avatar_transform_t s_avatar_transform={1000,1000,0,MUSE_AVATAR_BILINEAR};
 static float s_avatar_reaction_start=-10.0f,s_avatar_last_happy;
 static uint32_t s_avatar_happy_seq;
@@ -751,6 +767,13 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 #endif
             s_strip_background[i] = muse_theme_rgb565(hint&0x1000000u?hint:muse_theme_background());
 #endif
+#elif CONFIG_MUSE_PIXEL_AVATAR
+            s_strip_pixels[i] = muse_pixel_avatar_acquire();
+            s_strip_pixel_pose[i] = s_pixel_pose;
+            s_strip_background[i] = 0;
+#if CONFIG_MUSE_UI_THEME
+            s_strip_background[i] = muse_theme_rgb565(muse_theme_background());
+#endif
 #endif
             dsc->user_data = s_strips[i];
             return LV_RESULT_OK;   /* the rest of the work is in get_area */
@@ -773,7 +796,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     if (!buf) {
         return LV_RESULT_INVALID;
     }
-#if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR
     bool personal = false;
     for (int i = 0; i < STRIPS; i++) {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -784,6 +807,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
             break;
         }
 #endif
+#if CONFIG_MUSE_AVATAR_SYNC
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
             personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
@@ -796,6 +820,7 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #endif
             break;
         }
+#endif
     }
     if (!personal)
 #endif
@@ -813,11 +838,11 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
     (void)dec;
     for (int i = 0; i < STRIPS; i++) {
         if (s_strips[i] == dsc->user_data) {
-#if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_PIXEL_AVATAR
             muse_pixel_avatar_release(s_strip_pixels[i]);
             s_strip_pixels[i] = NULL;
 #endif
+#if CONFIG_MUSE_AVATAR_SYNC
             muse_avatar_release(s_strip_images[i]);
             s_strip_images[i] = NULL;
 #endif
@@ -4191,7 +4216,10 @@ static void frame_tick_body(void)
         }
         muse_pixel_avatar_release(pixel);
     } else if(s_pixel_visible) {
-        s_pixel_visible=false;s_avatar_visible=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+        s_pixel_visible=false;s_cells_valid=false;lv_obj_invalidate(s_canvas);
+#if CONFIG_MUSE_AVATAR_SYNC
+        s_avatar_visible=false;
+#endif
     }
     if(!pixel_drawn) {
 #endif

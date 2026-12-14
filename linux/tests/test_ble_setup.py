@@ -20,6 +20,8 @@ import time
 
 import pytest
 
+from musegadget import config
+from musegadget import pair as pair_module
 from musegadget.ble_framing import ChunkAssembler, encode_chunks
 from musegadget.ble_setup import ProvisionFailed, SetupController
 from musegadget.identity import Identity
@@ -190,6 +192,27 @@ def test_full_setup_flow():
     assert (saved.api_url, saved.api_url_v2, saved.noise_host) == (
         "https://hatch-api.meta.ai", "https://api.muse.ai", "hatch.metaaivm.com")
     assert h.pairing.state is PairingState.PROVISIONING
+
+
+def test_setup_and_unpair_leave_no_wifi_behind(tmp_path, monkeypatch):
+    """This client stores no Wi-Fi: setup drops the network the app sends (it sets up only when already online), and
+    unpairing, which forgets the saved networks on every board that keeps them, leaves no Wi-Fi state of its own."""
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path))
+    monkeypatch.setattr(pair_module.muse_api, "fetch_vms_with_status", lambda *args: ([{"vm_id": "vm"}], 200))
+    h = Harness(provision=lambda credentials, commit: pair_module._verify_and_save(credentials, commit, APP["node_id"]))
+    h.pair()
+    h.send_encrypted({**PROVISION, "ssid": "OwnerHomeNet", "password": "owner-wifi-secret"})
+    h.wait_for_status("auth_ok")
+    assert config.load_json(config.PAIRING_FILE)["access_token"] == "device-access"
+
+    def wifi_left() -> list[str]:
+        return [p.name for p in tmp_path.rglob("*")
+                if p.is_file() and any(w in p.read_bytes() for w in (b"OwnerHomeNet", b"owner-wifi-secret"))]
+
+    assert wifi_left() == []
+    assert config.forget_owner()
+    assert config.load_json(config.PAIRING_FILE) is None
+    assert wifi_left() == []
 
 
 def test_setup_commands_need_encryption():

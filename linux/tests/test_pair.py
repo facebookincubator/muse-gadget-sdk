@@ -202,3 +202,26 @@ def test_a_pairing_without_a_node_id_is_paired_again(state, capsys):
     out = capsys.readouterr().out
     assert "node id:   gadget-abcdef (when paired)\n" in out
     assert "paired:    no. Saved pairing has no node id" in out and "musegadget pair --force" in out
+
+
+def test_setup_closed_before_its_shutdown_delay_leaves_nothing_running(state, monkeypatch):
+    # Paired, then the window closed (or Ctrl-C) before the delay that lets the phone read the last status: pair()
+    # returns and nothing stops the next setup's server later.
+    class PairedThenClosed(CompletingController):
+        def start(self):
+            self.on_complete()
+            self.transport.stop()
+
+    monkeypatch.setattr(pair_module, "SetupController", PairedThenClosed)
+    monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 3)
+    before = set(threading.enumerate())
+    try:
+        assert pair(on_open=lambda window: None, timeout_s=60) == PairResult(PairOutcome.PAIRED)
+        left = [t for t in set(threading.enumerate()) - before if isinstance(t, threading.Timer)]
+        for timer in left:
+            timer.join(0.5)
+        assert [t for t in left if t.is_alive()] == []
+    finally:
+        for timer in set(threading.enumerate()) - before:
+            if isinstance(timer, threading.Timer):
+                timer.cancel()

@@ -318,6 +318,55 @@ def test_quiet_frames_from_muse_do_not_mute_the_microphone(tmp_path):
     assert asyncio.run(scenario()).loud_frames_received >= 8  # of the 20 tone frames; Opus ramps up
 
 
+def test_a_video_call_ends_once_its_pairing_is_gone_even_while_its_microphone_is_quiet():
+    # A live microphone that has nothing new (stalled) never reaches the next send: the call still ends at once when
+    # its session's pairing is removed or replaced (LinkSession.owned()), not at its idle timeout.
+    opus_or_skip()
+
+    class OwnedSession(FakeSession):
+        owner = True
+
+        def owned(self):
+            return self.owner
+
+    class Out:
+        def write(self, pcm):
+            pass
+
+        def flush(self):
+            pass
+
+    async def scenario():
+        edge = FakeEdge()
+        await edge.start()
+        session = OwnedSession(edge)
+        call = VideoCall(session, device_id="d", video_output=Units(), idle_timeout=30, overall_timeout=30)
+        stalled = asyncio.Event()
+
+        async def frames():
+            for _ in range(10):
+                yield bytes(960)
+            stalled.set()
+            await asyncio.Event().wait()   # the microphone has nothing more
+
+        async def unpair():
+            await stalled.wait()
+            await asyncio.sleep(0.2)
+            session.owner = False
+            return time.monotonic()
+
+        unpaired = asyncio.ensure_future(unpair())
+        try:
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(call.run(frames(), Out(), realtime_input=True), 10)
+            ended = time.monotonic()
+        finally:
+            edge.close()
+        return ended - await unpaired
+
+    assert asyncio.run(scenario()) < 1.0
+
+
 def test_missing_libopus_admits_no_call(monkeypatch):
     from musegadget.rtc import opus
 

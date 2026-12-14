@@ -337,6 +337,8 @@ typedef struct {
 } muse_gpio_button_t;
 
 /* Active low, with the internal pull-up where the pad has one. */
+/* The GPIO ISR service, installed once whoever asks first (the buttons, a panel's tearing line). */
+esp_err_t muse_gpio_isr_service(void);
 esp_err_t muse_gpio_button_init(muse_gpio_button_t *b, gpio_num_t gpio);
 /* A SAFE key read raw (muse_board_t.safe_key: no init, from the boot's start): active low, an input with its
  * pull-up turned on at the first read (pull false: the board's own pull-up only, e.g. an ADC ladder's node). */

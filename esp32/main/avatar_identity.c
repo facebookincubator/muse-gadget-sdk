@@ -16,19 +16,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The Gadget API names each avatar file by a URL under this prefix. Anything
- * else in a reply is refused rather than requested. */
-bool avatar_identity_url_ok(const char *url, size_t cap) {
-    static const char prefix[] = AVATAR_IDENTITY_FILE_PREFIX;
-    size_t n = url ? strlen(url) : 0;
-    if (n <= sizeof(prefix) - 1 || n >= cap || strncmp(url, prefix, sizeof(prefix) - 1)) return false;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)url[i];
-        if (c <= ' ' || c >= 0x7f || c == '"' || c == '\\' || c == '#') return false;
-    }
-    return true;
-}
-
 /* The light variant when it is a valid URL, else the dark one. */
 const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
     static const char *const appearances[] = {"light", "dark"};
@@ -122,23 +109,7 @@ static void revision_digits(const cJSON *updated, char *out, size_t cap) {
 }
 
 int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out) {
-    if (!out || !json || !len || len > 8192 || memchr(json, 0, len)) return -1;
-    unsigned nodes = 0, depth = 0;
-    bool quoted = false, escape = false;
-    for (size_t i = 0; i < len; i++) {
-        char c = json[i];
-        if (quoted) {
-            if (escape) { escape = false; continue; }
-            if (c == '\\') {
-                if (i + 5 < len && !memcmp(json + i, "\\u0000", 6)) return -1;
-                escape = true;
-            } else if (c == '"') quoted = false;
-        } else if (c == '"') quoted = true;
-        else if (c == '{' || c == '[') { if (++depth > 12 || ++nodes > 256) return -1; }
-        else if (c == '}' || c == ']') { if (!depth) return -1; depth--; }
-        else if ((c == ',' || c == ':') && ++nodes > 256) return -1;
-    }
-    if (quoted || depth) return -1;
+    if (!out || !avatar_identity_json_ok(json, len)) return -1;
     const char *end = NULL;
     cJSON *root = cJSON_ParseWithLengthOpts(json, len, &end, false);
     while (end && end < json + len && (*end == ' ' || *end == '\n' || *end == '\r' || *end == '\t')) end++;

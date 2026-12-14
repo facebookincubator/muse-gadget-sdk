@@ -28,13 +28,16 @@ import datetime
 import hashlib
 import io
 import os
+import pty
 import pwd
 import re
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -374,7 +377,10 @@ def fake_uv(marks, fail_pip=False):
     return f"""cat > /opt/musegadget/bin/uv <<'UV'
 #!/bin/sh
 echo "UV_NO_CONFIG=$UV_NO_CONFIG UV_LINK_MODE=$UV_LINK_MODE $*" >> {marks}/uv
+pwd >> {marks}/uv-cwd
+echo "$TMPDIR $UV_CACHE_DIR $HOME" >> {marks}/uv-tmp
 for arg; do last="$arg"; done
+if [ -L "$last" ]; then echo "$last -> $(readlink "$last") ($(cat "$last"))" >> {marks}/uv-link; fi
 case "$1" in
     venv)
         mkdir -p "$last/bin"
@@ -435,7 +441,9 @@ def test_venv_is_rebuilt_and_uv_and_python_ignore_the_current_directory(env):
 mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
 prepare_prefix
 {fake_uv(marks)}
-install -d -o {OTHER_UID} -m 0755 /mnt/cwd
+install -d -o {OTHER_UID} -m 0755 /mnt/cwd /mnt/other-tmp /mnt/other-home
+printf '[install]\\ninstall_lib = /etc\\n' | tee /mnt/cwd/setup.cfg > /mnt/other-home/.pydistutils.cfg
+export TMPDIR=/mnt/other-tmp HOME=/mnt/other-home
 cd /mnt/cwd
 SOURCE=/src.whl
 install_musegadget
@@ -449,7 +457,187 @@ echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
     calls = ran(result, "uv")
     assert calls and all(call.startswith("UV_NO_CONFIG=1 UV_LINK_MODE=copy ") for call in calls)
     assert calls[0].split()[2] == "venv" and "--relocatable" in calls[0]
+    # Not even distutils, which uv uses for Python 3.9, reads a setup.cfg there or
+    # the caller's ~/.pydistutils.cfg, and no cache keeps what an earlier run read;
+    # uv's own files stay out of $TMPDIR.
+    assert set(ran(result, "uv-cwd")) == {"/"}
+    work = {line.split()[0] for line in ran(result, "uv-tmp")}
+    assert len(work) == 1 and work.pop().startswith("/opt/musegadget/.uv.")
+    assert all(line.split()[1:] == [line.split()[0] + "/cache", line.split()[0]] for line in ran(result, "uv-tmp"))
     assert ran(result, "python") and all(call.startswith("-I ") for call in ran(result, "python"))
+
+
+def resolve(cwd, sources):
+    """resolve_source for each of sources, from cwd: (SOURCE, LOCAL_SOURCE, LOCAL_NAME) or the error."""
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; cd -- {shlex.quote(str(cwd))}; export CDPATH=.; '
+              'while IFS= read -r -d "" SOURCE; do ( resolve_source; '
+              'printf "%s\\0%s\\0%s\\0" "$SOURCE" "$LOCAL_SOURCE" "$LOCAL_NAME" ) 2>&1 || printf "\\0\\0\\0"; done')
+    out = subprocess.run(["bash", "-c", script], input="".join(f"{source}\0" for source in sources),
+                         capture_output=True, text=True, timeout=60).stdout.split("\0")
+    return [tuple(out[i:i + 3]) for i in range(0, len(out) - 1, 3)]
+
+
+URLS = ["https://example.invalid/m.whl", "git+https://example.invalid/x@main#subdirectory=linux",
+        "file:///srv/m.whl", "file:/srv/m.whl", "file://localhost/srv/m.whl",
+        "musegadget @ https://example.invalid/m.whl",
+        "musegadget [voice] @ file:///srv/m.whl", "musegadget[voice]@git+https://example.invalid/x"]
+
+
+def test_a_url_reaches_uv_as_given_even_where_a_path_of_that_name_exists(tmp_path):
+    # Another account made look-alike paths, with and without the leading space uv trims.
+    for path in ["https:/example.invalid/m.whl", " https:/example.invalid/m.whl", "file:/srv/m.whl",
+                 "musegadget @ https:/example.invalid/m.whl"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("planted")
+    sources = [*URLS, " https://example.invalid/m.whl", "  musegadget @ https://example.invalid/m.whl"]
+    assert resolve(tmp_path, sources) == [(source, "", "") for source in sources]
+
+
+@pytest.mark.parametrize("cwd", ["plain", "mg%2Devil", "lab/${PROJECT_ROOT}/safe", "${HOME}", "a b",
+                                 "trusted\n", "n\u00e9e"])
+def test_a_local_checkout_or_wheel_reaches_uv_by_its_physical_path(tmp_path, cwd):
+    # uv expands ${VARIABLES}, trims spaces and stops at a newline: it gets none of these
+    # paths as text, only a link to them (install_musegadget), so the wheel is this one.
+    here = tmp_path / cwd
+    (here / "linux").mkdir(parents=True)
+    (here / "sdk@2" / "linux").mkdir(parents=True)
+    (here / "musegadget-0.1.0-py3-none-any.whl").write_text("genuine")
+    physical = os.path.realpath(here)
+    wheel = "musegadget-0.1.0-py3-none-any.whl"
+    sources = [".", "linux", "sdk@2/linux", f"./{wheel}", wheel, f"  {wheel} "]
+    assert resolve(here, sources) == [
+        (".", f"{physical}/.", "src"), ("linux", f"{physical}/linux", "src"),
+        ("sdk@2/linux", f"{physical}/sdk@2/linux", "src"), (f"./{wheel}", f"{physical}/./{wheel}", wheel),
+        (wheel, f"{physical}/{wheel}", wheel), (f"  {wheel} ", f"{physical}/{wheel}", wheel)]
+    assert open(f"{physical}/./{wheel}").read() == "genuine"
+    if "\n" not in cwd and "${" not in cwd:   # else refused: a control character, or what uv would expand
+        assert resolve(tmp_path, [f"{physical}/{wheel}"]) == [(f"{physical}/{wheel}", f"{physical}/{wheel}", wheel)]
+
+
+def test_a_directory_named_with_spaces_is_that_directory(tmp_path):
+    # As before: a directory of that very name wins over the one uv would read without them.
+    (tmp_path / " linux").mkdir()
+    (tmp_path / "linux").mkdir()
+    here = os.path.realpath(tmp_path)
+    assert resolve(tmp_path, [" linux", "linux "]) == [(" linux", f"{here}/ linux", "src"),
+                                                        ("linux ", f"{here}/linux", "src")]
+
+
+@pytest.mark.parametrize("source,git", [
+    ("musegadget @ git+https://example.invalid/x", True),
+    ("musegadget @ https://github.com/facebookincubator/muse-gadget-sdk.git#subdirectory=linux", True),
+    ("https://example.invalid/sdk.GIT/?ref=main", True),
+    ("https://example.invalid/m-0.1-py3-none-any.whl", False),
+    ("musegadget @ https://example.invalid/git/m-0.1-py3-none-any.whl#sha256=00", False),
+])
+def test_a_url_uv_fetches_with_git_gets_git(tmp_path, source, git):
+    # uv fetches a git+ URL, or one whose path ends in .git, with git.
+    calls = run_distutils(tmp_path, PYTHON_39, steps=(
+        "command() { if [ \"$2\" = git ]; then return 1; fi; builtin command \"$@\"; }; "
+        f"SOURCE={shlex.quote(source)}; resolve_source; install_packages"))
+    assert any(call.startswith("install ") and call.endswith(" git") for call in calls) == git, calls
+
+
+def test_other_sources_are_refused(tmp_path):
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "m-0.1-py3-none-any.whl").write_text("")
+    (tmp_path / "odd name.whl").write_text("")
+    (tmp_path / "work").mkdir()
+    refused = ["musegadget", "musegadget==0.1.0", "musegadget @ ./dist/m-0.1-py3-none-any.whl",
+               "musegadget @ dist/m-0.1-py3-none-any.whl", "file:dist/m-0.1-py3-none-any.whl",
+               "musegadget @ file:dist/m-0.1-py3-none-any.whl", "${HOME}/m.whl", "dist/missing.whl",
+               # uv drops the //, and would read these from /.
+               "file://dist/m-0.1-py3-none-any.whl", "file://./dist/m-0.1-py3-none-any.whl",
+               "file://%74mp/m.whl", "file://localhost", "musegadget @ file://dist/m-0.1-py3-none-any.whl",
+               "../../tmp/m.whl", "x\ny", "HTTPS://example.invalid/m.whl", "foo:bar.whl", "odd name.whl"]
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; cd {shlex.quote(str(tmp_path))}; '
+              'while IFS= read -r -d "" SOURCE; do ( resolve_source; echo "accepted: $SOURCE" ) 2>&1 || :; done')
+    result = subprocess.run(["bash", "-c", script], input="".join(f"{source}\0" for source in refused),
+                            capture_output=True, text=True, timeout=60)
+    assert "accepted" not in result.stdout, result.stdout
+    assert result.stdout.count("--from takes a local linux/ checkout") == len(refused) - 1
+    assert "odd name.whl is not a wheel's file name" in result.stdout
+
+
+@needs_namespace
+def test_install_gives_uv_a_link_to_a_local_source_under_its_own_directory(env):
+    # The caller's directory has ${PROJECT_ROOT} in it, which uv would expand to its own, /.
+    marks = env["marks"]
+    result = run(env, f"""
+mount -t tmpfs -o mode=0755 tmpfs /usr/local/bin
+prepare_prefix
+{fake_uv(marks)}
+install -d '/mnt/lab/${{PROJECT_ROOT}}/safe' /mnt/lab/safe
+echo genuine > '/mnt/lab/${{PROJECT_ROOT}}/safe/m-0.1-py3-none-any.whl'
+echo planted > /mnt/lab/safe/m-0.1-py3-none-any.whl
+cd '/mnt/lab/${{PROJECT_ROOT}}/safe'
+SOURCE=./m-0.1-py3-none-any.whl
+resolve_source
+install_musegadget
+echo "leftovers: $(ls -A /opt/musegadget | grep -c '^\\.')"
+""")
+    assert result.returncode == 0, result.stdout + result.stderr
+    [link] = ran(result, "uv-link")
+    assert re.fullmatch(r"/opt/musegadget/\.uv\.\w+/source/m-0\.1-py3-none-any\.whl -> "
+                        r"/mnt/lab/\$\{PROJECT_ROOT\}/safe/\./m-0\.1-py3-none-any\.whl \(genuine\)", link), link
+    assert "leftovers: 0" in result.stdout
+
+
+@needs_namespace
+def test_root_commands_never_get_the_callers_temporary_directory(env):
+    # Run as root, as_root hands on what sudo would: no TMPDIR, TMP or TEMP.
+    result = run(env, """
+export TMP=/mnt/other-tmp TEMP=/mnt/other-tmp
+as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
+PROXY=http://proxy.example:3128 as_root env | grep -c -E '^(TMPDIR|TMP|TEMP)=' || true
+""")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[:2] == ["0", "0"]
+
+
+def test_a_prompt_without_a_terminal_asks_for_yes(tmp_path):
+    # /dev/tty exists but can't be opened without a controlling terminal.
+    script = f'source "{INSTALL_SH}"; ASSUME_YES=0; if ask "Continue?"; then echo YES; else echo NO; fi'
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    assert "no terminal to confirm on; rerun with --yes" in result.stderr
+    assert "YES" not in result.stdout and "NO" not in result.stdout
+
+
+def test_end_of_input_at_a_prompt_is_not_a_yes(tmp_path):
+    pid, fd = pty.fork()
+    if pid == 0:    # the child, with the pty as its terminal
+        os.execvp("bash", ["bash", "-c", f'source "{INSTALL_SH}"; ASSUME_YES=0; '
+                                         'if ask "Continue?"; then echo YES; else echo NO; fi'])
+    deadline = time.monotonic() + 30
+
+    def read():
+        if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            raise AssertionError(f"no prompt or answer within 30 s: {output!r}")
+        try:
+            return os.read(fd, 1024)
+        except OSError:     # the child closed the terminal
+            return b""
+
+    output = b""
+    try:
+        while b"[Y/n]" not in output:
+            chunk = read()
+            assert chunk, output
+            output += chunk
+        os.write(fd, b"\x04")
+        while chunk := read():
+            output += chunk
+    finally:
+        os.close(fd)
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+    # macOS's terminal echoes the Ctrl-D as ^D and two backspaces, right before the answer.
+    answer = output.split(b"[Y/n]", 1)[1]
+    assert answer.rstrip().endswith(b"NO") and b"YES" not in answer
 
 
 @needs_namespace
@@ -657,7 +845,7 @@ def self_signed_ca(name, public_key=None, *, ca=True):
 
 
 def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=None, family="debian",
-                           python=None, unit=False):
+                           python=None, unit=False, prelude=""):
     """Run check_trust_store_before_downloads with only these stores, and no network.
 
     ``bundles`` stand in for CA_BUNDLES. ``cert_file`` and ``cert_dir`` stand
@@ -667,6 +855,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
     SSL_CERT_* settings (set to elsewhere here). With ``unit``, an earlier
     install's service exists. The installer's prefix is ``prefix``. Prints
     CA_FILE after the check; ``systemctl_calls`` returns the systemctl runs.
+    ``prelude`` runs just before the check.
     """
     bundles = bundles or [tmp_path / "no-such-bundle.crt"]
     if cert_file is True:
@@ -694,7 +883,7 @@ def check_before_downloads(tmp_path, bundles=None, *, cert_file=True, cert_dir=N
         f'DISTRO_FAMILY={family}; SYSTEM_PYTHON={shlex.quote(str(python))}; '
         f'UNIT={shlex.quote(str(unit_path))}; PREFIX={shlex.quote(str(tmp_path / "prefix"))}; '
         f'CA_BUNDLES=({" ".join(shlex.quote(str(path)) for path in bundles)}); '
-        'check_trust_store_before_downloads; echo "carried on with CA_FILE=$CA_FILE"'
+        f'{prelude}check_trust_store_before_downloads; echo "carried on with CA_FILE=$CA_FILE"'
     )
     env = {
         **os.environ,
@@ -739,7 +928,9 @@ def test_a_compromised_root_stops_the_installer_and_the_service(tmp_path, name, 
     assert result.returncode == 78, result.stderr
     assert "carried on" not in result.stdout
     assert (f"not installing: the system trust store still trusts {name}. "
-            "Update your ca-certificates package, then run this installer again.") in result.stderr
+            "Update your ca-certificates package, or put '!' in front of its line in "
+            "/etc/ca-certificates.conf and run 'sudo update-ca-certificates' (see \"Root CAs\" "
+            "in the musegadget README), then run this installer again.") in result.stderr
     assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
 
 
@@ -947,7 +1138,7 @@ def test_uv_and_git_use_only_the_checked_bundle(tmp_path):
     uv.chmod(0o755)
     script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; PREFIX="{tmp_path}"; NO_CA_DIR=/empty; '
               'export SSL_CERT_DIR=/elsewhere GIT_SSL_NO_VERIFY=1 UV_INSECURE_HOST=github.com; '
-              'CA_FILE=/checked/ca.crt; run_uv pip install x')
+              'CA_FILE=/checked/ca.crt UV_TMP=/work; run_uv pip install x')
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.stdout.strip() == ("file=/checked/ca.crt git=/checked/ca.crt gitdir=/empty dir=unset "
                                      "noverify=unset insecure=unset 1 http.sslVerify=true"), result.stderr
@@ -961,9 +1152,432 @@ def test_main_checks_the_trust_store_before_downloading():
     """Before the check, only the package manager, which checks package signatures, downloads."""
     main = INSTALL_SH.read_text().split("\nmain() {", 1)[1]
     steps = ("install_packages", "update_ca_certificates", "prepare_prefix",
-             "check_trust_store_before_downloads", "install_uv", "install_musegadget", "check_trust_store")
+             "check_trust_store_before_downloads", "install_distutils", "install_uv", "install_musegadget",
+             "check_trust_store")
     order = [main.index(f"\n    {step}\n") for step in steps]
     assert order == sorted(order)
+
+
+# --- Debian 11 (Raspberry Pi OS Bullseye) ------------------------------------
+
+# /etc/ca-certificates.conf as Debian 11 writes it, with a line per root under
+# /usr/share/ca-certificates.
+BULLSEYE_CONF = """\
+# This file lists certificates that you wish to use or to ignore to be
+# installed in /etc/ssl/certs.
+# update-ca-certificates(8) will update /etc/ssl/certs by reading this file.
+#
+# line begins with # is comment.
+# line begins with ! is certificate filename to be deselected.
+#
+mozilla/Comodo_AAA_Services_root.crt
+mozilla/Fine.crt
+!mozilla/Old.crt
+mozilla/emSign_ECC_Root_CA_-_G3.crt
+mozilla/emSign_Root_CA_-_C1.crt
+"""
+
+
+def bullseye_store(tmp_path, g3=None):
+    """Debian 11's trust store, with a stand-in for its update-ca-certificates.
+
+    The stub builds the store (``ca-certificates.crt``) as Debian's does: the
+    files the conf selects, each under ``share``, then those under ``local``
+    (/usr/local/share/ca-certificates). Returns the conf and the store.
+    """
+    roots = published_roots()
+    share = tmp_path / "share"
+    (share / "mozilla").mkdir(parents=True)
+    for name, pem in {"Comodo_AAA_Services_root.crt": roots["Comodo AAA Services root"],
+                      "Fine.crt": self_signed_ca("Fine"), "Old.crt": self_signed_ca("Old"),
+                      "emSign_ECC_Root_CA_-_G3.crt": g3 or roots["emSign ECC Root CA - G3"],
+                      "emSign_Root_CA_-_C1.crt": roots["emSign Root CA - C1"]}.items():
+        (share / "mozilla" / name).write_text(pem)
+    conf, store = tmp_path / "ca-certificates.conf", tmp_path / "ca-certificates.crt"
+    conf.write_text(BULLSEYE_CONF)
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    update = tmp_path / "bin" / "update-ca-certificates"
+    certs = tmp_path / "certs"
+    update.write_text(
+        "#!/bin/bash\n"
+        f'echo ran >> {shlex.quote(str(tmp_path / "update-calls"))}\n'
+        f"sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        f'    if [ -f {shlex.quote(str(share))}/"$crt" ]; then cat {shlex.quote(str(share))}/"$crt"; fi\n'
+        f"done > {shlex.quote(str(store))}\n"
+        f"find -L {shlex.quote(str(tmp_path / 'local'))} -type f -name '*.crt' -exec cat {{}} + "
+        f">> {shlex.quote(str(store))} 2>/dev/null || :\n"
+        # With a CA directory (ca_directory), its links as Debian's script keeps them: NAME.pem
+        # removed for a ! line and made for a selected one, then every hash link remade.
+        f"certs={shlex.quote(str(certs))}\n"
+        'if [ -d "$certs" ]; then\n'
+        f"    sed -n -e '/^$/d' -e 's/^!//p' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        '        pem="$certs/$(basename "$crt" .crt).pem"; if [ -L "$pem" ]; then rm -f "$pem"; fi; done\n'
+        f"    sed -e '/^$/d' -e '/^#/d' -e '/^!/d' {shlex.quote(str(conf))} | while read -r crt; do\n"
+        f'        if [ -f {shlex.quote(str(share))}/"$crt" ]; then\n'
+        f'            ln -sf {shlex.quote(str(share))}/"$crt" "$certs/$(basename "$crt" .crt).pem"; fi; done\n'
+        '    for link in "$certs"/*; do\n'
+        '        if [ -L "$link" ] && [[ "${link##*/}" =~ ^[0-9a-f]{8}\\.[0-9]+$ ]]; then rm -f "$link"; fi; done\n'
+        '    n=0; for file in "$certs"/*.pem "$certs"/*.crt; do\n'
+        '        if [ -f "$file" ] && [ "$(grep -c -- "^-----BEGIN " "$file")" = 1 ]; then\n'
+        '            n=$((n + 1)); ln -s "${file##*/}" "$certs/$(printf %08x "$n").0"; fi; done\n'
+        "fi\n")
+    update.chmod(0o755)
+    subprocess.run([update], check=True)
+    (tmp_path / "update-calls").unlink()
+    return conf, store
+
+
+def guide_then_check(tmp_path, conf, store, *, bundles=None, cert_dir=None):
+    """The check before downloads, with Debian 11's conf, as an account that uses sudo.
+
+    ``bundles`` stand in for CA_BUNDLES (the store by default)."""
+    prelude = (f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+               f"CA_CERTIFICATES_DIR={shlex.quote(str(tmp_path / 'share'))}; "
+               f"CA_CERTIFICATES_LOCAL_DIR={shlex.quote(str(tmp_path / 'local'))}; "
+               f"CA_CERTIFICATES_LINK_DIR={shlex.quote(str(tmp_path / 'certs'))}; "
+               "pick_elevate() { ELEVATE=sudo; }; ")
+    return check_before_downloads(tmp_path, bundles or [store], cert_file=store, cert_dir=cert_dir, unit=True,
+                                  prelude=prelude)
+
+
+# The commands the installer prints start with sudo, unless it runs as root (as in CI's
+# root run); guide_then_check gives a non-root run sudo.
+SUDO = "" if os.geteuid() == 0 else "sudo "
+# Without sudo, update-ca-certificates gets what sudo would give it: no TMPDIR, TMP or TEMP.
+UPDATE = f"{SUDO}update-ca-certificates" if SUDO else "env -u TMPDIR -u TMP -u TEMP update-ca-certificates"
+
+
+def printed_commands(result):
+    """The commands the check's message gives, one per indented line."""
+    return [line.strip() for line in result.stderr.splitlines() if line.startswith("    ")]
+
+
+def follow(tmp_path, commands):
+    """Runs them as the administrator would, with the stand-in update-ca-certificates."""
+    if subprocess.run(["sed", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("the commands are Debian's, for GNU sed")   # BSD sed (macOS) reads -i differently
+    for command in commands:
+        assert command.startswith(SUDO), command
+        command = command[len(SUDO):].replace(
+            "update-ca-certificates", shlex.quote(str(tmp_path / "bin" / "update-ca-certificates")))
+        subprocess.run(["bash", "-c", command], check=True)
+
+
+def g3_and_comodo_sed(conf):
+    return (f"{SUDO}sed -i -e 's|^mozilla/Comodo_AAA_Services_root\\.crt$|!&|' "
+            f"-e 's|^mozilla/emSign_ECC_Root_CA_-_G3\\.crt$|!&|' {conf}")
+
+
+@pytest.mark.parametrize("g3", ["published", "reissued"])
+def test_bullseye_prints_the_commands_that_stop_trusting_its_compromised_roots(tmp_path, g3):
+    # It writes nothing to /etc and stops as main does; after those two commands it installs.
+    key = x509.load_pem_x509_certificate(published_roots()["emSign ECC Root CA - G3"].encode()).public_key()
+    conf, store = bullseye_store(tmp_path, self_signed_ca("Reissue", key) if g3 == "reissued" else None)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+    assert "then run this installer again" in result.stderr
+    assert conf.read_text() == BULLSEYE_CONF and not (tmp_path / "update-calls").exists()
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service"]
+    follow(tmp_path, printed_commands(result))
+    assert conf.read_text() == BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
+    again = guide_then_check(tmp_path, conf, store)
+    assert again.returncode == 0, again.stderr
+    assert "carried on with CA_FILE=" in again.stdout
+
+
+@pytest.mark.parametrize("label", ["CERTIFICATE", "TRUSTED CERTIFICATE"])
+def test_a_file_with_another_root_beside_a_compromised_one_gets_the_general_hint(tmp_path, label):
+    # Deselecting it would drop that root too, and the commands could not stop trusting G3.
+    other = self_signed_ca("Private").replace("CERTIFICATE-----", f"{label}-----")
+    conf, store = bullseye_store(tmp_path, published_roots()["emSign ECC Root CA - G3"] + other)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
+
+
+def test_an_entry_with_characters_sed_reads_specially_is_matched_exactly(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    (tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt").rename(
+        tmp_path / "share" / "mozilla" / "G3[x].*$|^&.crt")
+    # No space: Debian's update-ca-certificates mishandles one in a deselected name (a known limit).
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/emSign_ECC_Root_CA_-_G3.crt", "mozilla/G3[x].*$|^&.crt")
+                    + "mozilla/G3x.crt\n")
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    (tmp_path / "update-calls").unlink()
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    follow(tmp_path, printed_commands(result))
+    text = conf.read_text()
+    assert "\n!mozilla/G3[x].*$|^&.crt\n" in text and "\nmozilla/G3x.crt\n" in text
+    assert guide_then_check(tmp_path, conf, store).returncode == 0
+
+
+def test_a_symlinked_conf_gets_the_general_hint(tmp_path):
+    # sed -i would put a file in place of the link.
+    conf, store = bullseye_store(tmp_path)
+    link = tmp_path / "linked.conf"
+    link.symlink_to(conf)
+    result = guide_then_check(tmp_path, link, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
+
+
+def test_a_listed_entry_that_is_not_a_file_is_skipped(tmp_path):
+    # As update-ca-certificates skips it; reading a FIFO would hang.
+    conf, store = bullseye_store(tmp_path)
+    os.mkfifo(tmp_path / "share" / "mozilla" / "fifo.crt")
+    conf.write_text(BULLSEYE_CONF + "mozilla/fifo.crt\n")
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+
+
+def test_a_store_not_rebuilt_after_deselecting_gets_only_the_rebuild(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78
+    assert printed_commands(result) == [UPDATE]
+    follow(tmp_path, printed_commands(result))
+    assert guide_then_check(tmp_path, conf, store).returncode == 0
+
+
+@pytest.mark.parametrize("text", [BULLSEYE_CONF.replace("\n", "\r\n"), "# a\x00b\n" + BULLSEYE_CONF],
+                         ids=["crlf", "nul"])
+def test_a_conf_debian_reads_differently_gets_the_general_hint(tmp_path, text):
+    conf, store = bullseye_store(tmp_path)
+    conf.write_bytes(text.encode())
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert conf.read_bytes() == text.encode()
+
+
+def test_a_root_only_an_unapplied_conf_edit_selects_gets_nothing(tmp_path):
+    # The store doesn't have it: the check passes as on main.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    conf.write_text(BULLSEYE_CONF)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == BULLSEYE_CONF
+
+
+@pytest.mark.parametrize("pending", ["G3's own line", "a file holding G3 and another root"])
+def test_a_conf_the_store_only_partly_matches_gets_the_general_hint(tmp_path, pending):
+    # The store has Comodo; an edit not yet applied selects G3, which update-ca-certificates
+    # would then add: no commands, as they would not do what they say.
+    conf, store = bullseye_store(tmp_path)
+    deselected = BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC")
+    conf.write_text(deselected)
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    if pending == "G3's own line":
+        conf.write_text(BULLSEYE_CONF)
+    else:
+        (tmp_path / "share" / "mozilla" / "Mixed.crt").write_text(
+            published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Other"))
+        conf.write_text(deselected + "mozilla/Mixed.crt\n")
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "still trusts Comodo AAA Services root." in result.stderr
+
+
+def test_the_service_is_stopped_before_the_fix_is_worked_out(tmp_path):
+    # An interrupted run must not leave it running: main stopped it before printing anything.
+    conf, store = bullseye_store(tmp_path)
+    calls = tmp_path / "systemctl-calls"
+    result = check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=(
+        f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+        f"compromised_conf_lines() {{ echo working-out-the-fix >> {shlex.quote(str(calls))}; }}; "))
+    assert result.returncode == 78
+    assert systemctl_calls(tmp_path) == ["systemctl stop musegadget.service", "working-out-the-fix"]
+
+
+def test_a_store_the_check_accepts_gets_no_guidance_work(tmp_path):
+    # Debian 12's store passes: the conf is not even read for commands.
+    conf, store = bullseye_store(tmp_path)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo", "!mozilla/Comodo").replace(
+        "\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    mark = tmp_path / "guidance-ran"
+    result = check_before_downloads(tmp_path, [store], cert_file=store, unit=True, prelude=(
+        f"CA_CERTIFICATES_CONF={shlex.quote(str(conf))}; "
+        f"compromised_conf_lines() {{ touch {shlex.quote(str(mark))}; }}; "))
+    assert result.returncode == 0, result.stderr
+    assert not mark.exists()
+
+
+def ca_directory(tmp_path, *names):
+    """OpenSSL's CA directory as update-ca-certificates makes it: NAME.pem to each file, and a
+    hash link to each of those."""
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    for number, name in enumerate(names):
+        pem = name.removesuffix(".crt") + ".pem"
+        (certs / pem).symlink_to(tmp_path / "share" / "mozilla" / name)
+        (certs / f"{number:08x}.0").symlink_to(pem)
+    return certs
+
+
+def test_the_ca_directory_as_update_ca_certificates_makes_it_gets_the_commands_and_they_work(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt", "Fine.crt")
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert result.returncode == 78
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+    follow(tmp_path, printed_commands(result))
+    assert not (certs / "emSign_ECC_Root_CA_-_G3.pem").exists() and (certs / "Fine.pem").is_symlink()
+    again = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert again.returncode == 0, again.stderr
+
+
+@pytest.mark.parametrize("case", ["commented-out line", "PEM put there by hand", "PEM a rehash would index",
+                                  "another link to the same file", "a hash link straight to the file"])
+def test_a_compromised_root_the_commands_would_leave_in_the_ca_directory_gets_the_general_hint(tmp_path, case):
+    # update-ca-certificates removes a link only for a line with a '!': the next run would
+    # find G3 there again, so no commands are given.
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt")
+    if case == "commented-out line":
+        conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n#mozilla/emSign_ECC"))
+        subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    elif case == "PEM put there by hand":
+        (certs / "abcdef01.0").write_text(published_roots()["emSign ECC Root CA - G3"])
+    elif case == "PEM a rehash would index":   # openssl rehash links any file of one certificate
+        (certs / "saved.pem").write_text(published_roots()["emSign ECC Root CA - G3"])
+    elif case == "another link to the same file":   # Debian removes only its own NAME.pem
+        (certs / "saved.pem").symlink_to(tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt")
+    else:
+        (certs / "abcdef01.0").symlink_to(tmp_path / "share" / "mozilla" / "emSign_ECC_Root_CA_-_G3.crt")
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["Comodo AAA Services root.crt", "Comodo,AAA.crt", "Comodo(AAA).crt"])
+def test_a_compromised_root_whose_file_name_debian_links_by_another_gets_the_general_hint(tmp_path, name):
+    # update-ca-certificates links Comodo AAA.crt as Comodo_AAA.pem but removes Comodo AAA.pem.
+    conf, store = bullseye_store(tmp_path)
+    share = tmp_path / "share" / "mozilla"
+    (share / "Comodo_AAA_Services_root.crt").rename(share / name)
+    conf.write_text(BULLSEYE_CONF.replace("mozilla/Comodo_AAA_Services_root.crt", f"mozilla/{name}"))
+    subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+
+
+def test_the_ca_directory_s_own_bundle_and_files_a_rehash_skips_do_not_count(tmp_path):
+    # /etc/ssl/certs holds ca-certificates.crt itself, which rehash skips (more than one certificate).
+    conf, store = bullseye_store(tmp_path)
+    certs = ca_directory(tmp_path, "Comodo_AAA_Services_root.crt", "emSign_ECC_Root_CA_-_G3.crt")
+    (certs / "ca-certificates.crt").symlink_to(store)
+    (certs / "two.pem").write_text(published_roots()["emSign ECC Root CA - G3"] + self_signed_ca("Other"))
+    result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    assert printed_commands(result) == [g3_and_comodo_sed(conf), UPDATE]
+
+
+def test_a_store_that_cannot_be_read_gets_no_commands(tmp_path):
+    # The commands are for a store that still trusts a compromised root, not one it can't read.
+    conf, store = bullseye_store(tmp_path)
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    certs.chmod(0)
+    try:
+        result = guide_then_check(tmp_path, conf, store, cert_dir=certs)
+    finally:
+        certs.chmod(0o755)
+    if os.geteuid() == 0:
+        pytest.skip("root reads it anyway")
+    assert result.returncode == 78 and "can't read" in result.stderr and printed_commands(result) == []
+
+
+def test_a_bundle_that_is_a_fifo_does_not_hang_it(tmp_path):
+    conf, store = bullseye_store(tmp_path)
+    fifo = tmp_path / "fifo.crt"
+    os.mkfifo(fifo)
+    result = guide_then_check(tmp_path, conf, store, bundles=[fifo, store])
+    assert result.returncode == 78
+
+
+@pytest.mark.parametrize("deselected", [False, True], ids=["selected", "deselected"])
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "pending"])
+def test_a_compromised_root_under_the_local_directory_gets_the_general_hint(tmp_path, deselected, applied):
+    # update-ca-certificates adds every .crt under /usr/local/share/ca-certificates back, so the
+    # commands could not stop trusting it, and might turn it on: they are not given.
+    conf, store = bullseye_store(tmp_path)
+    if deselected:
+        conf.write_text(BULLSEYE_CONF.replace("\nmozilla/emSign_ECC", "\n!mozilla/emSign_ECC"))
+    (tmp_path / "local" / "site").mkdir(parents=True)
+    pem = published_roots()["emSign ECC Root CA - G3"]
+    (tmp_path / "local" / "site" / "mine.crt").write_text(pem)
+    if applied:
+        subprocess.run([tmp_path / "bin" / "update-ca-certificates"], check=True)
+    result = guide_then_check(tmp_path, conf, store)
+    assert result.returncode == 78 and printed_commands(result) == []
+    assert "put '!' in front of its line" in result.stderr
+
+
+def run_distutils(tmp_path, python, *, family="debian", steps="install_distutils", missing=False):
+    """Run ``steps`` (install_packages, install_distutils) with a fake apt-get and dpkg-query.
+
+    ``python`` is the code run before the installer's own, in place of the
+    system Python's: it fakes that Python's version and modules. With
+    ``missing``, dpkg-query finds none of the installer's packages. Returns
+    the apt-get calls.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "apt-get").write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(tmp_path / "apt-calls"))}\n')
+    (bin_dir / "dpkg-query").write_text("#!/bin/sh\n" + ("" if missing else "echo 'install ok installed'\n"))
+    system_python = bin_dir / "python3"
+    code = python + 'exec(compile(sys.stdin.read(), "<stdin>", "exec"))\n'
+    system_python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -c {shlex.quote(code)}\n")
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    script = (f'source "{INSTALL_SH}"; as_root() {{ "$@"; }}; DISTRO_FAMILY={family}; SOURCE=/linux; '
+              f'SYSTEM_PYTHON={shlex.quote(str(system_python))}; {steps}')
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+    assert result.returncode == 0, result.stderr
+    calls = tmp_path / "apt-calls"
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+# A Python of that version whose distro leaves the choice to pip's default (as Debian's
+# does; RHEL's own Python 3.9 sets _PIP_USE_SYSCONFIG).
+def python_of(version):
+    return f'import sys, sysconfig; vars(sysconfig).pop("_PIP_USE_SYSCONFIG", None); sys.version_info = {version}\n'
+
+
+PYTHON_39 = python_of((3, 9, 2, "final", 0))
+NO_DISTUTILS = 'sys.modules["distutils"] = None\n'
+DISTUTILS = ('import types; sys.modules["distutils"] = types.ModuleType("distutils"); '
+             'sys.modules["distutils"].__path__ = []; '
+             'sys.modules["distutils.dist"] = types.ModuleType("distutils.dist")\n')
+INSTALL_DISTUTILS = ["update -qq", "install -y -qq --no-install-recommends python3-distutils"]
+
+
+@pytest.mark.parametrize("python,family,calls", [
+    (PYTHON_39 + NO_DISTUTILS, "debian", INSTALL_DISTUTILS),          # Raspberry Pi OS Bullseye Lite
+    (PYTHON_39 + DISTUTILS, "debian", []),
+    (PYTHON_39 + NO_DISTUTILS, "fedora", []),
+    (python_of((3, 11, 2, "final", 0)) + NO_DISTUTILS, "debian", []),
+    ("import sys, sysconfig; sysconfig._PIP_USE_SYSCONFIG = False\n" + NO_DISTUTILS, "debian", INSTALL_DISTUTILS),
+], ids=["bullseye-lite", "bullseye-with-distutils", "not-debian", "bookworm", "distro-says-distutils"])
+def test_uv_gets_distutils_where_it_reads_python_with_it(tmp_path, python, family, calls):
+    assert run_distutils(tmp_path, python, family=family) == calls
+
+
+def test_distutils_comes_after_the_other_packages_with_one_update(tmp_path):
+    # python3 may come with them, so the system Python is asked only after.
+    calls = run_distutils(tmp_path, PYTHON_39 + NO_DISTUTILS, steps="install_packages; install_distutils",
+                          missing=True)
+    assert calls[0] == "update -qq" and calls[1].startswith("install -y -qq --no-install-recommends bluez ")
+    assert calls[2:] == INSTALL_DISTUTILS[1:]
 
 
 # --- Proxy -------------------------------------------------------------------

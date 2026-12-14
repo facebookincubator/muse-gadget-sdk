@@ -163,6 +163,7 @@ def _function(source: str, signature: str) -> str:
 # result is set per case.
 RESET_FAKES = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #define CONFIG_HOMEHUB_ERROR_REPORT 1
@@ -170,15 +171,23 @@ RESET_FAKES = r"""
 #define ESP_LOGE(tag, ...) ((void)(tag))
 #define LED_STATE_ERROR 0
 #define pdPASS 1
-typedef enum { SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY } setup_reset_scope_t;
+typedef enum { SETUP_RESET_UNPAIR, SETUP_RESET_KEEP_DEVICE_KEY, SETUP_RESET_FAILED_SETUP } setup_reset_scope_t;
 typedef enum { WS_CONTROL_SET_VM, WS_CONTROL_RESET_VM, WS_CONTROL_UNPAIR } ws_control_action_t;
 typedef struct { ws_control_action_t action; char *url; bool setup_credentials_cleared; } ws_control_args_t;
 typedef struct cJSON cJSON;
 static const char *TAG = "test";
 static bool s_report, s_wipe_ok, s_links_ok, s_task_ok;
 static int s_restarts;
+/* A failed erase left its record stored (s_recorded: boot finishes it), or not (queued again). */
+static bool s_recorded;
+static bool config_owner_reset_recorded(void) { return s_recorded; }
+static atomic_bool s_unpair_pending;   /* a failed unpair handed to the app task */
+static void queue_failed_reset(setup_reset_scope_t scope) {
+    if (scope == SETUP_RESET_UNPAIR) atomic_store(&s_unpair_pending, true);
+}
 static void setup_stage_set(const char *s) { (void)s; }
-static bool owner_data_forget_making_room(const char *s, bool a, bool b) { (void)s; (void)a; (void)b; return true; }
+/* Every unpair forgets the Wi-Fi driver's and Muse's copies of the network too (forget_wifi). */
+static bool owner_data_forget_making_room(const char *s, bool forget_wifi, bool b) { (void)s; (void)b; assert(forget_wifi); return true; }
 static void ui_set_status(const char *s) { (void)s; }
 static void led_status_set_state(int s) { (void)s; }
 static void ble_server_send_status(const char *s) { (void)s; }
@@ -229,18 +238,76 @@ class LinkErrorReportResetTest(unittest.TestCase):
         self.run_harness(["static bool reset_setup_with_gate_held("], r"""
 static bool kept(setup_reset_scope_t scope, bool wipe_ok, bool links_ok) {
     s_report = true; s_wipe_ok = wipe_ok; s_links_ok = links_ok;
-    (void)reset_setup_with_gate_held("test", scope);
+    (void)reset_setup_with_gate_held("test", scope, NULL);
     return s_report;
 }
 int main(void) {
-    assert(!kept(SETUP_RESET_FORGET_WIFI, true, true));      /* a factory reset */
-    assert(!kept(SETUP_RESET_KEEP_WIFI, true, true));        /* an unpair */
-    assert(!kept(SETUP_RESET_KEEP_WIFI, true, false));       /* an unpair whose bonds weren't erased */
-    assert(kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));   /* a refused token: the same owner */
-    assert(kept(SETUP_RESET_KEEP_WIFI, false, true));        /* nothing erased: still paired */
+    assert(!kept(SETUP_RESET_UNPAIR, true, true));           /* a factory reset or an unpair */
+    assert(!kept(SETUP_RESET_UNPAIR, true, false));          /* an unpair whose bonds weren't erased */
+    assert(!kept(SETUP_RESET_KEEP_DEVICE_KEY, true, true));  /* a refused token: its owner's data goes too */
+    assert(kept(SETUP_RESET_UNPAIR, false, true));           /* nothing erased: still paired */
+    /* Its record stored, a later step failed: gone before the restart (boot finishes it). */
+    s_recorded = true;
+    assert(!kept(SETUP_RESET_UNPAIR, false, true));
+    assert(kept(SETUP_RESET_KEEP_DEVICE_KEY, false, true));  /* a refused token's: the same owner */
+    s_recorded = false;
     return 0;
 }
 """)
+
+    def test_a_first_setups_vm_check_never_carries_a_report_from_before_it(self) -> None:
+        # The VM check opens the new owner's session, which sends a waiting report once registered: on every build that
+        # checks (a Wi-Fi gadget with BLE audio too), the report from before the setup is gone when the session opens.
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest("C compiler not available")
+        source = (ROOT / "main" / "app.c").read_text()
+        body = source[source.index("static void on_provision("):]
+        start = body.index("    if (check_vm) {")
+        block = body[start:body.index("vm_checked = true;\n    }", start) + len("vm_checked = true;\n    }")]
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define CONFIG_HOMEHUB_ERROR_REPORT 1
+#define CONFIG_MUSE_GADGET_BLE_AUDIO @AUDIO@
+static bool s_report, s_opened_with_report;
+static void error_report_discard(void) { s_report = false; }
+static void setup_stage_set(const char *s) { (void)s; }
+static void noise_ctrl_set_node_id(const char *s) { (void)s; }
+static const char *identity_setup_node_id(void) { return "gadget-000001"; }
+static int64_t esp_timer_get_time(void) { return 1; }
+static int64_t vm_api_last_request_us(void) { return 0; }
+static int64_t vm_api_last_answer_us(void) { return 0; }
+/* The new owner's session: registered, it sends a report still waiting (noise_control.cpp). */
+static bool connect_preferred_vm_with_gate_held(uint32_t g) { (void)g; s_opened_with_report = s_report; return true; }
+static void setup_fail_for_session(const char *a, const char *b, const char *c, uint32_t g) {
+    (void)a; (void)b; (void)c; (void)g;
+}
+static bool check(bool check_vm) {
+    uint32_t session_generation = 7;
+    bool vm_checked = false;
+@BLOCK@
+done:
+    return vm_checked;
+}
+int main(void) {
+    s_report = true;
+    s_opened_with_report = false;
+    assert(check(true) && !s_opened_with_report);
+    return 0;
+}
+""".replace("@BLOCK@", block)
+        for audio in (0, 1):
+            with self.subTest(ble_audio=audio), tempfile.TemporaryDirectory() as tmpdir:
+                src, binary = Path(tmpdir) / "vm_check.c", Path(tmpdir) / "vm_check"
+                src.write_text(harness.replace("@AUDIO@", str(audio)))
+                compiled = subprocess.run([*cc, "-std=c11", "-Wall", "-Werror", "-Wno-unused-function",
+                                           "-Wno-unused-label", str(src), "-o", str(binary)],
+                                          capture_output=True, text=True)
+                self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                ran = subprocess.run([str(binary)], capture_output=True, text=True)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_server_unpair_drops_a_waiting_report_before_answering(self) -> None:
         self.run_harness(["static cJSON *queue_ws_control("], r"""
@@ -252,9 +319,17 @@ static bool kept(ws_control_action_t action, bool wipe_ok, bool links_ok, bool t
 int main(void) {
     assert(!kept(WS_CONTROL_UNPAIR, true, true, true));      /* device.unpair accepted */
     assert(!kept(WS_CONTROL_UNPAIR, true, false, true));     /* bonds not erased: an error, still unpaired */
+    assert(s_restarts == 1);   /* and restarted: writes are held until then, so it comes back ready to set up */
     assert(!kept(WS_CONTROL_UNPAIR, true, true, false));     /* no worker: restarts */
     assert(s_restarts == 1);
     assert(kept(WS_CONTROL_UNPAIR, false, true, true));      /* nothing erased: still paired */
+    assert(s_restarts == 0 && atomic_load(&s_unpair_pending));   /* the app task tries it again */
+    atomic_store(&s_unpair_pending, false);
+    /* Its record stored, a later step failed: gone before the restart (writes are held until it). */
+    s_recorded = true;
+    assert(!kept(WS_CONTROL_UNPAIR, false, true, true));
+    assert(s_restarts == 1 && !atomic_load(&s_unpair_pending));
+    s_recorded = false;
     assert(kept(WS_CONTROL_SET_VM, true, true, true));       /* not an unpair */
     return 0;
 }

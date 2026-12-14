@@ -23,10 +23,10 @@
 
 #include "esp_mac.h"
 #include "esp_log.h"
-#if CONFIG_ESP_HOSTED_ENABLED
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_ESP_HOSTED_ENABLED
+#include "esp_wifi.h"
 #endif
 
 #include "config_store.h"
@@ -137,26 +137,59 @@ void identity_init(void) {
     }
 }
 
+// identity_refresh_node_id() runs on more than one task (a setup's commit, a token refresh, a connect): one at a time.
+static atomic_flag s_refreshing = ATOMIC_FLAG_INIT;
+#define NODE_ID_READ_TRIES 3
+
 bool identity_refresh_node_id(void) {
+    while (atomic_flag_test_and_set(&s_refreshing)) vTaskDelay(1);
     const char *before = atomic_load(&s_node_id);
     const char *use;
     char stored[sizeof(s_stored_node_id[0])];
-    if (config_get_node_id(stored, sizeof(stored))) {
+    config_key_lookup_t found = config_read_node_id(stored, sizeof(stored));
+    for (int i = 1; found == CONFIG_KEY_LOOKUP_ERROR && i < NODE_ID_READ_TRIES; i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        found = config_read_node_id(stored, sizeof(stored));
+    }
+    if (found == CONFIG_KEY_FOUND) {
         // The id this device was set up with: never renamed.
-        if (strcmp(stored, before) == 0) return false;
+        if (strcmp(stored, before) == 0) {
+            atomic_flag_clear(&s_refreshing);
+            return false;
+        }
         s_stored_slot ^= 1;
         memcpy(s_stored_node_id[s_stored_slot], stored, sizeof(stored));
         use = s_stored_node_id[s_stored_slot];
+    } else if (found == CONFIG_KEY_LOOKUP_ERROR) {
+        // A stored id that can't be read is no proof there's none: no id until it reads (identity_paired_node_id()
+        // reads it again), never the setup id in its place.
+        ESP_LOGW(TAG, "the stored node id can't be read; none in use until it can");
+        use = "";
+    } else if ((config_key_lookup("access_token") != CONFIG_KEY_NOT_FOUND
+                || config_key_lookup("auth_token") != CONFIG_KEY_NOT_FOUND)
+               && !identity_unstored_id_usable()) {
+        // Credentials stored with none (firmware before ids were stored: their tokens are homelink-XXXXXX's), or
+        // ones that can't be read: the setup id only once both tokens read as absent. No id to use them under
+        // (boot unpairs such a setup, app.c).
+        use = "";
     } else {
-        // Not set up. (Credentials stored without an id are kept only where
-        // they were issued for this id: identity_unstored_id_usable().)
-        use = s_setup_node_id;
+        use = s_setup_node_id;   // not set up
     }
     atomic_store(&s_node_id, use);
+    atomic_flag_clear(&s_refreshing);
     return strcmp(before, use) != 0;
 }
 
 const char *identity_node_id(void) { return atomic_load(&s_node_id); }
+
+const char *identity_paired_node_id(void) {
+    const char *node = identity_node_id();
+    if (!node[0]) {
+        identity_refresh_node_id();   // read again: one that couldn't be read before may read now
+        node = identity_node_id();
+    }
+    return node;
+}
 const char *identity_setup_node_id(void) { return s_setup_node_id; }
 bool identity_unstored_id_usable(void) { return strcmp(MUSE_NODE_ID_PREFIX, UNSTORED_NODE_ID_PREFIX) == 0; }
 const char *identity_ble_name(void) { return s_ble_name; }

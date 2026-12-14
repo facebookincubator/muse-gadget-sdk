@@ -64,7 +64,7 @@ typedef enum {
     MUSE_SETTING_TALK,
     MUSE_SETTING_HAPTICS,
     MUSE_SETTING_DEVELOPER,
-    MUSE_SETTING_ACCOUNT,       /* the hand-set token is about to be replaced or cleared: another account, or none */
+    MUSE_SETTING_ACCOUNT,       /* the hand-set token, server or VM is about to change: another account or Muse, or none */
 } muse_setting_t;
 
 /* Who changed the speaker (the gadget shows every change it didn't

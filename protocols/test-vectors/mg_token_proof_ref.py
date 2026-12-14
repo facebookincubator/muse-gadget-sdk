@@ -123,6 +123,15 @@ INPUTS = [
         "client_nonce": bytes(16),
         "device_nonce": bytes([0xFF] * 16),
     },
+    {
+        # A set stored under homelink- (Home Link firmware, or a gadget set up before gadget- ids) keeps its K:
+        # "basic" under that id, the known answer those setups were made with.
+        "name": "homelink- node_id",
+        "access_token": "mga_test_access_0123456789abcdef",
+        "node_id": "homelink-1a2b3c",
+        "client_nonce": bytes(range(16)),
+        "device_nonce": bytes(range(0xF0, 0x100)),
+    },
 ]
 
 

@@ -15,6 +15,7 @@
 import asyncio
 import base64
 import json
+import time
 import wave
 from types import SimpleNamespace
 
@@ -92,6 +93,183 @@ def test_call_keeps_five_seconds_of_held_pcm_with_transcripts(words, observe):
             assert output.pcm == TONE * 125
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
+
+
+def test_final_speech_plays_in_full_though_every_sleep_wakes_late(monkeypatch):
+    # A busy machine wakes each sleep late. Playback keeps time by the clock,
+    # so the lateness doesn't add up and the drain at hangup has room for it all.
+    async def late(delay, *args):
+        await asyncio.sleep(delay + 0.01, *args)
+
+    monkeypatch.setattr(voice, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": late}))
+
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            output = Output()
+            task = asyncio.create_task(VoiceCall(session, device_id="gadget-synthetic").run(silent_source(), output))
+            media, start = await admit(vm)
+            await chunk(vm, media, line(speech()) + line(created("r1")))
+            for _ in range(125):
+                await chunk(vm, media, line(audio("p1", TONE)))
+            await chunk(vm, media, line(turn()), end=True)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+            assert output.pcm == TONE * 125
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+
+
+def test_a_stalled_loop_catches_up_only_as_far_as_a_bounded_output_holds(monkeypatch):
+    # Like LiveAudio: the device plays in real time and holds at most eight frames.
+    class Device(Output):
+        def __init__(self):
+            super().__init__()
+            self.queued, self.at, self.dropped = 0.0, time.monotonic(), None
+
+        def drain(self):
+            now = time.monotonic()
+            self.queued = max(0.0, self.queued - (now - self.at) * voice.SAMPLE_RATE * 2)
+            self.at = now
+
+        def write(self, data):
+            self.drain()
+            self.queued += len(data)
+            if self.queued > 8 * voice.FRAME_BYTES:
+                raise OSError("audio device playback queue full")
+            super().write(data)
+
+        def flush(self):
+            self.drain()
+            self.dropped = self.queued
+            super().flush()
+
+    outputs, stalled = [], []   # the output is made in the loop: asyncio.Event needs one on Python 3.9
+
+    async def sleep(delay, *args):
+        if outputs and len(outputs[0].pcm) >= 25 * len(TONE) and not stalled:
+            stalled.append(time.sleep(0.6))   # something holds the event loop
+        await asyncio.sleep(delay, *args)
+
+    monkeypatch.setattr(voice, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            output = Device()
+            outputs.append(output)
+            task = asyncio.create_task(VoiceCall(session, device_id="gadget-synthetic").run(silent_source(), output))
+            media, start = await admit(vm)
+            await chunk(vm, media, line(speech()) + line(created("r1")))
+            for _ in range(100):
+                await chunk(vm, media, line(audio("p1", TONE)))
+            await chunk(vm, media, line(turn()), end=True)
+            while len(output.pcm) < 100 * len(TONE) and not task.done():
+                await asyncio.sleep(0.05)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert stalled
+    assert outputs[0].dropped < len(TONE)   # the call waited for what the device still held
+
+
+def play_into_a_sink(monkeypatch, chunks, *, holds, first_callback, behind=0.0):
+    """Plays ``chunks`` into an output that reports what it holds, holds at most ``holds`` ms
+    and takes 40 ms each 40 ms, first ``first_callback`` s after the first write; playback
+    starts ``behind`` s behind its schedule. Returns the PCM played."""
+    clock = [1000.0]
+
+    async def sleep(delay, *args):
+        clock[0] += delay
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(voice, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+    ms = voice.SAMPLE_RATE * 2 // 1000
+
+    class Sink(Output):
+        def __init__(self):
+            super().__init__()
+            self.queued, self.first, self.taken = 0, None, 0
+
+        def write(self, pcm):
+            self.first = self.first or clock[0]
+            taken = int((clock[0] - self.first - first_callback) // voice.FRAME_SECONDS) + 1
+            self.queued = max(0, self.queued - max(0, taken - self.taken) * voice.FRAME_BYTES)
+            self.taken = max(taken, self.taken)
+            if self.queued + len(pcm) > holds * ms:
+                raise OSError("audio device playback queue full")
+            self.queued += len(pcm)
+            super().write(pcm)
+            return self.queued
+
+    async def scenario():  # VoiceCall needs a running loop on Python 3.9
+        call = VoiceCall(None, device_id="gadget-synthetic")
+        call._output = sink = Sink()
+        call._next_write = clock[0] - behind if behind else 0.0
+        for pcm in chunks:
+            call._playback.append((pcm, True, "r1"))
+            call._playback_bytes += len(pcm)
+            call._audible_frames += 1
+        task = asyncio.create_task(call._play())
+        while len(sink.pcm) < sum(map(len, chunks)) and not task.done():
+            await asyncio.sleep(0)
+        task.cancel()
+        return bytes(sink.pcm)
+
+    return asyncio.run(scenario())
+
+
+def test_an_output_that_holds_two_frames_gets_them_no_faster_than_it_plays(monkeypatch):
+    # Three frames are ready; its first callback comes 41 ms after the first write.
+    assert play_into_a_sink(monkeypatch, [TONE] * 3, holds=80, first_callback=0.041) == TONE * 3
+
+
+def test_mixed_chunks_after_a_stall_never_overfill_an_output_that_holds_80_ms(monkeypatch):
+    # 40, 20 and 40 ms chunks, playback a second behind, and the next callback 30 ms away.
+    chunks = [TONE, TONE[:len(TONE) // 2], TONE]
+    assert play_into_a_sink(monkeypatch, chunks, holds=80, first_callback=0.030, behind=1.0) == b"".join(chunks)
+
+
+def test_the_hangup_drain_waits_for_quiet_frames_the_output_still_holds(monkeypatch):
+    clock = [1000.0]
+
+    async def sleep(delay, *args):
+        clock[0] += delay
+
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(voice, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+
+    async def scenario():  # VoiceCall needs a running loop on Python 3.9
+        call = VoiceCall(None, device_id="gadget-synthetic")
+        call._playing_until = clock[0] - 1   # the last audible frame is long settled
+        call._output_until = clock[0] + 2 * voice.FRAME_SECONDS   # two quiet frames still queued
+        await call._drain_playback()
+        return call._output_until
+
+    output_until = asyncio.run(scenario())
+    assert clock[0] >= output_until   # they played before the call hung up
+
+
+def test_the_hangup_drain_waits_for_a_full_queue_after_what_the_output_holds(monkeypatch):
+    clock = [1000.0]
+
+    async def sleep(delay, *args):
+        clock[0] += delay
+
+    monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(voice, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+
+    async def scenario():  # VoiceCall needs a running loop on Python 3.9
+        call = VoiceCall(None, device_id="gadget-synthetic")
+        # Seven frames the output still holds after a catch-up, then five seconds of queue.
+        call._output_until = clock[0] + 7 * voice.FRAME_SECONDS
+        call._playing_until = (call._output_until + voice.MAX_PLAYBACK_BYTES / (voice.SAMPLE_RATE * 2)
+                               + voice.SETTLE_SECONDS)
+        await call._drain_playback()
+        return call._playing_until
+
+    playing_until = asyncio.run(scenario())
+    assert clock[0] >= playing_until   # the last of it played before the call hung up
 
 
 def test_held_words_have_their_own_byte_and_count_bounds():

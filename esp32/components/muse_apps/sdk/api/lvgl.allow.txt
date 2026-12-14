@@ -20,6 +20,11 @@
 #   struct TYPE                a structure the app passes in its memory: gen_lvgl.py reads
 #                              wasm32's layout and writes converters field by field
 #
+# The text LVGL keeps for an object (a widget whose functions take text keeps
+# it) is charged to the app's budget: gen_lvgl.py marks every call of such a
+# widget that can change it, all but getters and selections, and
+# muse_apps_text.c charges what the widget holds after, refusing past the budget.
+#
 # Callbacks (events, timers, animations) run on the app's task after LVGL's,
 # through gadget_lvgl_support.c's trampolines: muse_apps_lvgl.c keeps what
 # each event, timer or animation step was, and LVGL's own functions passed as
@@ -69,9 +74,6 @@ notroot lv_obj_align_to
 notroot lv_obj_center
 notroot lv_obj_move_to
 notroot lv_obj_move_children_by
-notroot lv_obj_set_hidden
-notroot lv_obj_set_floating
-notroot lv_obj_set_ignore_layout
 notroot lv_obj_swap
 notroot lv_obj_move_to_index
 notroot lv_obj_set_style_x
@@ -84,6 +86,19 @@ notroot lv_obj_set_style_min_*
 notroot lv_obj_set_style_max_*
 notroot lv_obj_set_style_align
 notroot lv_obj_fade_out
+# And it keeps the look, touches and events the gadget gave it: the launcher
+# shows on it after the app (which puts it back as it was when the app stops).
+notroot lv_obj_fade_in
+notroot lv_obj_remove_theme
+notroot lv_obj_remove_local_style_prop
+# (Its flags, by lv_obj_add_flag, lv_obj_set_hidden and the like, the gadget checks by direction.)
+notroot lv_obj_set_style_opa*
+notroot lv_obj_set_style_bg_opa
+notroot lv_obj_set_ext_click_area
+notroot lv_obj_set_style_translate_*
+notroot lv_obj_set_style_transform_*
+notroot lv_arc_align_obj_to_angle
+notroot lv_arc_rotate_obj_to_angle
 
 # Loads another screen over the gadget's.
 deny lv_obj_add_screen_load_event
@@ -188,6 +203,8 @@ nullable lv_keyboard_set_textarea ta
 range lv_keyboard_set_mode mode 0 7
 # LVGL draws every tick on each refresh: as ui_* (P_TICKS).
 range lv_scale_set_total_tick_count total_tick_count 0 1000
+# LVGL takes every mode but NORMAL as INFINITE, whose height check is ui_*'s.
+range lv_roller_set_options mode 0 1
 
 # ---- Charts ----
 header include/lvgl/widgets/lv_chart.h lv_chart_class
