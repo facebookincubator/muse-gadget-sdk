@@ -2165,6 +2165,83 @@ def test_dinit_bluez_command_it_cannot_rewrite_is_left_alone(tmp_path):
     assert "dinitctl" not in out
 
 
+# --- BlueZ on systemd ------------------------------------------------------------
+
+BLUETOOTH_SERVICE = """[Unit]
+Description=Bluetooth service
+ConditionPathIsDirectory=/sys/class/bluetooth
+
+[Service]
+Type=dbus
+BusName=org.bluez
+ExecStart={exe}
+NotifyAccess=main
+
+[Install]
+WantedBy=bluetooth.target
+"""
+JAMMY_BLUETOOTHD = "/usr/lib/bluetooth/bluetoothd"     # Ubuntu 22.04
+NOBLE_BLUETOOTHD = "/usr/libexec/bluetooth/bluetoothd"  # Ubuntu 24.04, Debian
+
+
+def turn_off_bluez_battery_systemd(tmp_path, exe, admin_dropin=None):
+    """Run disable_bluez_battery with systemctl cat showing the vendor unit for
+    ``exe``, an admin drop-in holding ``admin_dropin`` if given, and ours."""
+    unit = tmp_path / "bluetooth.service"
+    unit.write_text(BLUETOOTH_SERVICE.format(exe=exe))
+    admin = tmp_path / "01-admin.conf"
+    if admin_dropin is not None:
+        admin.write_text(admin_dropin)
+    dropin = tmp_path / "zz-musegadget.conf"
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+systemd_running() {{ true; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+systemctl() {{
+    if [ "$1" != cat ]; then echo "systemctl $*"; return; fi
+    for f in "{unit}" "{admin}" "{dropin}"; do
+        if [ -f "$f" ]; then printf '# %s\\n' "$f"; cat "$f"; echo; fi
+    done
+}}
+BLUEZ_DROPIN="{dropin}"
+disable_bluez_battery
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return result.stdout, dropin
+
+
+def test_systemd_bluez_battery_dropin_follows_the_vendor_unit_across_an_upgrade(tmp_path):
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, JAMMY_BLUETOOTHD)
+    assert f"ExecStart=\nExecStart={JAMMY_BLUETOOTHD} --noplugin=battery\n" in dropin.read_text()
+    assert "systemctl restart bluetooth" in out
+    # A release upgrade moves bluetoothd; the installer is run again.
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD)
+    assert f"ExecStart=\nExecStart={NOBLE_BLUETOOTHD} --noplugin=battery\n" in dropin.read_text()
+    assert "systemctl daemon-reload\nsystemctl restart bluetooth" in out
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD)
+    assert "systemctl" not in out  # nothing changed, so BlueZ isn't restarted
+
+
+def test_systemd_bluez_battery_merges_with_an_admin_dropin(tmp_path):
+    # An admin drop-in that turns off another plugin.
+    sap = f"[Service]\nExecStart=\nExecStart={NOBLE_BLUETOOTHD} --noplugin=sap\n"
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, sap)
+    assert f"ExecStart={NOBLE_BLUETOOTHD} --noplugin=sap,battery\n" in dropin.read_text()
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, sap)
+    assert "systemctl" not in out
+
+
+def test_systemd_bluez_battery_dropin_goes_once_the_admin_turns_it_off(tmp_path):
+    turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD)
+    own = f"[Service]\nExecStart=\nExecStart={NOBLE_BLUETOOTHD} -P battery\n"
+    out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, own)
+    assert not dropin.exists()  # it would hide the admin's command line from then on
+    assert "systemctl restart bluetooth" in out
+
+
 @pytest.mark.parametrize("url,valid", [
     ("http://proxy.example:3128", True),
     ("http://user:p%40ss@10.0.0.1:8080", True),

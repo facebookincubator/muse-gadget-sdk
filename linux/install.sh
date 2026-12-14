@@ -1307,19 +1307,26 @@ disable_bluez_battery() {
     result="$(as_root python3 -I - "$BLUEZ_DROPIN" "$unit_text" <<'EOF'
 import os, re, sys
 path, unit_text = sys.argv[1], sys.argv[2]
-# The last non-empty ExecStart= across the unit and its drop-ins is the one
-# systemd runs. Leave anything quoted alone rather than risk rewriting it.
+# systemctl cat starts each file with "# PATH". Our own drop-in is left out,
+# so the command comes from the vendor unit and the admin drop-ins as they are
+# now (a release upgrade can move bluetoothd), and the drop-in follows them.
+# The last non-empty ExecStart= among them is the one systemd runs. Leave
+# anything quoted alone rather than risk rewriting it.
+files = re.split(r"(?m)^(?=# /)", unit_text)
+unit_text = "".join(f for f in files if not f.startswith("# " + path + "\n"))
 lines = re.findall(r"^ExecStart=(.*)$", unit_text, re.M)
 command = next((l.strip() for l in reversed(lines) if l.strip()), "")
 if not command or any(c in command for c in "\"'\\$%;"):
     print("skipped"); sys.exit()
 args = command.split()
+needed = True
 for i, arg in enumerate(args):
     inline = arg.startswith("--noplugin=")
     if inline or (arg in ("-P", "--noplugin") and i + 1 < len(args)):
         names = arg.split("=", 1)[1] if inline else args[i + 1]
         if "battery" in names.split(","):
-            print("unchanged"); sys.exit()
+            needed = False  # off without us: a drop-in would only hide later changes
+            break
         names = names + ",battery" if names else "battery"
         if inline:
             args[i] = "--noplugin=" + names
@@ -1328,10 +1335,20 @@ for i, arg in enumerate(args):
         break
 else:
     args.append("--noplugin=battery")
-os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w") as f:
-    f.write("# Written by the musegadget installer: never ask phones to bond.\n"
-            "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n")
+text = ("# Written by the musegadget installer: never ask phones to bond.\n"
+        "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n") if needed else None
+try:
+    old = open(path).read()
+except FileNotFoundError:
+    old = None
+if text == old:
+    print("unchanged"); sys.exit()
+if text is None:
+    os.remove(path)
+else:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
 print("changed")
 EOF
 )"
