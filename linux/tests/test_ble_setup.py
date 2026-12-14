@@ -477,3 +477,49 @@ def test_a_check_that_comes_back_online_after_the_window_ends_as_a_timeout():
     h.wait_for_status(TIMEOUT)
     assert "wifi_connected" not in h.statuses() and h.saved == []
     assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_a_reply_that_crosses_the_window_still_ends_as_a_timeout():
+    # The scan arrives just inside the window; its answer is sealed just outside it.
+    h = Harness()
+    h.pair()
+    h.wait(119.9)
+    entry = h.network.current_connection_entry
+
+    def slow_entry():
+        h.clock.now += 0.6
+        return entry()
+
+    h.network.current_connection_entry = slow_entry
+    h.send_encrypted({"action": "wifi_scan"})
+    assert not any(m.get("type") == "wifi_scan_result" for m in h.opened())
+    h.wait(0.2)   # the watcher, 0.1 s after the deadline
+    assert h.statuses()[-1] == TIMEOUT
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_a_message_after_the_window_ends_as_a_timeout_before_the_watcher():
+    h = Harness()
+    h.pair()
+    h.wait(119.95)
+    h.clock.now += 0.1   # past the deadline; the watcher hasn't fired yet
+    h.send_encrypted({"action": "wifi_scan"})
+    assert h.statuses()[-1] == TIMEOUT
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]
+
+
+def test_provisioning_that_runs_past_the_window_ends_as_a_timeout():
+    h = None
+
+    def slow_save(credentials, commit):
+        h.clock.now += 121   # checking the tokens took past the window
+        if not commit(lambda: True):
+            raise ProvisionFailed("error_storage")
+
+    h = Harness(provision=slow_save)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    h.wait_for_status(TIMEOUT)
+    assert "error_storage" not in h.statuses()
+    time.sleep(0.6)   # the provisioning failure's own hang-up would come at 0.5 s
+    assert h.transport.disconnects == [ble_setup.DISCONNECT_AFTER_TIMEOUT_S]

@@ -245,8 +245,7 @@ class PairingSession:
     @property
     def state(self) -> PairingState:
         with self._lock:
-            self._expire_locked()
-            return self._state
+            return PairingState.IDLE if self._expired_locked() else self._state
 
     @property
     def confirmed(self) -> bool:
@@ -346,7 +345,7 @@ class PairingSession:
         expiry) clears the session, as the firmware does.
         """
         with self._lock:
-            if self._expire_locked() or self._state is PairingState.IDLE:
+            if self._expired_locked() or self._state is PairingState.IDLE:
                 self._reset_locked()
                 raise PairingError(ERROR_DECRYPT)
             try:
@@ -383,7 +382,7 @@ class PairingSession:
         with self._lock:
             ok = (
                 command == {"action": "pairing_client_finished"}
-                and not self._expire_locked()
+                and not self._expired_locked()
                 and self._state is PairingState.WAIT_CLIENT_FINISHED
                 and self._rx_counter == 1
             )
@@ -398,13 +397,13 @@ class PairingSession:
     def mark_provisioning(self) -> int:
         """Enter provisioning from a confirmed session; returns its generation."""
         with self._lock:
-            if not self._expire_locked() and self._state is PairingState.READY:
+            if self._expired_locked():
+                return 0
+            if self._state is PairingState.READY:
                 self._advance_generation_locked()
                 self._state = PairingState.PROVISIONING
                 self._deadline = self._clock() + PROVISIONING_TIMEOUT_S
-            if self._state is PairingState.PROVISIONING:
-                return self._generation
-            return 0
+            return self._generation if self._state is PairingState.PROVISIONING else 0
 
     def extend_provisioning(self, generation: int) -> bool:
         with self._lock:
@@ -430,7 +429,7 @@ class PairingSession:
         with self._lock:
             if (
                 (generation and generation != self._generation)
-                or self._expire_locked()
+                or self._expired_locked()
                 or self._state is PairingState.IDLE
             ):
                 return None
@@ -446,9 +445,9 @@ class PairingSession:
     def seal_expired(self, generation: int, status: str) -> dict | None:
         """``status``, sealed as the keys of a session whose time ran out are cleared, as the firmware
         does (link_pairing.c seal_timeout_status_locked()); None if the session was renewed, replaced
-        or closed meanwhile."""
+        or closed meanwhile. Generation 0 means the current session."""
         with self._lock:
-            if generation != self._generation or self._state is PairingState.IDLE or self._clock() <= self._deadline:
+            if (generation and generation != self._generation) or not self._expired_locked():
                 return None
             envelope = self._seal_locked(json.dumps({"type": "status", "status": status}, separators=(",", ":")))
             self._clear_locked()
@@ -482,7 +481,7 @@ class PairingSession:
         return (
             generation != 0
             and generation == self._generation
-            and not self._expire_locked()
+            and not self._expired_locked()
             and self._state is PairingState.PROVISIONING
         )
 
@@ -502,10 +501,7 @@ class PairingSession:
         self._rx_counter = 0
         self._tx_counter = 0
 
-    def _expire_locked(self) -> bool:
-        if self._state is PairingState.IDLE or self._clock() <= self._deadline:
-            return False
-        # Drop the keys but keep the generation, so the owner of the expired
-        # session can still recognise it and close the connection.
-        self._clear_locked()
-        return True
+    def _expired_locked(self) -> bool:
+        # Past its window. The keys stay until seal_expired() or a reset ends the session, so
+        # whoever notices first can still tell the phone (pairing_confirm_timeout).
+        return self._state is not PairingState.IDLE and self._clock() > self._deadline

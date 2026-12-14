@@ -259,6 +259,8 @@ class SetupController:
         self.send_json(ready)
 
     def _handle_record(self, envelope: dict) -> None:
+        if self._end_if_out_of_time(0):
+            return   # arrived after the window, before the watcher
         try:
             plaintext = self._pairing.decrypt(envelope)
         except PairingError as err:
@@ -385,6 +387,8 @@ class SetupController:
             try:
                 self._provision(credentials, commit)
             except ProvisionFailed as err:
+                if self._end_if_out_of_time(generation):
+                    return   # it ran past the window
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
                 # Hang up once the app has had the status: only on that phone, not one here since.

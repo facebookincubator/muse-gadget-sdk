@@ -219,8 +219,10 @@ never has a command's parameters, output or error message.
   within 120 s of `pairing_confirmed`, or no retry within 120 s of
   `wifi_failed`; each retry gets a window of its own) ends as firmware ends
   it: an encrypted `pairing_confirm_timeout`, sealed as the session's keys go
-  (`PairingSession.seal_expired()`), then the link drops. A saved pairing
-  logs `device token received`, never the token.
+  (`PairingSession.seal_expired()`), then the link drops. An expired session
+  keeps its keys until then, so whatever notices first (the watcher, a message
+  or reply crossing the deadline, provisioning that runs past it) ends it so.
+  A saved pairing logs `device token received`, never the token.
 - `provision_v2` carries `api_url`, which only older firmware reads (it adds
   `/hatch/`). This client ignores it and uses `api_url_v2` when newer apps
   send it, or `https://api.muse.ai`, with bare API paths either way.
