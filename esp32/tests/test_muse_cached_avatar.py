@@ -5,13 +5,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from host_sanitizers import sanitizer_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
+sys.path.insert(0, str(TESTS))
+from host_sanitizers import sanitizer_flags  # noqa: E402
 MUSE = ROOT / "components/muse"
 CC = os.environ.get("CC", "cc")
 
