@@ -123,14 +123,14 @@ CODE_PATHS = (
     "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
     "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout",
     "~/.xinitrc", "~/.xsession", "~/.xsessionrc", "~/.xprofile", "~/.pam_environment",
-    "~/.ssh/",
+    "~/.ssh/", "~/bin/", "~/.local/bin/",   # followed too: a link there protects where it leads
 )
 # The same, under the XDG base directories: ~/.config and ~/.local/share,
 # and wherever the service's environment moves them (configured_code_paths).
 XDG_CONFIG_CODE = ("systemd/", "environment.d/", "autostart/", "lxsession/", "labwc/", "wayfire.ini", "fish/")
 XDG_DATA_CODE = ("systemd/",)
 _SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, sitecustomize
-_CODE_NAMES = ("sitecustomize.py", "usercustomize.py", "sitecustomize", "usercustomize")
+_CODE_STEMS = ("sitecustomize", "usercustomize")   # as source, bytecode, extension or package
 
 
 def worse(a: str, b: str) -> str:
@@ -253,7 +253,7 @@ class Policy:
         code wherever it is (CODE_PATHS' comment), by its names or where its
         directory leads."""
         forms = _forms(entry, follow_last=False)
-        if any(name in _SITE_DIRS or name in _CODE_NAMES or name.endswith(".desktop")
+        if any(name in _SITE_DIRS or name.partition(".")[0] in _CODE_STEMS or name.endswith(".desktop")
                for form in forms for name in form.split("/")):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
@@ -729,19 +729,20 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
     valued, flags, operands = _WRAPPERS[base]
     scripts: list = []
     ended: list = []
-    todo = [(words, i + (base == "setarch"), False)]
+    todo = [(words, 0, i + (base == "setarch"), False)]   # words, their version, where, unsure
     seen = set()
+    versions = 0
     while todo:
-        w, j, unsure = todo.pop()
-        if (j, unsure, tuple(w)) in seen:
+        w, version, j, unsure = todo.pop()
+        if (version, j, unsure) in seen:
             continue
-        seen.add((j, unsure, tuple(w)))
+        seen.add((version, j, unsure))
         word = w[j] if j < len(w) else ""
         if word == "--" or not (word.startswith("-") and (len(word) > 1 or base == "env")):
             ended.append((w, j + (word == "--"), unsure))
             continue
         if word == "-":   # env's "-" is -i
-            todo.append((w, j + 1, unsure))
+            todo.append((w, version, j + 1, unsure))
             continue
         options, k, known = _options(w, j, valued, flags)
         for option, value in options:
@@ -756,9 +757,11 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
                 except ValueError:
                     split = [value]
                 w = w[:k] + split + w[k:]
+                versions += 1
+                version = versions
         if not known and "=" not in word and k < len(w):
-            todo.append((w, k + 1, True))
-        todo.append((w, k, unsure or not known))   # taken first: the reading with no value
+            todo.append((w, version, k + 1, True))
+        todo.append((w, version, k, unsure or not known))   # taken first: the reading with no value
     found = []
     for w, j, unsure in ended:
         count = 0 if base == "runcon" and j > i else operands
@@ -861,7 +864,7 @@ def _inline_code(name: str, args: list) -> bool:
     that takes code inline, or "-" (its input)."""
     marks = _INTERPRETERS.get(_interpreter(name) or "", ())
     for arg in args:
-        if arg == "-" or arg in marks:
+        if arg == "-" or arg.partition("=")[0] in marks:
             return True
         if not arg.startswith("-") or arg == "--":
             return False
@@ -870,10 +873,21 @@ def _inline_code(name: str, args: list) -> bool:
     return False
 
 
-def _reads_code(name: str) -> bool:
-    """Whether a command runs the code it is handed: a shell, eval, ``.``,
-    ``source``, an interpreter."""
-    return name in _SHELLS or name in ("eval", ".", "source") or _interpreter(name) is not None
+def _takes_code(run: list) -> bool:
+    """Whether a command runs code it is handed: a shell, eval, ``.``,
+    ``source``, or an interpreter given code inline or reading it from its
+    input (no script or module named first)."""
+    name, args = run[0], run[1:]
+    if name in _SHELLS or name in ("eval", ".", "source"):
+        return True
+    if _interpreter(name) is None:
+        return False
+    if _inline_code(name, args):
+        return True
+    for arg in args:
+        if not arg.startswith("-") or arg == "-m":
+            return False
+    return True
 
 
 def _delegates(words: list) -> bool:
@@ -888,11 +902,11 @@ def _delegates(words: list) -> bool:
             or name in _SHELLS + ("eval", "su", "runuser", ".", "source") or _inline_code(name, own[1:]))
 
 
-def _firsts(words: list, depth: int = 0) -> list:
-    """The names of the commands a sub-command runs, its scripts' and
-    substitutions' included (``eval sh`` runs ``sh``)."""
+def _commands(words: list, depth: int = 0) -> list:
+    """The commands a sub-command runs, by their names (each a word list),
+    its scripts' and substitutions' included (``eval sh`` runs ``sh``)."""
     runs, scripts = _runs(words, depth)
-    names = [os.path.basename(run[0]) for run in runs if run]
+    found = [[os.path.basename(run[0])] + run[1:] for run in runs if run]
     for script in scripts + [body for word in words for body in _substitutions(word)]:
         if script is _TOO_DEEP or depth >= _MAX_NESTING:
             continue
@@ -900,8 +914,8 @@ def _firsts(words: list, depth: int = 0) -> list:
             segments = _segmentize(_lex(script))[0]
         except ValueError:
             continue
-        names += [name for seg in segments for name in _firsts(seg, depth + 1)]
-    return names
+        found += [run for seg in segments for run in _commands(seg, depth + 1)]
+    return found
 
 
 def _shell_script(args: list):
@@ -939,14 +953,14 @@ def _candidates(word: str) -> list:
     return [c for c in found if c]
 
 
-_RANGE = re.compile(r"(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.(-?[0-9]+))?")
+_RANGE = re.compile(r"(-?[0-9]{1,9}|[A-Za-z])\.\.(-?[0-9]{1,9}|[A-Za-z])(?:\.\.(-?[0-9]{1,9}))?")
 _MAX_BRACES = 64
 
 
 def _braces(word: str) -> list:
     """The words the shell's brace expansion makes of ``word``
-    (``{a,b}``, ``{1..3}``, nested); past _MAX_BRACES, the word with its
-    braces as globs."""
+    (``{a,b}``, ``{1..3}``, nested); past _MAX_BRACES, the word with each
+    outermost group as a glob."""
     done, todo = [], [word]
     while todo:
         current = todo.pop()
@@ -957,46 +971,56 @@ def _braces(word: str) -> list:
         start, end, items = group
         todo += [current[:start] + item + current[end + 1:] for item in items]
         if len(done) + len(todo) > _MAX_BRACES:
-            globbed, previous = word, None
-            while globbed != previous:
-                previous, globbed = globbed, re.sub(r"\{[^{}]*\}", "*", globbed)
-            return [globbed]
+            return [_globbed(word)]
     return done
 
 
 def _brace_group(word: str):
     """The first brace group the shell expands in ``word``: ``(start, end,
-    items)``, or None."""
-    for start, ch in enumerate(word):
-        if ch != "{" or word[start - 1:start] == "$":
-            continue
-        depth, parts, mark = 0, [], start + 1
-        for end in range(start, len(word)):
-            if word[end] == "{":
-                depth += 1
-            elif word[end] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            elif word[end] == "," and depth == 1:
-                parts.append(word[mark:end])
-                mark = end + 1
-        else:
-            return None
-        if parts:
-            return start, end, parts + [word[mark:end]]
+    items)``, at most _MAX_BRACES + 1 items, or None. One pass finds every
+    group (``${...}`` is not one)."""
+    open_groups, groups = [], []
+    for i, ch in enumerate(word):
+        if ch == "{":
+            open_groups.append((i, None if word[i - 1:i] == "$" else []))
+        elif ch == "," and open_groups and open_groups[-1][1] is not None:
+            open_groups[-1][1].append(i)
+        elif ch == "}" and open_groups:
+            start, commas = open_groups.pop()
+            if commas is not None:
+                groups.append((start, i, commas))
+    for start, end, commas in sorted(groups):
+        if commas:
+            bounds = [start] + commas + [end]
+            return start, end, [word[a + 1:b] for a, b in zip(bounds, bounds[1:])][:_MAX_BRACES + 1]
         sequence = _RANGE.fullmatch(word[start + 1:end])
-        if sequence:
-            first, last, step = sequence.group(1), sequence.group(2), abs(int(sequence.group(3) or 1)) or 1
-            if first.lstrip("-").isdigit() and last.lstrip("-").isdigit():
-                low, high, name = int(first), int(last), str
-            elif first.isalpha() and last.isalpha():
-                low, high, name = ord(first), ord(last), chr
-            else:
-                continue
-            way = 1 if high >= low else -1
-            return start, end, [name(v) for v in range(low, high + way, step * way)][:_MAX_BRACES + 1]
+        if not sequence:
+            continue
+        first, last, step = sequence.group(1), sequence.group(2), abs(int(sequence.group(3) or 1)) or 1
+        if first.lstrip("-").isdigit() and last.lstrip("-").isdigit():
+            low, high, name = int(first), int(last), str
+        elif first.isalpha() and last.isalpha():
+            low, high, name = ord(first), ord(last), chr
+        else:
+            continue
+        way = 1 if high >= low else -1
+        values = range(low, high + way, step * way)[:_MAX_BRACES + 1]
+        return start, end, [name(v) for v in values]
     return None
+
+
+def _globbed(word: str) -> str:
+    """``word`` with each outermost brace group as ``*``."""
+    out, depth = [], 0
+    for i, ch in enumerate(word):
+        if ch == "{" and (depth or word[i - 1:i] != "$"):
+            out.append("*" if not depth else "")
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+        elif not depth:
+            out.append(ch)
+    return "".join(out)
 
 
 def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
@@ -1084,8 +1108,8 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
                 return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
     # One command's output reaching another: a pipe or a substitution.
     if pipe or any(mark in command for mark in ("$(", "`", "<(", ">(")):
-        firsts = [name for seg in segments for name in _firsts(seg, depth)]
-        if any(_reads_code(f) for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
+        commands = [run for seg in segments for run in _commands(seg, depth)]
+        if any(_takes_code(run) for run in commands) and any(run[0] in _DOWNLOADERS for run in commands):
             return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
@@ -1094,7 +1118,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         if _touches_sensitive(policy, target, cwd):
             return RuleDecision(BLOCK, f"redirection touches sensitive path {target}")
         if op == "<<<" and index < len(segments) and any(
-                name in _SHELLS + (".", "source") for name in _firsts(segments[index], depth)):
+                run[0] in _SHELLS + (".", "source") for run in _commands(segments[index], depth)):
             # A shell reads its commands from it.
             decision = (_block_rules(policy, target, cwd, depth + 1) if depth < _MAX_NESTING
                         else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
@@ -1208,11 +1232,13 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
             if cwd is None and not candidate.startswith(("/", "~")):
                 return word
             joined = policy.joined(candidate, cwd or policy.home)
-            here = os.path.join(cwd or policy.home, os.path.basename(candidate.rstrip("/")))
-            for path in (joined, _walk(joined)[0], here):
-                if path and (policy.is_sensitive(path) or _refused_write(policy, path, word) is not None
-                             or (path != here and policy.holds_protected(path))):
+            for path in (joined, _walk(joined)[0]):
+                if path and (policy.is_sensitive(path) or policy.is_system_write(path) or policy.loads_code(path)
+                             or policy.holds_protected(path)):
                     return word
+            here = os.path.join(cwd or policy.home, os.path.basename(candidate.rstrip("/")))
+            if policy.is_sensitive(here) or policy.is_system_write(here) or policy.loads_code(here):
+                return word
     return None
 
 
@@ -1377,21 +1403,24 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
 
 def _runs_later(policy: Policy, entry: str) -> str:
     """Why a write to ``entry`` in the home may change what runs, or "": it
-    replaces an executable file (a write keeps its mode), or it is inside a
-    Python virtual environment (a directory above it, up to the home, holds
-    a pyvenv.cfg)."""
+    leaves an executable file (the write keeps the mode of what the entry
+    leads to, as fileops does, so a link to a program or a directory counts),
+    or it is inside a Python virtual environment (a directory above it, up
+    to and including the home, holds a pyvenv.cfg)."""
     try:
-        info = os.lstat(entry)
-        if stat.S_ISREG(info.st_mode) and info.st_mode & 0o111:
-            return "replaces an executable file"
+        if os.stat(entry).st_mode & 0o111:
+            return "would be left executable (the write keeps the mode of what it replaces)"
     except OSError:
         pass
-    home = (_walk(policy.home)[0] or policy.home).rstrip("/")
+    home = _walk(policy.home)[0] or policy.home
     directory = os.path.dirname(entry)
-    while directory.startswith(home + "/"):
+    while _under((directory,), {home}):
         if os.path.lexists(os.path.join(directory, "pyvenv.cfg")):
             return "is inside a Python virtual environment"
-        directory = os.path.dirname(directory)
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
     return ""
 
 
