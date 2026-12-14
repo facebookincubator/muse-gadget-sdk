@@ -889,6 +889,8 @@ static void test_burst(void)
     CHECK(credit_in(0) == 10000 + 12000);
 }
 
+static bool is_proof_error(int i, uint16_t code);
+
 /* The session lives on the connection and the token proof's key. */
 static void test_endings(void)
 {
@@ -898,6 +900,18 @@ static void test_endings(void)
     s_hello(65536, 65536);
     state(mg_session_state_open, 3);
     CHECK(mg_proto_session_open(&proto));
+    /* A malformed challenge (its nonce cut short) is refused with invalid_length and ends nothing: the sealed
+     * session stays open under its keys and takes the next message. */
+    nnotes = 0;
+    states = 0;
+    uint8_t cut[2 + 4] = { mg_command_token_proof, mg_token_proof_challenge };   /* a 4-byte nonce */
+    write_bytes(cut, sizeof(cut));
+    CHECK(nnotes == 1 && is_proof_error(0, mg_error_code_invalid_length) && states == 0
+          && mg_proto_session_open(&proto));
+    uint8_t env[5] = { 0x0a, 0x03, 1, 2, 3 }, taken[32];   /* an envelope */
+    s_send(env, sizeof(env), 247);
+    CHECK(mg_proto_session_take(&proto, sid(), taken, sizeof(taken)) == sizeof(env)
+          && !memcmp(taken, env, sizeof(env)));
     /* A new proof and its hello end the open session, as state closed does (the board resets the sealed
      * session at the challenge: one closed). */
     states = 0;
@@ -2437,6 +2451,13 @@ static void test_creds_session(void)
     send_update(PAIR);   /* unsealed in a sealed session: insecure, nothing changes (sealed data) */
     pump_all();
     CHECK(nnotes == 1 && is_error(0, mg_error_code_insecure) && stores == 1 && !strcmp(access_token, "A2"));
+    /* A malformed challenge (its nonce cut short): invalid_length, and the session stays, with its keys and
+     * counters. */
+    nnotes = 0;
+    uint8_t cut[2 + 4] = { mg_command_token_proof, mg_token_proof_challenge };   /* a 4-byte nonce */
+    write_bytes(cut, sizeof(cut));
+    pump_all();
+    CHECK(nnotes == 1 && is_proof_error(0, mg_error_code_invalid_length));
     nnotes = 0;
     send_sealed(SE_UPD_1, 23, 0);   /* the next counter, at ATT MTU 23's fragments */
     pump_all();
