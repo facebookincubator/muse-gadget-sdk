@@ -299,6 +299,7 @@ class VoiceCall:
         self._next_write = self._output_until = 0.0
         self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
         self._audible_queued = 0  # audible bytes still queued in a declared output
+        self._audible_seen = 0.0  # when _audible_queued was last observed
         self._quiet_since_audible = 0  # bytes written to it after its last audible write
         self._activity = time.monotonic()
         self._used = False
@@ -785,8 +786,13 @@ class VoiceCall:
         # Until the output has played it all, quiet frames too (the microphone gate waits only for
         # audible ones), and while one that declares its room still holds any: a device that
         # starts late hasn't begun what playback wrote at once.
-        while ((self._playback or time.monotonic() < max(self._playing_until, self._output_until)
-                or self._output_holds()) and time.monotonic() < deadline):
+        while True:
+            self._observe_audible()
+            now = time.monotonic()
+            if (now >= deadline or not (
+                    self._playback or now < max(self._playing_until, self._output_until)
+                    or self._output_holds())):
+                break
             await asyncio.sleep(FRAME_SECONDS)
 
     def _output_holds(self) -> bool:
@@ -831,6 +837,7 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._audible_queued = 0
+        self._audible_seen = 0.0
         self._quiet_since_audible = 0
         self._received_audio = False
         self._playing_until = self._output_until = 0
@@ -878,14 +885,17 @@ class VoiceCall:
     def _observe_audible(self) -> None:
         if not self._audible_queued:
             return
+        now = time.monotonic()
         audible = self._read_queued() - self._quiet_since_audible
         if audible > 0:
             self._audible_queued = audible
+            self._audible_seen = now
             return
-        # Audible bytes left since the last observation; at most that much is still playing.
-        finished = time.monotonic() + self._audible_queued / (SAMPLE_RATE * 2)
+        # Audible bytes left since _audible_seen; they could play at most that long past it.
+        finished = max(now, self._audible_seen + self._audible_queued / (SAMPLE_RATE * 2))
         self._playing_until = max(self._playing_until, finished + SETTLE_SECONDS)
         self._audible_queued = 0
+        self._audible_seen = 0.0
 
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
@@ -1001,8 +1011,6 @@ class VoiceCall:
                 if queued + len(pcm) > room and not stalled:
                     short = (queued + len(pcm) - room) / (SAMPLE_RATE * 2)
                     step = min(max(short, FRAME_SECONDS / 4), FRAME_SECONDS)
-                    if 0 < self._audible_queued <= 2 * FRAME_BYTES:
-                        step = 0.005
                     self._room_waited += step
                     await asyncio.sleep(step)
                     continue
@@ -1024,9 +1032,10 @@ class VoiceCall:
             # holds from a catch-up.
             self._output_until = now + held if reported else max(self._output_until, now) + duration
             if audible:
-                self._playing_until = max(self._playing_until, self._output_until + SETTLE_SECONDS)
+                self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
                 self._quiet_since_audible = 0
+                self._audible_seen = now
                 if room is not None:
                     self._audible_queued = max(0, pending) if reported else self._read_queued()
                 else:

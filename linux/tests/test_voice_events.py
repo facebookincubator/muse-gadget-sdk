@@ -812,11 +812,12 @@ class DeviceOutput:
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
                  prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None,
-                 dies_at=None, probe_gate=True):
+                 dies_at=None, probe_gate=True, loop_stall=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
         self.stall_seconds, self.first_pull = stall, first_pull
         self.freeze, self.frozen, self.dies_at, self.dead = freeze, False, dies_at, False
+        self.loop_stall, self.loop_stalled, self.loop_stall_resumed = loop_stall, False, None
         self.probe_gate = probe_gate
         self.capacity = int(capacity * voice.FRAME_BYTES) if capacity else None
         self.refused = 0
@@ -872,6 +873,19 @@ class DeviceOutput:
                 self.next_pull += self.freeze
             return
         target = self.clock[0] + seconds
+        if (self.loop_stall and not self.loop_stalled and self.started is not None
+                and not self.stalling and target >= self.started + self.loop_stall[0]):
+            self.loop_stalled = True
+            at, duration = self.started + self.loop_stall[0], self.loop_stall[1]
+            if at > self.clock[0]:
+                self.advance(at - self.clock[0])
+            self.stalling = True
+            try:
+                self.advance(duration)
+            finally:
+                self.stalling = False
+            self.loop_stall_resumed = self.clock[0]
+            return
         while self.next_pull is not None and self.next_pull <= target:
             self.clock[0] = self.next_pull
             if self.probe_gate and self.queued and not self.call._playback and not self.call._gated():
@@ -1085,10 +1099,14 @@ def test_a_whole_board_freeze_does_not_end_the_call_on_a_full_output(monkeypatch
 
 
 class LateWakes(FakeClockAsyncio):
-    """Every sleep wakes 45 ms late, as on a loaded single core."""
+    """Every sleep wakes late, as on a loaded single core."""
+
+    def __init__(self, output, lateness=0.045):
+        super().__init__(output)
+        self.lateness = lateness
 
     async def sleep(self, seconds):
-        await super().sleep(seconds + 0.045)
+        await super().sleep(seconds + self.lateness)
 
 
 def test_a_dead_device_still_fails_the_call_when_every_wake_is_late(monkeypatch):
@@ -1111,6 +1129,124 @@ def test_a_dead_device_still_fails_the_call_when_every_wake_is_late(monkeypatch)
 
     elapsed, error = asyncio.run(scenario())
     assert isinstance(error, OSError) and elapsed < 3
+
+
+@pytest.mark.parametrize("lateness", [0.02, 0.045, 0.1])
+def test_a_dead_device_with_keepalives_fails_promptly_when_every_wake_is_late(
+        monkeypatch, lateness):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, dies_at=2)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        monkeypatch.setattr(voice, "asyncio", LateWakes(output, lateness=lateness))
+        call._queue_pcm(TONE * 2, "r1")
+        started = output.clock[0]
+        player = asyncio.create_task(call._play())
+
+        async def send_keepalives():
+            while True:
+                await voice.asyncio.sleep(voice.FRAME_SECONDS)
+                call._queue_pcm(b"\0" * voice.FRAME_BYTES, "r1")
+
+        keepalives = asyncio.create_task(send_keepalives())
+        try:
+            while not player.done() and output.clock[0] - started < 15:
+                await asyncio.sleep(0)
+            return output.clock[0] - started, player.exception() if player.done() else None
+        finally:
+            keepalives.cancel()
+            player.cancel()
+            await asyncio.gather(keepalives, player, return_exceptions=True)
+
+    elapsed, error = asyncio.run(scenario())
+    assert isinstance(error, OSError) and elapsed < 3, f"elapsed={elapsed:.3f}s, error={error!r}"
+
+
+def test_undeclared_output_playing_until_tracks_last_audible_write(monkeypatch):
+    output = DeviceOutput([1000.0], 0.16, 4, first_pull=0.155)
+    reported = []
+    orig_write = output.write
+
+    def recording_write(pcm):
+        pending = orig_write(pcm)
+        reported.append(pending)
+        return pending
+
+    output.write = recording_write
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * 5, "r1")
+        task = asyncio.create_task(call._play())
+        try:
+            while call._playback:
+                await asyncio.sleep(0)
+            return call._playing_until, output.writes[-1], reported[-1]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    playing_until, last_write, last_queued = asyncio.run(scenario())
+    expected = last_write + last_queued / (voice.SAMPLE_RATE * 2) + voice.SETTLE_SECONDS
+    assert abs(playing_until - expected) <= 1e-6, (
+        f"playing_until={playing_until:.6f}, expected={expected:.6f}"
+    )
+
+
+def test_the_mic_reopens_promptly_after_a_whole_loop_stall(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, probe_gate=False,
+                          loop_stall=(0.8, 0.6))
+    reply_frames = 25
+    reply_bytes = reply_frames * voice.FRAME_BYTES
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        clock = output.clock
+        monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0],
+                                                           time=lambda: clock[0]))
+        call.ready.set()
+        start = clock[0]
+        sent = []
+
+        async def on_the_wire(event):
+            if event["type"] == "input_audio_buffer.append":
+                sent.append(clock[0])
+            return clock[0]
+
+        async def caller():
+            while True:
+                await voice.asyncio.sleep(voice.FRAME_SECONDS)
+                yield TONE
+
+        call._event = on_the_wire
+        call._queue_pcm(TONE * reply_frames, "r1")
+        tasks = [
+            asyncio.create_task(call._play()),
+            asyncio.create_task(call._input(caller(), realtime=True)),
+        ]
+        try:
+            finish = None
+            while clock[0] < start + 10:
+                if output.loop_stalled and output.pulled >= reply_bytes:
+                    finish = finished_at(output, reply_bytes)
+                    if any(t >= output.loop_stall_resumed for t in sent):
+                        break
+                await asyncio.sleep(0)
+            return sent, finish, output.loop_stall_resumed
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    sent, finish, resume = asyncio.run(scenario())
+    assert output.loop_stalled and resume is not None and finish is not None
+    after = [t for t in sent if t >= resume]
+    assert after, "caller was never heard after the stall"
+    base = max(resume, finish)
+    limit = voice.SETTLE_SECONDS + 2 * voice.FRAME_SECONDS
+    assert after[0] - base <= limit + 1e-6, (
+        f"reopened late after stall: delay={after[0] - base:.4f}s (limit={limit:.2f}s)"
+    )
 
 
 def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatch):
@@ -1148,16 +1284,17 @@ def finished_at(output, reply_bytes):
 @pytest.mark.parametrize("hold", ["none", "mid_reply", "after_drain"])
 @pytest.mark.parametrize("stall", [False, True], ids=["no_stall", "capture_stall"])
 @pytest.mark.parametrize("device", [
-    (0.04, 1, None),
-    (0.32, 8, 0.31),
-    (0.32, 8, None),
-], ids=["fast", "late_starting", "burst"])
+    (0.04, 1, None, 25),
+    (0.32, 8, 0.31, 25),
+    (0.32, 8, None, 25),
+    (0.32, 8, None, 24),
+    (0.32, 8, 0.31, 2),
+], ids=["fast", "late_starting", "burst", "burst_24", "late_starting_2"])
 def test_the_mic_reopens_one_settle_after_a_reply_finishes_playing(
         monkeypatch, keepalives, hold, stall, device):
-    period, frames, first_pull = device
+    period, frames, first_pull, reply_frames = device
     output = DeviceOutput([1000.0], period, frames, capacity=8, room=8,
                           first_pull=first_pull, probe_gate=False)
-    reply_frames = 25
     reply_bytes = reply_frames * voice.FRAME_BYTES
 
     async def scenario():
