@@ -161,7 +161,9 @@ AbortSignal.timeout = (ms) => {
 };
 let stallFirst = true;
 let releaseStall = () => {};
+const fetches = [];   // what the page asked for, with the options that matter here
 globalThis.fetch = async (path, options = {}) => {
+  fetches.push({ path, cache: options.cache, signal: Boolean(options.signal) });
   if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
   if (stallFirst && path.endsWith("/manifest.json")) {
     stallFirst = false;
@@ -245,6 +247,17 @@ test("a stalled first manifest times out instead of keeping the installer off", 
   select.value = select.options[0].value;
   await select.dispatch("change");
   assert.equal(el("install-activate").disabled, false);
+});
+test("the page asks the browser to revalidate boards.json, build.json and each manifest", async () => {
+  await pageLoaded;
+  for (const path of ["boards.json", "build.json"]) {
+    const asked = fetches.filter((f) => f.path === path);
+    assert.ok(asked.length, `${path} is requested`);
+    for (const f of asked) assert.equal(f.cache, "no-cache", path);
+  }
+  const manifests = fetches.filter((f) => f.path.endsWith("/manifest.json"));
+  assert.ok(manifests.length, "a manifest is requested");
+  for (const f of manifests) assert.deepEqual([f.cache, f.signal], ["no-cache", true], `${f.path} keeps its timeout`);
 });
 const portSteps = () => ({ install: el("install-activate").disabled, token: el("send-token").disabled });
 

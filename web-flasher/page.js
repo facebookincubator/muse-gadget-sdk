@@ -88,8 +88,8 @@ const showStatus = (el, text, kind = "") => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const [boards, build] = await Promise.all([
-  fetch("boards.json").then((r) => r.json()),
-  fetch("build.json").then((r) => r.json()).catch(() => null),
+  fetch("boards.json", { cache: "no-cache" }).then((r) => r.json()),
+  fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
 ]);
 log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
 for (const { board, name } of boards) {
@@ -126,7 +126,7 @@ const update = async () => {
   // Wrist-worn products (boards.json "worn"): a wake can stall the update.
   $("worn-note").hidden = !board.worn;
   $("all-ports-row").hidden = !board.usb;
-  const loaded = await fetch(manifestPath, { signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
+  const loaded = await fetch(manifestPath, { cache: "no-cache", signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
     .then((r) => r.json()).catch(() => null);
   // The selection may have changed while this request was pending.
   if (request !== manifestRequest) return false;
