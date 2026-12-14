@@ -28,8 +28,6 @@ CONFIG_MUSE_DEVICE_MODEL_NAME="Waveshare ESP32-S3-Touch-LCD-3.5"
 CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35=y
 # The BOOT side button is talk; pairing still confirms on it.
 CONFIG_HOMEHUB_BUTTON_GPIO=0
-# Chinese and Japanese captions.
-CONFIG_MUSE_CJK_FONT=y
 
 # 16 MB quad flash (eFuse reports a quad, 3.3 V part: Winbond ef/4018).
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y

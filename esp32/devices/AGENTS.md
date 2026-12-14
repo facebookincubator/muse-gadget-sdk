@@ -244,7 +244,9 @@ follows the same two steps. Copy `DEVKIT_GPIO27` (addressable) or `PWM_RGB`.
    8 MB, also
    `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_8mb.csv"`), and any
    LVGL fonts or options the board needs. Leave bench options, like
-   screenshots, to `sdkconfig.muse-bench` (`MUSE_BENCH=1`).
+   screenshots, to `sdkconfig.muse-bench` (`MUSE_BENCH=1`), and the CJK
+   caption font off: it's opt-in on every board
+   ([CJK captions](README.md#cjk-captions)).
 6. **Helper.** Add a case to `tools/muse/board.sh` with a short alias, the
    profile (the overlay suffix), the target, and `baud` if its USB bridge
    can't take 460800. Add the alias to the usage comment and to `${2:?...}`.
