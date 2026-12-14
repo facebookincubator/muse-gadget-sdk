@@ -118,8 +118,9 @@ _UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
 # directories and the modules it imports at start from any directory on its
 # path (the home is the default working directory), desktop launchers, and
 # the bin directories of the home (~/bin, and one level down: ~/go/bin,
-# ~/venv/bin), not a project's deeper ones (src/bin). Any other hidden file or directory of the
-# home, at any depth (a project's .git), is confirmed (Policy.in_hidden).
+# ~/venv/bin), not a project's deeper ones (src/bin). Any other hidden file
+# or directory of the home, at any depth (a project's .git), is confirmed
+# (Policy.in_hidden).
 CODE_PATHS = (
     "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
     "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout",
@@ -131,7 +132,14 @@ CODE_PATHS = (
 XDG_CONFIG_CODE = ("systemd/", "environment.d/", "autostart/", "lxsession/", "labwc/", "wayfire.ini", "fish/")
 XDG_DATA_CODE = ("systemd/",)
 _SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, sitecustomize
-_CODE_STEMS = ("sitecustomize", "usercustomize")   # as source, bytecode, extension or package
+_CODE_STEMS = ("sitecustomize", "usercustomize")
+
+
+def _imports_at_start(name: str) -> bool:
+    """Whether ``name`` is a module Python imports when it starts: a
+    _CODE_STEMS package, source, bytecode or extension module."""
+    stem, _, suffix = name.partition(".")
+    return stem in _CODE_STEMS and (suffix in ("", "py", "pyc") or suffix.endswith("so"))
 
 
 def worse(a: str, b: str) -> str:
@@ -254,7 +262,7 @@ class Policy:
         code wherever it is (CODE_PATHS' comment), by its names or where its
         directory leads."""
         forms = _forms(entry, follow_last=False)
-        if any(name in _SITE_DIRS or name.partition(".")[0] in _CODE_STEMS or name.endswith(".desktop")
+        if any(name in _SITE_DIRS or _imports_at_start(name) or name.endswith(".desktop")
                for form in forms for name in form.split("/")):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
@@ -272,7 +280,13 @@ class Policy:
         code runs from, a system or a sensitive path): what lands in it by
         name can be one."""
         prefixes = _prefix_forms(self._code_prefixes() + list(self.system_write_paths) + list(self.sensitive_paths))
-        return any(prefix.startswith(form.rstrip("/") + "/") for form in _forms(path) for prefix in prefixes)
+        forms = _forms(path)
+        if any(prefix.startswith(form.rstrip("/") + "/") for form in forms for prefix in prefixes):
+            return True
+        # The home's bin directories are known by name (loads_code): ~/go above ~/go/bin.
+        homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
+        return any(form.startswith(home) and "/" not in form[len(home):].strip("/")
+                   and os.path.isdir(form.rstrip("/") + "/bin") for form in forms for home in homes)
 
     def in_hidden(self, entry: str) -> bool:
         """Whether ``entry`` is a hidden file of the home or in a hidden
@@ -435,7 +449,7 @@ def _forms(path: str, follow_last: bool = True) -> tuple:
 
 # The configured paths' forms, followed once per decision (evaluate): one
 # check sees one file system, and a long command doesn't follow them again
-# for each of its words.
+# for each of its words. A word's brace expansion is kept there too.
 _FOLLOWED: contextvars.ContextVar = contextvars.ContextVar("command_guard_followed", default=None)
 
 
@@ -494,9 +508,13 @@ _WRITE_REDIRECTIONS = {">", ">>", ">&", "&>"}
 
 _POWER = ("shutdown", "reboot", "poweroff", "halt", "kexec")
 # Commands that power off or restart the machine with one of these verbs (loginctl reboot, telinit 0).
-_POWER_WORDS = {"loginctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
-                "systemctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
-                "init": ("0", "6"), "telinit": ("0", "6")}
+_POWER_VERBS = ("reboot", "poweroff", "halt", "kexec", "soft-reboot")
+_SYSTEMD_VALUED = frozenset("-H --host -M --machine -p --property -P -s --signal -n --lines -o --output -t --type "
+                            "--state --kill-whom --root --image --job-mode --when --timestamp --message "
+                            "--drop-in --what --boot-loader-entry --boot-loader-menu --reboot-argument".split())
+# loginctl's verbs are elogind's; init and telinit take a runlevel.
+_POWER_WORDS = {"loginctl": (_POWER_VERBS, _SYSTEMD_VALUED), "systemctl": (_POWER_VERBS, _SYSTEMD_VALUED),
+                "init": (("0", "6"), frozenset({"-t", "-e"})), "telinit": (("0", "6"), frozenset({"-t", "-e"}))}
 _SUDO = ("sudo", "doas", "pkexec", "run0")   # run a command as another account
 # find actions that run, delete or write rather than only list.
 _FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir", "-delete",
@@ -631,6 +649,8 @@ def _spend() -> bool:
         return False
     work[0] -= 1
     return True
+
+
 _TOO_DEEP = object()   # a nested command past _MAX_NESTING, in place of its script
 
 
@@ -652,16 +672,21 @@ def _is_operator(token: str) -> bool:
 
 def _segmentize(tokens: list) -> tuple:
     """Split tokens into sub-command word lists, redirections (each with
-    the index of its sub-command), and whether a pipe is present. Operators
-    are consumed, not kept as words; a process substitution (``<(``,
-    ``>(``) opens a sub-command of its own."""
+    the index of its sub-command), and the pipeline of each sub-command: a
+    number shared by sub-commands one feeds another's input or words, by
+    ``|`` or a substitution (``<(...)``, ``>(...)``, ``$(...)``), each of
+    which opens a sub-command of its own. Operators are consumed, not kept
+    as words."""
     segments: list = []
     redirs: list = []
+    groups: list = []
     current: list = []
-    pipe = False
+    group = 0
+    opened: list = []   # for each open parenthesis: whether it substitutes
     i = 0
     while i < len(tokens):
         tok = tokens[i]
+        substitutes = tok in ("<(", ">(") or (tok == "(" and current[-1:] == ["$"])
         if tok in ("<(", ">("):
             tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
@@ -673,12 +698,18 @@ def _segmentize(tokens: list) -> tuple:
                 i += 2
                 continue
             tok = "|" if "|" in tok else ";"
-        if tok == "|":
-            pipe = True
         if tok in _SEPARATORS:
             if current:
                 segments.append(current)
+                groups.append(group)
                 current = []
+            if tok == "(":
+                opened.append(substitutes)
+                group += not substitutes
+            elif tok == ")":
+                group += not (opened.pop() if opened else False)
+            elif tok != "|":
+                group += 1
             i += 1
             continue
         if tok in _REDIRECTIONS:
@@ -689,7 +720,8 @@ def _segmentize(tokens: list) -> tuple:
         i += 1
     if current:
         segments.append(current)
-    return segments, redirs, pipe
+        groups.append(group)
+    return segments, redirs, groups
 
 
 def _substitutions(word: str) -> list:
@@ -889,6 +921,18 @@ def _options(words: list, i: int, valued, flags=()) -> tuple:
     return options, i, known
 
 
+def _verb(args: list, valued) -> str:
+    """The first word of ``args`` that is not an option or an option's value."""
+    i = 0
+    while i < len(args):
+        if args[i] == "--":
+            return args[i + 1] if i + 1 < len(args) else ""
+        if not args[i].startswith("-") or args[i] == "-":
+            return args[i]
+        i = _options(args, i, valued)[1]
+    return ""
+
+
 def _interpreter(name: str):
     return "python" if _PYTHON.fullmatch(name) else (name if name in _INTERPRETERS else None)
 
@@ -907,7 +951,7 @@ def _code_source(name: str, args: list) -> str:
         i += 1
         if arg == "-":
             return "input"
-        if arg == "--" or not arg.startswith("-"):
+        if arg == "--" or not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
             return "file"
         if arg.startswith("--"):
             option = arg.partition("=")[0]
@@ -984,10 +1028,13 @@ def _shell_script(args: list):
     return args[i] if given and i < len(args) else None
 
 
+_MAX_CLUSTER = 64   # a longer option word isn't read for an attached path (permissive: confirmed)
+
+
 def _candidates(word: str) -> list:
     """The paths one word may name, for the block rules: the word, the value
     after "=" in it, and what follows the option letters of an option word
-    (``-f/etc/shadow``, ``-o.bashrc``, ``-xo.bashrc``)."""
+    (``-f/etc/shadow``, ``-o.bashrc``, ``-afvt.ssh``)."""
     found = [word]
     if "=" in word:
         found.append(word.split("=", 1)[1])
@@ -996,7 +1043,11 @@ def _candidates(word: str) -> list:
             if mark in word:
                 found.append(word[word.index(mark):])
         if not word.startswith("--"):
-            found += [word[k:] for k in range(2, min(len(word), 5)) if not word[k:].startswith("-")]
+            # After any letter of a cluster (-afvt.ssh is -a -f -v -t .ssh), up to _MAX_CLUSTER.
+            k = 2
+            while k < min(len(word), _MAX_CLUSTER) and word[k - 1].isalnum():
+                found.append(word[k:])
+                k += 1
     return list(dict.fromkeys(c for c in found if c))
 
 
@@ -1007,8 +1058,19 @@ _MAX_BRACES = 64
 def _braces(word: str) -> list:
     """The words the shell's brace expansion makes of ``word``
     (``{a,b}``, ``{1..3}``, nested); past _MAX_BRACES, the word with each
-    outermost group as a glob."""
+    outermost group as a glob. Once per word and decision."""
+    followed = _FOLLOWED.get()
+    if followed is not None and ("braces", word) in followed:
+        return followed[("braces", word)]
+    words = _expanded(word)
+    if followed is not None:
+        followed[("braces", word)] = words
+    return words
+
+
+def _expanded(word: str) -> list:
     done, todo = [], [word]
+    steps = 0
     while todo:
         current = todo.pop()
         group = _brace_group(current)
@@ -1017,7 +1079,8 @@ def _braces(word: str) -> list:
             continue
         start, end, items = group
         todo += [current[:start] + item + current[end + 1:] for item in items]
-        if len(done) + len(todo) > _MAX_BRACES:
+        steps += 1   # each a scan of the word: as bounded as the words it makes
+        if len(done) + len(todo) > _MAX_BRACES or steps > _MAX_BRACES:
             # Once more with a leading dot where an alternative has one.
             return [_globbed(word, "")] + ([_globbed(word, ".")] if re.search(r"[{,]\.", word) else [])
     return done
@@ -1093,11 +1156,13 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
     scripts = scripts + [body for token in tokens for body in _substitutions(token)]
     runs = [[os.path.basename(t) for t in run] for run in runs if run]
     for run in runs:
-        verb = next((w for w in run[1:] if not w.startswith("-")), "")
         if run[0] in _POWER:
             return RuleDecision(BLOCK, f"{run[0]} is blocked")
-        if verb in _POWER_WORDS.get(run[0], ()):
-            return RuleDecision(BLOCK, f"{run[0]} {verb} is blocked")
+        if run[0] in _POWER_WORDS:
+            verbs, valued = _POWER_WORDS[run[0]]
+            verb = _verb(run[1:], valued)
+            if verb in verbs:
+                return RuleDecision(BLOCK, f"{run[0]} {verb} is blocked")
     if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
         return RuleDecision(BLOCK, "mkfs is blocked")
     if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
@@ -1152,15 +1217,22 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     except ValueError:
         return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
                                      "confirmation required")
-    segments, redirs, pipe = _segmentize(tokens)
-    all_words = [os.path.basename(t) for seg in segments for t in seg]
+    segments, redirs, groups = _segmentize(tokens)
     if policy.block_sudo:
+        # As a word of its own, or as a command run (not a path an operand names).
+        named = {t for seg in segments for t in seg} | {
+            os.path.basename(run[0]) for seg in segments for run in _runs(seg, depth)[0] if run}
         for name in _SUDO:
-            if name in all_words:
+            if name in named:
                 return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
-    # One command's output reaching another: a pipe or a substitution.
-    if pipe or any(mark in command for mark in ("$(", "`", "<(", ">(")):
-        commands = [run for seg in segments for run in _commands(seg, depth)]
+    # One command's output reaching another in a pipeline: a pipe or a substitution.
+    pipelines: dict = {}
+    for seg, group in zip(segments, groups):
+        pipelines.setdefault(group, []).append(seg)
+    for segs in pipelines.values():
+        if len(segs) < 2 and not any("$(" in t or "`" in t for t in segs[0]):
+            continue
+        commands = [run for seg in segs for run in _commands(seg, depth)]
         if any(_takes_code(run) for run in commands) and any(run[0] in _DOWNLOADERS for run in commands):
             return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
@@ -1277,6 +1349,8 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
     guard can follow counts."""
     seen = set()
     for word in words:
+        if word.startswith("-") and not word.startswith("--") and len(word) > _MAX_CLUSTER:
+            return word   # too long to read every value it may carry
         for candidate in _candidates(word):
             if candidate in seen:
                 continue
@@ -1453,12 +1527,16 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
     return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
 
 
+_VENV_DIRS = ("bin", "lib", "lib64", "include", "Scripts")
+
+
 def _runs_later(policy: Policy, entry: str) -> str:
     """Why a write to ``entry`` in the home may change what runs, or "": it
     leaves an executable file (the write keeps the mode of what the entry
     leads to, as fileops does, so a link to a program or a directory counts),
-    or it is inside a Python virtual environment (a directory above it, up
-    to and including the home, holds a pyvenv.cfg)."""
+    or it is part of a Python virtual environment: beside a pyvenv.cfg (in
+    a directory up to and including the home) or in its bin, lib or include
+    directories."""
     try:
         if os.stat(entry).st_mode & 0o111:
             return "would be left executable (the write keeps the mode of what it replaces)"
@@ -1468,7 +1546,10 @@ def _runs_later(policy: Policy, entry: str) -> str:
     directory = os.path.dirname(entry)
     while _under((directory,), {home}):
         if os.path.lexists(os.path.join(directory, "pyvenv.cfg")):
-            return "is inside a Python virtual environment"
+            first = os.path.relpath(entry, directory).split("/")[0]
+            if "/" not in os.path.relpath(entry, directory) or first in _VENV_DIRS:
+                return "is part of a Python virtual environment"
+            return ""   # a project that is also the environment's root
         parent = os.path.dirname(directory)
         if parent == directory:
             break
