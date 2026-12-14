@@ -67,6 +67,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "musegadget.ble_server",
                         types.SimpleNamespace(BleServer=FakeBleServer))
     monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 0)
+    monkeypatch.setattr(pair_module.network, "is_online", lambda timeout=5.0: True)  # no network in tests
     (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
     return tmp_path
 
@@ -162,6 +163,24 @@ def _credentials(access: str = "a"):
     return types.SimpleNamespace(
         access_token=access, refresh_token="r", username="u", noise_host="",
         api_url="https://api.example", api_url_v2="https://api.example")
+
+
+def test_setup_probes_the_network_before_it_opens_and_never_on_a_request(state, monkeypatch):
+    events = []
+    monkeypatch.setattr(pair_module.network, "is_online",
+                        lambda timeout=5.0: events.append("probe") or True)
+    handed = {}
+
+    class NetworkCapturingController(CompletingController):
+        def __init__(self, *, network, **kwargs):
+            super().__init__(**kwargs)
+            handed["network"] = network
+
+    monkeypatch.setattr(pair_module, "SetupController", NetworkCapturingController)
+    assert pair(on_open=lambda window: events.append("open"), timeout_s=60).outcome is PairOutcome.PAIRED
+    assert events == ["probe", "open"]
+    assert handed["network"].is_online() is True
+    assert events == ["probe", "open"]  # answered from that probe
 
 
 def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch):

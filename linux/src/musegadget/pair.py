@@ -56,7 +56,34 @@ class SetupWindow:
 
 
 class _SystemNetwork:
-    is_online = staticmethod(network.is_online)
+    """Whether the device is online, from the latest probe.
+
+    ``network.is_online()`` can take longer than its timeout (the DNS lookup,
+    then one connect per address), and the app gives up on get_device_info
+    after a few seconds, so no setup request waits on a probe: the first runs
+    before setup opens (``start()``), the next ones in the background.
+    """
+
+    def __init__(self, probe: Callable[[], bool] | None = None, refresh_s: float = 10.0) -> None:
+        self._probe = probe or (lambda: network.is_online())
+        self._refresh_s = refresh_s
+        self._online = False
+        self._stopped = threading.Event()
+
+    def start(self) -> None:
+        self._online = self._probe()
+        threading.Thread(target=self._refresh, name="network-probe", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+    def _refresh(self) -> None:
+        while not self._stopped.wait(self._refresh_s):
+            self._online = self._probe()
+
+    def is_online(self) -> bool:
+        return self._online
+
     current_connection_entry = staticmethod(network.current_connection_entry)
 
 
@@ -141,6 +168,8 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
 
     shutdown = threading.Timer(BLE_SHUTDOWN_DELAY_S, server.stop)   # time for the phone to read the last status
     shutdown.daemon = True
+    system_network = _SystemNetwork()
+    system_network.start()   # before setup opens: no phone waits on this probe
 
     def finish() -> None:
         if not completed.is_set():
@@ -152,7 +181,7 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         identity=ident,
         version=__version__,
         transport=server,
-        network=_SystemNetwork(),
+        network=system_network,
         provision=lambda credentials, commit: _verify_and_save(
             credentials, commit, ident.setup_node_id, sdk_token),
         on_complete=finish,
@@ -172,5 +201,6 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
         window.cancel()
         controller.stop()
         shutdown.cancel()   # setup ended first (window, Ctrl-C): it never fires later
+        system_network.stop()
 
     return PairResult(PairOutcome.PAIRED if completed.is_set() else PairOutcome.WINDOW_CLOSED)

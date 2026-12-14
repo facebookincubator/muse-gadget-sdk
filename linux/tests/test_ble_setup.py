@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 
@@ -162,6 +163,42 @@ def test_device_info_matches_the_pairing_transcript_fields():
     assert info["pairing_auth"] == "none"
     assert info["pairing_policy"] == "confirm_app"
     assert info["network_ready"] is True
+
+
+def test_device_info_never_waits_for_the_network_probe(monkeypatch):
+    # pair()'s network answers from its last probe: the app gives up on
+    # get_device_info after a few seconds (#371), and a probe can take longer
+    # than its timeout (DNS, one connect per address).
+    for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def slow_dns(*args, **kwargs):
+        time.sleep(2.0)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_dns)
+    monkeypatch.setattr(socket.socket, "connect", lambda self, address: None)
+    h = Harness()
+    h.controller._network = pair_module._SystemNetwork()
+    start = time.monotonic()
+    h.send({"action": "get_device_info"})
+    h.send({"action": "get_device_info"})  # the app asks again
+    assert time.monotonic() - start < 1.0
+    assert [m["type"] for m in h.transport.messages] == ["device_info", "device_info"]
+
+
+def test_setup_network_probes_before_setup_opens_then_in_the_background():
+    results = [False, True]
+    net = pair_module._SystemNetwork(lambda: results.pop(0) if results else True, refresh_s=0.05)
+    net.start()  # the first probe, before setup opens
+    try:
+        assert net.is_online() is False
+        deadline = time.monotonic() + 2.0
+        while not net.is_online():
+            assert time.monotonic() < deadline, "the background probe never updated it"
+            time.sleep(0.01)
+    finally:
+        net.stop()
 
 
 def test_hello_returns_pairing_ready_in_chunks_at_minimum_mtu():
