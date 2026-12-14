@@ -632,8 +632,9 @@ VM list under the device's credentials, no chat turn and no `link.register`
 goes out until it reads (`tests/test_link_node_id.py`); a Muse token set by
 hand still lists its own VMs. Nor does boot clear a setup for a saved
 network, or a Wi-Fi skip mark, that can't be read: only one verifiably gone
-counts, and a pair from before the marker whose network can't be read is
-still taken as set up (`tests/test_link_token_refusal.py`).
+counts. Nor is a pair from before the marker taken as set up on a network
+that can't be read: that boot holds it, as an unreadable marker is held, and
+the next boot decides (`tests/test_link_token_refusal.py`).
 The setup marker reads as set up, unset or unknown (`config_setup_state()`):
 one that can't be read is neither. A boot that reads it unknown holds the
 setup (`config_hold_setup()`) until the restart: everything kept, its tokens

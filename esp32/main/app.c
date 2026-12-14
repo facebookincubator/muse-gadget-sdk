@@ -6591,8 +6591,8 @@ void app_run(void) {
     // A setup marker that can't be read is neither set up nor unset: the boot holds the setup (boot_setup_reading()).
     bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;
     bool provisioned = config_is_provisioned();
-    // A saved network that can't be read (boot_key()) is taken as there: no decision below clears a setup for it, and
-    // a pair from before the marker is still taken as the setup it was.
+    // A saved network that can't be read (boot_key()) is taken as there: no decision below clears a setup for it (nor
+    // marks a pair from before the marker set up on it: below).
     char probe_ssid[33];
     config_key_lookup_t ssid_entry = boot_key("ssid", probe_ssid, sizeof(probe_ssid));
     bool have_wifi = (ssid_entry == CONFIG_KEY_FOUND && probe_ssid[0]) || ssid_entry == CONFIG_KEY_LOOKUP_ERROR;
@@ -6640,6 +6640,17 @@ void app_run(void) {
                                                         atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,
                                                         staged == CONFIG_KEY_FOUND && !commit_owed);
     if (staged == CONFIG_KEY_LOOKUP_ERROR && boot_action == SETUP_BOOT_MARK_COMPLETE) boot_action = SETUP_BOOT_KEEP;
+    // Nor is a pair from before the marker taken as set up on a network that didn't read (the dev override's tokens
+    // need none): no marker is written on a read that didn't happen (with tokens from before node ids, being set up
+    // would unpair it whole below, its owner's data with it). Held instead, as an unreadable marker is (config_hold_setup():
+    // its tokens withheld, no first setup over the pair it keeps); the next boot reads the network again.
+    if (ssid_entry == CONFIG_KEY_LOOKUP_ERROR && CONFIG_HOMEHUB_WIFI_SSID[0] == '\0'
+        && boot_action == SETUP_BOOT_MARK_COMPLETE) {
+        ESP_LOGW(TAG, "a pair from before the setup marker, its saved network unreadable at boot; held for the next boot");
+        config_hold_setup();
+        provisioned = false;
+        boot_action = SETUP_BOOT_KEEP;
+    }
     if (commit_owed) boot_action = SETUP_BOOT_KEEP;   // its tokens stay unused until it's finished (below)
     // Read once for every decision below, so each decides the same scope (the whole setup when the proof key is gone);
     // a proof key that can't be read can't tell that scope, and nothing goes on it.

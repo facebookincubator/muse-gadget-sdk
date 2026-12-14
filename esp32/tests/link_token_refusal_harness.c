@@ -2220,16 +2220,13 @@ static void reboot_handles_each_state(void) {
     // Nothing is decided on a read error (every read, only the first, or found but its value unreadable).
     for (int times = 0; times <= 2; times++) {
         // A saved network, or a Wi-Fi skip mark, that can't be read: the owner keeps the setup, set up, and its
-        // networks. A pair from before the marker whose network can't be read is still taken as the setup it was
-        // (marked complete, as when it reads; a gadget's setup always wrote its marker: setup_boot.h).
-        static const char *const unreadable[] = {"ssid", "setup_wifi", "ssid"};
+        // networks.
+        static const char *const unreadable[] = {"ssid", "setup_wifi"};
         for (size_t k = 0; k < sizeof(unreadable) / sizeof(unreadable[0]); k++) {
-            if (k == 2 && GADGET_PROOF) continue;
             paired_device();
             if (k == 1) {   // a token-only setup: no network, on purpose
                 CHECK(config_erase_key("ssid") && config_set_str("setup_wifi", "skipped"), "fixture");
             }
-            if (k == 2) CHECK(config_clear_setup_complete(), "fixture");   // a legacy pair
             reset_counters();
             unreadable_reads(unreadable[k], times);
             boot();
@@ -2241,6 +2238,46 @@ static void reboot_handles_each_state(void) {
             else CHECK(has("setup_wifi"), "a token-only setup's skip mark was erased");
         }
     }
+#if !GADGET_PROOF
+    // A pair from before the marker (a gadget's setup always wrote it: setup_boot.h) whose network can't be read: no
+    // marker is written on a read that didn't happen, and nothing is cleared. That boot holds the setup as an
+    // unreadable marker does: its tokens withheld, no setup window and no first setup over the pair it keeps. The next
+    // boot reads the network again: there, the pair is taken as set up; verifiably gone, it's a half-written pair and
+    // only its credentials go. With tokens from before node ids, being taken as set up would unpair it whole, its
+    // owner's data with it, for a network that was never there.
+    for (int times = 0; times <= 2; times++) {
+        for (int network = 0; network <= 1; network++) {
+            for (int node = 0; node <= 1; node++) {
+                if (!network && times == 2) continue;   // a value that doesn't read needs an entry
+                paired_device();
+                CHECK(config_clear_setup_complete(), "fixture");   // a pair from before the marker
+                if (!network) CHECK(config_erase_key("ssid"), "fixture");
+                if (!node) CHECK(config_erase_key("node_id"), "fixture");   // and before node ids
+                reset_counters();
+                unreadable_reads("ssid", times);
+                boot();
+                unreadable_reads(NULL, 0);
+                CHECK(!s_boot_setup_complete && !s_boot_provisioned && !has("setup_complete") && has("access_token")
+                      && has("refresh_token") && s_owner_wipes == 0 && s_restarts == 0 && config_credentials_withheld(),
+                      "a pair from before the marker decided on a network that didn't read (%d, network %d, node %d)",
+                      times, network, node);
+                CHECK(config_setup_held() && config_setup_state() == CONFIG_SETUP_UNKNOWN && s_windows_opened == 0,
+                      "a pair from before the marker, its network unread, left open to a first setup (%d, network %d, "
+                      "node %d)", times, network, node);
+                reset_counters();
+                boot();   // the next boot reads it
+                if (network && node) {
+                    CHECK(s_boot_setup_complete && s_boot_provisioned && has("setup_complete") && s_owner_wipes == 0,
+                          "a pair from before the marker, its network read, not taken as set up (%d)", times);
+                } else if (!network) {
+                    CHECK(!s_boot_setup_complete && !has("access_token") && !has("setup_complete") && s_owner_wipes == 0
+                          && s_restarts == 0, "a half-written pair, its network verifiably gone, not cleared as one "
+                          "(%d, node %d)", times, node);
+                }
+            }
+        }
+    }
+#endif
 }
 
 // A first Wi-Fi setup forgets the Muse account set by hand, on every image (a
