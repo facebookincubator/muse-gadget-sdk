@@ -28,8 +28,6 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1
 # Two-button-style menu on a small screen.
 CONFIG_LV_FONT_MONTSERRAT_12=y
-# Muse often answers in Chinese; the fallback font lives in flash, not RAM.
-CONFIG_MUSE_CJK_FONT=y
 
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_8mb.csv"
 # An update's download would need RAM the session already uses; untested here.
