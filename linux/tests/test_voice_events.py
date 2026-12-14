@@ -824,6 +824,7 @@ class DeviceOutput:
         self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
+        self.pulled, self.pull_log = 0, []  # bytes the device has taken, and when
         self.next_pull = None
         self.writes = []
         self.call = None
@@ -876,6 +877,8 @@ class DeviceOutput:
                 self.open_mic_pulls += 1
             if self.queued < self.size and self.call._playback and not self.stalling:
                 self.short_pulls += 1
+            self.pulled += min(self.queued, self.size)
+            self.pull_log.append((self.clock[0], self.pulled))
             self.queued = max(0, self.queued - self.size)
             self.next_pull += self.period
         self.clock[0] = target
@@ -1148,6 +1151,78 @@ def test_the_mic_stays_shut_while_a_late_starting_device_plays_a_short_reply(mon
             await asyncio.gather(task, return_exceptions=True)
 
     assert asyncio.run(scenario()) == 0  # main: 0
+
+
+def played_at(output, frames):
+    """When the device took the last of the first ``frames`` frames."""
+    return next(t for t, total in output.pull_log if total >= frames * voice.FRAME_BYTES)
+
+
+@pytest.mark.parametrize("every", [0.04, 0.05, 0.08, 0.12])
+def test_the_mic_reopens_after_a_reply_while_silent_frames_keep_coming(monkeypatch, every):
+    # Server keepalives stream all call long and are written as room opens.
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)  # half duplex
+        call._queue_pcm(TONE * 25, "r1")  # a 1 s reply
+        tasks = [asyncio.create_task(call._play())]
+
+        async def keepalives():
+            while True:
+                await voice.asyncio.sleep(every)
+                call._queue_pcm(b"\0" * voice.FRAME_BYTES, "r1")
+        tasks.append(asyncio.create_task(keepalives()))
+        try:
+            while output.clock[0] < 1010:
+                await voice.asyncio.sleep(0.01)
+                if output.pulled >= 25 * voice.FRAME_BYTES and not call._gated():
+                    return output.clock[0] - played_at(output, 25)
+            return None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    reopened = asyncio.run(scenario())
+    assert reopened is not None and reopened <= 0.3  # main: 0.21 s
+
+
+def test_the_caller_is_heard_one_settle_after_a_reply_plays_on_a_declared_output(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)  # half duplex
+        clock = output.clock  # input stamps each send with time.time()
+        monkeypatch.setattr(voice, "time", SimpleNamespace(monotonic=lambda: clock[0],
+                                                           time=lambda: clock[0]))
+        call.ready.set()
+        sent = []
+
+        async def on_the_wire(event):
+            if event["type"] == "input_audio_buffer.append":
+                sent.append(output.clock[0])
+            return output.clock[0]
+
+        async def caller():
+            while True:
+                yield TONE
+
+        call._event = on_the_wire
+        call._queue_pcm(TONE * 5, "r1")
+        tasks = [asyncio.create_task(call._play()),
+                 asyncio.create_task(call._input(caller(), realtime=False))]
+        try:
+            while not sent and output.clock[0] < 1010:
+                await asyncio.sleep(0)
+            return sent[0] - played_at(output, 5) if sent else None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    heard = asyncio.run(scenario())
+    assert heard is not None and heard <= 0.3  # main: 0.25 s
 
 
 def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):

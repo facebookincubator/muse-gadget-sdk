@@ -299,6 +299,7 @@ class VoiceCall:
         self._next_write = self._output_until = 0.0
         self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
         self._audible_queued = False  # a declared output may still hold audible audio
+        self._quiet_since_audible = 0  # bytes written to it after its last audible write
         self._activity = time.monotonic()
         self._used = False
 
@@ -830,6 +831,7 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._audible_queued = False
+        self._quiet_since_audible = 0
         self._received_audio = False
         self._playing_until = self._output_until = 0
         error = None
@@ -863,17 +865,25 @@ class VoiceCall:
         self._pending_output = kept
 
     def _gated(self) -> bool:
+        # _still_audible() before the estimate, so the settle it starts keeps this call shut too.
         return self._remote_ended or self.held or (self.half_duplex and (
-            self._audible_frames > 0 or time.monotonic() < self._playing_until
-            or self._still_audible()))
+            self._audible_frames > 0 or self._still_audible()
+            or time.monotonic() < self._playing_until))
 
     def _still_audible(self) -> bool:
         """Whether a declared output still holds audible audio playback wrote at once: a device
-        that starts late may not have begun it when the estimate in _playing_until runs out."""
-        if self._audible_queued and not self._output_holds():
-            self._audible_queued = False
-            # Its last frames have just left: the usual settle follows them.
-            self._playing_until = max(self._playing_until, time.monotonic() + SETTLE_SECONDS)
+        that starts late may not have begun it when the estimate in _playing_until runs out.
+        What it holds past the quiet audio written since (keepalives, a reply's trailing silence)
+        is audible."""
+        if self._audible_queued:
+            try:
+                queued = int(self._output.queued_bytes)
+            except Exception:
+                queued = 0
+            if queued <= self._quiet_since_audible:
+                self._audible_queued = False
+                # Its last audible frame has just left: the usual settle follows it.
+                self._playing_until = max(self._playing_until, time.monotonic() + SETTLE_SECONDS)
         return self._audible_queued
 
     async def _input(self, source, realtime: bool) -> None:
@@ -1012,7 +1022,9 @@ class VoiceCall:
             if audible:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
-                self._audible_queued = room is not None
+                self._audible_queued, self._quiet_since_audible = room is not None, 0
+            else:
+                self._quiet_since_audible += len(pcm)
             if room is not None:
                 self._next_write = now   # the next chunk goes once it fits
             elif reported:

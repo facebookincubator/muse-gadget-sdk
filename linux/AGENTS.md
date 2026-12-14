@@ -311,9 +311,9 @@ never has a command's parameters, output or error message.
   it restarts, so it never bunches up. Playback to an output that declares its
   room (`queue_bytes` and `queued_bytes`, as `LiveAudio` does) writes each
   chunk as soon as it fits, so the output stays full and a late pass or a
-  device that pulls in bursts never runs it dry; one that hasn't made room in
-  the time its whole room takes to play gets the write anyway, which fails as
-  it would have. Any other output keeps the spacing it had: one that returns a
+  device that pulls in bursts never runs it dry; one that hasn't made room
+  while playback waited the time its whole room takes to play, plus a frame,
+  gets the write anyway, which fails as it would have. Any other output keeps the spacing it had: one that returns a
   count gets each chunk a chunk's time after the last, and one that plays at
   once keeps a schedule up to 0.2 s behind. Live capture isn't paced: it goes
   out as it arrives, so what `LiveAudio` buffered during a stall (at most

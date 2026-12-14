@@ -30,7 +30,7 @@ command.
 ## What you need
 
 - **A Raspberry Pi with Bluetooth**: a 3B+, 4, 5, Zero 2 W or Zero W. On a
-  Zero W, use 32-bit Raspberry Pi OS (Lite is enough; tested with Trixie):
+  Zero W, use 32-bit Raspberry Pi OS (tested with Trixie's desktop image):
   its ARMv6 processor doesn't run the 64-bit image or Debian's own armhf
   images. Video calls haven't been tried on its single core. Other Linux
   computers work too, as long as they have Bluetooth LE.
