@@ -203,20 +203,46 @@ static int forget_owner_settings(void)
 }
 
 /* A re-setup's erase of what the last owner left beside the setup, owed in its commit record: done, the mark goes;
- * not all erased, it stays for the next boot. */
-static void forget_owner_owed(const char *why)
+ * not all erased (or the mark not cleared), it stays for the next boot. Non-zero: still owed. */
+static int forget_owner_owed(const char *why)
 {
-	if (forget_owner_settings()) {
-		LOG_WRN("the last owner's settings' erase owed (%s): at the next boot", why);
-		return;
+	int err = forget_owner_settings();
+
+	if (!err) {
+		err = mg_setup_store_owner_gone();
 	}
-	(void)mg_setup_store_owner_gone();
+	if (err) {
+		LOG_WRN("the last owner's settings' erase owed (%s): at the next boot", why);
+	}
+	return err;
+}
+
+/* A first setup: a crash breadcrumb from before it (an unset run's, or one an unpair on older firmware left) is
+ * nobody's to report to the new owner's VM. It goes before the commit, its live copy too, as every owner change
+ * takes it (forget_owner_settings()). Non-zero: it may still be there, and nothing is stored. */
+static int forget_crash_before_setup(void)
+{
+	ssize_t n = settings_get_val_len("mg/crash");
+	int err = n < 0 ? (int)n : 0;
+
+	if (n > 0) {
+		err = settings_delete("mg/crash");
+		n = err ? 0 : settings_get_val_len("mg/crash");
+		if (!err && n != 0) {
+			err = n < 0 ? (int)n : -EIO;
+		}
+	}
+	mg_app_crash_forget();
+	if (err) {
+		LOG_ERR("a crash breadcrumb from before the setup not erased (%d): nothing stored", err);
+	}
+	return err;
 }
 
 void mg_setup_owner_resume(void)
 {
 	if (mg_setup_store_owner_due()) {
-		forget_owner_owed("owed from before");
+		(void)forget_owner_owed("owed from before");
 	}
 }
 
@@ -1182,7 +1208,8 @@ static void handle_provision(const struct mg_json_obj *o)
 	 * tokens, K and device key, and all its owner left beside them, one that
 	 * wasn't keeps nothing. */
 	/* K and the stored set take the offered node id (gadget-). */
-	if (mg_token_proof_derive_key(at->str, at->str_len, mg_identity_offer_node_id(), k) ||
+	if ((!again && forget_crash_before_setup()) ||
+	    mg_token_proof_derive_key(at->str, at->str_len, mg_identity_offer_node_id(), k) ||
 	    mg_setup_store_commit_device_key(at->str, at->str_len, rt->str, rt->str_len, k,
 					     have_dk ? &key : NULL)) {
 		mg_psa_wipe(k, sizeof(k));
@@ -1195,11 +1222,11 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_psa_wipe(dk, sizeof(dk));
 	mg_psa_wipe(kid, sizeof(kid));
 	/* Another owner: what the last one left beside the setup goes now the
-	 * new set is durable, its erase owed in the commit record until it has
-	 * (boot finishes it: mg_setup_owner_resume()). */
-	if (again) {
-		forget_owner_owed("set up again");
-	}
+	 * new set is durable, its erase owed in the commit record until it has,
+	 * and before auth_ok: a sweep owed past auth_ok would take what the new
+	 * owner saves from then on with it. */
+	int owed = again ? forget_owner_owed("set up again") : 0;
+
 	forget_clips("set up again");
 	/* The old tokens, K and device key are gone: no proof made with them
 	 * stands, and no device session opened with them goes on. */
@@ -1207,6 +1234,13 @@ static void handle_provision(const struct mg_json_obj *o)
 #if defined(CONFIG_MG_VM_SESSION)
 	mg_vm_session_connection_reset();
 #endif
+	if (owed) {
+		/* No auth_ok, as for a storage failure: the erase stays owed, and
+		 * boot finishes it before anything starts (mg_setup_owner_resume());
+		 * a setup again before then tries it again. */
+		provision_failed("error_storage", gen);
+		return;
+	}
 	/* Durable: only now auth_ok. */
 	s.phase = PH_DONE;
 	mg_connparam_hold(MG_CONNPARAM_HOLD_SETUP, false); /* idle 5 s after */

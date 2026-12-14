@@ -451,6 +451,13 @@ void mg_app_owner_forget(void)
 	host_owner_forgets++;
 }
 
+int host_crash_forgets;
+
+void mg_app_crash_forget(void)
+{
+	host_crash_forgets++;
+}
+
 
 void mg_transport_adv_boost(void)
 {

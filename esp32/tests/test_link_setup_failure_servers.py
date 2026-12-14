@@ -103,6 +103,9 @@ static bool config_reprovision_rollback(void) {
     return true;
 }
 @PRODUCTION@
+/* A Wi-Fi setup on a boot that left the last owner's unpair for later (app.c, run by test_link_token_refusal.py):
+ * none here. */
+static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
 static void disconnect_vm_transports(void) { disconnects++; }
 static void session_tokens_release(void) {
     /* The old tokens are usable again only once the old servers are back in RAM. */

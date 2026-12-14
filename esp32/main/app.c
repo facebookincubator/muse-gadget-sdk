@@ -1270,6 +1270,19 @@ static bool owner_data_forget_making_room(const char *source, bool forget_wifi, 
     return made && owner_data_forget(source, forget_wifi);
 }
 
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A Wi-Fi setup's erase of the last owner's setup a boot left unpaired for later (on_provision(), their data's wipe
+// recorded, once it has saved and joined its own network, ssid): config_unpair()'s, in its order, but the network this
+// setup joined stays, and nothing waits for a restart (the setup goes on). Their pairing, then every other saved
+// network (with the trial that would bring them back: there's nothing of theirs to go back to) and the other copies of
+// their networks (the Wi-Fi driver's and Muse's own; the live connection is this setup's), and the setup marker last,
+// so a cut anywhere leaves the marker for the next boot's unpair. False: a step not verified.
+static bool setup_unpair_keeping_network(const char *ssid) {
+    return config_clear_pairing() && wifi_known_keep_only(ssid) && owner_data_forget_wifi_copies()
+           && config_clear_setup_complete();
+}
+#endif
+
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // A re-setup's owner cleanup (the passcode, the face, the clips: passcode_forget()) runs right after its commit;
 // a power cut between the two kept the last owner's passcode and face. So the commit marks it first
@@ -1482,6 +1495,15 @@ static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A boot that left the last owner's unpair for later (an update to verify it couldn't keep: unusable_setup_at_boot())
+// keeps their setup whole in NVS, its tokens withheld, and runs unset. A setup on that boot finishes the unpair first,
+// once it has committed the image (on_provision()); until then its failure leaves that setup for the next boot, and
+// from then on the setup is an owner change: it ends with the unpair's late part and a restart
+// (setup_fail_for_session(), or after auth_ok).
+static bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+#endif
+
 // reason: why, for the phone (protocols/README.md, wifi_failed), as this
 // attempt found it, or "". Passed in, never read back from an earlier join: a
 // setup refused before it joined anything has its own.
@@ -1523,7 +1545,14 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         session_tokens_release();
     }
 #else
-    bool resetup = false, restored = false;
+    // A setup on a boot that left the last owner's unpair for later, before it finished that unpair (on_provision()):
+    // their setup stays whole for the next boot, and this one stored nothing beside it but its network, which goes back
+    // (done:). Once it has, its failure ends the unpair as a re-setup's that couldn't be put back does (below).
+    bool restored = s_owner_unpair_deferred, resetup = s_setup_unpaired_owner;
+    if (restored) {
+        ESP_LOGW(TAG, "setup failed at stage '%s' (%s); the last owner's setup stays for the next boot's unpair",
+                 stage, status);
+    }
 #endif
     if (!restored) {
         ESP_LOGW(TAG, "pairing failed at stage '%s' (%s); wiping partial state for clean re-pair",
@@ -1796,6 +1825,9 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
         if (!link_pairing_commit_provisioning(session_generation, commit_setup)) {
             return false;
         }
+        // An owner change restarts once auth_ok is out (owner_data_restart_owed()): what was written back since its
+        // wipe goes before that answer, so what the new owner's phone writes meanwhile stays.
+        if (owner_data_restart_owed()) owner_data_sweep_before_answer();
         ble_server_send_pairing_status("auth_ok", session_generation);
     } else if (!config_mark_setup_complete()) {
         ESP_LOGW(TAG, "failed to mark setup complete");
@@ -3077,6 +3109,33 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // The last owner's unpair a boot left for later (it couldn't keep the update this commit just kept): it goes now,
+    // as that boot would have done it, before this setup stores anything, so no cut, failed check or refused token from
+    // here leaves this setup's pair beside the last owner's data. The setting-up phone keeps its bond; the late part
+    // (the passcode, the face) and the restart come at the setup's end, its commit or its failure.
+    if (s_owner_unpair_deferred) {
+        // Their data's wipe recorded first, beside their pairing. Not recorded: nothing is erased, and their setup
+        // stays whole for the next boot's unpair (setup_fail_for_session()), their networks put back (done:).
+        if (!owner_data_forget_making_room("a setup after a deferred unpair", false, false)) {
+            ESP_LOGE(TAG, "a setup after a deferred unpair: the owner data wipe wasn't recorded");
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
+            goto done;
+        }
+        // Unpaired from here (the rest of a failed erase too): their networks are gone for good, so a failure puts
+        // none of them back (done:) and ends as an unpair does (setup_fail_for_session()); this setup's stays until
+        // then.
+        s_owner_unpair_deferred = false;
+        s_setup_unpaired_owner = true;
+        s_setup_wifi_out = false;   // not on trial: the trial goes with their networks
+        wifi_known_drop(wifi_before);
+        wifi_before = NULL;
+        if (!setup_unpair_keeping_network(ssid)) {
+            ESP_LOGE(TAG, "a setup after a deferred unpair: the last owner's setup and networks weren't all erased");
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
+            goto done;
+        }
+        if (!forget_owner_live(true)) ESP_LOGE(TAG, "the last owner's bonded phones weren't erased");
+    }
     // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
     // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
     // stays until the commit (commit_setup), so a setup that fails its VM check, or any step, keeps it.
@@ -3201,6 +3260,15 @@ static void on_provision(const char *ssid, const char *password,
     atomic_store(&s_setup_credentials_on_trial, false);   // committed: the pairing's now
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
+#if !PAIR_THEN_RESTART
+    // An owner change (a setup that finished the last owner's unpair) restarts once auth_ok is out, before the new
+    // owner uses the gadget, as a gadget's setup again does; the operation gate stays held until then.
+    if (owner_data_restart_owed()) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        restart_after_setup_reset();
+        return;
+    }
+#endif
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
@@ -3508,8 +3576,10 @@ static bool boot_forget_owner(const char *why) {
 // unpair does it (boot_forget_owner(): its saved Wi-Fi with it).
 // UNUSABLE_SETUP_UNPAIRED: done. UNUSABLE_SETUP_DEFERRED: the update couldn't be kept, so the setup stays whole in
 // NVS for the next boot and its tokens are withheld until then (config_withhold_credentials()): nothing connects,
-// refreshes or registers with them, and the gadget runs unset. UNUSABLE_SETUP_KEPT: the unpair didn't go through (its
-// wipe not recorded, its erase not verified): the setup stays for the next boot to try again (boot_forget_owner()).
+// refreshes or registers with them, and the gadget runs unset; a Wi-Fi setup on this boot finishes the unpair first
+// (on_provision()), and a gadget's sets the gadget up again over it (its journal). UNUSABLE_SETUP_KEPT: the unpair
+// didn't go through (its wipe not recorded, its erase not verified): the setup stays for the next boot to try again
+// (boot_forget_owner()).
 typedef enum { UNUSABLE_SETUP_UNPAIRED, UNUSABLE_SETUP_DEFERRED, UNUSABLE_SETUP_KEPT } unusable_setup_t;
 static unusable_setup_t unusable_setup_at_boot(const char *why) {
     ESP_LOGW(TAG, "%s at boot; unpairing for a fresh setup", why);
@@ -3517,6 +3587,9 @@ static unusable_setup_t unusable_setup_at_boot(const char *why) {
         ESP_LOGE(TAG, "%s: the update to verify couldn't be kept; the unpair waits for the next boot, unset until then",
                  why);
         config_withhold_credentials();
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+        s_owner_unpair_deferred = true;
+#endif
         return UNUSABLE_SETUP_DEFERRED;
     }
     return boot_forget_owner(why) ? UNUSABLE_SETUP_UNPAIRED : UNUSABLE_SETUP_KEPT;
@@ -6617,10 +6690,16 @@ void app_run(void) {
     // was going, so the setup is finished here, never dropped. Not finished (a failed erase), or a mark whose value
     // can't be read, it's neither finished nor dropped; the next boot tries again.
     bool commit_owed = false;
+    // A staged mark beside the setup marker: a Wi-Fi setup staged over a last owner's setup it never unpaired, and
+    // was cut before its commit (setup_boot.h). One whose commit began ("commit") is that commit cut between the
+    // marker and the mark's erase: committed, the marker wins.
+    bool staged_over_owner = false;
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
-    if (!setup_complete && !config_setup_held() && staged == CONFIG_KEY_FOUND) {   // never on a held setup
+    if (!config_setup_held() && staged == CONFIG_KEY_FOUND) {   // never on a held setup
         char mark[8] = {0};
-        commit_owed = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
+        bool committing = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
+        commit_owed = !setup_complete && committing;
+        staged_over_owner = setup_complete && !committing;
         if (commit_owed && !strcmp(mark, SETUP_STAGED_COMMITTING)) {
             ESP_LOGW(TAG, "a setup's commit was cut short; finishing it");
             if (finish_staged_commit("a setup's commit cut short")) {
@@ -6638,7 +6717,8 @@ void app_run(void) {
     setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
                                                         CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
                                                         atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,
-                                                        staged == CONFIG_KEY_FOUND && !commit_owed);
+                                                        setup_complete ? staged_over_owner
+                                                                       : staged == CONFIG_KEY_FOUND && !commit_owed);
     if (staged == CONFIG_KEY_LOOKUP_ERROR && boot_action == SETUP_BOOT_MARK_COMPLETE) boot_action = SETUP_BOOT_KEEP;
     // Nor is a pair from before the marker taken as set up on a network that didn't read (the dev override's tokens
     // need none): no marker is written on a read that didn't happen (with tokens from before node ids, being set up
@@ -6688,9 +6768,13 @@ void app_run(void) {
             provisioned = false;
             break;
         case SETUP_BOOT_FINISH_UNPAIR:
-            ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
+            ESP_LOGW(TAG, "an unpair cut short (%s); finishing it",
+                     staged_over_owner ? "a setup staged over it" : "setup done but no device credentials");
             // Unpaired, or unset for this boot only (an update to verify not kept: NVS keeps it for the next).
             setup_complete = unusable_setup_at_boot("an unpair cut short") == UNUSABLE_SETUP_KEPT;
+            // Not unpaired this time (the next boot tries again): a pair staged beside the marker is still never used.
+            if (setup_complete && staged_over_owner) config_withhold_credentials();
+            provisioned = config_is_provisioned();   // withheld tokens don't count
             break;
         case SETUP_BOOT_CLEAR_NO_WIFI:
             // Only on a setup that verifiably didn't skip Wi-Fi, by a scope it can tell: one whose skip mark or proof

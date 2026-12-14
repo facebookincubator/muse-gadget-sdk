@@ -980,6 +980,55 @@ static void expect_networks_from_before(const char *what) {
           "%s: Home as it was, its proxy too", what);
 }
 
+// A setup finishing the last owner's unpair (app.c setup_unpair_keeping_network()): every network but the one it
+// joined goes, with the trial that would bring them back; its own stays as saved. Nothing changes when it isn't saved
+// or the list can't all be read.
+static void test_keep_only(void) {
+    char name[WIFI_KNOWN_SSID_MAX + 1];
+    network_proxy_config_t theirs = {.type = NETWORK_PROXY_SOCKS5, .host = "proxy.example", .port = 1080};
+    network_proxy_config_t own = {.type = NETWORK_PROXY_HTTP, .host = "own.example", .port = 3128};
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    CHECK(wifi_known_set_proxy("Home", &theirs), "their proxy");
+    remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, 1);
+    wifi_known_list_t *before = wifi_known_snapshot();
+    CHECK(before, "snapshot");
+    remember("Office", "office-pass", 1);   // the setup's own save, on trial
+    CHECK(wifi_known_set_proxy("Office", &own), "the setup's proxy");
+    CHECK(wifi_known_trial_begin(before, "Office"), "trial begins");
+    wifi_known_drop(before);
+    fake_put("wifi_channel", "11");
+
+    CHECK(!wifi_known_keep_only("Nope"), "a network not saved: nothing kept alone");
+    expect_order((const char *[]){"Office", "Lab", "Home"}, 3);
+    CHECK(trial_name(name), "and the trial stays");
+    s_unreadable = "wifi_others";
+    CHECK(!wifi_known_keep_only("Office"), "a list partly unreadable is left alone");
+    s_unreadable = NULL;
+    expect_order((const char *[]){"Office", "Lab", "Home"}, 3);
+
+    CHECK(wifi_known_keep_only("Office"), "keep only Office");
+    expect_order((const char *[]){"Office"}, 1);
+    CHECK(!strcmp(s_list.nets[0].password, "office-pass") && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK
+          && s_list.nets[0].hidden && s_list.nets[0].proxy.port == 3128
+          && !strcmp(s_list.nets[0].proxy.host, "own.example"), "Office as it was saved, its proxy too");
+    CHECK(fake_get("wifi_channel") && !strcmp(fake_get("wifi_channel"), "11"), "its channel stays with it");
+    CHECK(!fake_get("wifi_others"), "no other network left");
+    CHECK(!trial_name(name) && !fake_get("wifi_trial") && !fake_get("wifi_trial_f") && !fake_get("wifi_trial_o"),
+          "the trial and its copies of theirs are gone");
+    CHECK(wifi_known_trial_revert() && joinable("Office") && !joinable("Home") && !joinable("Lab"),
+          "a revert brings none of theirs back");
+
+    // Wherever it is in the list.
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    remember("Lab", "lab-pass", 0);
+    remember("Cafe", "", 0);
+    CHECK(wifi_known_keep_only("Lab"), "keep only Lab");
+    expect_order((const char *[]){"Lab"}, 1);
+    CHECK(!strcmp(s_list.nets[0].password, "lab-pass"), "Lab keeps its password");
+}
+
 static void test_trial(void) {
     char name[WIFI_KNOWN_SSID_MAX + 1];
     // Nothing saved before: nothing to go back to, so no trial, and the
@@ -1266,6 +1315,7 @@ int main(void) {
     test_one_failed_allocation_drops_no_network();
     test_put_back_needs_nothing_read();
     test_trial();
+    test_keep_only();
     test_hidden_unknown();
     test_power_cut_never_makes_a_hidden_network_visible();
     test_trial_owed_and_joins();
