@@ -439,6 +439,17 @@ test("the installer stays off until the selected board's manifest is in, and off
   }
 });
 
+test("with Web Serial the token and settings cards show no unsupported note, and their buttons come on", async () => {
+  assert.equal(el("token-unsupported").hidden, true);
+  assert.equal(el("settings-unsupported").hidden, true);
+  const ids = ["send-token", "check-version", "settings-connect"];
+  for (const id of ids) {
+    const [, , attrs] = [...html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)].find(([, , a]) => a.includes(`id="${id}"`));
+    assert.match(attrs, /\bdisabled\b/, `${id} starts disabled in the markup`);
+  }
+  await until(() => ids.every((id) => !el(id).disabled), "the page turns on the buttons the markup starts disabled");
+});
+
 test("the version read back is the one the installer wrote, not an older manifest the page loaded", async (t) => {
   // The page loaded the board's manifest for 1.0.0; a newer build (2.0.0) was
   // published before the installer fetched its own manifest and wrote it.
