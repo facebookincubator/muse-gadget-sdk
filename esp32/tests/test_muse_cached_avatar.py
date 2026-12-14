@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+from host_sanitizers import sanitizer_flags
+
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 MUSE = ROOT / "components/muse"
@@ -50,7 +52,7 @@ static void heap_caps_free(void *p) { if (p) live_allocations--; free(p); }
             (tmp/"art.S").write_text(f'.data\n.global _binary_muse3d_bin_start\n_binary_muse3d_bin_start:\n'
                                      f'.incbin "{blob}"\n.global _binary_muse3d_bin_end\n_binary_muse3d_bin_end:\n')
             exe = tmp/"cache"
-            compile_cache = [CC, "-std=gnu11","-fsanitize=address,undefined","-I",tmp,"-I",MUSE,
+            compile_cache = [CC, "-std=gnu11", *sanitizer_flags(), "-I",tmp,"-I",MUSE,
                             ROOT/"avatar/muse_3d.c", TESTS/"muse_3d_harness.c",tmp/"art.S","-o",exe]
             subprocess.run(compile_cache, check=True)
             for fail_at in range(1,6):
