@@ -631,7 +631,11 @@ void muse_restart_soon(muse_restart_why_t why) {}
 void muse_boot_mark(const char *name) {}
 void muse_local_press_link_new(void) {}
 void stack_monitor_record(stack_monitor_t *state) {}
-bool config_setup_complete(void) { return false; }
+/* config_store.h's reading of the setup marker: unset unless a scenario says otherwise. */
+static config_setup_t h_setup = CONFIG_SETUP_UNSET;
+config_setup_t config_setup_state(void) { return h_setup; }
+bool config_setup_complete(void) { return h_setup == CONFIG_SETUP_DONE; }
+bool config_setup_unset(void) { return h_setup == CONFIG_SETUP_UNSET; }
 bool app_resetup_open(void) { return false; }
 void factory_test_on_disconnect(void) {}
 
@@ -1363,6 +1367,26 @@ static void scenario_safe_link_write(void) {
     CHECK(h_wire_mark() == wire, "a refused write was answered");
 }
 
+/* A setup marker that can't be read (config_setup_t): no setup is offered or started. Nothing advertises Link setup,
+ * and a hello is refused in plaintext before pairing sees it; once the marker reads unset, a hello is taken. */
+static void scenario_unknown_marker(void) {
+    h_setup = CONFIG_SETUP_UNKNOWN;
+    h_boot(false);
+    CHECK(!s_adv_link, "Link setup advertised on a marker that can't be read");
+    h_connect();
+    h_drain();
+    h_send("{\"action\":\"pairing_client_hello\"}");
+    h_msg_t m;
+    CHECK(h_reply(&m) && m.plain && strcmp(m.text, "error_pairing_unavailable") == 0,
+          "the hello's answer: \"%s\"", m.text);
+    CHECK(h_hello_calls == 0 && link_pairing_session_generation() == 0, "a hello reached pairing");
+    h_setup = CONFIG_SETUP_UNSET;
+    h_send("{\"action\":\"pairing_client_hello\"}");
+    CHECK(h_hello_calls == 1, "the hello on an unset marker didn't reach pairing");
+    h_disconnect();
+    CHECK(s_adv_link, "Link setup not advertised once the marker reads unset");
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
@@ -1380,6 +1404,7 @@ int main(int argc, char **argv) {
         { "safe_adv_refused", scenario_safe_adv_refused },
         { "safe_link_write", scenario_safe_link_write },
         { "provision_auth", scenario_provision_auth },
+        { "unknown_marker", scenario_unknown_marker },
     };
     h_verbose = getenv("BLE_SERVER_HARNESS_LOG") != NULL;
     for (size_t i = 0; argc == 2 && i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

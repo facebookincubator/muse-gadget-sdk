@@ -186,6 +186,7 @@ static void queue_failed_reset(setup_reset_scope_t scope) {
     if (scope == SETUP_RESET_UNPAIR) atomic_store(&s_unpair_pending, true);
 }
 static void setup_stage_set(const char *s) { (void)s; }
+static void config_release_setup_hold(void) {}   /* config_store.c's: no hold here */
 /* Every unpair forgets the Wi-Fi driver's and Muse's copies of the network too (forget_wifi). */
 static bool owner_data_forget_making_room(const char *s, bool forget_wifi, bool b) { (void)s; (void)b; assert(forget_wifi); return true; }
 static void ui_set_status(const char *s) { (void)s; }
