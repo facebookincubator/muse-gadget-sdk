@@ -80,6 +80,18 @@ _Static_assert(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU >= MG_MIN_ATT_MTU,
 #if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
 /* The bond store kept in NVS (CONFIG_BT_NIMBLE_NVS_PERSIST); NimBLE doesn't declare it. */
 void ble_store_config_init(void);
+
+/* The bond store's overflow policy, as mg_hogp.c's (not linked in this build): with no policy NimBLE fails the new
+ * bond's writes and drops its keys without a word, and the phone's next connection fails encryption. The phone's
+ * address record that doesn't fit isn't written (bonds and reconnections work without it, mg_hogp.c); any other
+ * overflow forgets the oldest bond, never the current peer's. */
+static int session_store_status(struct ble_store_status_event *ev, void *arg)
+{
+    if (ev->event_code == BLE_STORE_EVENT_OVERFLOW && ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR) {
+        return BLE_HS_ESTORE_CAP;
+    }
+    return ble_store_util_status_rr(ev, arg);
+}
 #endif
 
 static const char *TAG = "mg.ble";
@@ -3814,7 +3826,8 @@ void mg_ble_configure_host(void)
     /* The device session's bonding (Just Works, as for the HID) with both
      * sides' identity keys, so a phone on a private address finds its bond
      * again after a restart. No hello depends on it: only a sealed one is
-     * answered. */
+     * answered. A full bond store forgets the oldest bond, and a phone that
+     * forgot its bond pairs again (mg_ble_gap_event), as with the HID. */
     if (!ble_hs_cfg.sm_mitm) {
         ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     }
@@ -3822,6 +3835,7 @@ void mg_ble_configure_host(void)
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = session_store_status;   /* full: the oldest bond goes, never the new one */
     if (!ble_hs_cfg.store_read_cb) {
         ble_store_config_init();
     }
@@ -4289,6 +4303,17 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
     if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
         return BLE_GAP_REPEAT_PAIRING_RETRY;   /* mg_hogp dropped the old bond */
+    }
+#elif CONFIG_MUSE_GADGET_BLE_SESSION
+    if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
+        /* The phone forgot its bond and pairs again: drop ours and let it, as mg_hogp does. Any other answer makes
+         * NimBLE ignore the Pairing Request with no Pairing Failed, and the phone waits out its 30 s SMP timeout at
+         * every try. The bond carries no musegadgets security (only a sealed hello gets the credentials). */
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) {
+            ble_store_util_delete_peer(&d.peer_id_addr);
+        }
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
 #endif
 #if CONFIG_MUSE_GADGET_BLE_SMP

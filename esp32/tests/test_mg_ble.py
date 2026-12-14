@@ -527,6 +527,128 @@ int main(void) {
         self.assertGreater(worker, 0, out)
 
 
+class BondingInBleOnlyBuilds(unittest.TestCase):
+    """A BLE-only gadget's bonding (the device session's: CONFIG_MUSE_GADGET_BLE_SESSION without the HID), compiled
+    from mg_ble.c itself (mg_ble_configure_host and mg_ble_gap_event's bonding block; the stack faked). The bond store
+    has an overflow policy, so a full store forgets the oldest bond instead of failing the new bond's writes (the phone
+    would keep keys the gadget dropped, and fail encryption at its next connection): an overflowing phone-address
+    record isn't written and forgets nothing, any other overflow goes to ble_store_util_status_rr. A phone that forgot
+    its bond and pairs again gets its old bond dropped and the pairing retried, not ignored with no Pairing Failed
+    (the phone's 30 s SMP timeout at every try)."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define BLE_HS_ESTORE_CAP 27
+#define BLE_STORE_EVENT_OVERFLOW 1
+#define BLE_STORE_OBJ_TYPE_PEER_SEC 2
+#define BLE_STORE_OBJ_TYPE_PEER_ADDR 6
+#define BLE_SM_IO_CAP_NO_IO 3
+#define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
+#define BLE_GAP_EVENT_CONNECT 0
+#define BLE_GAP_EVENT_ENC_CHANGE 10
+#define BLE_GAP_EVENT_REPEAT_PAIRING 17
+#define BLE_GAP_REPEAT_PAIRING_RETRY 1
+typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
+struct ble_store_status_event {
+    int event_code;
+    union {
+        struct { int obj_type; const void *value; } overflow;
+    };
+};
+typedef int ble_store_status_fn(struct ble_store_status_event *event, void *arg);
+typedef int ble_store_read_fn(int obj_type, const void *key, void *dst);
+static struct {
+    uint8_t sm_io_cap, sm_bonding, sm_mitm, sm_sc, sm_our_key_dist, sm_their_key_dist;
+    ble_store_read_fn *store_read_cb;
+    ble_store_status_fn *store_status_cb;
+    void *store_status_arg;
+} ble_hs_cfg;
+struct ble_gap_conn_desc { ble_addr_t peer_id_addr; };
+struct ble_gap_event {
+    uint8_t type;
+    union {
+        struct { int status; uint16_t conn_handle; } connect;
+        struct { int status; uint16_t conn_handle; } enc_change;
+        struct { uint16_t conn_handle; } repeat_pairing;
+    };
+};
+static int rr_calls, deletes;
+static ble_addr_t deleted;
+int ble_store_util_status_rr(struct ble_store_status_event *ev, void *arg) {
+    (void)ev; (void)arg;
+    rr_calls++;
+    return 0;
+}
+int ble_store_util_delete_peer(const ble_addr_t *a) { deletes++; deleted = *a; return 0; }
+static int ble_gap_conn_find(uint16_t c, struct ble_gap_conn_desc *d) {
+    memset(d, 0, sizeof(*d));
+    d->peer_id_addr.type = 1;
+    d->peer_id_addr.val[0] = (uint8_t)c;   /* the connection's peer, by its handle */
+    return 0;
+}
+static int store_read(int t, const void *k, void *d) { (void)t; (void)k; (void)d; return 0; }
+@TOP@
+void ble_store_config_init(void) { ble_hs_cfg.store_read_cb = store_read; }
+@CONFIGURE@
+static int gap(struct ble_gap_event *ev)
+{
+    (void)ev;
+@BLOCK@
+    return 0;
+}
+int main(void) {
+    mg_ble_configure_host();
+    int addr_rc = -1, rr_after_addr = -1, sec_rc = -1;
+    if (ble_hs_cfg.store_status_cb) {
+        struct ble_store_status_event e = { .event_code = BLE_STORE_EVENT_OVERFLOW };
+        e.overflow.obj_type = BLE_STORE_OBJ_TYPE_PEER_ADDR;
+        addr_rc = ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg);
+        rr_after_addr = rr_calls;
+        e.overflow.obj_type = BLE_STORE_OBJ_TYPE_PEER_SEC;
+        sec_rc = ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg);
+    }
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_REPEAT_PAIRING };
+    ev.repeat_pairing.conn_handle = 7;
+    int repeat = gap(&ev);
+    printf("bonding=%d store=%d policy=%d addr_overflow=%d rr_after_addr=%d sec_overflow=%d rr=%d repeat=%d "
+           "deleted=%d:%u\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_read_cb != NULL,
+           ble_hs_cfg.store_status_cb != NULL, addr_rc, rr_after_addr, sec_rc, rr_calls, repeat, deletes,
+           (unsigned)deleted.val[0]);
+    return 0;
+}
+"""
+
+    def test_a_ble_only_build_bonds(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+        top = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID\n"):]
+        top = top[:top.index("#endif\n") + len("#endif\n")]
+        i = ble.index("void mg_ble_configure_host(void)\n{")
+        configure = ble[i:ble.index("\n}\n", i) + 3]
+        g = ble.index("int mg_ble_gap_event(struct ble_gap_event *ev)\n{")
+        block = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_HID\n", g):ble.index("#if CONFIG_MUSE_GADGET_BLE_SMP\n", g)]
+        self.assertIn("BLE_GAP_EVENT_REPEAT_PAIRING", block)   # the block that answers it, whichever build
+        src = self.DRIVER.replace("@TOP@", top).replace("@CONFIGURE@", configure).replace("@BLOCK@", block)
+        with tempfile.TemporaryDirectory(prefix="mg-bond-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                "-DCONFIG_MUSE_GADGET_BLE_SESSION=1", "-DCONFIG_MUSE_GADGET_BLE_HID=0",
+                                *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Bonding on, the bond store in NVS and a policy for it: an address record that doesn't fit is refused
+        # (BLE_HS_ESTORE_CAP) with no bond forgotten, any other overflow forgets the oldest (status_rr); a repeat
+        # pairing drops the peer's old bond (connection 7's) and is retried.
+        self.assertEqual(r.stdout.strip(), "bonding=1 store=1 policy=1 addr_overflow=27 rr_after_addr=0 sec_overflow=0 "
+                                           "rr=1 repeat=1 deleted=1:7")
+
+
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
         # The token proof's crypto is the host reference here; test_mg_token_proof
