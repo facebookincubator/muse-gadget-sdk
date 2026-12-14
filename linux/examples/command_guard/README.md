@@ -217,7 +217,9 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 Customise by editing a copy of `policy.json` and pointing
 `MUSEGADGET_GUARD_POLICY` at it: sensitive paths, system write paths, extra
 blocked substrings, the default shell action and `max_command_chars` are
-all in there.
+all in there. A copy's `sensitive_paths` replaces the default list, so a
+copy made from an earlier version keeps its own: add the credential files
+above to it.
 
 ## Enabling it on a gadget
 
