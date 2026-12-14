@@ -139,7 +139,7 @@ static void off_fn(struct k_work *w)
 		 * counts again, and a later power off can try again. */
 		(void)gpio_pin_interrupt_configure_dt(&sw, GPIO_INT_EDGE_BOTH);
 		mg_led_resume();
-		mg_ble_release_hold();
+		mg_ble_release_power_off_hold();
 		mg_health_reach_exempt(false);
 		off_pending = false;
 	}
@@ -223,8 +223,9 @@ void mg_app_power_off(const char *why)
 	 * the stack frees the connection, advertising would start again (fast,
 	 * from the link's loss), and a central that reconnects when its link
 	 * drops (an app's retry, Android's autoConnect) would connect to a
-	 * gadget about to go dark, its key's release awaited included. */
-	mg_ble_hold_for_reset();
+	 * gadget about to go dark, its key's release awaited included. The
+	 * power off's own hold: off_fn() releases only it if the gadget stays on. */
+	mg_ble_hold_for_power_off();
 	k_work_init_delayable(&off_work, off_fn);
 	/* Time for the disconnect to reach the phone. */
 	k_work_reschedule_for_queue(mg_app_wq(), &off_work, K_MSEC(300));

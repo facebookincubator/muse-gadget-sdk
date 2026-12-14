@@ -44,7 +44,8 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
   test_poweroff      a planned power off (src/mg_poweroff.c) against the
                      advertiser as src/mg_ble.c runs it: nothing advertises
                      between the link's drop and System OFF, a held key's
-                     wait included; a gadget that stays on advertises again
+                     wait included; a gadget that stays on advertises again,
+                     but not while an SMP reset's hold is in place
   test_smp_gate      CONFIG_MG_SMP_GATE_BOARD's gate (src/mg_smp_gate.c) on
                      every group, set up or not, SAFE, and the board's gate
   test_smp_req_gen   that build's own SMP reassembly wraps

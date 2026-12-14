@@ -50,14 +50,16 @@ int mg_ble_init(void);
 int mg_ble_start_advertising(void);
 /* Re-reads what to advertise (Link setup or not) and applies it. */
 void mg_ble_refresh_advertising(void);
-/* Before a reset the gadget asked for itself (an update) or a power off:
- * stops advertising, until the next boot or mg_ble_release_hold(), and drops
- * the link cleanly, so the phone sees the disconnect at once and doesn't
- * reconnect to a gadget that is about to restart or go dark. */
+/* Before a reset the gadget asked for itself (an update; the bench reach
+ * test too): stops advertising until the next boot and drops the link
+ * cleanly, so the phone sees the disconnect at once and doesn't reconnect to
+ * the image that is about to restart. */
 void mg_ble_hold_for_reset(void);
-/* A gadget that stays on after all (a power off that couldn't arm its wake):
- * the hold ends and advertising starts again. */
-void mg_ble_release_hold(void);
+/* The same before a power off, under a hold of its own: a gadget that stays
+ * on after all (its wake couldn't be armed) releases it, and advertises again
+ * unless the reset's hold is in place too (mg_adv_policy.h). */
+void mg_ble_hold_for_power_off(void);
+void mg_ble_release_power_off_hold(void);
 /* The reachability check's bench test (mg_reach_policy.h): connectable
  * advertising off until the next boot and the link dropped (200 ms from now,
  * so a console's reply goes first), RAM only, so the check restarts the

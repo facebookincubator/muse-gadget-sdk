@@ -18,13 +18,15 @@
  * battery's shutdown) against the advertiser as src/mg_ble.c runs it: once
  * the stack frees a dropped link's connection object, recycled() asks
  * mg_ble_start_advertising() for connectable advertising again (fast, in the
- * window the link's loss opened), and only mg_ble_hold_for_reset() refuses
- * it. A power off stops advertising before it drops the link, so a central
- * that reconnects when its link drops (an app's retry, Android's
- * autoConnect) finds nothing to connect to between the drop and System OFF,
- * a held key's wait included; a gadget that stays on (its wake couldn't be
- * armed) advertises again. Each scenario is one boot in a process of its
- * own: System OFF never returns. */
+ * window the link's loss opened), and only a hold refuses it (the holds of
+ * mg_adv_policy.h, which this model and mg_ble.c share). A power off stops
+ * advertising before it drops the link, so a central that reconnects when
+ * its link drops (an app's retry, Android's autoConnect) finds nothing to
+ * connect to between the drop and System OFF, a held key's wait included; a
+ * gadget that stays on (its wake couldn't be armed) advertises again, unless
+ * an SMP reset (or the bench reach test) holds advertising until its reboot.
+ * Each scenario is one boot in a process of its own: System OFF never
+ * returns. */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,6 +43,7 @@
 
 #include "check.h"
 #include "host_fakes.h"
+#include "mg_adv_policy.h"
 #include "mg_app.h"
 #include "mg_audio.h"
 #include "mg_clock.h"
@@ -55,15 +58,15 @@
 
 static bool link_up;         /* a central is connected */
 static bool adv_on;          /* connectable advertising is running */
-static bool adv_held;        /* mg_ble_hold_for_reset(), until the next boot */
+static uint8_t adv_holds;    /* what holds it off (mg_adv_policy.h), as mg_ble.c keeps it */
 static int seen_disconnects; /* the host_disconnects the stack has taken */
 
 /* Every start of connectable advertising (mg_ble_start_advertising(), from
  * recycled(), the interval's switch or a refresh): none with a link up, none
- * while held. */
+ * while any hold is in place. */
 static void adv_start(void)
 {
-	if (!link_up && !adv_held) {
+	if (!link_up && mg_adv_may_start(adv_holds)) {
 		adv_on = true;
 	}
 }
@@ -86,16 +89,26 @@ static void central_connects(void)
 	adv_on = false;
 }
 
-void mg_ble_hold_for_reset(void)
+static void adv_hold(enum mg_adv_hold h)
 {
-	adv_held = true;
+	adv_holds = mg_adv_holds_add(adv_holds, h);
 	adv_on = false; /* bt_le_adv_stop() */
 	mg_transport_disconnect();
 }
 
-void mg_ble_release_hold(void)
+void mg_ble_hold_for_reset(void)
 {
-	adv_held = false;
+	adv_hold(MG_ADV_HOLD_RESET);
+}
+
+void mg_ble_hold_for_power_off(void)
+{
+	adv_hold(MG_ADV_HOLD_POWER_OFF);
+}
+
+void mg_ble_release_power_off_hold(void)
+{
+	adv_holds = mg_adv_holds_remove(adv_holds, MG_ADV_HOLD_POWER_OFF);
 	adv_start(); /* mg_ble_refresh_advertising() */
 }
 
@@ -257,6 +270,22 @@ static void test_stays_on(void)
 	CHECK(!adv_at_off);
 }
 
+static void test_stays_on_during_reset(void)
+{
+	printf("  power off: one that stays on during an SMP reset leaves the reset's hold\n");
+	central_connects();
+	mg_ble_hold_for_reset(); /* an SMP reset or the bench reach test: dark until its reboot */
+	stack_runs();
+	CHECK(!adv_on);
+	wake_err = -EIO;
+	mg_app_power_off("battery empty");
+	stack_runs();
+	host_advance(300);
+	CHECK(offs == 0);
+	CHECK(!led_dark);
+	CHECK(!adv_on); /* the reset's hold stays: nothing to connect to before its reboot */
+}
+
 /* ---- one boot per scenario ---- */
 
 int host_checks, host_failures;
@@ -283,7 +312,7 @@ static void boot(void (*scenario)(void))
 int main(void)
 {
 	static void (*const scenarios[])(void) = {test_connected, test_no_link, test_key_held,
-						    test_stays_on};
+						    test_stays_on, test_stays_on_during_reset};
 
 	boots = mmap(NULL, 2 * sizeof(*boots), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS,
 		     -1, 0);

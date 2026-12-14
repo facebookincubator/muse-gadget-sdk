@@ -871,9 +871,11 @@ config MG_POWER_OFF
 	default y if (SOC_SERIES_NRF54L || SOC_SERIES_NRF54LX) && $(dt_alias_enabled,sw0) && !SOC_SERIES_BSIM_NRFXX
 	select POWEROFF if HAS_POWEROFF
 	help
-	  Lists device_action power_off (10): the gadget drops the link, darkens
-	  the LED and enters System OFF; a press of the talk button wakes it
-	  (it boots as after a reset).
+	  Lists device_action power_off (10): the gadget darkens the LED, stops
+	  advertising and drops the link, and enters System OFF once the talk
+	  button is up; a press of the talk button wakes it (it boots as after
+	  a reset). If the button's wake can't be armed it stays on, with its
+	  LED and advertising back.
 
 config MG_BATTERY_DIVIDER_RATIO
 	int "Battery divider ratio (VBAT / pin voltage)"
