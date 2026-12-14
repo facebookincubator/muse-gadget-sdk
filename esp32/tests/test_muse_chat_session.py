@@ -44,7 +44,7 @@ class ChatSession(unittest.TestCase):
         begin_turn = source[source.index('static void turn_begin('):source.index('/* Moves mic audio to the dictation')]
         done = source[source.index('static void turn_done('):source.index('/* Ends any turn')]
         check = source[source.index('static void check_turn('):source.index('/* ---- Inbound dispatch')]
-        chat = source[source.index('static void send_chat('):source.index('static void on_dictation_line(')]
+        chat = source[source.index('static void option_unsent('):source.index('static void on_dictation_line(')]
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
         tts = source.index('static void start_tts(void)')
@@ -153,6 +153,14 @@ static bool send_body(int64_t, const uint8_t *, size_t, bool) { return true; }
 static const char *chat_node = "gadget-0a1b2c";
 const char *muse_chat_node_id(void) { return chat_node; }
 static int disconnects, note_opens;
+static bool malloc_failed;   /* fail_one_malloc(): the first allocation fails, the rest go through */
+static void *fail_one_malloc(size_t n) {
+    if (!malloc_failed) {
+        malloc_failed = true;
+        return nullptr;
+    }
+    return malloc(n);
+}
 static void disconnect(const char *) { disconnects++; }
 static bool open_note(void) { note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
 static bool send_reset(int64_t) { return true; }
@@ -906,6 +914,30 @@ int main(int argc, char **argv) {
     case 22: chat_request(false); break;
     case 44: no_turn_without_a_node(true); break;
     case 45: no_turn_without_a_node(false); break;
+    case 48: {
+        /* A picker answer whose node can't be added to its body (out of memory): never posted without it, and
+         * ready to give again. */
+        muse_options_clear();
+        s_turn.phase = P_IDLE;
+        cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"question","widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}]}})");
+        on_event(line); cJSON_Delete(line);
+        muse_options_t q;
+        static muse_options_t sending;
+        assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1) && muse_options_take(&sending));
+        cJSON *body = muse_options_chat_body(&sending, "interaction");
+        assert(body);
+        chat_body[0] = '\0';
+        assert(turn_start(s_turn.gen + 1, false));
+        s_option_send = &sending;
+        s_option_sending = true;
+        static cJSON_Hooks failing = { fail_one_malloc, free };
+        cJSON_InitHooks(&failing);   /* the node's insertion is the next allocation */
+        send_chat(sending.labels[sending.selected], "text", false, body);
+        cJSON_InitHooks(nullptr);
+        assert(!chat_body[0] && !s_option_sending && fail_events > 0);
+        assert(muse_options_snapshot(&q) && q.status == MUSE_OPTIONS_READY && muse_options_request(q.generation, 0));
+        break;
+    }
     case 47: {
         /* A voice note with no node: nothing goes out and nothing is torn down (the question waiting for an
          * answer stays answerable), the turn fails. Then, with one, the note opens. */
@@ -1177,7 +1209,8 @@ int main(int argc, char **argv) {
                     self.run_case(case, watcher=watcher)
 
     def test_no_turn_without_a_node_id(self):
-        for name, case in [('dictated', 44), ('typed', 45), ('picker answer', 46), ('voice note', 47)]:
+        for name, case in [('dictated', 44), ('typed', 45), ('picker answer', 46), ('voice note', 47),
+                           ('picker answer, out of memory', 48)]:
             with self.subTest(turn=name):
                 self.run_case(case)
 
