@@ -2337,7 +2337,11 @@ its constants.
   request or past 32 bits (a 32-bit decoder could truncate it), bytes after
   the body. A request larger than the front holds reaches the core as its
   header alone (EMSGSIZE) and the rest of its bytes are dropped, never read
-  as requests. With no memory for the FIFO block (and so no front) SMP writes
+  as requests, until 2 s pass with no write (`MG_SMP_FRONT_GAP_MS`, which
+  drops a partial request too: a write lost at a request's start can leave
+  the next write's data read as such a header); the write after the pause
+  starts a request, read whole and checked like any other. With no memory
+  for the FIFO block (and so no front) SMP writes
   are refused. Any image upload write past its upload's length (an offset-0
   request longer than its own len, or a later chunk past the len its first
   chunk named) gets rc 11 and ends the upload, however the link was opened

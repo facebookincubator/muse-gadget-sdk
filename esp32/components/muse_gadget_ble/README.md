@@ -1388,7 +1388,12 @@ own skip stops at depth 8 and compares lengths in 64 bits, `smp/mg_smp.c`
 `cr_head` and `cr_skip_body`). A request larger than the front holds (the
 core's 1 KB slot) reaches the core as its header alone, which the core answers
 EMSGSIZE; the front drops the rest of its bytes and never passes them on, so
-nothing in them is read as a request of its own. With no memory for the FIFO
+nothing in them is read as a request of its own. That drop ends, as a partial
+request does, after 2 s with no write (`MG_SMP_FRONT_GAP_MS`): a write lost
+at a request's start can leave the next write's data read as such a header,
+and the app's resend after its timeout must be read again; the write after
+the pause starts a request that the front reads whole and checks like any
+other. With no memory for the FIFO
 block, and so no front, SMP writes are refused. Any image upload write past its upload's
 length (an offset-0 request longer than its own len, or a later chunk past the
 len its first chunk named) gets rc 11 and ends the upload (`mg_smp_abort`),

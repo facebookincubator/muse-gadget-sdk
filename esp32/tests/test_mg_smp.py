@@ -1390,6 +1390,31 @@ class Smuggling(EspServerBase):
         self.assertFalse(lk.disconnected.wait(0.5))
 
 
+class LostWrites(EspServerBase):
+    """A write lost at a request's start (the FIFO still full after SMP_FIFO_WAIT_MS, or a write without response
+    the phone had no room for) leaves the request front reading the next write's image bytes as a header. One that
+    claims more than the front holds starts the drop of an oversize request's rest, up to 64 KB. Like a partial
+    request, that drop ends after 2 s with no write (MG_SMP_FRONT_GAP_MS): the app's resend after its chunk timeout
+    is read as a request again, and the update goes on after one stall, as the core's own reassembly recovers. Before,
+    the drop swallowed every resend and the app gave up ("Upload stalled")."""
+
+    def test_an_update_goes_on_after_a_lost_write(self) -> None:
+        srv = self.server()
+        lk = srv.link(247)
+        env = envelope("8.7.0", 60000, seed=48)   # seed 48: the next write claims more than the front holds
+        armed = [True]
+
+        def progress(acked: int) -> None:
+            if armed[0] and acked >= 20000:
+                armed[0] = False
+                lk.drop_next(1)   # the next write, the first of the next request, never reaches the front
+
+        r = sl.AndroidFlow(lk, env, on_progress=progress).run()
+        self.assertTrue(r.ok, f"{r.failure}: {r.log}\n{srv.log()[-2000:]}")
+        self.assertFalse(armed[0])   # a write was lost
+        self.assertTrue(any(line.startswith("stalled at") for line in r.log), r.log)   # and the app resent after it
+        self.assertEqual(self.wait_status(lk, lambda s: s["state"] == VALID)["running"], "8.7.0+0")
+
 class TheCoreMarksOnlyWhatItTook(EspServerBase):
     """The vendored core's local change (smp/VENDORED.md): a request the hooks allowed marks the transfer as this
     connection's (F_XAUTH: its later chunks ask no hook) only once the core took it. A held upload, resumed on a new
