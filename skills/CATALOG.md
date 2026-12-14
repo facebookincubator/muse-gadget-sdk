@@ -1,6 +1,6 @@
 # Skill Catalog
 
-65 active skills: 63 device/family skills, one shared Google Cast skill, and one Linux wake-word setup skill.
+66 active skills: 64 device/family skills, one shared Google Cast skill, and one Linux wake-word setup skill.
 Use the matching device skill for model compatibility, setup, safety and supported operations.
 
 ## Gadget setup
@@ -65,6 +65,8 @@ Use the matching device skill for model compatibility, setup, safety and support
 - [iRobot Roomba / Braava](gadget-irobot-roomba-braava/SKILL.md) — compatible local status and cleaning commands.
 - [Roborock](gadget-roborock-vacuums/SKILL.md) — compatible encrypted local TCP control.
 - [eufy RoboVac, Tuya models](gadget-eufy-robovac-tuya/SKILL.md) — mapped local commands; not AIOT/X10.
+
+- [Dreame vacuums](gadget-dreame-vacuums/SKILL.md) — cloud only; needs internet and a Dreamehome account: status, start/pause/dock, suction/water/mode and room cleaning.
 
 ## Gateways and firmware families
 
