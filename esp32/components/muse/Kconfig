@@ -993,6 +993,17 @@ endif
             (MUSE_VIDEO_DECODER_IRAM).
             protocols/VIDEO.md has the design.
 
+    config MUSE_WIFI_PORTAL
+        bool "Set up Wi-Fi with a phone"
+        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_STANDALONE
+        depends on ESP_WIFI_SOFTAP_SUPPORT && SPIRAM
+        select LV_USE_QRCODE
+        default n
+        help
+            Add an on-demand WPA2 hotspot and local setup page to Wi-Fi
+            settings. Scan a QR code, then enter the network password on
+            the phone. The hotspot closes after three minutes or on exit.
+
     config MUSE_VIDEO_WIFI
         bool "Take streams over Wi-Fi"
         depends on MUSE_VIDEO

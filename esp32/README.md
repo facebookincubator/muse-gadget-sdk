@@ -221,6 +221,10 @@ port 443; it sends no data.
 
 ## Per-network proxy
 
+On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+[add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
+The on-screen keyboard remains available.
+
 For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
 Proxy** beneath the saved network. Select **Off**, **Manual: HTTP CONNECT** or
 **Manual: SOCKS5**, enter the server and port, optionally enter a username and

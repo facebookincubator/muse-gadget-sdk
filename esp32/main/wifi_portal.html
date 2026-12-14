@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#100e19">
+<title>Muse · Wi-Fi setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#100e19;color:#faf8ff;font:16px/1.45 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:28px 20px 42px}header{display:flex;align-items:center;gap:9px;font-weight:650}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round}
+header svg{color:#cdabff;width:34px;height:34px}h1{letter-spacing:-1px;font-size:30px;margin:28px 0 8px;line-height:1.15}
+p,small{color:#c2bbd2;font-size:15px}p{margin:0 0 20px}button,input{font:inherit;color:inherit;border:none;border-radius:14px}
+button{display:flex;align-items:center;text-align:left;gap:12px;background:#221f31;cursor:pointer;min-height:54px;padding:12px 16px;width:100%}
+button:focus-visible,input:focus-visible{outline:3px solid #cfacff;outline-offset:2px}
+#list{display:grid;gap:7px}#list span{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}#list svg{color:#c8adff;flex:none}
+#list small{font-size:12px}#back,#reveal{color:#d5baff;background:none;width:auto;min-height:44px;padding:6px 0}
+label{display:block;margin-top:14px;font-size:14px}input:not([type=checkbox]){width:100%;padding:15px;margin-top:7px;background:#221f31;border:1px solid #49435c}
+input[type=checkbox]{accent-color:#caa7ff;width:19px;height:19px;vertical-align:middle}
+#join{justify-content:center;font-weight:670;color:#231336;background:#cdaaff;margin:16px 0 12px}
+#name{white-space:pre-wrap;overflow-wrap:anywhere;font-size:21px;font-weight:650}
+#err{color:#ffb5bb;margin:10px 0}#done{background:#232035;padding:22px;border-radius:18px}#done p{margin:10px 0 0}
+[hidden]{display:none!important}#foot{padding-top:23px;font-size:13px;text-align:center}button:disabled{opacity:.65}
+</style>
+<main>
+<header><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 17q13-24 26 0Q16 41 3 17Z"/><circle cx="16" cy="17" r="5"/><path d="M25 2v6M22 5h6"/></svg>Muse Gadget</header>
+<h1 id="title">Choose a network</h1>
+<p id="intro">Select a 2.4 GHz network for your gadget. Stay connected to the Muse hotspot during setup.</p>
+<section id="list" aria-label="Nearby networks">Looking for networks…</section>
+<form id="form" hidden autocomplete="off">
+<button id="back" type="button">‹ &nbsp; All networks</button>
+<div id="name"></div>
+<label id="manual">Network name<input id="ssid" autocorrect="off" autocapitalize="none" spellcheck="false" maxlength="32"></label>
+<label id="pwbox">Wi-Fi password<input id="pw" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></label>
+<button id="reveal" type="button">Show password</button>
+<label id="openbox"><input id="open" type="checkbox"> This network has no password</label>
+<div id="err" role="alert"></div>
+<button id="join" disabled>Connect gadget</button>
+<small>The hotspot will close. Check your gadget for the result.</small>
+</form>
+<section id="done" hidden role="status"><strong id="result"></strong><p>Check the gadget screen. If it cannot join, start phone setup again and scan the new code.</p></section>
+<p id="foot">Local setup · Your password goes directly to the gadget.</p>
+<noscript>Open http://192.168.4.1 in a browser with JavaScript enabled.</noscript>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), enc=new TextEncoder();
+let ticket='', selected=null;
+function clearPassword(){
+  $('pw').value=''; $('pw').type='password'; $('reveal').textContent='Show password';
+}
+function update(){
+  $('pwbox').hidden=$('reveal').hidden=$('open').checked;
+  if($('open').checked)clearPassword();
+}
+function edit(ap){
+  selected=ap; clearPassword(); $('err').textContent=''; $('ssid').value='';
+  $('list').hidden=$('intro').hidden=true; $('form').hidden=false;
+  $('title').textContent='Connect to Wi-Fi'; $('name').textContent=ap?ap.ssid:'';
+  $('manual').hidden=$('openbox').hidden=!!ap;
+  $('open').checked=!!ap&&!ap.lock; update(); $('join').disabled=false;
+  if(!ap)$('ssid').focus();else if(ap.lock)$('pw').focus();
+}
+function row(ap){
+  const b=document.createElement('button');
+  b.type='button';
+  b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01"/></svg><span></span><small></small>';
+  b.querySelector('span').textContent=ap?ap.ssid:'Other network…';
+  b.querySelector('small').textContent=ap?(ap.lock?'Secured':'Open'):'Manual';
+  b.onclick=()=>edit(ap); $('list').appendChild(b);
+}
+$('back').onclick=()=>{
+  clearPassword(); $('form').hidden=true; $('list').hidden=$('intro').hidden=false;
+  $('title').textContent='Choose a network';
+};
+$('open').onchange=update;
+$('reveal').onclick=()=>{
+  const hide=$('pw').type==='text'; $('pw').type=hide?'password':'text';
+  $('reveal').textContent=hide?'Show password':'Hide password';
+};
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  if($('join').disabled||!ticket)return;
+  const name=enc.encode(selected?selected.ssid:$('ssid').value);
+  const pwd=enc.encode($('open').checked?'':$('pw').value);
+  if(!name.length||name.length>32){$('err').textContent='Use a network name of 1–32 bytes.';return;}
+  if(!$('open').checked&&(pwd.length<8||pwd.length>63&&!/^[a-fA-F0-9]{64}$/.test($('pw').value))){
+    $('err').textContent='Enter 8–63 bytes or a 64-digit hexadecimal key.';return;
+  }
+  const body=new Uint8Array(1+name.length+pwd.length);
+  body[0]=name.length; body.set(name,1); body.set(pwd,1+name.length);
+  pwd.fill(0); $('join').disabled=true; $('join').textContent='Sending…'; clearPassword();
+  let status='The hotspot disconnected.';
+  try{
+    const r=await fetch('/join',{method:'POST',headers:{'X-Muse-Setup':ticket},body,redirect:'error'});
+    if(r.status===400){
+      $('err').textContent='Check the network details and try again.';
+      $('join').textContent='Connect gadget'; $('join').disabled=false; return;
+    }
+    if(r.ok)status='Details received. Muse is joining your network.';
+  }catch(e){}finally{body.fill(0);}
+  $('title').textContent='Check your gadget'; $('form').hidden=true;
+  $('done').hidden=false; $('result').textContent=status;
+};
+window.addEventListener('pagehide',clearPassword);
+fetch('/networks',{cache:'no-store'}).then(r=>r.json()).then(data=>{
+  ticket=data.ticket; $('list').textContent=''; data.aps.forEach(row); row(null);
+}).catch(()=>{$('list').textContent='Could not reach the gadget. Reconnect to the hotspot and reopen http://192.168.4.1.';});
+</script></html>
