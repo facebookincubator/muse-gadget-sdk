@@ -2101,7 +2101,9 @@ its constants.
   50 ms on with any change (`MG_PLAY_UPDATE_CHANGE_MS`), never before the
   stack has taken the last Control notification, and the worker runs video
   credit first, so when both are due video goes first. At least every
-  250 ms either way. `test_mg_ble`'s av credit case: a whole-buffer reply
+  250 ms either way, and never while the stack has 2 msys blocks or fewer free
+  (`CREDIT_MSYS_KEEP`: they stay for Control replies; credit is cumulative, so
+  the next one carries the whole grant). `test_mg_ble`'s av credit case: a whole-buffer reply
   beside 300 kb/s video with 3 KB in flight, no video credit stall over
   40 ms (no longer than video alone) and 0 reply underruns. Live depth (mgcommands.h parameter 6 and capability 7)
   is the client's choice: the
@@ -2821,7 +2823,8 @@ its constants.
   undecodable frame asks for a keyframe at once, then every 300 ms. Video credit goes back promptly
   (AV60: the apps keep 2-3 KB in flight in a reply): buffer_update once 1 KB is taken from the
   ring (per frame, before its decode) or received, else 20 ms after any news, at least 5 ms apart
-  (NOTIFY_TX-gated as reply audio's, which NimBLE reports as it queues), 250 ms keepalive, a still UI stream silent
+  (gated on its own last update's NOTIFY_TX, which NimBLE reports as it queues), 250 ms keepalive, a still UI
+  stream silent, none while the stack has 2 msys blocks or fewer free (`CREDIT_MSYS_KEEP`)
   (`mg_proto_video_tick`). The Phone camera item and `>video` / `>video=0` ask
   the BLE client for a stream too; `>video.itvl=N[,ce]` tunes the link a
   stream asks for. The client is `../android/musegadgetstest` (Muse Gadgets Test,

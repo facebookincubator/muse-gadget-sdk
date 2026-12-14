@@ -9030,9 +9030,9 @@ static void test_notify_tx_in_send(void)
             last = t;
         }
     }
-    printf("notify_tx in the send: %d live-reply buffer_updates in 400 ms, the longest gap %u ms\n", updates,
-           (unsigned)gap);
-    CHECK(counted && updates >= 20 && gap <= 20);
+    printf("notify_tx in the send: %d live-reply buffer_updates in 400 ms, the longest gap %u ms, %u ms after the "
+           "last\n", updates, (unsigned)gap, (unsigned)(500 - last));
+    CHECK(counted && updates >= 20 && gap <= 20 && 500 - last <= 20);
     write_hex(&p, MG_CH_CONTROL, "1d 03 01");
 
     /* The whole-buffer path (no live depth, an active link): once 1 KB of room is freed the update goes at once, even
@@ -9129,6 +9129,143 @@ static void test_notify_tx_in_send(void)
     memcpy(proof_k, saved_k, sizeof(saved_k));
     memcpy(next_nonce, saved_nonce, sizeof(saved_nonce));
     if (!failures) printf("PASS notify_tx in the send: every Control send counted before NOTIFY_TX\n");
+}
+
+/*
+ * Credits keep off the stack's last buffers (ops.credit_room; mg_ble: CREDIT_MSYS_KEEP msys blocks): while it says
+ * no, a live reply's, the whole-buffer path's and video's buffer_updates wait, a Control reply still goes, and the
+ * first credit after it carries the whole grant.
+ */
+static bool credit_room_ok = true;
+
+static bool f_credit_room(void *ctx)
+{
+    (void)ctx;
+    return credit_room_ok;
+}
+
+static void test_credit_msys_floor(void)
+{
+    uint32_t saved_now = now;
+    static mg_play_t pl;
+    mg_play_init(&pl, 16384);
+    pl.out_us = 30000;
+    mg_proto_config_t cfg = { .play = &pl };
+    mg_proto_ops_t ops = base_ops();
+    ops.notify = sync_notify;
+    ops.play_kick = sync_kick;
+    ops.credit_room = f_credit_room;
+    static mg_proto_t p;
+    sync_p = &p;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+
+    /* A live reply (PCM 16 kHz, live depth 100 ms), as in test_notify_tx_in_send: room for 100 ms, none for 60 ms,
+     * then room again. */
+    now = 1000;
+    credit_room_ok = true;
+    clear_notes();
+    uint32_t grant = 0, sent = 0;
+    write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 06 6400");
+    CHECK(sync_updates(&grant) == 1 && mg_play_active(&pl));
+    static uint8_t pcm[240], out[2048];
+    int with_room = 0, without = 0;
+    for (uint32_t t = 5; t <= 160; t += 5) {
+        now = 1000 + t;
+        credit_room_ok = t <= 100;
+        while (sent + 2 <= grant) {
+            uint32_t w = grant - sent >= sizeof(pcm) ? (uint32_t)sizeof(pcm) : (grant - sent) & ~1u;
+            mg_proto_write(&p, MG_CH_DATA, pcm, w);
+            sent += w;
+        }
+        if (t % 10 == 0) {
+            (void)mg_play_pop(&pl, out, sizeof(out), 10000);
+            mg_play_set_pending(&pl, 0);
+        }
+        clear_notes();
+        mg_proto_stream_tick(&p);
+        int k = sync_updates(&grant);
+        with_room += credit_room_ok ? k : 0;
+        without += credit_room_ok ? 0 : k;
+    }
+    CHECK(with_room >= 5 && without == 0);
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status: a reply, which takes no floor */
+    CHECK(nnotes >= 6);
+    credit_room_ok = true;
+    now += 5;
+    clear_notes();
+    mg_proto_stream_tick(&p);
+    CHECK(sync_updates(&grant) == 1 && le32(notes[0].d + 6) == mg_play_received(&pl) && grant > sent);
+    printf("credit floor: a live reply's credit waited 60 ms with no room (%d updates with room, %d without), "
+           "then the whole grant\n", with_room, without);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+
+    /* The whole-buffer path: 1 KB freed with no room waits; with room it goes at the next tick. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 06");
+    static uint8_t sbuf[8000];
+    now += 5;
+    mg_proto_write(&p, MG_CH_DATA, sbuf, sizeof(sbuf));
+    now += 45;
+    clear_notes();
+    mg_proto_stream_tick(&p);
+    CHECK(sync_updates(&grant) == 1);
+    credit_room_ok = false;
+    now += 5;
+    CHECK(mg_play_pop(&pl, out, sizeof(out), 40000) == 1280);
+    mg_play_set_pending(&pl, 0);
+    clear_notes();
+    mg_proto_stream_tick(&p);
+    CHECK(sync_updates(&grant) == 0);
+    credit_room_ok = true;
+    now += 5;
+    mg_proto_stream_tick(&p);
+    CHECK(sync_updates(&grant) == 1);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    mg_proto_disconnect(&p);
+
+    /* Video credit: 1 KB received with no room waits; with room it goes. */
+    static uint8_t ring[4096], au[1200];
+    static muse_vstream_t vs;
+    muse_vstream_init(&vs, ring, sizeof(ring), 2048);
+    static const mg_video_caps_t caps = {
+        .display_w = 466, .display_h = 466, .round = true, .max_w = 240, .max_h = 240, .max_fps = 30,
+        .sug_w = 232, .sug_h = 232, .sug_fps = 24, .sug_kbps = 450,
+    };
+    mg_proto_config_t vcfg = { .video = &caps, .vstream = &vs };
+    mg_proto_ops_t vops = base_ops();
+    vops.notify = sync_notify;
+    vops.video_begin = sync_video_begin;
+    vops.video_end = sync_video_end;
+    vops.credit_room = f_credit_room;
+    static mg_proto_t v;
+    sync_p = &v;
+    mg_proto_init(&v, &vcfg, &vops, NULL);
+    mg_proto_connect(&v);
+    mg_proto_set_mtu(&v, 247);
+    mg_proto_subscribe(&v, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&v, MG_CH_DATA, true);
+    au[3] = 1;
+    write_hex(&v, MG_CH_CONTROL, "84 02 05 01 18 02 e800 03 e800 04 18 05 c201");
+    CHECK(mg_proto_video_active(&v));
+    credit_room_ok = false;
+    clear_notes();
+    now += 5;
+    video_frame(&v, 0, true, au, sizeof(au), 244);
+    mg_proto_video_tick(&v);
+    CHECK(nnotes == 0);
+    credit_room_ok = true;
+    now += 5;
+    mg_proto_video_tick(&v);
+    CHECK(nnotes == 1 && notes[0].d[0] == mg_command_stream_video && notes[0].d[1] == mg_stream_video_buffer_update);
+    write_hex(&v, MG_CH_CONTROL, "84 03 01");
+    mg_proto_disconnect(&v);
+
+    now = saved_now;
+    if (!failures) printf("PASS credit floor: no credit while the stack has no room for one, then the whole grant\n");
 }
 
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
@@ -9519,6 +9656,7 @@ int main(int argc, char **argv)
     test_framed();
     test_credit_overrun();
     test_notify_tx_in_send();
+    test_credit_msys_floor();
     test_device_end_hold();
     test_video_playout();
     test_video_bands();

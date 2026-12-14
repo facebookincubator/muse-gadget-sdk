@@ -175,7 +175,18 @@ static bool raw(mg_proto_t *p, mg_ch_t ch, const uint8_t *d, size_t n)
         p->link_refused++;   /* refused whole, never cut short (callers that hold check first) */
         return false;
     }
-    return p->ops.notify(p->ops.ctx, ch, d, n);
+    if (ch != MG_CH_CONTROL) {
+        return p->ops.notify(p->ops.ctx, ch, d, n);
+    }
+    /* Every Control notification is counted here, before the send: NimBLE reports NOTIFY_TX (mg_proto_control_sent)
+     * from inside its notify call, so a count after it would leave ctl_done one behind and hold the credit gates for
+     * their 40 ms. One the stack refuses is taken back. */
+    p->ctl_sent++;
+    if (!p->ops.notify(p->ops.ctx, ch, d, n)) {
+        p->ctl_sent--;
+        return false;
+    }
+    return true;
 }
 
 static uint32_t now_ms(const mg_proto_t *p);
@@ -191,14 +202,7 @@ static bool send_control_now(mg_proto_t *p, const uint8_t *d, size_t n)
     if (p->proof_out.len && !proof_flush(p)) {
         return false;   /* a token proof answer goes ahead of everything else on Control */
     }
-    /* Counted before the send: NimBLE reports NOTIFY_TX (mg_proto_control_sent) from inside the stack's notify
-     * call, so a count after it would leave ctl_done one behind and hold the credit gates for their 40 ms. */
-    p->ctl_sent++;
-    bool ok = raw(p, MG_CH_CONTROL, d, n);
-    if (!ok) {
-        p->ctl_sent--;
-    }
-    return ok;
+    return raw(p, MG_CH_CONTROL, d, n);
 }
 
 /* The Control reply outbox (one more request_status line once overran a
@@ -250,14 +254,11 @@ static bool ctlq_flush(mg_proto_t *p)
                 return false;
             }
             q->dropped++;   /* (mtu_wait stays: the over-long ones right behind it go the same way) */
-        } else {
-            p->ctl_sent++;   /* before the send, as send_control_now (mtu_wait stays: the burst's later over-long
-                              * replies share its deadline) */
-            if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
-                p->ctl_sent--;
-                return false;
-            }
+        } else if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
+            return false;
         }
+        /* Sent or dropped, off the queue (a sent one leaves mtu_wait as it is: the burst's later over-long replies
+         * share its deadline). */
         q->used = (uint16_t)(q->used - (2 + len));
         memmove(q->buf, q->buf + 2 + len, q->used);
         q->n--;
@@ -3204,9 +3205,17 @@ void mg_proto_video_stats(mg_proto_t *p, uint16_t shown, uint16_t dropped, uint8
     p->video.decode_ms = decode_ms;
 }
 
+/* Room in the stack for a credit (ops.credit_room): while it says no, the stream and video ticks send none, and
+ * the next one that goes carries the whole grant (credits are cumulative). Answers to the client (a flush,
+ * request_buffer_update) don't ask. */
+static bool credit_room(const mg_proto_t *p)
+{
+    return !p->ops.credit_room || p->ops.credit_room(p->ops.ctx);
+}
+
 void mg_proto_video_tick(mg_proto_t *p)
 {
-    if (!p->video.active || !p->connected) {
+    if (!p->video.active || !p->connected || !credit_room(p)) {
         return;
     }
     uint32_t since = now_ms(p) - p->video.update_ms;
@@ -3216,9 +3225,10 @@ void mg_proto_video_tick(mg_proto_t *p)
      * video in flight during a reply, so an update goes once 1 KB has been taken from the ring (the
      * room freed: what avail grew by, plus what came in meanwhile) or 1 KB received, else 20 ms after
      * any news (bytes in, room freed, a picture shown), never held to a decode pass or 100 ms, and at
-     * least 5 ms after the last. A new one also waits until the stack has taken the last Control
-     * notification (mg_proto_control_sent, or 40 ms), as the reply audio's do: NimBLE reports that from
-     * inside the send, as it queues the notification, so it paces nothing per connection event. */
+     * least 5 ms after the last. A new one also waits until the stack has taken video's own last update
+     * (video.update_seq: mg_proto_control_sent, or 40 ms), as a live reply's audio credit does with its
+     * own: NimBLE reports that from inside the send, as it queues the notification, so it paces nothing
+     * per connection event. */
     int64_t taken = (int64_t)avail - (int64_t)p->video.update_avail + (int64_t)got;
     bool shown = p->video.shown != p->video.update_shown;
     bool news = avail != p->video.update_avail || got || shown;
@@ -3606,7 +3616,7 @@ void mg_proto_stream_tick(mg_proto_t *p)
             p->flush_update_owed = false;   /* sent (a refusal leaves it owed for the next tick) */
         }
     }
-    if (!pl || !p->connected || (pl->state != MG_PLAY_PREBUFFER && pl->state != MG_PLAY_PLAYING)) {
+    if (!pl || !p->connected || (pl->state != MG_PLAY_PREBUFFER && pl->state != MG_PLAY_PLAYING) || !credit_room(p)) {
         return;
     }
     uint32_t since = now_ms(p) - p->update_ms;
@@ -3977,12 +3987,7 @@ static bool proof_flush(mg_proto_t *p)
             return true;   /* the busy went out ahead of the first stop */
         }
     }
-    if (p->proof_out.len > link_max(p)) {
-        return false;
-    }
-    p->ctl_sent++;   /* before the send, as send_control_now */
-    if (!raw(p, MG_CH_CONTROL, p->proof_out.msg, p->proof_out.len)) {
-        p->ctl_sent--;
+    if (p->proof_out.len > link_max(p) || !raw(p, MG_CH_CONTROL, p->proof_out.msg, p->proof_out.len)) {
         return false;
     }
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));

@@ -2676,6 +2676,18 @@ static bool op_data_room(void *ctx)
     return os_msys_num_free() >= CAPQ_MSYS_KEEP;
 }
 
+/* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave the stack
+ * this many msys blocks for Control replies (stop_mic, the proof's answer, request answers): each one the
+ * controller hasn't taken yet holds a block, and on a slow link several can wait at once. Below CAPQ_MSYS_KEEP, so
+ * credit still goes while held audio waits. */
+#define CREDIT_MSYS_KEEP 2
+
+static bool op_credit_room(void *ctx)
+{
+    (void)ctx;
+    return os_msys_num_free() > CREDIT_MSYS_KEEP;
+}
+
 /* Logs an end of utterance the outbox delivered since the last call, on
  * mg.voice (the Nordic UART mirror). Under mg_lock. */
 static uint32_t s_capq_ends_logged;
@@ -6250,6 +6262,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     ops.capq_alloc = op_capq_alloc;   /* a capture's audio held for a slow link (mg_capq_t) */
     ops.capq_free = op_capq_free;
     ops.data_room = op_data_room;
+    ops.credit_room = op_credit_room;
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
     ops.video_begin = op_video_begin;
     ops.video_end = op_video_end;

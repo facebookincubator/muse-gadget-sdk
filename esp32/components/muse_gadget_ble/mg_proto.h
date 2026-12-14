@@ -105,8 +105,13 @@ typedef struct {
     void *(*capq_alloc)(void *ctx, size_t want, size_t *got);
     void (*capq_free)(void *ctx, void *buf);
     /* The stack has buffers to spare for held audio now (NULL: always).
-     * Control messages never ask: they're what the reserve is for. */
+     * Control replies never ask: they're what the reserves are for. */
     bool (*data_room)(void *ctx);
+    /* The stack has buffers to spare for a credit now (a stream's or video's
+     * buffer_update from its tick; NULL: always). Below data_room's reserve,
+     * so credit still goes while held audio waits; a credit that waits goes
+     * at a later tick with the whole grant. */
+    bool (*credit_room)(void *ctx);
     /* set_mic_gain's level (1-100) for this connection's captures, or 0: the
      * connection ended, back to the device's own gain (the user's Settings
      * value or the tuned one). Per connection, never stored (mgcommands.h). */
@@ -1226,7 +1231,7 @@ void mg_proto_claim_turn(mg_proto_t *p, bool on);
  * MG_PLAY_UPDATE_CHANGE_MS on with any change, and never before the stack has
  * taken the last Control notification (call mg_proto_video_tick before this,
  * so video credit due in the same pass goes first). At least every 250 ms
- * either way.
+ * either way, and never while ops.credit_room says no.
  */
 void mg_proto_stream_tick(mg_proto_t *p);
 /* The whole-buffer path's on-change rule (no live depth, link active): an update once
@@ -1259,11 +1264,12 @@ uint8_t mg_proto_video_content(const mg_proto_t *p);
 /* Video credit: buffer_update once 1 KB has been taken
  * from the ring or 1 KB received (MG_VIDEO_CREDIT_STEP), else 20 ms after any
  * news (bytes in, room freed, a picture shown; MG_VIDEO_NEWS_MS), at least
- * 5 ms after the last and once the stack has taken the previous Control
- * notification (mg_proto_control_sent, or 40 ms). A camera stream also gets one
+ * 5 ms after the last and once the stack has taken video's previous update
+ * (mg_proto_control_sent, or 40 ms). A camera stream also gets one
  * every 250 ms with no news (MG_VIDEO_KEEPALIVE_MS); a UI stream none while
- * its picture is still. request_buffer_update is answered at once. Call every
- * 5 ms while a stream is on, and when the decoder frees room. */
+ * its picture is still, and none while ops.credit_room says no.
+ * request_buffer_update is answered at once. Call every 5 ms while a stream
+ * is on, and when the decoder frees room. */
 #define MG_VIDEO_CREDIT_STEP 1024
 #define MG_VIDEO_NEWS_MS 20
 #define MG_VIDEO_KEEPALIVE_MS 250
