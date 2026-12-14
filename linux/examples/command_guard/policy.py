@@ -44,6 +44,7 @@ from __future__ import annotations
 import contextvars
 import dataclasses
 import fnmatch
+import itertools
 import json
 import os
 import pwd
@@ -135,11 +136,18 @@ _SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, s
 _CODE_STEMS = ("sitecustomize", "usercustomize")
 
 
+def _loads_by_name(name: str) -> bool:
+    """Whether a file named ``name`` is code by its name: a desktop
+    launcher or a module Python imports when it starts."""
+    return name.endswith(".desktop") or _imports_at_start(name)
+
+
 def _imports_at_start(name: str) -> bool:
     """Whether ``name`` is a module Python imports when it starts: a
-    _CODE_STEMS package, source, bytecode or extension module."""
+    _CODE_STEMS package, source, bytecode (tagged too, as __pycache__ keeps
+    it) or extension module."""
     stem, _, suffix = name.partition(".")
-    return stem in _CODE_STEMS and (suffix in ("", "py", "pyc") or suffix.endswith("so"))
+    return stem in _CODE_STEMS and (suffix in ("", "py") or suffix.endswith(("pyc", "so")))
 
 
 def worse(a: str, b: str) -> str:
@@ -262,8 +270,9 @@ class Policy:
         code wherever it is (CODE_PATHS' comment), by its names or where its
         directory leads."""
         forms = _forms(entry, follow_last=False)
-        if any(name in _SITE_DIRS or _imports_at_start(name) or name.endswith(".desktop")
-               for form in forms for name in form.split("/")):
+        if any(name in _SITE_DIRS or name in _CODE_STEMS for form in forms for name in form.split("/")):
+            return True
+        if any(_loads_by_name(form.rsplit("/", 1)[-1]) for form in forms):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
         if any(form.startswith(home) and "bin" in form[len(home):].split("/")[:2] for form in forms for home in homes):
@@ -285,8 +294,11 @@ class Policy:
             return True
         # The home's bin directories are known by name (loads_code): ~/go above ~/go/bin.
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
-        return any(form.startswith(home) and "/" not in form[len(home):].strip("/")
-                   and os.path.isdir(form.rstrip("/") + "/bin") for form in forms for home in homes)
+        if any(form.startswith(home) and "/" not in form[len(home):].strip("/")
+               and os.path.isdir(form.rstrip("/") + "/bin") for form in forms for home in homes):
+            return True
+        # And so are launchers and startup modules: a home directory holding one.
+        return any(form.startswith(home) and _holds_by_name(form) for form in forms for home in homes)
 
     def in_hidden(self, entry: str) -> bool:
         """Whether ``entry`` is a hidden file of the home or in a hidden
@@ -313,6 +325,19 @@ class Policy:
                     for name, pat in zip(want, parts)):
                 return True
         return False
+
+
+def _holds_by_name(directory: str) -> bool:
+    """Whether ``directory`` holds, among its first entries, a file that is
+    code by its name (_loads_by_name)."""
+    try:
+        with os.scandir(directory) as entries:
+            return any(_loads_by_name(entry.name) for entry in itertools.islice(entries, _MAX_LISTED))
+    except OSError:
+        return False
+
+
+_MAX_LISTED = 256
 
 
 def _absolute(path: str) -> str:
@@ -670,23 +695,70 @@ def _is_operator(token: str) -> bool:
     return bool(token) and all(ch in "();<>|&" for ch in token)
 
 
+_OPENERS = ("while", "until", "for", "if", "case", "select", "{")   # compound commands: a group until
+_CLOSERS = ("done", "fi", "esac", "}")                               # their closing word
+
+
 def _segmentize(tokens: list) -> tuple:
     """Split tokens into sub-command word lists, redirections (each with
-    the index of its sub-command), and the pipeline of each sub-command: a
-    number shared by sub-commands one feeds another's input or words, by
-    ``|`` or a substitution (``<(...)``, ``>(...)``, ``$(...)``), each of
-    which opens a sub-command of its own. Operators are consumed, not kept
-    as words."""
+    the index of its sub-command), and for each sub-command its pipeline
+    and its place in it: sub-commands that feed one another (by ``|``, a
+    newline after one included, a group or compound command in a pipeline,
+    or a substitution ``$(...)``, ``<(...)``, ``>(...)``, which runs before
+    the command it is in) share a pipeline number, and a feeding one has a
+    lower place than the one it feeds. Operators are consumed, not kept as
+    words."""
     segments: list = []
     redirs: list = []
-    groups: list = []
     current: list = []
-    group = 0
-    opened: list = []   # for each open parenthesis: whether it substitutes
+    parent: list = []      # union-find over sub-commands
+    places: list = []
+    groups: list = []      # open groups: [kind, first sub-command, pipe before it, sub-command it is in]
+    state = {"left": None, "last": None, "carry": None, "closing": False}
+
+    def find(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def join(span, other):
+        for k in list(range(span[0], span[1] + 1)) + list(range(other[0], other[1] + 1)):
+            parent[find(k)] = find(other[0])
+
+    def finished(span):
+        if state["left"] is not None and span[0] <= span[1]:
+            join(state["left"], span)
+        state["left"] = None
+        state["last"] = span
+
+    def close():
+        nonlocal current
+        if not current:
+            return
+        segments.append(current)
+        parent.append(len(parent))
+        index = len(segments) - 1
+        into = next((g[3] for g in reversed(groups) if g[0] == "$"), None)
+        places.append(places[into] - 0.5 if into is not None else float(index))
+        if state["carry"] is not None:
+            join((state["carry"], state["carry"]), (index, index))
+            state["carry"] = None
+        current = []
+        if state["closing"] and groups and groups[-1][0] in _OPENERS:
+            state["closing"] = False
+            kind, first, left, _ = groups.pop()
+            state["left"] = left
+            finished((first, index))
+        else:
+            state["closing"] = False
+            finished((index, index))
+
     i = 0
+    previous = None
     while i < len(tokens):
         tok = tokens[i]
-        substitutes = tok in ("<(", ">(") or (tok == "(" and current[-1:] == ["$"])
+        substitutes = tok in ("<(", ">(") or (tok == "(" and bool(current) and current[-1].endswith("$"))
         if tok in ("<(", ">("):
             tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
@@ -699,29 +771,47 @@ def _segmentize(tokens: list) -> tuple:
                 continue
             tok = "|" if "|" in tok else ";"
         if tok in _SEPARATORS:
-            if current:
-                segments.append(current)
-                groups.append(group)
-                current = []
+            if tok == ";" and previous == "|":
+                i += 1   # a pipe continues on the next line
+                continue
+            close()
             if tok == "(":
-                opened.append(substitutes)
-                group += not substitutes
+                into = len(segments) - 1 if substitutes and segments else None
+                left = None if substitutes else state["left"]
+                groups.append(["$" if substitutes else "(", len(segments), left, into])
+                if not substitutes:
+                    state["left"] = None
             elif tok == ")":
-                group += not (opened.pop() if opened else False)
-            elif tok != "|":
-                group += 1
+                group = groups.pop() if groups and groups[-1][0] in ("$", "(") else None
+                if group is not None and group[0] == "$":
+                    if group[3] is not None and group[1] < len(segments):
+                        join((group[3], group[3]), (group[1], len(segments) - 1))
+                    state["carry"] = group[3]   # the command goes on after it
+                elif group is not None:
+                    state["left"] = group[2]
+                    finished((group[1], len(segments) - 1))
+            elif tok == "|":
+                state["left"] = state["last"]
+            else:
+                state["left"] = state["carry"] = None
+            previous = tok
             i += 1
             continue
         if tok in _REDIRECTIONS:
             redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
+            previous = tok
             i += 2
             continue
+        if not current and tok in _OPENERS:
+            groups.append([tok, len(segments), state["left"], None])
+            state["left"] = None
+        elif not current and tok in _CLOSERS:
+            state["closing"] = True
         current.append(tok)
+        previous = tok
         i += 1
-    if current:
-        segments.append(current)
-        groups.append(group)
-    return segments, redirs, groups
+    close()
+    return segments, redirs, [(find(k), places[k]) for k in range(len(segments))]
 
 
 def _substitutions(word: str) -> list:
@@ -753,11 +843,13 @@ def _runs(words: list, depth: int = 0) -> tuple:
     """What one sub-command runs, by one resolver for every rule: the word
     lists of the commands it runs (its own first, past what comes before it;
     then what find -exec runs) and the scripts it hands a shell (sh -c,
-    eval, env -S, ...). Its own list is empty when it runs nothing. Where an
+    eval, env -S, ...), and last the commands it went through (``nice``,
+    ``pkexec``). Its own list is empty when it runs nothing. Where an
     option of a command before it may or may not take a value (one its table
     doesn't know), each reading counts."""
     runs: list = []
     scripts: list = []
+    wrappers: list = []
     todo = [(list(words), 0, None)]   # each reading: its words, where it is, the command before it
     readings = 0
     while todo:
@@ -766,6 +858,8 @@ def _runs(words: list, depth: int = 0) -> tuple:
             i += 1
         base = os.path.basename(words[i]) if i < len(words) else ""
         if base in _WRAPPERS:
+            if [words[i]] not in wrappers:
+                wrappers.append([words[i]])
             nexts, found = _wrapped(base, words, i + 1)
             scripts.extend(found)
             readings += len(nexts)
@@ -778,7 +872,7 @@ def _runs(words: list, depth: int = 0) -> tuple:
         runs.append(own)
         if own:
             _own_runs(own, wrapper, depth, runs, scripts)
-    return runs, scripts
+    return runs + wrappers, scripts   # the commands it went through last, each once
 
 
 def _wrapped(base: str, words: list, i: int) -> tuple:
@@ -793,10 +887,14 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
     seen = set()
     versions = 0
     spent = False
+    bound = 4 * len(words) + 64   # states: the first reading is walked first (last pushed, first popped)
     while todo:
         w, version, j, unsure = todo.pop()
         if (version, j, unsure) in seen:
             continue
+        if len(seen) >= bound:
+            spent = True
+            break
         seen.add((version, j, unsure))
         word = w[j] if j < len(w) else ""
         if word == "--" or not (word.startswith("-") and (len(word) > 1 or base == "env")):
@@ -1217,23 +1315,36 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     except ValueError:
         return RuleDecision(CONFIRM, "command could not be parsed (unbalanced quotes); "
                                      "confirmation required")
-    segments, redirs, groups = _segmentize(tokens)
+    segments, redirs, links = _segmentize(tokens)
     if policy.block_sudo:
-        # As a word of its own, or as a command run (not a path an operand names).
-        named = {t for seg in segments for t in seg} | {
-            os.path.basename(run[0]) for seg in segments for run in _runs(seg, depth)[0] if run}
+        # As a word of its own or a command run; any word's last name too, but
+        # in the operands of a table command, which only reads them.
+        named: set = set()
+        for seg in segments:
+            runs = [run for run in _runs(seg, depth)[0] if run]
+            named |= set(seg) | {os.path.basename(run[0]) for run in runs}
+            if not (runs and runs[0][0] in LITERAL_COMMANDS):
+                named |= {os.path.basename(t) for t in seg}
         for name in _SUDO:
             if name in named:
                 return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
-    # One command's output reaching another in a pipeline: a pipe or a substitution.
+    # A download reaching a command that takes code: earlier in its pipeline,
+    # or in a substitution or script of its own words.
     pipelines: dict = {}
-    for seg, group in zip(segments, groups):
-        pipelines.setdefault(group, []).append(seg)
-    for segs in pipelines.values():
-        if len(segs) < 2 and not any("$(" in t or "`" in t for t in segs[0]):
-            continue
-        commands = [run for seg in segs for run in _commands(seg, depth)]
-        if any(_takes_code(run) for run in commands) and any(run[0] in _DOWNLOADERS for run in commands):
+    for seg, (group, place) in zip(segments, links):
+        pipelines.setdefault(group, []).append((place, seg))
+    for members in pipelines.values():
+        taking, fetching = [], []
+        for place, seg in members:
+            own = [[os.path.basename(run[0])] + run[1:] for run in _runs(seg, depth)[0] if run]
+            every = _commands(seg, depth)
+            if any(_takes_code(run) for run in own):
+                taking.append(place)
+                if any("$(" in t or "`" in t for t in seg) and any(run[0] in _DOWNLOADERS for run in every[len(own):]):
+                    return RuleDecision(BLOCK, "running a remote download as code is blocked")
+            if any(run[0] in _DOWNLOADERS for run in every):
+                fetching.append(place)
+        if taking and fetching and min(fetching) < max(taking):
             return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
