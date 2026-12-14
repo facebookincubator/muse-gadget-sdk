@@ -97,6 +97,8 @@ export const STRINGS = Object.freeze({
     "settings.summary": "Device settings",
     "settings.intro": "Read a gadget's screen and sound settings over USB and change them. For boards with the Muse screen UI, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.",
     "settings.connect": "Connect to gadget",
+    "settings.credentialSet": "Yes",
+    "settings.credentialNotSet": "No",
     "settings.disconnect": "Disconnect",
     "settings.reload": "Reload",
 
@@ -258,6 +260,8 @@ export const STRINGS = Object.freeze({
     "settings.summary": "デバイス設定",
     "settings.intro": "USB経由で実機の画面・音声設定を読み取り、変更します。このページのファームウェアが動作する、Muse画面UI搭載ボード向けです。求められたら対象のポートを選択してください。実機のその他の設定やデータは変更されません。",
     "settings.connect": "USBで接続",
+    "settings.credentialSet": "設定済み",
+    "settings.credentialNotSet": "未設定",
     "settings.disconnect": "切断する",
     "settings.reload": "設定・Statusを読み直す",
 
