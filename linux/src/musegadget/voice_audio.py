@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
 import queue
 import struct
 import sys
@@ -109,6 +110,36 @@ def _choose_playback_rate(sounddevice):
     return None
 
 
+# Defaults suit a desktop or Raspberry Pi. Slower ARM boards that resample
+# through PipeWire (for example postmarketOS on an Echo Dot) drain audio in
+# uneven bursts: raise these to avoid output underflows and
+# "audio device playback queue full".
+#   MUSE_PA_LATENCY             PortAudio stream latency in seconds (e.g. 0.2);
+#                               unset keeps PortAudio's default.
+#   MUSE_PLAYBACK_QUEUE_FRAMES  playback queue cap in 40 ms frames (default 8).
+_DEFAULT_PLAYBACK_QUEUE_FRAMES = 8
+
+
+def _env_number(name, kind, default, minimum):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = kind(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum and math.isfinite(value) else default
+
+
+def _stream_latency():
+    return _env_number("MUSE_PA_LATENCY", float, None, 0.001)
+
+
+def _playback_queue_frames():
+    return _env_number("MUSE_PLAYBACK_QUEUE_FRAMES", int,
+                       _DEFAULT_PLAYBACK_QUEUE_FRAMES, 1)
+
+
 def _lowpass_taps(count, cutoff):
     """Hann-windowed sinc low-pass; cutoff as a fraction of input Nyquist."""
     taps = []
@@ -188,6 +219,7 @@ class LiveAudio:
         self._capture = queue.Queue(maxsize=8)
         self._playback = deque()
         self._playback_bytes = 0
+        self._playback_limit = _playback_queue_frames() * FRAME_BYTES
         self._playback_lock = threading.Lock()
         capture_rate = _choose_capture_rate(sounddevice)
         if capture_rate is None:
@@ -207,23 +239,25 @@ class LiveAudio:
         self._interpolate = playback_rate != SAMPLE_RATE
         self._upsample_previous = 0
         self._streams = ExitStack()
+        seconds = _stream_latency()
+        latency = {} if seconds is None else {"latency": seconds}
         try:
             if capture_rate == SAMPLE_RATE and playback_rate == SAMPLE_RATE:
                 self._input_stream = sounddevice.RawStream(
                     samplerate=SAMPLE_RATE, blocksize=FRAME_SAMPLES, channels=1,
-                    dtype="int16", callback=self._callback,
+                    dtype="int16", callback=self._callback, **latency,
                 )
                 self._streams.callback(self._input_stream.close)
                 self._output_stream = self._input_stream
             else:
                 self._input_stream = sounddevice.RawInputStream(
                     samplerate=capture_rate, blocksize=FRAME_SAMPLES * capture_rate // SAMPLE_RATE, channels=1,
-                    dtype="int16", callback=self._capture_callback,
+                    dtype="int16", callback=self._capture_callback, **latency,
                 )
                 self._streams.callback(self._input_stream.close)
                 self._output_stream = sounddevice.RawOutputStream(
                     samplerate=playback_rate, blocksize=FRAME_SAMPLES * playback_rate // SAMPLE_RATE, channels=1,
-                    dtype="int16", callback=self._playback_callback,
+                    dtype="int16", callback=self._playback_callback, **latency,
                 )
                 self._streams.callback(self._output_stream.close)
             self._input_stream.start()
@@ -313,7 +347,7 @@ class LiveAudio:
         if not self._output_stream.active:
             raise OSError("audio device stopped")
         with self._playback_lock:
-            if self._playback_bytes + len(pcm) > 8 * FRAME_BYTES:
+            if self._playback_bytes + len(pcm) > self._playback_limit:
                 raise OSError("audio device playback queue full")
             self._playback.append(pcm)
             self._playback_bytes += len(pcm)
