@@ -230,7 +230,7 @@ static mg_video_caps_t s_video_caps;   /* what stream_video's capabilities repor
 #if CONFIG_MUSE_GADGET_BLE_QUEUE
 static mg_queue_t s_queue;
 static const esp_partition_t *s_queue_part;
-static uint32_t s_forget_ms;   /* the last mg_ble_queue_forget (mg_now_ms), once s_forgot */
+static int64_t s_forget_ms;   /* the last mg_ble_queue_forget, in ms on esp_timer's 64-bit clock, once s_forgot */
 static bool s_forgot;
 #endif
 static bool s_have_queue;
@@ -5022,11 +5022,15 @@ static void session_store_pending(void)
 }
 #endif
 
-/* Recorded before the pairing changed hands (queued, or still recording then): the last owner's. Under the lock. */
+/* Recorded before the pairing changed hands (queued, or still recording then): the last owner's. Under the lock.
+ * start_ms is mg_now_ms() at the clip's start, which wraps every 49.7 days: it goes on the 64-bit clock by its age
+ * (a clip is saved seconds after it starts), so a forget weeks ago never reads as after the clip. */
 static bool clip_stale(uint32_t start_ms)
 {
 #if CONFIG_MUSE_GADGET_BLE_QUEUE
-    return s_forgot && (int32_t)(start_ms - s_forget_ms) < 0;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    int64_t start = now_ms - (uint32_t)((uint32_t)now_ms - start_ms);
+    return s_forgot && start < s_forget_ms;
 #else
     (void)start_ms;
     return false;
@@ -5952,7 +5956,7 @@ bool mg_ble_queue_forget(const char *why)
     }
     mg_lock();
     unsigned clips = s_queue.count;
-    s_forget_ms = mg_now_ms();   /* a clip recorded before this is the last owner's (save_clip) */
+    s_forget_ms = esp_timer_get_time() / 1000;   /* a clip recorded before this is the last owner's (save_clip) */
     s_forgot = true;
     /* Also after a failed one this boot: its clips are still in flash. The
      * mark goes before the head's erase: a power cut from here on still wipes
