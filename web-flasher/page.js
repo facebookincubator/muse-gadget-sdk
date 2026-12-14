@@ -95,8 +95,24 @@ const showStatus = (el, text, kind = "") => {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Without a board list the page can't install, but the token step, Check
+// version and Device settings still run: with no port filter and no
+// board-specific write pacing.
+const loadBoards = async () => {
+  const r = await fetch("boards.json", { cache: "no-cache" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const list = await r.json();
+  const named = (value) => typeof value === "string" && value !== "";
+  if (!Array.isArray(list) || !list.length || !list.every((b) => named(b?.board) && named(b.name))) {
+    throw new Error("not a list of boards");
+  }
+  return list;
+};
 const [boards, build] = await Promise.all([
-  fetch("boards.json", { cache: "no-cache" }).then((r) => r.json()),
+  loadBoards().catch((e) => {
+    log.add("page", `boards.json failed to load (${e.message})`);
+    return [];
+  }),
   fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
 ]);
 log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
@@ -119,21 +135,26 @@ const MANIFEST_WAIT_MS = 20000;
 // Redraws the page's buttons once they are set up (renderSettings, below).
 let renderControls = () => {};
 // Resolves to whether this was still the newest selection when its
-// manifest came in.
+// manifest came in; false at once when no board matches the selection.
 const update = async () => {
   const request = ++manifestRequest;
   board = boards.find((b) => b.board === select.value);
-  const manifestPath = `firmware/${board.board}/manifest.json`;
   button.removeAttribute("manifest");
   manifest = null;
   minFlashBytes = null;
   renderControls();
   // Boards whose USB bridge drops bytes get their writes paced.
-  pacing?.set(board.pacing ?? null);
+  pacing?.set(board?.pacing ?? null);
   showBoardNote();
   // Wrist-worn products (boards.json "worn"): a wake can stall the update.
-  $("worn-note").hidden = !board.worn;
-  $("all-ports-row").hidden = !board.usb;
+  $("worn-note").hidden = !board?.worn;
+  $("all-ports-row").hidden = !board?.usb;
+  if (!board) {
+    manifestFailed = true;
+    showStatus($("install-status"), message("install.noBoards"), "error");
+    return false;
+  }
+  const manifestPath = `firmware/${board.board}/manifest.json`;
   const loaded = await fetch(manifestPath, { cache: "no-cache", signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
     .then((r) => r.json()).catch(() => null);
   // The selection may have changed while this request was pending.
@@ -152,8 +173,8 @@ const update = async () => {
 };
 // A board's note is "note.<board>" in i18n.js, if it has one.
 const showBoardNote = () => {
-  const key = `note.${board.board}`;
-  renderRich($("board-note"), hasString(key) ? t(key) : "");
+  const key = `note.${board?.board}`;
+  renderRich($("board-note"), board && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
 const selectBoard = async () => {
@@ -301,7 +322,7 @@ if (pacing) {
   import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch(() => {});
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
-    getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes, erase: board.erase ?? true }),
+    getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
     onErase: () => {
       if (installRun) installRun.erased = true;
       log.add("install", "erasing the flash");
@@ -469,6 +490,10 @@ $("check-version").addEventListener("click", async () => {
   const expected = manifest?.version;
   if (!found) {
     if (!stalled) showStatus(status, message("version.none"), "error");
+    return;
+  }
+  if (!board) {
+    showStatus(status, message("version.noBoards", { version: found.version }));
     return;
   }
   const params = { version: found.version, board: board.name };

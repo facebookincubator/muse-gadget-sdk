@@ -49,6 +49,7 @@ export const STRINGS = Object.freeze({
     "install.dialogLanguage": "",
     "install.holdsPort": "Device settings below is connected to a gadget. Disconnect it there to install.",
     "install.noManifest": "This page couldn't load the build for this board, so it can't install it. Reload the page to try again.",
+    "install.noBoards": "This page couldn't load its list of boards, so it can't install. Reload the page to try again.",
     "install.written": "Written. Checking the version on the gadget…",
     "install.checking": "Checking the version on the gadget…",
     "install.noVersion": "The firmware is written, but the gadget didn't report its version, so this can't confirm the update. Unplug the gadget, plug it back in, then use Check version under “Already installed?”.",
@@ -94,6 +95,7 @@ export const STRINGS = Object.freeze({
     "version.current": "This gadget runs {version}, the version this page installs for {board}.",
     "version.other": "This gadget runs {version}. This page installs {expected} for {board}.",
     "version.noBuild": "This gadget runs {version}. This page has no build for {board}.",
+    "version.noBoards": "This gadget runs {version}. This page couldn't load its list of boards, so it can't tell whether that's the version it installs.",
 
     "settings.summary": "Device settings",
     "settings.intro": "Read a gadget's screen and sound settings over USB and change them. For boards with the Muse screen UI, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.",
@@ -213,6 +215,7 @@ export const STRINGS = Object.freeze({
     "install.dialogLanguage": "インストーラーのウィンドウは英語で表示されます。",
     "install.holdsPort": "下の「デバイス設定」が実機に接続されています。インストールするには、そちらで切断してください。",
     "install.noManifest": "このボードのビルドを読み込めなかったため、インストールできません。ページを再読み込みして、もう一度お試しください。",
+    "install.noBoards": "ボードの一覧を読み込めなかったため、インストールできません。ページを再読み込みして、もう一度お試しください。",
     "install.written": "書き込みが終わりました。実機のバージョンを確認しています…",
     "install.checking": "実機のバージョンを確認しています…",
     "install.noVersion": "ファームウェアは書き込まれましたが、実機からバージョンの応答がなかったため、更新を確認できません。実機のUSBを抜き差ししてから、「インストール済みの場合」の「バージョンを確認」をお使いください。",
@@ -258,6 +261,7 @@ export const STRINGS = Object.freeze({
     "version.current": "この実機は {version} で動作しています。このページが{board}向けにインストールするバージョンと同じです。",
     "version.other": "この実機は {version} で動作しています。このページが{board}向けにインストールするのは {expected} です。",
     "version.noBuild": "この実機は {version} で動作しています。このページには{board}向けのビルドがありません。",
+    "version.noBoards": "この実機は {version} で動作しています。ボードの一覧を読み込めなかったため、このページがインストールするバージョンかどうか確認できません。",
 
     "settings.summary": "デバイス設定",
     "settings.intro": "USB経由で実機の画面・音声設定を読み取り、変更します。このページのファームウェアが動作する、Muse画面UI搭載ボード向けです。求められたら対象のポートを選択してください。実機のその他の設定やデータは変更されません。",
