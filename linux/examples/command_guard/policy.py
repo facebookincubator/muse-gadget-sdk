@@ -1705,8 +1705,9 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
     a place code runs from, a system or a sensitive path, by where it leads
     too, or a directory above one (what lands in it by name can be one);
     or whose last name would be one in the working directory (a download
-    there keeps its name); or one of _SUDO or _POWER, by name or absolute path. A relative word without a working directory the
-    guard can follow counts."""
+    there keeps its name); or one of _SUDO or _POWER, by name or absolute
+    path. A relative word without a working directory the guard can follow
+    counts."""
     seen = set()
     for word in words:
         if word.startswith("-") and not word.startswith("--") and len(word) > _MAX_CLUSTER:
