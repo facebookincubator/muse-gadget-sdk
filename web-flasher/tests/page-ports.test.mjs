@@ -166,7 +166,7 @@ let releaseStall = () => {};
 const fetches = [];   // what the page asked for, with the options that matter here
 globalThis.fetch = async (path, options = {}) => {
   fetches.push({ path, cache: options.cache, signal: Boolean(options.signal) });
-  if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
+  if (path === "boards.json") return { ok: true, json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
   if (stallFirst && path.endsWith("/manifest.json")) {
     stallFirst = false;
     return new Promise((resolve, reject) => {
