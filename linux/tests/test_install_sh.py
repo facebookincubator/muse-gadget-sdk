@@ -2186,7 +2186,8 @@ NOBLE_BLUETOOTHD = "/usr/libexec/bluetooth/bluetoothd"  # Ubuntu 24.04, Debian
 
 def turn_off_bluez_battery_systemd(tmp_path, exe, admin_dropin=None):
     """Run disable_bluez_battery with systemctl cat showing the vendor unit for
-    ``exe``, an admin drop-in holding ``admin_dropin`` if given, and ours."""
+    ``exe``, an admin drop-in holding ``admin_dropin`` if given, and ours; the
+    output ends with whether BlueZ needs a restart (BLUEZ_RESTART)."""
     unit = tmp_path / "bluetooth.service"
     unit.write_text(BLUETOOTH_SERVICE.format(exe=exe))
     admin = tmp_path / "01-admin.conf"
@@ -2207,6 +2208,7 @@ systemctl() {{
 }}
 BLUEZ_DROPIN="{dropin}"
 disable_bluez_battery
+echo "restart=$BLUEZ_RESTART"
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -2216,13 +2218,13 @@ disable_bluez_battery
 def test_systemd_bluez_battery_dropin_follows_the_vendor_unit_across_an_upgrade(tmp_path):
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, JAMMY_BLUETOOTHD)
     assert f"ExecStart=\nExecStart={JAMMY_BLUETOOTHD} --noplugin=battery\n" in dropin.read_text()
-    assert "systemctl restart bluetooth" in out
+    assert out.endswith("systemctl daemon-reload\nrestart=1\n")  # configure_bluez restarts BlueZ, once
     # A release upgrade moves bluetoothd; the installer is run again.
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD)
     assert f"ExecStart=\nExecStart={NOBLE_BLUETOOTHD} --noplugin=battery\n" in dropin.read_text()
-    assert "systemctl daemon-reload\nsystemctl restart bluetooth" in out
+    assert out.endswith("systemctl daemon-reload\nrestart=1\n")
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD)
-    assert "systemctl" not in out  # nothing changed, so BlueZ isn't restarted
+    assert out == "restart=0\n"  # nothing changed, so BlueZ isn't restarted
 
 
 def test_systemd_bluez_battery_merges_with_an_admin_dropin(tmp_path):
@@ -2230,8 +2232,9 @@ def test_systemd_bluez_battery_merges_with_an_admin_dropin(tmp_path):
     sap = f"[Service]\nExecStart=\nExecStart={NOBLE_BLUETOOTHD} --noplugin=sap\n"
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, sap)
     assert f"ExecStart={NOBLE_BLUETOOTHD} --noplugin=sap,battery\n" in dropin.read_text()
+    assert out.endswith("systemctl daemon-reload\nrestart=1\n")
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, sap)
-    assert "systemctl" not in out
+    assert out == "restart=0\n"
 
 
 def test_systemd_bluez_battery_dropin_goes_once_the_admin_turns_it_off(tmp_path):
@@ -2239,7 +2242,79 @@ def test_systemd_bluez_battery_dropin_goes_once_the_admin_turns_it_off(tmp_path)
     own = f"[Service]\nExecStart=\nExecStart={NOBLE_BLUETOOTHD} -P battery\n"
     out, dropin = turn_off_bluez_battery_systemd(tmp_path, NOBLE_BLUETOOTHD, own)
     assert not dropin.exists()  # it would hide the admin's command line from then on
-    assert "systemctl restart bluetooth" in out
+    assert f"Removed {dropin}" in out and "Turned off" not in out  # no word of a file that is gone
+    assert out.endswith("systemctl daemon-reload\nrestart=1\n")
+
+
+STALE_DROPIN = ("# Written by the musegadget installer: never ask phones to bond.\n"
+                f"[Service]\nExecStart=\nExecStart={JAMMY_BLUETOOTHD} --noplugin=battery\n")
+MTU_SET = "[GATT]\nExchangeMTU = 256\n"
+MTU_RESET = "[General]\n"  # main.conf as an upgrade can put it back
+
+
+def run_bluez_steps(tmp_path, family, dropin_text, conf_text, active):
+    """Run enable_bluez, then configure_bluez, as main does, on a systemd host
+    whose vendor unit now starts NOBLE_BLUETOOTHD. The systemctl stand-in starts
+    BlueZ only while the unit as last loaded (daemon-reload) runs that path."""
+    unit = tmp_path / "bluetooth.service"
+    unit.write_text(BLUETOOTH_SERVICE.format(exe=NOBLE_BLUETOOTHD))
+    dropin = tmp_path / "zz-musegadget.conf"
+    if dropin_text is not None:
+        dropin.write_text(dropin_text)
+    conf = tmp_path / "main.conf"
+    conf.write_text(conf_text)
+    script = f"""
+source "{INSTALL_SH}"
+as_root() {{ "$@"; }}
+systemd_running() {{ true; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+DISTRO_FAMILY={family}
+BLUEZ_CONF="{conf}"
+BLUEZ_DROPIN="{dropin}"
+runs() {{
+    {{ cat "{unit}"; if [ -f "{dropin}" ]; then cat "{dropin}"; fi; }} |
+        sed -n 's/^ExecStart=//p' | awk 'NF {{ cmd = $1 }} END {{ print cmd }}'
+}}
+loaded="$(runs)"
+systemctl() {{
+    case "$1" in
+        cat) for f in "{unit}" "{dropin}"; do if [ -f "$f" ]; then printf '# %s\\n' "$f"; cat "$f"; echo; fi; done ;;
+        is-active) {"return 0" if active else "return 3"} ;;
+        daemon-reload) echo "systemctl $*"; loaded="$(runs)" ;;
+        *)
+            echo "systemctl $*"
+            if [ "$1" = enable ] && [ "${{2:-}}" != --now ]; then return 0; fi
+            if [ "$loaded" != "{NOBLE_BLUETOOTHD}" ]; then
+                echo "bluetooth.service: $loaded: status=203/EXEC" >&2
+                return 1
+            fi ;;
+    esac
+}}
+enable_bluez
+configure_bluez
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    return result, dropin
+
+
+@pytest.mark.parametrize("family,dropin_text,conf_text,active,calls", [
+    # An upgrade moved bluetoothd, so BlueZ fails until the drop-in follows. Arch,
+    # Fedora, SUSE and systemd Gentoo start BlueZ in enable_bluez.
+    ("arch", STALE_DROPIN, MTU_SET, False, ["daemon-reload", "enable --now bluetooth.service"]),
+    ("arch", STALE_DROPIN, MTU_RESET, False,
+     ["daemon-reload", "enable --now bluetooth.service", "restart bluetooth"]),
+    ("debian", STALE_DROPIN, MTU_RESET, False, ["daemon-reload", "restart bluetooth"]),
+    # A first install where BlueZ runs: one restart for main.conf and the drop-in.
+    ("arch", None, MTU_RESET, True, ["enable --now bluetooth.service", "daemon-reload", "restart bluetooth"]),
+], ids=["arch-moved", "arch-moved-main-conf-reset", "debian-moved-main-conf-reset", "arch-first-install"])
+def test_systemd_installer_repairs_the_battery_dropin_before_it_starts_bluez(tmp_path, family, dropin_text,
+                                                                             conf_text, active, calls):
+    result, dropin = run_bluez_steps(tmp_path, family, dropin_text, conf_text, active)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"ExecStart={NOBLE_BLUETOOTHD} --noplugin=battery\n" in dropin.read_text()
+    assert [line[len("systemctl "):] for line in result.stdout.splitlines()
+            if line.startswith("systemctl ")] == calls
 
 
 @pytest.mark.parametrize("url,valid", [

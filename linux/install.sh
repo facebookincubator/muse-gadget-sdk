@@ -37,6 +37,9 @@ BLUEZ_DROPIN="/etc/systemd/system/bluetooth.service.d/zz-musegadget.conf"
 BLUEZ_CONFD="/etc/conf.d/bluetooth"
 BLUEZ_DINIT="/etc/dinit.d/bluetoothd"
 BLUEZ_DINIT_SYSTEM="/usr/lib/dinit.d/bluetoothd"
+# Set when bluetoothd runs a configuration the installer has since changed: on
+# systemd, configure_bluez restarts it once, after main.conf and the drop-in.
+BLUEZ_RESTART=0
 RFKILL_DIR="/sys/class/rfkill"
 DOAS_CONF="/etc/doas.conf"
 OPENRC_UNIT="/etc/init.d/musegadget"
@@ -1084,6 +1087,14 @@ enable_bluez() {
     elif { [ "$DISTRO_FAMILY" = arch ] || [ "$DISTRO_FAMILY" = fedora ] || [ "$DISTRO_FAMILY" = suse ] ||
            [ "$DISTRO_FAMILY" = gentoo ]; } && systemd_running; then
         say "Enabling the BlueZ service"
+        # An earlier install's drop-in can still start a bluetoothd that an
+        # upgrade has moved, which fails this start: bring it up to date first.
+        if [ -e "$BLUEZ_DROPIN" ]; then
+            disable_bluez_battery_systemd
+        fi
+        if ! systemctl is-active --quiet bluetooth.service; then
+            BLUEZ_RESTART=0   # this start runs the configuration as it is now
+        fi
         as_root systemctl enable --now bluetooth.service
     fi
 }
@@ -1279,7 +1290,7 @@ EOF
     if [ "$result" = changed ]; then
         say "Set BlueZ ExchangeMTU = 256 (backup: $BLUEZ_CONF.pre-musegadget)"
         if systemd_running; then
-            as_root systemctl restart bluetooth
+            BLUEZ_RESTART=1
         elif openrc_running; then
             as_root rc-service bluetooth restart
         elif dinit_running; then
@@ -1287,6 +1298,12 @@ EOF
         fi
     fi
     disable_bluez_battery
+    # Only once the drop-in is up to date: a restart before it could still
+    # start a bluetoothd that an upgrade has moved, and fail.
+    if [ "$BLUEZ_RESTART" = 1 ]; then
+        as_root systemctl restart bluetooth
+        BLUEZ_RESTART=0
+    fi
 }
 
 # BlueZ's battery plugin reads a connecting phone's battery level. iPhones
@@ -1302,6 +1319,13 @@ disable_bluez_battery() {
         return
     fi
     systemd_running || return 0
+    disable_bluez_battery_systemd
+}
+
+# On systemd, a drop-in replaces bluetoothd's command line with the one the
+# vendor unit and the admin's drop-ins give, plus --noplugin=battery. Sets
+# BLUEZ_RESTART when it changes; it restarts nothing itself.
+disable_bluez_battery_systemd() {
     local unit_text result
     unit_text="$(systemctl cat bluetooth.service 2>/dev/null || true)"
     result="$(as_root python3 -I - "$BLUEZ_DROPIN" "$unit_text" <<'EOF'
@@ -1345,10 +1369,10 @@ if text == old:
     print("unchanged"); sys.exit()
 if text is None:
     os.remove(path)
-else:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(text)
+    print("removed"); sys.exit()
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "w") as f:
+    f.write(text)
 print("changed")
 EOF
 )"
@@ -1356,7 +1380,12 @@ EOF
         changed)
             say "Turned off BlueZ's battery plugin so phones are never asked to bond ($BLUEZ_DROPIN)"
             as_root systemctl daemon-reload
-            as_root systemctl restart bluetooth
+            BLUEZ_RESTART=1
+            ;;
+        removed)
+            say "Removed $BLUEZ_DROPIN: bluetooth.service already turns off BlueZ's battery plugin"
+            as_root systemctl daemon-reload
+            BLUEZ_RESTART=1
             ;;
         skipped) say "Left BlueZ plugins as they are: could not read bluetooth.service's command line." ;;
     esac
