@@ -639,6 +639,7 @@ _WRAPPERS = {
     "setpriv": _table("--reuid --regid --groups --inh-caps --ambient-caps --bounding-set --securebits --pdeathsig "
                       "--selinux-label --apparmor-profile",
                       "--nnp --no-new-privs --keep-groups --clear-groups --init-groups --reset-env -d --dump"),
+    "systemd-inhibit": _table("--what --who --why --mode", "--no-pager --no-legend"),
     "systemd-run": _table("-u --unit -p --property --description --slice -E --setenv --uid --gid --nice -M --machine "
                           "-H --host --working-directory --service-type --on-active --on-boot --on-startup "
                           "--on-unit-active --on-unit-inactive --on-calendar --timer-property --path-property "
@@ -712,7 +713,9 @@ def _spelled(command: str) -> str:
             quote = "" if ch == "'" else quote
             out.append(_INERT if ch == "`" else ch + _INERT if command.startswith(("$(", "<(", ">("), i) else ch)
         elif ch == "\\" and i + 1 < len(command):
-            if command.startswith("$(", i + 1):
+            if tick:
+                out.append(command[i:i + 2])   # inside `...`, read again as its own script
+            elif command.startswith("$(", i + 1):
                 out.append("\\$" + _INERT)   # an escaped substitution is text, as in single quotes
             elif command[i + 1] == "`":
                 out.append(_INERT)
@@ -790,20 +793,20 @@ _PROCESS_FILE = "/dev/fd/63"   # the word a process substitution is in its comma
 
 def _segmentize(tokens: list) -> tuple:
     """Split tokens into sub-command word lists, redirections (each with
-    the index of its sub-command), and for each sub-command its pipeline,
-    its place in it, and the substitution it is in. Sub-commands that feed
-    one another (by ``|``, a newline after one included, a group or compound
-    command in a pipeline, or a substitution: ``$(...)`` and ``<(...)`` feed
-    the command they are in, ``>(...)`` reads from it) share a pipeline
-    number, and a feeding one has a lower place than the one it feeds. A
-    command's words go on after a substitution in them (``echo $(date) x``
-    is one command); a process substitution is a file name in them
-    (_PROCESS_FILE). Operators are consumed, not kept as words."""
+    the index of its sub-command), and where each sub-command's output goes:
+    the pipes, each from a span of sub-commands to the span reading it (a
+    group or compound command in a pipeline is one span; a newline after
+    ``|`` goes on), and for each sub-command in a substitution, the command
+    it is in (``$(...)`` and ``<(...)`` feed it, ``>(...)`` reads from it,
+    ``< <(...)`` is its input). A command's words go on after a
+    substitution in them (``echo $(date) x`` is one command); a process
+    substitution is a file name in them (_PROCESS_FILE), but as a
+    redirection's. Operators are consumed, not kept as words."""
     tokens = _operators(tokens)
     segments: list = []
     redirs: list = []
     current: list = []
-    parent: list = []      # union-find over sub-commands
+    pipes: list = []       # ((first, last) writing, (first, last) reading)
     feeds: list = []       # per sub-command in a substitution: (its command, kind "$"/"<"/">", word there, order)
     pending: list = []     # substitutions closed in the words being read: (their sub-commands, kind, word)
     # Open groups: [kind, first sub-command, pipe before it, words and pending before it, spelling, word, the
@@ -812,19 +815,9 @@ def _segmentize(tokens: list) -> tuple:
     inside: list = []      # the open substitutions, innermost last
     state = {"left": None, "last": None, "closing": False}
 
-    def find(k):
-        while parent[k] != k:
-            parent[k] = parent[parent[k]]
-            k = parent[k]
-        return k
-
-    def join(span, other):
-        for k in list(range(span[0], span[1] + 1)) + list(range(other[0], other[1] + 1)):
-            parent[find(k)] = find(other[0])
-
     def finished(span):
         if state["left"] is not None and span[0] <= span[1]:
-            join(state["left"], span)
+            pipes.append((state["left"], span))
         state["left"] = None
         state["last"] = span
 
@@ -833,15 +826,13 @@ def _segmentize(tokens: list) -> tuple:
         if not current:
             return
         segments.append(current)
-        parent.append(len(parent))
         feeds.append(None)
         index = len(segments) - 1
         if inside:
             inside[-1][6].append(index)
         for direct, kind, word in pending:   # the substitutions in its words, now it has an index
-            for order, k in enumerate(direct):
-                feeds[k] = (index, kind, word, order)
-                parent[find(k)] = find(index)   # (deeper ones are joined with theirs already)
+            for k in direct:
+                feeds[k] = (index, kind, word)
         current, pending = [], []
         if state["closing"] and groups and groups[-1][0] in _OPENERS:
             state["closing"] = False
@@ -854,10 +845,14 @@ def _segmentize(tokens: list) -> tuple:
 
     i = 0
     previous = None
+    redirected = ""   # "<" or ">" before a process substitution: its command's input or output
     while i < len(tokens):
         tok = tokens[i]
         substitutes = tok in ("<(", ">(") or (tok == "(" and bool(current) and current[-1].endswith("$"))
         spelling = tok[0] if tok in ("<(", ">(") else "$"
+        if spelling == "<" and redirected == "<":
+            spelling = "i"   # its command's input, not a file among its words
+        redirected = ""
         if tok in ("<(", ">("):
             tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
@@ -870,7 +865,7 @@ def _segmentize(tokens: list) -> tuple:
                 continue
             tok = "|" if "|" in tok else ";"
         if tok == "(" and substitutes:   # the command's words wait for it
-            words = current + ([] if spelling == "$" else [_PROCESS_FILE])
+            words = current + ([_PROCESS_FILE] if spelling == "<" else [])
             groups.append(["$", len(segments), state["left"], (words, pending), spelling, len(words) - 1, []])
             inside.append(groups[-1])
             current, pending = [], []
@@ -906,7 +901,7 @@ def _segmentize(tokens: list) -> tuple:
             continue
         if tok in _REDIRECTIONS:
             if tokens[i + 1:i + 2] in (["<("], [">("]):
-                previous = tok   # from or to a process substitution: read as one
+                previous = redirected = tok   # from or to a process substitution: read as one
                 i += 1
                 continue
             redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
@@ -931,17 +926,7 @@ def _segmentize(tokens: list) -> tuple:
         if group[6]:
             pending = pending + [(group[6], group[4], group[5])]
     close()
-    # Places: a substitution's sub-commands just before (after, for >(...)) their command, in their order.
-    places: list = [None] * len(segments)
-    for k in range(len(segments) - 1, -1, -1):   # a command closes after the substitutions in it
-        if feeds[k] is None:
-            places[k] = (k,)
-        elif len(places[feeds[k][0]]) > _MAX_NESTING * 2:
-            places[k] = places[feeds[k][0]]   # deeper: beside its command, feeding nothing it runs
-        else:
-            into, kind, _, order = feeds[k]
-            places[k] = places[into][:-1] + (places[into][-1] + (0.5 if kind == ">" else -0.5), order)
-    return segments, redirs, [(find(k), places[k], feeds[k]) for k in range(len(segments))]
+    return segments, redirs, (pipes, feeds)
 
 
 def _substitutions(word: str) -> list:
@@ -1236,6 +1221,29 @@ def _code_words(name: str, args: list) -> tuple:
     if at is None:
         return set(), set()
     return ({at}, set()) if source == "inline" else (set(), {at})
+
+
+def _reached(index: int, pipes: list, feeds: list) -> list:
+    """Where sub-command ``index``'s output goes, directly or on: each
+    ``(sub-command, how)``, ``how`` None for its input (a pipe, a process
+    substitution it reads), else ``(kind, word)`` for a substitution in its
+    words (_segmentize). Bounded by the decision's work."""
+    found, seen, todo = [], set(), [index]
+    while todo and _spend():
+        k = todo.pop()
+        nexts = [(t, None) for (first, last), (start, end) in pipes if first <= k <= last
+                 for t in range(start, end + 1)]
+        if feeds[k] is not None and feeds[k][1] != ">":   # into the command it is in
+            into, kind, word = feeds[k]
+            nexts.append((into, None if kind == "i" else (kind, word)))
+        nexts += [(t, None) for t, feed in enumerate(feeds)
+                  if feed is not None and feed[0] == k and feed[1] == ">"]   # a >(...) in its words reads it
+        for target, how in nexts:
+            if (target, how) not in seen:
+                seen.add((target, how))
+                found.append((target, how))
+                todo.append(target)
+    return found
 
 
 def _feeds_code(words: list, kind: str, depth: int) -> bool:
@@ -1563,30 +1571,28 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         for name in _SUDO:
             if name in named:
                 return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
-    # A download reaching where a command takes code: from earlier in a
-    # pipeline, or through a substitution in that place of its words.
-    pipelines: dict = {}
+    # A download reaching where a command takes code: its input (by a pipe,
+    # or a process substitution it reads or writes), or a substitution in
+    # that place of its words.
+    pipes, feeds = links
     redirected = {index for op, target, index in redirs if op in ("<", "<<", "<<<", "<>")}   # its input a file
-    for index, (seg, (group, place, feed)) in enumerate(zip(segments, links)):
-        pipelines.setdefault(group, []).append((index, place, feed, seg))
-    for members in pipelines.values():
-        taking, fetching = [], []
-        for index, place, feed, seg in members:
-            raw = [run for run in _runs(seg, depth)[0] if run]
-            own = [[os.path.basename(run[0])] + run[1:] for run in raw]
-            if index not in redirected and any(_takes_code(run, depth) for run in own):
-                taking.append((index, place))
-            for run, named in zip(own, raw):   # a quoted substitution in a word it runs as code, or as the command
-                words = [named[0]] + [run[1 + k] for k in sorted(_code_words(run[0], run[1:])[0]) if k < len(run) - 1]
-                if any(("$(" in w or "`" in w) and _downloads(w, depth) for w in words):
-                    return RuleDecision(BLOCK, "running a remote download as code is blocked")
-            if any(run[0] in _DOWNLOADERS for run in _commands(seg, depth)):
-                fetching.append((place, feed))
-        for place, feed in fetching:
-            into = feed[0] if feed else None
-            if any(place < later and index != into for index, later in taking):
+    for index, seg in enumerate(segments):
+        raw = [run for run in _runs(seg, depth)[0] if run]
+        for run in raw:   # a quoted substitution in a word it runs as code, or as the command
+            base = os.path.basename(run[0])
+            words = [run[0]] + [run[1 + k] for k in sorted(_code_words(base, run[1:])[0]) if k < len(run) - 1]
+            if any(("$(" in w or "`" in w) and _downloads(w, depth) for w in words):
                 return RuleDecision(BLOCK, "running a remote download as code is blocked")
-            if feed and feed[1] != ">" and _feeds_code(segments[into][:feed[2] + 1], feed[1], depth):
+    for index, seg in enumerate(segments):
+        if not any(run[0] in _DOWNLOADERS for run in _commands(seg, depth)):
+            continue
+        for target, how in _reached(index, pipes, feeds):
+            if how is None:   # its input
+                if target not in redirected and any(
+                        _takes_code([os.path.basename(run[0])] + run[1:], depth)
+                        for run in _runs(segments[target], depth)[0] if run):
+                    return RuleDecision(BLOCK, "running a remote download as code is blocked")
+            elif _feeds_code(segments[target][:how[1] + 1], how[0], depth):
                 return RuleDecision(BLOCK, "running a remote download as code is blocked")
     for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
@@ -1602,12 +1608,13 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
             if decision is not None and decision.action == BLOCK:
                 return decision
         if op in _WRITE_REDIRECTIONS:
-            # The shell opens it through a link at its end, as a write by name doesn't.
-            joined = policy.joined(target, cwd)
-            for path in (joined, _walk(joined)[0]):
-                refused = _refused_write(policy, path, target, "redirection writes to") if path else None
-                if refused is not None:
-                    return refused
+            # The shell opens it through a link at its end, as a write by name doesn't; each brace alternative.
+            for name in dict.fromkeys([target] + _braces(target)):
+                joined = policy.joined(name, cwd)
+                for path in (joined, _walk(joined)[0]):
+                    refused = _refused_write(policy, path, target, "redirection writes to") if path else None
+                    if refused is not None:
+                        return refused
     found = None
     for seg in segments:
         decision = _segment_rules(policy, seg, cwd, depth)
@@ -1698,13 +1705,13 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
     a place code runs from, a system or a sensitive path, by where it leads
     too, or a directory above one (what lands in it by name can be one);
     or whose last name would be one in the working directory (a download
-    there keeps its name); or one of _SUDO, by name or absolute path. A relative word without a working directory the
+    there keeps its name); or one of _SUDO or _POWER, by name or absolute path. A relative word without a working directory the
     guard can follow counts."""
     seen = set()
     for word in words:
         if word.startswith("-") and not word.startswith("--") and len(word) > _MAX_CLUSTER:
             return word   # too long to read every value it may carry
-        if os.path.basename(word) in _SUDO and (word.startswith("/") or "/" not in word):
+        if os.path.basename(word) in _SUDO + _POWER and (word.startswith("/") or "/" not in word):
             return word   # a program it may run
         for candidate in _candidates(word):
             if candidate in seen:
@@ -1907,7 +1914,7 @@ def _runs_later(policy: Policy, entry: str) -> str:
             first = os.path.relpath(entry, directory).split("/")[0]
             if "/" not in os.path.relpath(entry, directory) or first in _VENV_DIRS:
                 return "is part of a Python virtual environment"
-            return ""   # a project that is also the environment's root
+            # (a project that is also an environment's root: its other files are its own; an outer one's still count)
         parent = os.path.dirname(directory)
         if parent == directory:
             break

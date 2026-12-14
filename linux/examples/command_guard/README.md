@@ -183,9 +183,9 @@ in `policy.json` can only narrow the table of literal commands, never extend
 it; to let more through, build a genuine approval channel on top of the
 `Decision` the guard returns. `default_shell_action: allow` allows a literal
 command line no rule recognises, unless it runs another command or one of
-its words names a place code runs from, a system or a sensitive path, or a
-directory above one (the guard doesn't know what it does with them): those
-stay `confirm`. This choice — document the current equivalence rather than
+its words names a place code runs from, a system or a sensitive path, a
+directory above one, or a privilege or power command (`pkexec`, `reboot`)
+(the guard doesn't know what it does with them): those stay `confirm`. This choice — document the current equivalence rather than
 fake an approval step — is also noted in `service.py`.
 
 Over-blocking is treated as the worst failure: a guard that interrupts
