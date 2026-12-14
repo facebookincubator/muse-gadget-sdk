@@ -135,10 +135,11 @@ static void off_fn(struct k_work *w)
 		k_work_reschedule_for_queue(mg_app_wq(), &off_work, K_MSEC(100));
 	} else if (err) {
 		/* Staying on: the button's events (gpio-keys interrupts on both
-		 * edges) and the LED as before, the reach check counts again, and
-		 * a later power off can try again. */
+		 * edges), the LED and advertising as before, the reach check
+		 * counts again, and a later power off can try again. */
 		(void)gpio_pin_interrupt_configure_dt(&sw, GPIO_INT_EDGE_BOTH);
 		mg_led_resume();
+		mg_ble_release_hold();
 		mg_health_reach_exempt(false);
 		off_pending = false;
 	}
@@ -218,7 +219,12 @@ void mg_app_power_off(const char *why)
 	mg_health_reach_exempt(true); /* on its way to System OFF: not a loss */
 	mg_audio_stop();
 	mg_led_shutdown();
-	mg_transport_disconnect();
+	/* Advertising stops before the link goes, as for the SMP reset: once
+	 * the stack frees the connection, advertising would start again (fast,
+	 * from the link's loss), and a central that reconnects when its link
+	 * drops (an app's retry, Android's autoConnect) would connect to a
+	 * gadget about to go dark, its key's release awaited included. */
+	mg_ble_hold_for_reset();
 	k_work_init_delayable(&off_work, off_fn);
 	/* Time for the disconnect to reach the phone. */
 	k_work_reschedule_for_queue(mg_app_wq(), &off_work, K_MSEC(300));

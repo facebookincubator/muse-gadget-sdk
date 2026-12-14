@@ -1671,6 +1671,14 @@ void mg_ble_hold_for_reset(void)
 	mg_transport_disconnect();
 }
 
+void mg_ble_release_hold(void)
+{
+	k_mutex_lock(&adv_lock, K_FOREVER);
+	adv_held = false;
+	k_mutex_unlock(&adv_lock);
+	mg_ble_refresh_advertising();
+}
+
 static void reach_test_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
