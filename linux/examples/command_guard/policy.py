@@ -41,6 +41,7 @@ command would see.
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import fnmatch
 import json
@@ -113,19 +114,23 @@ _UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
 # shells and logins run when they start, systemd's and the desktop's
 # autostart, the commands on its PATH and the keys that let a login in. A
 # command may read these but never write them, whatever policy.json says
-# (Policy.loads_code); Python's site directories count wherever they are.
-# Any other hidden file or directory of the home, at any depth (a project's
-# .git), is confirmed (Policy.in_hidden).
+# (Policy.loads_code). By name, wherever they are: Python's site
+# directories and the modules it imports at start from any directory on its
+# path (the home is the default working directory), desktop launchers, and
+# any bin directory of the home. Any other hidden file or directory of the
+# home, at any depth (a project's .git), is confirmed (Policy.in_hidden).
 CODE_PATHS = (
     "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
     "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout",
     "~/.xinitrc", "~/.xsession", "~/.xsessionrc", "~/.xprofile", "~/.pam_environment",
-    "~/.config/systemd/", "~/.local/share/systemd/", "~/.config/environment.d/", "~/.config/autostart/",
-    "~/.config/lxsession/",
-    "~/.config/labwc/", "~/.config/wayfire.ini", "~/.config/fish/",
-    "~/.local/bin/", "~/bin/", "~/.ssh/",
+    "~/.ssh/",
 )
+# The same, under the XDG base directories: ~/.config and ~/.local/share,
+# and wherever the service's environment moves them (configured_code_paths).
+XDG_CONFIG_CODE = ("systemd/", "environment.d/", "autostart/", "lxsession/", "labwc/", "wayfire.ini", "fish/")
+XDG_DATA_CODE = ("systemd/",)
 _SITE_DIRS = ("site-packages", "dist-packages")   # .pth files, usercustomize, sitecustomize
+_CODE_NAMES = ("sitecustomize.py", "usercustomize.py", "sitecustomize", "usercustomize")
 
 
 def worse(a: str, b: str) -> str:
@@ -141,9 +146,13 @@ class RuleDecision:
 
 DEFAULT_POLICY = {
     "block_sudo": True,
-    # Paths a gadget command may never read or write. "~" is expanded
-    # against the account's home directory.
-    "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow"],
+    # Paths a gadget command may never read or write: the gadget's own
+    # state, SSH keys and the credentials other tools keep in the home. "~"
+    # is expanded against the account's home directory.
+    "sensitive_paths": ["/var/lib/musegadget/", "/var/lib/musegadget-guard/", "~/.ssh/", "/etc/shadow",
+                        "~/.git-credentials", "~/.config/git/credentials", "~/.netrc", "~/.pgpass",
+                        "~/.aws/", "~/.config/gh/", "~/.docker/config.json", "~/.gnupg/",
+                        "~/.config/gcloud/", "~/.kube/"],
     # Prefixes a gadget command may never write to.
     "system_write_paths": ["/etc/", "/opt/musegadget/", "/usr/"],
     # The literal commands (LITERAL_COMMANDS) the allow rule may allow. A
@@ -240,12 +249,29 @@ class Policy:
 
     def loads_code(self, entry: str) -> bool:
         """Whether a write to ``entry`` changes code the account or the
-        gadget runs later: CODE_PATHS, ``code_paths`` or a Python site
-        directory, by its names or where its directory leads."""
+        gadget runs later: CODE_PATHS, ``code_paths``, or a name that loads
+        code wherever it is (CODE_PATHS' comment), by its names or where its
+        directory leads."""
         forms = _forms(entry, follow_last=False)
-        if any(name in _SITE_DIRS for form in forms for name in form.split("/")):
+        if any(name in _SITE_DIRS or name in _CODE_NAMES or name.endswith(".desktop")
+               for form in forms for name in form.split("/")):
             return True
-        return _under(forms, _prefix_forms([self.joined(p) for p in CODE_PATHS] + list(self.code_paths)))
+        homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
+        if any(form.startswith(home) and "bin" in form[len(home):].split("/") for form in forms for home in homes):
+            return True
+        return _under(forms, _prefix_forms(self._code_prefixes()))
+
+    def _code_prefixes(self) -> list:
+        return ([self.joined(p) for p in CODE_PATHS]
+                + [self.joined(f"~/.config/{p}") for p in XDG_CONFIG_CODE]
+                + [self.joined(f"~/.local/share/{p}") for p in XDG_DATA_CODE] + list(self.code_paths))
+
+    def holds_protected(self, path: str) -> bool:
+        """Whether ``path`` is a directory above a protected path (a place
+        code runs from, a system or a sensitive path): what lands in it by
+        name can be one."""
+        prefixes = _prefix_forms(self._code_prefixes() + list(self.system_write_paths) + list(self.sensitive_paths))
+        return any(prefix.startswith(form.rstrip("/") + "/") for form in _forms(path) for prefix in prefixes)
 
     def in_hidden(self, entry: str) -> bool:
         """Whether ``entry`` is a hidden file of the home or in a hidden
@@ -278,6 +304,22 @@ def _absolute(path: str) -> str:
     """``path`` made absolute without normalising it (``os.path.abspath``
     would drop the ".." after a link before the link is followed)."""
     return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+
+
+def configured_code_paths(home: str, environ) -> list:
+    """The places code runs from that an environment moves: its
+    PYTHONSTARTUP (relative to the home, where sessions start) and the
+    XDG_CONFIG_CODE and XDG_DATA_CODE entries under its XDG_CONFIG_HOME and
+    XDG_DATA_HOME (which only count when absolute)."""
+    found = []
+    startup = environ.get("PYTHONSTARTUP") or ""
+    if startup:
+        found.append(os.path.join(home, startup))
+    for variable, names in (("XDG_CONFIG_HOME", XDG_CONFIG_CODE), ("XDG_DATA_HOME", XDG_DATA_CODE)):
+        root = environ.get(variable) or ""
+        if root.startswith("/"):
+            found += [os.path.join(root, name) for name in names]
+    return found
 
 
 # -- following paths -------------------------------------------------------------
@@ -390,12 +432,24 @@ def _forms(path: str, follow_last: bool = True) -> tuple:
     return tuple(forms)
 
 
+# The configured paths' forms, followed once per decision (evaluate): one
+# check sees one file system, and a long command doesn't follow them again
+# for each of its words.
+_FOLLOWED: contextvars.ContextVar = contextvars.ContextVar("command_guard_followed", default=None)
+
+
 def _prefix_forms(prefixes: list) -> set:
     """Each configured path by its names, and followed through its links now
     (a protected directory that becomes a link later stays protected)."""
+    followed = _FOLLOWED.get()
+    key = tuple(prefixes)
+    if followed is not None and key in followed:
+        return followed[key]
     forms = set()
     for prefix in prefixes:
         forms.update(_forms(prefix))
+    if followed is not None:
+        followed[key] = forms
     return forms
 
 
@@ -437,52 +491,118 @@ _SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n"}
 _REDIRECTIONS = {">", ">>", "<", "<<", ">&", "&>", "<<<"}
 _WRITE_REDIRECTIONS = {">", ">>", ">&", "&>"}
 
-_POWER = ("shutdown", "reboot", "poweroff", "halt")
+_POWER = ("shutdown", "reboot", "poweroff", "halt", "kexec", "telinit")
+# Commands that power off or restart the machine with one of these verbs (loginctl reboot, init 0).
+_POWER_WORDS = {"loginctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
+                "systemctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
+                "init": ("0", "6")}
+_SUDO = ("sudo", "doas", "pkexec", "run0")   # run a command as another account
 # find actions that run, delete or write rather than only list.
 _FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir", "-delete",
                  "-fprint", "-fprint0", "-fprintf", "-fls")
-_SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish")
+_SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "mksh", "yash", "csh", "tcsh", "rbash")
+# Interpreters, which run code from their input as a shell does, or inline
+# after one of these options (Python's may be clustered: -Ic).
+_INTERPRETERS = {"python": ("-c",), "perl": ("-e", "-E"), "ruby": ("-e",), "lua": ("-e",), "php": ("-r",),
+                 "node": ("-e", "-p", "--eval", "--print"), "nodejs": ("-e", "-p", "--eval", "--print")}
+_PYTHON = re.compile(r"python[0-9.]*")
 _DOWNLOADERS = ("curl", "wget", "fetch")
 _PKG_MANAGERS = ("apt", "apt-get", "dnf", "yum", "pacman", "pip", "pip3",
                  "npm", "pnpm", "yarn", "brew", "snap", "gem", "cargo")
 
 # What can come before the command a sub-command runs (_runs): assignments,
 # the shell's reserved words, and commands that run the rest of their words
-# as a command, each with its options that take the next word as their value
-# and the operands it takes before that command (a duration, a mask, ...).
+# as a command, each with its options that take the next word as their
+# value, its options that take none, and the operands it takes before that
+# command (a duration, a mask, a directory, a host, ...).
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=.*", re.S)
 _RESERVED = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"})
+
+
+def _table(valued: str = "", flags: str = "", operands: int = 0) -> tuple:
+    return frozenset(valued.split()), frozenset(flags.split()), operands
+
+
 _WRAPPERS = {
-    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"}, 0),
-    "nice": ({"-n", "--adjustment"}, 0),
-    "nohup": ((), 0),
-    "command": ((), 0),
-    "builtin": ((), 0),
-    "exec": ({"-a"}, 0),
-    "time": ({"-f", "--format", "-o", "--output"}, 0),
-    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
-    "stdbuf": ({"-i", "--input", "-o", "--output", "-e", "--error"}, 0),
-    "setsid": ((), 0),
-    "ionice": ({"-c", "--class", "-n", "--classdata"}, 0),
-    "chrt": ((), 1),
-    "taskset": ((), 1),
-    "flock": ({"-w", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"}, 1),
-    "xargs": ({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n", "--max-args",
-               "-P", "--max-procs", "-s", "--max-chars"}, 0),
-    "doas": ({"-u", "-C"}, 0),
-    "busybox": ((), 0),
-    "unbuffer": ((), 0),
-    "watch": ({"-n", "--interval", "-q", "--equexit"}, 0),   # runs the rest as a script
+    "env": _table("-u --unset -C --chdir -S --split-string -a --argv0", "-i -0 -v --ignore-environment --null --debug"),
+    "nice": _table("-n --adjustment"),
+    "nohup": _table(),
+    "command": _table("", "-p -v -V"),
+    "builtin": _table(),
+    "exec": _table("-a", "-c -l"),
+    "time": _table("-f --format -o --output", "-a --append -p --portability -q --quiet -v --verbose"),
+    "timeout": _table("-s --signal -k --kill-after", "--foreground --preserve-status -v --verbose", 1),
+    "stdbuf": _table("-i --input -o --output -e --error"),
+    "setsid": _table("", "-c --ctty -f --fork -w --wait"),
+    "ionice": _table("-c --class -n --classdata", "-t --ignore"),
+    "chrt": _table("-T --sched-runtime -P --sched-period -D --sched-deadline",
+                   "-a --all-tasks -b --batch -d --deadline -e --ext -f --fifo -i --idle -o --other -r --rr "
+                   "-R --reset-on-fork -m --max -p --pid -v --verbose", 1),
+    "taskset": _table("", "-a --all-tasks -c --cpu-list -p --pid", 1),
+    "flock": _table("-w --timeout -E --conflict-exit-code -c --command",
+                    "-s --shared -e -x --exclusive -n --nb --nonblock -o --close -F --no-fork -u --unlock "
+                    "--verbose", 1),
+    # -e, -i and -l take a value only attached to them.
+    "xargs": _table("-a --arg-file -d --delimiter -E -I -L --max-lines -n --max-args -P --max-procs -s --max-chars "
+                    "--process-slot-var",
+                    "-0 --null -r --no-run-if-empty -t --verbose -p --interactive -x --exit -o --open-tty "
+                    "-e --eof -i --replace -l"),
+    "doas": _table("-u -C", "-n -s -L"),
+    "busybox": _table(),
+    "unbuffer": _table("", "-p"),
+    "watch": _table("-n --interval -q --equexit",
+                    "-b --beep -c --color -d --differences -e --errexit -g --chgexit -t --no-title -x --exec "
+                    "-p --precise -w --no-wrap"),   # runs the rest as a script
+    "pkexec": _table("--user", "--keep-cwd --disable-internal-agent"),
+    "run0": _table("-u --user -g --group -D --chdir --setenv --unit --property --description --slice --nice "
+                   "--machine", "--no-ask-password"),
+    "strace": _table("-e -o -p -s -u -E -a -b -I -O -S -P -X -U --output --attach --user --env --string-limit "
+                     "--trace --signal --columns --summary-columns",
+                     "-f -c -C -d -D -h -i -k -n -q -r -t -T -v -V -w -x -y -z -Z -A --follow-forks "
+                     "--summary-only --summary --quiet --relative-timestamps --syscall-times --verbose"),
+    "ltrace": _table("-e -o -p -s -u -a -n -A -D -F -l -x --output --library --align --indent",
+                     "-b -c -C -f -h -i -L -r -S -t -T -V -w --demangle"),
+    "chroot": _table("--userspec --groups", "--skip-chdir", 1),
+    "unshare": _table("-S --setuid -G --setgid -R --root -w --wd --propagation --setgroups --map-user --map-group "
+                      "--map-users --map-groups",
+                      "-m -u -i -n -p -U -C -T -f --fork -r --map-root-user -c --map-current-user --mount-proc "
+                      "--kill-child --keep-caps --mount --uts --ipc --net --pid --user --cgroup --time"),
+    "nsenter": _table("-t --target -S --setuid -G --setgid",
+                      "-a --all -m -u -i -n -p -U -C -T -r --root -w --wd -F --no-fork -Z --follow-context "
+                      "--preserve-credentials --mount --uts --ipc --net --pid --user --cgroup --time"),
+    "setpriv": _table("--reuid --regid --groups --inh-caps --ambient-caps --bounding-set --securebits --pdeathsig "
+                      "--selinux-label --apparmor-profile",
+                      "--nnp --no-new-privs --keep-groups --clear-groups --init-groups --reset-env -d --dump"),
+    "systemd-run": _table("-u --unit -p --property --description --slice -E --setenv --uid --gid --nice -M --machine "
+                          "-H --host --working-directory --service-type --on-active --on-boot --on-startup "
+                          "--on-unit-active --on-unit-inactive --on-calendar --timer-property --path-property "
+                          "--socket-property",
+                          "--user --system --scope -r --remain-after-exit --send-sighup -t --pty -P --pipe -G "
+                          "--collect -q --quiet --wait -S --shell --no-ask-password --no-block -d --same-dir"),
+    "setarch": _table("", "-v --verbose -3 --3gb -B --32bit -F --fdpic-funcptrs -I --short-inode -L "
+                          "--addr-compat-layout -R --addr-no-randomize -S --whole-seconds -T --sticky-timeouts "
+                          "-X --read-implies-exec -Z --mmap-page-zero --uname-2.6"),   # after its architecture
+    "runcon": _table("-u --user -r --role -t --type -l --range", "-c --compute", 1),   # a context only without options
+    "dbus-run-session": _table("--config-file --dbus-daemon"),
+    "firejail": _table(),
+    "fakeroot": _table("-l --lib --faked -s -i -b", "-u --unknown-is-real"),
+    "valgrind": _table(),
+    "script": _table("-c --command -E --echo -I --log-in -O --log-out -B --log-io -T --log-timing -m "
+                     "--logging-format -o --output-limit",
+                     "-a --append -e --return -f --flush -q --quiet -t --timing"),   # its operand is a file
+    "sg": _table("", "", 1),          # a group, then a command it hands sh -c
+    "ssh": _table("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w",
+                  "-4 -6 -A -a -C -f -G -g -K -k -M -N -n -q -s -T -t -V -v -X -x -Y -y", 1),   # a host's shell
 }
 # Options whose value is a script a shell runs, and env's whose value is split into the words of its command.
-_SCRIPT_OPTIONS = {("flock", "-c"), ("flock", "--command"),
+_SCRIPT_OPTIONS = {("flock", "-c"), ("flock", "--command"), ("script", "-c"), ("script", "--command"),
                    ("su", "-c"), ("su", "--command"), ("runuser", "-c"), ("runuser", "--command")}
 _SPLIT_OPTIONS = {("env", "-S"), ("env", "--split-string")}
 _SU_VALUED = {"-c", "--command", "-s", "--shell", "-g", "--group", "-G", "--supp-group",
               "-w", "--whitelist-environment"}
-_SHELL_VALUED = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 _FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
 _MAX_NESTING = 8
+_MAX_READINGS = 16
 _TOO_DEEP = object()   # a nested command past _MAX_NESTING, in place of its script
 
 
@@ -503,8 +623,10 @@ def _is_operator(token: str) -> bool:
 
 
 def _segmentize(tokens: list) -> tuple:
-    """Split tokens into sub-command word lists, redirections, and whether a
-    pipe is present. Operators are consumed, not kept as words."""
+    """Split tokens into sub-command word lists, redirections (each with
+    the index of its sub-command), and whether a pipe is present. Operators
+    are consumed, not kept as words; a process substitution (``<(``,
+    ``>(``) opens a sub-command of its own."""
     segments: list = []
     redirs: list = []
     current: list = []
@@ -512,12 +634,14 @@ def _segmentize(tokens: list) -> tuple:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
+        if tok in ("<(", ">("):
+            tok = "("
         if tok not in _SEPARATORS and tok not in _REDIRECTIONS and _is_operator(tok):
             # An operator spelling not listed above (">|", "&>>", "<>", "|&",
             # ";;" ...): a redirection if it has < or >, else a separator.
             if "<" in tok or ">" in tok:
                 redirs.append((">" if ">" in tok else "<",
-                               tokens[i + 1] if i + 1 < len(tokens) else ""))
+                               tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
                 i += 2
                 continue
             tok = "|" if "|" in tok else ";"
@@ -530,7 +654,7 @@ def _segmentize(tokens: list) -> tuple:
             i += 1
             continue
         if tok in _REDIRECTIONS:
-            redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else ""))
+            redirs.append((tok, tokens[i + 1] if i + 1 < len(tokens) else "", len(segments)))
             i += 2
             continue
         current.append(tok)
@@ -540,54 +664,128 @@ def _segmentize(tokens: list) -> tuple:
     return segments, redirs, pipe
 
 
+def _substitutions(word: str) -> list:
+    """What the substitutions in one word run (``$(...)``, backticks,
+    ``<(...)``, ``>(...)``), even inside an assignment or quotes: each a
+    script of its own."""
+    bodies, i = [], 0
+    while i < len(word):
+        if word.startswith(("$(", "<(", ">("), i) and not word.startswith("$((", i):
+            depth, j = 0, i + 1
+            while j < len(word):
+                depth += {"(": 1, ")": -1}.get(word[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            bodies.append(word[i + 2:j])
+            i = j + 1
+        elif word[i] == "`":
+            j = word.find("`", i + 1)
+            j = len(word) if j < 0 else j
+            bodies.append(word[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return bodies
+
+
 def _runs(words: list, depth: int = 0) -> tuple:
     """What one sub-command runs, by one resolver for every rule: the word
     lists of the commands it runs (its own first, past what comes before it;
     then what find -exec runs) and the scripts it hands a shell (sh -c,
-    eval, env -S, ...). Its own list is empty when it runs nothing."""
+    eval, env -S, ...). Its own list is empty when it runs nothing. Where an
+    option of a command before it may or may not take a value (one its table
+    doesn't know), each reading counts."""
     runs: list = []
     scripts: list = []
-    wrapper = None
-    i = 0
-    while i < len(words):
-        base = os.path.basename(words[i])
-        if words[i] in _RESERVED or _ASSIGNMENT.fullmatch(words[i]):
+    todo = [(list(words), 0, None)]   # each reading: its words, where it is, the command before it
+    readings = 0
+    while todo:
+        words, i, wrapper = todo.pop(0)
+        while i < len(words) and (words[i] in _RESERVED or _ASSIGNMENT.fullmatch(words[i])):
             i += 1
+        base = os.path.basename(words[i]) if i < len(words) else ""
+        if base in _WRAPPERS:
+            nexts, found = _wrapped(base, words, i + 1)
+            scripts.extend(found)
+            readings += len(nexts)
+            if readings > _MAX_READINGS:
+                scripts.append(_TOO_DEEP)
+                nexts = nexts[:1]
+            todo.extend((w, j, base) for w, j in nexts)
             continue
-        if base not in _WRAPPERS:
-            break
-        wrapper = base
-        valued, operands = _WRAPPERS[base]
-        i += 1
-        while i < len(words) and words[i].startswith("-") and (len(words[i]) > 1 or base == "env"):
-            if words[i] in ("--", "-"):   # env's "-" is -i
-                i += 1
-                if words[i - 1] == "--":
-                    break
-                continue
-            options, i = _options(words, i, valued)
-            for option, value in options:
-                if (base, option) in _SCRIPT_OPTIONS:
-                    scripts.append(value)
-                if (base, option) in _SPLIT_OPTIONS:
-                    try:
-                        split = shlex.split(value)
-                    except ValueError:
-                        split = [value]
-                    words = words[:i] + split + words[i:]
-                if base == "command" and option in ("-v", "-V"):
-                    return [[]], scripts   # only says what the name is
-        i += operands
-        if base == "flock" and i < len(words) and words[i] in ("-c", "--command"):
-            scripts.append(" ".join(words[i + 1:i + 2]))
-            i = len(words)
-    own = words[i:]
-    runs.append(own)
-    if not own:
-        return runs, scripts
+        own = words[i:]
+        runs.append(own)
+        if own:
+            _own_runs(own, wrapper, depth, runs, scripts)
+    return runs, scripts
+
+
+def _wrapped(base: str, words: list, i: int) -> tuple:
+    """The readings of the words after a command that runs another, from
+    ``i``: each ``(words, where the command it runs starts)``, and the
+    scripts it hands a shell. An option its table doesn't know may take the
+    next word or not, and may have carried an operand: every reading counts."""
+    valued, flags, operands = _WRAPPERS[base]
+    scripts: list = []
+    ended: list = []
+    todo = [(words, i + (base == "setarch"), False)]
+    seen = set()
+    while todo:
+        w, j, unsure = todo.pop()
+        if (j, unsure, tuple(w)) in seen:
+            continue
+        seen.add((j, unsure, tuple(w)))
+        word = w[j] if j < len(w) else ""
+        if word == "--" or not (word.startswith("-") and (len(word) > 1 or base == "env")):
+            ended.append((w, j + (word == "--"), unsure))
+            continue
+        if word == "-":   # env's "-" is -i
+            todo.append((w, j + 1, unsure))
+            continue
+        options, k, known = _options(w, j, valued, flags)
+        for option, value in options:
+            if base == "command" and option in ("-v", "-V"):
+                return [(w, len(w))], scripts   # only says what the name is
+            if (base, option) in _SCRIPT_OPTIONS:
+                scripts.append(value)
+            if (base, option) in _SPLIT_OPTIONS:
+                scripts.append(value)   # its words are a command line, checked as one
+                try:
+                    split = shlex.split(value)
+                except ValueError:
+                    split = [value]
+                w = w[:k] + split + w[k:]
+        if not known and "=" not in word and k < len(w):
+            todo.append((w, k + 1, True))
+        todo.append((w, k, unsure or not known))   # taken first: the reading with no value
+    found = []
+    for w, j, unsure in ended:
+        count = 0 if base == "runcon" and j > i else operands
+        for skip in (range(count, -1, -1) if unsure else (count,)):
+            found.append((w, min(j + skip, len(w))))
+    readings = []
+    for w, j in found:
+        rest = w[j:]
+        if base == "flock" and rest[:1] in (["-c"], ["--command"]):
+            scripts.append(" ".join(rest[1:2]))
+        elif base == "sg" and rest:
+            scripts.append(rest[1] if rest[0] == "-c" and len(rest) > 1 else " ".join(rest))
+        elif base == "ssh" and rest:
+            scripts.append(" ".join(rest))   # the host's shell runs it
+        elif base not in ("script", "sg", "ssh"):
+            readings.append((w, j))
+            continue
+        readings.append((w, len(w)))
+    return readings, scripts
+
+
+def _own_runs(own: list, wrapper, depth: int, runs: list, scripts: list) -> None:
+    """What a command runs with its own arguments: a shell's -c script, eval's,
+    su's, find's actions."""
     if wrapper == "watch":
         scripts.append(" ".join(own))   # its shell resolves the rest
-        return runs, scripts
+        return
     base, args = os.path.basename(own[0]), own[1:]
     if base in _SHELLS:
         script = _shell_script(args)
@@ -599,7 +797,7 @@ def _runs(words: list, depth: int = 0) -> tuple:
         j = 0
         while j < len(args):   # options may follow the user too: they go to its shell
             if len(args[j]) > 1 and args[j].startswith("-"):
-                options, j = _options(args, j, _SU_VALUED)
+                options, j, _ = _options(args, j, _SU_VALUED)
                 scripts.extend(value for option, value in options if (base, option) in _SCRIPT_OPTIONS)
             else:
                 j += 1
@@ -617,29 +815,32 @@ def _runs(words: list, depth: int = 0) -> tuple:
                 runs.extend(nested)
                 scripts.extend(nested_scripts)
             j = end + 1
-    return runs, scripts
 
 
-def _options(words: list, i: int, valued) -> tuple:
-    """The options in ``words[i]`` as ``(option, value)`` pairs, and where
-    the next word is: ``--name=value``, ``--name value``, or a cluster of
-    short options where one that takes a value takes the rest of the word or
-    the next one (``-n5``, ``-iS cmd``)."""
+def _options(words: list, i: int, valued, flags=()) -> tuple:
+    """The options in ``words[i]`` as ``(option, value)`` pairs, where the
+    next word is, and whether ``valued`` or ``flags`` names each of them:
+    ``--name=value``, ``--name value``, or a cluster of short options where
+    one that takes a value takes the rest of the word or the next one
+    (``-n5``, ``-iS cmd``)."""
     word = words[i]
     i += 1
+    names = set(valued) | set(flags)
     if word.startswith("--"):
         option, eq, value = word.partition("=")
         # An unambiguous abbreviation is the option (--sig is --signal).
-        longer = [name for name in valued if name.startswith(option) and name.startswith("--")]
-        if option not in valued and len(longer) == 1:
+        longer = [name for name in names if name.startswith(option) and name.startswith("--")]
+        if option not in names and len(longer) == 1:
             option = longer[0]
         if option in valued and not eq:
             value = words[i] if i < len(words) else ""
             i += 1
-        return [(option, value)], i
+        return [(option, value)], i, option in names
     options = []
+    known = True
     for k, letter in enumerate(word[1:], 2):
         option = "-" + letter
+        known = known and option in names
         if option in valued:
             value = word[k:]
             if not value:
@@ -648,25 +849,51 @@ def _options(words: list, i: int, valued) -> tuple:
             options.append((option, value))
             break
         options.append((option, ""))
-    return options, i
+    return options, i, known
+
+
+def _interpreter(name: str):
+    return "python" if _PYTHON.fullmatch(name) else (name if name in _INTERPRETERS else None)
+
+
+def _inline_code(name: str, args: list) -> bool:
+    """Whether an interpreter's arguments hand it code to run: an option
+    that takes code inline, or "-" (its input)."""
+    marks = _INTERPRETERS.get(_interpreter(name) or "", ())
+    for arg in args:
+        if arg == "-" or arg in marks:
+            return True
+        if not arg.startswith("-") or arg == "--":
+            return False
+        if not arg.startswith("--") and any(len(m) == 2 and m[1] in arg[1:] for m in marks):
+            return True
+    return False
+
+
+def _reads_code(name: str) -> bool:
+    """Whether a command runs the code it is handed: a shell, eval, ``.``,
+    ``source``, an interpreter."""
+    return name in _SHELLS or name in ("eval", ".", "source") or _interpreter(name) is not None
 
 
 def _delegates(words: list) -> bool:
     """Whether a sub-command runs another command: something before it, a
-    script or nested command it hands on, or a shell, whatever it reads its
-    commands from (a -c body, a file, its input)."""
+    script or nested command it hands on, a shell (whatever it reads its
+    commands from, ``.`` and ``source`` included), or an interpreter handed
+    code inline."""
     runs, scripts = _runs(words)
-    own = runs[0]
+    own = runs[0] if runs else []
+    name = os.path.basename(own[0]) if own else ""
     return (len(own) < len(words) or len(runs) > 1 or bool(scripts)
-            or os.path.basename(own[0]) in _SHELLS + ("eval", "su", "runuser"))
+            or name in _SHELLS + ("eval", "su", "runuser", ".", "source") or _inline_code(name, own[1:]))
 
 
 def _firsts(words: list, depth: int = 0) -> list:
-    """The names of the commands a sub-command runs, its scripts' included
-    (``eval sh`` runs ``sh``)."""
+    """The names of the commands a sub-command runs, its scripts' and
+    substitutions' included (``eval sh`` runs ``sh``)."""
     runs, scripts = _runs(words, depth)
     names = [os.path.basename(run[0]) for run in runs if run]
-    for script in scripts:
+    for script in scripts + [body for word in words for body in _substitutions(word)]:
         if script is _TOO_DEEP or depth >= _MAX_NESTING:
             continue
         try:
@@ -678,18 +905,23 @@ def _firsts(words: list, depth: int = 0) -> list:
 
 
 def _shell_script(args: list):
-    """The script a shell's arguments give it with -c, or None."""
+    """The script a shell's arguments give it with -c, or None. Short
+    options may be clustered (``-co errexit``: each o or O takes the next
+    word), and "-" or "--" ends them."""
     given = False
     i = 0
-    while i < len(args) and args[i][:1] in ("-", "+") and len(args[i]) > 1:
+    while i < len(args) and args[i][:1] in ("-", "+"):
         arg = args[i]
         i += 1
-        if arg == "--":
+        if arg in ("-", "+", "--"):
             break
-        if arg in _SHELL_VALUED:
-            i += 1
-        elif arg[0] == "-" and not arg.startswith("--") and "c" in arg[1:]:
+        if arg.startswith("--"):
+            if arg in ("--rcfile", "--init-file"):
+                i += 1
+            continue
+        if arg[0] == "-" and "c" in arg[1:]:
             given = True
+        i += arg.count("o") + arg.count("O")
     return args[i] if given and i < len(args) else None
 
 
@@ -707,26 +939,90 @@ def _candidates(word: str) -> list:
     return [c for c in found if c]
 
 
+_RANGE = re.compile(r"(-?[0-9]+|[A-Za-z])\.\.(-?[0-9]+|[A-Za-z])(?:\.\.(-?[0-9]+))?")
+_MAX_BRACES = 64
+
+
+def _braces(word: str) -> list:
+    """The words the shell's brace expansion makes of ``word``
+    (``{a,b}``, ``{1..3}``, nested); past _MAX_BRACES, the word with its
+    braces as globs."""
+    done, todo = [], [word]
+    while todo:
+        current = todo.pop()
+        group = _brace_group(current)
+        if group is None:
+            done.append(current)
+            continue
+        start, end, items = group
+        todo += [current[:start] + item + current[end + 1:] for item in items]
+        if len(done) + len(todo) > _MAX_BRACES:
+            globbed, previous = word, None
+            while globbed != previous:
+                previous, globbed = globbed, re.sub(r"\{[^{}]*\}", "*", globbed)
+            return [globbed]
+    return done
+
+
+def _brace_group(word: str):
+    """The first brace group the shell expands in ``word``: ``(start, end,
+    items)``, or None."""
+    for start, ch in enumerate(word):
+        if ch != "{" or word[start - 1:start] == "$":
+            continue
+        depth, parts, mark = 0, [], start + 1
+        for end in range(start, len(word)):
+            if word[end] == "{":
+                depth += 1
+            elif word[end] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif word[end] == "," and depth == 1:
+                parts.append(word[mark:end])
+                mark = end + 1
+        else:
+            return None
+        if parts:
+            return start, end, parts + [word[mark:end]]
+        sequence = _RANGE.fullmatch(word[start + 1:end])
+        if sequence:
+            first, last, step = sequence.group(1), sequence.group(2), abs(int(sequence.group(3) or 1)) or 1
+            if first.lstrip("-").isdigit() and last.lstrip("-").isdigit():
+                low, high, name = int(first), int(last), str
+            elif first.isalpha() and last.isalpha():
+                low, high, name = ord(first), ord(last), chr
+            else:
+                continue
+            way = 1 if high >= low else -1
+            return start, end, [name(v) for v in range(low, high + way, step * way)][:_MAX_BRACES + 1]
+    return None
+
+
 def _touches_sensitive(policy: Policy, word: str, cwd: str) -> bool:
-    for candidate in _candidates(word):
-        path = policy.joined(candidate, cwd)
-        if any(ch in candidate for ch in "*?["):
-            if policy.may_glob_sensitive(path):
+    for expanded in _braces(word):
+        for candidate in _candidates(expanded):
+            path = policy.joined(candidate, cwd)
+            if any(ch in candidate for ch in "*?["):
+                if policy.may_glob_sensitive(path):
+                    return True
+            elif policy.is_sensitive(path):
                 return True
-        elif policy.is_sensitive(path):
-            return True
     return False
 
 
 def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
     """The block (and specific confirm) rules for one sub-command, for each
-    command it runs (_runs), and the scripts it hands a shell."""
+    command it runs (_runs), and the scripts it hands a shell or runs in a
+    substitution."""
     words = [os.path.basename(t) for t in tokens]
     runs, scripts = _runs(tokens, depth)
+    scripts = scripts + [body for token in tokens for body in _substitutions(token)]
     runs = [[os.path.basename(t) for t in run] for run in runs if run]
     for run in runs:
-        if run[0] in _POWER:
-            return RuleDecision(BLOCK, f"{run[0]} is blocked")
+        verb = next((w for w in run[1:] if not w.startswith("-")), "")
+        if run[0] in _POWER or verb in _POWER_WORDS.get(run[0], ()):
+            return RuleDecision(BLOCK, f"{run[0]} {verb if run[0] in _POWER_WORDS else ''}".strip() + " is blocked")
     if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
         return RuleDecision(BLOCK, "mkfs is blocked")
     if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
@@ -782,18 +1078,28 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
                                      "confirmation required")
     segments, redirs, pipe = _segmentize(tokens)
     all_words = [os.path.basename(t) for seg in segments for t in seg]
-    if policy.block_sudo and "sudo" in all_words:
-        return RuleDecision(BLOCK, "sudo is blocked by the default policy")
-    if pipe:
+    if policy.block_sudo:
+        for name in _SUDO:
+            if name in all_words:
+                return RuleDecision(BLOCK, f"{name} is blocked by the default policy")
+    # One command's output reaching another: a pipe or a substitution.
+    if pipe or any(mark in command for mark in ("$(", "`", "<(", ">(")):
         firsts = [name for seg in segments for name in _firsts(seg, depth)]
-        if any(f in _SHELLS for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
-            return RuleDecision(BLOCK, "piping a remote download into a shell is blocked")
-    for op, target in redirs:
+        if any(_reads_code(f) for f in firsts) and any(f in _DOWNLOADERS for f in firsts):
+            return RuleDecision(BLOCK, "running a remote download as code is blocked")
+    for op, target, index in redirs:
         if not target or (op in (">&", "<&") and re.fullmatch(r"[0-9]+|-", target)):
             continue   # none, or another file descriptor (2>&1)
         # Reading (<, <<<, <>) as much as writing.
         if _touches_sensitive(policy, target, cwd):
             return RuleDecision(BLOCK, f"redirection touches sensitive path {target}")
+        if op == "<<<" and index < len(segments) and any(
+                name in _SHELLS + (".", "source") for name in _firsts(segments[index], depth)):
+            # A shell reads its commands from it.
+            decision = (_block_rules(policy, target, cwd, depth + 1) if depth < _MAX_NESTING
+                        else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
+            if decision is not None and decision.action == BLOCK:
+                return decision
         if op in _WRITE_REDIRECTIONS:
             # The shell opens it through a link at its end, as a write by name doesn't.
             joined = policy.joined(target, cwd)
@@ -843,6 +1149,12 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
             # The policy lists it, but the guard doesn't know its flags.
             return RuleDecision(CONFIRM, f"{name} is on the policy's list but not one the guard "
                                          "checks; confirmation required")
+        named = _names_protected(policy, args, cwd) if policy.default_shell_action == ALLOW else None
+        if named is not None:
+            # What it does with them the guard doesn't know: never allowed by default.
+            return RuleDecision(CONFIRM, f"{name} names {named}: a place code runs from, a system or a "
+                                         "sensitive path, or a directory above one; confirmation required",
+                                by_default=True)
         return RuleDecision(policy.default_shell_action, "shell command is not on the read-only allowlist",
                             by_default=True)
     flags, operands = LITERAL_COMMANDS[name]
@@ -878,6 +1190,30 @@ def _literal(policy: Policy, command: str, cwd: str | None) -> RuleDecision:
         if policy.is_sensitive(reached) or policy.is_sensitive(os.path.join(cwd, word)):
             return RuleDecision(BLOCK, f"command touches sensitive path {word}")
     return RuleDecision(ALLOW, f"read-only command: {name}")
+
+
+def _names_protected(policy: Policy, words: list, cwd: str | None):
+    """The first of a command's words that names a protected path, or None:
+    a place code runs from, a system or a sensitive path, by where it leads
+    too, or a directory above one (what lands in it by name can be one);
+    or whose last name would be one in the working directory (a download
+    there keeps its name). A relative word without a working directory the
+    guard can follow counts."""
+    seen = set()
+    for word in words:
+        for candidate in _candidates(word):
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            if cwd is None and not candidate.startswith(("/", "~")):
+                return word
+            joined = policy.joined(candidate, cwd or policy.home)
+            here = os.path.join(cwd or policy.home, os.path.basename(candidate.rstrip("/")))
+            for path in (joined, _walk(joined)[0], here):
+                if path and (policy.is_sensitive(path) or _refused_write(policy, path, word) is not None
+                             or (path != here and policy.holds_protected(path))):
+                    return word
+    return None
 
 
 def _name_kind(policy: Policy, name: str) -> str:
@@ -1032,8 +1368,31 @@ def _check_file(policy: Policy, command: str, raw) -> RuleDecision:
         if policy.in_hidden(path) or policy.in_hidden(entry):
             return RuleDecision(CONFIRM, f"{raw} is a hidden file of the home, where programs keep their "
                                          "startup, settings and hooks; confirmation required")
+        runs = _runs_later(policy, entry)
+        if runs:
+            return RuleDecision(CONFIRM, f"{raw} {runs}; confirmation required")
         return RuleDecision(ALLOW, "single file write inside the account home")
     return RuleDecision(CONFIRM, f"write outside the account home ({raw}); confirmation required")
+
+
+def _runs_later(policy: Policy, entry: str) -> str:
+    """Why a write to ``entry`` in the home may change what runs, or "": it
+    replaces an executable file (a write keeps its mode), or it is inside a
+    Python virtual environment (a directory above it, up to the home, holds
+    a pyvenv.cfg)."""
+    try:
+        info = os.lstat(entry)
+        if stat.S_ISREG(info.st_mode) and info.st_mode & 0o111:
+            return "replaces an executable file"
+    except OSError:
+        pass
+    home = (_walk(policy.home)[0] or policy.home).rstrip("/")
+    directory = os.path.dirname(entry)
+    while directory.startswith(home + "/"):
+        if os.path.lexists(os.path.join(directory, "pyvenv.cfg")):
+            return "is inside a Python virtual environment"
+        directory = os.path.dirname(directory)
+    return ""
 
 
 def _refused_write(policy: Policy, path: str, raw: str, how: str = "write to"):
@@ -1047,7 +1406,14 @@ def _refused_write(policy: Policy, path: str, raw: str, how: str = "write to"):
 
 def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     """Layer 1 decision for one gadget command."""
-    params = params or {}
+    token = _FOLLOWED.set({})
+    try:
+        return _evaluate(policy, command, params or {})
+    finally:
+        _FOLLOWED.reset(token)
+
+
+def _evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     if command == "device.health":
         return RuleDecision(ALLOW, "device.health is always allowed")
     if command == "system.run":
