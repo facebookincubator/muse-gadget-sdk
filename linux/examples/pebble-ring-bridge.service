@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Example unit for examples/pebble_ring_bridge.py. Run it as an account in
-# the musegadget socket's group (the account musegadget runs commands as).
+# Example unit for examples/pebble_ring_bridge.py. Run it as the account
+# musegadget runs as: its socket is that account's alone.
 
 [Unit]
 Description=Pebble ring webhook to a Muse side chat (via musegadget)
 Wants=network-online.target
-After=network-online.target musegadget.service
+After=network-online.target
 
 [Service]
 User=@USER@

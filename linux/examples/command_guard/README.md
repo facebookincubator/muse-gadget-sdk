@@ -123,8 +123,9 @@ account it won't start. As root, it also won't start when that account could
 change the guard's code, the musegadget package, the Python running them or
 the policy file: one `file.write` would undo the guard. For the Python and the
 policy file, that means the name as given, each link on the way, the file they
-lead to and every directory above them. Install them where it can't write, as
-`install.sh` installs musegadget under `/opt/musegadget`. Run as that account
+lead to and every directory above them. Install them where it can't write: a
+venv only root can change, not `install.sh`'s install, which is the account's
+own. Run as that account
 itself, the service skips this check and logs a warning: the account could
 change those files anyway. The guard sees the file system as it is when the
 command arrives: a file another local account moves into place before the
@@ -189,8 +190,8 @@ nothing. That is why unknown-but-harmless-looking calls are `confirm`, not
 | `sudo …` in `system.run` | block |
 | `rm -rf /`, `rm -rf ~` or the home directory itself, `mkfs`, `dd of=/dev/…`, `shutdown` / `reboot` / `poweroff` / `halt`, also through `env`, `nice`, `sh -c`, ... | block |
 | `curl … \| sh`, `wget … \| bash`, also through `env`, `nice`, `sh -c`, ... | block |
-| Read or write of `/var/lib/musegadget/` (the SDK token), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
-| `file.write` under `/etc/`, `/opt/musegadget/`, `/usr/`; a redirection (`>`) into any of those | block |
+| Read or write of `/var/lib/musegadget/` or `~/.local/share/musegadget/` (the device's credentials), `~/.ssh/`, `/etc/shadow`, and the client's state directory and the guard's ledger wherever they are configured (after following the path, including a glob that could match one, a redirection from one, or a command run from inside one). A state directory that holds the account's home stops the service at start | block |
+| `file.write` under `/etc/`, `/opt/musegadget/`, `/opt/musegadget-guard/`, `/usr/`; a redirection (`>`) into any of those | block |
 | `file.write` or a redirection into a place code runs from: shell and login startup files, `~/.config/systemd/`, the desktop's autostart, `~/bin/`, `~/.local/bin/`, `~/.ssh/`, any Python `site-packages` or `dist-packages` (`policy.CODE_PATHS`, whatever `policy.json` says), and what the gadget loads (its drop-in commands, the guard's policy, the directories the guard and musegadget are imported from) | block |
 | `file.write` into any other hidden file or directory of the home, at any depth (`~/.config/...`, a project's `.git`) | confirm |
 | Package installs without sudo (`apt install`, `pip install`, …) | confirm |
@@ -209,14 +210,35 @@ all in there.
 
 ## Enabling it on a gadget
 
-Run the service through this example instead of `musegadget run`. It takes
-the same `--run-as` account and reads the same SDK token:
+Run the service through this example instead of `musegadget run`, as root,
+from a musegadget install only root can change. `install.sh` installs
+musegadget in the account Muse's commands run as, which could change it, so
+the guard needs one of its own: set it up as you would any software root runs,
+from a source you've checked, with a system trust store you've checked first
+(see "Root CAs" in the Linux README), and from a directory no other account
+can write. It runs commands as `--run-as` and keeps its state, SDK token
+included, in `MUSEGADGET_STATE_DIR`, which only root may read. With that
+install's `python` and `musegadget` (here under `/opt/musegadget-guard`, with
+this repository's `linux/examples` copied to `/opt/musegadget-guard/examples`),
+save the token and pair:
 
 ```sh
-sudo PYTHONPATH=linux/examples \
+cd /
+sudo install -d -m 0700 /var/lib/musegadget-guard
+sudo MUSEGADGET_STATE_DIR=/var/lib/musegadget-guard/state /opt/musegadget-guard/venv/bin/python -I -c \
+  'import getpass; from musegadget import config; config.save_sdk_token(getpass.getpass("SDK token: "))'
+sudo MUSEGADGET_STATE_DIR=/var/lib/musegadget-guard/state /opt/musegadget-guard/venv/bin/musegadget pair
+```
+
+Then run it:
+
+```sh
+cd /   # Python looks for the module in the current directory first
+sudo PYTHONPATH=/opt/musegadget-guard/examples \
+  MUSEGADGET_STATE_DIR=/var/lib/musegadget-guard/state MUSEGADGET_SOCKET=/run/musegadget-guard/musegadget.sock \
   MUSEGADGET_GUARD_POLICY=/path/policy.json \
   MUSEGADGET_GUARD_LEDGER=/var/lib/musegadget-guard/ledger.jsonl \
-  /opt/musegadget/venv/bin/python -m command_guard.service run --run-as pi
+  /opt/musegadget-guard/venv/bin/python -m command_guard.service run --run-as pi
 ```
 
 Both environment paths are optional (defaults: the `policy.json` next to the
@@ -300,8 +322,8 @@ cd linux && uv run --with pytest --with . pytest
 ## Limitations
 
 - **This guard does not make an agent safe.** It is one layer, meant to sit
-  alongside least-privilege accounts (install with `--run-as` an account
-  without sudo and most of the block list becomes moot), sandboxing and
+  alongside least-privilege accounts (run commands as an account without sudo
+  and most of the block list becomes moot), sandboxing and
   human confirmation. It will miss things.
 - Layer 1 reads shell commands statically; a command with substitutions or
   heavy obfuscation is `confirm`ed rather than trusted, but a determined

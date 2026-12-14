@@ -30,10 +30,9 @@ TOKEN: str = "mgst_" + "A" * 42 + "w"
 
 
 @pytest.fixture(autouse=True)
-def systemd_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def systemd_host(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Checks see a systemd host, whatever runs the tests."""
-    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", tmp_path / "no-openrc-softlevel")
-    monkeypatch.setattr(doctor, "DINIT_SOCKET", tmp_path / "no-dinit-socket")
+    monkeypatch.setattr(doctor, "SYSTEMD_RUNNING", tmp_path_factory.mktemp("systemd"))
 
 
 @pytest.mark.parametrize("saved", ["{", "[]", "{}", '"secret"',
@@ -161,51 +160,30 @@ def test_service_checks_both_state_and_exit_code(
     result: doctor.CheckResult = doctor.check_service()
     assert result["status"] == status
     assert "secret" not in doctor.format_check(result)
-    assert run.call_args.args[0] == ["/usr/bin/systemctl", "--no-pager", "is-active", "musegadget.service"]
+    assert run.call_args.args[0] == ["/usr/bin/systemctl", "--user", "--no-pager", "is-active", "musegadget.service"]
     assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
 
 
-@pytest.mark.parametrize("code,status", [(0, "OK"), (3, "FAIL"), (32, "FAIL")])
-def test_openrc_service_is_checked_with_rc_service(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
+@pytest.mark.parametrize("systemctl", ["/usr/bin/systemctl", None])
+def test_without_systemd_the_service_is_yours_to_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, systemctl: str | None,
 ) -> None:
-    softlevel: Path = tmp_path / "softlevel"
-    softlevel.write_text("default\n", encoding="utf-8")
-    monkeypatch.setattr(doctor, "OPENRC_SOFTLEVEL", softlevel)
-    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
-    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, " * status: x\n", "secret"))
+    """OpenRC, dinit, a container: musegadget is installed for the user, with no service to check."""
+    monkeypatch.setattr(doctor, "SYSTEMD_RUNNING", tmp_path / "none")
+    monkeypatch.setattr(doctor.shutil, "which", Mock(return_value=systemctl))
+    run: Mock = Mock()
     monkeypatch.setattr(doctor.subprocess, "run", run)
     result: doctor.CheckResult = doctor.check_service()
-    assert result["status"] == status
-    assert "systemctl" not in doctor.format_check(result)
-    assert "secret" not in doctor.format_check(result)
-    assert run.call_args.args[0] == ["/sbin/rc-service", "musegadget", "status"]
-    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
+    assert result["status"] == "WARN" and not run.called
+    assert "musegadget run" in result["hint"] and "@reboot" in result["hint"]
 
 
-@pytest.mark.parametrize("code,status", [(0, "OK"), (1, "FAIL")])
-def test_dinit_service_is_checked_with_dinitctl(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: str,
-) -> None:
-    socket: Path = tmp_path / "dinitctl"
-    socket.write_text("", encoding="utf-8")
-    monkeypatch.setattr(doctor, "DINIT_SOCKET", socket)
-    monkeypatch.setattr(doctor.shutil, "which", Mock(side_effect=lambda name: f"/sbin/{name}"))
-    run: Mock = Mock(return_value=subprocess.CompletedProcess([], code, "musegadget: x\n", "secret"))
-    monkeypatch.setattr(doctor.subprocess, "run", run)
-    result: doctor.CheckResult = doctor.check_service()
-    assert result["status"] == status
-    assert "systemctl" not in doctor.format_check(result)
-    assert "secret" not in doctor.format_check(result)
-    assert run.call_args.args[0] == ["/sbin/dinitctl", "is-started", "musegadget"]
-    assert run.call_args.kwargs["timeout"] > 0   # doctor never hangs on a tool
-
-
-def test_missing_systemctl_has_actionable_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor.shutil, "which", Mock(return_value=None))
-    result: doctor.CheckResult = doctor.check_service()
-    assert result["status"] == "FAIL"
-    assert "systemd" in result["hint"]
+def test_a_locked_keyring_is_only_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(config.SDK_TOKEN_ENV, raising=False)
+    monkeypatch.setattr(config, "sdk_token", Mock(side_effect=config.SdkTokenLocked(config.KEYRING_LOCKED)))
+    monkeypatch.setattr(config, "sdk_token_store", Mock(return_value="secret-service"))
+    result: doctor.CheckResult = doctor.check_sdk_token(tmp_path)
+    assert result["status"] == "WARN" and "log in" in result["detail"]
 
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("secret", 5),
@@ -402,7 +380,7 @@ def test_doctor_continues_after_failures_without_changing_saved_files(
     monkeypatch.setattr(doctor.tls, "trust_store_problem", Mock(return_value=None))
     monkeypatch.setattr(doctor.tls, "trust_store_warning", Mock(return_value=None))
     results: tuple[doctor.CheckResult, ...] = doctor.run_checks()
-    assert [result["status"] for result in results] == ["FAIL", "OK", "FAIL", "WARN", "OK", "OK"]
+    assert [result["status"] for result in results] == ["FAIL", "OK", "WARN", "WARN", "OK", "OK"]
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 

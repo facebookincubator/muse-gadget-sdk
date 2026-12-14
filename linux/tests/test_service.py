@@ -20,7 +20,9 @@ import dataclasses
 import json
 import os
 import re
+import socket
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -99,7 +101,7 @@ def test_on_a_mac_the_service_socket_is_in_a_directory_of_the_users_alone(monkey
 
 def test_local_message_is_forwarded_to_the_live_session():
     async def check(service, path):
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o660
+        assert stat.S_IMODE(os.stat(path).st_mode) == (0o660 if os.geteuid() == 0 else 0o600)
         session = FakeSession()
         service._current = session
         reply = await ask(path, json.dumps({"message": "hello from the ring"}).encode() + b"\n")
@@ -1190,3 +1192,41 @@ def test_a_message_waiting_to_go_never_goes_to_an_owner_who_left_meanwhile(monke
 
     asyncio.run(scenario())
 
+
+@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED") or os.getuid() == 0, reason="needs SO_PEERCRED, not root")
+def test_a_local_client_of_another_account_is_turned_away(tmp_path, monkeypatch):
+    # A client that connected before the socket was made 0600: here, this account, seen as another by the service.
+    sock_a, sock_b = socket.socketpair(socket.AF_UNIX)
+    try:
+        peer = SimpleNamespace(get_extra_info=lambda name: sock_a if name == "socket" else None)
+        assert service_module._peer_is_ours(peer)
+        monkeypatch.setattr(service_module.os, "geteuid", lambda: os.getuid() + 1)
+        assert not service_module._peer_is_ours(peer)
+    finally:
+        sock_a.close()
+        sock_b.close()
+
+
+def test_a_local_client_of_the_same_high_uid_is_let_in(monkeypatch):
+    high = 3_000_000_000   # >= 2**31: struct ucred's uid is unsigned
+    sock = SimpleNamespace(getsockopt=lambda *a: struct.pack("iII", 1, high, high))
+    peer = SimpleNamespace(get_extra_info=lambda name: sock if name == "socket" else None)
+    monkeypatch.setattr(service_module.os, "geteuid", lambda: high)
+    monkeypatch.setattr(service_module.socket, "SO_PEERCRED", 17, raising=False)
+    assert service_module._peer_is_ours(peer)
+
+
+def test_a_socket_path_too_long_for_unix_sockets_leaves_the_service_running(tmp_path, monkeypatch, caplog):
+    # A long home directory makes the default socket path too long to bind: the Muse connection still runs.
+    from musegadget import service as service_module
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setenv(config.SOCKET_ENV, str(tmp_path / ("x" * 120) / "musegadget.sock"))
+    ran = []
+
+    async def run(self):
+        ran.append(True)
+
+    monkeypatch.setattr(service_module.Service, "run", run)
+    with caplog.at_level("WARNING"):
+        service_module.run_service(Identity("02:00:00:00:00:01"), Executor(Account.current()))
+    assert ran == [True] and "no local socket at" in caplog.text

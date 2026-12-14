@@ -449,11 +449,20 @@ def test_directory_trust_boundary(tmp_path, monkeypatch, caplog, uid, mode, safe
         assert "owned by root" in caplog.text
 
 
-def test_non_root_development_can_use_its_own_writable_directory(tmp_path, monkeypatch):
-    write(tmp_path, "pump.set", SPEC, mode=0o666)
-    tmp_path.chmod(0o777)
-    monkeypatch.setattr(commands.os, "geteuid", lambda: 12345)
+def test_a_service_of_your_own_takes_your_commands_and_no_one_elses(tmp_path, monkeypatch, caplog):
+    # The service runs as the account that installed it: commands it, or root, wrote and no one else can change.
+    write(tmp_path, "pump.set", SPEC, mode=0o644)
+    tmp_path.chmod(0o755)
     assert [c.name for c in commands.load(tmp_path)] == ["pump.set"]
+    (tmp_path / "pump.set.json").chmod(0o666)
+    assert commands.load(tmp_path) == [] and "pump.set.json: must be owned by root" in caplog.text
+    (tmp_path / "pump.set.json").chmod(0o644)
+    tmp_path.chmod(0o777)
+    assert commands.load(tmp_path) == [] and "skipping commands directory" in caplog.text
+    tmp_path.chmod(0o755)
+    if os.getuid() != 0:
+        monkeypatch.setattr(commands.os, "geteuid", lambda: os.getuid() + 1)   # someone else's directory
+        assert commands.load(tmp_path) == []
 
 
 @pytest.mark.parametrize("kind", ["file", "symlink"])

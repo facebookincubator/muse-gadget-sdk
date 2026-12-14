@@ -49,6 +49,18 @@ def test_system_run_defaults_to_the_account_home(ex, tmp_path):
     assert cwd == os.path.realpath(tmp_path)
 
 
+def test_system_run_never_looks_for_commands_in_a_directory_the_account_writes(ex, tmp_path):
+    # The command guard allows bare names: a PATH entry the account (or Muse, through file.write) can fill would let
+    # one stand in for an allowed command.
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    program = tmp_path / ".local/bin/musegadget-planted"
+    program.write_text("#!/bin/sh\necho planted\n")
+    program.chmod(0o755)
+    result = ex.run("system.run", {"command": "musegadget-planted; echo \"$PATH\""})
+    assert "planted\n" not in result["payload"]["stdout"]
+    assert str(tmp_path) not in result["payload"]["stdout"]
+
+
 def test_system_run_times_out_and_kills_the_process_group(ex):
     result = ex.run("system.run", {"command": "sleep 30 & sleep 30", "timeout_ms": 300})
     assert result["ok"] and result["payload"]["timed_out"]

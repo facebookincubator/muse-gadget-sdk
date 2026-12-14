@@ -65,11 +65,13 @@ sudo apt install -y git build-essential python3-dev
 
 git clone https://github.com/facebookincubator/muse-gadget-sdk
 cd muse-gadget-sdk/linux
-bash install.sh --from . --sdk-token mgst_... --no-pair --yes
+read -rsp 'SDK token: ' token && MUSEGADGET_SDK_TOKEN="$token" bash install.sh --from . --no-pair --start-at-boot
+unset token   # the installer kept it in your credential store
 ```
 
 `--no-pair` skips the pairing attempt, which can't work on a board with no
-controller. Expect the warning:
+controller. `--start-at-boot` keeps the service running after you log out of
+SSH, and starts it at boot. Expect the warning:
 
 ```
 no Bluetooth adapter found. You can install, but pairing with the Muse app needs Bluetooth LE.
@@ -78,7 +80,7 @@ no Bluetooth adapter found. You can install, but pairing with the Muse app needs
 Note the identity:
 
 ```sh
-sudo musegadget info
+musegadget info
 # node id:   gadget-XXXXXX (when paired)
 # BLE name:  MuseGadgetXXXXXX
 # paired:    no
@@ -88,25 +90,26 @@ sudo musegadget info
 
 Use a machine that is not already a Muse gadget. Copying the Pi's identity
 over another gadget's state would replace that gadget's identity and keep its
-old pairing, so the installer would not open pairing at all; the `mkdir` below
-fails if `/var/lib/musegadget` already exists.
+old pairing, so the installer would not open pairing at all; the second
+`mkdir` below fails if `~/.local/share/musegadget/state` already exists.
 
 Copy the identity to the pairing machine first, so the app pairs the Pi's
 existing node instead of creating a second device:
 
 ```sh
-sudo mkdir -m 0700 /var/lib/musegadget &&
-ssh USER@PI 'sudo tar -C /var/lib/musegadget -cf - identity.json sdk_token' \
-  | sudo tar -C /var/lib/musegadget -xf -
+mkdir -p ~/.local/share/musegadget && mkdir -m 0700 ~/.local/share/musegadget/state &&
+(cd ~/.local/share/musegadget/state && umask 077 &&
+  ssh USER@PI 'cat ~/.local/share/musegadget/state/identity.json' > identity.json.new &&
+  mv identity.json.new identity.json)
 ```
 
-Then install there; the installer reuses the seeded identity and opens the
-pairing window:
+Then install there, giving it the same SDK token; the installer reuses the
+seeded identity and opens the pairing window:
 
 ```sh
 git clone https://github.com/facebookincubator/muse-gadget-sdk
 cd muse-gadget-sdk/linux
-bash install.sh --from . --yes
+bash install.sh --from .
 ```
 
 In the Muse app, within the ten-minute window, turn on **Allow community
@@ -114,41 +117,42 @@ devices** (**Settings > Devices > Developer mode**), then **Settings > Devices >
 Add Device**, pick
 `MuseGadgetXXXXXX`, accept the community-device warning, and pick the network
 shown when asked for Wi-Fi. If the window closes, reopen it with
-`sudo musegadget pair`.
+`musegadget pair`.
 
 Confirm, then stop the pairing machine so only one host holds the identity:
 
 ```sh
-sudo musegadget info                    # paired: yes
-sudo systemctl disable --now musegadget
+musegadget info                         # paired: yes
+systemctl --user disable --now musegadget
 ```
 
 ## Move the pairing to the Pi
 
-On the Pi, pull the three state files and restart the service:
+On the Pi, pull the pairing and restart the service:
 
 ```sh
-ssh USER@PAIRING-HOST 'sudo tar -C /var/lib/musegadget -cf - identity.json pairing.json sdk_token' \
-  | sudo tar -C /var/lib/musegadget -xf -
-sudo systemctl restart musegadget
+(cd ~/.local/share/musegadget/state && umask 077 &&
+  ssh USER@PAIRING-HOST 'cat ~/.local/share/musegadget/state/pairing.json' > pairing.json.new &&
+  mv pairing.json.new pairing.json) && systemctl --user restart musegadget
 ```
 
-Run as root, the extract keeps `0600 root:root` inside a `0700` directory, and
-no archive is left behind. Both `ssh ... sudo tar` pipelines run sudo on the
-remote host without a terminal, so they need passwordless sudo there.
+The state directory is `0700` and the file is written under umask 077, so
+only your account can read it, and it takes the pairing's place only once
+the copy is complete. Neither host needs sudo.
 
 A community script that does the same transfer with extra checks (token
 format, matching identity, refusal to overwrite a different device) is at
 [alston808/muse-gadget-headless](https://github.com/alston808/muse-gadget-headless/tree/17076b748044548cbc2b42d427f518151f03179a)
-(snapshot `17076b7`). It runs with sudo and handles device credentials, so
+(snapshot `17076b7`). It was written for installs that ran as root
+(`/var/lib/musegadget`), runs with sudo and handles device credentials, so
 read it before you run it.
 
 ## Verify
 
 ```sh
-sudo systemctl status musegadget
-sudo journalctl -u musegadget -f
-sudo musegadget doctor
+systemctl --user status musegadget
+journalctl --user -u musegadget -f
+musegadget doctor
 ```
 
 The service should be `active (running)`, and the log should show a Noise
@@ -170,7 +174,7 @@ Once the Pi is registered, delete the pairing machine's copy of the device
 tokens there:
 
 ```sh
-sudo musegadget unpair
+musegadget unpair
 ```
 
 This only removes its local `pairing.json`; Muse is not told, and the Pi stays
@@ -180,7 +184,7 @@ paired.
 
 - Re-pairing needs the Bluetooth machine again. The Pi cannot pair on its own,
   so keep that machine's install and `identity.json` for as long as the
-  pairing might need to be redone: run `sudo musegadget pair` there, then
+  pairing might need to be redone: run `musegadget pair` there, then
   repeat the move and the unpair.
 - Only one host may hold a pairing at a time. Leaving the pairing machine's
   service enabled gives two live control sessions for the same device.

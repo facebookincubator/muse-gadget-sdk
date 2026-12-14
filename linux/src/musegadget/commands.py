@@ -160,6 +160,14 @@ def _params(value, key: str) -> dict:
     return value
 
 
+# Like sudoers.d: only root, or the account the service runs as, decides what the service offers the Muse.
+UNTRUSTED = "must be owned by root (or the service's own account) and writable only by its owner"
+
+
+def _trusted(st: os.stat_result) -> bool:
+    return st.st_uid in {0, os.geteuid()} and not st.st_mode & 0o022
+
+
 def load(directory: Path) -> list:
     """The valid commands in ``directory``, sorted by name.
 
@@ -175,9 +183,8 @@ def load(directory: Path) -> list:
         return []
     try:
         st = os.fstat(fd)
-        if os.geteuid() == 0 and (st.st_uid != 0 or st.st_mode & 0o022):
-            log.warning("skipping commands directory %s: must be owned by root "
-                        "and writable only by root", directory)
+        if not _trusted(st):
+            log.warning("skipping commands directory %s: %s", directory, UNTRUSTED)
             return []
         paths = [directory / name for name in sorted(os.listdir(fd)) if name.endswith(".json")]
         commands = []
@@ -210,9 +217,8 @@ def _load_file(path: Path, directory_fd: int | None = None) -> DropInCommand:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode):
                 raise InvalidCommand("not a regular file")
-            # Like sudoers.d: only root decides what the service offers the Muse.
-            if os.geteuid() == 0 and (st.st_uid != 0 or st.st_mode & 0o022):
-                raise InvalidCommand("must be owned by root and writable only by root")
+            if not _trusted(st):
+                raise InvalidCommand(UNTRUSTED)
             raw = f.read(MAX_FILE_BYTES + 1)
         if len(raw) > MAX_FILE_BYTES:
             raise InvalidCommand(f"larger than {MAX_FILE_BYTES} bytes")
