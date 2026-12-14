@@ -1326,7 +1326,7 @@ def test_a_redirection_through_a_link_into_a_startup_file_is_blocked(lpol, home)
 @pytest.mark.parametrize("name,env,want", [
     ("go/bin/x", {}, "block"),                          # any bin directory of the home
     ("venv/bin/activate", {}, "block"),
-    ("projects/tool/bin/run", {}, "block"),
+    ("miniconda3/bin/python", {}, "block"),
     ("Desktop/launch.desktop", {}, "block"),            # a launcher, wherever it is
     ("sitecustomize.py", {}, "block"),                  # the home is the cwd and sys.path[0]
     ("usercustomize.py", {}, "block"),
@@ -1516,4 +1516,41 @@ def test_hostile_shapes_are_checked_in_bounded_time(home, tmp_path):
     # A home of / reaches the top of the tree and stops.
     root_home = policy_module.Policy.from_dict({}, home="/")
     assert layer1(root_home, "file.write", {"path": str(tmp_path / "x.txt"), "data_b64": "eA=="}) != "block"
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("policy,shell,want", [
+    ("allow", "curl -o - http://example.com/x", "allow"),            # "-" is stdout, not code
+    ("allow", "python3 -W ignore -c print", "confirm"),              # an option's value is not the script
+    ("allow", "python3 -Wignore::DeprecationWarning script.py", "allow"),
+    ("allow", "curl -o.bashrc http://example.com/x", "confirm"),     # a relative value attached to an option
+    ("default", "grep -f.ssh/id_rsa notes.txt", "block"),
+    ("default", "curl --version || python3 --version", "confirm"),   # || feeds nothing
+    ("default", "curl http://example.com/x | python3 -c print", "confirm"),   # inline code reads data
+    ("default", "cat {H}/{.ssh," + ",".join(f"d{n}" for n in range(70)) + "}/id_rsa", "block"),
+    ("default", "telinit q", "confirm"),                             # reloads, doesn't power off
+    ("default", "firejail --noprofile echo reboot", "confirm"),      # its options take values only after =
+])
+def test_options_and_operators_are_read_as_the_commands_read_them(home, policy, shell, want):
+    pol = policy_module.Policy.from_dict({"default_shell_action": policy} if policy == "allow" else {},
+                                         home=str(home))
+    assert run(pol, shell.replace("{H}", str(home)), cwd=str(home)) == want, shell
+
+
+def test_a_project_s_deeper_bin_directory_is_ordinary(lpol, home):
+    for name, want in (("projects/app/src/bin/main.rs", "allow"), ("projects/app/bin/cli.js", "allow"),
+                       ("go/bin/tool", "block")):
+        params = {"path": str(home / name), "data_b64": "eA==", "create_parents": True}
+        assert layer1(lpol, "file.write", params) == want, name
+
+
+def test_alternative_readings_are_resolved_in_bounded_work(home):
+    import time
+
+    pol = policy_module.Policy.from_dict({}, home=str(home))
+    started = time.monotonic()
+    assert run(pol, "env " + "--x -S -i " * 40 + "true", cwd=str(home)) == "confirm"
+    assert run(pol, ("env " + "--x -S -i " * 4 + "eval ") * 9 + "true", cwd=str(home)) == "confirm"
+    assert run(pol, "env " + "--x -S -i " * 40 + "reboot", cwd=str(home)) == "block"
+    assert run(pol, "env " + "-S x " * 3000 + "true", cwd=str(home)) == "confirm"
     assert time.monotonic() - started < 5

@@ -117,7 +117,8 @@ _UNIT_NAME = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:-]*")
 # (Policy.loads_code). By name, wherever they are: Python's site
 # directories and the modules it imports at start from any directory on its
 # path (the home is the default working directory), desktop launchers, and
-# any bin directory of the home. Any other hidden file or directory of the
+# the bin directories of the home (~/bin, and one level down: ~/go/bin,
+# ~/venv/bin), not a project's deeper ones (src/bin). Any other hidden file or directory of the
 # home, at any depth (a project's .git), is confirmed (Policy.in_hidden).
 CODE_PATHS = (
     "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_aliases", "~/.bash_logout",
@@ -257,7 +258,7 @@ class Policy:
                for form in forms for name in form.split("/")):
             return True
         homes = [home.rstrip("/") + "/" for home in _prefix_forms([self.home])]
-        if any(form.startswith(home) and "bin" in form[len(home):].split("/") for form in forms for home in homes):
+        if any(form.startswith(home) and "bin" in form[len(home):].split("/")[:2] for form in forms for home in homes):
             return True
         return _under(forms, _prefix_forms(self._code_prefixes()))
 
@@ -491,20 +492,30 @@ _SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n"}
 _REDIRECTIONS = {">", ">>", "<", "<<", ">&", "&>", "<<<"}
 _WRITE_REDIRECTIONS = {">", ">>", ">&", "&>"}
 
-_POWER = ("shutdown", "reboot", "poweroff", "halt", "kexec", "telinit")
-# Commands that power off or restart the machine with one of these verbs (loginctl reboot, init 0).
+_POWER = ("shutdown", "reboot", "poweroff", "halt", "kexec")
+# Commands that power off or restart the machine with one of these verbs (loginctl reboot, telinit 0).
 _POWER_WORDS = {"loginctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
                 "systemctl": ("reboot", "poweroff", "halt", "kexec", "soft-reboot"),
-                "init": ("0", "6")}
+                "init": ("0", "6"), "telinit": ("0", "6")}
 _SUDO = ("sudo", "doas", "pkexec", "run0")   # run a command as another account
 # find actions that run, delete or write rather than only list.
 _FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir", "-delete",
                  "-fprint", "-fprint0", "-fprintf", "-fls")
 _SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "mksh", "yash", "csh", "tcsh", "rbash")
-# Interpreters, which run code from their input as a shell does, or inline
-# after one of these options (Python's may be clustered: -Ic).
-_INTERPRETERS = {"python": ("-c",), "perl": ("-e", "-E"), "ruby": ("-e",), "lua": ("-e",), "php": ("-r",),
-                 "node": ("-e", "-p", "--eval", "--print"), "nodejs": ("-e", "-p", "--eval", "--print")}
+# What runs the shell code it reads, from a file or its input.
+_SHELL_READERS = _SHELLS + (".", "source")
+# Interpreters: the options that hand them code inline, the options that
+# take a value, and those that name a module to run instead of code.
+_INTERPRETERS = {
+    "python": (("-c",), ("-W", "-X", "--check-hash-based-pycs"), ("-m",)),
+    "perl": (("-e", "-E"), ("-I", "-M", "-m", "-x"), ()),
+    "ruby": (("-e",), ("-I", "-r", "-C", "-E", "-F"), ()),
+    "lua": (("-e",), ("-l",), ()),
+    "php": (("-r",), ("-c", "-d", "-z"), ()),
+    "node": (("-e", "-p", "--eval", "--print"), ("-r", "--require", "--import", "--loader", "--input-type",
+                                                 "-C", "--conditions"), ()),
+}
+_INTERPRETERS["nodejs"] = _INTERPRETERS["node"]
 _PYTHON = re.compile(r"python[0-9.]*")
 _DOWNLOADERS = ("curl", "wget", "fetch")
 _PKG_MANAGERS = ("apt", "apt-get", "dnf", "yum", "pacman", "pip", "pip3",
@@ -603,6 +614,23 @@ _SU_VALUED = {"-c", "--command", "-s", "--shell", "-g", "--group", "-G", "--supp
 _FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
 _MAX_NESTING = 8
 _MAX_READINGS = 16
+# Wrappers whose options take a value only after "=" (an unknown one takes no other word).
+_EQUALS_ONLY = ("firejail", "valgrind")
+# The readings and nested scripts one decision may resolve; past it, confirm.
+_MAX_WORK = 4096
+_WORK: contextvars.ContextVar = contextvars.ContextVar("command_guard_work", default=None)
+
+
+def _spend() -> bool:
+    """Take one unit of this decision's resolver work (evaluate); False when
+    none is left."""
+    work = _WORK.get()
+    if work is None:
+        return True
+    if work[0] <= 0:
+        return False
+    work[0] -= 1
+    return True
 _TOO_DEEP = object()   # a nested command past _MAX_NESTING, in place of its script
 
 
@@ -645,7 +673,7 @@ def _segmentize(tokens: list) -> tuple:
                 i += 2
                 continue
             tok = "|" if "|" in tok else ";"
-        if tok in ("|", "||"):
+        if tok == "|":
             pipe = True
         if tok in _SEPARATORS:
             if current:
@@ -732,6 +760,7 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
     todo = [(words, 0, i + (base == "setarch"), False)]   # words, their version, where, unsure
     seen = set()
     versions = 0
+    spent = False
     while todo:
         w, version, j, unsure = todo.pop()
         if (version, j, unsure) in seen:
@@ -759,9 +788,14 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
                 w = w[:k] + split + w[k:]
                 versions += 1
                 version = versions
-        if not known and "=" not in word and k < len(w):
-            todo.append((w, version, k + 1, True))
+        if not known and "=" not in word and k < len(w) and base not in _EQUALS_ONLY:
+            if _spend():
+                todo.append((w, version, k + 1, True))
+            else:
+                spent = True
         todo.append((w, version, k, unsure or not known))   # taken first: the reading with no value
+    if spent:
+        scripts.append(_TOO_DEEP)
     found = []
     for w, j, unsure in ended:
         count = 0 if base == "runcon" and j > i else operands
@@ -859,35 +893,46 @@ def _interpreter(name: str):
     return "python" if _PYTHON.fullmatch(name) else (name if name in _INTERPRETERS else None)
 
 
-def _inline_code(name: str, args: list) -> bool:
-    """Whether an interpreter's arguments hand it code to run: an option
-    that takes code inline, or "-" (its input)."""
-    marks = _INTERPRETERS.get(_interpreter(name) or "", ())
-    for arg in args:
-        if arg == "-" or arg.partition("=")[0] in marks:
-            return True
-        if not arg.startswith("-") or arg == "--":
-            return False
-        if not arg.startswith("--") and any(len(m) == 2 and m[1] in arg[1:] for m in marks):
-            return True
-    return False
+def _code_source(name: str, args: list) -> str:
+    """Where an interpreter takes the code it runs: "inline" (an option
+    hands it some), "input" ("-", or no script or module named), "file" or
+    "module"; "" for a command that is no interpreter."""
+    interpreter = _interpreter(name)
+    if interpreter is None:
+        return ""
+    inline, valued, modules = _INTERPRETERS[interpreter]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "-":
+            return "input"
+        if arg == "--" or not arg.startswith("-"):
+            return "file"
+        if arg.startswith("--"):
+            option = arg.partition("=")[0]
+            if option in inline:
+                return "inline"
+            if option in valued and "=" not in arg:
+                i += 1
+            continue
+        for k, letter in enumerate(arg[1:], 2):
+            option = "-" + letter
+            if option in inline:
+                return "inline"
+            if option in modules:
+                return "module"
+            if option in valued:
+                i += k == len(arg)   # its value is the next word
+                break
+    return "input"
 
 
 def _takes_code(run: list) -> bool:
-    """Whether a command runs code it is handed: a shell, eval, ``.``,
-    ``source``, or an interpreter given code inline or reading it from its
-    input (no script or module named first)."""
-    name, args = run[0], run[1:]
-    if name in _SHELLS or name in ("eval", ".", "source"):
-        return True
-    if _interpreter(name) is None:
-        return False
-    if _inline_code(name, args):
-        return True
-    for arg in args:
-        if not arg.startswith("-") or arg == "-m":
-            return False
-    return True
+    """Whether a command runs code its input hands it: a shell, eval, ``.``,
+    ``source``, or an interpreter reading its code from its input (not one
+    given code inline, a script or a module, for which the input is data)."""
+    return run[0] in _SHELL_READERS or run[0] == "eval" or _code_source(run[0], run[1:]) == "input"
 
 
 def _delegates(words: list) -> bool:
@@ -899,7 +944,7 @@ def _delegates(words: list) -> bool:
     own = runs[0] if runs else []
     name = os.path.basename(own[0]) if own else ""
     return (len(own) < len(words) or len(runs) > 1 or bool(scripts)
-            or name in _SHELLS + ("eval", "su", "runuser", ".", "source") or _inline_code(name, own[1:]))
+            or name in _SHELL_READERS + ("eval", "su", "runuser") or _code_source(name, own[1:]) == "inline")
 
 
 def _commands(words: list, depth: int = 0) -> list:
@@ -907,8 +952,8 @@ def _commands(words: list, depth: int = 0) -> list:
     its scripts' and substitutions' included (``eval sh`` runs ``sh``)."""
     runs, scripts = _runs(words, depth)
     found = [[os.path.basename(run[0])] + run[1:] for run in runs if run]
-    for script in scripts + [body for word in words for body in _substitutions(word)]:
-        if script is _TOO_DEEP or depth >= _MAX_NESTING:
+    for script in dict.fromkeys(scripts + [body for word in words for body in _substitutions(word)]):
+        if script is _TOO_DEEP or depth >= _MAX_NESTING or not _spend():
             continue
         try:
             segments = _segmentize(_lex(script))[0]
@@ -942,7 +987,7 @@ def _shell_script(args: list):
 def _candidates(word: str) -> list:
     """The paths one word may name, for the block rules: the word, the value
     after "=" in it, and what follows the option letters of an option word
-    (``-f/etc/shadow``)."""
+    (``-f/etc/shadow``, ``-o.bashrc``, ``-xo.bashrc``)."""
     found = [word]
     if "=" in word:
         found.append(word.split("=", 1)[1])
@@ -950,7 +995,9 @@ def _candidates(word: str) -> list:
         for mark in ("/", "~"):
             if mark in word:
                 found.append(word[word.index(mark):])
-    return [c for c in found if c]
+        if not word.startswith("--"):
+            found += [word[k:] for k in range(2, min(len(word), 5)) if not word[k:].startswith("-")]
+    return list(dict.fromkeys(c for c in found if c))
 
 
 _RANGE = re.compile(r"(-?[0-9]{1,9}|[A-Za-z])\.\.(-?[0-9]{1,9}|[A-Za-z])(?:\.\.(-?[0-9]{1,9}))?")
@@ -971,7 +1018,8 @@ def _braces(word: str) -> list:
         start, end, items = group
         todo += [current[:start] + item + current[end + 1:] for item in items]
         if len(done) + len(todo) > _MAX_BRACES:
-            return [_globbed(word)]
+            # Once more with a leading dot where an alternative has one.
+            return [_globbed(word, "")] + ([_globbed(word, ".")] if re.search(r"[{,]\.", word) else [])
     return done
 
 
@@ -1009,12 +1057,13 @@ def _brace_group(word: str):
     return None
 
 
-def _globbed(word: str) -> str:
-    """``word`` with each outermost brace group as ``*``."""
+def _globbed(word: str, lead: str) -> str:
+    """``word`` with each outermost brace group as ``lead`` and ``*`` (a
+    glob's ``*`` alone never matches a leading dot)."""
     out, depth = [], 0
     for i, ch in enumerate(word):
         if ch == "{" and (depth or word[i - 1:i] != "$"):
-            out.append("*" if not depth else "")
+            out.append(lead + "*" if not depth else "")
             depth += 1
         elif ch == "}" and depth:
             depth -= 1
@@ -1045,8 +1094,10 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
     runs = [[os.path.basename(t) for t in run] for run in runs if run]
     for run in runs:
         verb = next((w for w in run[1:] if not w.startswith("-")), "")
-        if run[0] in _POWER or verb in _POWER_WORDS.get(run[0], ()):
-            return RuleDecision(BLOCK, f"{run[0]} {verb if run[0] in _POWER_WORDS else ''}".strip() + " is blocked")
+        if run[0] in _POWER:
+            return RuleDecision(BLOCK, f"{run[0]} is blocked")
+        if verb in _POWER_WORDS.get(run[0], ()):
+            return RuleDecision(BLOCK, f"{run[0]} {verb} is blocked")
     if any(w == "mkfs" or w.startswith("mkfs.") for w in words):
         return RuleDecision(BLOCK, "mkfs is blocked")
     if "dd" in words and any(t.startswith("of=/dev/") for t in tokens):
@@ -1055,8 +1106,9 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
         if _touches_sensitive(policy, token, cwd):
             return RuleDecision(BLOCK, f"command touches sensitive path {token}")
     nested = None
-    for script in scripts:
-        decision = (_block_rules(policy, script, cwd, depth + 1) if depth < _MAX_NESTING and script is not _TOO_DEEP
+    for script in dict.fromkeys(scripts):   # each once
+        decision = (_block_rules(policy, script, cwd, depth + 1)
+                    if depth < _MAX_NESTING and script is not _TOO_DEEP and _spend()
                     else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
         if decision is not None and decision.action == BLOCK:
             return decision
@@ -1118,7 +1170,7 @@ def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
         if _touches_sensitive(policy, target, cwd):
             return RuleDecision(BLOCK, f"redirection touches sensitive path {target}")
         if op == "<<<" and index < len(segments) and any(
-                run[0] in _SHELLS + (".", "source") for run in _commands(segments[index], depth)):
+                run[0] in _SHELL_READERS for run in _commands(segments[index], depth)):
             # A shell reads its commands from it.
             decision = (_block_rules(policy, target, cwd, depth + 1) if depth < _MAX_NESTING
                         else RuleDecision(CONFIRM, "commands nested too deep to check; confirmation required"))
@@ -1435,11 +1487,12 @@ def _refused_write(policy: Policy, path: str, raw: str, how: str = "write to"):
 
 def evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:
     """Layer 1 decision for one gadget command."""
-    token = _FOLLOWED.set({})
+    followed, work = _FOLLOWED.set({}), _WORK.set([_MAX_WORK])
     try:
         return _evaluate(policy, command, params or {})
     finally:
-        _FOLLOWED.reset(token)
+        _WORK.reset(work)
+        _FOLLOWED.reset(followed)
 
 
 def _evaluate(policy: Policy, command: str, params: dict) -> RuleDecision:

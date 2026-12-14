@@ -135,8 +135,9 @@ def _with_own_files(policy, ledger, account: Account):
     never read or written; what it loads (the owner's drop-in commands, the
     guard's policy, and the import roots of the guard and musegadget, where
     a sitecustomize.py would run too) and the places code runs from that
-    this environment moves (policy.configured_code_paths), never written. A state directory
-    that holds the home can't be protected without the home: refused."""
+    this environment moves (configured_code_paths), never written. A state
+    directory that holds the home can't be protected without the home:
+    refused."""
     state = _own_state_dir(policy, account)
     secret = [state.rstrip("/") + "/"]
     if ledger is not None:
