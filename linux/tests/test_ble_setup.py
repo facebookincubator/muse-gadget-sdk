@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 
@@ -356,6 +357,111 @@ def test_writes_are_reassembled_before_dispatch():
     finally:
         h.controller.stop()
     assert h.transport.messages[0]["type"] == "pairing_ready"
+
+
+def _provisioning_ends(h: Harness) -> None:
+    deadline = time.monotonic() + 5
+    while h.controller._provisioning:
+        assert time.monotonic() < deadline, "provisioning never ended"
+        time.sleep(0.01)
+
+
+def test_nothing_is_saved_once_setup_is_stopped():
+    # The window closes while the device token is being checked: pair() reports
+    # WINDOW_CLOSED, so the pairing must not be saved afterwards, nor setup complete.
+    checking, release, saved = threading.Event(), threading.Event(), threading.Event()
+
+    def verify(credentials, commit):
+        checking.set()
+        assert release.wait(5)
+        if not commit(lambda: saved.set() or True):
+            raise ProvisionFailed("error_storage")
+
+    h = Harness(provision=verify)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert checking.wait(5)
+    paired = h.controller.stop()
+    release.set()
+    _provisioning_ends(h)
+    assert not saved.is_set()
+    assert not h.completed.is_set()
+    assert paired is False
+
+
+def test_setup_stopped_while_the_pairing_is_checked_says_so_before_stop_returns(caplog):
+    # pair() exits right after stop(), and the provisioning thread is a daemon:
+    # what it would log later may never come.
+    checking, release = threading.Event(), threading.Event()
+    closed = "setup closed before the pairing was saved"
+
+    def verify(credentials, commit):
+        checking.set()
+        assert release.wait(5)
+        if not commit(lambda: True):
+            raise ProvisionFailed("error_storage")
+
+    h = Harness(provision=verify)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert checking.wait(5)
+    with caplog.at_level(logging.INFO, logger="musegadget.ble_setup"):
+        assert h.controller.stop() is False
+        assert [r.getMessage() for r in caplog.records].count(closed) == 1
+        h.controller.stop()   # pair() stops it again on its way out
+        release.set()
+        _provisioning_ends(h)
+    assert [r.getMessage() for r in caplog.records].count(closed) == 1
+
+
+def test_setup_closed_as_the_device_turns_out_offline_still_says_so_before_stop_returns(caplog):
+    # The connection check ends (offline) right after stop() closes setup:
+    # that attempt ends at once, and stop() still says so, once, before it returns.
+    checking, release = threading.Event(), threading.Event()
+    closed = "setup closed before the pairing was saved"
+    h = Harness()
+
+    def is_online():
+        checking.set()
+        assert release.wait(5)
+        return False
+    h.network.is_online = is_online
+    close = h.pairing.close
+
+    def close_then_let_the_check_end():
+        close()
+        release.set()
+        deadline = time.monotonic() + 0.5   # bounded: the attempt may have to wait for stop()
+        while h.controller._provisioning and time.monotonic() < deadline:
+            time.sleep(0.01)
+    h.pairing.close = close_then_let_the_check_end
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert checking.wait(5)
+    with caplog.at_level(logging.INFO, logger="musegadget.ble_setup"):
+        assert h.controller.stop() is False
+        assert [r.getMessage() for r in caplog.records].count(closed) == 1
+        h.controller.stop()
+        _provisioning_ends(h)
+    assert [r.getMessage() for r in caplog.records].count(closed) == 1
+
+
+def test_a_pairing_saved_before_stop_is_reported():
+    saved, release = threading.Event(), threading.Event()
+
+    def verify(credentials, commit):
+        assert commit(lambda: saved.set() or True)
+        assert release.wait(5)
+
+    h = Harness(provision=verify)
+    h.pair()
+    h.send_encrypted(PROVISION)
+    assert saved.wait(5)
+    paired = h.controller.stop()
+    release.set()
+    _provisioning_ends(h)
+    assert not h.completed.is_set()   # stop() returned first: no callback after it
+    assert paired is True
 
 
 def test_provision_refusal_without_session_keys_does_not_deadlock():

@@ -77,10 +77,11 @@ export function sha256Hex(bytes) {
 
 // JSON keys whose values are secrets: redact.py's SECRET_KEY_PATTERN, the same
 // text (a token, secret, password, passphrase or PSK, or a named key or
-// scalar, any of them with _hex).
+// scalar, any of them with _hex, or a device key's id).
 export const SECRET_KEY_PATTERN =
   "(?:[a-z0-9]+_)*(?:token|secret|password|passphrase|psk)(?:_hex)?" +
-  "|(?:[a-z0-9]+_)+(?:key|scalar)(?:_hex)?";
+  "|(?:[a-z0-9]+_)+(?:key|scalar)(?:_hex)?" +
+  "|(?:[a-z0-9]+_)*key_id";
 
 const SDK_TOKEN = /mgst_[A-Za-z0-9_-]{4,}/g;
 const BEARER = /\b(Bearer\s+(?:hatch_refresh:)?|hatch_refresh:)([A-Za-z0-9._~+/=-]{8,})/g;

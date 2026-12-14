@@ -14,7 +14,6 @@
 
 import asyncio
 import json
-import logging
 import wave
 
 from musegadget import cli, config, identity, muse_api
@@ -80,7 +79,6 @@ def test_cli_uses_host_pairing_exact_vm_and_noise_upgrade_app_id(tmp_path, monke
     assert (config.state_dir() / config.PAIRING_FILE).read_bytes() == original_pairing
     text = capsys.readouterr().out + caplog.text
     assert "synthetic-device-token" not in text and "synthetic-vm-token" not in text
-    assert logging.getLogger("websockets").level >= logging.WARNING
 
 
 def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch):

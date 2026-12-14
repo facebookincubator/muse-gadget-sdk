@@ -34,12 +34,14 @@ import re
 # password, passphrase or PSK (sdk_token, vm_auth_token, wifi_password,
 # session_secret), or a named key or scalar (device_key, proof_key, mac_key,
 # device_private_scalar), any of them with _hex. A bare "key" names a setting or a
-# button, not a secret. web-flasher/flasher-core.js uses this same pattern, and
-# test_redact.py checks it against every credential-like field the protocols and
-# the firmware use.
+# button, not a secret. A device key's id (key_id, device_key_id) is masked as
+# well: the firmware logs only its hint (device_key_id_hint()).
+# web-flasher/flasher-core.js uses this same pattern, and test_redact.py checks
+# it against every credential-like field the protocols and the firmware use.
 SECRET_KEY_PATTERN = (
     "(?:[a-z0-9]+_)*(?:token|secret|password|passphrase|psk)(?:_hex)?"
     "|(?:[a-z0-9]+_)+(?:key|scalar)(?:_hex)?"
+    "|(?:[a-z0-9]+_)*key_id"
 )
 _SECRET_KEY = re.compile(SECRET_KEY_PATTERN, re.I)
 
