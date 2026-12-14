@@ -696,10 +696,11 @@ typedef struct {
     struct {
         uint32_t at_ms, below;
     } flight[8];
-    /* Control notifications handed to the stack, and the ones it reported
-     * sent (mg_proto_control_sent): a reply stream's or video's new
-     * buffer_update waits for the last to go, at most one per connection
-     * event. */
+    /* Control notifications handed to the stack (each counted before its
+     * send) and the ones it reported taken (mg_proto_control_sent): a reply
+     * stream's or video's new buffer_update waits until the last was taken,
+     * or 40 ms. NimBLE reports it from inside the send, as it queues the
+     * notification, not once it's on air. */
     uint32_t ctl_sent, ctl_done, update_seq;
     /* Bench A/B (default off, so request answers stay immediate): with credit_coalesce, a
      * request_buffer_update during a live-depth reply is answered by the stream tick's next update (at most
@@ -1218,20 +1219,22 @@ void mg_proto_claim_turn(mg_proto_t *p, bool on);
  * client paused at a capped depth waits on fresh credit, and a pending
  * notification keeps the peripheral listening at every connection event
  * despite its slave latency) it goes every 10 ms of playout while the credit
- * changes, once the previous one has left (mg_proto_control_sent, or
- * 40 ms), so at most one is in flight per connection event. On the
- * whole-buffer path with the link active it goes on change only: once
- * MG_PLAY_UPDATE_FREED of room was freed, or MG_PLAY_UPDATE_CHANGE_MS on with
- * any change, and never while any Control notification is in the stack
- * (video credit takes the slot first: call mg_proto_video_tick before this).
- * At least every 250 ms either way.
+ * changes, once the stack has taken the previous one (mg_proto_control_sent,
+ * or 40 ms; NimBLE takes it inside the send, so this isn't one per
+ * connection event). On the whole-buffer path with the link active it goes
+ * on change only: once MG_PLAY_UPDATE_FREED of room was freed, or
+ * MG_PLAY_UPDATE_CHANGE_MS on with any change, and never before the stack has
+ * taken the last Control notification (call mg_proto_video_tick before this,
+ * so video credit due in the same pass goes first). At least every 250 ms
+ * either way.
  */
 void mg_proto_stream_tick(mg_proto_t *p);
 /* The whole-buffer path's on-change rule (no live depth, link active): an update once
  * this much room was freed since the last, or this long on with any change. */
 #define MG_PLAY_UPDATE_FREED 1024
 #define MG_PLAY_UPDATE_CHANGE_MS 50
-/* The stack sent a Control notification (NimBLE's NOTIFY_TX on Control). */
+/* The stack took a Control notification (NimBLE's NOTIFY_TX on Control, reported from inside
+ * ble_gatts_notify_custom() as it queues the notification): every Control send is counted before it. */
 void mg_proto_control_sent(mg_proto_t *p);
 /* The playback task found the stream DONE and has played it out: notify stop_streaming and go idle. */
 void mg_proto_stream_finished(mg_proto_t *p);
@@ -1255,9 +1258,9 @@ void mg_proto_video_shown(mg_proto_t *p, uint16_t number, uint32_t at_ms);
 uint8_t mg_proto_video_content(const mg_proto_t *p);
 /* Video credit: buffer_update once 1 KB has been taken
  * from the ring or 1 KB received (MG_VIDEO_CREDIT_STEP), else 20 ms after any
- * news (bytes in, room freed, a picture shown; MG_VIDEO_NEWS_MS), once the
- * previous Control notification has left (mg_proto_control_sent, or 40 ms):
- * at most one in flight per connection event. A camera stream also gets one
+ * news (bytes in, room freed, a picture shown; MG_VIDEO_NEWS_MS), at least
+ * 5 ms after the last and once the stack has taken the previous Control
+ * notification (mg_proto_control_sent, or 40 ms). A camera stream also gets one
  * every 250 ms with no news (MG_VIDEO_KEEPALIVE_MS); a UI stream none while
  * its picture is still. request_buffer_update is answered at once. Call every
  * 5 ms while a stream is on, and when the decoder frees room. */

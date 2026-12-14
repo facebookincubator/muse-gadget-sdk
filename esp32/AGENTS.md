@@ -2090,16 +2090,17 @@ its constants.
   playout while its credit changes only while a live depth is honored or a
   start before active is pending (`mg_play_t.live_us`, `slow_link`: a
   pending notification keeps the peripheral listening at every connection
-  event despite its slave latency), once the last one has left the stack
-  (NimBLE's NOTIFY_TX on Control, `mg_proto_control_sent`; 40 ms fallback):
-  at most one per connection event (the worker looks every 5 ms while a
+  event despite its slave latency), once the stack has taken the last one
+  (NimBLE's NOTIFY_TX on Control, `mg_proto_control_sent`; 40 ms fallback;
+  NimBLE reports it from inside the send, as it queues the notification, so
+  this isn't one per connection event; the worker looks every 5 ms while a
   stream plays). On the whole-buffer path with the link active it goes on
-  change only (a gadget's AV60 bench test: fixed 15 ms audio updates held the
-  notify slot and made video credit late 5x as often, with no audio gain):
+  change only (a gadget's AV60 bench test: fixed 15 ms audio updates made
+  video credit late 5x as often, with no audio gain):
   once 1 KB of room was freed since the last (`MG_PLAY_UPDATE_FREED`), or
-  50 ms on with any change (`MG_PLAY_UPDATE_CHANGE_MS`), never while any
-  Control notification is still in the stack, and the worker runs video
-  credit first, so when both are due video takes the slot. At least every
+  50 ms on with any change (`MG_PLAY_UPDATE_CHANGE_MS`), never before the
+  stack has taken the last Control notification, and the worker runs video
+  credit first, so when both are due video goes first. At least every
   250 ms either way. `test_mg_ble`'s av credit case: a whole-buffer reply
   beside 300 kb/s video with 3 KB in flight, no video credit stall over
   40 ms (no longer than video alone) and 0 reply underruns. Live depth (mgcommands.h parameter 6 and capability 7)
@@ -2819,8 +2820,8 @@ its constants.
   device end: N bytes until change_data_type`; `test_mg_ble`). A dropped or
   undecodable frame asks for a keyframe at once, then every 300 ms. Video credit goes back promptly
   (AV60: the apps keep 2-3 KB in flight in a reply): buffer_update once 1 KB is taken from the
-  ring (per frame, before its decode) or received, else 20 ms after any news, one in flight per
-  connection event (NOTIFY_TX-gated as reply audio's), 250 ms keepalive, a still UI stream silent
+  ring (per frame, before its decode) or received, else 20 ms after any news, at least 5 ms apart
+  (NOTIFY_TX-gated as reply audio's, which NimBLE reports as it queues), 250 ms keepalive, a still UI stream silent
   (`mg_proto_video_tick`). The Phone camera item and `>video` / `>video=0` ask
   the BLE client for a stream too; `>video.itvl=N[,ce]` tunes the link a
   stream asks for. The client is `../android/musegadgetstest` (Muse Gadgets Test,

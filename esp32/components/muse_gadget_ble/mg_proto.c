@@ -191,8 +191,13 @@ static bool send_control_now(mg_proto_t *p, const uint8_t *d, size_t n)
     if (p->proof_out.len && !proof_flush(p)) {
         return false;   /* a token proof answer goes ahead of everything else on Control */
     }
+    /* Counted before the send: NimBLE reports NOTIFY_TX (mg_proto_control_sent) from inside the stack's notify
+     * call, so a count after it would leave ctl_done one behind and hold the credit gates for their 40 ms. */
+    p->ctl_sent++;
     bool ok = raw(p, MG_CH_CONTROL, d, n);
-    p->ctl_sent += ok;
+    if (!ok) {
+        p->ctl_sent--;
+    }
     return ok;
 }
 
@@ -245,10 +250,13 @@ static bool ctlq_flush(mg_proto_t *p)
                 return false;
             }
             q->dropped++;   /* (mtu_wait stays: the over-long ones right behind it go the same way) */
-        } else if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
-            return false;
         } else {
-            p->ctl_sent++;   /* (mtu_wait stays: the burst's later over-long replies share its deadline) */
+            p->ctl_sent++;   /* before the send, as send_control_now (mtu_wait stays: the burst's later over-long
+                              * replies share its deadline) */
+            if (!raw(p, MG_CH_CONTROL, q->buf + 2, len)) {
+                p->ctl_sent--;
+                return false;
+            }
         }
         q->used = (uint16_t)(q->used - (2 + len));
         memmove(q->buf, q->buf + 2 + len, q->used);
@@ -3207,9 +3215,10 @@ void mg_proto_video_tick(mg_proto_t *p)
     /* Video credit back promptly (the AV60 bench test, tools/av60.py): the apps keep only 2-3 KB of
      * video in flight during a reply, so an update goes once 1 KB has been taken from the ring (the
      * room freed: what avail grew by, plus what came in meanwhile) or 1 KB received, else 20 ms after
-     * any news (bytes in, room freed, a picture shown), never held to a decode pass or 100 ms. At most
-     * one in flight per connection event: a new one waits for the last to leave the stack
-     * (mg_proto_control_sent, or 40 ms), as the reply audio's do. */
+     * any news (bytes in, room freed, a picture shown), never held to a decode pass or 100 ms, and at
+     * least 5 ms after the last. A new one also waits until the stack has taken the last Control
+     * notification (mg_proto_control_sent, or 40 ms), as the reply audio's do: NimBLE reports that from
+     * inside the send, as it queues the notification, so it paces nothing per connection event. */
     int64_t taken = (int64_t)avail - (int64_t)p->video.update_avail + (int64_t)got;
     bool shown = p->video.shown != p->video.update_shown;
     bool news = avail != p->video.update_avail || got || shown;
@@ -3605,8 +3614,9 @@ void mg_proto_stream_tick(mg_proto_t *p)
     if (pl->live_us || pl->slow_link) {
         /* The cadence: while a live depth is honored or a
          * start before active is pending, a changed credit goes out every 10 ms of playout (the worker
-         * looks every 5 ms), once the last one has left the stack (or 40 ms on), so at most one is in
-         * flight per connection event. With a live depth the credit is the depth's room (plus what's in
+         * looks every 5 ms), once the stack has taken the last one (mg_proto_control_sent, or 40 ms on;
+         * NimBLE reports it from inside the send, as it queues it, so this isn't one per connection event:
+         * a slow link carries several in one). With a live depth the credit is the depth's room (plus what's in
          * flight, up to the allowance), so a client paused at it would let the ring run dry between
          * slower updates; and a pending notification keeps the peripheral listening at every connection
          * event despite its slave latency, so a reply on a ready link (latency 5) arrives at every
@@ -3618,11 +3628,11 @@ void mg_proto_stream_tick(mg_proto_t *p)
         return;
     }
     /* The whole-buffer path on an active link (an AV60 run:
-     * fixed 15 ms audio updates held the notify slot and made video credit late 5x as often, with no
-     * audio gain): on change only, once 1 KB of room was freed since the last update
-     * (MG_PLAY_UPDATE_FREED), or 50 ms on with any change (MG_PLAY_UPDATE_CHANGE_MS), never while any
-     * Control notification is still in the stack (the one in-flight slot, video credit's first: the
-     * worker runs mg_proto_video_tick before this), 250 ms keepalive. */
+     * fixed 15 ms audio updates made video credit late 5x as often, with no audio gain): on change only,
+     * once 1 KB of room was freed since the last update (MG_PLAY_UPDATE_FREED), or 50 ms on with any
+     * change (MG_PLAY_UPDATE_CHANGE_MS), never before the stack has taken the last Control notification
+     * (mg_proto_control_sent, or 40 ms; NimBLE takes it inside the send, so video credit due in the same
+     * pass goes just ahead of this: the worker runs mg_proto_video_tick first), 250 ms keepalive. */
     bool slot_taken = (int32_t)(p->ctl_done - p->ctl_sent) < 0 && since < 40;
     bool freed = credit >= p->update_avail + MG_PLAY_UPDATE_FREED;
     bool changed = credit != p->update_avail;
@@ -3967,10 +3977,14 @@ static bool proof_flush(mg_proto_t *p)
             return true;   /* the busy went out ahead of the first stop */
         }
     }
-    if (p->proof_out.len > link_max(p) || !raw(p, MG_CH_CONTROL, p->proof_out.msg, p->proof_out.len)) {
+    if (p->proof_out.len > link_max(p)) {
         return false;
     }
-    p->ctl_sent++;
+    p->ctl_sent++;   /* before the send, as send_control_now */
+    if (!raw(p, MG_CH_CONTROL, p->proof_out.msg, p->proof_out.len)) {
+        p->ctl_sent--;
+        return false;
+    }
     mg_token_proof_wipe(&p->proof_out, sizeof(p->proof_out));
     return true;
 }

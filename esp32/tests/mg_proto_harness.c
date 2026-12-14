@@ -2926,7 +2926,8 @@ static void video_frame(mg_proto_t *p, uint16_t number, bool key, const uint8_t 
     }
 }
 
-/* The stack sent every Control notification handed to it (NimBLE's NOTIFY_TX, each in turn). */
+/* The stack took every Control notification handed to it (NOTIFY_TX, each in turn; NimBLE reports it from inside
+ * the send: test_notify_tx_in_send). */
 static void ctl_flush(mg_proto_t *p)
 {
     for (int i = 0; i < 256; i++) {
@@ -3045,7 +3046,7 @@ static void test_video(void)
     CHECK(ok && vs.head > sizeof(ring));
 
     /* Credits: once 1 KB is taken or received, 20 ms after any news, every 250 ms
-     * with none, and one in flight at a time (the next waits for the last to leave the stack). */
+     * with none, and none before the stack has taken the last (its NOTIFY_TX). */
     clear_notes();
     now += 200;
     video_frame(&p, 40, false, au, 1000, 512);
@@ -3058,12 +3059,12 @@ static void test_video(void)
     CHECK(muse_vstream_pop(&vs, out, sizeof(out), &fr) == 1000);   /* 1008 freed: under 1 KB */
     mg_proto_video_stats(&p, 41, 2, 21);
     mg_proto_video_tick(&p);
-    CHECK(nnotes == 0);   /* news 20 ms on, but the last update hasn't left the stack */
+    CHECK(nnotes == 0);   /* news 20 ms on, but the stack hasn't taken the last update */
     ctl_flush(&p);
     mg_proto_video_tick(&p);
     CHECK(nnotes == 1 && notes[0].d[0] == 0x84 && notes[0].d[1] == 5 && notes[0].len == 19 && notes[0].d[2] == 0 &&
           notes[0].d[3] == 0x10 && notes[0].d[10] == 41 && notes[0].d[12] == 2 && notes[0].d[14] == 21);
-    /* 1 KB received: 5 ms after the last update, once it has left. */
+    /* 1 KB received: 5 ms after the last update, once the stack has taken it. */
     ctl_flush(&p);
     clear_notes();
     now += 3;
@@ -5109,7 +5110,7 @@ static void test_ui(void)
     mg_proto_video_tick(&p);
     CHECK(nnotes == 1 && notes[0].d[1] == mg_stream_video_buffer_update);
     clear_notes();
-    ctl_flush(&p);   /* it left the stack */
+    ctl_flush(&p);   /* the stack took it */
     mg_proto_video_stats(&p, 2, 0, 80);   /* a picture shown: the echo goes soon */
     now += 6;
     mg_proto_video_tick(&p);
@@ -8940,6 +8941,196 @@ static void test_flush_update_behind_proof(void)
     }
 }
 
+/*
+ * NimBLE reports a notification's NOTIFY_TX from inside ble_gatts_notify_custom() (esp-nimble ble_gattc.c: "Tell the
+ * application that a notification transmission was attempted"), so mg_ble.c's mg_proto_control_sent() runs before
+ * the send returns. Every Control send must be counted by then, or ctl_done stays one behind and the credit gates
+ * (a live reply's, the whole-buffer path's, video's) hold each update for their 40 ms fallback.
+ */
+static mg_proto_t *sync_p;
+
+static bool sync_notify(void *ctx, mg_ch_t ch, const uint8_t *d, size_t n)
+{
+    bool ok = f_notify(ctx, ch, d, n);
+    if (ok && ch == MG_CH_CONTROL) {
+        mg_proto_control_sent(sync_p);   /* inside the send, as NimBLE's NOTIFY_TX */
+    }
+    return ok;
+}
+static void sync_kick(void *ctx) { (void)ctx; }
+static bool sync_video_begin(void *ctx, const mg_video_params_t *vp) { (void)ctx; (void)vp; return true; }
+static void sync_video_end(void *ctx) { (void)ctx; }
+
+/* The audio buffer_updates in notes[]: how many, and the last one's grant (received + available) in *grant. */
+static int sync_updates(uint32_t *grant)
+{
+    int k = 0;
+    for (int i = 0; i < nnotes; i++) {
+        if (notes[i].ch == MG_CH_CONTROL && notes[i].len == 12 && notes[i].d[0] == mg_command_stream_audio &&
+            notes[i].d[1] == mg_stream_audio_buffer_update) {
+            *grant = le32(notes[i].d + 6) + le32(notes[i].d + 2);
+            k++;
+        }
+    }
+    return k;
+}
+
+static void test_notify_tx_in_send(void)
+{
+    uint32_t saved_now = now;
+    bool saved_have_key = proof_have_key;
+    uint8_t saved_k[sizeof(proof_k)], saved_nonce[sizeof(next_nonce)];
+    memcpy(saved_k, proof_k, sizeof(saved_k));
+    memcpy(saved_nonce, next_nonce, sizeof(saved_nonce));
+
+    static mg_play_t pl;
+    mg_play_init(&pl, 16384);
+    pl.out_us = 30000;
+    mg_proto_config_t cfg = { .play = &pl };
+    mg_proto_ops_t ops = base_ops();
+    ops.notify = sync_notify;
+    ops.play_kick = sync_kick;
+    static mg_proto_t p;
+    sync_p = &p;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+
+    /* A live reply (PCM 16 kHz, live depth 100 ms): the client writes to its grant, the speaker takes 10 ms every
+     * 10 ms, the worker looks every 5 ms. Its credit goes every 10 ms of playout as it changes. */
+    now = 1000;
+    clear_notes();
+    uint32_t grant = 0, sent = 0, last = 0, gap = 0;
+    write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 06 06 6400");
+    CHECK(sync_updates(&grant) == 1 && mg_play_active(&pl) && p.ctl_done == p.ctl_sent);
+    static uint8_t pcm[240], out[2048];
+    int updates = 0;
+    bool counted = true;
+    for (uint32_t t = 5; t <= 500; t += 5) {
+        now = 1000 + t;
+        while (sent + 2 <= grant) {
+            uint32_t w = grant - sent >= sizeof(pcm) ? (uint32_t)sizeof(pcm) : (grant - sent) & ~1u;
+            mg_proto_write(&p, MG_CH_DATA, pcm, w);
+            sent += w;
+        }
+        if (t % 10 == 0) {
+            (void)mg_play_pop(&pl, out, sizeof(out), 10000);
+            mg_play_set_pending(&pl, 0);
+        }
+        clear_notes();
+        mg_proto_stream_tick(&p);
+        counted &= p.ctl_done == p.ctl_sent;
+        if (sync_updates(&grant)) {
+            if (t > 100) {
+                updates++;
+                gap = t - last > gap ? t - last : gap;
+            }
+            last = t;
+        }
+    }
+    printf("notify_tx in the send: %d live-reply buffer_updates in 400 ms, the longest gap %u ms\n", updates,
+           (unsigned)gap);
+    CHECK(counted && updates >= 20 && gap <= 20);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+
+    /* The whole-buffer path (no live depth, an active link): once 1 KB of room is freed the update goes at once, even
+     * 5 ms after the last one. */
+    write_hex(&p, MG_CH_CONTROL, "1d 02 01 01 06");
+    CHECK(mg_play_active(&pl) && p.ctl_done == p.ctl_sent);
+    static uint8_t sbuf[8000];
+    now += 5;
+    mg_proto_write(&p, MG_CH_DATA, sbuf, sizeof(sbuf));
+    now += 45;
+    clear_notes();
+    mg_proto_stream_tick(&p);   /* changed, 50 ms on: an update */
+    CHECK(sync_updates(&grant) == 1 && p.ctl_done == p.ctl_sent);
+    now += 5;
+    CHECK(mg_play_pop(&pl, out, sizeof(out), 40000) == 1280);   /* 1280 B freed */
+    mg_play_set_pending(&pl, 0);
+    clear_notes();
+    mg_proto_stream_tick(&p);
+    CHECK(sync_updates(&grant) == 1);
+    write_hex(&p, MG_CH_CONTROL, "1d 03 01");
+    mg_proto_disconnect(&p);
+
+    /* Video credit: 1 KB received, then 1 KB taken, each answered 5 ms after the last update, not 40 ms later. */
+    static uint8_t ring[4096], vout[2048], au[1200];
+    static muse_vstream_t vs;
+    muse_vstream_init(&vs, ring, sizeof(ring), 2048);
+    static const mg_video_caps_t caps = {
+        .display_w = 466, .display_h = 466, .round = true, .max_w = 240, .max_h = 240, .max_fps = 30,
+        .sug_w = 232, .sug_h = 232, .sug_fps = 24, .sug_kbps = 450,
+    };
+    mg_proto_config_t vcfg = { .video = &caps, .vstream = &vs };
+    mg_proto_ops_t vops = base_ops();
+    vops.notify = sync_notify;
+    vops.video_begin = sync_video_begin;
+    vops.video_end = sync_video_end;
+    static mg_proto_t v;
+    sync_p = &v;
+    mg_proto_init(&v, &vcfg, &vops, NULL);
+    mg_proto_connect(&v);
+    mg_proto_set_mtu(&v, 247);
+    mg_proto_subscribe(&v, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&v, MG_CH_DATA, true);
+    au[3] = 1;
+    clear_notes();
+    write_hex(&v, MG_CH_CONTROL, "84 02 05 01 18 02 e800 03 e800 04 18 05 c201");
+    CHECK(mg_proto_video_active(&v) && nnotes == 1 && v.ctl_done == v.ctl_sent);
+    clear_notes();
+    now += 5;
+    video_frame(&v, 0, true, au, sizeof(au), 244);
+    mg_proto_video_tick(&v);
+    CHECK(nnotes == 1 && notes[0].d[0] == mg_command_stream_video && notes[0].d[1] == mg_stream_video_buffer_update);
+    clear_notes();
+    now += 5;
+    muse_vframe_t fr;
+    CHECK(muse_vstream_pop(&vs, vout, sizeof(vout), &fr) == (int32_t)sizeof(au));
+    mg_proto_video_tick(&v);
+    CHECK(nnotes == 1 && notes[0].d[1] == mg_stream_video_buffer_update && v.ctl_done == v.ctl_sent);
+    write_hex(&v, MG_CH_CONTROL, "84 03 01");
+    mg_proto_disconnect(&v);
+
+    /* The token proof's answer (proof_flush) and the reply outbox (ctlq_flush) count theirs before the send too: an
+     * answer sent at once, then request_status's lines the stack refused, sent once it takes them. */
+    mg_proto_config_t rcfg = { 0 };
+    mg_proto_ops_t rops = base_ops();
+    rops.notify = sync_notify;
+    rops.random = f_random;
+    rops.proof_key = f_proof_key;
+    rops.proof_clear = f_proof_clear;
+    static mg_proto_t r;
+    sync_p = &r;
+    mg_proto_init(&r, &rcfg, &rops, NULL);
+    mg_proto_connect(&r);
+    mg_proto_set_mtu(&r, 247);
+    mg_proto_subscribe(&r, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&r, MG_CH_DATA, true);
+    uint8_t cn[16];
+    unhex(PROOF_VECTORS[0].k, proof_k, 32);
+    unhex(PROOF_VECTORS[0].cn, cn, 16);
+    unhex(PROOF_VECTORS[0].dn, next_nonce, 16);
+    proof_have_key = true;
+    clear_notes();
+    proof_write(&r, mg_token_proof_challenge, cn, 16);
+    CHECK(nnotes == 1 && notes[0].d[1] == mg_token_proof_response && r.ctl_done == r.ctl_sent);
+    notify_fails = true;
+    write_hex(&r, MG_CH_CONTROL, "0a");   /* request_status: its lines wait in the reply outbox */
+    notify_fails = false;
+    clear_notes();
+    mg_proto_capture_pump(&r);
+    CHECK(nnotes >= 6 && r.ctl_done == r.ctl_sent);
+    mg_proto_disconnect(&r);
+
+    now = saved_now;
+    proof_have_key = saved_have_key;
+    memcpy(proof_k, saved_k, sizeof(saved_k));
+    memcpy(next_nonce, saved_nonce, sizeof(saved_nonce));
+    if (!failures) printf("PASS notify_tx in the send: every Control send counted before NOTIFY_TX\n");
+}
+
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
  * though it fits. Audio: past the latest buffer_update's received + available (a live depth's 50 ms window, less than
  * the ring), the write whole, counted in received. Video: the write with its frame, then request_keyframe. */
@@ -9327,6 +9518,7 @@ int main(int argc, char **argv)
     test_video_audio_interleave();
     test_framed();
     test_credit_overrun();
+    test_notify_tx_in_send();
     test_device_end_hold();
     test_video_playout();
     test_video_bands();

@@ -4305,8 +4305,10 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
     if (ev->type == BLE_GAP_EVENT_NOTIFY_TX && ev->notify_tx.status == 0 && !ev->notify_tx.indication &&
         ev->notify_tx.attr_handle == s_handle[MG_CH_CONTROL]) {
-        /* Reply audio's and video's buffer_updates wait for the last one to leave (mg_proto_stream_tick,
-         * mg_proto_video_tick): a held video credit goes at once, not at the worker's next 5 ms round. */
+        /* NimBLE reports this from inside ble_gatts_notify_custom(), as it queues the notification, not once
+         * it's on air (mg_proto counts each Control send before it). Reply audio's and video's buffer_updates
+         * wait for it (mg_proto_stream_tick, mg_proto_video_tick): a video credit held for it goes at once, not
+         * at the worker's next 5 ms round. */
         mg_lock();
         mg_proto_control_sent(&s_proto);
         bool video = s_proto.video.active;
@@ -5255,8 +5257,8 @@ static void worker(void *arg)
                 ESP_LOGW(TAG, "throughput test: ended, the link took nothing for %u ms", (unsigned)MG_TP_STALL_MS);
             }
         }
-        /* Video credit first: when both are due in one pass it takes the one in-flight slot, and a
-         * whole-buffer reply's on-change update waits for it. */
+        /* Video credit first: when both are due in one pass it goes ahead of a whole-buffer reply's
+         * on-change update in the stack's queue. */
         if (video) {
             mg_lock();
             mg_proto_video_tick(&s_proto);    /* credits as the decoder frees room */
