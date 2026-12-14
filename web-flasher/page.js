@@ -308,6 +308,27 @@ const portName = (port) => {
 
 // One run of the installer, from the dialog opening its port to it closing.
 let installRun = null;
+// What keeps the board put for the installer, whose port filter, manifest, erase
+// policy and pacing come from it: each { port } from its picker (null while it's
+// open) until the page is done with the dialog that used the port.
+const portHolds = new Set();
+const takeHold = () => {
+  const hold = { port: null };
+  portHolds.add(hold);
+  renderControls();
+  return hold;
+};
+const releaseHold = (hold) => {
+  portHolds.delete(hold);
+  renderControls();
+};
+const releasePort = (port) => {
+  for (const hold of portHolds) if (hold.port === port) portHolds.delete(hold);
+  renderControls();
+};
+// Each picked port's last close(), which can still be settling after Web Serial
+// has cleared both its streams.
+const lastClose = new WeakMap();
 // While the gadget mustn't be touched, leaving the page asks first.
 let busy = false;
 window.addEventListener("beforeunload", (e) => {
@@ -316,6 +337,12 @@ window.addEventListener("beforeunload", (e) => {
 
 // The installer dialog's module didn't load: Connect & install stays off, and a note says why.
 let dialogFailed = false;
+
+// The page's own pickers skip the installer's hold below: Send token and Check
+// version hold the board with their own flags, and Device settings closes its
+// port when the board changes.
+let pickPort = () => navigator.serial.requestPort();
+
 if (pacing) {
   let lastLogged = "";
   // The install dialog's module, loaded with the page: an open page never needs it from
@@ -357,6 +384,7 @@ if (pacing) {
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
+          renderControls();
         }
         const s = installRun;
         if (s.oldRead) return;
@@ -398,21 +426,53 @@ if (pacing) {
       onFinished: () => log.add("install", "written; closing the installer to check the version"),
     },
   });
+
+  // ESP Web Tools' button, and its Try Again after a cancel, ask for a port here
+  // and open it before they make the dialog: a failed open gets no dialog.
+  const requestPort = navigator.serial.requestPort.bind(navigator.serial);
+  pickPort = requestPort;
+  navigator.serial.requestPort = async (...args) => {
+    const hold = takeHold();
+    let port;
+    try {
+      port = hold.port = await requestPort(...args);
+    } catch (e) {
+      releaseHold(hold);
+      throw e;
+    }
+    if (!lastClose.has(port)) {
+      lastClose.set(port, null);
+      const { open, close } = port;
+      port.open = async (...options) => {
+        try {
+          return await open.apply(port, options);
+        } catch (e) {
+          releasePort(port);
+          throw e;
+        }
+      };
+      port.close = (...options) => {
+        const closing = close.apply(port, options);
+        lastClose.set(port, closing);
+        return closing;
+      };
+    }
+    return port;
+  };
 }
 
-// Waits for ESP Web Tools to close the port; closes it if it couldn't.
+// Waits until the port's streams are gone and its last close() has settled,
+// closing it here if ESP Web Tools didn't.
 const portClosed = async (port) => {
   for (let i = 0; i < 20 && (port.readable || port.writable); i++) await sleep(100);
   if (port.readable || port.writable) await port.close().catch(() => {});
+  await Promise.race([lastClose.get(port)?.catch(() => {}), sleep(2000)]);
 };
 
 // After an install the installer closes, and the page reads the version
 // back before it sends the token and says Done. A stop before the
 // end says what state the gadget is in.
-document.addEventListener("closed", async (e) => {
-  if (e.target.localName !== "ewt-install-dialog" || !installRun) return;
-  const s = installRun;
-  installRun = null;
+const afterInstall = async (s) => {
   const status = $("install-status");
   s.oldRead?.abort.abort();
   await s.oldRead?.done;
@@ -458,11 +518,27 @@ document.addEventListener("closed", async (e) => {
     sent: message("install.done", { version }),
     failed: (error) => message("install.tokenFailed", { version, error }),
   });
+};
+document.addEventListener("closed", async (e) => {
+  if (e.target.localName !== "ewt-install-dialog") return;
+  // Only the run on the port this dialog used.
+  const port = e.target.port ?? installRun?.port;
+  const s = installRun?.port === port ? installRun : null;
+  if (s) installRun = null;
+  const hold = takeHold();
+  try {
+    if (s) await afterInstall(s);
+    else if (port) await portClosed(port);
+  } finally {
+    // The board comes back even if the port couldn't be closed.
+    if (port) releasePort(port);
+    releaseHold(hold);
+  }
 });
 
 const askForPort = async (statusEl) => {
   try {
-    return await navigator.serial.requestPort();
+    return await pickPort();
   } catch (e) {
     // Cancelling the picker says nothing; any other rejection is shown in statusEl.
     if (e?.name !== "NotFoundError") {
@@ -549,8 +625,12 @@ const renderSettings = () => {
   // (Closing first on their click wouldn't do: the port picker needs the
   // click's user activation, and closing can take a moment.)
   const holding = Boolean(settings || settingsClosing);
+  // One install at a time, and the board stays put while the installer, a token send or
+  // a version read uses a port; installRun also covers a dialog whose port skipped the picker hook.
+  const installing = portHolds.size > 0 || Boolean(installRun);
+  select.disabled = installing || tokenSending || versionReading;
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
-  $("install-activate").disabled = holding || tokenSending || !minFlashBytes || !customElements.get("ewt-install-dialog");
+  $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !customElements.get("ewt-install-dialog");
   const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
   if (dialogNote) dialogNote.hidden = !dialogFailed || Boolean(customElements.get("ewt-install-dialog"));
   $("send-token").disabled = !pacing || holding || tokenSending;
