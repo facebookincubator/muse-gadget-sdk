@@ -333,9 +333,36 @@ void mbedtls_platform_zeroize(void *buf, size_t len) {
     while (len--) *p++ = 0;
 }
 
+/* Scenario stale_delayed_disconnect: ble_server_delayed_disconnect()'s task ("ble_dc") runs on a thread of its own,
+ * as on the device, and its delay lasts until the scenario ends it (h_dc_run_out). */
+static bool h_async_dc;
+static pthread_mutex_t h_dc_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t h_dc_cond = PTHREAD_COND_INITIALIZER;
+static bool h_dc_release, h_dc_started;
+static pthread_t h_dc_thread;
+static _Thread_local bool h_in_dc;
+typedef struct { TaskFunction_t fn; void *arg; } h_dc_job_t;
+
+static void *h_dc_main(void *p) {
+    h_dc_job_t job = *(h_dc_job_t *)p;
+    free(p);
+    h_in_dc = true;
+    job.fn(job.arg);
+    return NULL;
+}
+
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t prio,
                        TaskHandle_t *out) {
     if (out) *out = NULL;
+    if (h_async_dc && strcmp(name, "ble_dc") == 0) {
+        h_dc_job_t *job = malloc(sizeof(*job));
+        if (!job) return pdFAIL;
+        job->fn = fn;
+        job->arg = arg;
+        h_dc_started = pthread_create(&h_dc_thread, NULL, h_dc_main, job) == 0;
+        if (!h_dc_started) free(job);
+        return h_dc_started ? pdPASS : pdFAIL;
+    }
     fn(arg);   /* every worker ends in vTaskDelete(NULL), which returns here */
     return pdPASS;
 }
@@ -343,8 +370,25 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void
 void vTaskDelete(TaskHandle_t task) {}
 
 void vTaskDelay(TickType_t ticks) {
+    if (h_in_dc) {   /* the delayed disconnect's wait: until the scenario ends it */
+        pthread_mutex_lock(&h_dc_lock);
+        while (!h_dc_release) pthread_cond_wait(&h_dc_cond, &h_dc_lock);
+        pthread_mutex_unlock(&h_dc_lock);
+        return;
+    }
     struct timespec t = { 0, (long)ticks * 20000L };   /* 1 ms of FreeRTOS per 20 us: the chunk spacing still yields */
     nanosleep(&t, NULL);
+}
+
+/* The delayed disconnect's delay is over: its task runs to its end. */
+static void h_dc_run_out(void) {
+    pthread_mutex_lock(&h_dc_lock);
+    h_dc_release = true;
+    pthread_cond_broadcast(&h_dc_cond);
+    pthread_mutex_unlock(&h_dc_lock);
+    if (h_dc_started) pthread_join(h_dc_thread, NULL);
+    h_dc_started = false;
+    h_dc_release = false;   /* the next one waits again */
 }
 
 struct h_sem { pthread_mutex_t mutex; };
@@ -533,8 +577,13 @@ int ble_gap_adv_start(uint8_t own_addr_type, const ble_addr_t *direct, int32_t d
 
 int ble_gap_adv_stop(void) { return 0; }
 
+static int h_link;            /* the connections made so far: the current one's number */
+static int h_terminated_link; /* the connection the last terminate closed */
 int ble_gap_terminate(uint16_t conn, uint8_t reason) {
-    if (conn == H_CONN) h_terminated++;
+    if (conn == H_CONN) {
+        h_terminated++;
+        h_terminated_link = h_link;
+    }
     return 0;
 }
 
@@ -899,6 +948,7 @@ static void h_gap(struct ble_gap_event *ev) {
 }
 
 static void h_connect(void) {
+    h_link++;
     struct ble_gap_event ev = { .type = BLE_GAP_EVENT_CONNECT };
     ev.connect.status = 0;
     ev.connect.conn_handle = H_CONN;
@@ -1387,6 +1437,39 @@ static void scenario_unknown_marker(void) {
     CHECK(s_adv_link, "Link setup not advertised once the marker reads unset");
 }
 
+/* A delayed disconnect (here the one after error_pairing_decrypt: a record the session couldn't open, then the
+ * link drops in 300 ms) closes the link it was asked for. When that link ends first and the phone is back before the
+ * delay is over, on the same handle (as NimBLE gives the next link), the new link has done nothing wrong and stays
+ * up. */
+static void scenario_stale_delayed_disconnect(void) {
+    static const char bad_record[] = "{\"action\":\"pairing_encrypted\"}";   /* no ciphertext */
+    h_async_dc = true;
+    h_boot(false);
+
+    h_connect();   /* link 1 */
+    h_hello();
+    h_send(bad_record);
+    CHECK(h_dc_started, "the bad record asked for no delayed disconnect");
+    int terminated = h_terminated;
+    h_dc_run_out();   /* link 1 still up when the delay ends */
+    CHECK(h_terminated == terminated + 1 && h_terminated_link == 1,
+          "link 1's delayed disconnect didn't close link 1 (%d terminate(s), the last of link %d)",
+          h_terminated - terminated, h_terminated_link);
+    h_disconnect();
+
+    h_connect();   /* link 2 */
+    h_hello();
+    h_send(bad_record);
+    CHECK(h_dc_started, "the bad record asked for no delayed disconnect");
+    terminated = h_terminated;
+    h_disconnect();   /* link 2 ends before its delay is over */
+    h_connect();      /* link 3, on the same handle */
+    h_hello();        /* its own handshake: nothing wrong with it */
+    h_dc_run_out();
+    CHECK(h_terminated == terminated, "link 2's delayed disconnect closed link %d", h_terminated_link);
+    h_disconnect();
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
@@ -1405,6 +1488,7 @@ int main(int argc, char **argv) {
         { "safe_link_write", scenario_safe_link_write },
         { "provision_auth", scenario_provision_auth },
         { "unknown_marker", scenario_unknown_marker },
+        { "stale_delayed_disconnect", scenario_stale_delayed_disconnect },
     };
     h_verbose = getenv("BLE_SERVER_HARNESS_LOG") != NULL;
     for (size_t i = 0; argc == 2 && i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

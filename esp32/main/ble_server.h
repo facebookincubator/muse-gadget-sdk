@@ -196,7 +196,9 @@ void ble_server_send_chunked(const char *data);
 bool ble_server_send_encrypted_json(const char *json, uint32_t generation);
 
 // Disconnect the BLE client after a delay (ms), giving time for any
-// pending status notification to be sent before the link drops.
+// pending status notification to be sent before the link drops. Only the
+// link up when it's called: if that one ends first, a later connection is
+// left up. The terminate runs on the BLE host queue.
 void ble_server_delayed_disconnect(uint32_t ms);
 
 // Diagnostic: fully shut down the BLE controller so it stops contending

@@ -103,9 +103,9 @@ static const char *s_device_name = NULL;
 static uint16_t s_rx_handle = 0;
 static uint16_t s_tx_handle = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-#if CONFIG_MUSE_GADGET_BLE_AUDIO   /* a gadget's re-setup only (resetup_gap.h) */
-static volatile uint32_t s_conn_seq;   /* every connection: the re-setup prompt's per-connection gap */
-#endif
+// +1 at every connection (host task): the link a delayed disconnect was asked for, and on a Muse Gadget the re-setup
+// prompt's per-connection gap (resetup_gap.h).
+static volatile uint32_t s_conn_seq;
 static bool s_subscribed = false;
 static bool s_started = false;
 static bool s_gatt_failed;   // a service didn't register: never advertise
@@ -368,20 +368,46 @@ static void pairing_client_finished_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-static void delayed_disconnect_task(void *arg) {
-    uint32_t ms = (uint32_t)(uintptr_t)arg;
-    vTaskDelay(pdMS_TO_TICKS(ms));
-    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+typedef struct {
+    struct ble_npl_event event;
+    uint32_t ms;
+    uint32_t conn_seq;   // the link it was asked for (s_conn_seq then)
+} delayed_disconnect_t;
+
+// On the host task, ordered with the GAP events that change the link: closes it only while it's still the one the
+// disconnect was asked for. The phone may have dropped that link on the error and connected again meanwhile, on the
+// same handle.
+static void delayed_disconnect_event(struct ble_npl_event *event) {
+    delayed_disconnect_t *work = ble_npl_event_get_arg(event);
+    uint32_t ms = work->ms;
+    uint32_t conn_seq = work->conn_seq;
+    ble_npl_event_deinit(event);
+    free(work);
+    if (!s_shutting_down && s_conn_handle != BLE_HS_CONN_HANDLE_NONE && s_conn_seq == conn_seq) {
         ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
         ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
+static void delayed_disconnect_task(void *arg) {
+    delayed_disconnect_t *work = arg;
+    vTaskDelay(pdMS_TO_TICKS(work->ms));
+    if (s_started && !s_shutting_down) {
+        ble_npl_event_init(&work->event, delayed_disconnect_event, work);
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &work->event);
+    } else {
+        free(work);
     }
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
 
 void ble_server_delayed_disconnect(uint32_t ms) {
-    xTaskCreate(delayed_disconnect_task, "ble_dc",
-                2048, (void *)(uintptr_t)ms, 4, NULL);
+    delayed_disconnect_t *work = calloc(1, sizeof(*work));
+    if (!work) return;
+    work->ms = ms;
+    work->conn_seq = s_conn_seq;   // the link up now
+    if (xTaskCreate(delayed_disconnect_task, "ble_dc", 2048, work, 4, NULL) != pdPASS) free(work);
 }
 
 // ---- Command dispatch ------------------------------------------------------
@@ -1164,9 +1190,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
             if (s_shutting_down) break;
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
-#if CONFIG_MUSE_GADGET_BLE_AUDIO
-                s_conn_seq++;   /* the re-setup prompt's per-connection gap */
-#endif
+                s_conn_seq++;   /* a new link: a delayed disconnect asked for the last one leaves it up */
                 s_ever_reachable = true;
                 muse_local_press_link_new();   // a press counts for the link that's up when it comes
 #if CONFIG_MUSE_GATT_DBHASH

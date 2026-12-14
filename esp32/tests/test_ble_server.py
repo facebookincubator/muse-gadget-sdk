@@ -108,6 +108,11 @@ class BleServerTest(unittest.TestCase):
     def test_no_setup_on_a_setup_marker_that_cant_be_read(self) -> None:
         self.scenario("unknown_marker")
 
+    def test_a_delayed_disconnect_closes_only_its_own_link(self) -> None:
+        # An error's delayed disconnect closes the link it was asked for. When that link ends first and the phone
+        # connects again before the delay is over (NimBLE gives the new link the same handle), the new link stays up.
+        self.scenario("stale_delayed_disconnect")
+
 
 if __name__ == "__main__":
     unittest.main()
