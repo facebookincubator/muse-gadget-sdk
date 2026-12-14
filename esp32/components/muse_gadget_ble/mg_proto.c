@@ -3876,6 +3876,12 @@ void mg_proto_set_output_bench_conn(mg_proto_t *p, bool on)
 
 static void proof_challenge(mg_proto_t *p, const uint8_t *a, size_t n)
 {
+    if (n < MG_TOKEN_PROOF_NONCE_LEN) {
+        /* Malformed: refused with invalid_length without restarting the proof, clearing push-to-talk or resetting
+         * the session (the captures they admitted stay). */
+        send_error(p, mg_command_token_proof, mg_error_code_invalid_length);
+        return;
+    }
     proof_reset(p);   /* a new challenge restarts the exchange (an untaken match's nonces go too) */
     if (p->cfg.output_proof && !mg_proto_output_bench(p) && !p->live && mg_proto_capture_pending(p)) {
         stale_arm(p);   /* a capture that ended before this re-proof, still going out: held from here */
@@ -3899,10 +3905,6 @@ static void proof_challenge(mg_proto_t *p, const uint8_t *a, size_t n)
         mg_session_set_mtu(&p->session, p->mtu);
     }
     creds_reset(p, true);   /* layer 2: a session never outlives the proof that keyed it */
-    if (n < MG_TOKEN_PROOF_NONCE_LEN) {
-        send_error(p, mg_command_token_proof, mg_error_code_invalid_length);
-        return;
-    }
     uint8_t k[MG_TOKEN_PROOF_KEY_LEN];
     if (!p->ops.proof_key(p->ops.ctx, k)) {
         mg_token_proof_wipe(k, sizeof(k));

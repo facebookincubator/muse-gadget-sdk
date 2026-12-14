@@ -2164,6 +2164,11 @@ static void test_proof_clears_ptt(void)
     proof_write(&p, mg_token_proof_confirm, cmac, 32);
     CHECK(mg_proto_proof_matched(&p) && mg_proto_ptt_enabled(&p) && press_captures(&p));
 
+    /* A malformed challenge (its nonce cut short) is refused: the proof and push-to-talk stay. */
+    proof_write(&p, mg_token_proof_challenge, cn, 4);
+    CHECK(mg_proto_proof_matched(&p) && mg_proto_ptt_enabled(&p) && !mg_proto_take_ptt_cleared(&p));
+    CHECK(mg_proto_link(&p, false) == MG_LINK_READY && press_captures(&p));
+
     /* request_status changes nothing (keyed on the challenge). */
     write_hex(&p, MG_CH_CONTROL, "0a");   /* request_status */
     CHECK(mg_proto_ptt_enabled(&p));
@@ -7683,7 +7688,31 @@ static void test_output_proof(void)
     og_end(&p);
     CHECK(cs_frames_are(0, 20) && !mg_proto_capture_pending(&p));
     mg_proto_disconnect(&p);
-    printf("output proof, re-proof mid-capture: held from the challenge, sent on at the match, 20 frames in order\n");
+    /* A malformed challenge (its nonce cut short) after a turn's end, while its tail still waits in the capture outbox
+     * (the stack full): refused (invalid_length), nothing held or put on the staleness bound. The tail goes on in
+     * order, its stop_mic after it, at the instant that bound would have expired. */
+    og_setup(&p, true, NULL);
+    og_prove(&p, true);
+    cs_nctl = 0;
+    CHECK(og_turn(&p, 0, 10) == 10 && cs_rx_len == 600);
+    cs_room = false;   /* the stack's buffers full: the rest of the turn waits */
+    for (uint32_t k = 10; k < 20; k++) {
+        cs_frame(f, k);
+        CHECK(mg_proto_send_data(&p, f, 60));
+    }
+    og_end(&p);
+    proof_write(&p, mg_token_proof_challenge, cn, 4);
+    int err = cs_nctl - 1;
+    CHECK(og_error_is(err, mg_command_token_proof, mg_error_code_invalid_length) && cs_rx_len == 600);
+    now += MG_OUTPUT_STALE_MS;
+    cs_room = true;
+    mg_proto_capture_pump(&p);
+    stop = cs_ctl_index(mg_command_stop_mic, err + 1);
+    CHECK(cs_frames_are(0, 20) && stop > err && cs_ctl[stop].at == 20 * 60 && p.capq.proof_stale == 0 &&
+          !mg_proto_capture_pending(&p));
+    mg_proto_disconnect(&p);
+    printf("output proof, re-proof mid-capture: held from the challenge, sent on at the match, 20 frames in order; "
+           "a malformed challenge after a turn's end holds nothing, the tail in order with its end\n");
 
     /* (9) The staleness bound: held output not released within 3 s of the capture's end is
      * discarded, logged and counted. Released 2.9 s after the end: sent. 3.1 s after: discarded, counted,
