@@ -652,6 +652,8 @@ _WRAPPERS = {
     "ssh": _table("-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w",
                   "-4 -6 -A -a -C -f -G -g -K -k -M -N -n -q -s -T -t -V -v -X -x -Y -y", 1),   # a host's shell
 }
+for _alias in ("linux32", "linux64", "i386", "i686", "x86_64", "uname26"):   # setarch by its architecture's name
+    _WRAPPERS[_alias] = _WRAPPERS["setarch"]
 # Options whose value is a script a shell runs, and env's whose value is split into the words of its command.
 _SCRIPT_OPTIONS = {("flock", "-c"), ("flock", "--command"), ("script", "-c"), ("script", "--command"),
                    ("su", "-c"), ("su", "--command"), ("runuser", "-c"), ("runuser", "--command")}
@@ -666,8 +668,6 @@ _EQUALS_ONLY = ("firejail", "valgrind")
 # The readings and nested scripts one decision may resolve; past it, confirm.
 _MAX_WORK = 4096
 _WORK: contextvars.ContextVar = contextvars.ContextVar("command_guard_work", default=None)
-# The substitution bodies the shell expands in the script being read (_expanded_bodies; None: any).
-_EXPANDED: contextvars.ContextVar = contextvars.ContextVar("command_guard_expanded", default=None)
 
 
 def _spend() -> bool:
@@ -685,9 +685,50 @@ def _spend() -> bool:
 _TOO_DEEP = object()   # a nested command past _MAX_NESTING, in place of its script
 
 
+_INERT = "\x00"   # marks a substitution's opening inside single quotes: text, not run
+
+
+def _spelled(command: str) -> str:
+    """The command line as the rules read it: a backtick substitution the
+    shell runs spelled ``$(...)`` (so the lexer splits it like one), and one
+    inside single quotes, which the shell keeps as text, marked so no rule
+    reads it as a substitution (``$(`` as ``$\x00(``, a backtick as
+    ``\x00``). A script handed on (sh -c, eval, ...) is read again from its
+    own text (_unspelled)."""
+    if _INERT in command:
+        return command   # (a NUL in the line: every substitution counts)
+    out, quote, tick, i = [], "", False, 0
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+            out.append(_INERT if ch == "`" else ch + _INERT if command.startswith(("$(", "<(", ">("), i) else ch)
+        elif ch == "\\" and i + 1 < len(command):
+            out.append(command[i:i + 2])
+            i += 1
+        elif ch == "`":
+            out.append(")" if tick else "$(")
+            tick = not tick
+        else:
+            if ch == "'" and not quote:
+                quote = "'"
+            elif ch == '"':
+                quote = "" if quote else '"'
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _unspelled(script: str) -> str:
+    """A word's own text again, as a shell it is handed to reads it."""
+    return script.replace("$" + _INERT + "(", "$(").replace("<" + _INERT + "(", "<(").replace(
+        ">" + _INERT + "(", ">(").replace(_INERT, "`")
+
+
 def _lex(command: str) -> list:
-    """Operator-aware tokenisation for the block rules. Raises ValueError on
-    unbalanced quotes."""
+    """Operator-aware tokenisation for the block rules, of the line as the
+    rules read it (_spelled). Raises ValueError on unbalanced quotes."""
+    command = _spelled(_unspelled(command))
     # shlex treats a newline as whitespace, but the shell runs each line as
     # its own command; split on it like ";" so every line is looked at.
     command = command.replace("\r", "\n").replace("\n", " ; ")
@@ -869,6 +910,10 @@ def _substitutions(word: str) -> list:
         if word.startswith(("$(", "<(", ">("), i) and not word.startswith("$((", i):
             depth, j = 0, i + 1
             while j < len(word):
+                if word[j] in "'\"":   # a quoted parenthesis doesn't count
+                    end = word.find(word[j], j + 1)
+                    j = len(word) if end < 0 else end + 1
+                    continue
                 depth += {"(": 1, ")": -1}.get(word[j], 0)
                 if depth == 0:
                     break
@@ -929,7 +974,8 @@ def _wrapped(base: str, words: list, i: int) -> tuple:
     valued, flags, operands = _WRAPPERS[base]
     scripts: list = []
     ended: list = []
-    todo = [(words, 0, i + (base == "setarch"), False)]   # words, their version, where, unsure
+    arch = base == "setarch" and words[i:i + 1] != [] and not words[i].startswith("-")   # optional
+    todo = [(words, 0, i + arch, False)]   # words, their version, where, unsure
     seen = set()
     versions = 0
     spent = False
@@ -1080,41 +1126,52 @@ def _interpreter(name: str):
     return "python" if _PYTHON.fullmatch(name) else (name if name in _INTERPRETERS else None)
 
 
-def _code_source(name: str, args: list) -> str:
-    """Where an interpreter takes the code it runs: "inline" (an option
-    hands it some), "input" ("-", or no script or module named), "file" or
-    "module"; "" for a command that is no interpreter."""
+def _interpreter_reading(name: str, args: list) -> tuple:
+    """How an interpreter takes the code it runs, and which argument holds
+    it: ("inline", i) (an option hands it code; i None when none follows),
+    ("input", None) ("-", also after "--", or no script or module named),
+    ("file", i) (a script; i None for --version or --help), ("module",
+    None); ("", None) for a command that is no interpreter."""
     interpreter = _interpreter(name)
     if interpreter is None:
-        return ""
+        return "", None
     inline, valued, modules = _INTERPRETERS[interpreter]
     i = 0
     while i < len(args):
         arg = args[i]
         i += 1
         if arg == "-":
-            return "input"
+            return "input", None
         if arg == "--":
-            return "file" if i < len(args) else "input"
-        if not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
-            return "file"
+            return ("input", None) if args[i:i + 1] in ([], ["-"]) else ("file", i)
+        if arg in ("-V", "-VV", "--version", "-h", "--help"):
+            return "file", None
+        if not arg.startswith("-"):
+            return "file", i - 1
         if arg.startswith("--"):
             option = arg.partition("=")[0]
             if option in inline:
-                return "inline"
+                at = i - 1 if "=" in arg else i
+                return "inline", at if at < len(args) else None
             if option in valued and "=" not in arg:
                 i += 1
             continue
         for k, letter in enumerate(arg[1:], 2):
             option = "-" + letter
             if option in inline:
-                return "inline"
+                at = i - 1 if k < len(arg) else i
+                return "inline", at if at < len(args) else None
             if option in modules:
-                return "module"
+                return "module", None
             if option in valued:
                 i += k == len(arg)   # its value is the next word
                 break
-    return "input"
+    return "input", None
+
+
+def _code_source(name: str, args: list) -> str:
+    """Where an interpreter takes the code it runs (_interpreter_reading)."""
+    return _interpreter_reading(name, args)[0]
 
 
 def _code_words(name: str, args: list) -> tuple:
@@ -1132,39 +1189,10 @@ def _code_words(name: str, args: list) -> tuple:
         if script:
             return at, set()
         return set(), set() if stdin else at   # with -s its program comes from its input
-    interpreter = _interpreter(name)
-    if interpreter is None:
+    source, at = _interpreter_reading(name, args)
+    if at is None:
         return set(), set()
-    inline, valued, modules = _INTERPRETERS[interpreter]
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        i += 1
-        if arg == "-":
-            break
-        if arg == "--":
-            return set(), {i} if i < len(args) else set()
-        if not arg.startswith("-") or arg in ("-V", "-VV", "--version", "-h", "--help"):
-            return set(), {i - 1}
-        if arg.startswith("--"):
-            option = arg.partition("=")[0]
-            if option in inline:
-                at = i - 1 if "=" in arg else i
-                return ({at} if at < len(args) else set()), set()
-            if option in valued and "=" not in arg:
-                i += 1
-            continue
-        for k, letter in enumerate(arg[1:], 2):
-            option = "-" + letter
-            if option in inline:
-                at = i - 1 if k < len(arg) else i
-                return ({at} if at < len(args) else set()), set()
-            if option in modules:
-                return set(), set()
-            if option in valued:
-                i += k == len(arg)
-                break
-    return set(), set()
+    return ({at}, set()) if source == "inline" else (set(), {at})
 
 
 def _feeds_code(words: list, kind: str, depth: int) -> bool:
@@ -1183,62 +1211,9 @@ def _feeds_code(words: list, kind: str, depth: int) -> bool:
     return False
 
 
-def _expanded_bodies(command: str) -> set:
-    """The bodies of the substitutions a shell expands in a command line:
-    those outside single quotes (None past _MAX_BRACES of them: any)."""
-    found, i, quote = set(), 0, ""
-    while i < len(command):
-        ch = command[i]
-        if quote == "'":
-            quote = "" if ch == "'" else quote
-        elif ch == "\\":
-            i += 1
-        elif ch == "'" and not quote:
-            quote = "'"
-        elif ch == '"':
-            quote = "" if quote else '"'
-        elif command.startswith(("$(", "<(", ">("), i) or ch == "`":
-            if len(found) >= _MAX_BRACES:
-                return None
-            found.update(_substitutions(command[i:_closing(command, i) + 1])[:1])
-        i += 1
-    return found
-
-
-def _closing(command: str, i: int) -> int:
-    """Where the substitution starting at ``i`` ends."""
-    if command[i] == "`":
-        j = command.find("`", i + 1)
-        return len(command) if j < 0 else j
-    depth, j = 0, i + 1
-    while j < len(command):
-        depth += {"(": 1, ")": -1}.get(command[j], 0)
-        if depth == 0:
-            return j
-        j += 1
-    return j
-
-
-def _expanded_substitutions(word: str) -> list:
-    """The substitutions in ``word`` the shell expands: not those it reads
-    inside single quotes in the script being read (_EXPANDED)."""
-    expanded = _EXPANDED.get()
-    bodies = _substitutions(word)
-    if expanded is None:
-        return bodies
-    # (a word may hold part of a body the lexer split, as of `curl -s URL`)
-    return [body for body in bodies if any(body in whole for whole in expanded)]
-
-
-def _reading(script: str):
-    """Set _EXPANDED for reading ``script``; returns the token to reset."""
-    return _EXPANDED.set(_expanded_bodies(script))
-
-
 def _downloads(word: str, depth: int) -> bool:
-    """Whether a substitution the shell expands inside ``word`` runs a
-    downloader."""
-    for body in _expanded_substitutions(word):
+    """Whether a substitution inside ``word`` runs a downloader."""
+    for body in _substitutions(word):
         try:
             segments = _segmentize(_lex(body))[0]
         except ValueError:
@@ -1261,11 +1236,7 @@ def _takes_code(run: list, depth: int = 0) -> bool:
             segments = _segmentize(_lex(script))[0]
         except ValueError:
             return True
-        token = _reading(script)
-        try:
-            return any(_takes_code(inner, depth + 1) for seg in segments for inner in _commands(seg, depth + 1))
-        finally:
-            _EXPANDED.reset(token)
+        return any(_takes_code(inner, depth + 1) for seg in segments for inner in _commands(seg, depth + 1))
     return run[0] in _SHELL_READERS or run[0] == "eval" or _code_source(run[0], run[1:]) == "input"
 
 
@@ -1286,18 +1257,14 @@ def _commands(words: list, depth: int = 0) -> list:
     its scripts' and substitutions' included (``eval sh`` runs ``sh``)."""
     runs, scripts = _runs(words, depth)
     found = [[os.path.basename(run[0])] + run[1:] for run in runs if run]
-    for script in dict.fromkeys(scripts + [body for word in words for body in _expanded_substitutions(word)]):
+    for script in dict.fromkeys(scripts + [body for word in words for body in _substitutions(word)]):
         if script is _TOO_DEEP or depth >= _MAX_NESTING or not _spend():
             continue
         try:
             segments = _segmentize(_lex(script))[0]
         except ValueError:
             continue
-        token = _reading(script)
-        try:
-            found += [run for seg in segments for run in _commands(seg, depth + 1)]
-        finally:
-            _EXPANDED.reset(token)
+        found += [run for seg in segments for run in _commands(seg, depth + 1)]
     return found
 
 
@@ -1349,6 +1316,18 @@ def _shell_script(args: list):
 
 
 _MAX_CLUSTER = 64   # a longer option word isn't read for an attached path (permissive: confirmed)
+
+
+def _attached(word: str) -> list:
+    """The paths a word names whole: itself, the value after "=", and the
+    value attached to its first option letter (``-Cbuild/``: ``build/``,
+    not the tails _candidates also tries)."""
+    found = [word]
+    if "=" in word:
+        found.append(word.split("=", 1)[1])
+    if word.startswith("-") and not word.startswith("--") and len(word) > 2:
+        found.append(word[2:])
+    return found
 
 
 def _candidates(word: str) -> list:
@@ -1475,7 +1454,7 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
     substitution."""
     words = [os.path.basename(t) for t in tokens]
     runs, scripts = _runs(tokens, depth)
-    scripts = scripts + [body for token in tokens for body in _expanded_substitutions(token)]
+    scripts = scripts + [body for token in tokens for body in _substitutions(token)]
     runs = [[os.path.basename(t) for t in run] for run in runs if run]
     for run in runs:
         if run[0] in _POWER:
@@ -1535,14 +1514,6 @@ def _segment_rules(policy: Policy, tokens: list, cwd: str, depth: int = 0):
 
 def _block_rules(policy: Policy, command: str, cwd: str, depth: int = 0):
     """BLOCK, a specific CONFIRM, or None when no rule fires."""
-    token = _reading(command)
-    try:
-        return _line_rules(policy, command, cwd, depth)
-    finally:
-        _EXPANDED.reset(token)
-
-
-def _line_rules(policy: Policy, command: str, cwd: str, depth: int):
     try:
         tokens = _lex(command)
     except ValueError:
@@ -1704,6 +1675,7 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
             return word   # too long to read every value it may carry
         if os.path.basename(word) in _SUDO and (word.startswith("/") or "/" not in word):
             return word   # a program it may run
+        operands = _attached(word)   # the paths it names as a whole: a directory there holds what lands in it
         for candidate in _candidates(word):
             if candidate in seen:
                 continue
@@ -1713,10 +1685,11 @@ def _names_protected(policy: Policy, words: list, cwd: str | None):
             joined = policy.joined(candidate, cwd or policy.home)
             for path in (joined, _walk(joined)[0]):
                 if path and (policy.is_sensitive(path) or policy.is_system_write(path) or policy.loads_code(path)
-                             or policy.holds_protected(path)):
+                             or (candidate in operands and policy.holds_protected(path))):
                     return word
-            here = os.path.join(cwd or policy.home, os.path.basename(candidate.rstrip("/")))
-            if policy.is_sensitive(here) or policy.is_system_write(here) or policy.loads_code(here):
+            name = os.path.basename(candidate.rstrip("/"))
+            here = os.path.join(cwd or policy.home, name)
+            if name and (policy.is_sensitive(here) or policy.is_system_write(here) or policy.loads_code(here)):
                 return word
     return None
 
@@ -1808,14 +1781,6 @@ def _check_system_run(policy: Policy, command: str, raw_cwd) -> RuleDecision:
     for needle in policy.extra_block_substrings:
         if needle and needle in cmd:
             return RuleDecision(BLOCK, f"command matches blocked substring {needle!r} (policy)")
-    token = _reading(cmd)
-    try:
-        return _check_line(policy, cmd, raw_cwd)
-    finally:
-        _EXPANDED.reset(token)
-
-
-def _check_line(policy: Policy, cmd: str, raw_cwd) -> RuleDecision:
     cwd, followed = _system_run_cwd(policy, raw_cwd)
     # Bare file names are relative to cwd, so a sensitive cwd taints them all.
     if policy.is_sensitive(cwd):

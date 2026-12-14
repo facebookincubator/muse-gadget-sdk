@@ -113,9 +113,9 @@ commands that run another (`env`, `nice`, `nohup`, `timeout`, `xargs`,
 `sg`, `ssh`, ..., with each reading of an option their table doesn't know),
 and into `sh -c` (clustered options too: `bash -co errexit`), `eval`,
 `env -S`, `find -exec`, substitutions (`$(...)`, backticks, `<(...)`, even
-inside a word) and a script a shell takes as its program from `<<<`, 8 levels
-deep at most (deeper is confirmed). Each of those scripts goes through every
-block rule. A download counts as run as code when it feeds a command that
+inside a word; not inside single quotes, which the shell keeps as text) and a
+script a shell takes as its program from `<<<`, 8 levels deep at most (deeper
+is confirmed). Each of those scripts goes through every block rule. A download counts as run as code when it feeds a command that
 takes code through a pipe (a group or loop in a pipeline included), or a
 substitution in the place a command takes code from (`python3 -c "$(curl …)"`,
 `bash <(curl …)`); not when it is data or receives from one.
