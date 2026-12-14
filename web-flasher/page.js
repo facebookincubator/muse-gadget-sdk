@@ -425,10 +425,14 @@ document.addEventListener("closed", async (e) => {
   });
 });
 
-const askForPort = async () => {
+const askForPort = async (statusEl) => {
   try {
     return await navigator.serial.requestPort();
-  } catch {
+  } catch (e) {
+    // Cancelling the picker says nothing; any other rejection is shown in statusEl.
+    if (e?.name !== "NotFoundError") {
+      showStatus(statusEl, message("port.pickFailed", { error: e?.message || e?.name || String(e) }), "error");
+    }
     return null;   // no port picked
   }
 };
@@ -440,13 +444,13 @@ $("send-token").addEventListener("click", async () => {
     tokenInput.focus();
     return;
   }
-  const port = await askForPort();
+  const port = await askForPort($("token-status"));
   if (port) await send(port, $("token-status"));
 });
 
 $("check-version").disabled = !pacing;
 $("check-version").addEventListener("click", async () => {
-  const port = await askForPort();
+  const port = await askForPort($("token-status"));
   if (!port) return;
   const status = $("token-status");
   showStatus(status, message("version.asking"));
@@ -587,12 +591,8 @@ const closeSettings = async () => {
 $("settings-connect").addEventListener("click", () =>
   settingsTask(async () => {
     if (settings) return closeSettings();
-    let port;
-    try {
-      port = await navigator.serial.requestPort();
-    } catch {
-      return;   // no port picked
-    }
+    const port = await askForPort($("settings-status"));
+    if (!port) return;
     const session = new DeviceSettingsSession(port, {
       // The card keeps the port until it has closed; meanwhile it says why.
       onCloseStuck: (e) => showStatus($("settings-status"), e, "error"),
