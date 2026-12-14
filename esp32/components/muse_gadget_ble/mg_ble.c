@@ -80,18 +80,6 @@ _Static_assert(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU >= MG_MIN_ATT_MTU,
 #if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
 /* The bond store kept in NVS (CONFIG_BT_NIMBLE_NVS_PERSIST); NimBLE doesn't declare it. */
 void ble_store_config_init(void);
-
-/* The bond store's overflow policy, as mg_hogp.c's (not linked in this build): with no policy NimBLE fails the new
- * bond's writes and drops its keys without a word, and the phone's next connection fails encryption. The phone's
- * address record that doesn't fit isn't written (bonds and reconnections work without it, mg_hogp.c); any other
- * overflow forgets the oldest bond, never the current peer's. */
-static int session_store_status(struct ble_store_status_event *ev, void *arg)
-{
-    if (ev->event_code == BLE_STORE_EVENT_OVERFLOW && ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR) {
-        return BLE_HS_ESTORE_CAP;
-    }
-    return ble_store_util_status_rr(ev, arg);
-}
 #endif
 
 static const char *TAG = "mg.ble";
@@ -3818,6 +3806,67 @@ void mg_ble_ota_log(void)
 #endif
 }
 
+#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
+/*
+ * A BLE-only gadget's bonds (the device session's Just Works bonding) never make room by forgetting a phone's bond:
+ * mg_hogp.c's forget-the-oldest policy (ble_store_util_status_rr) would let a phone in range push the owner's bond
+ * out (three new addresses clear every bond), or unpair one phone for another's subscription.
+ */
+
+/* The connection's peer has a bond here, by its identity address. */
+static bool session_peer_bonded(uint16_t conn)
+{
+    struct ble_gap_conn_desc d;
+    if (ble_gap_conn_find(conn, &d) != 0) {
+        return false;
+    }
+    struct ble_store_key_sec key = { .peer_addr = d.peer_id_addr };
+    struct ble_store_value_sec v;
+    return ble_store_read_peer_sec(&key, &v) == 0;
+}
+
+/* The bond store's status events (ble_hs_cfg.store_status_cb). */
+static int session_store_status(struct ble_store_status_event *ev, void *arg)
+{
+    (void)arg;
+    switch (ev->event_code) {
+    case BLE_STORE_EVENT_FULL:
+        /* NimBLE's capacity check at a Pairing Request with the table full: a phone with a bond here goes on (a
+         * repeat pairing may replace its bond: session_repeat_pairing); a new one is refused (Pairing Failed) and
+         * bonds with nothing, rather than evict a bond. */
+        return session_peer_bonded(ev->full.conn_handle) ? 0 : BLE_HS_ESTORE_CAP;
+    case BLE_STORE_EVENT_OVERFLOW:
+        /* A record that doesn't fit, or that NVS can't take (ble_store_nvs.c answers BLE_HS_ESTORE_CAP for a full NVS
+         * too, and ble_store_write tries again for as long as this answers 0): no bond is deleted for it, and the
+         * write gives up. A subscription that doesn't fit gets Insufficient Resources (its CCCD write's ATT
+         * error); the BLE-only overlays size CONFIG_BT_NIMBLE_MAX_CCCDS for every bond's subscriptions. */
+        if (ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_CCCD || ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_CSFC) {
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        return BLE_HS_ESTORE_CAP;
+    default:
+        return BLE_HS_EUNKNOWN;
+    }
+}
+
+/* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE
+ * retries the pairing only when the new pairing bonds and this connection may change the gadget (mg_proto_owner_ok:
+ * once set up, its token proof matched, as for a power off or an update). Otherwise the bond stays and NimBLE
+ * ignores the request. */
+static int session_repeat_pairing(const struct ble_gap_repeat_pairing *rp)
+{
+    mg_lock();
+    bool owner = rp->conn_handle == s_conn && mg_proto_owner_ok(&s_proto);
+    mg_unlock();
+    struct ble_gap_conn_desc d;
+    if (rp->new_bonding && owner && ble_gap_conn_find(rp->conn_handle, &d) == 0 &&
+        ble_store_util_delete_peer(&d.peer_id_addr) == 0) {
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    return BLE_GAP_REPEAT_PAIRING_IGNORE;
+}
+#endif
+
 void mg_ble_configure_host(void)
 {
 #if CONFIG_MUSE_GADGET_BLE_HID
@@ -3826,8 +3875,10 @@ void mg_ble_configure_host(void)
     /* The device session's bonding (Just Works, as for the HID) with both
      * sides' identity keys, so a phone on a private address finds its bond
      * again after a restart. No hello depends on it: only a sealed one is
-     * answered. A full bond store forgets the oldest bond, and a phone that
-     * forgot its bond pairs again (mg_ble_gap_event), as with the HID. */
+     * answered. No bond is ever forgotten for another phone: a full table
+     * refuses a new phone's pairing, and a phone that forgot its bond pairs
+     * again once this connection's token proof matched (session_store_status,
+     * session_repeat_pairing). */
     if (!ble_hs_cfg.sm_mitm) {
         ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     }
@@ -3835,7 +3886,7 @@ void mg_ble_configure_host(void)
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.store_status_cb = session_store_status;   /* full: the oldest bond goes, never the new one */
+    ble_hs_cfg.store_status_cb = session_store_status;   /* never evicts a bond */
     if (!ble_hs_cfg.store_read_cb) {
         ble_store_config_init();
     }
@@ -4306,14 +4357,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
 #elif CONFIG_MUSE_GADGET_BLE_SESSION
     if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
-        /* The phone forgot its bond and pairs again: drop ours and let it, as mg_hogp does. Any other answer makes
-         * NimBLE ignore the Pairing Request with no Pairing Failed, and the phone waits out its 30 s SMP timeout at
-         * every try. The bond carries no musegadgets security (only a sealed hello gets the credentials). */
-        struct ble_gap_conn_desc d;
-        if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) {
-            ble_store_util_delete_peer(&d.peer_id_addr);
-        }
-        return BLE_GAP_REPEAT_PAIRING_RETRY;
+        return session_repeat_pairing(&ev->repeat_pairing);
     }
 #endif
 #if CONFIG_MUSE_GADGET_BLE_SMP

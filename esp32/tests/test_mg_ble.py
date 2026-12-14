@@ -528,23 +528,37 @@ int main(void) {
 
 
 class BondingInBleOnlyBuilds(unittest.TestCase):
-    """A BLE-only gadget's bonding (the device session's: CONFIG_MUSE_GADGET_BLE_SESSION without the HID), compiled
-    from mg_ble.c itself (mg_ble_configure_host and mg_ble_gap_event's bonding block; the stack faked). The bond store
-    has an overflow policy, so a full store forgets the oldest bond instead of failing the new bond's writes (the phone
-    would keep keys the gadget dropped, and fail encryption at its next connection): an overflowing phone-address
-    record isn't written and forgets nothing, any other overflow goes to ble_store_util_status_rr. A phone that forgot
-    its bond and pairs again gets its old bond dropped and the pairing retried, not ignored with no Pairing Failed
-    (the phone's 30 s SMP timeout at every try)."""
+    """A BLE-only gadget's bonds (the device session's: CONFIG_MUSE_GADGET_BLE_SESSION without the HID), with mg_ble.c's
+    own bonding code (its bond policy, mg_ble_configure_host and mg_ble_gap_event's bonding block) compiled against a
+    bond store and security manager that model esp-nimble's: MAX_BONDS 3 and MAX_CCCDS 8 tables, ble_store_write
+    trying again for as long as the status callback answers 0 to an overflow, ble_store_nvs.c's BLE_HS_ESTORE_CAP for
+    a full NVS (the record kept in RAM), ble_store_util_status_rr's evictions, the capacity check at a Pairing Request
+    (BLE_STORE_EVENT_FULL) and the repeat-pairing loop. No phone loses its bond to another: a fourth phone with the
+    table full is refused, a ninth CCCD is answered Insufficient Resources, a repeat pairing that doesn't bond or comes
+    before the token proof leaves the bond, and a failing NVS write gives up without spinning; once the token proof
+    matched, a phone that forgot its bond pairs again at once, with a fresh bond."""
+
+    maxDiff = None
 
     DRIVER = r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#define BLE_HS_EALREADY 2
+#define BLE_HS_ENOENT 5
+#define BLE_HS_ENOTCONN 7
+#define BLE_HS_ENOTSUP 8
+#define BLE_HS_EUNKNOWN 17
 #define BLE_HS_ESTORE_CAP 27
+#define BLE_ATT_ERR_INSUFFICIENT_RES 0x11
 #define BLE_STORE_EVENT_OVERFLOW 1
+#define BLE_STORE_EVENT_FULL 2
+#define BLE_STORE_OBJ_TYPE_OUR_SEC 1
 #define BLE_STORE_OBJ_TYPE_PEER_SEC 2
+#define BLE_STORE_OBJ_TYPE_CCCD 3
 #define BLE_STORE_OBJ_TYPE_PEER_ADDR 6
+#define BLE_STORE_OBJ_TYPE_CSFC 8
 #define BLE_SM_IO_CAP_NO_IO 3
 #define BLE_SM_PAIR_KEY_DIST_ENC 0x01
 #define BLE_SM_PAIR_KEY_DIST_ID 0x02
@@ -552,11 +566,17 @@ class BondingInBleOnlyBuilds(unittest.TestCase):
 #define BLE_GAP_EVENT_ENC_CHANGE 10
 #define BLE_GAP_EVENT_REPEAT_PAIRING 17
 #define BLE_GAP_REPEAT_PAIRING_RETRY 1
+#define BLE_GAP_REPEAT_PAIRING_IGNORE 2
+#define MAX_BONDS 3
+#define MAX_CCCDS 8
+#define CONN 7
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
+union ble_store_value;
 struct ble_store_status_event {
     int event_code;
     union {
-        struct { int obj_type; const void *value; } overflow;
+        struct { int obj_type; const union ble_store_value *value; } overflow;
+        struct { int obj_type; uint16_t conn_handle; } full;
     };
 };
 typedef int ble_store_status_fn(struct ble_store_status_event *event, void *arg);
@@ -568,31 +588,194 @@ static struct {
     void *store_status_arg;
 } ble_hs_cfg;
 struct ble_gap_conn_desc { ble_addr_t peer_id_addr; };
+struct ble_gap_repeat_pairing {
+    uint16_t conn_handle;
+    uint8_t cur_key_size, new_key_size;
+    unsigned cur_authenticated : 1, cur_sc : 1, new_authenticated : 1, new_sc : 1, new_bonding : 1;
+};
 struct ble_gap_event {
     uint8_t type;
     union {
         struct { int status; uint16_t conn_handle; } connect;
         struct { int status; uint16_t conn_handle; } enc_change;
-        struct { uint16_t conn_handle; } repeat_pairing;
+        struct ble_gap_repeat_pairing repeat_pairing;
     };
 };
-static int rr_calls, deletes;
-static ble_addr_t deleted;
-int ble_store_util_status_rr(struct ble_store_status_event *ev, void *arg) {
-    (void)ev; (void)arg;
-    rr_calls++;
+struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
+struct ble_store_value_sec { ble_addr_t peer_addr; int key; };
+
+/* The gadget's side: one connection (CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1), its phone, and whether it may change the
+ * gadget (mg_proto_owner_ok). */
+typedef struct { int unused; } mg_proto_t;
+mg_proto_t s_proto;
+uint16_t s_conn = 0xffff;
+static char phone;
+static bool owner;
+static void mg_lock(void) {}
+static void mg_unlock(void) {}
+static bool mg_proto_owner_ok(const mg_proto_t *p) { (void)p; return owner; }
+
+/* The bond store: each bond (both sides' keys) oldest first, as status_rr's oldest goes first; CCCDs; an NVS that
+ * can be full (ble_store_config adds the record in RAM, then ble_store_nvs.c's persist answers BLE_HS_ESTORE_CAP). */
+static struct { char peer; int key; bool nvs; } bonds[8];
+static int nbonds;
+static struct { char peer; uint16_t handle; } cccds[32];
+static int ncccds;
+static bool nvs_full;
+static char overflow_peer;
+static int spins;
+
+static int bond_find(char peer)
+{
+    for (int i = 0; i < nbonds; i++) {
+        if (bonds[i].peer == peer) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void bond_delete(char peer)
+{
+    int i = bond_find(peer);
+    if (i >= 0) {
+        memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
+        nbonds--;
+    }
+    for (int k = 0; k < ncccds;) {
+        if (cccds[k].peer == peer) {
+            memmove(&cccds[k], &cccds[k + 1], sizeof(cccds[0]) * (size_t)(ncccds - k - 1));
+            ncccds--;
+        } else {
+            k++;
+        }
+    }
+}
+
+static int store_write_cb(int type, char peer, int v)
+{
+    if (type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        int i = bond_find(peer);
+        if (i < 0) {
+            if (nbonds >= MAX_BONDS) {
+                return BLE_HS_ESTORE_CAP;
+            }
+            i = nbonds++;
+            bonds[i].peer = peer;
+            bonds[i].nvs = false;
+        } else if (type == BLE_STORE_OBJ_TYPE_OUR_SEC) {
+            /* rewritten: the newest bond now (bond_count) */
+            int key = bonds[i].key;
+            bool nvs = bonds[i].nvs;
+            memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
+            i = nbonds - 1;
+            bonds[i].peer = peer;
+            bonds[i].key = key;
+            bonds[i].nvs = nvs;
+        }
+        bonds[i].key = v;
+        if (nvs_full) {
+            return BLE_HS_ESTORE_CAP;
+        }
+        bonds[i].nvs = true;
+        return 0;
+    }
+    if (type == BLE_STORE_OBJ_TYPE_CCCD) {
+        for (int k = 0; k < ncccds; k++) {
+            if (cccds[k].peer == peer && cccds[k].handle == v) {
+                return nvs_full ? BLE_HS_ESTORE_CAP : 0;
+            }
+        }
+        if (ncccds >= MAX_CCCDS) {
+            return BLE_HS_ESTORE_CAP;
+        }
+        cccds[ncccds].peer = peer;
+        cccds[ncccds++].handle = (uint16_t)v;
+        return nvs_full ? BLE_HS_ESTORE_CAP : 0;
+    }
     return 0;
 }
-int ble_store_util_delete_peer(const ble_addr_t *a) { deletes++; deleted = *a; return 0; }
-static int ble_gap_conn_find(uint16_t c, struct ble_gap_conn_desc *d) {
+
+/* ble_store_write: an overflow goes to the status callback (none: BLE_HS_ENOTSUP), and 0 means try again. */
+static int store_write(int type, char peer, int v)
+{
+    for (int tries = 0; tries < 64; tries++) {
+        int rc = store_write_cb(type, peer, v);
+        if (rc != BLE_HS_ESTORE_CAP) {
+            return rc;
+        }
+        struct ble_store_status_event e = { .event_code = BLE_STORE_EVENT_OVERFLOW };
+        e.overflow.obj_type = type;
+        overflow_peer = peer;
+        rc = ble_hs_cfg.store_status_cb ? ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg) : BLE_HS_ENOTSUP;
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    spins++;   /* the host task would go round until the watchdog */
+    return -1;
+}
+
+static int unpair_oldest_except(char except)
+{
+    for (int i = 0; i < nbonds; i++) {
+        if (bonds[i].peer != except) {
+            bond_delete(bonds[i].peer);
+            return 0;
+        }
+    }
+    return BLE_HS_ENOENT;
+}
+
+/* esp-nimble's ble_store_util_status_rr. */
+int ble_store_util_status_rr(struct ble_store_status_event *ev, void *arg)
+{
+    (void)arg;
+    if (ev->event_code == BLE_STORE_EVENT_FULL) {
+        return 0;
+    }
+    switch (ev->overflow.obj_type) {
+    case BLE_STORE_OBJ_TYPE_OUR_SEC:
+    case BLE_STORE_OBJ_TYPE_PEER_SEC:
+        return unpair_oldest_except(0);   /* ble_gap_unpair_oldest_peer */
+    case BLE_STORE_OBJ_TYPE_CCCD:
+        return unpair_oldest_except(overflow_peer);   /* ble_gap_unpair_oldest_except */
+    default:
+        return BLE_HS_EUNKNOWN;
+    }
+}
+
+static int ble_gap_conn_find(uint16_t c, struct ble_gap_conn_desc *d)
+{
+    if (c != CONN || !phone) {
+        return BLE_HS_ENOTCONN;
+    }
     memset(d, 0, sizeof(*d));
-    d->peer_id_addr.type = 1;
-    d->peer_id_addr.val[0] = (uint8_t)c;   /* the connection's peer, by its handle */
+    d->peer_id_addr.val[0] = (uint8_t)phone;
     return 0;
 }
+
+int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v)
+{
+    int i = bond_find((char)key->peer_addr.val[0]);
+    if (i < 0) {
+        return BLE_HS_ENOENT;
+    }
+    v->peer_addr = key->peer_addr;
+    v->key = bonds[i].key;
+    return 0;
+}
+
+int ble_store_util_delete_peer(const ble_addr_t *a)
+{
+    bond_delete((char)a->val[0]);
+    return 0;
+}
+
 static int store_read(int t, const void *k, void *d) { (void)t; (void)k; (void)d; return 0; }
 @TOP@
 void ble_store_config_init(void) { ble_hs_cfg.store_read_cb = store_read; }
+@POLICY@
 @CONFIGURE@
 static int gap(struct ble_gap_event *ev)
 {
@@ -600,53 +783,149 @@ static int gap(struct ble_gap_event *ev)
 @BLOCK@
     return 0;
 }
-int main(void) {
-    mg_ble_configure_host();
-    int addr_rc = -1, rr_after_addr = -1, sec_rc = -1;
-    if (ble_hs_cfg.store_status_cb) {
-        struct ble_store_status_event e = { .event_code = BLE_STORE_EVENT_OVERFLOW };
-        e.overflow.obj_type = BLE_STORE_OBJ_TYPE_PEER_ADDR;
-        addr_rc = ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg);
-        rr_after_addr = rr_calls;
-        e.overflow.obj_type = BLE_STORE_OBJ_TYPE_PEER_SEC;
-        sec_rc = ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg);
+
+/* The security manager at a Pairing Request (esp-nimble ble_sm.c): the capacity check (ble_sm_chk_store_overflow:
+ * BLE_STORE_EVENT_FULL when the table is full; non-zero, Pairing Failed), the repeat-pairing loop for a bonded peer
+ * (asked again after RETRY, twice at most; anything else ignores the request), then the keys, kept if both sides bond
+ * (ble_sm_persist_keys, which reads no result). */
+enum { PAIRED, REFUSED, IGNORED };
+static const char *const RESULT[] = { "paired", "refused", "ignored" };
+
+static int pair(bool wants_bond, int key)
+{
+    if (nbonds >= MAX_BONDS) {
+        struct ble_store_status_event e = { .event_code = BLE_STORE_EVENT_FULL };
+        e.full.obj_type = BLE_STORE_OBJ_TYPE_PEER_SEC;
+        e.full.conn_handle = CONN;
+        int rc = ble_hs_cfg.store_status_cb ? ble_hs_cfg.store_status_cb(&e, ble_hs_cfg.store_status_arg)
+                                            : BLE_HS_ENOTSUP;
+        if (rc != 0) {
+            return REFUSED;
+        }
     }
-    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_REPEAT_PAIRING };
-    ev.repeat_pairing.conn_handle = 7;
-    int repeat = gap(&ev);
-    printf("bonding=%d store=%d policy=%d addr_overflow=%d rr_after_addr=%d sec_overflow=%d rr=%d repeat=%d "
-           "deleted=%d:%u\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_read_cb != NULL,
-           ble_hs_cfg.store_status_cb != NULL, addr_rc, rr_after_addr, sec_rc, rr_calls, repeat, deletes,
-           (unsigned)deleted.val[0]);
+    bool bonding = wants_bond && ble_hs_cfg.sm_bonding;
+    for (int asks = 0; bond_find(phone) >= 0; asks++) {
+        struct ble_gap_event ev = { .type = BLE_GAP_EVENT_REPEAT_PAIRING };
+        ev.repeat_pairing.conn_handle = CONN;
+        ev.repeat_pairing.new_bonding = bonding;
+        if (asks == 2 || gap(&ev) != BLE_GAP_REPEAT_PAIRING_RETRY) {
+            return IGNORED;
+        }
+    }
+    if (bonding) {
+        (void)store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, phone, key);
+        (void)store_write(BLE_STORE_OBJ_TYPE_PEER_SEC, phone, key);
+    }
+    return PAIRED;
+}
+
+/* A CCCD write: persisted for a bonded peer, and the store's answer is the write's ATT result (ble_gatts.c). */
+static int subscribe(uint16_t handle)
+{
+    return bond_find(phone) < 0 ? 0 : store_write(BLE_STORE_OBJ_TYPE_CCCD, phone, handle);
+}
+
+static void connect(char who, bool proven)
+{
+    phone = who;
+    owner = proven;
+    s_conn = CONN;
+    struct ble_gap_event ev = { .type = BLE_GAP_EVENT_CONNECT };
+    ev.connect.conn_handle = CONN;
+    (void)gap(&ev);
+}
+
+static const char *keys(void)
+{
+    static char out[64];
+    size_t o = 0;
+    for (int i = 0; i < nbonds; i++) {
+        o += (size_t)snprintf(out + o, sizeof(out) - o, "%s%c%d%s", i ? " " : "", bonds[i].peer, bonds[i].key,
+                              bonds[i].nvs ? "" : "*");
+    }
+    out[o] = 0;
+    return out;
+}
+
+int main(void)
+{
+    mg_ble_configure_host();
+    printf("host bonding=%d policy=%d\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_status_cb != NULL);
+    connect('A', true);
+    pair(true, 1);
+    connect('B', true);
+    pair(true, 2);
+    connect('C', true);
+    pair(true, 3);
+    connect('D', true);
+    int r = pair(true, 4);
+    printf("fourth phone, table full: %s; %s\n", RESULT[r], keys());
+    int att = 0;
+    for (int i = 0; i < 9; i++) {
+        connect("AAABBBCCC"[i], true);
+        att = subscribe((uint16_t)(20 + i % 3));
+    }
+    printf("ninth cccd: att %d; %s; cccds %d\n", att, keys(), ncccds);
+    connect('A', true);
+    r = pair(false, 11);
+    printf("repeat pairing, not bonding: %s; %s\n", RESULT[r], keys());
+    connect('B', false);
+    r = pair(true, 12);
+    printf("repeat pairing, before the token proof: %s; %s\n", RESULT[r], keys());
+    owner = true;
+    r = pair(true, 12);
+    printf("repeat pairing, proven: %s; %s; cccds %d\n", RESULT[r], keys(), ncccds);
+    nbonds = ncccds = 0;
+    connect('A', true);
+    pair(true, 1);
+    connect('B', true);
+    pair(true, 2);
+    nvs_full = true;
+    connect('C', true);
+    r = pair(true, 3);
+    printf("nvs full: %s; %s; spins %d\n", RESULT[r], keys(), spins);
     return 0;
 }
 """
 
-    def test_a_ble_only_build_bonds(self) -> None:
+    EXPECTED = """host bonding=1 policy=1
+fourth phone, table full: refused; A1 B2 C3
+ninth cccd: att 17; A1 B2 C3; cccds 8
+repeat pairing, not bonding: ignored; A1 B2 C3
+repeat pairing, before the token proof: ignored; A1 B2 C3
+repeat pairing, proven: paired; A1 C3 B12; cccds 5
+nvs full: paired; A1 B2 C3*; spins 0
+"""
+
+    def test_no_phone_loses_its_bond(self) -> None:
         ble = (MG / "mg_ble.c").read_text()
-        top = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID\n"):]
-        top = top[:top.index("#endif\n") + len("#endif\n")]
+        head = "#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID\n"
+        t = ble.index(head)
+        top = ble[t:ble.index("#endif\n", t) + len("#endif\n")]
         i = ble.index("void mg_ble_configure_host(void)\n{")
         configure = ble[i:ble.index("\n}\n", i) + 3]
+        p = ble.rindex(head, 0, i)
+        policy = ble[p:i] if p != t else ""   # the bond policy, just above mg_ble_configure_host
         g = ble.index("int mg_ble_gap_event(struct ble_gap_event *ev)\n{")
         block = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_HID\n", g):ble.index("#if CONFIG_MUSE_GADGET_BLE_SMP\n", g)]
         self.assertIn("BLE_GAP_EVENT_REPEAT_PAIRING", block)   # the block that answers it, whichever build
-        src = self.DRIVER.replace("@TOP@", top).replace("@CONFIGURE@", configure).replace("@BLOCK@", block)
-        with tempfile.TemporaryDirectory(prefix="mg-bond-") as t:
-            Path(t, "d.c").write_text(src)
+        src = (self.DRIVER.replace("@TOP@", top).replace("@POLICY@", policy).replace("@CONFIGURE@", configure)
+               .replace("@BLOCK@", block))
+        with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
+            Path(d, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))
             r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                                 "-DCONFIG_MUSE_GADGET_BLE_SESSION=1", "-DCONFIG_MUSE_GADGET_BLE_HID=0",
-                                *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                                *sanitizer_flags(), str(Path(d, "d.c")), "-o", str(Path(d, "d"))],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            r = subprocess.run([str(Path(d, "d"))], capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        # Bonding on, the bond store in NVS and a policy for it: an address record that doesn't fit is refused
-        # (BLE_HS_ESTORE_CAP) with no bond forgotten, any other overflow forgets the oldest (status_rr); a repeat
-        # pairing drops the peer's old bond (connection 7's) and is retried.
-        self.assertEqual(r.stdout.strip(), "bonding=1 store=1 policy=1 addr_overflow=27 rr_after_addr=0 sec_overflow=0 "
-                                           "rr=1 repeat=1 deleted=1:7")
+        # Every phone keeps its own keys (a trailing * is a bond NVS couldn't take, kept in RAM): a fourth phone is
+        # refused at its Pairing Request, the ninth CCCD gets Insufficient Resources (0x11), a repeat pairing that
+        # doesn't bond or comes before the token proof is ignored; once proven, B's old bond and its subscriptions go
+        # and its new keys are the newest bond; a full NVS gives up at once.
+        self.assertEqual(r.stdout, self.EXPECTED)
 
 
 class MgBleTest(unittest.TestCase):
