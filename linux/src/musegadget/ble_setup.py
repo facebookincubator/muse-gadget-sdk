@@ -169,9 +169,15 @@ class SetupController:
         """Close setup and say whether a pairing was saved.
 
         Once this returns no pairing is saved, and ``on_complete`` doesn't run.
+        A provisioning cut short is logged here, once, before this returns:
+        its thread is a daemon, and the process may exit before it runs again.
         """
-        with self._complete_lock:
+        with self._complete_lock, self._state_lock:   # the worker ends provisioning under _state_lock
+            first = not self._pairing.closed
             self._pairing.close()
+            cut_short = first and self._provisioning
+        if cut_short and not self._committed:
+            log.info("setup closed before the pairing was saved")
         self._inbox.put(None)
         return self._committed
 
@@ -340,8 +346,7 @@ class SetupController:
                 self._provision(credentials, commit)
             except ProvisionFailed as err:
                 if self._pairing.closed:
-                    log.info("setup closed before the pairing was saved")
-                    return
+                    return   # stop() has said so
                 log.warning("provisioning failed: %s", err.status)
                 self.send_status(err.status, generation)
                 self._transport.disconnect(0.5)
