@@ -2,7 +2,8 @@
 name: gadget-bambu-lab-printers
 description: >-
   Read Bambu Lab printer status (job, progress, temperatures, filament) over the local network with the printer's
-  access code; on a P2S, grab chamber-camera snapshots and monitor a running print while cloud mode is kept; and,
+  access code; grab chamber-camera snapshots and monitor a running print (RTSPS on a P2S while cloud mode is
+  kept, JPEG stills on P1 and A1 models); list and download sliced files over the local FTPS channel; and,
   only with LAN Only mode and Developer Mode enabled by the owner, start an owner-approved print. Not Bambu
   Cloud sign-in, arbitrary G-code, firmware or configuration changes; never enable Developer Mode on the
   user's behalf.
@@ -17,6 +18,8 @@ Moonraker skill instead.
 Two local paths exist, for different jobs. With LAN Only off and LAN Only Liveview on, the printer stays on Bambu
 Cloud: status, camera snapshots and monitoring work, and Bambu Handy keeps working. Print starts need LAN Only
 mode plus Developer Mode, which disconnects the printer from the cloud. Confirm which path applies before acting.
+The camera interface also differs by model family: the P2S (like the X1 and H series) serves RTSPS video, while
+the P1 and A1 families serve low-rate JPEG stills. Both are covered below; use the one that matches the printer.
 
 ## Identify the Device
 
@@ -25,8 +28,9 @@ mode plus Developer Mode, which disconnects the printer from the cloud. Confirm 
 - Get the printer's IPv4 address and 15-character serial number from the printer touchscreen or Bambu Handy.
   The P2S does not announce itself by name over mDNS or SSDP, so a network scan alone cannot identify it.
   Match the address from the touchscreen against the scan results.
-- Confirm the model is a P2S before using the camera path. Other Bambu models differ: the P1 and A1 families
-  stream low-rate JPEG frames instead of RTSPS, and those paths are not covered here.
+- Confirm the model family before using a camera path. The P2S serves RTSPS video on port 322; the P1 and A1
+  families have no RTSP interface and instead serve JPEG still frames over TLS on port 6000. Sending a P1 or
+  A1 printer an RTSPS request, or a P2S a port-6000 request, fails silently or times out.
 
 ## Guided Setup Check
 
@@ -37,7 +41,9 @@ Walk through these in order. For a missing layer, give the user the step instead
    from there in-process. The code is never pasted into chat, logged, passed in a command-line argument, or
    put in a URL passed on a command line. Validate the printer's TLS identity with a configured or pinned
    trust path before sending the code; do not disable certificate validation. If the printer's certificate
-   changes, stop and ask the owner before trusting the new one.
+   changes, stop and ask the owner before trusting the new one. The access code rotates when LAN Only mode is
+   toggled on the printer: after any mode change, have the owner re-read the code from the touchscreen and
+   update the credential file instead of retrying with the stale one.
 2. **Cloud-kept mode, for P2S camera snapshots and monitoring.** LAN status works in either mode and needs no
    change. For the camera, set **LAN Only** to off and **LAN Only Liveview** to on on the printer touchscreen.
    Liveview is a separate toggle from LAN Only Mode: with Liveview on and LAN Only off, the printer stays on Bambu
@@ -71,7 +77,12 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
    report. Report the fields the printer returns: `gcode_state` (IDLE, PREPARE, RUNNING, PAUSE, FINISH,
    FAILED), job name, `mc_percent`, `mc_remaining_time`, `layer_num` against `total_layer_num`, nozzle and
    bed temperatures against targets, `print_error`, and AMS tray contents (type, color, remaining amount)
-   when an AMS is present, or the external spool otherwise. The P2S reports no chamber temperature. If a
+   when an AMS is present, or the external spool otherwise. AMS reports include a per-tray remaining-filament
+   percentage and which tray is feeding; report those when the user asks about filament, and warn before a
+   print start if the feeding tray looks short for the job. The P2S reports no chamber temperature. Status
+   reads are not free: each `pushall` makes the printer assemble a full report, and P1-series printers lag
+   noticeably when it repeats more often than every few minutes. Read status when current state matters, not
+   in a tight polling loop. If a
    connection attempt fails with a TLS timeout, retry once before reporting the printer unreachable; that
    failure is transient through the tunnel. A certificate mismatch is not transient: stop and report it. Treat a
    disconnected printer as unavailable, not idle.
@@ -85,31 +96,52 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
    FFmpeg-based library using `rtsp_transport=tcp` and certificate verification on. Never pass a
    credential-bearing URL to a command such as `ffmpeg -i`. Write each snapshot to a new file; take snapshots
    only while a print is active if that is the user's rule.
-3. **Judge print health from the snapshot and telemetry.** Healthy: the part is on the plate and adhered,
+3. **Camera snapshot over TLS JPEG stills (P1 and A1 families).** These models have no RTSP interface. The
+   chamber camera serves JPEG still frames over a TLS connection to port 6000, authenticated by an 80-byte
+   packet rather than a URL: little-endian uint32 `0x40` at offset 0, uint32 `0x3000` at offset 4, the username
+   `bblp` at offset 16, and the LAN access code at offset 48, zero-padded to 80 bytes. Read the code from the
+   credential file in-process and build the packet in memory; never put the code in a command-line argument or
+   log. After sending the packet, the printer replies with a 16-byte header whose first three bytes are the
+   frame size in little-endian, followed by that many bytes of JPEG. Read exactly one frame, verify it starts
+   and ends with the JPEG markers, write it to a new file, and close the connection. A P1S frame is 1280x720.
+   This is a stills interface, not video: one frame per connection is the reliable pattern, the frame rate is
+   low, and there is no audio. Do not promise a live stream from a P1 or A1 printer. The same health-judging
+   and monitoring steps below apply to these snapshots.
+4. **Judge print health from the snapshot and telemetry.** Healthy: the part is on the plate and adhered,
    layers stack cleanly, stringing is minor, and early first layers look flat and thin. Alert-worthy:
    spaghetti or a growing filament nest, a part detached, tipped over, or being dragged, an empty plate well
    past the first layers, a blob on the nozzle, an obvious layer shift, a non-zero `print_error`, a FAILED
    state, an unexpected PAUSE, nozzle or bed temperature more than 15 degrees below target while running,
    or, while RUNNING, percent and layer both unchanged since the previous check for the same job. Attach a fresh
    snapshot to any alert when one can be taken, otherwise report the telemetry alone, and name the specific evidence.
-4. **Monitor a running print by polling.** A workable pattern is a 20-minute interval check that reads status first,
+5. **Monitor a running print by polling.** A workable pattern is a 20-minute interval check that reads status first,
    takes a snapshot only while `gcode_state` is PREPARE or RUNNING, and stays silent when nothing is printing, when
    the print is healthy, and when it finishes normally. A change to FAILED, an unexpected PAUSE, or a non-zero
    `print_error` always alerts, even though the print is no longer active. Keep the previous percent and layer in a
    state file so a stall is detectable, and suppress a repeat alert for the same job and problem for at least an hour.
-5. **Pause.** On the user's explicit request for that job, pause it. Under a standing monitoring authorization,
+6. **Pause, resume and stop.** On the user's explicit request for that job, pause it. Under a standing monitoring authorization,
    pause only a clear-cut visual failure seen in a fresh snapshot (obvious spaghetti, a fully detached or dragged
    part, an empty plate well into the print, a large nozzle blob). Publish
    `{"print": {"sequence_id": "0", "command": "pause"}}` to `device/<serial>/request`, once. Borderline or
    telemetry-only problems get an alert, not a pause. Pause acceptance in cloud mode has not been confirmed:
    always verify after pausing (see below), and never present a cloud-mode pause as working until it is.
-6. **Print start (Developer Mode only), each step from a fresh status read:**
+   Resume and stop use the same topic and shape, with `"command": "resume"` or `"command": "stop"`, and only
+   on the user's explicit request for that job — never under a monitoring pause authorization. None of these
+   commands is acknowledged by the printer: a published command is not proof it took effect, so verify every
+   one with a follow-up status read (see below). Stop is not reversible.
+7. **Print start (Developer Mode only), each step from a fresh status read:**
    - Confirm the printer is idle with no active or paused job and no error.
    - Confirm the loaded filament (AMS tray or external spool) matches the file's material. If the printer cannot
      report it, as with an external spool, ask the user to confirm the loaded filament instead of assuming it.
    - Confirm with the user this exact file, this exact printer and a clear build plate.
    - Upload the selected file over the local file channel, then send one documented start request for it. If
      any check fails or is unclear, stop and report.
+
+   The local file channel is implicit FTPS on port 990, signing in as user `bblp` with the LAN access code
+   read from the credential file. The same channel lists and downloads the sliced files already on the
+   printer (`.gcode.3mf` and similar), which is useful for confirming what is stored there or retrieving a
+   file the user names. Upload only sliced print files the user explicitly selected, and confirm the remote
+   name with the user before overwriting anything already on the printer.
 
    Report the start with the slicer's own estimates (filament, time) and the exact file and printer used,
    not guesses.
@@ -135,6 +167,9 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 - No cloud camera path: Bambu Handy is phone-only, and Bambu's cloud liveview uses a proprietary
   peer-to-peer ticket system that refuses third-party clients (OrcaSlicer gets a 403 on cloud liveview while
   its cloud status works). LAN access through Home Link is the working route.
+- No live video from P1 or A1 printers: their camera interface is low-rate JPEG stills over TLS port 6000,
+  one frame per connection. Do not promise a stream, and do not use extracted Bambu Connect certificates or
+  pose as Bambu Studio to get one.
 - No arbitrary or raw G-code, firmware or configuration changes, temperature, speed or light changes, calibration
   or homing moves, or bypassing thermal and motion protections.
 - Pause, stop or resume only on the user's explicit request for that job. The one exception is a single pause of a
@@ -162,3 +197,8 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 > P2S camera, monitoring and failure-pause sections contributed by @sidhanthp. Status, camera and monitoring
 > verified on a real P2S in cloud mode, with Handy live video working alongside the LAN camera; cloud-mode pause
 > is not yet confirmed.
+>
+> P1/A1 JPEG-still camera, FTPS file channel, AMS remaining-filament and `pushall` rate notes verified on a
+> real P1S in LAN Only mode with Developer Mode enabled: status reads, single-frame camera grabs and FTPS file
+> listing exercised end to end. Pause, resume and stop commands follow the documented MQTT shapes but were not
+> exercised against a running print in that setup; verify state after sending, as above.
