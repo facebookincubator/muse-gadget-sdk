@@ -297,8 +297,8 @@ class VoiceCall:
         self._received_audio = False
         self._playing_until = 0.0
         self._next_write = self._output_until = 0.0
-        self._room_wait = None  # since when playback has waited for room in the output
-        self._room_wake = 0.0  # when its current wait for room should end
+        self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
+        self._audible_queued = False  # a declared output may still hold audible audio
         self._activity = time.monotonic()
         self._used = False
 
@@ -829,6 +829,7 @@ class VoiceCall:
         self._playback.clear()
         self._playback_bytes = 0
         self._audible_frames = 0
+        self._audible_queued = False
         self._received_audio = False
         self._playing_until = self._output_until = 0
         error = None
@@ -862,8 +863,18 @@ class VoiceCall:
         self._pending_output = kept
 
     def _gated(self) -> bool:
-        return self._remote_ended or self.held or (self.half_duplex and
-                             (self._audible_frames > 0 or time.monotonic() < self._playing_until))
+        return self._remote_ended or self.held or (self.half_duplex and (
+            self._audible_frames > 0 or time.monotonic() < self._playing_until
+            or self._still_audible()))
+
+    def _still_audible(self) -> bool:
+        """Whether a declared output still holds audible audio playback wrote at once: a device
+        that starts late may not have begun it when the estimate in _playing_until runs out."""
+        if self._audible_queued and not self._output_holds():
+            self._audible_queued = False
+            # Its last frames have just left: the usual settle follows them.
+            self._playing_until = max(self._playing_until, time.monotonic() + SETTLE_SECONDS)
+        return self._audible_queued
 
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
@@ -961,7 +972,7 @@ class VoiceCall:
         while True:
             if not self._playback:
                 self._next_write = 0.0   # the next write starts the clock again
-                self._room_wait = None
+                self._room_waited = 0.0
                 await asyncio.sleep(0.01)
                 continue
             pcm, audible, response_id = self._playback[0]
@@ -969,22 +980,19 @@ class VoiceCall:
             if room is not None:
                 # It gets each chunk as soon as it fits, so it stays full: a pass that runs late
                 # (a slow single core) or a device that pulls in bursts never runs it dry. One
-                # that hasn't made room in the time all it can hold takes to play, plus a frame,
-                # has stalled: the write goes anyway, and fails as it would have. A wait that wakes
-                # more than a frame late starts that clock again: the whole board was stopped, so
-                # it says nothing about the device.
+                # that hasn't made room while playback waited the time all it can hold takes to
+                # play, plus a frame, has stalled: the write goes anyway, and fails as it would
+                # have. Only the waits playback asked for count, so a freeze of the whole board is
+                # one wait, and a loop that wakes late every time can't keep a dead device alive.
                 queued = int(self._output.queued_bytes)
-                now = time.monotonic()
-                if self._room_wait is None or now - self._room_wake > FRAME_SECONDS:
-                    self._room_wait = now
-                stalled = now - self._room_wait > room / (SAMPLE_RATE * 2) + FRAME_SECONDS
+                stalled = self._room_waited > room / (SAMPLE_RATE * 2) + FRAME_SECONDS
                 if queued + len(pcm) > room and not stalled:
                     short = (queued + len(pcm) - room) / (SAMPLE_RATE * 2)
                     step = min(max(short, FRAME_SECONDS / 4), FRAME_SECONDS)
-                    self._room_wake = now + step
+                    self._room_waited += step
                     await asyncio.sleep(step)
                     continue
-            self._room_wait = None
+            self._room_waited = 0.0
             pending = self._output.write(pcm)
             self._playback.popleft()
             self._playback_bytes -= len(pcm)
@@ -1004,6 +1012,7 @@ class VoiceCall:
             if audible:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
+                self._audible_queued = room is not None
             if room is not None:
                 self._next_write = now   # the next chunk goes once it fits
             elif reported:

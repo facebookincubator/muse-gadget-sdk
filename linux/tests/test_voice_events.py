@@ -804,17 +804,19 @@ class DeviceOutput:
     more is refused, as LiveAudio refuses one past eight frames. With `room` in
     frames, it declares that much (`queue_bytes`, with `queued_bytes`), as
     LiveAudio does. Its first pull comes `first_pull` s after it starts
-    (default: a period).
+    (default: a period). With `freeze` s, the whole board stops for that long
+    during playback's first wait for room, the device's callback included, and
+    playback wakes first. From write number `dies_at` on, the device never pulls
+    again, while its stream still reads as playing.
     """
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
-                 prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None):
+                 prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None,
+                 dies_at=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
         self.stall_seconds, self.first_pull = stall, first_pull
-        # (seconds, n): on the n-th read of queued_bytes while full, the whole board stops
-        # for that long, the device's callback included, and playback wakes first.
-        self.freeze, self.full_reads = freeze, 0
+        self.freeze, self.frozen, self.dies_at, self.dead = freeze, False, dies_at, False
         self.capacity = int(capacity * voice.FRAME_BYTES) if capacity else None
         self.refused = 0
         if room:
@@ -828,13 +830,6 @@ class DeviceOutput:
 
     @property
     def queued_bytes(self):
-        if self.freeze and self.capacity and self.queued + voice.FRAME_BYTES > self.capacity:
-            self.full_reads += 1
-            seconds, nth = self.freeze
-            if self.full_reads == nth:
-                self.clock[0] += seconds
-                if self.next_pull is not None:
-                    self.next_pull += seconds
         return self.queued
 
     def write(self, pcm):
@@ -845,7 +840,9 @@ class DeviceOutput:
             raise OSError("audio device playback queue full")
         self.writes.append(self.clock[0])
         self.queued += len(pcm)
-        if self.next_pull is None and self.queued >= self.prebuffer:
+        if len(self.writes) == self.dies_at:
+            self.next_pull, self.dead = None, True
+        if self.next_pull is None and self.queued >= self.prebuffer and not self.dead:
             self.started = self.clock[0]
             self.next_pull = self.clock[0] + (self.first_pull or self.period)
         self.most = max(self.most, self.queued)
@@ -863,6 +860,15 @@ class DeviceOutput:
         return discarded
 
     def advance(self, seconds):
+        if (self.freeze and not self.frozen and self.capacity and not self.stalling
+                and self.queued + voice.FRAME_BYTES > self.capacity):
+            # Playback sleeps waiting for room and the board stops past its wake: the
+            # device's next pull moves out by as much, so playback runs first.
+            self.frozen = True
+            self.clock[0] += self.freeze
+            if self.next_pull is not None:
+                self.next_pull += self.freeze
+            return
         target = self.clock[0] + seconds
         while self.next_pull is not None and self.next_pull <= target:
             self.clock[0] = self.next_pull
@@ -1067,28 +1073,81 @@ def test_an_output_with_room_for_one_frame_is_never_overfilled(monkeypatch, firs
 
 
 def test_a_whole_board_freeze_does_not_end_the_call_on_a_full_output(monkeypatch):
-    # The loop and the device callback stop together for 0.5 s while the output is
-    # full; the loop wakes before the next callback.
-    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, freeze=(0.5, 2))
+    # The loop and the device callback stop together for 0.5 s while playback waits for
+    # room; the loop wakes before the next callback.
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, freeze=0.5)
     assert play_chunks(monkeypatch, output, [TONE] * 25) == (25, None)
+    assert output.frozen and output.refused == 0
 
 
-def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatch):
-    # Eight frames of room, the first pull 310 ms after the first write.
-    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=8, first_pull=0.31)
+class LateWakes(FakeClockAsyncio):
+    """Every sleep wakes 45 ms late, as on a loaded single core."""
+
+    async def sleep(self, seconds):
+        await super().sleep(seconds + 0.045)
+
+
+def test_a_dead_device_still_fails_the_call_when_every_wake_is_late(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, dies_at=12)
 
     async def scenario():
         call = device_call(monkeypatch, output)
-        call._queue_pcm(TONE * 2, "r1")  # then the remote stops
+        monkeypatch.setattr(voice, "asyncio", LateWakes(output))
+        for _ in range(40):
+            call._queue_pcm(TONE, "r1")
+        started = output.clock[0]
         task = asyncio.create_task(call._play())
         try:
-            await asyncio.wait_for(call._drain_playback(), 20)
+            while not task.done() and output.clock[0] - started < 10:
+                await asyncio.sleep(0)
+            return output.clock[0] - started, task.exception() if task.done() else None
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    elapsed, error = asyncio.run(scenario())
+    assert isinstance(error, OSError) and elapsed < 3  # main: 0.7 s
+
+
+def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatch):
+    # Eight frames of room, the first pull 350 ms after the first write: past the 280 ms
+    # the estimate gives two frames (the drain wakes every 40 ms).
+    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=8, first_pull=0.35)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * 2, "r1")
+        task = asyncio.create_task(call._play())
+        try:
+            while len(output.writes) < 2:  # both frames written at once
+                await asyncio.sleep(0)
+            await asyncio.wait_for(call._drain_playback(), 20)  # then the remote stops
             return output.queued
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
     assert asyncio.run(scenario()) == 0  # both frames played before the hangup
+
+
+def test_the_mic_stays_shut_while_a_late_starting_device_plays_a_short_reply(monkeypatch):
+    output = DeviceOutput([1000.0], 0.32, 8, capacity=8, room=8, first_pull=0.31)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)  # half duplex
+        call._queue_pcm(TONE * 2, "r1")
+        task = asyncio.create_task(call._play())
+        try:
+            async def played():
+                while call._playback or output.queued or not output.writes:
+                    await voice.asyncio.sleep(0.01)
+            await asyncio.wait_for(played(), 20)
+            return output.open_mic_pulls
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert asyncio.run(scenario()) == 0  # main: 0
 
 
 def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
