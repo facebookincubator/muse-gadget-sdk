@@ -657,6 +657,10 @@ static void name_trim(const char *in, char *out, size_t cap)
             }
         }
     }
+    /* Either cut can end on the space before the dropped word. */
+    if (o && out[o - 1] == ' ') {
+        o--;
+    }
     out[o] = '\0';
 }
 

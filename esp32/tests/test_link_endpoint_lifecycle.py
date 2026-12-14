@@ -156,17 +156,22 @@ static bool config_clear_setup(void) {
     complete = provisioned = skipped = false;
     return true;
 }
-/* Boot's cleanup of an unfinished setup: config_clear_setup()'s keys but the
- * device key, which this fixture doesn't model. */
-static bool config_clear_unfinished_setup(void) { return config_clear_setup(); }
 static bool config_clear_pairing(void) {
     for (int i = 1; i < 5; i++) stored[i][0] = '\0';
     provisioned = false;
     return true;
 }
+/* An unpair: config_clear_setup()'s keys, Wi-Fi included, but the device key, which this fixture doesn't model. */
 static bool config_unpair(void) {
     if (!config_clear_pairing()) return false;
-    complete = false;
+    stored[0][0] = '\0';
+    complete = skipped = false;
+    return true;
+}
+/* A failed setup's clean-up: the pairing, its network kept. */
+static bool config_clear_failed_setup(void) {
+    if (!config_clear_pairing()) return false;
+    complete = skipped = false;
     return true;
 }
 static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_owner_data.py */
@@ -174,23 +179,24 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_own
     return true;
 }
 /* A boot finishing an owner change (app.c boot_forget_owner(), run by test_link_token_refusal.py). */
-static bool boot_forget_owner(const char *why, bool (*erase_pairing)(void), bool forget_wifi) {
-    return owner_data_forget(why, forget_wifi) && erase_pairing();
+static bool boot_forget_owner(const char *why) {
+    return owner_data_forget(why, true) && config_unpair();
 }
 /* A setup boot can't use as stored (app.c, behaviour run by test_link_token_refusal.py). */
 @UNUSABLE@
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 typedef enum {
-    SETUP_RESET_KEEP_WIFI, SETUP_RESET_FORGET_WIFI, SETUP_RESET_KEEP_DEVICE_KEY,
+    SETUP_RESET_UNPAIR, SETUP_RESET_KEEP_DEVICE_KEY, SETUP_RESET_FAILED_SETUP,
 } setup_reset_scope_t;
 static bool clear_setup_credentials(setup_reset_scope_t scope) {
-    return scope == SETUP_RESET_FORGET_WIFI ? config_clear_setup() : config_unpair();
+    return scope == SETUP_RESET_UNPAIR ? config_clear_setup()
+         : scope == SETUP_RESET_FAILED_SETUP ? config_clear_failed_setup() : config_unpair();
 }
+typedef int config_key_lookup_t;
 #define CONFIG_KEY_NOT_FOUND 0
 #define CONFIG_KEY_FOUND 1
-#define CONFIG_KEY_LOOKUP_ERROR 2
-typedef int config_key_lookup_t;
+#define CONFIG_KEY_LOOKUP_ERROR -1
 #define SETUP_STAGED_KEY "setup_staged"
 #define SETUP_STAGED_COMMITTING "commit"
 /* A Wi-Fi setup's commit a boot finishes, and the restart its wipe can owe (app.c, run by test_link_token_refusal.py):
@@ -219,7 +225,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
            || (!strcmp(stage, "auth") && !strcmp(status, "auth_failed")));
     assert(generation == 1);
     failures++;
-    assert(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
+    assert(setup_wipe_to_clean(SETUP_RESET_FAILED_SETUP));
 }
 static bool require_provisioning_pairing_session(unsigned generation) {
     return generation == 1;
@@ -295,13 +301,17 @@ static void check_boot_v2(bool setup, bool token, bool wifi, bool keep_endpoints
     assert((stored[1][0] != '\0') == keep_endpoints);
     assert((stored[2][0] != '\0') == keep_endpoints);
     assert((stored[3][0] != '\0') == (keep_endpoints && with_v2));
-    // Boot never forgets Wi-Fi: saved Wi-Fi without a pairing is an unpaired
-    // device (an unpair keeps it), not a half-written pair.
-    assert((stored[0][0] != '\0') == wifi);
+    // Saved Wi-Fi without a pairing (a network joined before pairing, a
+    // setup's own) isn't a half-written pair: boot keeps it. Finishing an
+    // unpair cut short (the marker without credentials) forgets it, as every
+    // unpair does.
+    bool finishes_unpair = setup && !token;
+    assert((stored[0][0] != '\0') == (wifi && !finishes_unpair));
     // Tokens and Wi-Fi without the marker are a legacy pair: boot marks it.
     if (!setup && token && (wifi || CONFIG_HOMEHUB_WIFI_SSID[0])) assert(complete);
-    // A marker without credentials is an unpair cut short: boot finishes it.
-    if (setup && !token && !CONFIG_HOMEHUB_WIFI_SSID[0]) assert(!complete);
+    // A marker without credentials is an unpair cut short: boot finishes it,
+    // whatever supplies Wi-Fi.
+    if (setup && !token) assert(!complete);
 }
 static void check_boot(bool setup, bool token, bool wifi, bool keep_endpoints) {
     check_boot_v2(setup, token, wifi, keep_endpoints, false);
@@ -333,7 +343,7 @@ static void check_token_only_boot(void) {
 int main(void) {
     reset_fixture();
     assert(apply_endpoints(custom_api, custom_noise));
-    assert(setup_wipe_to_clean(SETUP_RESET_FORGET_WIFI));
+    assert(setup_wipe_to_clean(SETUP_RESET_UNPAIR));
     assert(disconnects == 1 && log_clears == CONFIG_HOMEHUB_SUPPORT_BUG_REPORT);
     expect_endpoints(VM_API_DEFAULT_BASE_URL, NOISE_DEFAULT_HOST);
     assert(apply_endpoints(NULL, NULL));
@@ -361,7 +371,7 @@ int main(void) {
     expect_endpoints(VM_API_DEFAULT_BASE_URL, custom_noise);
     assert(stored[1][0] && !stored[3][0]);
     assert(apply_endpoints_v2(custom_api_v2, NULL, NULL));
-    assert(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
+    assert(setup_wipe_to_clean(SETUP_RESET_UNPAIR));
     expect_endpoints(VM_API_DEFAULT_BASE_URL, NOISE_DEFAULT_HOST);
 
     // The VM setup named is saved with the endpoints; a later setup without
@@ -375,7 +385,7 @@ int main(void) {
     assert(!stored[4][0]);
     setup_vm_arg = "4e024627-69ec-4c83-a7fa-9ff8b8d73c61";
     assert(apply_endpoints(custom_api, custom_noise));
-    assert(setup_wipe_to_clean(SETUP_RESET_KEEP_WIFI));
+    assert(setup_wipe_to_clean(SETUP_RESET_UNPAIR));
     assert(!stored[4][0]);
     setup_vm_arg = "";
 
@@ -389,7 +399,7 @@ int main(void) {
         expect_endpoints(VM_API_DEFAULT_BASE_URL, NOISE_DEFAULT_HOST);
     }
     check_boot(false, false, false, false);  // Orphan endpoint keys.
-    check_boot(false, false, true, false);   // Unpaired, Wi-Fi kept.
+    check_boot(false, false, true, false);   // Unpaired with a network (joined before pairing): kept.
     check_boot(true, false, true, false);    // Marker without credentials: unpaired.
     check_boot(true, true, true, true);     // Complete custom setup.
     check_boot(false, true, true, true);    // Legacy marker migration.
@@ -433,7 +443,7 @@ int main(void) {
 }
 """
         unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
-        signature = "static unusable_setup_t unusable_setup_at_boot(const char *why, bool whole)"
+        signature = "static unusable_setup_t unusable_setup_at_boot(const char *why)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)

@@ -327,3 +327,32 @@ def test_on_a_mac_the_environment_still_comes_first_and_a_bad_keychain_token_is_
 def test_on_a_mac_the_service_socket_fits_a_unix_socket_address_whatever_the_home():
     assert len(os.fsencode(config.DEFAULT_SOCKET)) < 104 and not str(config.DEFAULT_SOCKET).startswith(str(Path.home()))
 
+
+def test_writers_saving_one_file_at_once_each_land_whole(tmp_path):
+    # Two processes starting at once (the installer's service and its pairing) both save; each save is atomic.
+    import threading
+
+    errors, records = [], [{"writer": n, "pad": "x" * 4096} for n in range(4)]
+    start = threading.Barrier(len(records))
+
+    def writer(record):
+        try:
+            start.wait()
+            for _ in range(200):
+                config.save_json("shared.json", record, tmp_path)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=writer, args=(r,)) for r in records]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert config.load_json("shared.json", tmp_path) in records
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []
+    config.save_json("n" * 245 + ".json", {"x": 1}, tmp_path)   # a copy's name fits whatever the file's
+    assert config.load_json("n" * 245 + ".json", tmp_path) == {"x": 1}
+    (tmp_path / "profiles").mkdir()
+    config.save_json("profiles/ui.json", {"y": 2}, tmp_path)   # and goes beside it
+    assert config.load_json("profiles/ui.json", tmp_path) == {"y": 2}
+    assert sorted(p.name for p in (tmp_path / "profiles").iterdir()) == ["ui.json"]

@@ -36,6 +36,9 @@ static volatile fn keep[] = {
 	(fn)mgls_confirm_armed, (fn)mgls_session_active, (fn)mgls_read_status, (fn)mgls_abort,
 	(fn)mgls_adv_flags, (fn)mgls_adv_build, (fn)mgls_format_name,
 	(fn)mgtp_init,     (fn)mgtp_reset,      (fn)mgtp_rx,           (fn)mgtp_matched,
+#if MGLS_ENABLE_WIFI
+	(fn)mgls_wifi_progress, (fn)mgls_wifi_failed, (fn)mgls_wifi_scan_result,
+#endif
 #if defined(MGLS_SIZE_STORE)
 	(fn)mglss_load,    (fn)mglss_set_up,    (fn)mglss_commit,      (fn)mglss_erase,
 	(fn)mglss_get_k,   (fn)mglss_read_token,

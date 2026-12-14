@@ -407,6 +407,10 @@ static void t_pick_name_set(void)
     char small[6];
     const char *u = "{\"result\":{\"name\":\"ab\xc3\xa9\xc3\xa9\"}}";   /* ab + two 2-byte chars */
     CHECK(face_identity_name(u, strlen(u), small, sizeof(small)) && !strcmp(small, "ab\xc3\xa9"));
+    const char *cut_at_space = "{\"result\":{\"name\":\"abcd ef\"}}";       /* room for "abcd " */
+    CHECK(face_identity_name(cut_at_space, strlen(cut_at_space), small, sizeof(small)) && !strcmp(small, "abcd"));
+    const char *cut_after_space = "{\"result\":{\"name\":\"abc \xc3\xa9\xc3\xa9\"}}";   /* "abc " + half a char */
+    CHECK(face_identity_name(cut_after_space, strlen(cut_after_space), small, sizeof(small)) && !strcmp(small, "abc"));
     CHECK(!strcmp(face_label(""), "My Muse") && !strcmp(face_label("Mika"), "Mika"));
     /* The Muse's avatar standing in for face.jpg: dark first, a JPEG rendition covering the panel, then the next down. */
     char url[FACE_AVATAR_URL_MAX];
@@ -3039,7 +3043,7 @@ class FaceWiringTest(unittest.TestCase):
         self.assertIn("config_erase_face()", function(store, "bool config_clear_pairing("))
         # A setup reset is the durable owner reset, which unpairs (config_clear_pairing, above) first.
         self.assertIn("begin_owner_reset(OWNER_RESET_FORGET_WIFI)", function(store, "bool config_clear_setup("))
-        self.assertIn("config_unpair()", function(store, "static bool finish_owner_reset("))
+        self.assertIn("config_clear_pairing()", function(store, "static bool finish_owner_reset("))
         self.assertIn("config_clear_pairing()", function(store, "bool config_unpair("))
         erase = function(store, "bool config_erase_face(")
         for key in ('"rec"', '"pick"', '"name"', '"size"'):   # every key mg_face.c keeps

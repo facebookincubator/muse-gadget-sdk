@@ -16,8 +16,8 @@
 
 See README.md in this directory. Standard library only; the Interlock
 scope model is an optional adapter (see scope.py). The guard is wired in by
-subclassing ``Service`` and overriding ``run_command`` — see
-``GuardedService`` in ``service.py``. The core SDK is unchanged.
+subclassing ``Service`` and overriding ``run_command``, run by the core's own
+``service.run_service`` — see ``GuardedService`` in ``service.py``.
 
 Names are loaded lazily so ``python -m command_guard.ledger`` and
 ``python -m command_guard.demo`` run without importing the service layer.

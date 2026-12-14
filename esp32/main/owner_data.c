@@ -227,12 +227,14 @@ static bool listed(const owner_key_t *list, size_t n, const char *ns, const char
     return false;
 }
 
-enum { EARLY, LATE, LATE_BONDS };   /* before the pairing's erase, or once it is verified (with no phone to keep) */
+enum { EARLY, LATE, LATE_BONDS, WIFI_ONLY };   /* before the pairing's erase, or once it is verified (with no phone
+                                                * to keep); WIFI_ONLY: the Wi-Fi driver's and Muse's copies alone */
 
 /* Whether a sweep erases an entry: anything not kept, in its phase. Link's own pairing is config_store.c's; the BLE
  * stack's bonds are ble_server.c's, but for a late part with no phone to keep, whose mark stays until they're gone. */
 static bool swept(const char *ns, const char *key, int phase, bool forget_wifi)
 {
+    if (phase == WIFI_ONLY) return listed(k_keep_wifi, COUNT(k_keep_wifi), ns, key);
     if (listed(k_own, COUNT(k_own), ns, key)) return phase == LATE_BONDS;
     if (phase == LATE_BONDS) phase = LATE;
     if (listed(k_keep, COUNT(k_keep), ns, key)) return false;
@@ -622,7 +624,12 @@ void owner_data_sweep_before_answer(void)
 
 bool owner_data_sweep_early(void)
 {
-    return sweep(EARLY, false);
+    return sweep(EARLY, true);   /* the gadget is unpaired: an unpair, which takes the Wi-Fi copies too */
+}
+
+bool owner_data_forget_wifi_copies(void)
+{
+    return sweep(WIFI_ONLY, true);
 }
 
 void owner_data_sweep_at_restart(void)

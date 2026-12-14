@@ -111,6 +111,7 @@ static SemaphoreHandle_t s_lock;
 static pairing_state_t s_state = PAIRING_IDLE;
 static uint32_t s_generation;
 static uint32_t s_crypto_generation;
+static uint32_t s_committed_generation;   // the session whose provisioning committed (link_pairing_session_committed())
 static bool s_confirmation_armed;
 static int64_t s_armed_us;   // when the prompt was armed: only a press after it confirms
 static bool s_initialized;
@@ -1139,6 +1140,14 @@ bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void))
     bool committed = generation != 0 && generation == s_generation
                      && !expired_locked() && s_state == PAIRING_PROVISIONING
                      && commit && commit();
+    if (committed) s_committed_generation = generation;
+    lock_give();
+    return committed;
+}
+
+bool link_pairing_session_committed(uint32_t generation) {
+    lock_take();
+    bool committed = generation != 0 && generation == s_committed_generation;
     lock_give();
     return committed;
 }

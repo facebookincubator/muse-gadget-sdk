@@ -340,6 +340,8 @@ class LinkSession:
     # -- Connection setup -----------------------------------------------------
 
     async def _open(self):
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; its bearer isn't sent")
         connect = self._connect
         headers = {"Authorization": f"Bearer {self._token}"}
         if connect is not None:
@@ -357,6 +359,7 @@ class LinkSession:
                 ping_timeout=PING_INTERVAL_S,
                 max_size=128 * 1024,
                 ssl=tls.client_context(),
+                create_connection=_owned_connection(self.owned),
             )
         except InvalidStatus as exc:
             status = exc.response.status_code
@@ -365,6 +368,8 @@ class LinkSession:
             raise
 
     async def _handshake(self, ws) -> NoiseTransport:
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; no handshake for it")
         initiator = NoiseXXInitiator()
         initiator.initialize()
         await ws.send(initiator.write_message1())
@@ -372,6 +377,8 @@ class LinkSession:
         if isinstance(msg2, str):
             raise ConnectionError("Noise handshake got a text frame")
         initiator.read_message2(bytes(msg2))
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; no handshake for it")
         # The bearer already authenticated us at the upgrade; message 3
         # carries an empty payload.
         await ws.send(initiator.write_message3())
@@ -1172,6 +1179,24 @@ def _connect_within_origin():
             return target
 
     return Connect
+
+
+def _owned_connection(owned: Callable[[], bool]):
+    """websockets' client connection, asking ``owned`` once the network
+    connection is open, right before each upgrade request (a redirect's
+    too) carries the bearer."""
+    from websockets.asyncio.client import ClientConnection
+
+    if not callable(getattr(ClientConnection, "handshake", None)):
+        raise RuntimeError("this websockets has no upgrade step to check the pairing at")
+
+    class OwnedConnection(ClientConnection):
+        async def handshake(self, *args, **kwargs):
+            if not owned():
+                raise ConnectionError("this session's pairing is gone; its bearer isn't sent")
+            return await super().handshake(*args, **kwargs)
+
+    return OwnedConnection
 
 
 class _UpgradeRejected(Exception):

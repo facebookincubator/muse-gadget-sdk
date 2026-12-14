@@ -103,6 +103,8 @@ static int s_gate_yields_after = -1, s_cancel_calls, s_gate_waits;
 static int s_other_takes_over_after = -1;   /* cancels after which another operation has the gate */
 static bool s_cancel_seen_set;
 static atomic_int s_join_cancels;
+static atomic_bool s_boot_unpair_pending;   /* a boot's unpair that couldn't finish yet */
+static atomic_bool s_setup_reset_pending, s_unpair_pending, s_token_revoked_reset_pending;   /* resets queued */
 static atomic_bool s_background_join;
 static void wifi_mgr_cancel_join(void) {
     s_cancel_calls++;
@@ -435,6 +437,16 @@ int main(int argc, char **argv) {
         assert(s_remembered_hidden == -1);
         break;
     }
+    case 26:   /* a boot's unpair still to finish: none of the last owner's networks is scanned for or joined */
+        atomic_store(&s_boot_unpair_pending, true);
+        assert(run(-60, true, -60, true) == APP_WIFI_BUSY);
+        assert(s_scans == 0 && s_connects == 0);
+        break;
+    case 27:   /* an unpair queued again (it failed): nor while it waits */
+        atomic_store(&s_unpair_pending, true);
+        assert(run(-60, true, -60, true) == APP_WIFI_BUSY);
+        assert(s_scans == 0 && s_connects == 0);
+        break;
     default: return 2;
     }
     return 0;
@@ -548,6 +560,12 @@ class WifiRejoinShortcut(unittest.TestCase):
 
     def test_a_saved_network_the_boot_scan_missed_is_still_scanned_for_after_another_fails(self):
         self.run_case(25)
+
+    def test_no_join_while_a_boot_unpair_is_still_to_finish(self):
+        self.run_case(26)
+
+    def test_no_join_while_a_reset_is_queued(self):
+        self.run_case(27)
 
 
 if __name__ == "__main__":

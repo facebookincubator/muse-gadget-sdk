@@ -61,10 +61,12 @@ Gadgets add:
   `"none"`; absent means `"required"`, which is what every firmware without
   this change sends. `mgcommands: 1` says the device also serves the
   musegadgets service. ESP32 BLE-only builds and the Zephyr gadget send
-  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets `wifi: "optional"`;
-  other firmware omits both. ESP32 firmware with Wi-Fi also lists, in
-  `wifi_auth`, the kinds `provision_v2`'s `auth` takes (below); firmware
-  without the list ignores `auth`.
+  `wifi: "none"`, ESP32 Wi-Fi boards with musegadgets and boards on the
+  portable Link setup core built with its Wi-Fi step (`MGLS_ENABLE_WIFI`,
+  `xplat/mg_link_setup/INTEGRATION.md` section 10) `wifi: "optional"`;
+  other firmware omits both. Those Wi-Fi boards also list, in `wifi_auth`,
+  the kinds `provision_v2`'s `auth` takes (below); firmware without the list
+  ignores `auth`.
 - **`provision_v2`** still needs `access_token`, `refresh_token` and
   `token_type: "device"`. `ssid` and `password`:
   - `required`: required, as before. `password` may be the empty string:
@@ -114,6 +116,15 @@ Gadgets add:
   back at the next boot, with its old setup, and nothing keeps its network
   until they are. A first setup has none to go back to, so it keeps its
   network.
+
+  Unpairing forgets the saved networks with the pairing. Every unpair and
+  reset (the BLE `unpair`, the Muse removing the device, a revoked device
+  token, the device's own reset, and a boot that finishes one) erases every
+  saved network's name and password and a Wi-Fi trial's records, so none of
+  the owner's networks stays for whoever has the device next; a new setup
+  brings its own. Setting a device up again isn't an unpair: the network the
+  setup brings, and the trial above, follow these rules. The Linux client and
+  the Zephyr gadgets store no Wi-Fi.
 
   `username`, `api_url`, `api_url_v2` and `noise_host` are stored unless
   `wifi` is `"none"`; token-only provisioning ignores `ota_url` and `ota_force`,

@@ -101,6 +101,7 @@ extern "C" const char *noise_running_session(void) { return s_task ? running : "
 
 APP = r"""
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -125,6 +126,7 @@ typedef struct { int unused; } device_key_binding_t;
 typedef struct wifi_known_list wifi_known_list_t;
 static void wifi_known_drop(wifi_known_list_t *l) { (void)l; }
 static void commit_setup_wifi(wifi_known_list_t **before, bool checked) { wifi_known_drop(*before); *before = NULL; (void)checked; }
+static atomic_bool s_setup_credentials_on_trial;   /* the setup's own credentials, until its commit */
 
 /* noise_control.cpp's, from the other unit. */
 bool noise_ctrl_connect(const char *vm_id, const char *auth_token, const char *network_ssid);

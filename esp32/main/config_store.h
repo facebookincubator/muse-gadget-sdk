@@ -30,7 +30,8 @@
 // vm_url, username, api_url, api_url_v2, noise_host, setup_complete, and on
 // gadgets setup_wifi ("skipped" after token-only setup) and mg_proof_k (the
 // token proof key, hex). Device-level keys are preserved by
-// config_clear_pairing(), config_unpair() and config_clear_setup().
+// config_clear_pairing(), config_unpair(), config_clear_setup() and
+// config_clear_failed_setup().
 // Device key: dev_key and dev_key_id (standard base64), bound_vm_id and
 // bound_vm_kind (the kind name the app sent; device_key.h), always written
 // and cleared as a set.
@@ -94,6 +95,10 @@ uint64_t config_get_token_expires(void);
 // finishes one such a build left, and this reads it while NVS refuses.)
 // False if there's no pair (or it doesn't fit).
 bool config_get_token_pair(char *access_token, size_t access_size, char *refresh_token, size_t refresh_size);
+// The committed refresh token alone (the one kept aside while a journal is
+// open), whether or not its access token is still there: FOUND (in out),
+// NOT_FOUND, or LOOKUP_ERROR when it can't be read.
+config_key_lookup_t config_get_refresh_token(char *out, size_t size);
 // The node id stored with that pair (and K, on a gadget) by setup
 // (identity.h), the same way: while the journal is open, the committed
 // setup's, kept aside, never the one a setup in progress wrote (the
@@ -124,34 +129,63 @@ bool config_clear_pairing(void);
  * wipe's marks): erases the last owner's entries a set-up gadget can do
  * without, so boot still sees it set up if power is cut meanwhile: the avatar
  * face (on a set-up gadget only: an unset one's was set by hand), the account
- * name, the SDK hint, avatar sync's VM, the refresh token and, for a factory
- * reset (forget_wifi), every Wi-Fi entry but the network's name. false: one
- * wouldn't erase, or a writer is mid-write. */
+ * name, the SDK hint, avatar sync's VM, the refresh token and, for an unpair
+ * or reset (forget_wifi), every Wi-Fi entry but the network's name. false:
+ * one wouldn't erase, or a writer is mid-write. */
 bool config_make_room_for_reset(bool forget_wifi);
 
-// Unpair: config_clear_pairing() plus the setup-complete marker, so the device
-// can pair again. WiFi credentials and the device key are preserved. This is
-// housekeeping/unauthenticated rejection, NOT an owner reset. Returns true only
-// after every key is durably erased and a readback reports it absent.
+// Unpair: config_clear_pairing(), the saved Wi-Fi (every network, a trial's
+// records, a token-only setup's skip) and the setup-complete marker last, so
+// the device can pair again and keeps none of its owner's networks. The device
+// key is preserved: a revoked token's unpair (an unauthenticated rejection), a
+// boot that finishes an unpair or a setup cut short, NOT an owner reset.
+// Returns true only after every key is durably erased and a readback reports
+// it absent.
 bool config_unpair(void);
 
-// Owner-authorized unpair: persist the reset intent, remove and verify ALL
-// credentials, then the binding, then the intent. WiFi stays. A failed reset
-// refuses config writes, binding replacement, and keyless fallback until resumed.
-// Callers serialize resets/credential writes with their operation gate/auth lock.
-bool config_unpair_owner(void);
+// A failed setup's clean-up: persist the reset intent, remove and verify ALL
+// credentials, then the binding, then the intent, as config_clear_setup() does,
+// but the network the setup saved stays (setup and Wi-Fi trial rules). A
+// failed reset refuses config writes, binding replacement, and keyless
+// fallback until resumed. Callers serialize resets/credential writes with
+// their operation gate/auth lock.
+bool config_clear_failed_setup(void);
 
-// Resume an interrupted owner reset with its original scope. Call immediately
+// config_unpair() for an unpair that ends in a restart (a revoked token's):
+// from here no config write until the restart, so a network saved meanwhile
+// never comes back, as a reset that forgets Wi-Fi does; reads and erases go on.
+// A writer already inside NVS could still land after the erase: then nothing
+// is erased, false (config_writers_active() says so), and the caller tries
+// again once it's done.
+bool config_unpair_until_restart(void);
+// A config write is under way (admitted before a hold, not yet done).
+bool config_writers_active(void);
+// Hold config writes until a restart, as config_unpair_until_restart() does,
+// with nothing erased yet.
+void config_hold_writes_until_restart(void);
+// An owner reset's record is durably stored, so boot finishes it. The one
+// rule every reset that fails part-way restarts by: a restart only for a
+// stored record or a finished reset; anything else keeps writes held and
+// queues the whole reset again (its record first, then the erase).
+bool config_owner_reset_recorded(void);
+
+// Resume an interrupted owner reset as an unpair (every record: Wi-Fi too). Call immediately
 // after config_store_init(), before WiFi, identity or any credential consumer.
 // Boot only: runtime callers must not reopen writes with this function.
 // False means pending/unreadable reset state: do not start networking/provisioning;
 // retry later. A fresh NVS namespace or absent marker succeeds without writes.
 bool config_resume_owner_reset(void);
+// The same, with forget_wifi_copies (the Wi-Fi driver's and Muse's own copies
+// of the networks, outside this store) run first when there is a record to
+// finish, so a power cut meanwhile leaves it for the next boot; its failure
+// fails the resume.
+bool config_resume_owner_reset_forgetting(bool (*forget_wifi_copies)(void));
 
-// Full local setup reset: removes WiFi, tokens, the token proof key, vm_url,
-// username, endpoint overrides, the setup-complete and Wi-Fi-skipped markers,
-// and the device key with its VM binding. Uses the same durable, resumable
-// owner-reset protocol as config_unpair_owner(), with the forget-WiFi scope.
+// Every owner-started unpair and factory reset: removes WiFi, tokens, the token
+// proof key, vm_url, username, endpoint overrides, the setup-complete and
+// Wi-Fi-skipped markers, and the device key with its VM binding. Uses the same
+// durable, resumable owner-reset protocol as config_clear_failed_setup(), with
+// the forget-WiFi scope.
 // Returns true only after every credential is durably erased and read back
 // absent. Device-level keys (identity, time floor, settings) are preserved.
 // Reboot after success: writes stay frozen until boot resumes, preventing
@@ -159,11 +193,6 @@ bool config_resume_owner_reset(void);
 // return false with intent retained; retry once that writer finishes, or let
 // the next boot finish the reset.
 bool config_clear_setup(void);
-// A setup boot found unfinished (a gadget's token-only setup cut short, or
-// one with no token proof key): erases what config_clear_setup() does but
-// the device key and its binding, which the next pairing replaces. Not an
-// owner reset: no durable intent, and writes go on without a reboot.
-bool config_clear_unfinished_setup(void);
 
 // Device key. config_set_device_key() writes all four keys, or clears them
 // all and returns false. The getters decode and validate what NVS holds and
