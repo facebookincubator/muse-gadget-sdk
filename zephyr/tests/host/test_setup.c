@@ -207,7 +207,7 @@ static void boot(void)
 
 	mg_identity_init("MuseGadget-", "", addr);
 	(void)mg_setup_store_load();
-	mg_setup_owner_resume(); /* as main.c, right after the store's load */
+	(void)mg_setup_owner_resume(); /* as main.c, right after the store's load */
 	mg_setup_init();
 	mg_token_proof_connection_reset();
 }
@@ -1021,9 +1021,15 @@ static void test_reprovision(void)
 	handshake();
 	CHECK(settings_save_one("mg/cfg", "c", 1) == 0);
 	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	int boosts_before = host_adv_boosts;
 	provision("access-three", "refresh-3");
 	CHECK(status_is(app_recv_enc(), "error_storage"));
 	CHECK(!mg_setup_store_complete() && !holds_k_for("access-three") && host_settings_count() == 0);
+	CHECK(host_adv_boosts == boosts_before + 1 && mg_setup_advertise_link()); /* fast again for setup */
+	/* The session ended with the setup it confirmed: a retry on it sets
+	 * nothing up without a new hello and press. */
+	provision("access-three", "refresh-3");
+	CHECK(!mg_setup_store_complete() && host_settings_count() == 0);
 	host_advance(600);
 	mg_setup_disconnected();
 	boot();

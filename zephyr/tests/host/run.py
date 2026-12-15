@@ -237,6 +237,7 @@ def main():
         failed += image_id_check()
         failed += owner_keys_check()
         failed += owner_resume_check()
+        failed += owner_forget_check()
         sys.exit(1 if failed else 0)
 
 
@@ -439,6 +440,17 @@ def owner_resume_check():
     ok = between is not None and re.sub(r"/\*.*?\*/", "", between, flags=re.S).strip() in ("", "if (")
     print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
           "mg_setup_store_load())")
+    return 0 if ok else 1
+
+
+def owner_forget_check():
+    """main.c's owner forget drops the clock's offset and flags from RAM without reading back a stored copy whose erase
+    failed (test_gadget checks mg_clock_forget() itself)."""
+    main_c = (SRC / "main.c").read_text()
+    start = main_c.find("void mg_app_owner_forget(void)")
+    body = main_c[start:main_c.find("\n}\n", start)] if start >= 0 else ""
+    ok = "mg_clock_forget();" in body and "mg_clock_load();" not in body
+    print("owner_forget: ok" if ok else "owner_forget: FAILED (mg_app_owner_forget() must use mg_clock_forget())")
     return 0 if ok else 1
 
 

@@ -355,6 +355,16 @@ static void test_clock_not_saved_while_owner_erase_owed(void)
 	host_owner_due = false;
 	CHECK(clock_rx(set, sizeof(set), out, &len) == 0);
 	CHECK(host_settings_len("mg/clk") == 3);
+	/* An owner's forget whose erase of that copy failed: their offset and
+	 * 12/24 h choice go from RAM all the same, never read back from it. */
+	int64_t ms;
+	int16_t off;
+	uint8_t flags;
+
+	mg_clock_load();
+	mg_clock_forget();
+	mg_clock_get(&ms, &off, &flags);
+	CHECK(off == 0 && flags == 0 && host_settings_len("mg/clk") == 3);
 }
 
 static const char *pick(uint32_t flags, enum mg_led_face face, enum mg_led_event ev)

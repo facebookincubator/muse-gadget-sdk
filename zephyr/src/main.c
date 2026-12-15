@@ -87,7 +87,7 @@ int mg_app_battery_mv(void)
 void mg_app_owner_forget(void)
 {
 	mg_settings_reset();
-	mg_clock_load();
+	mg_clock_forget();
 	mg_health_forget_crash();
 }
 

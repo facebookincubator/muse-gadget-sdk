@@ -1245,17 +1245,22 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_vm_session_connection_reset();
 #endif
 	if (owed) {
-		bool stays = mg_setup_store_complete();
+		bool unpaired = !mg_setup_store_complete();
 
 		LOG_ERR("set up again, but the last owner's settings weren't erased (%d): %s", owed,
-			stays ? "the new setup stays until they are" : "unpaired");
+			unpaired ? "unpaired"
+			: mg_setup_store_owner_due() ? "the new setup stays until they are"
+						     : "the store can't be read: held as set up");
 		(void)send_status("error_storage", gen);
-		if (!stays) {
-			mg_transport_adv_boost(); /* a just-reset gadget's fast window, as Forget's */
+		if (unpaired) {
+			/* As Forget: the session ends with it (a new setup takes a
+			 * new hello and press), and a fast window for that setup. */
+			reset_session();
+			mg_transport_adv_boost();
 		}
 		mg_ble_refresh_advertising();
 		mg_core_link_refresh();
-		disconnect_later(500, gen);
+		disconnect_later(unpaired ? 300 : 500, unpaired ? 0 : gen);
 		return;
 	}
 	/* Durable: only now auth_ok. */
