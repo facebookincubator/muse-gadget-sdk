@@ -428,13 +428,14 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
-  It uses the first Bluetooth LE adapter, in BlueZ's order, that turns on,
-  and only those with an advertising slot free while any has one. When none
-  can serve setup, it tries every adapter in that order, those known to be
-  full last (one just attached may not have published its LE manager yet). If none turns on, it lists them again and tries any it
-  hasn't that isn't known to be full. When BlueZ has none or can't turn any
-  on (rfkill blocks them, say), it raises `pair.BluetoothUnavailable` before
-  `on_open`; the message says what to do.
+  It uses the first Bluetooth LE adapter, in BlueZ's order, that turns on, and
+  only those with an advertising slot free while any has one. When none can
+  serve setup, it tries every adapter in that order, those known to be full
+  last (one just attached may not have published its LE manager yet). If none
+  turns on, it lists them again and tries any it hasn't that isn't known to be
+  full. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
+  raises `pair.BluetoothUnavailable` before `on_open`; the message says what
+  to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
