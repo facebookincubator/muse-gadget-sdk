@@ -782,7 +782,7 @@ their upstream licenses:
   [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
   Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
   Medium and SemiBold (SIL OFL 1.1; see
-  [`licenses/montserrat-ofl.txt`](licenses/montserrat-ofl.txt)); see its README.
+  [`LICENSE-montserrat.txt`](components/muse/fonts/LICENSE-montserrat.txt)); see its README.
 - [`components/muse/fonts/muse_font_emoji_16.c`](components/muse/fonts/muse_font_emoji_16.c),
   the captions' emoji (`CONFIG_MUSE_EMOJI`), are 190 Twemoji v16.0.1 graphics
   by Twitter, Inc, jdecked and other contributors, scaled to 16 px: CC-BY 4.0.

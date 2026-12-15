@@ -1,6 +1,6 @@
 /* Muse Portuguese letters (fonts/README.md): Montserrat Medium 28 px, from the copy in
  * the lvgl component. Montserrat: SIL Open Font License 1.1, see
- * licenses/montserrat-ofl.txt. */
+ * LICENSE-montserrat.txt. */
 /*******************************************************************************
  * Size: 28 px
  * Bpp: 4

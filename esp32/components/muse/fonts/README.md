@@ -53,7 +53,8 @@ builds in; a board's own overlay may turn on `CONFIG_LV_FONT_MONTSERRAT_48`
 for a larger time, about 94 KB of flash (the apps overlay does).
 
 Montserrat is by Julieta Ulanovsky and the Montserrat Project Authors, under
-the SIL Open Font License, version 1.1.
+the SIL Open Font License, version 1.1. `LICENSE-montserrat.txt` is its license
+as the lvgl component ships it with that `Montserrat-Medium.ttf`.
 
 `muse_font_pt_12.c`, `_14.c`, `_16.c`, `_20.c` and `_28.c` are Montserrat
 Medium's 26 Portuguese letters (À-Ã, Ç, É, Ê, Í, Ó-Õ, Ú, Ü and their lower

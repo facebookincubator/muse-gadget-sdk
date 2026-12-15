@@ -1,6 +1,6 @@
 /* Muse Vietnamese letters (tools/muse/gen_cjk_font.sh): Montserrat Medium 28 px, from
  * the copy in the lvgl component. Montserrat: SIL Open Font License 1.1, see
- * licenses/montserrat-ofl.txt. Don't edit: regenerate. */
+ * LICENSE-montserrat.txt. Don't edit: regenerate. */
 /*******************************************************************************
  * Size: 28 px
  * Bpp: 4
