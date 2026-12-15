@@ -113,12 +113,16 @@ same switch as the report (`CONFIG_HOMEHUB_ERROR_REPORT`):
 | `boot.uptime_seconds` | How long this run has been up, in whole seconds. |
 
 A registration whose `uptime_seconds` is less than the time since the
-previous one starts a new run (several resets between two registrations show
-as one). A run that ended in a crash shows up here even when its error report
-never arrived, and a run that hung and lost power shows up as `power_on`. The
-same rules apply as for the report: neither field says anything about the
-person or the place. A registration that wouldn't fit its 8 KB with `boot`
-goes without it. Linux sends no `boot`. Muse ignores it if it doesn't know it.
+previous one most likely starts a new run. It is a heuristic: several resets
+between two registrations show as one, and the uptime is taken when the
+registration is built, so one held back before it goes out (while the device
+is short of memory to send) can look like a new run. A run that ended in a
+crash shows up here even when its error report never arrived, and a run that
+hung and lost power shows up as `power_on`. The same rules apply as for the
+report: neither field says anything about the person or the place. A
+registration goes without `boot` when it wouldn't fit its 8 KB with it, or
+when, built, it would leave the device short of the memory sending needs.
+Linux sends no `boot`. Muse ignores it if it doesn't know it.
 
 ## Compatibility
 

@@ -267,6 +267,7 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
 #define nullptr NULL
 esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_PANIC; }
 __attribute__((unused)) static int64_t esp_timer_get_time(void) { return 42500000; }   /* 42.5 s up */
+__attribute__((unused)) static bool s_register_skip_boot;
 #ifndef CONFIG_MUSE_DEVICE_MODEL_NAME   /* every overlay sets one (Kconfig, protocols/DEVICE.md) */
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"
 #endif

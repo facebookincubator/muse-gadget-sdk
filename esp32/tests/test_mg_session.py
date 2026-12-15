@@ -909,6 +909,7 @@ class WiringTest(unittest.TestCase):
 #define CONFIG_HOMEHUB_ERROR_REPORT 1           /* crash reporting on, as every supported profile has it */
 esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_POWERON; }
 static int64_t esp_timer_get_time(void) { return 37000000; }   /* 37 s up */
+static bool s_register_skip_boot;
 #define CONFIG_HOMEHUB_BLE_PRODUCT_CODE "SCW1"
 #define CONFIG_MUSE_DEVICE_MODEL_ID "muse-gadget-sensecap-watcher"
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"   /* every overlay sets one */

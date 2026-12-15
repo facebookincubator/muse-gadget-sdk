@@ -144,12 +144,13 @@ class DeviceDescriptionTest(unittest.TestCase):
     def registrations(self, defines: list[str], node_id: str = "gadget-0a1b2c",
                       display_name: str = "MuseGadget-0A1B2C", ble: bool = False,
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
-                      apps_on: bool = True, limit: int = 65536) -> list[str]:
+                      apps_on: bool = True, limit: int = 65536, to_send: bool = False,
+                      dma_short: bool = False) -> list[str]:
         functions = "\n".join(function_source(NOISE, signature) for signature in (
             "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
             "static cJSON *row_params(", "static void add_command(",
             "static void add_register_metadata_string(", "static void add_register_boot(",
-            "static char *build_register_json(",
+            "static char *build_register_json(", "static char *build_register_json_to_send(",
         ))
         # Print however large it gets, so the test reports the real size (LIMIT: REGISTER_LIMIT keeps the real one).
         cap = f"size <= {REGISTER_LIMIT} && !json"
@@ -176,6 +177,10 @@ typedef int esp_reset_reason_t;
 static esp_reset_reason_t esp_reset_reason(void) {{ return 0; }}
 static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "interrupt_watchdog"; }}
 static long long esp_timer_get_time(void) {{ return 9999999999LL * 1000000; }}
+static bool s_register_skip_boot;
+/* Whether DMA-capable RAM is short of what sending needs, as the Wi-Fi session's send asks (noise_tunnel.cpp). */
+static bool noise_tx_has_dma_headroom(size_t *dma_free) {{ (void)dma_free; return {"false" if dma_short else "true"}; }}
+static bool noise_tx_has_contiguous_dma_headroom(void) {{ return true; }}
 /* The longest station address the registration can carry. */
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     snprintf(ip, size, "255.255.255.255");
@@ -197,7 +202,7 @@ int main(void) {{
     const int depths[] = {{1, 2, 4, 16}};
     for (int i = 0; i < 4; i++) {{
         bits = depths[i];
-        char *json = build_register_json();
+        char *json = {"build_register_json_to_send" if to_send else "build_register_json"}();
         assert(json);
         puts(json);
         free(json);
@@ -359,6 +364,19 @@ int main(void) {{
         # One that fits with it keeps it.
         for line in self.registrations(defines, display_name="d", limit=REGISTER_LIMIT):
             self.assertIn(boot, line)
+
+    def test_a_register_that_leaves_dma_ram_short_goes_without_boot(self) -> None:
+        # The Wi-Fi session holds a control message while DMA-capable RAM is short, and the printed registration
+        # is held in it: one that, built, leaves it short is built again without boot, so boot never holds a
+        # registration back. With room, boot stays.
+        defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        boot = ',"boot":{"reset_reason":"interrupt_watchdog","uptime_seconds":9999999999}'
+        roomy = self.registrations(defines, to_send=True)
+        short = self.registrations(defines, to_send=True, dma_short=True)
+        self.assertTrue(roomy and all(boot in line for line in roomy))
+        # The same registration but for boot (each carries its own request id).
+        strip = lambda line: re.sub(r'"id":"[^"]*"', '"id":""', line)
+        self.assertEqual([strip(line) for line in short], [strip(line.replace(boot, "")) for line in roomy])
 
     def test_register_leaves_out_an_ssid_with_control_characters(self) -> None:
         defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
