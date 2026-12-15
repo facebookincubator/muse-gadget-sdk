@@ -58,6 +58,7 @@ static int s_dc;
 static int64_t s_refresh_at = -1;     /* when the last DRF (0x12) arrived */
 static int64_t s_after_refresh = -1;  /* when the next command after it arrived */
 static int s_fail_data_after = -1;    /* data transfers before the one that fails */
+static uint8_t s_last_cmd;            /* the last command byte sent */
 #define BUSY_STARTS_US 30000LL        /* BUSY goes low this long after DRF */
 static bool s_busy_never;             /* ... or never: a refresh that doesn't run */
 #define REFRESH_US 1500000LL          /* ... and stays low this long */
@@ -75,6 +76,7 @@ static esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transa
     (void)dev;
     if (!s_dc) {
         uint8_t cmd = ((const uint8_t *)t->tx_buffer)[0];
+        s_last_cmd = cmd;
         if (s_refresh_at >= 0 && s_after_refresh < 0) s_after_refresh = s_now_us;
         if (cmd == 0x12) {
             s_refresh_at = s_now_us;
@@ -129,14 +131,15 @@ int main(void) {
     s_fail_data_after = -1;
 
     /* A refresh whose BUSY never goes active (the panel didn't start it, or
-     * BUSY is stuck idle) is a failed one too, and the next one is full. */
+     * BUSY is stuck idle) is a failed one too, and the next one is full; the
+     * panel is powered off (0x02) after it, as after a refresh that ran. */
     s_busy_never = true;
     for (int i = 0; i < 2; i++) {
         s_full_needed = false;
         assert(ssd2677_update(frame, prev, i == 0) != ESP_OK);
-        assert(s_full_needed);
+        assert(s_full_needed && s_last_cmd == 0x02);
     }
-    assert(ssd2677_update_gray4(gray4) != ESP_OK);
+    assert(ssd2677_update_gray4(gray4) != ESP_OK && s_last_cmd == 0x02);
     s_busy_never = false;
 
     free(s_chunk);

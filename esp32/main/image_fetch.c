@@ -898,8 +898,13 @@ static void fetch_task(void *arg) {
 #endif
         {
 #if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-            // Show what arrived, even if the download broke off.
-            led_status_draw_done();
+            // Show what arrived, even if the download broke off; a refresh that
+            // fails (e-paper) brings the status back and says so.
+            if (!led_status_draw_done() && !fail) {
+                led_status_show_animation();
+                result.code = "display_failed";
+                fail = "refresh failed";
+            }
 #endif
         }
         if (fail && f->timed_out) fail = "download timed out";

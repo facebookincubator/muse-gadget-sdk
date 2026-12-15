@@ -360,7 +360,9 @@ static void sleep_until_key(void)
 {
     uint16_t in;
     s_slept_in_read = exp_read(&in) == ESP_OK;   /* also lets INT go */
-    s_slept_in = in;
+    if (s_slept_in_read) {
+        s_slept_in = in;
+    }
     rtc_gpio_pullup_en(EXP_INT);
     rtc_gpio_pulldown_dis(EXP_INT);
     esp_sleep_enable_ext0_wakeup(EXP_INT, 0);
@@ -387,22 +389,25 @@ static esp_err_t init(void)
     /* Everything off and both resets held, the IMU on I2C; then the outputs. */
     s_exp_out = EXP_IMU_CS | EXP_AUDIO_EN;
     ESP_RETURN_ON_ERROR(exp_write(EXP_REG_OUTPUT, s_exp_out), TAG, "expander outputs");
-    ESP_RETURN_ON_ERROR(exp_write(EXP_REG_CONFIG, (uint16_t)~EXP_OUTPUTS), TAG, "expander config");
+    ESP_RETURN_ON_ERROR(exp_write(EXP_REG_CONFIG, EXP_INPUTS), TAG, "expander config");
     uint16_t in;
     ESP_RETURN_ON_ERROR(exp_read(&in), TAG, "expander inputs");
     /* Woken from power off: a key still down, or one pressed and let go
      * already (every input as it slept), turns it on; an input that changed
-     * and stays so (SD detect) sleeps again. */
+     * and stays so (SD detect) sleeps again. Any input changed and changed
+     * back before this read (an SD card in and straight out) looks like a
+     * key that was let go: it turns it on too. */
     if (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT0)) {
+        const bool key_down = ~in & EXP_KEYS;
         const uint16_t moved = s_slept_in_read ? (in ^ s_slept_in) & EXP_INPUTS : EXP_INPUTS;
-        if (!(~in & EXP_KEYS) && moved) {
+        if (!key_down && moved) {
             ESP_LOGI(TAG, "woken by expander inputs 0x%04x, not a key: sleeping again", moved);
             sleep_until_key();
         }
     }
     ESP_LOGI(TAG, "expander inputs 0x%04x", in);
     /* A key held through boot (the one that woke it) isn't a press. */
-    s_keys = ~in & (EXP_KEY_ENTER | EXP_KEY_BACK);
+    s_keys = ~in & EXP_KEYS;
 
     /* The panel's power-on order: IOVCC (always on), VCI, then VBAT, then the
      * reset let go (datasheet 9.2). Touch comes out of reset with it. */
@@ -780,7 +785,7 @@ static unsigned poll_buttons(void)
     if (exp_read(&in) != ESP_OK) {
         return 0;
     }
-    uint16_t raw = ~in & (EXP_KEY_ENTER | EXP_KEY_BACK);
+    uint16_t raw = ~in & EXP_KEYS;
     if (raw == s_keys) {
         s_key_stable = 0;
         return 0;

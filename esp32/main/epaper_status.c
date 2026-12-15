@@ -613,8 +613,8 @@ static bool draw_done(int gray_levels) {
     return err == ESP_OK;
 }
 
-void led_status_draw_done(void) {
-    draw_done(0);
+bool led_status_draw_done(void) {
+    return draw_done(0);
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
