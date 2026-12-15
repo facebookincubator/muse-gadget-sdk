@@ -5664,7 +5664,7 @@ void app_portal_leave_wifi(void) {
     leave_wifi_locked();
 }
 
-muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password) {
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms) {
     bool known;
     wifi_known_auth_t saved;
     if (!wifi_known_lookup(ssid, &known, &saved)) return PORTAL_STORAGE;
@@ -5678,7 +5678,7 @@ muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password) 
     if (muse_portal_cancelled()) return PORTAL_CANCELLED;
     // Verify association and DHCP before changing NVS. The setup gate keeps
     // normal joins, reset and BLE provisioning out until the trial finishes.
-    if (!wifi_mgr_connect(ssid, password, auth, 15000)) {
+    if (!wifi_mgr_connect(ssid, password, auth, timeout_ms)) {
         wifi_mgr_disconnect();
         return PORTAL_FAILED;
     }

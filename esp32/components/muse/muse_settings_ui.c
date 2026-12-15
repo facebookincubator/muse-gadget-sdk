@@ -1355,6 +1355,12 @@ static const char *phone_message(muse_portal_state_t state)
     }
 }
 
+static void on_phone_confirm(lv_event_t *e)
+{
+    (void)e;
+    muse_portal_confirm();
+}
+
 static void tick_phone(void)
 {
     if (!s_phone_started) return;
@@ -1385,14 +1391,32 @@ static void tick_phone(void)
             note(s_phone_list, text);
             network_proxy_wipe(text, sizeof(text));
             note(s_phone_list, "No page? Open http://192.168.4.1\nBack to cancel");
+        } else if (v.state == PORTAL_CONFIRM) {
+            note(s_phone_list, "Join this Wi-Fi network?");
+            note(s_phone_list, v.ssid);
+            note(s_phone_list, v.has_password ? "Password supplied" : "No password");
+            button(s_phone_list, "Join network", COLOR_ACCENT, on_phone_confirm, NULL);
+            note(s_phone_list, "Back to cancel");
+            s_phone_timer = note(s_phone_list, "");
+            s_phone_left = UINT32_MAX;
         } else {
             note(s_phone_list, phone_message(v.state));
+        }
+    }
+    if (v.state == PORTAL_JOIN) {
+        static int64_t next_poke;
+        int64_t now = esp_timer_get_time();
+        if (now >= next_poke) {
+            muse_state_poke();
+            next_poke = now + 1000000;
         }
     }
     if (s_phone_timer && v.remaining != s_phone_left) {
         s_phone_left = v.remaining;
         char timer[56];
-        snprintf(timer, sizeof(timer), "Join with your phone  %u:%02u", v.remaining / 60, v.remaining % 60);
+        snprintf(timer, sizeof(timer), "%s  %u:%02u",
+                 v.state == PORTAL_CONFIRM ? "Confirm within" : "Join with your phone",
+                 v.remaining / 60, v.remaining % 60);
         lv_label_set_text(s_phone_timer, timer);
     }
     network_proxy_wipe(&v, sizeof(v));

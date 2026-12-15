@@ -34,10 +34,10 @@ input[type=checkbox]{accent-color:#caa7ff;width:19px;height:19px;vertical-align:
 <button id="reveal" type="button">Show password</button>
 <label id="openbox"><input id="open" type="checkbox"> This network has no password</label>
 <div id="err" role="alert"></div>
-<button id="join" disabled>Connect gadget</button>
-<small>The hotspot will close. Check your gadget for the result.</small>
+<button id="join" disabled>Send to gadget</button>
+<small>The hotspot will close. Confirm the network on your gadget.</small>
 </form>
-<section id="done" hidden role="status"><strong id="result"></strong><p>Check the gadget screen. If it cannot join, start phone setup again and scan the new code.</p></section>
+<section id="done" hidden role="status"><strong id="result"></strong><p>Check the network name on the gadget and tap Join network. If the name is wrong, use Back to cancel.</p></section>
 <p id="foot">Local setup · Your password goes directly to the gadget.</p>
 <noscript>Open http://192.168.4.1 in a browser with JavaScript enabled.</noscript>
 </main>
@@ -94,9 +94,9 @@ $('form').onsubmit=async e=>{
     const r=await fetch('/join',{method:'POST',headers:{'X-Muse-Setup':ticket},body,redirect:'error'});
     if(r.status===400){
       $('err').textContent='Check the network details and try again.';
-      $('join').textContent='Connect gadget'; $('join').disabled=false; return;
+      $('join').textContent='Send to gadget'; $('join').disabled=false; return;
     }
-    if(r.ok)status='Details received. Muse is joining your network.';
+    if(r.ok)status='Details received. Confirm on your gadget within one minute.';
   }catch(e){}finally{body.fill(0);}
   $('title').textContent='Check your gadget'; $('form').hidden=true;
   $('done').hidden=false; $('result').textContent=status;

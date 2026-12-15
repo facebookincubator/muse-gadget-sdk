@@ -10,6 +10,7 @@ import sys
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -79,10 +80,24 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(self.http("/", 200), b"phone page")
         self.assertEqual(json.loads(self.http("/networks", 200))["ticket"], "test")
 
+    def test_fragmented_request(self):
+        self.start()
+        with socket.create_connection(("127.0.0.1", self.http_port), timeout=2) as sock:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            request = f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode()
+            for i in range(0, len(request), 2):
+                sock.sendall(request[i:i+2])
+                time.sleep(0.01)
+            with http.client.HTTPResponse(sock) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), b"phone page")
+
     def test_join_before_save(self):
         folder = self.exe.parent
         app = (SRC / "app.c").read_text()
         (folder / "join_under_test.c").write_text(
+            function_source((SRC / "wifi_portal.c").read_text(), "bool muse_portal_cancelled(") + "\n" +
             function_source(app, "muse_portal_state_t app_portal_try_wifi("))
         subprocess.run([*CC, "-std=gnu11", "-Wall", "-Werror",
                         *sanitizer_flags("-fno-sanitize-recover=all"),
@@ -102,6 +117,10 @@ class PortalTest(unittest.TestCase):
             function_source(radio, "static bool active_locked("),
             function_source(radio, "bool muse_portal_active("),
             function_source(radio, "void muse_portal_view("),
+            function_source(radio, "static void request_confirmation("),
+            function_source(radio, "void muse_portal_confirm("),
+            function_source(radio, "static muse_portal_state_t await_confirmation("),
+            function_source(settings, "static void on_phone_confirm("),
             function_source(settings, "static const char *phone_message("),
             function_source(settings, "static void tick_phone("),
             function_source(radio, "static muse_portal_state_t serve("),
@@ -115,6 +134,7 @@ class PortalTest(unittest.TestCase):
     def test_bad_submissions(self):
         self.start()
         for body in (b"", b"\x00a", b"\x02a", b"\x01\xff", b"\x02a\x00", b"\x01bshort",
+                     b"\x01\xc3\xa9"+b"a"*7,  # A character split across SSID and password.
                      b"\x21"+b"a"*33, b"\x01a"+b"g"*64, b"\x01a"+b"a"*65):
             self.http("/join", 400, body)
         for headers in ({"Host": "example.org"}, {"Origin": "https://example.org"},

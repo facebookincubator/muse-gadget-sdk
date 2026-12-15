@@ -62,8 +62,10 @@ void muse_portal_cancel(void) {
 bool muse_portal_cancelled(void) {
     portENTER_CRITICAL(&lock);
     bool stop = cancelled;
+    // A confirmed connection can outlast the shortest display timeout.
+    bool joining = view.state == PORTAL_JOIN;
     portEXIT_CRITICAL(&lock);
-    return stop || muse_state_asleep() || muse_voice_wifi_busy();
+    return stop || (!joining && muse_state_asleep()) || muse_voice_wifi_busy();
 }
 
 bool muse_portal_active(void) {
@@ -85,7 +87,8 @@ void muse_portal_view(muse_portal_view_t *out) {
     *out = view;
     int64_t left = expires - esp_timer_get_time();
     portEXIT_CRITICAL(&lock);
-    out->remaining = out->state == PORTAL_READY && left > 0 ? (left + 999999) / 1000000 : 0;
+    bool timed = out->state == PORTAL_READY || out->state == PORTAL_CONFIRM;
+    out->remaining = timed && left > 0 ? (left + 999999) / 1000000 : 0;
 }
 
 static void publish(muse_portal_state_t state) {
@@ -155,6 +158,36 @@ static bool ready(esp_netif_t *ap, session_t *s) {
     return ok && portal_listen(&s->server, PORTAL_IP, 80, 53);
 }
 
+// The phone may propose a network. Only a tap on the gadget can approve it.
+static void request_confirmation(const portal_join_t *join) {
+    portENTER_CRITICAL(&lock);
+    memset(&view, 0, sizeof(view));
+    memcpy(view.ssid, join->ssid, sizeof(view.ssid));
+    view.has_password = join->password[0] != 0;
+    expires = esp_timer_get_time() + 60 * 1000000LL;
+    view.state = PORTAL_CONFIRM;
+    portEXIT_CRITICAL(&lock);
+}
+
+void muse_portal_confirm(void) {
+    portENTER_CRITICAL(&lock);
+    if (!cancelled && view.state == PORTAL_CONFIRM && esp_timer_get_time() < expires)
+        view.state = PORTAL_JOIN;
+    portEXIT_CRITICAL(&lock);
+}
+
+static muse_portal_state_t await_confirmation(void) {
+    while (!muse_portal_cancelled()) {
+        muse_portal_view_t current;
+        muse_portal_view(&current);
+        if (current.state == PORTAL_JOIN) return PORTAL_JOIN;
+        if (!current.remaining) return PORTAL_EXPIRED;
+        muse_state_poke();
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    return PORTAL_CANCELLED;
+}
+
 static muse_portal_state_t serve(session_t *s) {
     int64_t end = esp_timer_get_time() + 180 * 1000000LL;
     portENTER_CRITICAL(&lock);
@@ -175,9 +208,9 @@ static muse_portal_state_t serve(session_t *s) {
         if (rc < 0) return PORTAL_UNAVAILABLE;
         if (rc > 0) {
             if (esp_timer_get_time() >= end) return PORTAL_EXPIRED;
-            publish(PORTAL_JOIN);
+            request_confirmation(&s->join);
             vTaskDelay(pdMS_TO_TICKS(600)); // let the response reach the phone
-            return PORTAL_JOIN;
+            return PORTAL_CONFIRM;
         }
     }
     return PORTAL_CANCELLED;
@@ -211,17 +244,12 @@ static muse_portal_state_t hotspot(session_t *s) {
             muse_restart_failure_soon();
             return PORTAL_UNAVAILABLE;
         }
-#ifdef CONFIG_HOMEHUB_WIFI_MIN_MODEM
-        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-#else
-        esp_wifi_set_ps(WIFI_PS_NONE);
-#endif
     }
     esp_netif_destroy_default_wifi(ap);
     return result;
 }
 
-void muse_portal_run(bool busy) {
+void muse_portal_run(bool busy, int timeout_ms) {
     if (busy || muse_voice_wifi_busy() || !app_setup_gate_try()) {
         publish(PORTAL_BUSY);
         return;
@@ -231,9 +259,15 @@ void muse_portal_run(bool busy) {
     muse_portal_state_t result = PORTAL_UNAVAILABLE;
     if (s && !muse_portal_cancelled()) {
         app_portal_leave_wifi();
-        if (prepare(s) && !muse_portal_cancelled()) result = hotspot(s);
+        if (prepare(s) && !muse_portal_cancelled()) {
+            // Release after restarting STA to restore the current link power policy.
+            muse_wifi_keep_awake(true);
+            result = hotspot(s);
+            muse_wifi_keep_awake(false);
+        }
+        if (result == PORTAL_CONFIRM) result = await_confirmation();
         if (muse_portal_cancelled()) result = PORTAL_CANCELLED;
-        if (result == PORTAL_JOIN) result = app_portal_try_wifi(s->join.ssid, s->join.password);
+        if (result == PORTAL_JOIN) result = app_portal_try_wifi(s->join.ssid, s->join.password, timeout_ms);
     } else if (s) {
         result = PORTAL_CANCELLED;
     }

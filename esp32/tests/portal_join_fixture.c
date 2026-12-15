@@ -5,7 +5,13 @@
 #include "muse_wifi_portal.h"
 
 static bool available = true, joined, trial_ended, store_ok = true, cancel_after_join;
-static unsigned attempts, writes, disconnects;
+static unsigned attempts, writes, disconnects, elapsed_ms;
+static bool cancelled;
+static muse_portal_view_t view = {.state = PORTAL_JOIN};
+#define portENTER_CRITICAL(x) ((void)0)
+#define portEXIT_CRITICAL(x) ((void)0)
+static bool muse_state_asleep(void) { return elapsed_ms >= 10000; }
+static bool muse_voice_wifi_busy(void) { return false; }
 static bool s_muse_napping = true;
 static wifi_known_auth_t previous, heard, attempted;
 
@@ -16,11 +22,13 @@ static bool wifi_known_lookup(const char *ssid, bool *known, wifi_known_auth_t *
 }
 static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool password) { return heard; }
 static bool wifi_mgr_connect(const char *ssid, const char *pw, wifi_known_auth_t auth, int timeout) {
+    assert(timeout == 20000);
+    elapsed_ms += 12000;
+    if (cancel_after_join) cancelled = true;
     ++attempts;
     attempted = auth;
     return joined;
 }
-bool muse_portal_cancelled(void) { return cancel_after_join && attempts; }
 static void wifi_mgr_disconnect(void) { ++disconnects; }
 static bool remember_joined_wifi(const char *ssid, const char *pw, wifi_known_auth_t auth) {
     assert(joined && !cancel_after_join && auth == attempted);
@@ -39,24 +47,28 @@ static bool config_is_provisioned(void) { return true; }
 
 int main(void) {
     available = false;
-    assert(app_portal_try_wifi("Test", "fixture!") == PORTAL_STORAGE);
+    assert(app_portal_try_wifi("Test", "fixture!", 20000) == PORTAL_STORAGE);
     available = true;
     previous = WIFI_KNOWN_AUTH_SAE;
     heard = WIFI_KNOWN_AUTH_OPEN;
-    assert(app_portal_try_wifi("Test", "") == PORTAL_FAILED);
+    assert(app_portal_try_wifi("Test", "", 20000) == PORTAL_FAILED);
     assert(!attempts && !writes);
-    assert(app_portal_try_wifi("Test", "fixture!") == PORTAL_FAILED);
+    assert(app_portal_try_wifi("Test", "fixture!", 20000) == PORTAL_FAILED);
     assert(attempted == WIFI_KNOWN_AUTH_SAE && disconnects == 1 && !writes);
     attempts = 0;
     joined = cancel_after_join = true;
-    assert(app_portal_try_wifi("Test", "fixture!") == PORTAL_CANCELLED);
+    assert(app_portal_try_wifi("Test", "fixture!", 20000) == PORTAL_CANCELLED);
     assert(!writes && disconnects == 2);
-    cancel_after_join = store_ok = false;
-    assert(app_portal_try_wifi("Test", "fixture!") == PORTAL_STORAGE);
+    cancelled = cancel_after_join = store_ok = false;
+    assert(app_portal_try_wifi("Test", "fixture!", 20000) == PORTAL_STORAGE);
     assert(writes == 1 && disconnects == 3 && !trial_ended && s_muse_napping);
+    elapsed_ms = 0;
     store_ok = true;
     previous = WIFI_KNOWN_AUTH_UNKNOWN;
     heard = WIFI_KNOWN_AUTH_OWE;
-    assert(app_portal_try_wifi("Test", "") == PORTAL_SAVED);
+    assert(app_portal_try_wifi("Test", "", 20000) == PORTAL_SAVED);
+    assert(elapsed_ms == 12000 && muse_state_asleep());
+    view.state = PORTAL_CONFIRM;
+    assert(muse_portal_cancelled());
     assert(attempted == WIFI_KNOWN_AUTH_OWE && writes == 2 && !s_muse_napping && trial_ended);
 }

@@ -4,6 +4,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
@@ -60,22 +61,32 @@ static void reply(int fd, const char *status, const char *type, const char *body
     if (n > 0 && n < (int)sizeof(header) && send_all(fd,header,n)) send_all(fd,body,len);
 }
 
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+}
+
 static bool handle(int fd, char *buf, const char *page, const char *networks, const char *ticket, portal_join_t *join) {
     struct timeval t = {.tv_usec = 500000};
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t)) ||
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t))) return false;
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t))) return false;
     size_t used = 0;
     // Bound both stalled and slowly dribbled requests, including preconnected
     // browser sockets. A new page load can retry without restarting the AP.
-    for (int i = 0; i < 8 && used < PORTAL_REQUEST_MAX; i++) {
+    int64_t deadline = monotonic_ms() + 4000;
+    while (used < PORTAL_REQUEST_MAX) {
+        int64_t left = deadline - monotonic_ms();
+        if (left <= 0) return false;
+        t.tv_usec = (left < 500 ? left : 500) * 1000;
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t))) return false;
         ssize_t got = recv(fd, buf+used, PORTAL_REQUEST_MAX-used, 0);
-        if (got <= 0) return false;
+        if (got <= 0 || monotonic_ms() >= deadline) return false;
         used += got;
         switch (portal_parse(buf,used,ticket,join)) {
         case WIRE_MORE: continue;
         case WIRE_PAGE: reply(fd,"200 OK","text/html",page); return false;
         case WIRE_NETWORKS: reply(fd,"200 OK","application/json",networks); return false;
-        case WIRE_JOIN: reply(fd,"202 Accepted","text/plain","Joining"); return true;
+        case WIRE_JOIN: reply(fd,"202 Accepted","text/plain","Confirm on gadget"); return true;
         case WIRE_REDIRECT:
             reply(fd,"302 Found\r\nLocation: " PORTAL_ORIGIN "/","text/plain","Open " PORTAL_ORIGIN);
             return false;

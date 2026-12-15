@@ -87,7 +87,7 @@ bool app_wifi_nap(void);
 #if CONFIG_MUSE_WIFI_PORTAL
 // Called by the keeper with the setup gate held through radio restoration.
 void app_portal_leave_wifi(void);
-muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password);
+muse_portal_state_t app_portal_try_wifi(const char *ssid, const char *password, int timeout_ms);
 #endif
 // The setup operation gate, for Muse's phone setup writes (muse_ble.c): held
 // while one runs, so none lands during or after Reset pairing's erase. Take

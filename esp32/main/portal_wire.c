@@ -103,8 +103,9 @@ portal_action_t portal_parse(const char *b, size_t n, const char *ticket, portal
     if (n - end < size) return WIRE_MORE;
     const uint8_t *body = (const uint8_t *)b + end;
     size_t ss = body[0];
-    if (!ss || ss > 32 || ss >= size || !portal_utf8(body+1,size-1)) return WIRE_DENY;
+    if (!ss || ss > 32 || ss >= size) return WIRE_DENY;
     size_t pw = size - ss - 1;
+    if (!portal_utf8(body+1, ss) || !portal_utf8(body+1+ss, pw)) return WIRE_DENY;
     if (pw && (pw < 8 || pw > 64)) return WIRE_DENY;
     if (pw == 64) for (size_t i = 0; i < pw; i++) if (!isxdigit(body[1+ss+i])) return WIRE_DENY;
     memcpy(join->ssid, body+1, ss);

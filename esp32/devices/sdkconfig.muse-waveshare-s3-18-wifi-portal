@@ -1,0 +1,2 @@
+# Optional phone setup for the Waveshare S3 1.8.
+CONFIG_MUSE_WIFI_PORTAL=y

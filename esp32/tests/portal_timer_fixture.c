@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fast-forward the firmware's portal and UI against a single simulated clock.
-// No phone traffic or touches. The menu must outlive its normal idle timeout.
+// Check idle expiry, then exercise confirmation, Back and a missed deadline.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,7 +16,10 @@ static unsigned s_phone_left;
 static int codes;
 typedef int lv_obj_t;
 static lv_obj_t list, *s_phone_list = &list, *s_phone_timer;
-static bool menu_closed;
+static bool menu_closed, cancelled, submitted, saw_ssid;
+typedef int lv_event_t;
+static void (*approve)(lv_event_t *);
+#define button(list,text,color,cb,out) (approve = (cb))
 #define portENTER_CRITICAL(x) ((void)0)
 #define portEXIT_CRITICAL(x) ((void)0)
 #define LV_RESULT_OK 0
@@ -30,14 +33,18 @@ static bool menu_closed;
 #define lv_label_set_text(x,y) ((void)0)
 #define network_proxy_wipe(p,n) memset(p,0,n)
 #define pdMS_TO_TICKS(t) (t)
-#define vTaskDelay(t) assert(0)
+#define vTaskDelay(t) (now_us += (t) * 1000LL)
 #define muse_state_poke() ((void)0)
 #define setup_page ""
 static int64_t esp_timer_get_time(void) { return now_us; }
 #define lv_display_get_default() NULL
 static void lv_display_trigger_activity(void *display) { last_activity = now_us; }
 static uint32_t ui_inactive_ms(void) { return (now_us - last_activity) / 1000; }
-static lv_obj_t *note(lv_obj_t *parent, const char *text) { return parent; }
+static lv_obj_t *note(lv_obj_t *parent, const char *text) {
+    if (!strcmp(text, "12345678901234567890123456789012")) saw_ssid = true;
+    assert(!strstr(text, "private!"));
+    return parent;
+}
 static int lv_qrcode_update(lv_obj_t *obj, const void *data, uint32_t len) {
     assert(strcmp(data, "WIFI:T:WPA;S:Muse-ABCDEF;P:TESTFIXTURE23456;;") == 0);
     ++codes;
@@ -50,7 +57,7 @@ typedef struct {
     portal_join_t join;
 } session_t;
 
-bool muse_portal_cancelled(void) { return menu_closed; }
+bool muse_portal_cancelled(void) { return menu_closed || cancelled; }
 static void publish(muse_portal_state_t state) {
     view = (muse_portal_view_t){.state=state};
 }
@@ -60,6 +67,10 @@ int portal_poll(portal_server_t *s, const char *page, const char *networks,
                 const char *ticket, portal_join_t *join) {
     tick_phone();
     if (ui_inactive_ms() > MENU_IDLE_CLOSE_MS) menu_closed = true;
+    if (submitted) {
+        *join = (portal_join_t){.ssid="12345678901234567890123456789012", .password="private!"};
+        return 1;
+    }
     now_us += 200000;
     return 0;
 }
@@ -77,4 +88,25 @@ int main(void) {
     now_us += 31000000;
     tick_phone();
     assert(ui_inactive_ms() > MENU_IDLE_CLOSE_MS);
+
+    submitted = true;
+    muse_portal_confirm(); // no approval before submission
+    assert(serve(&s) == PORTAL_CONFIRM);
+    tick_phone();
+    assert(saw_ssid && approve && !view.key[0] && view.has_password && s_phone_left == 60);
+    assert(view.state == PORTAL_CONFIRM);
+    approve(NULL);
+    assert(await_confirmation() == PORTAL_JOIN);
+    tick_phone();
+    assert(!s_phone_timer);
+
+    request_confirmation(&s.join);
+    cancelled = true;
+    approve(NULL);
+    assert(view.state == PORTAL_CONFIRM && await_confirmation() == PORTAL_CANCELLED);
+    cancelled = false;
+    request_confirmation(&s.join);
+    assert(await_confirmation() == PORTAL_EXPIRED);
+    approve(NULL);
+    assert(view.state == PORTAL_CONFIRM);
 }

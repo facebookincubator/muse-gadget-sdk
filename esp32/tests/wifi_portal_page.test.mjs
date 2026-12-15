@@ -49,6 +49,7 @@ test('secured network, masked input, byte lengths and no credential in URL', asy
     assert.equal(posts[0].body.subarray(1).toString(), network + ' #fake&+ pass');
     assert.equal(fields.pw.value, '');
     assert.equal(fields.done.hidden, false);
+    assert.match(fields.result.textContent, /Confirm on your gadget/);
 });
 
 test('switching to an open network clears the previous password', async () => {

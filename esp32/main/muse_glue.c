@@ -772,7 +772,8 @@ static void keeper_task(void *arg) {
 
 #if CONFIG_MUSE_WIFI_PORTAL
         if (muse_portal_pending()) {
-            muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE);
+            muse_portal_run(s_editing || s_scanning || !muse_settings_wifi_on() || WIFI_OVERRIDE,
+                            CONNECT_TIMEOUT_MS);
             reload_creds(&joined_gen);
             next_try = 0;
             s_away = false;
