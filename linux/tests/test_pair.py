@@ -393,6 +393,14 @@ def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys,
         assert not first.powered
 
 
+def test_setup_opens_on_an_adapter_still_publishing_its_le_manager(state, monkeypatch, capsys):
+    attached = FakeAdapter(le=False)   # BlueZ publishes Adapter1 before LEAdvertisingManager1
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": attached})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert attached.powered and attached.alias
+
+
 def test_a_blocked_adapter_is_reported_rather_than_one_with_no_advertising_slot(state, monkeypatch, capsys):
     full = FakeAdapter(powered=True, slots=0)
     code, _ = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1, 0)],

@@ -225,6 +225,7 @@ def _stall_seconds(room: int) -> float:
     all of it takes to play, plus a frame."""
     return room / (SAMPLE_RATE * 2) + FRAME_SECONDS
 
+
 class VoiceCall:
     def __init__(self, session, *, device_id: str, thread_id: str | None = None,
                  half_duplex: bool = True,
@@ -794,10 +795,10 @@ class VoiceCall:
         # starts late hasn't begun what playback wrote at once.
         while True:
             self._observe_audible()
+            holds = self._output_holds()   # every pass: a stopped device fails the drain at once
             now = time.monotonic()
             if (now >= deadline or not (
-                    self._playback or now < max(self._playing_until, self._output_until)
-                    or self._output_holds())):
+                    self._playback or now < max(self._playing_until, self._output_until) or holds)):
                 break
             await asyncio.sleep(FRAME_SECONDS)
 
@@ -838,7 +839,7 @@ class VoiceCall:
         error = None
         try:
             self._observe_audible()   # what the output holds now, not when playback last looked
-        except Exception as exc:   # a stopped device: discard all the same, then fail as a write would
+        except BaseException as exc:   # a stopped device (or a cancelled read): discard all the same, then raise
             error = exc
         now = time.monotonic()
         self._activity = min(now, self._last_activity(now))

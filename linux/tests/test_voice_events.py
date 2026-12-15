@@ -1577,18 +1577,20 @@ def test_a_device_that_stops_after_the_last_write_fails_the_call(monkeypatch, ta
 
 
 class StoppedSpeaker(DeviceOutput):
-    """Reading what it holds raises once ``stopped`` is set."""
+    """Reading what it holds raises ``stopped`` once it is set."""
 
-    stopped = False
+    stopped = None
 
     @property
     def queued_bytes(self):
-        if self.stopped:
-            raise OSError("audio device stopped")
+        if self.stopped is not None:
+            raise self.stopped
         return self.queued
 
 
-def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch):
+@pytest.mark.parametrize("failure", [OSError("audio device stopped"), asyncio.CancelledError()],
+                         ids=["stopped", "cancelled_read"])
+def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch, failure):
     output = StoppedSpeaker([1000.0], 0.04, 1, capacity=8, room=8, first_pull=0.2)
 
     async def scenario():
@@ -1598,12 +1600,38 @@ def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch):
         await written(output, player, 2)
         player.cancel()
         await asyncio.gather(player, return_exceptions=True)
-        output.stopped = True   # after the last write, before playback looks again
-        with pytest.raises(OSError, match="audio device stopped"):
+        output.stopped = failure   # after the last write, before playback looks again
+        with pytest.raises(type(failure)):
             call._flush()   # a barge-in's flush, which barge_in() hands to run()
         return output.queued, len(call._playback)
 
     assert asyncio.run(scenario()) == (0, 0)   # discarded all the same
+
+
+def test_a_quiet_tail_on_a_stopped_speaker_fails_the_drain_before_an_idle_timeout(monkeypatch):
+    output = StoppedSpeaker([1000.0], 0.04, 1, capacity=8, room=8, first_pull=0.2)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]
+        call.ready.set()
+        call._queue_pcm(b"\1\0" * voice.FRAME_SAMPLES * 8, "r1")   # nonzero, not audible: 0.32 s of it
+        player = asyncio.create_task(call._play())
+        await written(output, player, 8)
+        player.cancel()
+        await asyncio.gather(player, return_exceptions=True)
+        output.stopped = OSError("audio device stopped")
+        watchdog = asyncio.create_task(call._watchdog())
+        try:
+            with pytest.raises(OSError, match="audio device stopped"):
+                await asyncio.wait_for(call._drain_playback(), 20)   # the remote ends
+            return watchdog.done()
+        finally:
+            watchdog.cancel()
+            await asyncio.gather(watchdog, return_exceptions=True)
+
+    assert asyncio.run(scenario()) is False   # the speaker's error, before the idle timeout
 
 
 class BrokenRoom(DeviceOutput):
