@@ -1867,9 +1867,10 @@ static bool store_token_pair_unlocked(const char *access_token,
 // mgcommands.h), from the response's expires_in (the access token's
 // lifetime): now + expires_in while the wall clock is set, else the
 // response's Date + expires_in (the server's clock, used for nothing else),
-// else 0, none (and none without expires_in). Nothing on the gadget runs
-// SNTP: the clock is set only by a phone's set_unix_time (components/muse,
-// muse_clock).
+// else 0, none (and none without expires_in). The clock is set by a phone's
+// set_unix_time (components/muse, muse_clock), by device-key auth's SNTP, and
+// on the daily-wake profile by its own SNTP and the server's Date
+// (daily_wake.c).
 #define WALL_CLOCK_SET_AFTER 1704067200LL  // 2024-01-01: anything earlier was never set
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     if (expires_in_s <= 0) return 0;
@@ -3689,6 +3690,13 @@ static void discover_end(void) {
 }
 
 #if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: a reset the app loop's next tick would run keeps the board up.
+bool app_reset_pending(void) {
+    return atomic_load_explicit(&s_setup_reset_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_unpair_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire);
+}
+
 // daily_wake.h: the daily wake takes the scan slot into its deep sleep, so a
 // device.discover that outlasts its command minute isn't cut short.
 bool app_discover_claim(void) {

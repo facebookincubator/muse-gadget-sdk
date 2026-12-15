@@ -67,6 +67,7 @@ typedef struct {
     int after_draw_s;          // after the image a wake was waiting for is drawn
     int after_command_s;       // after Muse sends any command
     int schedule_fallback_s;   // a scheduled wake with no wall clock
+    int near_window_s;         // a window opening this soon is waited for awake (a shorter sleep can't be set)
 } dw_policy_t;
 
 // dw_woke_early() for the policy's window, and never while it is open.
@@ -117,14 +118,38 @@ void dw_awake_drawn(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t 
 // with a retained clock, as a first guess.
 void dw_awake_clock_set(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall);
 // Whether every reason to stay up has run out. With the clock known (`wall`),
-// a window that is open and has no image yet is a reason too: a press can
-// carry a wake into it after dw_awake_clock_set() last looked.
+// a window that is open, or opens within near_window_s, and has no image yet
+// is a reason too: a press can carry a wake into it after
+// dw_awake_clock_set() last looked, and a sleep shorter than that can't be
+// set.
 bool dw_awake_may_sleep(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall, bool clock_known);
 // The status screen replaced the image: no window counts as having it.
 void dw_awake_image_gone(dw_awake_t *a);
 // Whether no button, restart or command is keeping it up (an early wake may
 // then go straight back to sleep).
 bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms);
+
+// Whether the server's clock (`server`, from the Date of an answer over
+// HTTPS; 0 none) should set the board's (`clock`): before SNTP has (`synced`),
+// once it has been silent `grace_ms` since Wi-Fi came up (`wifi_ms` ago, -1
+// not up); after, when SNTP's is more than `tolerance_s` from it.
+bool dw_use_server_clock(bool synced, time_t clock, time_t server, int64_t wifi_ms, int64_t grace_ms,
+                         int tolerance_s);
+
+// Which image refresh may count as the morning's: one whose rows and refresh
+// the status screen didn't interrupt. epaper_status.c keeps one, under its lock.
+typedef struct {
+    bool pending;   // rows of an image arrived, and its refresh hasn't finished
+    bool spoiled;   // the status screen took the panel while it was pending
+} dw_draw_t;
+// An image's rows (or a grayscale image's start) arrived.
+void dw_draw_rows(dw_draw_t *d);
+// The status screen replaced the image: a pending one no longer counts, even
+// if its later rows bring it back.
+void dw_draw_replaced(dw_draw_t *d);
+// The image's refresh finished: 1 shown, -1 the refresh failed, 0 nothing to
+// count (no refresh, or the status screen interrupted it). Starts afresh.
+int dw_draw_finish(dw_draw_t *d, bool refreshed, bool ok);
 
 #ifdef __cplusplus
 }

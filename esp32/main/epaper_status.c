@@ -30,6 +30,7 @@
 #include "sdkconfig.h"
 #if CONFIG_HOMEHUB_DAILY_WAKE
 #include "config_store.h"
+#include "daily_wake_core.h"
 #endif
 
 #include <math.h>
@@ -302,6 +303,8 @@ static bool s_kept_panel;
 // What the last image refresh did, for led_status_take_shown(): 1 showed it,
 // -1 failed, 0 none since it last looked.
 static int s_shown_for_wake;
+// Whether the status screen interrupted the image under way (dw_draw_t).
+static dw_draw_t s_draw;
 #endif
 static bool s_image_dirty;
 static bool s_status_drawn;
@@ -603,6 +606,9 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
         s_status_drawn = false;
         memset(s_canvas, 255, s_canvas_bytes);
     }
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_rows(&s_draw);
+#endif
     for (int r = 0; r < h; r++) {
         uint8_t *line = s_canvas + ((size_t)(y + r) * EPD_W + x) * pixel_bytes;
         if (EPD_COLOR) {
@@ -658,12 +664,13 @@ static bool draw_done(int gray_levels) {
     }
     xSemaphoreGive(s_panel_lock);
 #if CONFIG_HOMEHUB_DAILY_WAKE
-    if (show) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (err == ESP_OK) s_kept_panel = false;
-        s_shown_for_wake = err == ESP_OK ? 1 : -1;
-        xSemaphoreGive(s_lock);
-    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (show && err == ESP_OK) s_kept_panel = false;
+    // Not counted if the status screen took the panel during its rows or
+    // its refresh (it redraws over it once the panel's lock is free).
+    int shown = dw_draw_finish(&s_draw, show, err == ESP_OK);
+    if (show) s_shown_for_wake = shown;
+    xSemaphoreGive(s_lock);
 #endif
     return err == ESP_OK;
 }
@@ -679,6 +686,9 @@ void led_status_draw_gray_begin(void) {
     s_status_drawn = false;
     s_image_dirty = false;
     memset(s_canvas, 255, s_canvas_bytes);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_rows(&s_draw);
+#endif
     xSemaphoreGive(s_lock);
 }
 
@@ -715,6 +725,9 @@ void led_status_show_animation(void) {
     bool was_image = s_image_mode;
     s_image_mode = false;
     s_image_dirty = false;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    dw_draw_replaced(&s_draw);
+#endif
     xSemaphoreGive(s_lock);
     if (was_image) {
         daily_wake_image_gone();

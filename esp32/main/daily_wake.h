@@ -79,9 +79,13 @@ void daily_wake_image_gone(void);
 
 // From the e-paper status backend: what the last image refresh did since the
 // last call (and clears it): 1 showed the image, -1 the refresh failed, 0
-// none (nothing was drawn). image_fetch.c calls daily_wake_drawn() only on 1
-// with the whole image arrived (a download that broke off still shows its
-// rows, but isn't the image), and reports -1 as display_failed.
+// none (nothing was refreshed, or the status screen took the panel while the
+// image's rows or refresh were under way). image_fetch.c calls
+// daily_wake_drawn() only on 1 with the whole image arrived (a download that
+// broke off still shows its rows, but isn't the image), and fails the
+// command on -1, or 0 after rows were drawn (noise_control.cpp sends Muse the
+// failure's message, "display refresh failed" or "image replaced before it
+// showed", not its code).
 int led_status_take_shown(void);
 
 // From app.c, just before a deep sleep: takes the lock every device-token
@@ -100,6 +104,10 @@ void app_discover_release(void);
 // back (a Wi-Fi or Bluetooth update awaiting its health check). An error
 // means it can't be told, which the daily wake treats as "yes".
 esp_err_t app_image_rollback_pending(bool *pending);
+
+// From app.c: whether an unpair, a setup reset or a revoked token's reset is
+// queued for the app loop (run_deferred_resets()) and hasn't run yet.
+bool app_reset_pending(void);
 
 #else
 

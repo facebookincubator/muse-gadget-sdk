@@ -916,8 +916,8 @@ static void fetch_task(void *arg) {
             result.code = "display_failed";
             fail = "display refresh failed";
         } else if (shown == 0 && !fail && result.height > 0) {
-            // Rows were drawn but never refreshed: the status screen took
-            // the panel back first.
+            // Rows were drawn but the image didn't stay: the status screen
+            // took the panel during the download or the refresh.
             result.code = "display_failed";
             fail = "image replaced before it showed";
         }

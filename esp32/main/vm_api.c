@@ -39,6 +39,9 @@ static char s_api_base[256] = VM_API_DEFAULT_BASE_URL;
 static _Atomic int64_t s_last_request_us;
 static _Atomic int64_t s_last_answer_us;
 static void (*s_answer_hook)(void);   // vm_api_on_answer()
+#if CONFIG_HOMEHUB_DAILY_WAKE
+static void (*s_date_hook)(int64_t);  // vm_api_on_date()
+#endif
 static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
 #define MINT_TOKEN_PATH "/device_token/mint"
@@ -162,6 +165,12 @@ void vm_api_on_answer(void (*hook)(void)) {
     s_answer_hook = hook;
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE
+void vm_api_on_date(void (*hook)(int64_t date_s)) {
+    s_date_hook = hook;
+}
+#endif
+
 int64_t vm_api_last_request_us(void) {
     return atomic_load(&s_last_request_us);
 }
@@ -206,6 +215,10 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
         r->date_s = t >= HTTP_DATE_AFTER ? t : 0;
+#if CONFIG_HOMEHUB_DAILY_WAKE
+        void (*hook)(int64_t) = s_date_hook;
+        if (hook && r->https && r->date_s) hook(r->date_s);
+#endif
         return ESP_OK;
     }
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key

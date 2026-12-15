@@ -96,6 +96,7 @@ static const dw_policy_t POLICY = {
     .after_draw_s = 60,
     .after_command_s = 60,
     .schedule_fallback_s = 2400,
+    .near_window_s = 60,
 };
 
 // may_sleep at uptime `ms`, local wall time `wall`.
@@ -435,6 +436,66 @@ static void test_awake_retained(void) {
     CHECK(may_sleep(&a, &POLICY, 66000, local(2026, 12, 1, 6, 51, 1)));
 }
 
+// A button's time that runs out just before the window: the board stays up
+// into it rather than set a sleep the window's start would cut short.
+static void test_awake_near_window(void) {
+    dw_awake_t a;
+    // A button at 06:39:15: its five minutes end at 06:44:15, 45 s before
+    // the window. It stays up into the window, and through it.
+    time_t t = local(2026, 12, 1, 6, 39, 15);
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, t, true, 0);
+    CHECK(!a.want_draw);
+    CHECK(!may_sleep(&a, &POLICY, 300000, t + 300));
+    CHECK(a.want_draw);
+    CHECK(a.deadline_ms == 300000 + (int64_t)(35 * 60 + 45) * 1000);
+    // At 06:38 its time ends two minutes before the window: it sleeps.
+    t = local(2026, 12, 1, 6, 38, 0);
+    dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, t, true, 0);
+    CHECK(may_sleep(&a, &POLICY, 300000, t + 300));
+}
+
+// Only an image whose rows and refresh the status screen left alone counts.
+static void test_draw_track(void) {
+    dw_draw_t d = {0};
+    dw_draw_rows(&d);
+    CHECK(dw_draw_finish(&d, true, true) == 1);
+    dw_draw_rows(&d);
+    CHECK(dw_draw_finish(&d, true, false) == -1);
+    // The status screen mid-download: later rows don't bring it back.
+    dw_draw_rows(&d);
+    dw_draw_replaced(&d);
+    dw_draw_rows(&d);
+    CHECK(dw_draw_finish(&d, true, true) == 0);
+    // Mid-refresh (rows done, the refresh not yet): still not counted.
+    dw_draw_rows(&d);
+    dw_draw_replaced(&d);
+    CHECK(dw_draw_finish(&d, true, true) == 0);
+    // The status screen between two images doesn't count against the next.
+    dw_draw_replaced(&d);
+    dw_draw_rows(&d);
+    CHECK(dw_draw_finish(&d, true, true) == 1);
+    // No refresh at all: nothing to count, and the next starts clean.
+    dw_draw_rows(&d);
+    CHECK(dw_draw_finish(&d, false, false) == 0);
+    CHECK(!d.pending && !d.spoiled);
+}
+
+// The server's Date: a fallback for SNTP, and a check on it.
+static void test_server_clock(void) {
+    time_t srv = local(2026, 12, 1, 6, 50, 0);
+    // None came: never.
+    CHECK(!dw_use_server_clock(false, 0, 0, 120000, 60000, 600));
+    // No SNTP yet: only once Wi-Fi has been up the grace.
+    CHECK(!dw_use_server_clock(false, 0, srv, -1, 60000, 600));
+    CHECK(!dw_use_server_clock(false, 0, srv, 59999, 60000, 600));
+    CHECK(dw_use_server_clock(false, 0, srv, 60000, 60000, 600));
+    // SNTP's clock within the tolerance stands; further either way, not.
+    CHECK(!dw_use_server_clock(true, srv + 600, srv, 0, 60000, 600));
+    CHECK(!dw_use_server_clock(true, srv - 600, srv, 0, 60000, 600));
+    CHECK(dw_use_server_clock(true, srv + 601, srv, 0, 60000, 600));
+    CHECK(dw_use_server_clock(true, srv - 3600, srv, 0, 60000, 600));
+}
+
 int main(void) {
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
     tzset();
@@ -449,6 +510,9 @@ int main(void) {
     test_awake_clockless_draw();
     test_debounce();
     test_awake_image_gone();
+    test_awake_near_window();
+    test_draw_track();
+    test_server_clock();
     test_awake_drift();
     test_awake_retained();
     if (s_failures) {

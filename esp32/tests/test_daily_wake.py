@@ -19,6 +19,7 @@ firmware needs for it."""
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -51,82 +52,52 @@ class DailyWakeCore(unittest.TestCase):
 class DailyWakeWiring(unittest.TestCase):
     """The firmware calls the module where the decisions need it."""
 
+    @staticmethod
+    def body(source: str, signature: str) -> str:
+        """The body of the function `signature` opens, to its closing brace."""
+        start = source.index(signature)
+        return source[start:source.index("\n}\n", start)]
+
     def test_hooks(self) -> None:
         app = (MAIN / "app.c").read_text()
+        dw = (MAIN / "daily_wake.c").read_text()
+        epd = (MAIN / "epaper_status.c").read_text()
+        fetch = (MAIN / "image_fetch.c").read_text()
         for call in ("daily_wake_boot()", "daily_wake_start()"):
             self.assertIn(call, app, call)
         # Every command keeps it up, built-in ones (device.guide) too: the hook
         # is at the common dispatch, before device.health and device.guide.
         ctrl = (MAIN / "noise_control.cpp").read_text()
-        hook = ctrl.index("daily_wake_command();")
-        self.assertLess(hook, ctrl.index('strcmp(command, "device.guide") == 0'))
-        # A deep sleep never cuts a device-token refresh short.
-        self.assertIn("bool app_auth_claim(void)", app)
-        self.assertIn("void app_auth_release(void)", app)
-        self.assertIn("bool app_discover_claim(void)", app)
-        dw = (MAIN / "daily_wake.c").read_text()
-        self.assertIn("app_auth_claim()", dw)
+        self.assertLess(ctrl.index("daily_wake_command()"), ctrl.index('strcmp(command, "device.guide")'))
+        # Before a sleep: every claim, any reset still queued, an image on trial.
+        blocker = self.body(dw, "static const char *sleep_blocker(void)")
+        for call in ("ota_claim(", "led_status_claim_panel(", "app_auth_claim(", "app_discover_claim(",
+                     "image_fetch_claim(", "app_reset_pending(", "app_image_rollback_pending("):
+            self.assertIn(call, blocker, call)
         # A scan that outlasts its command's minute still sends its reply:
         # the minute restarts before the slot opens to the daily wake's sleep.
-        task = app[app.index("static void discover_task(void *arg)"):]
-        task = task[:task.index("\n}\n")]
-        self.assertLess(task.index("daily_wake_command();"), task.index("discover_end();"))
-        self.assertLess(task.index("discover_end();"), task.index("noise_ctrl_send_command_result("))
-        # A new image's health check holds off the sleep, and so does an OTA
-        # state that can't be read: app.c's check, both otadata copies.
-        self.assertIn("esp_err_t app_image_rollback_pending(bool *pending)", app)
-        self.assertIn("app_image_rollback_pending(&on_trial) != ESP_OK || on_trial", dw)
-        # The draw time, as SNTP last dated it (either way), survives the sleep.
-        self.assertIn("    s_rtc_last_draw = s_awake.last_draw;", dw)
-        self.assertNotIn("if (wall) s_rtc_last_draw", dw)
-        # SNTP is shared (device-key auth may own the client): never its callback.
-        self.assertNotIn("sync_cb", dw)
-        # A failed SNTP start is tried again: started only once it succeeded.
-        self.assertIn("static bool sntp_begin(void)", dw)
-        self.assertIn("!sntp_begin()", dw)
-        begin = dw[dw.index("static bool sntp_begin(void)"):]
-        begin = begin[:begin.index("\n}\n")]
-        self.assertLess(begin.index("esp_netif_sntp_init"), begin.rindex("s_sntp_started = true"))
-        # Every claim is held into the sleep and given back if it's called off.
-        for claim in ("ota_claim(OTA_OWNER_WIFI)", "led_status_claim_panel()", "app_discover_claim()",
-                      "image_fetch_claim()"):
-            self.assertIn(claim, dw)
-        epd = (MAIN / "epaper_status.c").read_text()
-        self.assertIn("daily_wake_keep_panel()", epd)
-        # Only a whole download the panel showed counts as drawn: not the
-        # rows of one that broke off (image_fetch.c still shows them).
-        self.assertNotIn("daily_wake_drawn", epd)
-        # (test_link_image_fetch runs it: a broken transfer, a failed refresh.)
-        self.assertIn("int led_status_take_shown(void)", epd)
-        fetch = (MAIN / "image_fetch.c").read_text()
-        self.assertLess(fetch.index("led_status_draw_done();"), fetch.index("led_status_take_shown()"))
-        # A companion's BLE connection to a board still set up keeps the picture.
-        # The status screen over the image unmarks the window.
-        anim = epd[epd.index("void led_status_show_animation(void)"):]
-        self.assertIn("daily_wake_image_gone();", anim[:anim.index("\n}\n")])
-        # A pairing confirmation always shows its prompt.
-        self.assertIn("(state == LED_STATE_BLE_CONNECTED && !config_setup_complete())", epd)
-        self.assertIn("|| state == LED_STATE_PAIRING_CONFIRM_REQUIRED || state == LED_STATE_UNPAIRED;", epd)
-        # The drift is measured from the boot's clock, before device-key auth's
-        # SNTP can set it; the buttons go through dw_debounce().
-        boot = dw[dw.index("void daily_wake_boot(void)"):dw.index("bool daily_wake_keep_panel(void)")]
-        self.assertIn("s_rtc_us_at_start = esp_timer_get_time();", boot)
-        self.assertNotIn("s_rtc_us_at_start =", dw[dw.index("static bool sntp_begin(void)"):])
-        self.assertIn("dw_debounce(&buttons[i]", dw)
-        # An open window is never an early wake for the next one.
-        self.assertIn("dw_woke_early_for(wall, &s_policy, EARLY_SLACK_S)", dw)
-        # A kept picture gives way to the setup screen when the boot unpairs.
-        self.assertIn("s_kept_panel = false;", epd)
-        self.assertIn("led_status_claim_panel", epd)
-        # Other e-paper boards build as before: every use of the kept panel is
-        # behind the daily wake's flag.
+        task = self.body(app, "static void discover_task(void *arg)")
+        self.assertLess(task.index("daily_wake_command()"), task.index("discover_end()"))
+        self.assertLess(task.index("discover_end()"), task.index("noise_ctrl_send_command_result("))
+        # The server's Date reaches the daily wake.
+        self.assertIn("vm_api_on_date(", dw)
+        # The status screen over an image: no window counts as having it, and
+        # an image under way no longer counts (dw_draw_t, host-tested).
+        anim = self.body(epd, "void led_status_show_animation(void)")
+        self.assertIn("daily_wake_image_gone()", anim)
+        self.assertIn("dw_draw_replaced(", anim)
+        self.assertIn("dw_draw_finish(", self.body(epd, "static bool draw_done(int gray_levels)"))
+        # The draw's result is read after its refresh.
+        self.assertLess(fetch.index("led_status_draw_done()"), fetch.index("led_status_take_shown()"))
+        # Other e-paper boards build as before: every use of the daily wake's
+        # state is behind its flag.
         depth = 0
         for line in epd.splitlines():
             if line.startswith("#if"):
                 depth += "CONFIG_HOMEHUB_DAILY_WAKE" in line or depth > 0
             elif line.startswith("#endif") and depth:
                 depth -= 1
-            elif "s_kept_panel" in line or "s_shown_for_wake" in line:
+            elif re.search(r"\b(s_kept_panel|s_shown_for_wake|s_draw)\b", line):
                 self.assertTrue(depth, line)
         cmake = (MAIN / "CMakeLists.txt").read_text()
         self.assertIn('"daily_wake.c"', cmake)

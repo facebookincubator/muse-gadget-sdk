@@ -78,6 +78,10 @@ int64_t vm_api_last_answer_us(void);
 // Called as each such answer comes in, on the task that asked (set once, at
 // boot).
 void vm_api_on_answer(void (*hook)(void));
+// Called with the Date of each such answer (unix seconds), as it comes in, on
+// the task that asked (set once, at boot): the server's clock. The daily-wake
+// profile's (CONFIG_HOMEHUB_DAILY_WAKE) only.
+void vm_api_on_date(void (*hook)(int64_t date_s));
 // When a request to the API last went out (esp_timer time; 0: none since boot).
 int64_t vm_api_last_request_us(void);
 

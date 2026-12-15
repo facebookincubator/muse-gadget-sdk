@@ -45,6 +45,7 @@
 #include "muse_bootguard.h"
 #include "ota.h"
 #include "reterminal_battery.h"
+#include "vm_api.h"
 #include "wifi_mgr.h"
 
 static const char *TAG = "link.dwake";
@@ -64,6 +65,9 @@ static const char *TAG = "link.dwake";
 #define MIN_SLEEP_S       60
 #define NO_CLOCK_RETRY_S  3600              // no wall clock at all: try again in an hour
 #define LOOP_MS           50
+#define TRIAL_RECHECK_MS  5000              // an image on trial: its OTA state read again this often
+#define SNTP_GRACE_MS     60000             // no SNTP answer this long after Wi-Fi: the server's Date sets the clock
+#define DATE_TOLERANCE_S  600               // SNTP this far from the server's Date: the server's wins
 #define DEBOUNCE_MS       30
 
 _Static_assert(CONFIG_HOMEHUB_DAILY_WAKE_START_MIN < CONFIG_HOMEHUB_DAILY_WAKE_END_MIN,
@@ -77,6 +81,7 @@ static const dw_policy_t s_policy = {
     .after_draw_s = 60,
     .after_command_s = 60,
     .schedule_fallback_s = 40 * 60,
+    .near_window_s = MIN_SLEEP_S,
 };
 
 // ---- The history (NVS) -------------------------------------------------------
@@ -95,7 +100,7 @@ typedef struct __attribute__((packed)) {
     uint16_t awake_s;       // this wake's length
     int16_t drift_s;        // SNTP minus the RTC's own time at this wake, 0 unknown
     uint8_t why;            // dw_wake_t, or 3 for an early wake sent back to sleep
-    uint8_t flags;          // bit 0: drawn, bit 1: clock set by SNTP
+    uint8_t flags;          // bit 0: drawn, bit 1: clock set by SNTP, bit 2: by the server's Date
 } dw_record_t;
 
 typedef struct {
@@ -152,7 +157,7 @@ static void history_print(void) {
             }
             ESP_LOGI(TAG, "  %s %-8s awake %5us, battery %4u mV, drift %+ds, slept %lus%s%s", when,
                      why_name(r->why), r->awake_s, r->battery_mv, r->drift_s, (unsigned long)r->sleep_s,
-                     (r->flags & 1) ? ", drawn" : "", (r->flags & 2) ? ", sntp" : "");
+                     (r->flags & 1) ? ", drawn" : "", (r->flags & 4) ? ", server date" : (r->flags & 2) ? ", sntp" : "");
         }
     }
     free(hist);
@@ -179,7 +184,12 @@ static SemaphoreHandle_t s_lock;
 #define LOCK()   xSemaphoreTake(s_lock, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(s_lock)
 static volatile bool s_synced;
+static bool s_clock_from_server;      // the server's Date set the clock (SNTP didn't, or was off)
 static volatile int16_t s_drift_s;
+// The server's clock: the Date of the last answer over HTTPS (vm_api_on_date()),
+// and the uptime it came at. Under the lock.
+static time_t s_server_date;
+static int64_t s_server_date_ms;
 static bool s_drawn;
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
@@ -188,6 +198,23 @@ static bool clock_known(time_t *out) {
     time_t t = time(NULL);
     if (out) *out = t;
     return (int64_t)t >= WALL_CLOCK_SET_AFTER;
+}
+
+// vm_api_on_date(): an answer over HTTPS (a certificate that checked out)
+// carried the server's clock.
+static void on_server_date(int64_t date_s) {
+    LOCK();
+    s_server_date = (time_t)date_s;
+    s_server_date_ms = now_ms();
+    UNLOCK();
+}
+
+// The server's clock now, from its last Date; 0 if none came.
+static time_t server_now(int64_t now) {
+    LOCK();
+    time_t t = s_server_date ? s_server_date + (time_t)((now - s_server_date_ms) / 1000) : 0;
+    UNLOCK();
+    return t;
 }
 
 // ---- Boot ---------------------------------------------------------------------
@@ -200,6 +227,7 @@ static int64_t s_rtc_us_at_start;
 
 void daily_wake_boot(void) {
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
+    vm_api_on_date(on_server_date);
     setenv("TZ", CONFIG_HOMEHUB_DAILY_WAKE_TZ, 1);
     tzset();
     // The pins held low or high through the sleep, and the wake pins' RTC
@@ -321,6 +349,43 @@ static void sntp_poll(void) {
     s_synced = true;
 }
 
+// Sets the clock to the server's (`srv`, from its Date): for a network that
+// blocks SNTP, or an SNTP answer far from it. The sleep's drift is measured
+// against it as against SNTP.
+static void set_clock_from_server(time_t srv) {
+    int64_t predicted = s_rtc_wall_at_start + (esp_timer_get_time() - s_rtc_us_at_start) / 1000000;
+    int64_t d = (int64_t)srv - predicted;
+    if (s_rtc_wall_at_start >= WALL_CLOCK_SET_AFTER) {
+        s_drift_s = (int16_t)(d > INT16_MAX ? INT16_MAX : d < INT16_MIN ? INT16_MIN : d);
+    }
+    struct timeval tv = {.tv_sec = srv};
+    settimeofday(&tv, NULL);
+    s_synced = true;
+    s_clock_from_server = true;
+}
+
+// The server's Date, as a fallback and a check on SNTP: with no SNTP answer
+// SNTP_GRACE_MS after Wi-Fi came up, it sets the clock; and SNTP's clock is
+// never trusted over it by more than DATE_TOLERANCE_S (one bad NTP answer
+// would move the whole schedule). True if it set the clock.
+static bool server_clock_check(int64_t now, int64_t wifi_since_ms) {
+    time_t srv = server_now(now);
+    time_t clock = time(NULL);
+    bool synced = s_synced;
+    if (!dw_use_server_clock(synced, clock, srv, wifi_since_ms ? now - wifi_since_ms : -1, SNTP_GRACE_MS,
+                             DATE_TOLERANCE_S)) {
+        return false;
+    }
+    if (!synced) {
+        ESP_LOGW(TAG, "no SNTP answer: the clock from the server's Date");
+    } else {
+        ESP_LOGW(TAG, "the clock is %llds off the server's Date: using the server's",
+                 (long long)((int64_t)clock - (int64_t)srv));
+    }
+    set_clock_from_server(srv);
+    return true;
+}
+
 // ---- Sleep ----------------------------------------------------------------------
 
 static bool button_down(int gpio) { return gpio_get_level(gpio) == 0; }
@@ -343,11 +408,23 @@ static const char *sleep_blocker(void) {
     if (!config_setup_complete()) return "setup";
     if (muse_bootguard_mode() == MUSE_BOOT_SAFE) return "SAFE mode";
     if (button_down(GREEN_GPIO) || button_down(WAKE_GPIO) || button_down(WAKE2_GPIO)) return "button held";
+    // An unpair or reset the app loop hasn't run yet (it runs on its ~5 s
+    // tick): a sleep would put it off until the next connected wake.
+    if (app_reset_pending()) return "pending reset";
     // A new image still on trial: its health check needs the board up, or
     // the next boot rolls back an update that worked. A state that can't be
-    // read counts as on trial.
-    bool on_trial = true;
-    if (app_image_rollback_pending(&on_trial) != ESP_OK || on_trial) return "update check";
+    // read counts as on trial. Read again every TRIAL_RECHECK_MS while it is
+    // (not on every pass); once confirmed, it stays so until a restart.
+    static bool confirmed;
+    static int64_t recheck_ms;
+    if (!confirmed) {
+        int64_t now = now_ms();
+        if (now < recheck_ms) return "update check";
+        recheck_ms = now + TRIAL_RECHECK_MS;
+        bool on_trial = true;
+        if (app_image_rollback_pending(&on_trial) != ESP_OK || on_trial) return "update check";
+        confirmed = true;
+    }
     // An update's slot (a Wi-Fi or Bluetooth update claims it first).
     if (!(s_held_ota = ota_claim(OTA_OWNER_WIFI))) return "update";
     // The panel: a deep sleep mid-refresh would cut its power.
@@ -406,7 +483,7 @@ static void go_to_sleep(uint8_t why, int64_t sleep_s) {
         .awake_s = (uint16_t)(awake_s > UINT16_MAX ? UINT16_MAX : awake_s),
         .drift_s = s_drift_s,
         .why = why,
-        .flags = (s_drawn ? 1 : 0) | (s_synced ? 2 : 0),
+        .flags = (s_drawn ? 1 : 0) | (s_synced && !s_clock_from_server ? 2 : 0) | (s_clock_from_server ? 4 : 0),
     };
     history_append(&rec);
     char next[24] = "?";
@@ -454,6 +531,7 @@ static void daily_wake_task(void *arg) {
     dw_button_t buttons[3] = {{true, -1}, {true, -1}, {true, -1}};
     const int pins[3] = {GREEN_GPIO, WAKE_GPIO, WAKE2_GPIO};
     int64_t last_block_log_ms = 0;
+    int64_t wifi_since_ms = 0;   // when Wi-Fi first came up, 0 not yet
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
         int64_t now = now_ms();
@@ -473,14 +551,19 @@ static void daily_wake_task(void *arg) {
             if (sntp_backoff_ms < 60000) sntp_backoff_ms *= 2;
         }
 
+        if (!wifi_since_ms && wifi_mgr_is_connected()) wifi_since_ms = now;
         sntp_poll();
+        // The server's Date set the clock (or corrected it): the waits are
+        // worked out again on it.
+        if (server_clock_check(now, wifi_since_ms)) clock_applied = false;
         time_t wall = 0;
         if (s_synced && !clock_applied && clock_known(&wall)) {
             clock_applied = true;
+            const char *by = s_clock_from_server ? "the server's Date" : "SNTP";
             if (s_why == DW_WAKE_POWER_ON) {
-                ESP_LOGI(TAG, "clock set by SNTP");
+                ESP_LOGI(TAG, "clock set by %s", by);
             } else {
-                ESP_LOGI(TAG, "clock set by SNTP (the sleep's drift %+d s)", s_drift_s);
+                ESP_LOGI(TAG, "clock set by %s (the sleep's drift %+d s)", by, s_drift_s);
             }
             LOCK();
             dw_awake_clock_set(&s_awake, &s_policy, now, wall);
