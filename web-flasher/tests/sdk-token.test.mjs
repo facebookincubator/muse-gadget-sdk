@@ -611,6 +611,80 @@ test("a refusal with a retry out that never answers is told once the retry has h
   assert.equal(p.closes, 1);
 });
 
+test("a reply before the send's first command is an earlier command's, not this one's answer", async () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; setTimeout(() => c.enqueue(encode("@sdk_token ok\n")), 100); } }),
+    writable: new WritableStream({
+      write(bytes) {
+        p.writes.push(new TextDecoder().decode(bytes));
+        setTimeout(() => replies.enqueue(encode("@sdk_token error storage\n")), 10);
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  await assert.rejects(sendSdkToken(p, token, { retryMs: 300, timeoutMs: 5000 }),
+    (e) => e.i18n?.key === "token.storeFailed");
+  assert.equal(p.writes.length, 1, "the command was sent");
+});
+
+test("a refusal with a retry still being written waits for the retry's own answer once it's out", async () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; } }),
+    writable: new WritableStream({
+      write(bytes) {
+        p.writes.push(new TextDecoder().decode(bytes));
+        if (p.writes.length !== 2) return undefined;
+        // The first command's refusal comes while the retry is still going out, slower than a retry's time.
+        setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n")), 20);
+        return new Promise((resolve) => setTimeout(() => {
+          resolve();
+          setTimeout(() => replies.enqueue(encode("@sdk_token ok\n")), 50);
+        }, 700));
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  const answers = [];
+  await sendSdkToken(p, token, { retryMs: 200, timeoutMs: 10000, onAnswered: (e) => answers.push(e) });
+  assert.deepEqual(answers, [null]);
+  assert.equal(p.writes.length, 2);
+  assert.equal(p.closes, 1);
+});
+
+test("a read that fails while a retry is unanswered after a refusal is told as a read failure, not a refusal", async () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; } }),
+    writable: new WritableStream({
+      write(bytes) {
+        p.writes.push(new TextDecoder().decode(bytes));
+        if (p.writes.length !== 2) return;
+        setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n")), 10);
+        setTimeout(() => replies.error(new DOMException("The device has been lost.", "NetworkError")), 60);
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  await assert.rejects(sendSdkToken(p, token, { retryMs: 300, timeoutMs: 5000 }),
+    (e) => e.i18n?.key === "token.readFailed");
+  assert.equal(p.writes.length, 2);
+  assert.equal(p.closes, 1);
+});
+
 test("an answer that comes while a write stuck past the deadline is still out is told, then that the port is still stuck, with a refusal kept in view", async () => {
   await Promise.all([
     ["@sdk_token ok\n", ["token.writeTimeout", "stored", "token.storedStalled"], null],

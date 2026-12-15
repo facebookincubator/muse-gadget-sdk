@@ -97,11 +97,19 @@ export async function sendSdkToken(
   let answered;
   const answerHeard = new Promise((resolve) => { answered = resolve; });
   // Each command the gadget reads answers once. A refusal with a later command still unanswered waits for
-  // that one, at most a retry's time: the retry may have been stored (a first command cut while it booted).
+  // that one, a retry's time from when it's out: the retry may have been stored (a first command cut while it
+  // booted).
   let writes = 0;
+  let writing = false;
   let replies = 0;
   let refusal = null;
   let refusalTimer;
+  const waitForRetry = () => {
+    clearTimeout(refusalTimer);
+    if (writing || answer) return;   // started again once the write is out
+    refusalTimer = setTimeout(() => answer || readError || decide(refusal),
+      Math.max(0, Math.min(retryMs, deadline - Date.now())));
+  };
   const decide = (reply) => {
     clearTimeout(refusalTimer);
     answer = reply;
@@ -146,7 +154,7 @@ export async function sendSdkToken(
         const line = text.slice(0, nl).replace(/\r$/, "");
         text = text.slice(nl + 1);
         const m = line.match(/@sdk_token (ok|error \S+)/);
-        if (!m) continue;
+        if (!m || !writes) continue;   // before this send's first command: an earlier one's
         replies++;
         // An ok decides (the gadget restarts after it, and anything later isn't its answer), and so does a
         // refusal once every command sent has answered.
@@ -155,8 +163,7 @@ export async function sendSdkToken(
           return;
         }
         refusal = m[1];
-        clearTimeout(refusalTimer);
-        refusalTimer = setTimeout(() => answer || decide(refusal), Math.max(0, Math.min(retryMs, deadline - Date.now())));
+        waitForRetry();
       }
     }
   })().catch((e) => {
@@ -175,6 +182,7 @@ export async function sendSdkToken(
       let write;
       try {
         writes++;
+        writing = true;
         write = writer.write(new TextEncoder().encode(`\n>sdk_token=${token}\n`));
         const stalled = new Promise((resolve) => {
           timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
@@ -198,6 +206,8 @@ export async function sendSdkToken(
         // A paced write can still hold the underlying serial writer. Keep
         // the send pending until it settles so the page keeps the port reserved.
         await write?.catch(() => {});
+        writing = false;
+        if (refusal) waitForRetry();
         stuck = false;
         clearTimeout(timer);
         writer.releaseLock();
@@ -215,9 +225,10 @@ export async function sendSdkToken(
     await reading;
     reader.releaseLock();
     clearTimeout(refusalTimer);
-    if (!answer && refusal) decide(refusal);
     await port.close().catch(() => {});
   }
+  // A refusal whose retry never answered stands; a read that failed meanwhile left the retry's outcome unknown.
+  if (!answer && refusal && !readError) decide(refusal);
 
   if (answer) {
     if (answerError) throw answerError;
