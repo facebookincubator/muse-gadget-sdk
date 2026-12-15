@@ -366,13 +366,25 @@ const quarantine = (port, readDone) => {
     if (closed) release();
   }).catch(() => {});
 };
+// Each port's unplugs, counted from when an install run first connects to it: a run keeps its port out
+// of use only while the connection it had is still there, since an unplugged port can come back as the
+// same object, opened by something else.
+const unplugs = new WeakMap();
+const unplugsOf = (port) => {
+  if (!unplugs.has(port)) {
+    unplugs.set(port, 0);
+    port.addEventListener?.("disconnect", () => unplugs.set(port, unplugs.get(port) + 1));
+  }
+  return unplugs.get(port);
+};
 // Stops the version read the dialog's connection started. A write the gadget doesn't take outlives
-// the abort, so the read gets 2 s, then its port is kept out of use; resolves to whether it ended.
-const oldReadStopped = async (s) => {
+// the abort, so the read gets 2 s, then its port is kept out of use, if the wait is still `wanted()`
+// and the port hasn't been unplugged since the run connected; resolves to whether the read ended.
+const oldReadStopped = async (s, wanted = () => true) => {
   if (!s.oldRead) return true;
   s.oldRead.abort.abort();
   if (!stuckPorts.has(s.port) && await within(s.oldRead.done.then(() => true), 2000)) return true;
-  if (!stuckPorts.has(s.port)) quarantine(s.port, s.oldRead.done);
+  if (!stuckPorts.has(s.port) && wanted() && unplugsOf(s.port) === s.unplugs) quarantine(s.port, s.oldRead.done);
   return false;
 };
 // Dialogs the user or the page has started closing: nothing installs from them.
@@ -432,7 +444,7 @@ if (pacing) {
         } else {
           installRun = {
             dialog, board, manifest, port: dialog.port, started: false, erased: false, writeStarted: false,
-            installed: false, oldVersion: null,
+            installed: false, oldVersion: null, unplugs: unplugsOf(dialog.port),
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
@@ -449,15 +461,17 @@ if (pacing) {
       },
       // The install takes the port: stop the read first, then install only if this Install click is
       // still the run's one pending click, on the same screen of a dialog that is still up. A read
-      // that won't stop means the install couldn't take the port either: close the dialog.
+      // that won't stop means the install couldn't take the port either: close the dialog. A click
+      // dropped meanwhile (Back) leaves the dialog as the user left it.
       beforeInstall: async (dialog) => {
         const s = installRun;
         if (!s) return !closingDialogs.has(dialog);
         if (s.dialog !== dialog || s.attempt || closingDialogs.has(dialog)) return false;
         const attempt = (s.attempt = {});
-        const stopped = await oldReadStopped(s);
+        const stopped = await oldReadStopped(s, () => s.attempt === attempt);
         const current = s.attempt === attempt;
         if (current) s.attempt = null;
+        if (!current || installRun !== s) return false;
         if (!stopped) {
           if (!closingDialogs.has(dialog)) {
             closingDialogs.add(dialog);
@@ -465,7 +479,7 @@ if (pacing) {
           }
           return false;
         }
-        if (!current || installRun !== s || closingDialogs.has(dialog)) return false;
+        if (closingDialogs.has(dialog)) return false;
         s.started = true;
         busy = true;
         log.add("install", "install confirmed");

@@ -1229,6 +1229,62 @@ test("Back, then Install again: only the new click installs", async (t) => {
   assert.equal(await settledNow(clicks[1]), false, "the second click is the install, still under way");
 });
 
+test("Back with the version read stuck leaves the dialog up: the dropped click doesn't close it", async (t) => {
+  await idle();
+  const port = strictPort();
+  let held;
+  let dialog;
+  let confirming;
+  t.after(async () => {
+    await unstall(port, held);
+    await drive(port, Promise.allSettled([confirming, dialog && dialogClosed(dialog)]));
+  });
+  ({ dialog, held } = await heldDialog(port));
+  dialog._state = "INSTALL";
+  confirming = dialog._confirmInstall();
+  await pause(300);
+  dialog._state = "DASHBOARD";   // Back
+  await atMost(confirming, 4000);
+  assert.equal(await settledNow(confirming), true, "the click gave up");
+  assert.equal(dialog.closeCalls, undefined, "the dialog is still up");
+  assert.equal(dialog.installs, undefined, "and nothing installed");
+});
+
+test("a stuck port unplugged while an Install click waits on its read is free when it comes back", async (t) => {
+  await idle();
+  const port = strictPort();
+  let held;
+  let dialog;
+  let picked;
+  const clicks = [];
+  t.after(async () => {
+    picks.splice(0);
+    await unstall(port, held);
+    if (picked) {
+      port.isOpen = false;
+      const failing = picked.open({ baudRate: 115200 });
+      port.opening?.reject(new Error("test over"));
+      await failing.catch(() => {});
+    }
+    await drive(port, Promise.allSettled([...clicks, dialog?.closedByPage]));
+  });
+  ({ dialog, held } = await heldDialog(port));
+  dialog._state = "INSTALL";
+  clicks.push(dialog._confirmInstall());
+  await pause(300);
+  dialog._state = "DASHBOARD";   // Back
+  dialog._state = "INSTALL";     // Install again: a second 2 s wait on the stuck read
+  clicks.push(dialog._confirmInstall());
+  await pause(1850);   // the first click's wait is over, the second's isn't
+  port.dispatchEvent(new Event("disconnect"));   // unplugged
+  await atMost(Promise.allSettled(clicks), 4000);
+  await until(actionsOn, "the port actions come back", 6000);
+  assert.equal(dialog.installs, undefined, "nothing installed");
+  picks.push(port);
+  picked = await navigator.serial.requestPort();
+  assert.equal(picked, port, "plugged back in, the port isn't kept out of use");
+});
+
 test("an unplugged stuck port that comes back as the same object is never closed by its old quarantine", async (t) => {
   await idle();
   const port = strictPort();
