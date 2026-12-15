@@ -48,6 +48,10 @@ class Dictation(unittest.TestCase):
         lines = source[source.index('static void on_dictation_line('):source.index('\n}\n', end) + 3]
         read_at = source.index('extern "C" uint32_t muse_dictation_text(')
         read = source[read_at:source.index('\n}\n', read_at) + 3]
+        kinds = source.index('enum kind_t')
+        kinds = source[kinds:source.index('\n', kinds) + 1]
+        start_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index('static void dictate_begin(uint32_t gen)'))
+        start = source[start_at:source.index('static void handle(const cmd_t &cmd)', start_at)]
         code = r'''
 #include <atomic>
 #include <cassert>
@@ -61,7 +65,7 @@ class Dictation(unittest.TestCase):
 #include "muse_chat_priv.h"
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
-''' + constants + types + r'''
+''' + constants + types + kinds + r'''
 static turn_t s_turn;
 static int heard_events, done_events, fail_events, chats;
 static void emit(muse_hatch_ev_t type, const char *) {
@@ -71,7 +75,22 @@ static void emit(muse_hatch_ev_t type, const char *) {
 static void turn_finish() { s_turn.phase = P_IDLE; s_turn.dict_id = 0; }
 static void turn_fail(const char *) { fail_events++; turn_finish(); }
 static void post_chat(const char *) { chats++; s_turn.chat_posted = true; }
-''' + store + lines + read + r'''
+/* The session's side of a dictation turn's start: the stream it opens, and what carries its audio. */
+static bool started_ok = true;
+static int opened, notes, pumps, disconnects;
+static char opened_path[96];
+static bool turn_start(uint32_t gen, bool text) { (void)text; s_turn = turn_t{}; s_turn.gen = gen; return started_ok; }
+static int64_t open_stream(kind_t kind, const char *method, const char *path, const char *, const char *ctype,
+                           const char *, bool) {
+    assert(kind == K_DICT && !strcmp(method, "POST") && !strcmp(ctype, "application/x-ndjson"));
+    opened++;
+    strlcpy(opened_path, path, sizeof(opened_path));
+    return 7;
+}
+static void disconnect(const char *) { disconnects++; }
+static bool record_note() { notes++; return true; }
+static bool pump_mic() { pumps++; return true; }
+''' + store + lines + read + start + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -158,6 +177,20 @@ int main(int argc, char **argv) {
         assert(!strcmp(out, "caf"));
         return 0;
     }
+    case 7: {   /* a dictation turn opens the streaming dictation request, and its audio goes there, never into a
+                 * voice note, whatever VOICE_NOTE says; a voice turn's audio still goes the VOICE_NOTE way */
+        dictate_begin(5);
+        assert(opened == 1 && !strcmp(opened_path, "/api/voice/dictation?sample_rate_hz=24000"));
+        assert(s_turn.dictate && s_turn.phase == P_LISTEN && s_turn.dict_id == 7 && s_turn.gen == 5);
+        transcript_is("", false);
+        assert(listen_pump() && pumps == 1 && notes == 0);
+        s_turn.dictate = false;
+        assert(listen_pump() && (VOICE_NOTE ? notes == 1 && pumps == 1 : pumps == 2));
+        started_ok = false;   /* a turn that can't start opens nothing */
+        dictate_begin(6);
+        assert(opened == 1 && !disconnects);
+        return 0;
+    }
     default: return 2;
     }
 }
@@ -199,6 +232,9 @@ int main(int argc, char **argv) {
 
     def test_the_read_keeps_whole_characters(self):
         self.run_case(6)
+
+    def test_a_dictation_turn_streams_to_dictation_whatever_the_voice_note_mode(self):
+        self.run_case(7)
 
 
 if __name__ == '__main__':

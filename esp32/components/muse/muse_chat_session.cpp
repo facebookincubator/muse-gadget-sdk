@@ -3517,6 +3517,13 @@ static void dictate_begin(uint32_t gen)
     }
     s_turn.phase = P_LISTEN;
 }
+
+/* What carries a listening turn's mic audio: a voice note, or the dictation stream, which a dictation into a field
+ * always uses. */
+static bool listen_pump(void)
+{
+    return VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
+}
 #endif
 
 static void handle(const cmd_t &cmd)
@@ -3742,7 +3749,7 @@ static void hatch_task(void *arg)
         bool sent = true;
         if (s_turn.phase == P_LISTEN) {
 #if CONFIG_MUSE_DICTATION_FIELD
-            sent = VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
+            sent = listen_pump();
 #else
             sent = VOICE_NOTE ? record_note() : pump_mic();
 #endif
