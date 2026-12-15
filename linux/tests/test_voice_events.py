@@ -1576,6 +1576,36 @@ def test_a_device_that_stops_after_the_last_write_fails_the_call(monkeypatch, ta
         asyncio.run(scenario())
 
 
+class StoppedSpeaker(DeviceOutput):
+    """Reading what it holds raises once ``stopped`` is set."""
+
+    stopped = False
+
+    @property
+    def queued_bytes(self):
+        if self.stopped:
+            raise OSError("audio device stopped")
+        return self.queued
+
+
+def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch):
+    output = StoppedSpeaker([1000.0], 0.04, 1, capacity=8, room=8, first_pull=0.2)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * 2, "r1")
+        player = asyncio.create_task(call._play())
+        await written(output, player, 2)
+        player.cancel()
+        await asyncio.gather(player, return_exceptions=True)
+        output.stopped = True   # after the last write, before playback looks again
+        with pytest.raises(OSError, match="audio device stopped"):
+            call._flush()   # a barge-in's flush, which barge_in() hands to run()
+        return output.queued, len(call._playback)
+
+    assert asyncio.run(scenario()) == (0, 0)   # discarded all the same
+
+
 class BrokenRoom(DeviceOutput):
     @property
     def queue_bytes(self):

@@ -378,7 +378,7 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
     ({}, {"powered": True}, 1),                              # off, while the other is already on
     ({}, {"powered": True, "slots": 0}, 0),                  # on, but its advertising slots are all taken
     ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownObject"}, 0),   # on, but unplugged once
-    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownMethod"}, 0),   # listed (as BlueZ says it)
+    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownMethod"}, 0),   # listed (libdbus's name)
 ], ids=["first blocked", "first busy", "first not LE", "second already on", "second on but full", "second gone",
         "second gone (libdbus)"])
 def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first, second, used):

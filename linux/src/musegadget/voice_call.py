@@ -220,7 +220,6 @@ class _HeldWords:
     providers: list[str]
 
 
-
 def _stall_seconds(room: int) -> float:
     """How long an output that declares ``room`` bytes may take none of them before it has stalled: what
     all of it takes to play, plus a frame."""
@@ -836,10 +835,11 @@ class VoiceCall:
     def _flush(self) -> None:
         queued = [response_id for _, _, response_id in self._playback]
         # What played up to now (by the idle timeout's own rule) stays activity; what's discarded doesn't.
+        error = None
         try:
             self._observe_audible()   # what the output holds now, not when playback last looked
-        except Exception as exc:   # a stopped device: playback and the watchdog end the call for it
-            log.debug("voice output unreadable at a flush (%s)", type(exc).__name__)
+        except Exception as exc:   # a stopped device: discard all the same, then fail as a write would
+            error = exc
         now = time.monotonic()
         self._activity = min(now, self._last_activity(now))
         self._clear_waiting()
@@ -852,7 +852,6 @@ class VoiceCall:
         self._quiet_since_audible = 0
         self._received_audio = False
         self._playing_until = self._output_until = 0
-        error = None
         try:
             discarded = self._output.flush()
             if self._on_event is not None:
@@ -861,7 +860,8 @@ class VoiceCall:
                 queued = [response_id for _, response_id in self._pending_output] + queued
             self._pending_output.clear()
         except BaseException as exc:
-            error = exc
+            if error is None or not isinstance(exc, Exception):
+                error = exc
         if self._on_event is not None and queued:
             try:
                 self._emit(PlaybackFlushed(tuple(dict.fromkeys(queued))))
@@ -914,7 +914,7 @@ class VoiceCall:
         """When the call was last active, for the idle timeout: audible audio still queued in a
         declared output counts until it has played, while the output keeps taking it. One that
         takes none of it for as long as all it can hold takes to play, plus a frame (playback's
-        own stall rule), has stalled, and it stops counting."""
+        threshold, here timed from the last progress seen), has stalled, and it stops counting."""
         last = max(self._activity, self._playing_until - SETTLE_SECONDS)
         room = self._output_room() if self._audible_queued else None
         if room is not None:
