@@ -409,7 +409,7 @@ class VoiceCallSession(unittest.TestCase):
              'caption_not_utf8', 'hang_up_while_connecting', 'saved_lifecycle', 'quit_open_call', 'quit_unanswered',
              'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
              'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
-             'quit_unconfirmed', 'saved_overlong']
+             'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -702,6 +702,16 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_quit_during_a_blocked_connect_places_no_call(self):
         self.run_case('quit_while_connecting')
+
+    def test_quit_while_the_record_is_saved_places_no_call(self):
+        self.run_case('quit_while_saving')
+
+    def test_quit_right_after_a_restore_ends_the_kept_call(self):
+        saved = Path(self.tmp.name) / 'saved-quit.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.run_case('quit_after_restore', env=env)
+        self.assertFalse(saved.exists())
 
     def test_a_crash_leaves_the_call_and_the_next_start_ends_it(self):
         saved = Path(self.tmp.name) / 'saved.json'

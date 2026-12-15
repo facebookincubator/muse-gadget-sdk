@@ -574,6 +574,7 @@ static void saved_restore(int64_t now)
     c.active = true;
     c.since_us = c.next_us = now;
     s_cleanup = c;
+    s_idle_at.store(0);   /* a call kept from before: not idle until a poll says so */
     strlcpy(s_saved_id, c.call_id, sizeof(s_saved_id));
     ESP_LOGW(TAG, "call %s may still be open on Muse from before a restart: ending it", c.call_id);
 }
@@ -1413,6 +1414,13 @@ static bool begin_call(uint32_t gen)
     s_drop = false;
     s_end_was_sent = s_end_final = false;
     s_bad_lines = s_bad_audio = s_dropped_audio = s_frames_out = 0;
+    if (s_quit.load()) {
+        /* Quit while the platform kept the record: never place the call, and keep nothing of it. */
+        saved_clear(id);
+        muse_vc_call_lost(&s_call, now);
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        return true;
+    }
     char path[96];
     snprintf(path, sizeof(path), "/voice/realtime?call_id=%s", id);
     s_media_id = muse_session_call_open(true, path, "application/x-ndjson; charset=utf-8", admission, false);

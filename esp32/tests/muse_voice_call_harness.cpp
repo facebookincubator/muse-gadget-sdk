@@ -138,6 +138,7 @@ int64_t esp_timer_get_time(void)
 static bool s_configured = true, s_reachable = true;
 static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
 static bool s_quit_on_connect;     /* another task quits while the session connects... */
+static bool s_quit_on_save;        /* ...or while the platform saves a call's record... */
 static int s_quit_result = -1;     /* ...and quit(0) answered this */
 
 bool muse_hatch_ready(void)
@@ -260,6 +261,10 @@ static int s_saves;
 bool muse_voice_call_save(const char *rec)
 {
     s_saves++;
+    if (rec && s_quit_on_save) {
+        s_quit_on_save = false;
+        s_quit_result = muse_voice_call_quit(0);
+    }
     s_saved = rec ? rec : "";
     const char *path = getenv("MUSE_VC_SAVED");
     if (path) {
@@ -529,7 +534,7 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
-    s_end_on_connect = s_quit_on_connect = false;
+    s_end_on_connect = s_quit_on_connect = s_quit_on_save = false;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -3415,6 +3420,27 @@ static void quit_while_connecting(void)
     assert(s_quit_result == 0 && count("media") == 0 && muse_voice_call_quit(0));
 }
 
+static void quit_while_saving(void)
+{
+    /* Quit while the platform saves the record before the request: the call is never placed, and nothing is kept. */
+    s_quit_on_save = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_quit_result == 0 && count("media") == 0 && s_saved.empty() && muse_voice_call_quit(0));
+}
+
+static void quit_after_restore(void)
+{
+    /* A call kept from before a restart is something left to end: quit says so before the first poll, and ends it. */
+    assert(!muse_voice_call_quit(0));
+    poll(1, 1000000);
+    assert(count("end_call") == 1 && !muse_voice_call_quit(0));
+    answer_end(end_call_id());
+    poll();
+    assert(muse_voice_call_quit(0) && s_saved.empty());
+}
+
 static void quit_unconfirmed(void)
 {
     /* Muse doesn't confirm the end-call: false, the call kept for the next start. */
@@ -3522,7 +3548,8 @@ int main(int argc, char **argv)
                                     quit_unanswered, quit_idle, saved_crash, saved_restart, saved_restart_bounded,
                                     saved_nothing, device_barge_in,
                                     device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
-                                    quit_while_connecting, quit_unconfirmed, saved_overlong };
+                                    quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
+                                    quit_after_restore };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
