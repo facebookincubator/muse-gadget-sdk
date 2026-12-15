@@ -202,6 +202,8 @@ int main(void)
                 linked = subprocess.run([*cc, *flags, str(tmp / "harness.c"), *libs, "-o", str(tmp / "panic")],
                                         capture_output=True, text=True)
                 self.assertEqual(linked.returncode == 0, links, linked.stdout + linked.stderr)
+                if not links:   # for the missing hook, not some other link error
+                    self.assertIn("muse_crashrec_panic_hook", linked.stdout + linked.stderr)
                 if links:
                     ran = subprocess.run([str(tmp / "panic")], capture_output=True, text=True)
                     self.assertEqual((ran.returncode, ran.stdout), (0, printed), ran.stderr)
