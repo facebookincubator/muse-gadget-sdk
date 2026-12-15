@@ -571,6 +571,12 @@ class BondingInBleOnlyBuilds(unittest.TestCase):
 #define MAX_CCCDS 8
 #define CONN 7
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;
+#define BLE_ADDR_ANY (&(ble_addr_t) { 0, {0, 0, 0, 0, 0, 0} })
+static inline int ble_addr_cmp(const ble_addr_t *a, const ble_addr_t *b)
+{
+    int type_diff = a->type - b->type;
+    return type_diff != 0 ? type_diff : memcmp(a->val, b->val, sizeof(a->val));
+}
 union ble_store_value;
 struct ble_store_status_event {
     int event_code;
@@ -616,7 +622,9 @@ static void mg_unlock(void) {}
 static bool mg_proto_owner_ok(const mg_proto_t *p) { (void)p; return owner; }
 
 /* The bond store: each bond (both sides' keys) oldest first, as status_rr's oldest goes first; CCCDs; an NVS that
- * can be full (ble_store_config adds the record in RAM, then ble_store_nvs.c's persist answers BLE_HS_ESTORE_CAP). */
+ * can be full (ble_store_config adds the record in RAM, then ble_store_nvs.c's persist answers BLE_HS_ESTORE_CAP).
+ * Phone '*' is on the all-zero public address, which ble_store_config takes as a wildcard (BLE_ADDR_ANY): it finds
+ * the oldest bond, and deleting it deletes them all. */
 static struct { char peer; int key; bool nvs; } bonds[8];
 static int nbonds;
 static struct { char peer; uint16_t handle; } cccds[32];
@@ -627,6 +635,9 @@ static int spins;
 
 static int bond_find(char peer)
 {
+    if (peer == '*') {
+        return nbonds ? 0 : -1;
+    }
     for (int i = 0; i < nbonds; i++) {
         if (bonds[i].peer == peer) {
             return i;
@@ -637,6 +648,10 @@ static int bond_find(char peer)
 
 static void bond_delete(char peer)
 {
+    if (peer == '*') {
+        nbonds = ncccds = 0;
+        return;
+    }
     int i = bond_find(peer);
     if (i >= 0) {
         memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
@@ -751,13 +766,18 @@ static int ble_gap_conn_find(uint16_t c, struct ble_gap_conn_desc *d)
         return BLE_HS_ENOTCONN;
     }
     memset(d, 0, sizeof(*d));
-    d->peer_id_addr.val[0] = (uint8_t)phone;
+    d->peer_id_addr.val[0] = phone == '*' ? 0 : (uint8_t)phone;
     return 0;
+}
+
+static char addr_peer(const ble_addr_t *a)
+{
+    return ble_addr_cmp(a, BLE_ADDR_ANY) == 0 ? '*' : (char)a->val[0];
 }
 
 int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v)
 {
-    int i = bond_find((char)key->peer_addr.val[0]);
+    int i = bond_find(addr_peer(&key->peer_addr));
     if (i < 0) {
         return BLE_HS_ENOENT;
     }
@@ -768,7 +788,7 @@ int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_stor
 
 int ble_store_util_delete_peer(const ble_addr_t *a)
 {
-    bond_delete((char)a->val[0]);
+    bond_delete(addr_peer(a));
     return 0;
 }
 
@@ -875,6 +895,12 @@ int main(void)
     owner = true;
     r = pair(true, 12);
     printf("repeat pairing, proven: %s; %s; cccds %d\n", RESULT[r], keys(), ncccds);
+    connect('*', true);   /* the all-zero address, on a gadget not set up yet (owner_ok open) */
+    r = pair(true, 13);
+    printf("all-zero address, table full: %s; %s\n", RESULT[r], keys());
+    bond_delete('C');
+    r = pair(true, 13);
+    printf("all-zero address, repeat pairing: %s; %s\n", RESULT[r], keys());
     nbonds = ncccds = 0;
     connect('A', true);
     pair(true, 1);
@@ -894,6 +920,8 @@ ninth cccd: att 17; A1 B2 C3; cccds 8
 repeat pairing, not bonding: ignored; A1 B2 C3
 repeat pairing, before the token proof: ignored; A1 B2 C3
 repeat pairing, proven: paired; A1 C3 B12; cccds 5
+all-zero address, table full: refused; A1 C3 B12
+all-zero address, repeat pairing: ignored; A1 B12
 nvs full: paired; A1 B2 C3*; spins 0
 """
 
@@ -924,7 +952,8 @@ nvs full: paired; A1 B2 C3*; spins 0
         # Every phone keeps its own keys (a trailing * is a bond NVS couldn't take, kept in RAM): a fourth phone is
         # refused at its Pairing Request, the ninth CCCD gets Insufficient Resources (0x11), a repeat pairing that
         # doesn't bond or comes before the token proof is ignored; once proven, B's old bond and its subscriptions go
-        # and its new keys are the newest bond; a full NVS gives up at once.
+        # and its new keys are the newest bond; a phone on the all-zero address (the store's wildcard) is neither
+        # taken for a bonded phone nor allowed to delete one; a full NVS gives up at once.
         self.assertEqual(r.stdout, self.EXPECTED)
 
 

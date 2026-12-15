@@ -3813,11 +3813,12 @@ void mg_ble_ota_log(void)
  * out (three new addresses clear every bond), or unpair one phone for another's subscription.
  */
 
-/* The connection's peer has a bond here, by its identity address. */
+/* The connection's peer has a bond here, by its identity address. A peer on the all-zero public address has none:
+ * the store reads that address (BLE_ADDR_ANY) as "any bond". */
 static bool session_peer_bonded(uint16_t conn)
 {
     struct ble_gap_conn_desc d;
-    if (ble_gap_conn_find(conn, &d) != 0) {
+    if (ble_gap_conn_find(conn, &d) != 0 || ble_addr_cmp(&d.peer_id_addr, BLE_ADDR_ANY) == 0) {
         return false;
     }
     struct ble_store_key_sec key = { .peer_addr = d.peer_id_addr };
@@ -3860,6 +3861,7 @@ static int session_repeat_pairing(const struct ble_gap_repeat_pairing *rp)
     mg_unlock();
     struct ble_gap_conn_desc d;
     if (rp->new_bonding && owner && ble_gap_conn_find(rp->conn_handle, &d) == 0 &&
+        ble_addr_cmp(&d.peer_id_addr, BLE_ADDR_ANY) != 0 &&   /* deleting BLE_ADDR_ANY deletes every bond */
         ble_store_util_delete_peer(&d.peer_id_addr) == 0) {
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
