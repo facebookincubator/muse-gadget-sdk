@@ -584,8 +584,9 @@ amp and an ES7243E records the mic. The battery is read through a divider the
 expander switches in; the XIAO's charger reports nothing, so USB is only known
 when a host enumerates the chip's own USB port. There's no power latch: Power
 off sleeps until ENTER, and the slide switch cuts the battery. The RTC, IMU,
-magnetometer and SD slot aren't used. The profile includes the
-Chinese/Japanese caption font (`CONFIG_MUSE_CJK_FONT`). The 2.05"'s CO5300 init and 16-column offset
+magnetometer and SD slot aren't used. The Chinese/Japanese caption font
+is opt-in (`CONFIG_MUSE_CJK_FONT=y` in an overlay; add
+`CONFIG_MUSE_CJK_FONT_NOTO=y` for the smaller Noto variant). The 2.05"'s CO5300 init and 16-column offset
 come from Waveshare's 368×448 CO5300 example, the 1.75"'s from the StopWatch
 (the same 466 px panel, offset 6), the 2.16"'s from Waveshare's 2.16 BSP
 (the same panel and touch). Each module sits its own way in the
