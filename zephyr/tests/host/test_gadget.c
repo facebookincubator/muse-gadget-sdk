@@ -75,6 +75,14 @@ bool mg_setup_store_complete(void)
 	return host_set_up;
 }
 
+/* ... and whether a re-setup's erase of the last owner's settings is owed. */
+static bool host_owner_due;
+
+bool mg_setup_store_owner_due(void)
+{
+	return host_owner_due;
+}
+
 extern uint32_t host_conn_gen; /* host_zephyr.c's mg_transport_conn_gen() */
 
 static void test_clock(void)
@@ -340,6 +348,26 @@ static const char *pick(uint32_t flags, enum mg_led_face face, enum mg_led_event
  * light: capture and offline recording win; the command shows otherwise. */
 /* A stored setting on a gadget that isn't set up reaches flash at most once
  * per 10 min, the window starting at boot; a set-up gadget saves at once. */
+/* While a re-setup's erase of the last owner's settings is owed (one a boot
+ * couldn't finish), the new owner's clock change isn't saved: that erase
+ * would take it later. Saved once it's done. */
+static void test_clock_not_saved_while_owner_erase_owed(void)
+{
+	const uint8_t set[] = {mg_device_action_set_unix_time, 0, 0, 0, 0, 0, 2, 0, 0, 0x4a, 0x01, 1};
+	uint8_t out[16];
+	size_t len;
+
+	printf("  clock: nothing saved while the last owner's settings' erase is owed\n");
+	host_settings_clear();
+	mg_clock_load();
+	host_set_up = host_owner_due = true;
+	CHECK(clock_rx(set, sizeof(set), out, &len) == 0);
+	CHECK(host_settings_len("mg/clk") < 0);
+	host_owner_due = false;
+	CHECK(clock_rx(set, sizeof(set), out, &len) == 0);
+	CHECK(host_settings_len("mg/clk") == 3);
+}
+
 static void test_settings_window(void)
 {
 	printf("  settings from a central before setup: at most one write per 10 min\n");
@@ -2334,5 +2362,5 @@ static void test_smp_depth(void)
 
 HOST_MAIN(test_smp_carry, test_smp_depth, test_smp_source, test_reach, test_reach_att, test_peer_losses,
 	  test_reach_safe_trial, test_trial_tick, test_input_policy, test_tx_acl_counter,
-	  test_tx_progress, test_bench_mode_flows, test_update_vectors, test_nus_policy, test_bench_switch, test_safe_idle, test_update_window, test_evt_policy, test_press_bound, test_set_next, test_settings_window, test_led_command_vs_capture, test_plug_in, test_clock,
+	  test_tx_progress, test_bench_mode_flows, test_update_vectors, test_nus_policy, test_bench_switch, test_safe_idle, test_update_window, test_evt_policy, test_press_bound, test_set_next, test_settings_window, test_led_command_vs_capture, test_plug_in, test_clock, test_clock_not_saved_while_owner_erase_owed,
 	  test_low_battery, test_boot_record, test_reset_hold, test_out_hold, test_ota_slot_held, test_starving_recovers)
