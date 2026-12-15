@@ -220,6 +220,12 @@ class _HeldWords:
     providers: list[str]
 
 
+
+def _stall_seconds(room: int) -> float:
+    """How long an output that declares ``room`` bytes may take none of them before it has stalled: what
+    all of it takes to play, plus a frame."""
+    return room / (SAMPLE_RATE * 2) + FRAME_SECONDS
+
 class VoiceCall:
     def __init__(self, session, *, device_id: str, thread_id: str | None = None,
                  half_duplex: bool = True,
@@ -830,8 +836,12 @@ class VoiceCall:
     def _flush(self) -> None:
         queued = [response_id for _, _, response_id in self._playback]
         # What played up to now (by the idle timeout's own rule) stays activity; what's discarded doesn't.
+        try:
+            self._observe_audible()   # what the output holds now, not when playback last looked
+        except Exception as exc:   # a stopped device: playback and the watchdog end the call for it
+            log.debug("voice output unreadable at a flush (%s)", type(exc).__name__)
         now = time.monotonic()
-        self._activity = max(self._activity, min(now, self._last_activity(now)))
+        self._activity = min(now, self._last_activity(now))
         self._clear_waiting()
         self._playback.clear()
         self._playback_bytes = 0
@@ -908,7 +918,7 @@ class VoiceCall:
         last = max(self._activity, self._playing_until - SETTLE_SECONDS)
         room = self._output_room() if self._audible_queued else None
         if room is not None:
-            last = max(last, min(now, self._audible_moved + room / (SAMPLE_RATE * 2) + FRAME_SECONDS))
+            last = max(last, min(now, self._audible_moved + _stall_seconds(room)))
         return last
 
     async def _input(self, source, realtime: bool) -> None:
@@ -1021,7 +1031,7 @@ class VoiceCall:
                 # have. Only the waits playback asked for count, so a freeze of the whole board is
                 # one wait, and a loop that wakes late every time can't keep a dead device alive.
                 queued = int(self._output.queued_bytes)
-                stalled = self._room_waited > room / (SAMPLE_RATE * 2) + FRAME_SECONDS
+                stalled = self._room_waited > _stall_seconds(room)
                 if queued + len(pcm) > room and not stalled:
                     short = (queued + len(pcm) - room) / (SAMPLE_RATE * 2)
                     step = min(max(short, FRAME_SECONDS / 4), FRAME_SECONDS)

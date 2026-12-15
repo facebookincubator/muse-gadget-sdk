@@ -1405,6 +1405,16 @@ def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch, device
     assert asyncio.run(scenario()) == ("idle_timeout", 0)  # it played out first
 
 
+async def written(output, player, n):
+    """Wait for playback's first ``n`` writes; fail, rather than hang, when they don't come."""
+    for _ in range(100_000):
+        if len(output.writes) >= n:
+            return
+        assert not player.done(), player
+        await asyncio.sleep(0)
+    raise AssertionError(f"playback wrote {len(output.writes)} of {n} frames")
+
+
 def test_a_device_that_stops_pulling_still_lets_an_idle_call_end(monkeypatch):
     output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, dies_at=1)
 
@@ -1430,6 +1440,30 @@ def test_a_device_that_stops_pulling_still_lets_an_idle_call_end(monkeypatch):
     assert stalled + 0.15 - 1e-6 <= waited <= stalled + 0.15 + 0.1 + 1e-6
 
 
+def test_a_barge_in_counts_what_played_even_when_playback_is_late(monkeypatch):
+    # A slow device plays on while playback doesn't look; the flush sees what it took itself.
+    output = DeviceOutput([1000.0], 0.1, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]
+        call.ready.set()
+        call._queue_pcm(TONE * 8, "r1")
+        player = asyncio.create_task(call._play())
+        await written(output, player, 8)
+        player.cancel()
+        await asyncio.gather(player, return_exceptions=True)
+        await voice.asyncio.sleep(output.writes[0] + 0.6 - output.clock[0])
+        call._flush()   # a barge-in's flush
+        flushed = output.clock[0]
+        await asyncio.wait_for(call._watchdog(), 20)
+        return call.reason, output.clock[0] - flushed
+
+    reason, after = asyncio.run(scenario())
+    assert reason == "idle_timeout" and after >= 0.15 - 1e-6
+
+
 def test_flushing_a_stalled_device_doesnt_restart_the_idle_timeout(monkeypatch):
     output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, dies_at=1)
 
@@ -1442,9 +1476,7 @@ def test_flushing_a_stalled_device_doesnt_restart_the_idle_timeout(monkeypatch):
         player = asyncio.create_task(call._play())
         watchdog = asyncio.create_task(call._watchdog())
         try:
-            while len(output.writes) < 2:
-                assert not player.done(), player
-                await asyncio.sleep(0)
+            await written(output, player, 2)
             await voice.asyncio.sleep(output.writes[-1] + 0.8 - output.clock[0])   # stalled at 0.36 s
             assert not watchdog.done()
             call._flush()   # a barge-in's flush
@@ -1472,9 +1504,7 @@ def test_a_short_idle_timeout_waits_for_a_slow_device_while_playback_is_late(mon
         call.ready.set()
         call._queue_pcm(TONE * 8, "r1")
         player = asyncio.create_task(call._play())
-        while len(output.writes) < 8:
-            assert not player.done(), player
-            await asyncio.sleep(0)
+        await written(output, player, 8)
         player.cancel()
         await asyncio.gather(player, return_exceptions=True)
         await asyncio.wait_for(call._watchdog(), 20)
@@ -1495,9 +1525,7 @@ def test_an_interrupted_reply_counts_as_activity_until_the_interruption(monkeypa
         player = asyncio.create_task(call._play())
         watchdog = asyncio.create_task(call._watchdog())
         try:
-            while len(output.writes) < 8:   # written at once; it plays for 0.32 s
-                assert not player.done(), player
-                await asyncio.sleep(0)
+            await written(output, player, 8)   # written at once; it plays for 0.32 s
             await voice.asyncio.sleep(output.writes[0] + 0.25 - output.clock[0])
             assert not watchdog.done()
             call._flush()   # a barge-in's flush
@@ -1535,9 +1563,7 @@ def test_a_device_that_stops_after_the_last_write_fails_the_call(monkeypatch, ta
         call._queue_pcm(tail * 2, "r1")
         player = asyncio.create_task(call._play())
         try:
-            while len(output.writes) < 2:
-                assert not player.done(), player
-                await asyncio.sleep(0)
+            await written(output, player, 2)
             if tail == TONE:   # playback watches the reply play out
                 await asyncio.wait_for(asyncio.shield(player), 20)
             else:   # the remote ends, and the drain waits for the device to play it

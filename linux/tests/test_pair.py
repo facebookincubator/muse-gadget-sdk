@@ -245,9 +245,9 @@ class FakeAdapter:
     """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE, and
     ``slots`` how many advertisements it has room for (SupportedInstances)."""
 
-    def __init__(self, powered_error=None, powered=False, le=True, slots=4, gone=False):
+    def __init__(self, powered_error=None, powered=False, le=True, slots=4, gone=None):
         self.powered_error, self.powered, self.le, self.slots, self.alias = powered_error, powered, le, slots, None
-        self.gone = gone   # unplugged after BlueZ listed it
+        self.gone = gone   # unplugged after BlueZ listed it: the error BlueZ answers with
 
     def interfaces(self):
         ifaces = {"org.bluez.Adapter1": {"Powered": self.powered}, "org.bluez.GattManager1": {}}
@@ -257,7 +257,7 @@ class FakeAdapter:
 
     def Get(self, interface, key):
         if self.gone:
-            raise DBusException("org.freedesktop.DBus.Error.UnknownObject")
+            raise DBusException(self.gone)
         return key
 
     def Set(self, interface, key, value):
@@ -372,13 +372,17 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
 
 
 @pytest.mark.parametrize("first, second, used", [
-    (FakeAdapter("org.bluez.Error.Blocked"), FakeAdapter(), 1),   # an onboard radio soft-blocked, a USB one working
-    (FakeAdapter(le=False), FakeAdapter(), 1),                    # a radio that can't advertise LE
-    (FakeAdapter(), FakeAdapter(powered=True), 1),                # off, while the other is already on
-    (FakeAdapter(), FakeAdapter(powered=True, slots=0), 0),       # on, but its advertising slots are all taken
-    (FakeAdapter(), FakeAdapter(powered=True, gone=True), 0),     # on, but unplugged once listed
-], ids=["first blocked", "first not LE", "second already on", "second on but full", "second gone"])
+    ({"powered_error": "org.bluez.Error.Blocked"}, {}, 1),   # an onboard radio soft-blocked, a USB one working
+    ({"powered_error": "org.bluez.Error.Busy"}, {}, 1),      # one still changing power
+    ({"le": False}, {}, 1),                                  # a radio that can't advertise LE
+    ({}, {"powered": True}, 1),                              # off, while the other is already on
+    ({}, {"powered": True, "slots": 0}, 0),                  # on, but its advertising slots are all taken
+    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownObject"}, 0),   # on, but unplugged once
+    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownMethod"}, 0),   # listed (as BlueZ says it)
+], ids=["first blocked", "first busy", "first not LE", "second already on", "second on but full", "second gone",
+        "second gone (libdbus)"])
 def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first, second, used):
+    first, second = FakeAdapter(**first), FakeAdapter(**second)
     code, bus = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1 if first.powered_error else 0, 0)],
                                 adapters={"/org/bluez/hci0": first, "/org/bluez/hci1": second})
 

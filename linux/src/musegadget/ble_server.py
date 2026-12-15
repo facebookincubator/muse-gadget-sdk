@@ -92,6 +92,11 @@ def bluetooth_block(adapter: str | None = None) -> str | None:
     return None
 
 
+# What BlueZ answers for an adapter removed since it was listed: its path, or its Adapter1, is gone.
+_ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod",
+                 "org.freedesktop.DBus.Error.InvalidArgs")
+
+
 def _le_adapters(bus: dbus.SystemBus) -> list[str]:
     """BlueZ's adapters that can serve setup (GATT and LE advertising), the ones already on first: those with
     an advertising slot free (SupportedInstances, what BlueZ has left), or, when none has one, the others."""
@@ -286,10 +291,11 @@ class BleServer:
                 saved = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
                 adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
             except dbus.exceptions.DBusException as exc:
-                if exc.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownObject":   # unplugged since
+                if exc.get_dbus_name() in _ADAPTER_GONE:   # unplugged since it was listed
                     log.debug("%s is gone", path)
                     continue
-                if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
+                if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked",
+                                               "org.bluez.Error.Busy"):
                     raise
                 log.debug("BlueZ didn't power %s: %s", path, exc)
                 failed.append(path)
