@@ -3690,13 +3690,6 @@ static void discover_end(void) {
 }
 
 #if CONFIG_HOMEHUB_DAILY_WAKE
-// daily_wake.h: a reset the app loop's next tick would run keeps the board up.
-bool app_reset_pending(void) {
-    return atomic_load_explicit(&s_setup_reset_pending, memory_order_acquire)
-        || atomic_load_explicit(&s_unpair_pending, memory_order_acquire)
-        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire);
-}
-
 // daily_wake.h: the daily wake takes the scan slot into its deep sleep, so a
 // device.discover that outlasts its command minute isn't cut short.
 bool app_discover_claim(void) {
@@ -3941,6 +3934,16 @@ static bool reset_setup_from_control(const char *source,
                                      setup_reset_scope_t scope) {
     return reset_setup_checked(source, scope, NULL, NULL, true);
 }
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: a reset the app loop's next tick would run keeps the board up.
+// Outside the tunnel's code: a daily build without the tunnel needs it too.
+bool app_reset_pending(void) {
+    return atomic_load_explicit(&s_setup_reset_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_unpair_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire);
+}
+#endif
 
 // The resets handed to the app task, on each tick of either loop (the BLE-only gadget's and app_run's): a factory
 // reset first, which covers everything below; then a boot's unpair that couldn't finish (writes held until it, and no

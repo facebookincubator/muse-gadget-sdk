@@ -560,6 +560,15 @@ int led_status_take_shown(void) {
 void daily_wake_drawn(void) {
     ++g_wake_drawn;
 }
+
+// The after-command minute restarts while the download still holds its slot,
+// so the board stays up to send the result.
+static int g_wake_commands;
+
+void daily_wake_command(void) {
+    CHECK(!image_fetch_claim(), "the after-command minute restarted after the download slot opened");
+    ++g_wake_commands;
+}
 #endif
 
 void led_status_draw_done(void) {
@@ -832,7 +841,9 @@ static void test_daily_wake_draws(void) {
     reset_server();
     reset_vm(5 * ROW_BYTES);
     g_wake_drawn = 0;
+    g_wake_commands = 0;
     fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     CHECK(g_result.ok && g_wake_drawn == 1, "a whole image: %s, %d", g_result.message, g_wake_drawn);
 
     // The rows of a transfer that broke off show, but aren't the image.
@@ -840,7 +851,9 @@ static void test_daily_wake_draws(void) {
     reset_vm(2500 * ROW_BYTES);
     g_drop_at = 20000;   // during the second range
     g_wake_drawn = 0;
+    g_wake_commands = 0;
     fetch_vm("big.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     CHECK(!g_result.ok && g_rows_drawn > 0, "a broken transfer: %s, %d rows", g_result.message, g_rows_drawn);
     CHECK(g_wake_drawn == 0, "a broken transfer ended the wait");
 
@@ -849,7 +862,9 @@ static void test_daily_wake_draws(void) {
     reset_vm(5 * ROW_BYTES);
     g_refresh_fails = true;
     g_wake_drawn = 0;
+    g_wake_commands = 0;
     fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     g_refresh_fails = false;
     expect_failure("display refresh failed");
     CHECK(strcmp(g_result.code, "display_failed") == 0, "code %s", g_result.code);
@@ -860,7 +875,9 @@ static void test_daily_wake_draws(void) {
     reset_vm(5 * ROW_BYTES);
     g_refresh_skipped = true;
     g_wake_drawn = 0;
+    g_wake_commands = 0;
     fetch_vm("a.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     g_refresh_skipped = false;
     expect_failure("image replaced before it showed");
     CHECK(g_wake_drawn == 0, "a skipped refresh ended the wait");
@@ -868,7 +885,9 @@ static void test_daily_wake_draws(void) {
     // An empty file draws nothing, and that is no failure.
     reset_server();
     reset_vm(0);
+    g_wake_commands = 0;
     fetch_vm("empty.raw");
+    CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     CHECK(g_result.ok && g_wake_drawn == 0, "empty file: %s", g_result.message);
 }
 #endif

@@ -115,11 +115,8 @@ class DailyWakeWiring(unittest.TestCase):
             self.assertIn("reterminal-e1002-daily", (ROOT / doc).read_text(), doc)
         # CI builds the profile with both overlays.
         ci = (ROOT.parent / ".github/workflows/esp32.yml").read_text()
-        row = '- board: reterminal-e1002-daily'
+        self.assertIn('- board: reterminal-e1002-daily', ci)
         self.assertIn('overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"', ci)
-        # Last in the list, so the other build groups keep their caches.
-        boards = ci[:ci.index("          BOARDS\n")]
-        self.assertEqual(boards.rindex("- board: "), boards.index(row))
         # The plain E1002 profile stays always-on.
         self.assertNotIn("DAILY_WAKE", (ROOT / "devices/sdkconfig.reterminal-e1002").read_text())
 

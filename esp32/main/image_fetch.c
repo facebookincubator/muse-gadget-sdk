@@ -954,6 +954,12 @@ static void fetch_task(void *arg) {
              result.width, result.height, result.scale, (unsigned)result.bytes, result.ms,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     log_memory("image download end");
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    // A draw can outlast its command's minute: restart the daily wake's
+    // after-command minute before the slot opens to its sleep, so the board
+    // stays up to send the result.
+    daily_wake_command();
+#endif
     f->done(&result, f->user);
     free(f->url);
     free(f);
