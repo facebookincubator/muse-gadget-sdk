@@ -113,7 +113,7 @@ void muse_settings_set_token_observer(void (*cb)(bool stored));
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
 int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
-int muse_settings_brightness(void);     /* 10..100 */
+int muse_settings_brightness(void);     /* muse_settings_brightness_min()..100 */
 int muse_settings_sleep_s(void);        /* 0 = never */
 #if CONFIG_MUSE_MOTION_GESTURES
 bool muse_settings_lift_wake(void);
@@ -183,6 +183,10 @@ bool muse_settings_volume_is_ram(void);
 int muse_settings_saved_speaker_volume(void);
 void muse_settings_set_mic_gain(int db);
 void muse_settings_set_brightness(int pct);
+/* The lowest brightness a person can choose: 10, or what the device set with CONFIG_MUSE_BRIGHTNESS_FLOOR. */
+int muse_settings_brightness_min(void);
+/* CONFIG_MUSE_BRIGHTNESS_FLOOR: sets it (1..100), before muse_settings_init(). */
+void muse_settings_set_brightness_min(int pct);
 void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
 muse_talk_mode_t muse_settings_talk_mode(void);
