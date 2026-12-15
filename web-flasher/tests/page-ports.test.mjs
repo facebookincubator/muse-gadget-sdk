@@ -21,6 +21,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import { STRINGS } from "../i18n.js";
+
 const dir = new URL("../", import.meta.url);
 const html = await readFile(new URL("index.html", dir), "utf8");
 
@@ -90,7 +92,9 @@ globalThis.Option = class { constructor(text, value) { this.text = text; this.va
 // console answers ">status".
 const STATUS = { board: "Test board", device: { name: "MuseGadget-test", fw: "test", sleep: 0, brightness: 80, volume: 70, mic_gain: 30, speaker: true } };
 class SerialPort {
-  constructor() {
+  constructor(info = {}) {
+    this.info = info;
+    this.opens = 0;
     this.version = "1.0.0";   // what the gadget answers ">version"
     this.isOpen = false;
     this.opening = null;   // { resolve, reject } while open() waits
@@ -117,6 +121,7 @@ class SerialPort {
   get readable() { return this.isOpen ? this._readable : null; }
   get writable() { return this.isOpen ? this._writable : null; }
   open() {
+    this.opens++;
     return new Promise((resolve, reject) => {
       this.opening = {
         resolve: () => { this.opening = null; if (this.opened) this.streams(); this.opened = this.isOpen = true; resolve(); },
@@ -128,12 +133,14 @@ class SerialPort {
   close() {
     return new Promise((resolve) => { this.closing = () => { this.closing = null; this.isOpen = false; resolve(); }; });
   }
-  getInfo() { return {}; }
+  getInfo() { return this.info; }
 }
 
-// The port the user picks next, if any.
+// The port the user picks next, if any, and the ports the page may already use.
 const picks = [];
+let granted = [];
 let portRequests = 0;
+let requestError = null;   // when set, the picker rejects with it
 globalThis.SerialPort = SerialPort;
 globalThis.window = { localStorage: null, SerialPort, addEventListener() {} };
 Object.defineProperty(globalThis, "navigator", {
@@ -143,9 +150,11 @@ Object.defineProperty(globalThis, "navigator", {
     serial: {
       requestPort: async () => {
         portRequests++;
+        if (requestError) throw requestError;
         if (!picks.length) throw Object.assign(new Error("No port selected"), { name: "NotFoundError" });
         return picks.shift();
       },
+      getPorts: async () => granted,
     },
   },
 });
@@ -161,8 +170,10 @@ AbortSignal.timeout = (ms) => {
 };
 let stallFirst = true;
 let releaseStall = () => {};
+const fetches = [];   // what the page asked for, with the options that matter here
 globalThis.fetch = async (path, options = {}) => {
-  if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
+  fetches.push({ path, cache: options.cache, signal: Boolean(options.signal) });
+  if (path === "boards.json") return { ok: true, json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
   if (stallFirst && path.endsWith("/manifest.json")) {
     stallFirst = false;
     return new Promise((resolve, reject) => {
@@ -246,6 +257,17 @@ test("a stalled first manifest times out instead of keeping the installer off", 
   await select.dispatch("change");
   assert.equal(el("install-activate").disabled, false);
 });
+test("the page asks the browser to revalidate boards.json, build.json and each manifest", async () => {
+  await pageLoaded;
+  for (const path of ["boards.json", "build.json"]) {
+    const asked = fetches.filter((f) => f.path === path);
+    assert.ok(asked.length, `${path} is requested`);
+    for (const f of asked) assert.equal(f.cache, "no-cache", path);
+  }
+  const manifests = fetches.filter((f) => f.path.endsWith("/manifest.json"));
+  assert.ok(manifests.length, "a manifest is requested");
+  for (const f of manifests) assert.deepEqual([f.cache, f.signal], ["no-cache", true], `${f.path} keeps its timeout`);
+});
 const portSteps = () => ({ install: el("install-activate").disabled, token: el("send-token").disabled });
 
 test("the installer and the token step stay off while the card holds or is closing a port", async (t) => {
@@ -305,6 +327,105 @@ test("the card can't take a port while the token goes out", async (t) => {
   assert.equal(el("settings-connect").disabled, false);
 });
 
+test("a silent gadget's token goes to no other port", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  // Two gadgets on the chip's own USB (one VID:PID each), both used by this page before.
+  const usb = { usbVendorId: 0x303a, usbProductId: 0x1001 };
+  const picked = new SerialPort(usb);
+  const other = new SerialPort(usb);
+  granted = [picked, other];
+  t.after(() => { granted = []; });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  picks.push(picked);
+  let done = false;
+  const sending = el("send-token").click().then(() => { done = true; });
+  await until(() => picked.opening, "the token step opens the picked port");
+  picked.opening.resolve();
+  // The picked gadget never answers: past the 25 s the page waits for it.
+  for (let i = 0; i < 400 && !done; i++) {
+    t.mock.timers.tick(100);
+    for (let j = 0; j < 5; j++) await new Promise((resolve) => setImmediate(resolve));
+    picked.closing?.();
+    other.opening?.reject(new Error("not this one"));
+  }
+  await sending;
+  assert.equal(other.opens, 0, "the token went to a port the user didn't pick");
+  assert.equal(el("token-status").textContent, STRINGS.en["token.noAnswerTryOther"]);
+});
+
+const STATUS_LINES = ["token-check", "install-status", "token-status", "settings-status"];
+
+test("the status lines are polite live regions from the start, errors included", async (t) => {
+  const input = el("token");
+  t.after(async () => {
+    input.value = "";
+    await input.dispatch("input");
+  });
+  input.value = "mgst_not-a-token";
+  await input.dispatch("input");
+  assert.equal(el("token-check").className, "status error");
+  for (const id of STATUS_LINES) {
+    assert.equal(el(id).attributes.role, "status", id);
+    assert.equal(el(id).attributes["aria-live"], undefined, `${id}: role="status" is polite on its own`);
+  }
+});
+
+test("a status line that hasn't changed isn't written again, so it isn't announced again", async (t) => {
+  const input = el("token");
+  const check = el("token-check");
+  let text = check.textContent;
+  const writes = [];
+  Object.defineProperty(check, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete check.textContent;
+    check.textContent = text;
+    input.value = "";
+    await input.dispatch("input");
+  });
+  for (const typed of ["mgst_a", "mgst_ab"]) {
+    input.value = typed;
+    await input.dispatch("input");
+  }
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /isn't an SDK token/);
+  input.value = "";
+  await input.dispatch("input");
+  assert.deepEqual(writes.slice(1), [""], "clearing the field clears the line once");
+  assert.equal(check.className, "status", "a cleared line isn't an error");
+});
+
+test("install progress that shows the same lines writes the install status once", async (t) => {
+  const status = el("install-status");
+  const select = el("board");
+  let text = status.textContent;
+  const writes = [];
+  Object.defineProperty(status, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete status.textContent;
+    status.textContent = text;
+    // A manifest that fails, then one that loads, clears the install status as the page does.
+    const path = `firmware/${select.value}/manifest.json`;
+    heldManifests.set(path, { promise: Promise.resolve({ version: "1.0.0" }) });
+    await select.dispatch("change");
+    heldManifests.delete(path);
+    await select.dispatch("change");
+    assert.equal(status.textContent, "");
+  });
+  const dialog = new InstallDialog();
+  for (const percentage of [10, 20]) dialog._installState = { state: "writing", details: { percentage } };
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /Don't unplug or touch the gadget/);
+});
+
 test("the installer stays off until ESP Web Tools' install dialog is defined", async (t) => {
   // The button opens the port before the dialog that closes it: a dialog module that
   // didn't load (a deploy or rollback took it away) must not leave a port held open.
@@ -352,6 +473,17 @@ test("the installer stays off until the selected board's manifest is in, and off
   }
 });
 
+test("with Web Serial the token and settings cards show no unsupported note, and their buttons come on", async () => {
+  assert.equal(el("token-unsupported").hidden, true);
+  assert.equal(el("settings-unsupported").hidden, true);
+  const ids = ["send-token", "check-version", "settings-connect"];
+  for (const id of ids) {
+    const [, , attrs] = [...html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)].find(([, , a]) => a.includes(`id="${id}"`));
+    assert.match(attrs, /\bdisabled\b/, `${id} starts disabled in the markup`);
+  }
+  await until(() => ids.every((id) => !el(id).disabled), "the page turns on the buttons the markup starts disabled");
+});
+
 test("the version read back is the one the installer wrote, not an older manifest the page loaded", async (t) => {
   // The page loaded the board's manifest for 1.0.0; a newer build (2.0.0) was
   // published before the installer fetched its own manifest and wrote it.
@@ -394,4 +526,28 @@ test("the version read back is the one the installer wrote, not an older manifes
   await closing;
   assert.match(status, /runs 2\.0\.0/);
   assert.doesNotMatch(status, /didn't take/);
+});
+
+test("a cancelled picker leaves its status alone, any other picker failure says why", async () => {
+  try {
+    el("token").value = `mgst_${"a".repeat(42)}A`;
+    await el("token").dispatch("input");
+    await until(() => !el("send-token").disabled && !el("check-version").disabled && !el("settings-connect").disabled,
+      "the buttons that ask for a port are on");
+    for (const [button, status] of [["send-token", "token-status"], ["check-version", "token-status"], ["settings-connect", "settings-status"]]) {
+      el(status).textContent = "unchanged";
+      requestError = Object.assign(new Error("No port selected"), { name: "NotFoundError" });
+      const asked = portRequests;
+      await el(button).click();
+      assert.equal(portRequests, asked + 1, `${button} asks for a port`);
+      assert.equal(el(status).textContent, "unchanged", `${button}: cancelling says nothing`);
+      requestError = Object.assign(new Error("blocked"), { name: "SecurityError" });
+      await el(button).click();
+      assert.match(el(status).textContent, /Couldn't open the port picker \(blocked\)/, button);
+      assert.equal(el(status).className, "status error", button);
+    }
+    assert.equal(el("settings-reload").hidden, true, "the card stays disconnected");
+  } finally {
+    requestError = null;
+  }
 });

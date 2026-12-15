@@ -73,20 +73,47 @@ const button = $("install");
 const tokenInput = $("token");
 const allPorts = $("all-ports");
 const pacing = "SerialPort" in window ? installPacedSerial(SerialPort) : null;
+// Without Web Serial the token and settings buttons stay off: these notes say why.
+for (const id of ["token-unsupported", "settings-unsupported"]) {
+  const note = $(id);   // absent from an older cached index.html
+  if (!note || pacing) continue;
+  note.dataset.i18n = window.isSecureContext === false ? "install.notAllowed" : "install.unsupported";
+  note.textContent = t(note.dataset.i18n);
+  note.hidden = false;
+}
 // text: a message(), an Error, text from elsewhere (shown as it is), or a
 // list of them. A new status also goes to the session log.
 const showStatus = (el, text, kind = "") => {
-  const before = el.textContent;
   statuses.set(el, [text, kind]);
-  el.textContent = render(text);
-  el.className = `status ${kind}`;
-  if (el.textContent && el.textContent !== before) log.add("status", el.textContent);
+  const shown = render(text);
+  // Each text write to a live region can be announced again, so unchanged text is left alone.
+  if (el.textContent !== shown) {
+    el.textContent = shown;
+    if (shown) log.add("status", shown);
+  }
+  el.className = kind ? `status ${kind}` : "status";
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Without a board list the page can't install, but the token step, Check
+// version and Device settings still run: with no port filter and no
+// board-specific write pacing.
+const loadBoards = async () => {
+  const r = await fetch("boards.json", { cache: "no-cache" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const list = await r.json();
+  const named = (value) => typeof value === "string" && value !== "";
+  if (!Array.isArray(list) || !list.length || !list.every((b) => named(b?.board) && named(b.name))) {
+    throw new Error("not a list of boards");
+  }
+  return list;
+};
 const [boards, build] = await Promise.all([
-  fetch("boards.json").then((r) => r.json()),
-  fetch("build.json").then((r) => r.json()).catch(() => null),
+  loadBoards().catch((e) => {
+    log.add("page", `boards.json failed to load (${e.message})`);
+    return [];
+  }),
+  fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
 ]);
 log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
 for (const { board, name } of boards) {
@@ -108,22 +135,27 @@ const MANIFEST_WAIT_MS = 20000;
 // Redraws the page's buttons once they are set up (renderSettings, below).
 let renderControls = () => {};
 // Resolves to whether this was still the newest selection when its
-// manifest came in.
+// manifest came in; false at once when no board matches the selection.
 const update = async () => {
   const request = ++manifestRequest;
   board = boards.find((b) => b.board === select.value);
-  const manifestPath = `firmware/${board.board}/manifest.json`;
   button.removeAttribute("manifest");
   manifest = null;
   minFlashBytes = null;
   renderControls();
   // Boards whose USB bridge drops bytes get their writes paced.
-  pacing?.set(board.pacing ?? null);
+  pacing?.set(board?.pacing ?? null);
   showBoardNote();
   // Wrist-worn products (boards.json "worn"): a wake can stall the update.
-  $("worn-note").hidden = !board.worn;
-  $("all-ports-row").hidden = !board.usb;
-  const loaded = await fetch(manifestPath, { signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
+  $("worn-note").hidden = !board?.worn;
+  $("all-ports-row").hidden = !board?.usb;
+  if (!board) {
+    manifestFailed = true;
+    showStatus($("install-status"), message("install.noBoards"), "error");
+    return false;
+  }
+  const manifestPath = `firmware/${board.board}/manifest.json`;
+  const loaded = await fetch(manifestPath, { cache: "no-cache", signal: AbortSignal.timeout(MANIFEST_WAIT_MS) })
     .then((r) => r.json()).catch(() => null);
   // The selection may have changed while this request was pending.
   if (request !== manifestRequest) return false;
@@ -141,8 +173,8 @@ const update = async () => {
 };
 // A board's note is "note.<board>" in i18n.js, if it has one.
 const showBoardNote = () => {
-  const key = `note.${board.board}`;
-  renderRich($("board-note"), hasString(key) ? t(key) : "");
+  const key = `note.${board?.board}`;
+  renderRich($("board-note"), board && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
 const selectBoard = async () => {
@@ -185,7 +217,7 @@ tokenInput.addEventListener("input", () => {
     showToken();
     select.focus();
   } else {
-    showStatus($("token-check"), value ? message("token.invalid") : "", "error");
+    showStatus($("token-check"), value ? message("token.invalid") : "", value ? "error" : "");
   }
 });
 tokenInput.addEventListener("blur", () => {
@@ -218,10 +250,12 @@ if (token()) select.focus();
 
 // While the token goes out, Device settings can't take a port.
 let tokenSending = false;
-// Sends the token over `port`, saying how it goes in statusEl. `says`
-// gives what to say while sending, once the gadget stored it and on a
-// failure (the install step names the version it checked).
-const send = async (port, statusEl, says = {}) => {
+// Sends the token over `port`, the one picked for this send and no other,
+// saying how it goes in statusEl. `says` gives what to say while sending,
+// once the gadget stored it and on a failure (the install step names the
+// version it checked). `hintOtherPort`: a silent port gets the hint to
+// pick the board's other port (a CH342 bridge shows two, #556).
+const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) => {
   if (tokenSending) return;
   const value = token();
   showStatus(statusEl, says.sending ?? message("token.sending"));
@@ -238,7 +272,10 @@ const send = async (port, statusEl, says = {}) => {
     showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
   } catch (e) {
     log.add("token", `failed: ${e.message}`);
-    showStatus(statusEl, says.failed?.(e) ?? e, "error");
+    const shown = hintOtherPort && e?.i18n?.key === "token.noAnswer"
+      ? message("token.noAnswerTryOther")
+      : e;
+    showStatus(statusEl, says.failed?.(e) ?? shown, "error");
   } finally {
     tokenSending = false;
     renderSettings();
@@ -276,21 +313,54 @@ const portName = (port) => {
 
 // One run of the installer, from the dialog opening its port to it closing.
 let installRun = null;
+// What keeps the board put for the installer, whose port filter, manifest, erase
+// policy and pacing come from it: each { port } from its picker (null while it's
+// open) until the page is done with the dialog that used the port.
+const portHolds = new Set();
+const takeHold = () => {
+  const hold = { port: null };
+  portHolds.add(hold);
+  renderControls();
+  return hold;
+};
+const releaseHold = (hold) => {
+  portHolds.delete(hold);
+  renderControls();
+};
+const releasePort = (port) => {
+  for (const hold of portHolds) if (hold.port === port) portHolds.delete(hold);
+  renderControls();
+};
+// Each picked port's last close(), which can still be settling after Web Serial
+// has cleared both its streams.
+const lastClose = new WeakMap();
 // While the gadget mustn't be touched, leaving the page asks first.
 let busy = false;
 window.addEventListener("beforeunload", (e) => {
   if (busy) e.preventDefault();
 });
 
+// The installer dialog's module didn't load: Connect & install stays off, and a note says why.
+let dialogFailed = false;
+
+// The page's own pickers skip the installer's hold below: Send token and Check
+// version hold the board with their own flags, and Device settings closes its
+// port when the board changes.
+let pickPort = () => navigator.serial.requestPort();
+
 if (pacing) {
   let lastLogged = "";
   // The install dialog's module, loaded with the page: an open page never needs it from
   // the site again (a later deploy or rollback may have removed it), and the button opens
   // the port before it loads the dialog, which is what closes the port.
-  import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch(() => {});
+  import("./vendor/esp-web-tools/install-dialog-im156JnI.js").catch((e) => {
+    log.add("install", `installer dialog failed to load (${e?.message ?? e})`);
+    dialogFailed = true;
+    renderControls();
+  });
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
-    getSelection: () => ({ usb: allPorts.checked ? null : board.usb, minFlashBytes, erase: board.erase ?? true }),
+    getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
     onErase: () => {
       if (installRun) installRun.erased = true;
       log.add("install", "erasing the flash");
@@ -319,6 +389,7 @@ if (pacing) {
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
+          renderControls();
         }
         const s = installRun;
         if (s.oldRead) return;
@@ -360,21 +431,53 @@ if (pacing) {
       onFinished: () => log.add("install", "written; closing the installer to check the version"),
     },
   });
+
+  // ESP Web Tools' button, and its Try Again after a cancel, ask for a port here
+  // and open it before they make the dialog: a failed open gets no dialog.
+  const requestPort = navigator.serial.requestPort.bind(navigator.serial);
+  pickPort = requestPort;
+  navigator.serial.requestPort = async (...args) => {
+    const hold = takeHold();
+    let port;
+    try {
+      port = hold.port = await requestPort(...args);
+    } catch (e) {
+      releaseHold(hold);
+      throw e;
+    }
+    if (!lastClose.has(port)) {
+      lastClose.set(port, null);
+      const { open, close } = port;
+      port.open = async (...options) => {
+        try {
+          return await open.apply(port, options);
+        } catch (e) {
+          releasePort(port);
+          throw e;
+        }
+      };
+      port.close = (...options) => {
+        const closing = close.apply(port, options);
+        lastClose.set(port, closing);
+        return closing;
+      };
+    }
+    return port;
+  };
 }
 
-// Waits for ESP Web Tools to close the port; closes it if it couldn't.
+// Waits until the port's streams are gone and its last close() has settled,
+// closing it here if ESP Web Tools didn't.
 const portClosed = async (port) => {
   for (let i = 0; i < 20 && (port.readable || port.writable); i++) await sleep(100);
   if (port.readable || port.writable) await port.close().catch(() => {});
+  await Promise.race([lastClose.get(port)?.catch(() => {}), sleep(2000)]);
 };
 
 // After an install the installer closes, and the page reads the version
 // back before it sends the token and says Done. A stop before the
 // end says what state the gadget is in.
-document.addEventListener("closed", async (e) => {
-  if (e.target.localName !== "ewt-install-dialog" || !installRun) return;
-  const s = installRun;
-  installRun = null;
+const afterInstall = async (s) => {
   const status = $("install-status");
   s.oldRead?.abort.abort();
   await s.oldRead?.done;
@@ -420,12 +523,32 @@ document.addEventListener("closed", async (e) => {
     sent: message("install.done", { version }),
     failed: (error) => message("install.tokenFailed", { version, error }),
   });
+};
+document.addEventListener("closed", async (e) => {
+  if (e.target.localName !== "ewt-install-dialog") return;
+  // Only the run on the port this dialog used.
+  const port = e.target.port ?? installRun?.port;
+  const s = installRun?.port === port ? installRun : null;
+  if (s) installRun = null;
+  const hold = takeHold();
+  try {
+    if (s) await afterInstall(s);
+    else if (port) await portClosed(port);
+  } finally {
+    // The board comes back even if the port couldn't be closed.
+    if (port) releasePort(port);
+    releaseHold(hold);
+  }
 });
 
-const askForPort = async () => {
+const askForPort = async (statusEl) => {
   try {
-    return await navigator.serial.requestPort();
-  } catch {
+    return await pickPort();
+  } catch (e) {
+    // Cancelling the picker says nothing; any other rejection is shown in statusEl.
+    if (e?.name !== "NotFoundError") {
+      showStatus(statusEl, message("port.pickFailed", { error: e?.message || e?.name || String(e) }), "error");
+    }
     return null;   // no port picked
   }
 };
@@ -437,13 +560,13 @@ $("send-token").addEventListener("click", async () => {
     tokenInput.focus();
     return;
   }
-  const port = await askForPort();
-  if (port) await send(port, $("token-status"));
+  const port = await askForPort($("token-status"));
+  if (port) await send(port, $("token-status"), {}, { hintOtherPort: true });
 });
 
 $("check-version").disabled = !pacing;
 $("check-version").addEventListener("click", async () => {
-  const port = await askForPort();
+  const port = await askForPort($("token-status"));
   if (!port) return;
   const status = $("token-status");
   showStatus(status, message("version.asking"));
@@ -454,6 +577,10 @@ $("check-version").addEventListener("click", async () => {
   const expected = manifest?.version;
   if (!found) {
     if (!stalled) showStatus(status, message("version.none"), "error");
+    return;
+  }
+  if (!board) {
+    showStatus(status, message("version.noBoards", { version: found.version }));
     return;
   }
   const params = { version: found.version, board: board.name };
@@ -503,8 +630,14 @@ const renderSettings = () => {
   // (Closing first on their click wouldn't do: the port picker needs the
   // click's user activation, and closing can take a moment.)
   const holding = Boolean(settings || settingsClosing);
+  // One install at a time, and the board stays put while the installer, a token send or
+  // a version read uses a port; installRun also covers a dialog whose port skipped the picker hook.
+  const installing = portHolds.size > 0 || Boolean(installRun);
+  select.disabled = installing || tokenSending || versionReading;
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
-  $("install-activate").disabled = holding || tokenSending || !minFlashBytes || !customElements.get("ewt-install-dialog");
+  $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !customElements.get("ewt-install-dialog");
+  const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
+  if (dialogNote) dialogNote.hidden = !dialogFailed || Boolean(customElements.get("ewt-install-dialog"));
   $("send-token").disabled = !pacing || holding || tokenSending;
   // Check version opens a port too, and while a version read holds one
   // the installer and the token step wait as well.
@@ -584,12 +717,8 @@ const closeSettings = async () => {
 $("settings-connect").addEventListener("click", () =>
   settingsTask(async () => {
     if (settings) return closeSettings();
-    let port;
-    try {
-      port = await navigator.serial.requestPort();
-    } catch {
-      return;   // no port picked
-    }
+    const port = await askForPort($("settings-status"));
+    if (!port) return;
     const session = new DeviceSettingsSession(port, {
       // The card keeps the port until it has closed; meanwhile it says why.
       onCloseStuck: (e) => showStatus($("settings-status"), e, "error"),

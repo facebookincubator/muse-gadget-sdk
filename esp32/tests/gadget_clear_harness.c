@@ -90,6 +90,7 @@ static void operation_gate_give(void) {}
 static bool s_token_forget_ok = true;
 typedef enum { LED_STATE_ERROR = 1 } led_state_t;
 static void setup_stage_set(const char *stage) { (void)stage; }
+static void config_release_setup_hold(void) {}   /* config_store.c's: no hold here */
 static bool owner_data_forget_making_room(const char *source, bool forget_wifi, bool locks_held) {
     (void)source;
     (void)forget_wifi;

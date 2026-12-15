@@ -95,7 +95,9 @@ limitations under the License.
     }
     .checkbox { display: flex; gap: 0.5rem; align-items: center; font-size: 0.875rem; color: var(--muted); margin-top: 0.75rem; }
     .status { margin: 0.75rem 0 0; font-size: 0.9rem; }
-    .status:empty, .warning:empty, [hidden] { display: none; }
+    .warning:empty, [hidden] { display: none; }
+    /* Not display: none: a live region should already be rendered when its first text arrives. */
+    .status:empty { margin: 0; }
     .status.ok { color: var(--ok); }
     .status.error { color: var(--error); }
 
@@ -174,7 +176,7 @@ limitations under the License.
         <p><span data-i18n="token.intro.before">A gadget needs your SDK token to pair. Get it from </span><a href="https://gadgets.muse.ai/settings/sdk-tokens">gadgets.muse.ai</a><span data-i18n="token.intro.after"> (Account &gt; SDK tokens). It's sent to the gadget over USB after installing, and the gadget keeps it through updates.</span></p>
         <label class="field" for="token" data-i18n="token.label">SDK token</label>
         <input id="token" type="password" placeholder="mgst_…" autocomplete="off" spellcheck="false">
-        <p id="token-check" class="status"></p>
+        <p id="token-check" class="status" role="status"></p>
       </div>
       <div class="remember">
         <div class="remember-row">
@@ -208,7 +210,8 @@ limitations under the License.
         </div>
         <p class="note" data-i18n="install.note">Keep this tab in front while installing. Updating keeps your pairing, Wi-Fi settings and token. Once the firmware is written, the page checks the version the gadget runs, sends your token and says Done; then you set the gadget up in the Muse app.</p>
         <p class="note" data-i18n="install.dialogLanguage"></p>
-        <p id="install-status" class="status"></p>
+        <p class="note" id="install-dialog-failed" hidden data-i18n="install.dialogFailed">The installer couldn't load, so this page can't install. Reload the page to try again.</p>
+        <p id="install-status" class="status" role="status"></p>
         <p id="settings-holds-port" class="note" hidden data-i18n="install.holdsPort">Device settings below is connected to a gadget. Disconnect it there to install.</p>
         <div class="log-row">
           <button id="save-log" class="button secondary" data-i18n="log.save">Save log</button>
@@ -221,20 +224,22 @@ limitations under the License.
       <summary data-i18n="already.summary">Already installed? Send your token or check the version</summary>
       <p class="note" data-i18n="already.note">For a gadget running firmware from this page. Pick its port when asked.</p>
       <div class="button-row">
-        <button id="send-token" class="button secondary" data-i18n="already.send">Send token to gadget</button>
-        <button id="check-version" class="button secondary" data-i18n="already.checkVersion">Check version</button>
+        <button id="send-token" class="button secondary" data-i18n="already.send" disabled>Send token to gadget</button>
+        <button id="check-version" class="button secondary" data-i18n="already.checkVersion" disabled>Check version</button>
       </div>
+      <p class="note" id="token-unsupported" hidden data-i18n="install.unsupported">Your browser doesn't support Web Serial. Use Chrome or Edge on a desktop computer.</p>
       <p class="note" id="settings-holds-token" hidden data-i18n="already.holds">Disconnect Device settings below first.</p>
-      <p id="token-status" class="status"></p>
+      <p id="token-status" class="status" role="status"></p>
     </details>
 
     <details class="card" id="settings">
       <summary data-i18n="settings.summary">Device settings</summary>
       <p class="note" data-i18n="settings.intro">Read a gadget's screen and sound settings over USB and change them. For boards with the Muse screen UI, running firmware from this page. Pick its port when asked. Nothing else on the gadget changes.</p>
       <div class="button-row">
-        <button id="settings-connect" class="button secondary" data-i18n="settings.connect">Connect to gadget</button>
+        <button id="settings-connect" class="button secondary" data-i18n="settings.connect" disabled>Connect to gadget</button>
         <button id="settings-reload" class="button secondary" hidden data-i18n="settings.reload">Reload</button>
       </div>
+      <p class="note" id="settings-unsupported" hidden data-i18n="install.unsupported">Your browser doesn't support Web Serial. Use Chrome or Edge on a desktop computer.</p>
       <p id="settings-device" class="device-line" hidden></p>
       <form id="settings-form" hidden>
         <fieldset id="settings-fields" class="bare">
@@ -270,7 +275,7 @@ limitations under the License.
           <span id="settings-changes" class="note"></span>
         </div>
       </form>
-      <p id="settings-status" class="status"></p>
+      <p id="settings-status" class="status" role="status"></p>
       <details class="fields" id="settings-all" hidden>
         <summary data-i18n="settings.all">Everything the gadget reports</summary>
         <table class="status-table"><tbody id="settings-rows"></tbody></table>

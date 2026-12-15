@@ -36,6 +36,11 @@ from musegadget.pairing import PairingError, PairingSession
 
 log = logging.getLogger(__name__)
 
+
+class BluetoothUnavailable(RuntimeError):
+    """The transport can't turn Bluetooth on; the message says why and what to do."""
+
+
 SENSITIVE_ACTIONS = frozenset({
     "provision", "provision_v2", "wifi_scan", "ota", "device.ota",
     "unpair", "set_wifi", "set_auth",

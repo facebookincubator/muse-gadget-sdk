@@ -247,6 +247,76 @@ int main(void) {
         self.assertEqual(n, "8")
 
 
+class OfflineClipsAfterAForget(unittest.TestCase):
+    """mg_ble.c's clip_stale(), compiled from the glue itself with its clock (mg_now_ms) and the marks a setup's
+    forget sets (mg_ble_queue_forget), esp_timer faked: a clip recorded before the forget is the last owner's and isn't
+    saved, and every clip recorded after it is saved, however long after. Before, the 32-bit compare read every clip
+    recorded from 24.8 days after a forget as recorded before it, for 24.8 days of every 49.7 (2^31 ms of 2^32)."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#define CONFIG_MUSE_GADGET_BLE_QUEUE 1
+static int64_t fake_us;
+static int64_t esp_timer_get_time(void) { return fake_us; }
+@NOW@
+@DECL@
+static void forget(void)
+{
+@MARKS@
+}
+@STALE@
+int main(void)
+{
+    const int64_t min_us = 60000000LL, day_us = 1440 * min_us;
+    int bad = 0;
+    fake_us = 9 * min_us;   /* a press 9 min after boot */
+    uint32_t before = mg_now_ms();
+    fake_us = 10 * min_us;   /* the setup's forget */
+    forget();
+    fake_us += 5000000;   /* that clip saved 5 s later */
+    if (!clip_stale(before)) {
+        printf("a clip recorded before the forget: saved\n");
+        bad++;
+    }
+    for (int d = 0; d <= 120; d++) {
+        fake_us = 10 * min_us + d * day_us + 1000;   /* a press d days after the forget */
+        uint32_t start = mg_now_ms();
+        fake_us += 5000000;   /* saved 5 s later */
+        if (clip_stale(start)) {
+            printf("a clip recorded %d days after the forget: not saved\n", d);
+            bad++;
+        }
+    }
+    printf("%d\n", bad);
+    return 0;
+}
+"""
+
+    def test_clips_after_a_forget_are_saved_whatever_the_uptime(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+
+        def fn(head: str) -> str:
+            i = ble.index(head)
+            return ble[i:ble.index("\n}\n", i) + 3]
+        decl = "".join(l + "\n" for l in ble.splitlines() if re.match(r"static \w+ s_forg(et_ms|ot);", l))
+        marks = "".join(l + "\n" for l in fn("bool mg_ble_queue_forget(const char *why)").splitlines()
+                        if re.match(r"\s+s_forg(et_ms|ot) = ", l))
+        self.assertEqual((decl.count("\n"), marks.count("\n")), (2, 2), decl + marks)
+        src = (self.DRIVER.replace("@NOW@", fn("uint32_t mg_now_ms(void)\n{")).replace("@DECL@", decl)
+               .replace("@MARKS@", marks).replace("@STALE@", fn("static bool clip_stale(uint32_t start_ms)\n{")))
+        with tempfile.TemporaryDirectory(prefix="mg-clip-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1], "0", r.stdout)
+
 class CommandsThatDecideTheDataApplyInLine(unittest.TestCase):
     """mg_ble.c's GATT write callback (mg_access, compiled from the glue itself with the real mg_proto_at_write
     and mg_proto.h; the stack, the lock and the proto's entry points faked): a Control write whose first two bytes

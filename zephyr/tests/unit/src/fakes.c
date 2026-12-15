@@ -299,6 +299,10 @@ void mg_app_owner_forget(void)
 	mg_clock_load();
 }
 
+void mg_app_crash_forget(void)
+{
+}
+
 struct k_work_q *mg_app_wq(void)
 {
 	return &k_sys_work_q;
