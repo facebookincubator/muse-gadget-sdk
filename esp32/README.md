@@ -501,8 +501,8 @@ sleeps, so battery life is much shorter.
 has the details and costs.
 
 On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
-and listening is turned on at the device by pressing Mute three times, or
-double-pressing BOOT while muted (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
+and listening is turned on over USB: the web flasher's Device settings, or
+`wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).
 
 The wake word (off by default; on the full UI no board overlay enables it) runs its model
 with the ExecuTorch runtime and ESP-NN delegate

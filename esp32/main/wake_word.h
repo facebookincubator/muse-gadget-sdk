@@ -20,13 +20,13 @@
 // delegate), the same one the full UI uses; this file is the Link side's
 // glue in place of components/muse/muse_wakeword_glue.c, and it also
 // provides that header's opt-in API (muse_wakeword_set_enabled and friends)
-// for wakeword.disable and the owner reset.
+// and muse_settings.h's wake word setting.
 //
 // The rules are the full UI's:
-// - Listening is off until someone at the device turns it on: on these
-//   boards, a double press of the talk button while muted, or Mute pressed
-//   three times within 2 s (for a case that hides the talk button). The choice is
-//   kept across restarts. Muse can only turn it off (wakeword.disable), and
+// - Listening is off until someone at the device turns it on: "wake.on" on
+//   the USB console (the web flasher's Device settings sends it). The choice
+//   is the full UI's own setting (NVS "muse"/"ww_on", default off), kept
+//   across restarts. Muse can only turn it off (wakeword.disable), and
 //   forgetting the owner turns it off.
 // - Nothing leaves the device for a wake that no speech follows: the voice
 //   task waits up to CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS for speech
@@ -79,13 +79,7 @@ size_t wake_word_take_preroll(const int16_t **pcm);
 // model's streaming state, so nothing heard before carries over.
 void wake_word_reset(void);
 
-// The talk button's double press (any task). While the microphones are
-// muted it toggles the opt-in, shows the new state on the ring and returns
-// true; otherwise it does nothing and returns false.
-bool wake_word_toggle_if_muted(void);
-
-// The mute state, polled from one task about every 100 ms. Three changes
-// (Mute pressed three times) within 2 s toggle the opt-in as above: the
-// gesture when a case hides the talk button. The mute state changes only
-// by the device's own button.
-void wake_word_note_mute(bool muted, int64_t now_us);
+// The USB console's "wake", "wake.on" and "wake.off" (answered "@wake
+// {json}", as on the full UI) and "status" (answered "@status {json}" with
+// "wake_word"). False for any other line.
+bool wake_word_console(const char *line);

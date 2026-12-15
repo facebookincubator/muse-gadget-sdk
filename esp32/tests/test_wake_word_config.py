@@ -50,6 +50,23 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("default n", block)
         self.assertNotIn("HOMEHUB_WAKE_WORD", read("main", "Kconfig.projbuild"))
 
+    def test_only_link_boards_whose_light_shows_listening(self):
+        # The ring (or the reSpeaker Lite's LED) shows that it listens; an
+        # e-paper Link board such as the Waveshare 1.54G has no such light.
+        kconfig = read("components", "muse_wakeword", "Kconfig")
+        block = kconfig[kconfig.index("config MUSE_WAKEWORD_ENABLE") :]
+        block = block[: block.index("help")]
+        self.assertIn(
+            "depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE"
+            " || HOMEHUB_LED_BACKEND_XVF3800",
+            block,
+        )
+        status = code(read("main", "led_status.c"))
+        self.assertIn("void led_status_set_wake_listening(bool on)", status)
+        dark = c_function(status, "static inline rgb_t connected_dark(void)")
+        self.assertIn("if (s_wake_listening) return COLOR_LISTENING;", dark)
+        self.assertEqual(status.count("COLOR_GREEN : connected_dark()"), 2)   # the ring boards and the XVF3800
+
     def test_xvf3800_compiles_it_in_with_the_runner_settings(self):
         config = read("devices", "sdkconfig.seeed-respeaker-xvf3800")
         self.assertRegex(config, r"(?m)^CONFIG_MUSE_WAKEWORD_ENABLE=y$")
@@ -73,12 +90,23 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertNotIn("esp-sr", read("main", "idf_component.yml"))
         self.assertNotIn("model,", read("partitions.csv"))
 
-    def test_listening_starts_off_and_is_kept(self):
+    def test_listening_starts_off_and_is_kept_as_the_full_ui_keeps_it(self):
         glue = code(read("main", "wake_word.c"))
         init = c_function(glue, "bool wake_word_init(void)")
-        self.assertRegex(init, r'atomic_store\(&s_enabled, config_get_str\(KEY_WAKE_WORD.*!strcmp\(buf, "1"\)\)')
+        self.assertIn("atomic_store(&s_enabled, muse_settings_wakeword_on());", init)
+        # The full UI's own key (components/muse/muse_settings.c): off unless set.
+        reader = c_function(glue, "bool muse_settings_wakeword_on(void)")
+        self.assertIn("nvs_open(MUSE_SETTINGS_NS, NVS_READONLY", reader)
+        self.assertIn("nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 0", reader)
+        writer = c_function(glue, "void muse_settings_set_wakeword_on(bool on)")
+        self.assertIn("nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, 1) : nvs_erase_key(h, MUSE_SETTINGS_KEY_WAKEWORD)", writer)
+        full = code(read("components", "muse", "muse_settings.c"))
+        self.assertIn("nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD", full)
+        self.assertIn('#define MUSE_SETTINGS_NS "muse"', read("components", "muse", "muse_owner_keys.h"))
         setter = c_function(glue, "void muse_wakeword_set_enabled(bool on)")
-        self.assertIn('config_set_str(KEY_WAKE_WORD, on ? "1" : "0")', setter)
+        self.assertIn("if (on && !atomic_load(&s_ready)) return;", setter)
+        self.assertLess(setter.index("muse_settings_set_wakeword_on(on)"), setter.index("atomic_exchange(&s_enabled, on)"))
+        self.assertNotIn("wake_word_on", glue)   # the old Link-only key
 
     def test_model_is_loaded_only_while_it_can_listen(self):
         # Loaded at boot it took the internal RAM that pairing's TLS needed.
@@ -96,29 +124,61 @@ class WakeWordConfigTest(unittest.TestCase):
         for name in ("wake_word_start()", "wake_word_stop()"):
             self.assertEqual(voice.count(name), 1)
 
-    def test_only_gestures_at_the_device_turn_it_on(self):
+    def test_only_the_usb_console_turns_it_on(self):
         glue = code(read("main", "wake_word.c"))
-        # One toggle, reached only from the two gestures.
-        self.assertEqual(len(re.findall(r"\btoggle_listening\(", glue)), 3)
-        toggle = c_function(glue, "bool wake_word_toggle_if_muted(void)")
-        self.assertIn("!voice_board_muted()", toggle)
-        self.assertIn("toggle_listening(", toggle)
-        taps = c_function(glue, "void wake_word_note_mute(bool muted, int64_t now_us)")
-        self.assertIn("toggle_listening(", taps)
-        self.assertIn("MUTE_TAPS_MS", taps)
-        # Mute pressed three times: polled from the dial task, never from a command.
-        voice = code(read("main", "voice.c"))
-        self.assertIn("wake_word_note_mute(voice_board_muted()", c_function(voice, "static void dial_task(void *arg)"))
-        # Nothing writes the mute state, so only its button can make the taps.
-        for path in (ROOT / "main").glob("*.c*"):
-            self.assertNotIn("XVF3800_GPO_MUTE", path.read_text())
-        app = code(read("main", "app.c"))
-        double = c_function(app, "static void on_button_double_press(void)")
-        self.assertIn("wake_word_toggle_if_muted()", double)
+        console = c_function(glue, "bool wake_word_console(const char *line)")
+        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', console)
+        self.assertIn('"@status {\\"board\\":\\"%s\\",\\"device\\":{\\"fw\\":\\"%s\\"},\\"wake_word\\":%s}\\n"', console)
+        # Reached only from the USB console's own line reader, which BLE
+        # writes never reach (sdk_token_console.h).
+        callers = [p.name for p in (ROOT / "main").glob("*.c*") if "wake_word_console(" in code(p.read_text())]
+        self.assertEqual(sorted(callers), ["sdk_token_console.c", "wake_word.c"])
+        self.assertIn("if (wake_word_console(line)) return true;",
+                      c_function(code(read("main", "sdk_token_console.c")), "bool sdk_token_console_command(const char *line)"))
+        # No gesture, and nothing on the voice path, turns it on.
+        for name in ("app.c", "voice.c", "wake_word.c"):
+            self.assertNotIn("wake_word_toggle", code(read("main", name)), name)
+            self.assertNotIn("wake_word_note_mute", code(read("main", name)), name)
+        self.assertNotIn("muse_wakeword_set_enabled", code(read("main", "voice.c")))
         # Muse can only turn it off.
+        app = code(read("main", "app.c"))
         disable = c_function(app, "static cJSON *wakeword_disable_command(void)")
         self.assertIn("muse_wakeword_set_enabled(false)", disable)
         self.assertNotRegex(app, r"muse_wakeword_set_enabled\(true\)")
+        # The full UI's status says it too, for the web flasher's toggle.
+        muse = code(read("components", "muse", "muse_input.c"))
+        self.assertIn('muse_wakeword_enabled() ? ",\\"wake_word\\":true" : ",\\"wake_word\\":false"', muse)
+
+    def test_listening_arms_when_a_first_setup_commits(self):
+        # The voice path's "linked" was read only at boot and at a press, so
+        # hands-free listening waited for one of them after a first setup.
+        app = code(read("main", "app.c"))
+        committed = c_function(app, "static void setup_committed(void)")
+        self.assertIn("voice_hatch_refresh();", committed)
+        commit = c_function(app, "static bool commit_setup(void)")
+        self.assertEqual(commit.count("setup_committed();"), 2)   # both kinds of setup
+        self.assertNotIn("s_setup_gen", commit)
+
+    def test_a_wait_with_no_press_doesnt_hold_up_the_next(self):
+        # A 1 s wait with nothing in it came back as an error, and the voice
+        # task then slept 200 ms, holding up a push-to-talk press.
+        voice = code(read("main", "voice.c"))
+        wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
+        self.assertEqual(wait.count("? WAKE_WAIT_PRESS : WAKE_WAIT_IDLE"), 2)
+        self.assertNotIn(": WAKE_WAIT_ERROR", wait)
+        self.assertIn("if (!got) {\n            out = WAKE_WAIT_ERROR;", wait)
+        task = c_function(voice, "static void voice_task(void *arg)")
+        self.assertIn("if (w == WAKE_WAIT_IDLE) continue;", task)
+        self.assertLess(task.index("if (w == WAKE_WAIT_ERROR) {"), task.index("vTaskDelay(pdMS_TO_TICKS(200));"))
+
+    def test_the_ring_shows_listening_only_while_the_model_hears_the_mic(self):
+        voice = code(read("main", "voice.c"))
+        wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
+        on, off = wait.index("led_status_set_wake_listening(true);"), wait.index("led_status_set_wake_listening(false);")
+        self.assertLess(wait.index("voice_board_mic_start()"), on)
+        self.assertLess(on, wait.index("for (;;)"))
+        self.assertLess(wait.index("for (;;)"), off)
+        self.assertLess(off, wait.rindex("return out;"))
 
     def test_a_wake_without_speech_sends_nothing(self):
         voice = code(read("main", "voice.c"))

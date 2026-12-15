@@ -386,7 +386,7 @@ class WakeWordFirmwareContract(unittest.TestCase):
         # Every call from the Link side sets it off (wakeword.disable, an owner change).
         # main/wake_word.c is the screenless boards' glue (as muse_wakeword_glue.c is
         # the full UI's): it defines the setter, and its one call that can turn
-        # listening on is behind the device's own gestures (a muted double press, Mute x3).
+        # listening on is the USB console's wake.on, as on the full UI.
         main_calls = [line.strip() for path in (ROOT / 'main').glob('*.c*')
                       if path.name != 'wake_word.c'
                       for line in path.read_text().splitlines()
@@ -394,11 +394,10 @@ class WakeWordFirmwareContract(unittest.TestCase):
         self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
         glue = (ROOT / 'main/wake_word.c').read_text()
         calls = [line.strip() for line in glue.splitlines() if 'muse_wakeword_set_enabled(' in line]
-        self.assertEqual(calls, ['muse_wakeword_set_enabled(on);', 'void muse_wakeword_set_enabled(bool on) {'])
-        toggle = between(glue, 'static void toggle_listening(const char *how) {', '\n}')
-        self.assertIn('muse_wakeword_set_enabled(on);', toggle)
-        muted = between(glue, 'bool wake_word_toggle_if_muted(void) {', '\n}')
-        self.assertIn('!voice_board_muted()', muted)
+        self.assertEqual(calls, ['void muse_wakeword_set_enabled(bool on) {',
+                                 'if (line[4] == \'.\') muse_wakeword_set_enabled(!strcmp(line, "wake.on"));'])
+        console = between(glue, 'bool wake_word_console(const char *line) {', '\n}')
+        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', console)
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()

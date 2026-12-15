@@ -338,6 +338,8 @@ static int64_t s_volume_until = 0;
 // The wake word was just turned on or off (led_status_show_wake_word).
 static bool s_wake_on = false;
 static int64_t s_wake_until = 0;
+// Listening for "Hey Muse" (led_status_set_wake_listening).
+static volatile bool s_wake_listening = false;
 #endif
 
 typedef struct {
@@ -352,6 +354,17 @@ static const rgb_t COLOR_YELLOW   = {80,  50,  0};
 static const rgb_t COLOR_GREEN    = {0,   80,  0};
 static const rgb_t COLOR_RED      = {80,  0,   0};
 static const rgb_t COLOR_PURPLE   = {60,  0,   60};
+#if CONFIG_HOMEHUB_VOICE
+// Listening for "Hey Muse": a faint blue where a connected ring would be dark.
+static const rgb_t COLOR_LISTENING = {0,  0,   8};
+#endif
+// A connected ring once its green has gone.
+static inline rgb_t connected_dark(void) {
+#if CONFIG_HOMEHUB_VOICE
+    if (s_wake_listening) return COLOR_LISTENING;
+#endif
+    return COLOR_OFF;
+}
 // The bench switch on for the connected central (led_status_set_bench): a blue double flash
 // 30/100/30 ms every 4 s, the lowest priority.
 static const rgb_t COLOR_BENCH    = {0,   0,   80};
@@ -475,9 +488,10 @@ static void led_hw_set_color(rgb_t c) {
     ring_fill(c);
 }
 
-// Connected: green for a moment, then dark until something happens.
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
 static void led_hw_set_connected(void) {
-    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
     if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
 }
 
@@ -549,9 +563,10 @@ static void led_hw_set_color(rgb_t c) {
     if (xvf3800_led_colour(c.r, c.g, c.b) == ESP_OK) ring_effect(XVF3800_LED_SOLID);
 }
 
-// Connected: green for a moment, then dark until something happens.
+// Connected: green for a moment, then dark (faint blue while it listens for
+// "Hey Muse") until something happens.
 static void led_hw_set_connected(void) {
-    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : COLOR_OFF);
+    ring_fill(s_connected_frames * 200 < RING_CONNECTED_MS ? COLOR_GREEN : connected_dark());
     if (s_connected_frames * 200 < RING_CONNECTED_MS) s_connected_frames++;
 }
 
@@ -1789,6 +1804,12 @@ void led_status_show_wake_word(bool on) {
     s_wake_on = on;
     s_wake_until = esp_timer_get_time() + VOICE_VOLUME_MS * 1000LL;
     xSemaphoreGive(s_mutex);
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void led_status_set_wake_listening(bool on) {
+    if (s_wake_listening == on) return;
+    s_wake_listening = on;
     if (s_task) xTaskNotifyGive(s_task);
 }
 #endif

@@ -136,18 +136,8 @@ static void apply_volume(int volume) {
 // writes NVS.
 static void dial_task(void *arg) {
     int64_t save_at = 0;
-#if VOICE_WAKE_WORD
-    int mute_poll = 0;
-#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(DIAL_POLL_MS));
-#if VOICE_WAKE_WORD
-        // Every fifth poll (100 ms): Mute pressed three times toggles listening.
-        if (++mute_poll == 5) {
-            mute_poll = 0;
-            wake_word_note_mute(voice_board_muted(), esp_timer_get_time());
-        }
-#endif
         int steps = voice_board_dial_steps();
         if (steps) {
             atomic_store(&s_vol_ram, false);   // the user's own turn: saved below
@@ -694,18 +684,20 @@ static bool on_press(bool pressed) {
 }
 
 #if VOICE_WAKE_WORD
-typedef enum { WAKE_WAIT_PRESS, WAKE_WAIT_WAKE, WAKE_WAIT_ERROR } wake_wait_t;
+typedef enum { WAKE_WAIT_PRESS, WAKE_WAIT_WAKE, WAKE_WAIT_IDLE, WAKE_WAIT_ERROR } wake_wait_t;
 
 // Wait for a turn trigger: the wake word, or the button. While listening is
 // off, or the device cannot take a turn (not paired, or muted), only the
 // button counts, and it is polled so readiness is re-checked; listening
 // starts by itself once it's on, paired and unmuted. Listening owns the mic while it waits; a turn takes
-// it over with its own mic_start/stop. Returns ERROR on a mic failure, so
-// the caller can retry after a short delay.
+// it over with its own mic_start/stop. Returns IDLE when nothing came (the
+// caller waits again at once, so a press is never held up) and ERROR on a
+// mic failure, which the caller retries after a short delay. The ring shows
+// listening (led_status_set_wake_listening) only while the model hears the mic.
 static wake_wait_t wake_word_wait(void) {
     if (!wake_word_available() || !wake_word_enabled()) {
         wake_word_stop();   // listening is off: the model gives its RAM back
-        return pressed_again(pdMS_TO_TICKS(1000)) ? WAKE_WAIT_PRESS : WAKE_WAIT_ERROR;
+        return pressed_again(pdMS_TO_TICKS(1000)) ? WAKE_WAIT_PRESS : WAKE_WAIT_IDLE;
     }
     // Loaded only once it can listen, so never during pairing.
     static const char *s_held;   // why listening is on but not running, logged once per change
@@ -715,19 +707,24 @@ static wake_wait_t wake_word_wait(void) {
         if (held) ESP_LOGI(TAG, "wake word on, waiting: %s", held);
     }
     if (held || !wake_word_start()) {
-        return pressed_again(pdMS_TO_TICKS(1000)) ? WAKE_WAIT_PRESS : WAKE_WAIT_ERROR;
+        return pressed_again(pdMS_TO_TICKS(1000)) ? WAKE_WAIT_PRESS : WAKE_WAIT_IDLE;
     }
     if (voice_board_mic_start() != ESP_OK) {
         ESP_LOGW(TAG, "wake word: microphone unavailable");
         return WAKE_WAIT_ERROR;
     }
+    led_status_set_wake_listening(true);
     static int16_t chunk[CAPTURE_CHUNK];
-    wake_wait_t out = WAKE_WAIT_ERROR;
+    wake_wait_t out = WAKE_WAIT_IDLE;
     int64_t next_poll = esp_timer_get_time() + WAKE_POLL_US;
     for (;;) {
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
-        if (!got || !wake_word_enabled()) break;   // turned off: stop at once
+        if (!got) {
+            out = WAKE_WAIT_ERROR;
+            break;
+        }
+        if (!wake_word_enabled()) break;   // turned off: stop at once
         if (wake_word_feed(chunk, got)) {
             out = WAKE_WAIT_WAKE;
             break;
@@ -746,6 +743,7 @@ static wake_wait_t wake_word_wait(void) {
             if (!muse_hatch_ready() || voice_board_muted()) break;
         }
     }
+    led_status_set_wake_listening(false);
     // A wake keeps the mic on and its pre-roll for the turn; anything else
     // ends the listen, and the next one starts clean.
     if (out != WAKE_WAIT_WAKE) {
@@ -780,8 +778,9 @@ static void voice_task(void *arg) {
 #endif
 #if VOICE_WAKE_WORD
         wake_wait_t w = wake_word_wait();
+        if (w == WAKE_WAIT_IDLE) continue;
         if (w == WAKE_WAIT_ERROR) {
-            vTaskDelay(pdMS_TO_TICKS(200));
+            vTaskDelay(pdMS_TO_TICKS(200));   // the mic failed: a moment before trying it again
             continue;
         }
         bool wake = (w == WAKE_WAIT_WAKE);

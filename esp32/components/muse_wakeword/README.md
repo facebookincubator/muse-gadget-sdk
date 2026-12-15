@@ -100,10 +100,12 @@ counters show the flow.
 
 On screenless Link voice boards (`HOMEHUB_VOICE`, without the full UI),
 `main/wake_word.c` is the glue instead of `components/muse`'s: the voice
-task feeds this runner while it waits for the talk button, and listening
-is turned on at the device by double-pressing the talk button while
-muted, or by pressing Mute three times within 2 s. The reSpeaker XVF3800 profile compiles it in. The rules are the
-same: off until that opt-in, nothing sent for a wake that no speech
+task feeds this runner while it waits for the talk button. Listening is
+the same saved setting as on the full UI (`muse_settings_wakeword_on()`,
+off by default), turned on with `wake.on` on the USB console or the web
+flasher's Device settings, and the status light shows a faint blue while
+it listens. The reSpeaker XVF3800 profile compiles it in. The rules are
+the same: off until that opt-in, nothing sent for a wake that no speech
 follows, and a note that starts at most 1 s before the speech.
 
 Muse can only turn listening off (`wakeword.disable`, the same as

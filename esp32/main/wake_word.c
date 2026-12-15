@@ -19,6 +19,7 @@
 #include "wake_word.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
@@ -28,14 +29,15 @@
 #include "sdkconfig.h"
 #include "ww_runner.h"
 
-#include "config_store.h"
+#include "esp_app_desc.h"
 #include "led_status.h"
+#include "muse_owner_keys.h"
+#include "muse_settings.h"
+#include "nvs.h"
 #include "voice_board.h"
 
 static const char *TAG = "link.wake_word";
 
-// Kept in the Link config store; "1" when listening is on.
-#define KEY_WAKE_WORD "wake_word_on"
 // The note starts at most this long before the speech that follows a wake
 // (the full UI's pre-roll).
 #define PREROLL_FRAMES (VOICE_MIC_RATE * 1)
@@ -64,8 +66,7 @@ static ww_sensitivity_t sensitivity(void) {
 }
 
 bool wake_word_init(void) {
-    char buf[4] = "";
-    atomic_store(&s_enabled, config_get_str(KEY_WAKE_WORD, buf, sizeof(buf)) && !strcmp(buf, "1"));
+    atomic_store(&s_enabled, muse_settings_wakeword_on());
     int16_t *storage = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     s_snapshot = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!storage || !s_snapshot) {
@@ -77,9 +78,9 @@ bool wake_word_init(void) {
     }
     muse_ww_ring_init(&s_preroll, storage, PREROLL_FRAMES);
     atomic_store(&s_ready, true);
-    ESP_LOGI(TAG, "wake word ready: \"Hey Muse\", listening %s (to turn it %s: press Mute three times, or "
-                  "double-press the talk button while muted)",
-             atomic_load(&s_enabled) ? "on" : "off", atomic_load(&s_enabled) ? "off" : "on");
+    ESP_LOGI(TAG, "wake word ready: \"Hey Muse\", listening %s (wake.on and wake.off on the USB console, or the "
+                  "web flasher's Device settings, turn it on and off)",
+             atomic_load(&s_enabled) ? "on" : "off");
     return true;
 }
 
@@ -152,55 +153,42 @@ void wake_word_reset(void) {
     if (s_runner) ww_runner_reset(s_runner);
 }
 
-// The one place the device turns listening on: both callers are gestures
-// at the device (the mute state only changes by its button, never from Muse).
-static void toggle_listening(const char *how) {
-    bool on = !atomic_load(&s_enabled);
-    muse_wakeword_set_enabled(on);
-    led_status_show_wake_word(on);
-    ESP_LOGI(TAG, "toggled by %s", how);
+// ---- muse_settings.h's wake word opt-in: the full UI's own key, so every board keeps it the same way ----
+
+bool muse_settings_wakeword_on(void) {
+    nvs_handle_t h;
+    uint8_t on = 0;
+    if (nvs_open(MUSE_SETTINGS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 0;
+        nvs_close(h);
+    }
+    return on;
 }
 
-bool wake_word_toggle_if_muted(void) {
-    if (!atomic_load(&s_ready) || !voice_board_muted()) return false;
-    toggle_listening("a muted double press");
-    return true;
+void muse_settings_set_wakeword_on(bool on) {
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = on ? nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, 1) : nvs_erase_key(h, MUSE_SETTINGS_KEY_WAKEWORD);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;   // already off
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) ESP_LOGW(TAG, "wake word setting could not be stored: %s", esp_err_to_name(err));
 }
 
-// Mute pressed this many times within MUTE_TAPS_MS toggles listening, for a
-// case that hides the talk button.
-#define MUTE_TAPS    3
-#define MUTE_TAPS_MS 2000
-
-void wake_word_note_mute(bool muted, int64_t now_us) {
-    static bool s_seen, s_last;
-    static int64_t s_taps[MUTE_TAPS];
-    static int s_n;
-    if (!atomic_load(&s_ready)) return;
-    if (!s_seen || muted == s_last) {
-        s_seen = true;
-        s_last = muted;
-        return;
-    }
-    s_last = muted;
-    if (s_n == MUTE_TAPS) {
-        memmove(s_taps, s_taps + 1, sizeof(s_taps[0]) * (MUTE_TAPS - 1));
-        s_n--;
-    }
-    s_taps[s_n++] = now_us;
-    if (s_n == MUTE_TAPS && now_us - s_taps[0] <= MUTE_TAPS_MS * 1000LL) {
-        s_n = 0;
-        toggle_listening(muted ? "three Mute presses (mics now muted: press Mute once more to listen)"
-                               : "three Mute presses (mics unmuted)");
-    }
-}
-
-// ---- muse_wakeword_glue.h's opt-in API, for wakeword.disable and the owner reset ----
+// ---- muse_wakeword_glue.h's opt-in API, for wake.on/wake.off, wakeword.disable and the owner reset ----
 
 void muse_wakeword_set_enabled(bool on) {
+    // As on the full UI: without a working detector nothing listens, and an
+    // "on" saved now would start listening at a later boot nobody asked for.
+    if (on && !atomic_load(&s_ready)) return;
+    muse_settings_set_wakeword_on(on);
     bool was = atomic_exchange(&s_enabled, on);
-    if (!config_set_str(KEY_WAKE_WORD, on ? "1" : "0")) ESP_LOGW(TAG, "wake word setting could not be stored");
-    if (was != on) ESP_LOGI(TAG, "wake word listening %s", on ? "on" : "off");
+    if (was != on) {
+        ESP_LOGI(TAG, "wake word listening %s", on ? "on" : "off");
+        led_status_show_wake_word(on);
+    }
 }
 
 bool muse_wakeword_enabled(void) {
@@ -220,4 +208,31 @@ void muse_wakeword_status(muse_wakeword_status_t *out) {
         .runner = muse_wakeword_runner_kind(),
         .wakes = atomic_load(&s_wakes),
     };
+}
+
+// ---- The USB console (sdk_token_console.c) ----
+
+bool wake_word_console(const char *line) {
+    if (!strcmp(line, "wake") || !strcmp(line, "wake.on") || !strcmp(line, "wake.off")) {
+        // The full UI's words and answer (muse_input.c).
+        if (line[4] == '.') muse_wakeword_set_enabled(!strcmp(line, "wake.on"));
+        muse_wakeword_status_t st;
+        muse_wakeword_status(&st);
+        printf("@wake {\"enabled\":%s,\"listening\":%s,\"runner\":\"%s\",\"wakes\":%u,\"cancels\":%u,"
+               "\"submits\":%u,\"drops\":%u}\n",
+               st.enabled ? "true" : "false", st.listening ? "true" : "false", st.runner, (unsigned)st.wakes,
+               (unsigned)st.cancels, (unsigned)st.submits, (unsigned)st.dropped_frames);
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "status")) {
+        // What the web flasher's Device settings reads: this board's one
+        // setting there is the wake word.
+        printf("@status {\"board\":\"%s\",\"device\":{\"fw\":\"%s\"},\"wake_word\":%s}\n",
+               CONFIG_MUSE_DEVICE_MODEL_NAME, esp_app_get_description()->version,
+               atomic_load(&s_enabled) ? "true" : "false");
+        fflush(stdout);
+        return true;
+    }
+    return false;
 }

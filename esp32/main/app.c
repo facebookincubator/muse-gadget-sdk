@@ -96,10 +96,10 @@
 #include "error_report.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
+#include "voice_muse_chat.h"
 #endif
 #if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
-#include "muse_wakeword_glue.h"   // the opt-in API, from wake_word.c on this path
-#include "wake_word.h"
+#include "muse_wakeword_glue.h"   // the opt-in API (wakeword.disable), from wake_word.c on this path
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
 #include "sensecap_sensors.h"
@@ -1692,6 +1692,17 @@ static bool finish_staged_commit(const char *why) {
 }
 #endif
 
+// A new pairing, committed. The voice path's view of it goes along now, not at
+// the next press or restart, so "Hey Muse" listening (which waits for it)
+// arms after a first setup without one. On this task: it reads NVS, which the
+// voice task's PSRAM stack can't.
+static void setup_committed(void) {
+    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);
+#if CONFIG_HOMEHUB_VOICE
+    voice_hatch_refresh();
+#endif
+}
+
 // Runs under the pairing lock (link_pairing_commit_provisioning). The setup
 // marker goes last, so a power cut midway leaves a partial setup that boot
 // recovery erases; token-only setup writes its Wi-Fi-skipped marker first so
@@ -1754,7 +1765,7 @@ static bool commit_setup(void) {
         ESP_LOGI(TAG, "node id is now %s", identity_node_id());
         noise_ctrl_set_node_id(identity_node_id());
     }
-    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);   // a new pairing
+    setup_committed();
     return true;
 #else
     // The setup's credentials are staged (on_provision) and its VM checked where the board checks one: what was set
@@ -1764,7 +1775,7 @@ static bool commit_setup(void) {
     // fails the setup.
     if (!config_mark_setup_committing()) return false;
     if (!finish_staged_commit("Link setup")) return false;
-    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);   // a new pairing
+    setup_committed();
     return true;
 #endif
 }
@@ -5119,12 +5130,6 @@ static bool on_button_confirm(void) {
 #endif
 
 static void on_button_double_press(void) {
-#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
-    // While muted (the voice task leaves the button alone then), a double
-    // press turns "Hey Muse" listening on or off: the screenless boards'
-    // opt-in, made at the device.
-    if (wake_word_toggle_if_muted()) return;
-#endif
     ESP_LOGI(TAG, "button double-press ignored");
 }
 
