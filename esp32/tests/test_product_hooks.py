@@ -62,6 +62,53 @@ endmacro()
                 ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
 
+    def test_error_report_component_replaces_the_built_in_source(self):
+        cases = [("", "ON", True, True), ("", "OFF", True, False),
+                 ("my_error_report", "ON", True, False), ("my_error_report", "OFF", True, False)]
+        cases += [(component, "ON", False, False)
+                  for component in ("main", "report;other", "../report", "report/name")]
+        for component, enabled, accepted, built_in in cases:
+            with self.subTest(component=component, enabled=enabled), tempfile.TemporaryDirectory() as name:
+                script = Path(name) / "check.cmake"
+                script.write_text('''
+cmake_policy(SET CMP0057 NEW)
+function(idf_build_get_property out property)
+    set(${out} "${${property}}" PARENT_SCOPE)
+endfunction()
+macro(idf_component_register)
+    cmake_parse_arguments(R "" "" "SRCS;REQUIRES;INCLUDE_DIRS;PRIV_INCLUDE_DIRS" ${ARGN})
+    list(FIND R_SRCS "error_report.c" report_index)
+    list(FIND R_SRCS "ota.c" ota_index)
+    if(report_index EQUAL -1)
+        set(built_in FALSE)
+    else()
+        set(built_in TRUE)
+        # The crash record links before ota.c's retained OTA boot request.
+        math(EXPR next "${report_index} + 1")
+        if(NOT next EQUAL ota_index)
+            message(FATAL_ERROR "error_report.c must come just before ota.c")
+        endif()
+    endif()
+    if(NOT built_in STREQUAL EXPECT_BUILT_IN)
+        message(FATAL_ERROR "built-in error_report.c: ${built_in}, expected ${EXPECT_BUILT_IN}")
+    endif()
+    if(PRODUCT_ERROR_REPORT_COMPONENT AND NOT "${PRODUCT_ERROR_REPORT_COMPONENT}" IN_LIST R_REQUIRES)
+        message(FATAL_ERROR "selected crash-report component must be a dependency")
+    endif()
+    return()
+endmacro()
+''' + f'set(PRODUCT_ERROR_REPORT_COMPONENT "{component}")\n'
+                     + f'set(CONFIG_HOMEHUB_ERROR_REPORT {enabled})\n'
+                     + f'set(EXPECT_BUILT_IN {"TRUE" if built_in else "FALSE"})\n'
+                     + f'include("{ROOT}/main/CMakeLists.txt")\n')
+                ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+                self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
+        # Either implementation's hook is pulled in from muse_restart's panic wrapper.
+        self.assertRegex((ROOT / "main/CMakeLists.txt").read_text(),
+                         r'\nif\(CONFIG_HOMEHUB_ERROR_REPORT\)\n(    #.*\n)*'
+                         r'    target_link_libraries\(\$\{COMPONENT_LIB\} INTERFACE "-Wl,-u,muse_crashrec_panic_hook"\)')
+        self.assertIn("PRODUCT_ERROR_REPORT_COMPONENT)", (ROOT / "cmake/project.cmake").read_text())
+
     def test_control_hook_compile_definitions_are_main_private(self):
         source = (ROOT / "main/CMakeLists.txt").read_text()
         start = source.index("# Apply only to main")
