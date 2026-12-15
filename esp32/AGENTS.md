@@ -963,7 +963,16 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
-  outputs at start-up.
+  outputs at start-up. A full-UI board whose own audio path cancels the echo
+  says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
+  hands-free calls run full duplex, so the caller can talk over a reply and
+  Muse's voice detection barges in. The mic is shut only for the first second
+  of a reply that starts after 3 s of quiet, while the canceller converges (a
+  barge-in's flush opens it at once), and the call shows SPEAKING while Muse
+  is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  attenuates the uplink by 30 dB while Muse talks unless a talker stands
+  6 dB clear of the residue predicted from what played
+  (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,

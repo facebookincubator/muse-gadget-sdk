@@ -103,7 +103,7 @@ static void overflow_input(muse_ptt_t type)
 static bool held, ready, ended_event, ready_event, hold_event, resume_event, notes_mode;
 static bool fail_read, fail_accept, hold_status, reply_done, working, terminate_task;
 static bool need_end, sleep_state, input_context;
-static int mic_at[128], speaker_at[128];
+static int mic_at[128], speaker_at[128], mic_p0[128];
 static float level_at[128], level;
 static muse_voice_view_t views[128];
 static muse_mode_t mode;
@@ -206,6 +206,7 @@ bool muse_state_on_battery(void) { return false; }
 void muse_state_wait_awake(uint32_t ms) { vTaskDelay(ms); }
 bool muse_settings_voice_notes(void) { return notes_mode; }
 bool muse_settings_haptics(void) { return false; }
+static bool board_echo_cancelled(void) { return true; }   /* scenarios 83-84: the board's mic is echo-cancelled */
 static muse_board_t voice_board;   /* no motor */
 const muse_board_t *muse_board = &voice_board;
 int muse_settings_volume(void) { return 20; }
@@ -332,7 +333,9 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
 }
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
     assert(n==MUSE_AUDIO_CHUNK);
-    if (scenario<41 || scenario>43) assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));   /* 41-43: the pre-roll's earlier frames */
+    if(frame<128) mic_p0[frame]=p[0];
+    if (scenario==84) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
+    else if (scenario<41 || scenario>43) assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));   /* 41-43: the pre-roll's earlier frames */
     if (muse_voice_ptt_call()) assert(held&&!need_end&&!hold_status);
     if(fail_accept) return false;
     accepted_at[delivered++]=clock_us;
@@ -349,6 +352,10 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
     }
     if (ended_event && scenario>=12 && scenario<=14 && (tail_reads<3 || scenario==14)) {
         ++tail_reads;
+        for(size_t i=0;i<n;i++) p[i]=25000;
+        return n;
+    }
+    if (scenario>=82 && scenario<=84 && frame>=10 && frame<100) {   /* Muse talks from frame 10 to 99 */
         for(size_t i=0;i<n;i++) p[i]=25000;
         return n;
     }
@@ -389,7 +396,8 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
     if (scenario>=12 && scenario<=14 && frame==4 && !ended_event) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
-    if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:16) && scenario!=7) || (scenario==3 && frame==2))) {
+    if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:scenario>=82 && scenario<=84?120:16) && scenario!=7) ||
+                         (scenario==3 && frame==2))) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
     return MUSE_VOICE_CALL_EV_NONE;
@@ -1413,6 +1421,35 @@ int main(int argc,char **argv) {
         if(!setjmp(finish)) voice_task(NULL);
         if(scenario==81) assert(!starts && !ptt_starts && !ends);
         else assert(starts==1 && !ptt_starts && !ends && ended_event && !atomic_load(&s_call_pending));
+        return 0;
+    }
+    if (scenario>=82 && scenario<=84) {
+        /* A hands-free call while Muse talks (frames 10-99; each pass is 40 ms). 82: half duplex (no echo_cancelled):
+         * the mic shut while Muse is audible, plus the tail. 83: an echo-cancelled board: full duplex, the mic shut
+         * only for the reply's first second while the canceller converges, then open while Muse still talks, and the
+         * call shows SPEAKING throughout. 84: the same with the talker gate on: the uplink attenuated while Muse
+         * talks (no talker here), full level once Muse is quiet. */
+        if(scenario>=83) voice_board.echo_cancelled=board_echo_cancelled;
+        if(scenario==84) muse_voice_set_duplex_gate(true);
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=125;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(starts==1 && !ptt_starts && ended_event);
+        assert(mic_at[5] && mic_p0[5]==105);   /* before Muse talks: open, full level */
+        int open_during=0, first_open=-1;
+        for(int f=12;f<100;f++) {
+            assert(views[f]==MUSE_VOICE_VIEW_SPEAKING);
+            if(mic_at[f]) { open_during++; if(first_open<0) first_open=f; }
+        }
+        if(scenario==82) assert(!open_during);
+        else {
+            /* shut for the first second from when it sounds (~25 passes), open for the rest */
+            assert(first_open>=10+22 && first_open<=10+30 && open_during==100-first_open);
+            for(int f=first_open;f<100;f++)
+                assert(mic_p0[f]==(scenario==84 ? (100+f)*8/256 : 100+f));
+        }
+        assert(mic_at[112] && mic_p0[112]==212);   /* Muse quiet again: open, full level */
         return 0;
     }
     if (scenario==37) {

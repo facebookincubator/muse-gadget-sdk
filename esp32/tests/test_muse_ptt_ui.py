@@ -349,6 +349,12 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario)
                 self.run_case('voice', scenario, board=0)
 
+    def test_echo_cancelled_board_calls_full_duplex(self):
+        for scenario in (82, 83, 84):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
     def test_new_down_closes_old_tail_before_opening_new_press(self):
         self.run_case('voice', 28)
 

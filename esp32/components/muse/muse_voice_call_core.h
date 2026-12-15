@@ -222,15 +222,69 @@ typedef struct {
     bool full_duplex;
     int64_t tail_us;
     int64_t audible_until_us;
+    int64_t converge_us, hold_until_us;
 } muse_vc_gate_t;
 
 void muse_vc_gate_init(muse_vc_gate_t *g, bool full_duplex, int64_t tail_us);
+/* Full duplex with an echo canceller that converges after quiet: the mic stays shut for converge_us from when
+ * audible audio starts after MUSE_VC_GATE_QUIET_US of quiet (a new reply; a sentence's pause is the same one), then
+ * opens while Muse talks. A barge-in flush opens it at once. 0 (the default): never shut. */
+#define MUSE_VC_GATE_QUIET_US 3000000
+void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us);
 /* n samples (16 kHz) handed to the speaker at now_us with queued_us of audio
  * still ahead of them. */
 void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64_t now_us, int64_t queued_us);
 /* Playback was dropped (barge-in): only the tail of what already sounded remains. */
 void muse_vc_gate_flush(muse_vc_gate_t *g, int64_t now_us);
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us);
+/* Muse is audibly talking (what played, plus the tail): the call shows SPEAKING, half or full duplex. */
+bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us);
+
+/* ---- Full duplex: a talker over Muse ----
+ * While Muse talks, an echo canceller's residue of its voice follows its syllables: frame rms near the room's floor
+ * between them, and on them up to a near talker's level, which the server's voice detector can take for the caller
+ * and cancel the reply on. So the residue is predicted from what played: the speaker's energy over the last
+ * MUSE_VC_TALK_PLAY_N frames (the speaker's and the canceller's lag inside that window) plus the coupling, learned
+ * while the gate holds the mic at the call's first reply (the mean of mic level minus that, while Muse is loud, plus
+ * MUSE_VC_TALK_COUPLE_PAD_DB), then adjusted slowly on frames nobody talks over, for the rest of the call. A frame
+ * MUSE_VC_TALK_OVER_DB over both the prediction and the room's floor is "over". The uplink has two states, never
+ * toggled per frame (a talker chopped frame by frame never reaches the server's voice detector): attenuated until
+ * MUSE_VC_TALK_ON_FRAMES of the last 10 frames are over (a talker, ~200 ms), then in full, unbroken, until Muse stops
+ * (muse_vc_talk_quiet: a pause, or the barge-in's flush) or a second passes with no frame over (and at least
+ * MUSE_VC_TALK_MIN_US in full). */
+#define MUSE_VC_TALK_OVER_DB 6.0f
+#define MUSE_VC_TALK_COUPLE_PAD_DB 3.0f
+#define MUSE_VC_TALK_ON_FRAMES 8
+#define MUSE_VC_TALK_OFF_US 1000000
+#define MUSE_VC_TALK_MIN_US 500000
+#define MUSE_VC_TALK_PLAY_N 12   /* 240 ms of 20 ms speaker frames */
+typedef struct {
+    bool init, coupled;
+    float floor_db, coupling_db;
+    double learn_sum;
+    int learn_n;
+    unsigned over_hist;   /* the last frames' "over", newest in bit 0 */
+    bool full;
+    int64_t full_since_us, last_over_us;
+    float play_pw[MUSE_VC_TALK_PLAY_N];   /* each speaker frame's mean power (full scale 1) */
+    unsigned play_i;
+    /* what the gate saw since the last muse_vc_talk_stats_take (for the log) */
+    int st_frames, st_passed;
+    double st_mic, st_pred;
+    float st_over_max;
+} muse_vc_talk_t;
+void muse_vc_talk_reset(muse_vc_talk_t *t);
+/* One speaker frame's rms dBFS (-100: silence), as it's written. */
+void muse_vc_talk_play(muse_vc_talk_t *t, float play_db);
+/* Muse stopped (a pause, the reply's end, a flush): the uplink goes back to attenuated for its next words. */
+void muse_vc_talk_quiet(muse_vc_talk_t *t);
+/* One mic frame's rms dBFS while Muse is audible: true while it passes (a talker), false while attenuated. learning:
+ * the gate still holds the mic (the call's first reply): the frame only teaches the floor and the coupling. */
+bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning);
+/* Frames judged since the last take, how many passed, the mean mic and predicted levels, the most a frame stood over
+ * the prediction; resets them. False when no frame was judged. */
+bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,
+                             float *coupling_db);
 
 /* ---- Push-to-talk reply gate ----
  *

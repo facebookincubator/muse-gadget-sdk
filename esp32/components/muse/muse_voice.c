@@ -1946,11 +1946,22 @@ static bool can_record(void)
     return true;
 }
 
+/* Full duplex's talker gate (muse_vc_talk_frame): off by default. An echo canceller whose double-talk suppression
+ * leaves a talker only a few dB over Muse's residue defeats any level gate, while the ungated uplink (the converge
+ * hold alone) lets Muse's voice detection hear the caller; the gate is for echo paths that keep a talker clear. */
+static bool s_duplex_gate;
+void muse_voice_set_duplex_gate(bool on)
+{
+    s_duplex_gate = on;
+}
+
 #if CONFIG_MUSE_REALTIME_VOICE
 /* Calls: how far the speaker runs behind a write, and how long the mic stays
- * shut after Muse's voice stops (these boards have no echo cancellation). */
+ * shut after Muse's voice stops (half duplex: boards without echo cancellation). */
 #define CALL_SPEAKER_LAG_US 120000
 #define CALL_TAIL_US 300000
+#define CALL_AEC_CONVERGE_US 1000000   /* full duplex: the mic shut while the echo canceller converges on a new reply */
+#define CALL_DUPLEX_DUCK_Q8 8          /* full duplex, the talker gate on: the residue at 8/256 (-30 dB) */
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
 #define CALL_RELEASE_US 120000            /* bounded capture lag, as for voice notes */
 
@@ -1961,6 +1972,7 @@ typedef struct {
     int64_t give_up, release_until;
     size_t release_frames;
     muse_vc_gate_t gate;
+    muse_vc_talk_t talk;   /* full duplex: a talker over Muse (muse_vc_talk_frame) */
 } call_ui_t;
 
 static void call_view(muse_voice_view_t view);
@@ -2042,7 +2054,15 @@ static void run_call(bool ptt, size_t waking_chunks)
     static const int16_t silence[MUSE_AUDIO_CHUNK];
     char text[96] = "";
     call_ui_t c = { .ptt = ptt, .held = ptt, .input_epoch = s_press_input_epoch };
-    muse_vc_gate_init(&c.gate, false, ptt ? 0 : CALL_TAIL_US);
+    /* Hands-free on an echo-cancelled board: full duplex (the caller can barge in on a reply). The canceller's first
+     * second on a reply after quiet can still leak enough of Muse's voice for its voice detection to cancel the
+     * reply, so the mic opens after it. */
+    bool duplex = !ptt && muse_board->echo_cancelled && muse_board->echo_cancelled();
+    muse_vc_gate_init(&c.gate, duplex, ptt ? 0 : CALL_TAIL_US);
+    if (duplex) muse_vc_gate_set_converge(&c.gate, CALL_AEC_CONVERGE_US);
+    muse_vc_talk_reset(&c.talk);
+    if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
+                         (int)(CALL_AEC_CONVERGE_US / 1000), s_duplex_gate ? ", talker gate on" : "");
     bool ended = false;
     int64_t caption_until = 0;
 #if CONFIG_LV_USE_SNAPSHOT
@@ -2065,7 +2085,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     /* Hands-free only (#382): the mic stays open while Muse talks; NULL (no
      * AEC, or it couldn't start): half-duplex, as without it. */
-    muse_aec_t *aec = ptt ? NULL : muse_aec_start();
+    muse_aec_t *aec = ptt || duplex ? NULL : muse_aec_start();   /* (the board cancels the echo itself) */
 #endif
     if (ptt) {
         muse_voice_call_start_ptt();
@@ -2137,6 +2157,27 @@ static void run_call(bool ptt, size_t waking_chunks)
                    !aec &&
 #endif
                    muse_vc_gate_mic_open(&c.gate, now);
+        if (s_duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
+            /* Full duplex while Muse talks: only a talker over the canceller's residue goes up in full; the residue
+             * is attenuated so the server's voice detection never cancels the reply on Muse's own voice. The reply's
+             * first second, while the gate holds the mic, teaches the residue's coupling. */
+            bool talker = muse_vc_talk_frame(&c.talk, muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK), now,
+                                             !muse_vc_gate_mic_open(&c.gate, now));
+            if (mic && !talker) {
+                for (size_t i = 0; i < MUSE_AUDIO_CHUNK; i++) s_chunk[i] = (int16_t)((s_chunk[i] * CALL_DUPLEX_DUCK_Q8) / 256);
+            }
+        } else if (s_duplex_gate && c.gate.full_duplex && !muse_vc_gate_audible(&c.gate, now)) {
+            /* Muse stopped (a sentence's pause or the reply's end): its next words start attenuated again, and the
+             * log says what the talker gate saw */
+            int fr, pa;
+            float mic_db, pred_db, over_db, coup_db;
+            muse_vc_talk_quiet(&c.talk);
+            if (muse_vc_talk_stats_take(&c.talk, &fr, &pa, &mic_db, &pred_db, &over_db, &coup_db)) {
+                ESP_LOGI(TAG, "call: duplex: %d frames over Muse, %d passed in full; mic %.1f dB, predicted residue %.1f dB "
+                         "(coupling %.1f), most over it %.1f dB (a talker: %.0f)", fr, pa, (double)mic_db, (double)pred_db,
+                         (double)coup_db, (double)over_db, (double)MUSE_VC_TALK_OVER_DB);
+            }
+        }
         if (mic) mic = muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
         /* AEC sends its cleaned frames below, so `mic` is false in this mode.
@@ -2211,7 +2252,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             }
         }
 #endif
-        bool speaking = !muse_vc_gate_mic_open(&c.gate, now) && !(ptt && (c.held || c.release_until));
+        if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, n ? muse_audio_dbfs(out, n) : -100.0f);
+        /* Muse audible: SPEAKING (in full duplex the mic is open then too, so not "the mic shut") */
+        bool speaking = muse_vc_gate_audible(&c.gate, now) && !(ptt && (c.held || c.release_until));
         if (ptt && !c.held && !status.sending &&
             ((!status.heard && !status.reply_open) || (status.reply_done && !speaking))) c.awaiting = false;
         if (ptt && (status.heard || status.reply_open) && !status.reply_done) c.awaiting = true;
