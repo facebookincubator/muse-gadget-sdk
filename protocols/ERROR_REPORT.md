@@ -99,8 +99,9 @@ For anything more, Muse asks the owner first.
 ## How every run started
 
 An error report covers only the runs that ended badly, and only those whose
-report got out. To count every run, the ESP32 firmware also puts `boot` in
-the `params` of each `link.register`, reconnects included:
+report got out. So that Muse can tell runs apart, the ESP32 firmware also puts
+`boot` in the `params` of each `link.register`, reconnects included, with the
+same switch as the report (`CONFIG_HOMEHUB_ERROR_REPORT`):
 
 ```json
 "boot": {"reset_reason": "power_on", "uptime_seconds": 37}
@@ -112,11 +113,12 @@ the `params` of each `link.register`, reconnects included:
 | `boot.uptime_seconds` | How long this run has been up, in whole seconds. |
 
 A registration whose `uptime_seconds` is less than the time since the
-previous one starts a new run. A run that ended in a crash shows up here even
-when its error report never arrived, and a run that hung and lost power shows
-up as `power_on`. The same rules apply as for the report: neither field says
-anything about the person or the place. Linux sends no `boot`. Muse ignores it
-if it doesn't know it.
+previous one starts a new run (several resets between two registrations show
+as one). A run that ended in a crash shows up here even when its error report
+never arrived, and a run that hung and lost power shows up as `power_on`. The
+same rules apply as for the report: neither field says anything about the
+person or the place. A registration that wouldn't fit its 8 KB with `boot`
+goes without it. Linux sends no `boot`. Muse ignores it if it doesn't know it.
 
 ## Compatibility
 

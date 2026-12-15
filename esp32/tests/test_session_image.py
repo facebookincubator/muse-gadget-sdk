@@ -266,7 +266,7 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
 #include "session_image_core.h"
 #define nullptr NULL
 esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_PANIC; }
-static int64_t esp_timer_get_time(void) { return 42500000; }   /* 42.5 s up */
+__attribute__((unused)) static int64_t esp_timer_get_time(void) { return 42500000; }   /* 42.5 s up */
 #ifndef CONFIG_MUSE_DEVICE_MODEL_NAME   /* every overlay sets one (Kconfig, protocols/DEVICE.md) */
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"
 #endif
@@ -345,9 +345,11 @@ class RegisterTest(unittest.TestCase):
     def test_registers_how_this_run_started(self) -> None:
         # boot: the reset that started this run, by the bug report's names, and whole seconds up
         # (protocols/ERROR_REPORT.md, How every run started); the harness boots from a panic 42.5 s ago.
+        # Only with crash reporting on (CONFIG_HOMEHUB_ERROR_REPORT, as every supported profile has it).
         for build in (self.BLE_ONLY, self.WIFI):
-            self.assertEqual(register_json(self, build)["params"]["boot"],
+            self.assertEqual(register_json(self, build + ["CONFIG_HOMEHUB_ERROR_REPORT=1"])["params"]["boot"],
                              {"reset_reason": "panic", "uptime_seconds": 42})
+            self.assertNotIn("boot", register_json(self, build)["params"])
 
     def test_ble_only_without_the_test_keeps_draw_file_alone(self) -> None:
         commands = register_json(self, self.BLE_ONLY_NO_TEST)["params"]["commands_v2"]

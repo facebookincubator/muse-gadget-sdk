@@ -113,7 +113,8 @@ class DeviceDescriptionTest(unittest.TestCase):
             self.skipTest("C compiler unavailable")
         flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                  *sanitizer_flags(),
-                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main")]
+                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main"),
+                 "-DCONFIG_HOMEHUB_ERROR_REPORT=1"]   # crash reporting on, as every supported profile has it
         sources = [HOST_CJSON]
         if ble:
             (tmp / "ble_client_stubs.c").write_text(BLE_CLIENT_STUBS)
@@ -143,14 +144,14 @@ class DeviceDescriptionTest(unittest.TestCase):
     def registrations(self, defines: list[str], node_id: str = "gadget-0a1b2c",
                       display_name: str = "MuseGadget-0A1B2C", ble: bool = False,
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
-                      apps_on: bool = True) -> list[str]:
+                      apps_on: bool = True, limit: int = 65536) -> list[str]:
         functions = "\n".join(function_source(NOISE, signature) for signature in (
             "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
             "static cJSON *row_params(", "static void add_command(",
             "static void add_register_metadata_string(", "static void add_register_boot(",
             "static char *build_register_json(",
         ))
-        # Print however large it gets, so the test reports the real size.
+        # Print however large it gets, so the test reports the real size (LIMIT: REGISTER_LIMIT keeps the real one).
         cap = f"size <= {REGISTER_LIMIT} && !json"
         self.assertIn(cap, functions)
         harness = f'''
@@ -186,7 +187,7 @@ int led_status_display_bits(void) {{ return bits; }}
 void ble_commands_register(cJSON *commands);
 void muse_apps_advertise(cJSON *commands);
 #include "register_family.h"   /* device_family and model_id */
-{functions.replace(cap, "size <= 65536 && !json")}
+{functions.replace(cap, f"size <= {limit} && !json")}
 int main(void) {{
     if (!s_node_id[0]) {{   /* no id the credentials are for: none goes out */
         assert(!build_register_json());
@@ -338,6 +339,26 @@ int main(void) {{
         # Apps are off in Settings until the person turns them on: then there are none to offer.
         for line in self.registrations(common, apps=True, apps_on=False):
             self.assertNotIn("app.run", json.loads(line)["params"]["commands_v2"])
+
+    def test_a_register_boot_would_push_past_the_limit_goes_without_it(self) -> None:
+        # boot (the longest: interrupt_watchdog, a 10-digit uptime) is the one field a registration can go without:
+        # a build whose registration fits only without it still registers, at the real 8 KB limit.
+        defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        boot = ',"boot":{"reset_reason":"interrupt_watchdog","uptime_seconds":9999999999}'
+        sizes = [len(line) for line in self.registrations(defines, display_name="d")]
+        self.assertTrue(all(boot in line for line in self.registrations(defines, display_name="d")))
+        # A display name that puts every registration past the limit with boot, and within it (5 spare) without.
+        name = "d" * (1 + REGISTER_LIMIT + 1 - min(sizes))
+        self.assertLess(max(sizes) - min(sizes), len(boot) - 5 - 1)
+        for line in self.registrations(defines, display_name=name, limit=REGISTER_LIMIT):
+            self.assertGreater(len(line) + len(boot), REGISTER_LIMIT)
+            self.assertLessEqual(len(line) + 5, REGISTER_LIMIT)
+            params = json.loads(line)["params"]
+            self.assertNotIn("boot", params)
+            self.assertEqual(params["display_name"], name)
+        # One that fits with it keeps it.
+        for line in self.registrations(defines, display_name="d", limit=REGISTER_LIMIT):
+            self.assertIn(boot, line)
 
     def test_register_leaves_out_an_ssid_with_control_characters(self) -> None:
         defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']

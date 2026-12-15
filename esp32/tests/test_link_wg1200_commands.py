@@ -695,9 +695,9 @@ static bool led_status_display_info(int *w, int *h) {{
 }}
 static int led_status_display_bits(void) {{ return 16; }}
 typedef int esp_reset_reason_t;   /* reset_reason.h needs esp_system.h, which this build has no fake for */
-static esp_reset_reason_t esp_reset_reason(void) {{ return 1; }}
-static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "power_on"; }}
-static int64_t esp_timer_get_time(void) {{ return 0; }}
+__attribute__((unused)) static esp_reset_reason_t esp_reset_reason(void) {{ return 1; }}
+__attribute__((unused)) static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "power_on"; }}
+__attribute__((unused)) static int64_t esp_timer_get_time(void) {{ return 0; }}
 static bool ota_is_enabled(void) {{ return true; }}
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     (void)ip; (void)size; (void)prefix;

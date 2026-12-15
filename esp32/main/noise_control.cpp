@@ -2133,14 +2133,21 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
 
 // params.boot: how this run started and how long it has been up, sent again
 // on every reconnect (protocols/ERROR_REPORT.md, How every run started).
-// Muse counts runs from it, so a reset that sends no error report (losing
-// power, a restart) still shows up.
+// Muse tells runs apart with it, so a reset that sends no error report (losing
+// power, a restart) still shows up. Only with CONFIG_HOMEHUB_ERROR_REPORT,
+// which turns crash reporting off as a whole.
 static void add_register_boot(cJSON *params) {
+#if CONFIG_HOMEHUB_ERROR_REPORT
     cJSON *boot = cJSON_CreateObject();
     if (!boot) return;
-    cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()));
-    cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000));
-    cJSON_AddItemToObject(params, "boot", boot);
+    if (!cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()))
+        || !cJSON_AddNumberToObject(boot, "uptime_seconds", (double)(esp_timer_get_time() / 1000000))
+        || !cJSON_AddItemToObject(params, "boot", boot)) {
+        cJSON_Delete(boot);
+    }
+#else
+    (void)params;
+#endif
 }
 
 static char *build_register_json(void) {
@@ -2581,13 +2588,19 @@ static char *build_register_json(void) {
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
     char *json = nullptr;
-    for (int size = 2048; size <= 8192 && !json; size += 512) {
-        json = (char *)malloc(size);
-        if (!json) break;
-        if (!cJSON_PrintPreallocated(root, json, size, false)) {
-            free(json);
-            json = nullptr;
+    for (;;) {
+        for (int size = 2048; size <= 8192 && !json; size += 512) {
+            json = (char *)malloc(size);
+            if (!json) break;
+            if (!cJSON_PrintPreallocated(root, json, size, false)) {
+                free(json);
+                json = nullptr;
+            }
         }
+        // boot is the one field a registration can go without: one it would
+        // push past the limit goes without it rather than not at all.
+        if (json || !cJSON_GetObjectItem(params, "boot")) break;
+        cJSON_DeleteItemFromObject(params, "boot");
     }
     cJSON_Delete(root);
     return json;
