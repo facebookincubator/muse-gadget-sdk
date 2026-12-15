@@ -184,13 +184,25 @@ static esp_err_t epd_wait_idle(void) {
 }
 
 // After a refresh starts (DRF, 0x12): BUSY going active first, then idle, so
-// the panel isn't powered down before its waveform has begun.
+// the panel isn't powered down before its waveform has begun. A BUSY that
+// never goes active is a refresh that didn't run (or a BUSY line stuck idle):
+// it fails, and the caller makes the next refresh a full one.
 static esp_err_t ssd2677_wait_refresh(void) {
     int64_t give_up = esp_timer_get_time() + EPD_BUSY_START_MS * 1000LL;
-    while (gpio_get_level(EPD_PIN_BUSY) != 0 && esp_timer_get_time() < give_up) {
+    while (gpio_get_level(EPD_PIN_BUSY) != 0) {
+        if (esp_timer_get_time() >= give_up) {
+            ESP_LOGE(TAG, "e-paper refresh: BUSY not active %d ms after DRF", EPD_BUSY_START_MS);
+            return ESP_ERR_TIMEOUT;
+        }
         vTaskDelay(1);
     }
     return epd_wait_idle();
+}
+
+// A failed SSD2677 refresh may have left the panel powered (0x04): power it off (0x02), as a
+// finished one does. Best effort: the caller reports the failure either way.
+static void ssd2677_power_off_after_failure(void) {
+    if (epd_cmd(0x02, (const uint8_t[]){0x00}, 1) == ESP_OK) (void)epd_wait_idle();
 }
 
 static void ssd1677_transpose_rows(uint8_t *dst, const uint8_t *src,
@@ -516,6 +528,7 @@ static esp_err_t ssd2677_update(const uint8_t *frame, const uint8_t *prev, bool 
     s_partial_prepared = err == ESP_OK && !full;
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "e-paper refresh failed: %s", esp_err_to_name(err));
+        ssd2677_power_off_after_failure();
         return err;
     }
     ESP_LOGI(TAG, "e-paper %s refresh in %d ms", full ? "full" : "fast",
@@ -547,6 +560,7 @@ static esp_err_t ssd2677_update_gray4(const uint8_t *frame) {
     s_partial_prepared = false;
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "e-paper gray4 refresh failed: %s", esp_err_to_name(err));
+        ssd2677_power_off_after_failure();
         return err;
     }
     return ESP_OK;
