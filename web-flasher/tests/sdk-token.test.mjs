@@ -553,9 +553,37 @@ test("the gadget's first reply stands: a later one doesn't overwrite it", async 
   }));
 });
 
-test("a refusal and an ok read together end stored: the retry was stored after a cut first command", async () => {
-  // The gadget, still booting when the first command came, refused what it caught of it, stored the retry and
-  // printed both replies at once.
+test("a refusal followed by an ok ends stored when a retry was out: the retry was stored after a cut first command", async () => {
+  // The gadget, still booting when the first command came, refused what it caught of it, then stored the
+  // retry: both replies come together, in one read or two.
+  await Promise.all([
+    ["@sdk_token error invalid\n@sdk_token ok\n"],
+    ["@sdk_token error invalid\n", "@sdk_token ok\n"],
+  ].map(async (chunks) => {
+    const encode = (text) => new TextEncoder().encode(text);
+    let replies;
+    const p = {
+      writes: [], closes: 0,
+      readable: new ReadableStream({ start(c) { replies = c; } }),
+      writable: new WritableStream({
+        write(bytes) {
+          p.writes.push(new TextDecoder().decode(bytes));
+          if (p.writes.length === 2) setTimeout(() => chunks.forEach((chunk) => replies.enqueue(encode(chunk))), 10);
+        },
+      }),
+      async open() {},
+      async setSignals() {},
+      async close() { this.closes++; },
+    };
+    const answers = [];
+    await sendSdkToken(p, token, { retryMs: 100, timeoutMs: 5000, onAnswered: (e) => answers.push(e) });
+    assert.deepEqual(answers, [null], chunks.join("|"));
+    assert.equal(p.writes.length, 2, chunks.join("|"));
+    assert.equal(p.closes, 1, chunks.join("|"));
+  }));
+});
+
+test("a refusal with a retry out that never answers is told once the retry has had its time, with no more writes", async () => {
   const encode = (text) => new TextEncoder().encode(text);
   let replies;
   const p = {
@@ -564,7 +592,7 @@ test("a refusal and an ok read together end stored: the retry was stored after a
     writable: new WritableStream({
       write(bytes) {
         p.writes.push(new TextDecoder().decode(bytes));
-        if (p.writes.length === 2) setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n@sdk_token ok\n")), 10);
+        if (p.writes.length === 2) setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n")), 10);
       },
     }),
     async open() {},
@@ -572,9 +600,14 @@ test("a refusal and an ok read together end stored: the retry was stored after a
     async close() { this.closes++; },
   };
   const answers = [];
-  await sendSdkToken(p, token, { retryMs: 100, timeoutMs: 5000, onAnswered: (e) => answers.push(e) });
-  assert.deepEqual(answers, [null]);
-  assert.equal(p.writes.length, 2);
+  const began = Date.now();
+  await assert.rejects(sendSdkToken(p, token, { retryMs: 300, timeoutMs: 20000, onAnswered: (e) => answers.push(e) }),
+    (e) => e.i18n?.key === "token.rejected");
+  const after = Date.now() - began;
+  assert.ok(after < 1000 + 300 + 300 + 500, `told after ${after} ms`);
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].i18n.key, "token.rejected");
+  assert.equal(p.writes.length, 2, "no write after the refusal");
   assert.equal(p.closes, 1);
 });
 

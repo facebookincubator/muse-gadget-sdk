@@ -96,6 +96,20 @@ export async function sendSdkToken(
     : new LocalizedError("token.storedStalled"));
   let answered;
   const answerHeard = new Promise((resolve) => { answered = resolve; });
+  // Each command the gadget reads answers once. A refusal with a later command still unanswered waits for
+  // that one, at most a retry's time: the retry may have been stored (a first command cut while it booted).
+  let writes = 0;
+  let replies = 0;
+  let refusal = null;
+  let refusalTimer;
+  const decide = (reply) => {
+    clearTimeout(refusalTimer);
+    answer = reply;
+    answerError = verdict(answer);
+    answered();
+    onAnswered(answerError);
+    if (stuck) onWriteTimeout(stuckAfterAnswer());
+  };
   let readError = null;
   let ending = false;
   let readFailed;
@@ -132,16 +146,17 @@ export async function sendSdkToken(
         const line = text.slice(0, nl).replace(/\r$/, "");
         text = text.slice(nl + 1);
         const m = line.match(/@sdk_token (ok|error \S+)/);
-        // The first reply decides, but an ok read with it wins: a retry stored after a refused first command.
-        if (m && (!answer || m[1] === "ok")) answer = m[1];
-      }
-      if (answer) {
-        // The gadget restarts after it, and anything later isn't its answer.
-        answerError = verdict(answer);
-        answered();
-        onAnswered(answerError);
-        if (stuck) onWriteTimeout(stuckAfterAnswer());
-        return;
+        if (!m) continue;
+        replies++;
+        // An ok decides (the gadget restarts after it, and anything later isn't its answer), and so does a
+        // refusal once every command sent has answered.
+        if (m[1] === "ok" || replies >= writes) {
+          decide(m[1]);
+          return;
+        }
+        refusal = m[1];
+        clearTimeout(refusalTimer);
+        refusalTimer = setTimeout(() => answer || decide(refusal), Math.max(0, Math.min(retryMs, deadline - Date.now())));
       }
     }
   })().catch((e) => {
@@ -154,11 +169,12 @@ export async function sendSdkToken(
 
   try {
     await Promise.race([sleep(1000), readFailure]);   // a gadget restarted by the port opening boots first
-    while (!answer && !readError && Date.now() < deadline) {
+    while (!answer && !refusal && !readError && Date.now() < deadline) {
       const writer = port.writable.getWriter();
       let timer;
       let write;
       try {
+        writes++;
         write = writer.write(new TextEncoder().encode(`\n>sdk_token=${token}\n`));
         const stalled = new Promise((resolve) => {
           timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
@@ -187,8 +203,9 @@ export async function sendSdkToken(
         writer.releaseLock();
       }
       const wait = Math.min(deadline, Date.now() + retryMs);
-      while (!answer && !readError && Date.now() < wait) await sleep(Math.min(100, wait - Date.now()));
+      while (!answer && !refusal && !readError && Date.now() < wait) await sleep(Math.min(100, wait - Date.now()));
     }
+    if (!answer && refusal && !readError) await Promise.race([answerHeard, readFailure]);
   } catch (e) {
     // An answer stands whatever a write does after it, and a write failing after a read failure is the same trouble.
     if (!answer && (!readError || e instanceof LocalizedError)) throw e;
@@ -197,6 +214,8 @@ export async function sendSdkToken(
     await reader.cancel().catch(() => {});
     await reading;
     reader.releaseLock();
+    clearTimeout(refusalTimer);
+    if (!answer && refusal) decide(refusal);
     await port.close().catch(() => {});
   }
 
