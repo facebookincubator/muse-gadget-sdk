@@ -105,9 +105,15 @@ static void emit(muse_hatch_ev_t type, const char *text) {
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
-void muse_hatch_console(const char *type, const char *, const char *fields, ...) {
+static int console_finals;
+static char console_final[64];   /* the last "final" line's text */
+void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
+    if (!strcmp(type, "final")) {
+        console_finals++;
+        strlcpy(console_final, text ? text : "", sizeof(console_final));
+    }
     va_list args;
     va_start(args, fields);
     if (fields) vsnprintf(console_fields, sizeof(console_fields), fields, args);
@@ -185,7 +191,8 @@ static void event(const char *kind, const char *id, const char *parent = "", con
     cJSON_AddStringToObject(payload, "message_id", id);
     if (parent[0]) cJSON_AddStringToObject(payload, "reply_to_message_id", parent);
     cJSON_AddStringToObject(payload, "text", text);
-    cJSON_AddStringToObject(payload, "display_text", text);
+    /* Message rows carry display_text; streamed events don't (delta.message_done carries a transcript). */
+    if (!strncmp(kind, "message.", 8)) cJSON_AddStringToObject(payload, "display_text", text);
     on_event(root);
     cJSON_Delete(root);
 }
@@ -787,7 +794,7 @@ static void late_rows_by_their_own_order_and_content() {
 }
 static void canonical_reply(const char *id, const char *parent, const char *text) {
     cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{
-        "display_text":"","content":"","transcript":{"messages":[
+        "content":"","transcript":{"messages":[
             {"role":"user","content":[{"type":"text","text":"Private request"}]},
             {"role":"tool","content":[{"type":"text","text":"Private tool result"}]},
             {"role":"assistant","content":[{"type":"thinking","text":"Private reasoning"},
@@ -883,9 +890,97 @@ static void canonical_reply_never_reads_another_message() {
     cJSON_Delete(line);
     assert(!s_incoming && cJSON_GetArraySize(s_pending.replies) == 0);
 }
+/* An event for the request's message `id`, with these payload fields (JSON) besides its ids. */
+static void row(const char *kind, const char *id, const char *fields) {
+    char json[1024];
+    snprintf(json, sizeof(json), R"({"type":"event","event":"%s","payload":{"message_id":"%s","reply_to_message_id":"note"%s%s}})",
+             kind, id, fields[0] ? "," : "", fields);
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+}
+static void streamed(const char *id, const char *text) {
+    event("delta.message_start", id, "note");
+    event("delta.text_append", id, "", text);
+}
+/* Its row's empty display_text empties a streamed reply on purpose: nothing of it is kept or spoken, and the caption
+ * showing it is cleared (never its content in its place). */
+static void emptied_display_text_drops_the_streamed_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    assert(captions == 1 && !strcmp(last_caption, "Draft answer"));
+    row("message.assistant", "reply", R"("display_text":"","content":"Draft answer")");
+    const msg_t &m = s_turn.msgs[0];
+    assert(m.done && !m.len && m.tts == TTS_NONE && !s_turn.texts[0] && !m.tail[0]);
+    assert(captions == 2 && !last_caption[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A final with no display_text says nothing about the text: what streamed stays, and a row with only content plays it. */
+static void final_without_display_text_falls_through() {
+    begin();
+    streamed("reply", "Streamed");
+    row("delta.message_done", "reply", "");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 8 && s_turn.msgs[0].tts == TTS_QUEUED);
+    row("message.assistant", "more", R"("content":"From content")");
+    assert(s_turn.nmsgs == 2 && s_turn.msgs[1].done && s_turn.msgs[1].len == 12 && s_turn.msgs[1].tts == TTS_QUEUED);
+}
+/* An empty transcript empties it too: the message's own entry with no reply text in it (commentary only), or "". */
+static void emptied_transcript_drops_the_streamed_reply() {
+    for (const char *transcript : {R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+                                   R"("content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
+                                   R"("transcript":"")"}) {
+        begin();
+        streamed("reply", "Draft answer");
+        row("delta.message_done", "reply", transcript);
+        assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE);
+    }
+}
+/* A typed turn's emptied reply: the console reader is told its whole text is empty, never left with what streamed. */
+static void typed_emptied_reply_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 1 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+/* A late reply held for the voice task, then emptied by its message's next row: it never plays. */
+static void emptied_row_drops_a_held_reply() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+    event("message.assistant", "late", "note", "");
+    assert(!s_incoming && !cJSON_GetArraySize(s_pending.replies));
+}
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+/* An emptied reply never becomes the one read back: the last answer stays. */
+static void emptied_reply_is_not_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("first", "Earlier answer");
+    begin();
+    streamed("draft", "Draft answer");
+    row("message.assistant", "draft", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "Earlier answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+#endif
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
+    case 49: emptied_display_text_drops_the_streamed_reply(); break;
+    case 50: final_without_display_text_falls_through(); break;
+    case 51: emptied_transcript_drops_the_streamed_reply(); break;
+    case 52: typed_emptied_reply_tells_the_reader(); break;
+    case 53: emptied_row_drops_a_held_reply(); break;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    case 54: emptied_reply_is_not_reviewed(); break;
+#endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
     case 37: canonical_reply_during_notice(); break;
@@ -1256,8 +1351,26 @@ int main(int argc, char **argv) {
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)
 
+    def test_an_emptied_display_text_drops_the_streamed_reply(self):
+        self.run_case(49)
+
+    def test_a_final_without_display_text_falls_through(self):
+        self.run_case(50)
+
+    def test_an_emptied_transcript_drops_the_streamed_reply(self):
+        self.run_case(51)
+
+    def test_a_typed_emptied_reply_tells_the_console_reader(self):
+        self.run_case(52)
+
+    def test_an_emptied_row_drops_a_held_late_reply(self):
+        self.run_case(53)
+
+    def test_an_emptied_reply_is_not_reviewed(self):
+        self.run_case(54, watcher=True)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

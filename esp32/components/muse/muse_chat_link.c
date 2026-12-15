@@ -78,6 +78,7 @@ typedef struct {
 typedef struct {
     char type[16];
     bool ready;         /* display_text_ready */
+    bool emptied;       /* an empty display_text: its public view emptied on purpose */
     uint64_t seq;
     char event[24];
     char msg[80];
@@ -323,6 +324,7 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
             unsigned rank = !strcmp(key, "display_text") ? 3 : !strcmp(key, "content") ? 2 : 1;
             ok = string && rank >= text_rank ? read_field(s, r->text, sizeof(r->text)) : skip_value(s);
             if (string && rank > text_rank) text_rank = rank;
+            if (ok && string && rank == 3) r->emptied = !r->text[0];
         } else {
             ok = skip_value(s);
         }
@@ -398,10 +400,23 @@ static void subscription_event(void)
     }
     if (!done && !s_row.ready) return;
     if (!strcmp(s_row.msg, s_delta.msg)) {
+        /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
+        if (s_row.emptied) s_delta.text[0] = '\0';
         if (!s_row.text[0]) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
         if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
     }
-    if (!related(&s_row) || !s_row.text[0]) return;
+    if (!related(&s_row)) return;
+    if (!s_row.text[0]) {
+        /* Nothing to show. An emptied row replaces a final of its message still waiting, whose text is gone too. */
+        for (unsigned i = 0; s_row.emptied && !user && i < s_pending_count; i++) {
+            if (!strcmp(s_pending[i].msg, s_row.msg)) {
+                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+                s_pending_count--;
+                break;
+            }
+        }
+        return;
+    }
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
     /* Coalesce the done event and persisted full message, including before ACK. */

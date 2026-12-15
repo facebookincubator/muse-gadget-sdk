@@ -369,6 +369,23 @@ static void text_modality(void) {
     assert(muse_note_head(body,sizeof(body),"")==0 && muse_note_head(body,sizeof(body),NULL)==0);
     assert(muse_note_head(body,sizeof(body),"\"\\\n")==0);
 }
+/* A row with an empty display_text empties its message on purpose: nothing of what streamed shows, whether its done
+ * event is still waiting or comes after the row. A later message still does. */
+static void emptied_row_shows_nothing_streamed(void) {
+    begin(); release(); note_ack();
+    delta("message_start","reply","note","");
+    delta("text_append","reply","","Draft answer");
+    delta("message_done","reply","","");
+    final("reply","note","");
+    pump(); assert(!s_pending_count && !s_turn.replied);
+    muse_hatch_turn_cancel(); begin(); release(); note_ack();
+    delta("message_start","reply","note","");
+    delta("text_append","reply","","Draft answer");
+    final("reply","note","");
+    delta("message_done","reply","","");
+    pump(); assert(!s_pending_count && !s_turn.replied);
+    final("next","note","Real answer"); assert_replied("Real answer");
+}
 int main(int argc,char **argv) {
     assert(argc==2); muse_hatch_start();
     switch(atoi(argv[1])) {
@@ -383,6 +400,7 @@ int main(int argc,char **argv) {
     case 8: rejected_deltas(); break;
     case 9: rejected_before_ack(); break;
     case 10: bounded_rejections(); break;
+    case 11: emptied_row_shows_nothing_streamed(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -441,3 +459,6 @@ int main(int argc,char **argv) {
 
     def test_rejection_capacity_preserves_correlation_and_resets(self):
         self.run_case(10)
+
+    def test_an_emptied_row_shows_nothing_of_what_streamed(self):
+        self.run_case(11)

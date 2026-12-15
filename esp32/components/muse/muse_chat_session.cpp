@@ -2085,11 +2085,48 @@ static void show_ui_reply_page(void)
 }
 #endif
 
+/* Message i's public view was emptied on purpose: nothing of what streamed is
+ * kept to be shown, spoken or stored, and a caption showing it goes. */
+static void forget_reply_text(int i)
+{
+    msg_t &m = s_turn.msgs[i];
+    m.len = 0;
+    m.tail[0] = '\0';
+    m.marker_prefix = 0;
+    m.inside_marker = m.closing_bracket = false;
+    if (s_turn.texts) {
+        s_turn.texts[i * TEXT_MAX] = '\0';
+    }
+    if (!s_reply_shown[0]) {
+        return;
+    }
+    s_reply_shown[0] = '\0';
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    if (s_turn.ui_text) {
+        muse_state_set_caption("%s", "");
+        show_ui_reply_page();   /* another message's page, if one has text */
+        return;
+    }
+#endif
+    for (int j = 0; j < s_turn.nmsgs; j++) {
+        if (s_turn.msgs[j].len) {
+            show_reply_start(s_turn.msgs[j]);   /* the next one's opening in its place */
+            return;
+        }
+    }
+    emit(MUSE_HATCH_EV_REPLY, "");
+}
+
 static void message_done(int i, const char *final_text)
 {
     msg_t &m = s_turn.msgs[i];
     if (m.done) {
         return;
+    }
+    bool emptied = final_text && !final_text[0];
+    if (emptied && (m.len || m.marker_prefix || m.inside_marker)) {
+        ESP_LOGI(TAG, "message %s emptied by its final row: dropping %u streamed chars", m.id, (unsigned)m.len);
+        forget_reply_text(i);
     }
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
@@ -2139,6 +2176,9 @@ static void message_done(int i, const char *final_text)
         if (final_text && final_text[0] && strlen(final_text) != n) {
             n = strlen(final_text);
             muse_hatch_console("final", final_text, "\"msg\":%d", i);
+        } else if (emptied && n) {
+            n = 0;
+            muse_hatch_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
         }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text && m.len && m.tts == TTS_NONE) {
@@ -2213,6 +2253,23 @@ static bool pending_held(const char *id)
     return false;
 }
 
+/* Lets go of a held row; with none left, nothing is waiting to play. */
+static void pending_drop(const char *id)
+{
+    int i = 0;
+    cJSON *row;
+    cJSON_ArrayForEach(row, s_pending.replies) {
+        if (!strcmp(id, msg_id(row, nullptr) ?: "")) {
+            cJSON_DeleteItemFromArray(s_pending.replies, i);
+            break;
+        }
+        i++;
+    }
+    if (!cJSON_GetArraySize(s_pending.replies)) {
+        s_incoming = false;
+    }
+}
+
 /* A transcript block that is reply text: not commentary, which isn't shown. */
 static bool reply_block(cJSON *block)
 {
@@ -2247,16 +2304,21 @@ static cJSON *reply_row(cJSON *rows, const char *id)
     return ids ? nullptr : last;
 }
 
-/* A finished message's text. Canonical rows can carry only a transcript;
- * collect one assistant message's text into a bounded buffer; release it with free(). */
+/* A finished message's text, or nullptr when the row doesn't say. An empty
+ * display_text or transcript is its public view emptied on purpose (commentary,
+ * a retraction, a reduced answer): "", never other text in its place. Without
+ * display_text, content, then the transcript: canonical rows can carry only a
+ * transcript; collect one assistant message's text into a bounded buffer; release it with free(). */
 static const char *reply_text(cJSON *payload, const char *id, char **owned)
 {
     *owned = nullptr;
-    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
+    cJSON *display = cJSON_GetObjectItem(payload, "display_text");
+    if (cJSON_IsString(display)) return display->valuestring;
+    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
     if (text && text[0]) return text;
-    text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (text && text[0]) return text;
-    cJSON *rows = cJSON_GetObjectItem(cJSON_GetObjectItem(payload, "transcript"), "messages");
+    cJSON *transcript = cJSON_GetObjectItem(payload, "transcript");
+    if (cJSON_IsString(transcript)) return transcript->valuestring;
+    cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
     if (!row) return nullptr;
     cJSON *block;
@@ -2280,7 +2342,7 @@ static const char *reply_text(cJSON *payload, const char *id, char **owned)
         (*owned)[used] = '\0';
         if (n < strlen(text) || used == TEXT_MAX - 1) return *owned;
     }
-    return *owned;
+    return *owned ? *owned : "";   /* its message, with no reply text in it */
 }
 
 /* With no turn running: Muse's status, and the reply of a request still waiting on it. */
@@ -2307,14 +2369,17 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
     }
     const char *id = msg_id(payload, line);
     /* An id too long for a turn's message couldn't be played as itself. */
-    if (!ours || !id || strlen(id) >= sizeof(msg_t::id) || pending_played(id) || pending_held(id) ||
-        cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS ||
+    if (!ours || !id || strlen(id) >= sizeof(msg_t::id) || pending_played(id) ||
         cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"))) {
         return;
     }
     char *owned;
     const char *text = reply_text(payload, id, &owned);
-    if (!text || !text[0]) {
+    bool held = pending_held(id);
+    if (held && text && !text[0]) {
+        pending_drop(id);   /* emptied since it was held (rows are updated by id): it never plays */
+    }
+    if (held || !text || !text[0] || cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS) {
         free(owned);
         return;
     }
