@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import threading
 import time
 
@@ -227,6 +228,26 @@ def test_setup_network_waits_at_most_its_bound_for_the_first_probe():
             assert time.monotonic() < deadline, "the first probe's answer never arrived"
             time.sleep(0.01)
     finally:
+        net.stop()
+
+
+def test_setup_network_live_check_returns_its_own_answer():
+    # The link just came back while a background probe that saw it down is
+    # still storing its answer: the live check reports what it saw itself.
+    def probe():
+        return threading.current_thread().name != "network-probe"
+
+    net = pair_module._SystemNetwork(probe, refresh_s=0)  # the probe thread stores offline back to back
+    net.start(5)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            for _ in range(1000):
+                assert net.is_online() is True, "is_online() returned the probe thread's answer"
+    finally:
+        sys.setswitchinterval(interval)
         net.stop()
 
 

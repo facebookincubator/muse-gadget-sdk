@@ -89,8 +89,9 @@ class _SystemNetwork:
             self._online = self._probe()
 
     def is_online(self) -> bool:
-        self._online = self._probe()
-        return self._online
+        online = self._probe()   # this probe's own answer: the probe thread writes _online too
+        self._online = online
+        return online
 
     def cached_online(self) -> bool:
         return self._online
