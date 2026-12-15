@@ -198,12 +198,11 @@ def _acknowledged_message_ids(response: dict) -> set[str]:
 _CANONICAL_ROW_PREFIX = "assistant-msg-"   # how Muse's canonical transcript rows name the message they hold
 
 
-def _row_message_id(message: dict) -> Optional[str]:
-    """The message a transcript row holds: its id, without the canonical rows' prefix."""
-    row_id = message.get("id")
-    if not isinstance(row_id, str) or not row_id:
+def _bare_message_id(message_id) -> Optional[str]:
+    """A message id without the canonical rows' prefix, which an event's own id may carry too; None if it isn't one."""
+    if not isinstance(message_id, str) or not message_id:
         return None
-    return row_id[len(_CANONICAL_ROW_PREFIX):] if row_id.startswith(_CANONICAL_ROW_PREFIX) else row_id
+    return message_id[len(_CANONICAL_ROW_PREFIX):] if message_id.startswith(_CANONICAL_ROW_PREFIX) else message_id
 
 
 def _reply_texts(content) -> list:
@@ -231,7 +230,9 @@ def transcript_text(value, message_id: Optional[str] = None) -> str:
     assistants = [message for message in messages
                   if isinstance(message, dict) and message.get("role") == "assistant"]
     if message_id is not None:
-        own = [message for message in assistants if _row_message_id(message) == message_id]
+        wanted = _bare_message_id(message_id)
+        own = [message for message in assistants
+               if wanted is not None and _bare_message_id(message.get("id")) == wanted]
         return "\n".join(_reply_texts(own[-1].get("content"))) if own else ""
     replies = [texts for texts in (_reply_texts(message.get("content")) for message in assistants) if texts]
     return "\n".join(replies[-1]) if replies else ""

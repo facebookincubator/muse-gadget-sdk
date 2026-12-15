@@ -250,6 +250,29 @@ def test_a_transcript_only_reply_reads_its_canonical_row():
         Reply("r1", "Current answer", "", done=True, bound=True)]
 
 
+def test_a_transcript_only_reply_named_by_its_canonical_id_reads_its_row():
+    # An event can name its message only by `id`, which then carries the canonical prefix too.
+    transcript = {"messages": [
+        {"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Current answer"}]},
+    ]}
+    turn = shared_turn()
+    assert turn.feed(event("delta.message_done", parent="u1", id="assistant-msg-r1", transcript=transcript)) == [
+        Reply("assistant-msg-r1", "Current answer", "", done=True, bound=True)]
+
+
+def test_a_transcript_reply_never_reads_another_messages_text():
+    # Its own row holds only commentary: what streamed stays, never the other row's text.
+    transcript = {"messages": [
+        {"id": "assistant-msg-r0", "role": "assistant", "content": [{"type": "text", "text": "Prior answer"}]},
+        {"id": "assistant-msg-r1", "role": "assistant", "content": [
+            {"type": "text", "recipient": "commentary", "text": "A hidden aside"}]},
+    ]}
+    turn = shared_turn()
+    turn.feed(event("delta.text_append", "r1", parent="u1", text="Streamed"))
+    assert turn.feed(event("delta.message_done", "r1", parent="u1", transcript=transcript)) == [
+        Reply("r1", "Streamed", "Streamed", done=True, bound=True)]
+
+
 def test_a_transcript_reply_leaves_commentary_out():
     transcript = {"messages": [{"id": "r1", "role": "assistant", "content": [
         {"type": "text", "recipient": "Commentary", "text": "A hidden aside"},
