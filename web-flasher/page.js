@@ -95,11 +95,43 @@ const showStatus = (el, text, kind = "") => {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A board list or build commit that hasn't come in by then fails like a missing one.
+const STARTUP_WAIT_MS = 20000;
+const errorText = (e) => e?.message || e?.name || String(e);
+
+// build.json only names the footer's commit, so startup doesn't wait for it.
+let buildState = "loading";   // then "loaded" or "unknown"
+const showUnknownBuild = () => {
+  if (buildState === "unknown") $("commit").textContent = t("footer.built.unknown");
+};
+redraws.push(showUnknownBuild);
+const loadBuild = async () => {
+  const r = await fetch("build.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const commit = (await r.json())?.commit;
+  if (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/i.test(commit)) throw new Error("no commit id");
+  return commit;
+};
+loadBuild().then(
+  (commit) => {
+    buildState = "loaded";
+    log.add("page", `built from ${commit}`);
+    const link = $("commit");
+    link.href += `/commit/${commit}`;
+    link.textContent = commit.slice(0, 7);
+  },
+  (e) => {
+    buildState = "unknown";
+    log.add("page", `built from an unknown commit (build.json: ${errorText(e)})`);
+    showUnknownBuild();
+  },
+);
+
 // Without a board list the page can't install, but the token step, Check
 // version and Device settings still run: with no port filter and no
 // board-specific write pacing.
 const loadBoards = async () => {
-  const r = await fetch("boards.json", { cache: "no-cache" });
+  const r = await fetch("boards.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const list = await r.json();
   const named = (value) => typeof value === "string" && value !== "";
@@ -108,14 +140,10 @@ const loadBoards = async () => {
   }
   return list;
 };
-const [boards, build] = await Promise.all([
-  loadBoards().catch((e) => {
-    log.add("page", `boards.json failed to load (${e.message})`);
-    return [];
-  }),
-  fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
-]);
-log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
+const boards = await loadBoards().catch((e) => {
+  log.add("page", `boards.json failed to load (${errorText(e)})`);
+  return [];
+});
 for (const { board, name } of boards) {
   select.add(new Option(name, board));
 }
@@ -173,8 +201,8 @@ const update = async () => {
 };
 // A board's note is "note.<board>" in i18n.js, if it has one.
 const showBoardNote = () => {
-  const key = `note.${board?.board}`;
-  renderRich($("board-note"), board && hasString(key) ? t(key) : "");
+  const key = board ? `note.${board.board}` : null;
+  renderRich($("board-note"), key && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
 const selectBoard = async () => {
@@ -746,6 +774,7 @@ $("check-version").addEventListener("click", async () => {
 });
 
 $("save-log").addEventListener("click", () => {
+  if (buildState === "loading") log.add("page", "build.json still loading, so the commit isn't known yet");
   log.add("page", "log saved");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([log.text()], { type: "text/plain" }));
@@ -957,9 +986,3 @@ window.addEventListener("pagehide", () => settings?.close().catch(() => {}));
 redraws.push(renderSettings);
 renderControls = renderSettings;
 renderSettings();
-
-if (build?.commit) {
-  const link = $("commit");
-  link.href += `/commit/${build.commit}`;
-  link.textContent = build.commit.slice(0, 7);
-}
