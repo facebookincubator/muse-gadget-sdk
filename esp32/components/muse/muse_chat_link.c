@@ -84,7 +84,8 @@ typedef struct {
     char event[24];
     char msg[80];
     char reply_to[80];
-    char after[80];     /* a reply naming no request: the user row it followed (its stream's, at its start) */
+    char chat[40];      /* the chat it names (session_id) */
+    char after[80], after_chat[40];   /* a reply naming no request: the user row it followed (its stream's, at its start) */
     char text[TEXT_MAX];
 } row_t;
 
@@ -140,7 +141,9 @@ static void id_remove(char (*ids)[80], const char *id)
  * it took when it started, so a newer user row can come first: each of the three keeps its own. */
 static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
-static char s_user_row[80]; /* the newest user row's message: a reply naming no request after it may be its answer */
+/* The newest user row on our chat (any, before the ACK names it) and its chat: a reply naming no request after
+ * another message's row there may be its answer. */
+static char s_user_row[80], s_user_row_chat[40], s_note_chat[40];
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 
@@ -354,6 +357,8 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
         } else if (!strcmp(key, "message_id") || (!have_id && !strcmp(key, "id"))) {
             ok = read_field(s, r->msg, sizeof(r->msg));
             have_id |= string && !strcmp(key, "message_id");
+        } else if (!strcmp(key, "session_id")) {
+            ok = read_field(s, r->chat, sizeof(r->chat));
         } else if (!strcmp(key, "reply_to_message_id") || (!have_parent && !strcmp(key, "parent_message_id"))) {
             ok = read_field(s, r->reply_to, sizeof(r->reply_to));
             have_parent |= string && !strcmp(key, "reply_to_message_id");
@@ -388,6 +393,12 @@ static bool ours(const char *msg)
     return !strcmp(msg, s_note_id) || !strcmp(msg, s_parent_id);
 }
 
+/* Once the ACK names the note: chat names another chat than ours. */
+static bool elsewhere(const char *chat)
+{
+    return s_note_id[0] && chat[0] && s_note_chat[0] && strcmp(chat, s_note_chat);
+}
+
 static bool related(const row_t *row)
 {
     if (!strcmp(row->event, "message.user")) {
@@ -396,7 +407,10 @@ static bool related(const row_t *row)
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
-        if (row->after[0] && !ours(row->after)) return false;   /* after another message's row: maybe its answer */
+        if (row->after[0] && !ours(row->after) && !elsewhere(row->after_chat)) {
+            muse_chat_reject(&s_rejected, row->msg);   /* after another message's row: maybe its answer, all of it */
+            return false;
+        }
         /* After overflow, parentless events must match a correlated delta. */
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
@@ -431,11 +445,18 @@ static void subscription_event(void)
     bool done = !strcmp(s_row.event, "delta.message_done");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (user) {
-        strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+        if (!elsewhere(s_row.chat)) {   /* another chat's row isn't the newest on ours */
+            strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+            strlcpy(s_user_row_chat, s_row.chat, sizeof(s_user_row_chat));
+        }
     } else {
-        /* Judged against the ACK when it comes: a stream by the user row before its start. */
+        /* A piece naming its own message names no request. A stream's pieces carry its start's request, and
+         * one naming none is judged (against the ACK, when it comes) by the user row before its start. */
+        if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = 0;
         bool streaming = !strcmp(s_row.msg, s_delta.msg);
+        if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
         strlcpy(s_row.after, streaming ? s_delta.after : s_user_row, sizeof(s_row.after));
+        strlcpy(s_row.after_chat, streaming ? s_delta.after_chat : s_user_row_chat, sizeof(s_row.after_chat));
     }
     if (!related(&s_row)) return;
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
@@ -444,6 +465,7 @@ static void subscription_event(void)
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
             strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
+            strlcpy(s_delta.after_chat, s_row.after_chat, sizeof(s_delta.after_chat));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
         if (append && !s_delta.emptied) {   /* not after its row emptied it */
@@ -574,7 +596,7 @@ static void rx_clear(rx_t *rx)
         s_pending_count = 0;
         s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
-        s_user_row[0] = 0;
+        s_user_row[0] = s_user_row_chat[0] = s_note_chat[0] = 0;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
@@ -710,6 +732,9 @@ static void on_ack(void)
     strlcpy(s_turn.note_id, id ? id : "", sizeof(s_turn.note_id));
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_IsObject(result) ? result : root, "reply_to_message_id"));
     strlcpy(s_turn.parent_id, parent ? parent : "", sizeof(s_turn.parent_id));
+    const char *chat = cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_IsObject(result) ? result : root, "session_id"));
+    char note_chat[sizeof(s_note_chat)];
+    strlcpy(note_chat, chat ? chat : "", sizeof(note_chat));
     cJSON_Delete(root);
     if (!s_turn.note_id[0]) {
         ESP_LOGW(TAG, "chat/stream ack without a message id");
@@ -717,6 +742,7 @@ static void on_ack(void)
         return;
     }
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    strlcpy(s_note_chat, note_chat, sizeof(s_note_chat));
     strlcpy(s_note_id, s_turn.note_id, sizeof(s_note_id));
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
     unsigned kept = 0;
