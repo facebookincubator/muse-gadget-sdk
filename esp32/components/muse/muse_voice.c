@@ -601,14 +601,6 @@ static bool keep_call(const muse_input_event_t *ev)
     s_call_kept = true;
     return true;
 }
-#define call_kept() s_call_kept
-#else
-static inline bool keep_call(const muse_input_event_t *ev)
-{
-    (void)ev;
-    return false;
-}
-#define call_kept() false
 #endif
 
 /* Consume through the requested edge, leaving later edges for the next
@@ -627,9 +619,11 @@ static bool got_event(muse_ptt_t type)
     muse_input_event_t ev;
     while (xQueueReceive(s_queue, &ev, 0) == pdTRUE) {
         muse_state_poke();
+#if CONFIG_MUSE_REALTIME_VOICE
         if (keep_call(&ev)) {
             continue;
         }
+#endif
         NOTE_REAL_EDGE(ev);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
         if (live_real_edge(&ev) && ev.type == MUSE_PTT_DOWN && type == MUSE_PTT_UP && s_press_synthetic) {
@@ -765,9 +759,11 @@ static int release_vs(int64_t until)
         }
         xQueueReceive(s_queue, &ev, 0);
         muse_state_poke();
+#if CONFIG_MUSE_REALTIME_VOICE
         if (keep_call(&ev)) {
             continue;
         }
+#endif
         NOTE_REAL_EDGE(ev);
         muse_input_clear_call_pending(ev.mark);   /* a press dropped here starts nothing */
     }
@@ -1216,7 +1212,8 @@ static bool hatch_reply(bool *delivered, const char *opening)
             muse_wakeword_set_playback(false);
             return true;
         }
-        if (call_kept()) {   /* a call asked for: the reply stops for it, and no note follows */
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (s_call_kept) {   /* a call asked for: the reply stops for it, and no note follows */
             ESP_LOGI(TAG, "reply interrupted by a call");
             atomic_store(&s_reply_waiting, false);
             muse_hatch_turn_cancel();
@@ -1225,6 +1222,7 @@ static bool hatch_reply(bool *delivered, const char *opening)
             muse_wakeword_set_playback(false);
             return false;
         }
+#endif
         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
         if (n) {
             atomic_store(&s_reply_waiting, false);
@@ -1305,9 +1303,11 @@ static bool hatch_reply(bool *delivered, const char *opening)
                 muse_state_set_level(0);
                 return true;
             }
-            if (call_kept()) {
+#if CONFIG_MUSE_REALTIME_VOICE
+            if (s_call_kept) {
                 break;   /* a call asked for: it goes now */
             }
+#endif
             vTaskDelay(pdMS_TO_TICKS(REPLY_COMPLETE_POLL_MS));
         }
     }
@@ -1403,9 +1403,11 @@ static void set_resting(bool rest)
                 xQueueSendToFront(s_queue, &ev, 0);
                 break;
             }
+#if CONFIG_MUSE_REALTIME_VOICE
             if (keep_call(&ev)) {
                 continue;
             }
+#endif
             muse_input_clear_call_pending(ev.mark);   /* this press won't start a call */
         }
     } else {
@@ -1449,9 +1451,11 @@ static toggle_t toggle_gate(bool barge_in)
         if (xQueueReceive(s_queue, &ev, 0) == pdTRUE) {
             muse_state_poke();
             muse_input_clear_call_pending(ev.mark);
+#if CONFIG_MUSE_REALTIME_VOICE
             if (keep_call(&ev)) {
                 continue;
             }
+#endif
             if (ev_synthetic(&ev)) {
                 if (ev.type == MUSE_PTT_DOWN) muse_wakeword_turn_ended();   /* never shapes a button note */
                 continue;
@@ -1538,10 +1542,14 @@ static bool ptt_held_on_waking(void)
             }
             s_pre_fill = 0;
             muse_mic_ring_set(false);
+#if CONFIG_MUSE_REALTIME_VOICE
             if (ev.type != MUSE_PTT_DOWN) {
                 xQueueReceive(s_queue, &ev, 0);
-                keep_call(&ev);
+                keep_call(&ev);   /* a call asked for is kept */
             }
+#else
+            if (ev.type != MUSE_PTT_DOWN) xQueueReceive(s_queue, &ev, 0);
+#endif
             return false;
         }
         if (esp_timer_get_time() >= until) return true;   /* held: the caller takes over the ring */
@@ -1565,17 +1573,21 @@ static void drop_rec(void)
 static bool press_waiting(void)
 {
     muse_input_event_t ev;
-    if (call_kept()) {
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (s_call_kept) {
         return true;
     }
+#endif
     while (xQueuePeek(s_queue, &ev, 0) == pdTRUE) {
         if (ev.type == MUSE_PTT_DOWN) {
             return true;
         }
         xQueueReceive(s_queue, &ev, 0);
+#if CONFIG_MUSE_REALTIME_VOICE
         if (keep_call(&ev)) {
             return true;
         }
+#endif
     }
     return false;
 }
@@ -2528,9 +2540,11 @@ static bool postroll_cut_by_press(void)
             xQueueSendToFront(s_queue, &ev, 0);
             return true;
         }
+#if CONFIG_MUSE_REALTIME_VOICE
         if (keep_call(&ev)) {
             return true;   /* a call asked for: kept for the main loop, which starts it once this turn ends */
         }
+#endif
         muse_input_clear_call_pending(ev.mark);
     }
     return false;
@@ -2840,7 +2854,11 @@ static void voice_task(void *arg)
             }
             /* A press goes first (a waking one too: it may only wake Muse). */
             muse_input_event_t next;
-            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !call_kept() && muse_hatch_incoming()) {
+#if CONFIG_MUSE_REALTIME_VOICE
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !s_call_kept && muse_hatch_incoming()) {
+#else
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && muse_hatch_incoming()) {
+#endif
                 /* Muse took long and has the answer now (#268): light the screen, say it. */
                 bool delivered;
                 muse_state_set_asleep(false);
