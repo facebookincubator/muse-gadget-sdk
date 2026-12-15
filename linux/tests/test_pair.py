@@ -242,15 +242,16 @@ class DBusException(Exception):
 
 
 class FakeAdapter:
-    """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE."""
+    """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE, and
+    ``slots`` how many advertisements it has room for (SupportedInstances)."""
 
-    def __init__(self, powered_error=None, powered=False, le=True):
-        self.powered_error, self.powered, self.le, self.alias = powered_error, powered, le, None
+    def __init__(self, powered_error=None, powered=False, le=True, slots=4):
+        self.powered_error, self.powered, self.le, self.slots, self.alias = powered_error, powered, le, slots, None
 
     def interfaces(self):
         ifaces = {"org.bluez.Adapter1": {"Powered": self.powered}, "org.bluez.GattManager1": {}}
         if self.le:
-            ifaces["org.bluez.LEAdvertisingManager1"] = {}
+            ifaces["org.bluez.LEAdvertisingManager1"] = {"SupportedInstances": self.slots}
         return ifaces
 
     def Get(self, interface, key):
@@ -367,19 +368,21 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
     assert output.err.endswith("Setup window closed without pairing.\n")
 
 
-@pytest.mark.parametrize("first", [
-    FakeAdapter("org.bluez.Error.Blocked"),   # an onboard radio soft-blocked, a USB one working
-    FakeAdapter(le=False),                    # a radio that can't advertise LE
-    FakeAdapter(),                            # off, while the other is already on
-], ids=["first blocked", "first not LE", "second already on"])
-def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first):
-    usable = FakeAdapter(powered=first.le and not first.powered_error)
+@pytest.mark.parametrize("first, second, used", [
+    (FakeAdapter("org.bluez.Error.Blocked"), FakeAdapter(), 1),   # an onboard radio soft-blocked, a USB one working
+    (FakeAdapter(le=False), FakeAdapter(), 1),                    # a radio that can't advertise LE
+    (FakeAdapter(), FakeAdapter(powered=True), 1),                # off, while the other is already on
+    (FakeAdapter(), FakeAdapter(powered=True, slots=0), 0),       # on, but its advertising slots are all taken
+], ids=["first blocked", "first not LE", "second already on", "second on but full"])
+def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first, second, used):
     code, bus = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1 if first.powered_error else 0, 0)],
-                                adapters={"/org/bluez/hci0": first, "/org/bluez/hci1": usable})
+                                adapters={"/org/bluez/hci0": first, "/org/bluez/hci1": second})
 
     assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
-    assert usable.powered and usable.alias and not first.alias
-    assert not first.powered
+    chosen, other = (first, second) if used == 0 else (second, first)
+    assert chosen.powered and chosen.alias and not other.alias
+    if used == 1:
+        assert not first.powered
 
 
 def test_ctrl_c_while_bluetooth_starts_closes_setup_quietly(state, monkeypatch, capsys):

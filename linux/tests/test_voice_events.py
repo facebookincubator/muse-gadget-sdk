@@ -1426,7 +1426,58 @@ def test_a_device_that_stops_pulling_still_lets_an_idle_call_end(monkeypatch):
     # Idle once it has taken nothing for as long as its room takes to play, plus a frame, and
     # the idle timeout after that (the watchdog looks every 0.1 s).
     assert reason == "idle_timeout" and queued == 2 * voice.FRAME_BYTES
-    assert waited <= 8 * voice.FRAME_SECONDS + voice.FRAME_SECONDS + 0.15 + 0.1 + 1e-6
+    stalled = 8 * voice.FRAME_SECONDS + voice.FRAME_SECONDS
+    assert stalled + 0.15 - 1e-6 <= waited <= stalled + 0.15 + 0.1 + 1e-6
+
+
+def test_a_short_idle_timeout_waits_for_a_slow_device_while_playback_is_late(monkeypatch):
+    # The device takes a frame every 100 ms (slower than it plays), and playback doesn't look
+    # again after writing the reply's tail: the watchdog sees for itself that it still plays.
+    output = DeviceOutput([1000.0], 0.1, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]
+        call.ready.set()
+        call._queue_pcm(TONE * 8, "r1")
+        player = asyncio.create_task(call._play())
+        while len(output.writes) < 8:
+            await asyncio.sleep(0)
+        player.cancel()
+        await asyncio.gather(player, return_exceptions=True)
+        await asyncio.wait_for(call._watchdog(), 20)
+        return call.reason, output.queued
+
+    assert asyncio.run(scenario()) == ("idle_timeout", 0)
+
+
+def test_an_interrupted_reply_counts_as_activity_until_the_interruption(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]
+        call.ready.set()
+        call._queue_pcm(TONE * 8, "r1")
+        player = asyncio.create_task(call._play())
+        watchdog = asyncio.create_task(call._watchdog())
+        try:
+            while len(output.writes) < 8:   # written at once; it plays for 0.32 s
+                await asyncio.sleep(0)
+            await voice.asyncio.sleep(output.writes[0] + 0.25 - output.clock[0])
+            assert not watchdog.done()
+            call._flush()   # a barge-in's flush
+            flushed = output.clock[0]
+            await asyncio.wait_for(watchdog, 20)
+            return call.reason, output.clock[0] - flushed
+        finally:
+            player.cancel()
+            await asyncio.gather(player, return_exceptions=True)
+
+    reason, after = asyncio.run(scenario())
+    assert reason == "idle_timeout" and after >= 0.15 - 1e-6
 
 
 class StoppingDevice(DeviceOutput):

@@ -93,11 +93,16 @@ def bluetooth_block(adapter: str | None = None) -> str | None:
 
 
 def _le_adapters(bus: dbus.SystemBus) -> list[str]:
-    """BlueZ's adapters that can serve setup (GATT and LE advertising), the ones already on first."""
+    """BlueZ's adapters that can serve setup (GATT and LE advertising): those with an advertising slot free
+    (SupportedInstances, what BlueZ has left) first, and of those the ones already on first."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
-    found = [(str(path), bool(ifaces[ADAPTER_IFACE].get("Powered", False))) for path, ifaces in objects.items()
-             if ADAPTER_IFACE in ifaces and GATT_MANAGER_IFACE in ifaces and LE_ADV_MANAGER_IFACE in ifaces]
-    return [path for path, powered in sorted(found, key=lambda item: not item[1])]
+    found = []
+    for path, ifaces in objects.items():
+        if ADAPTER_IFACE in ifaces and GATT_MANAGER_IFACE in ifaces and LE_ADV_MANAGER_IFACE in ifaces:
+            slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances")
+            full = slots is not None and int(slots) <= 0
+            found.append((str(path), full, not bool(ifaces[ADAPTER_IFACE].get("Powered", False))))
+    return [path for path, *_ in sorted(found, key=lambda item: item[1:])]
 
 
 class Advertisement(dbus.service.Object):

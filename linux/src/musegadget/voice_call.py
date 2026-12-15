@@ -829,6 +829,10 @@ class VoiceCall:
 
     def _flush(self) -> None:
         queued = [response_id for _, _, response_id in self._playback]
+        # What played up to now stays activity for the idle timeout; what's discarded doesn't.
+        now = time.monotonic()
+        self._activity = max(self._activity,
+                             now if self._audible_queued else min(now, self._playing_until - SETTLE_SECONDS))
         self._clear_waiting()
         self._playback.clear()
         self._playback_bytes = 0
@@ -1073,6 +1077,8 @@ class VoiceCall:
                 return
             if not self.ready.is_set() and now >= self._ready_deadline:
                 raise asyncio.TimeoutError("voice readiness timed out")
+            # What the output holds now, not when playback last looked: it may be late.
+            self._observe_audible()
             if (self.ready.is_set() and not self._active_turns
                     and now - self._last_activity(now) >= self.idle_timeout):
                 self.reason = "idle_timeout"
