@@ -139,6 +139,7 @@ static bool s_configured = true, s_reachable = true;
 static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
 static bool s_quit_on_connect;     /* another task quits while the session connects... */
 static bool s_quit_on_save;        /* ...or while the platform saves a call's record... */
+static bool s_end_on_save;         /* the voice task hangs up while the platform saves a call's record */
 static int s_quit_result = -1;     /* ...and quit(0) answered this */
 
 bool muse_hatch_ready(void)
@@ -264,6 +265,10 @@ bool muse_voice_call_save(const char *rec)
     if (rec && s_quit_on_save) {
         s_quit_on_save = false;
         s_quit_result = muse_voice_call_quit(0);
+    }
+    if (rec && s_end_on_save) {
+        s_end_on_save = false;
+        muse_voice_call_end();
     }
     s_saved = rec ? rec : "";
     const char *path = getenv("MUSE_VC_SAVED");
@@ -534,7 +539,7 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
-    s_end_on_connect = s_quit_on_connect = s_quit_on_save = false;
+    s_end_on_connect = s_quit_on_connect = s_quit_on_save = s_end_on_save = false;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -2590,6 +2595,27 @@ static void device_barge_in(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* A device barge-in whose cancel can't be sent still flushes what's queued before the connection goes. */
+static void device_barge_in_send_fails(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    for (int i = 0; i < 20; i++) {
+        line(id, cavd_id(9000, "pa"));
+    }
+    s_send_fails = true;
+    muse_voice_call_barge_in();
+    s_now += 2000;
+    assert(!muse_voice_call_poll());   /* the send failed: the session drops the connection */
+    bool flushed = false;
+    std::vector<int16_t> got;
+    read_all(&got, &flushed);
+    assert(flushed && got.empty());
+    s_send_fails = false;
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* After a device barge-in the next reply resamples as on a fresh call, bit for bit. */
 static void device_barge_in_resync(void)
 {
@@ -3430,6 +3456,16 @@ static void quit_while_saving(void)
     assert(s_quit_result == 0 && count("media") == 0 && s_saved.empty() && muse_voice_call_quit(0));
 }
 
+static void hang_up_while_saving(void)
+{
+    /* A hang-up while the platform saves the record before the request: the call is never placed, nothing kept. */
+    s_end_on_save = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 0 && s_saved.empty() && !muse_voice_call_busy());
+}
+
 static void quit_after_restore(void)
 {
     /* A call kept from before a restart is something left to end: quit says so before the first poll, and ends it. */
@@ -3549,7 +3585,7 @@ int main(int argc, char **argv)
                                     saved_nothing, device_barge_in,
                                     device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
                                     quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
-                                    quit_after_restore };
+                                    quit_after_restore, hang_up_while_saving, device_barge_in_send_fails };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

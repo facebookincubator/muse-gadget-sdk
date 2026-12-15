@@ -1310,7 +1310,9 @@ static bool pump_mic(int64_t now)
         s_barge_done = barge;
         if (!s_ptt && s_call.state == MUSE_VC_LIVE && s_media_id) {
             const char *open = s_call.open_response;   /* created and not done, by id */
-            if (open[0]) {
+            ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
+            take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
+            if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
                     int n = snprintf(cancel, sizeof(cancel), "{\"type\":\"response.cancel\",\"response_id\":\"%s\"}\n", esc);
@@ -1320,8 +1322,6 @@ static bool pump_mic(int64_t now)
                     }
                 }
             }
-            ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
-            take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
         }
     }
     if (s_call.state != MUSE_VC_LIVE || s_call.held || !s_media_id) {
@@ -1414,8 +1414,8 @@ static bool begin_call(uint32_t gen)
     s_drop = false;
     s_end_was_sent = s_end_final = false;
     s_bad_lines = s_bad_audio = s_dropped_audio = s_frames_out = 0;
-    if (s_quit.load()) {
-        /* Quit while the platform kept the record: never place the call, and keep nothing of it. */
+    if (s_quit.load() || s_end_gen.load() == gen) {
+        /* Quit, or hung up, while the platform kept the record: never place the call, and keep nothing of it. */
         saved_clear(id);
         muse_vc_call_lost(&s_call, now);
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
