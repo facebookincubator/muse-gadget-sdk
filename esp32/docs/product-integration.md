@@ -166,7 +166,9 @@ It must be one external component name (not `main`). `main` then requires that
 component and does not compile `error_report.c`. The component defines every
 function in the header and `muse_crashrec_panic_hook()`, which
 `components/muse_restart`'s panic wrapper calls after its own crash record; it
-adds no `--wrap=esp_panic_handler` of its own. It reads the header through a
+adds no `--wrap=esp_panic_handler` of its own. The hook can sit in any of the
+component's files: with `CONFIG_HOMEHUB_ERROR_REPORT` on there is no default
+for it, so an image without one fails to link. It reads the header through a
 private include directory and must not require `main`.
 `CONFIG_HOMEHUB_ERROR_REPORT` still gates the calls in `main`, so the component
 compiles its sources only when that option is on. The message must follow
