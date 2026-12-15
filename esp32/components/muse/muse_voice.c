@@ -380,6 +380,7 @@ static SemaphoreHandle_t s_sound_mutex;
 static StaticSemaphore_t s_sound_mutex_buf;
 static sound_t s_sound[2];
 static volatile int s_sounds;
+static volatile bool s_app_playing;   /* the voice task plays an app's tone or samples */
 #define app_sound_waiting() (s_tone || s_sounds)
 #else
 #define app_sound_waiting() false
@@ -398,6 +399,11 @@ bool muse_voice_wifi_busy(void) { return atomic_load(&s_wifi_turn) || muse_voice
 
 bool muse_voice_reply_holds_panel(void)
 {
+#if CONFIG_CAPABILITIES_REGISTRY
+    if (s_app_playing) {
+        return true;   /* an app's sound: its screen stays lit until it ends */
+    }
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (mg_voice_audible()) {
         return true;   /* a client's reply audio reaching the speaker (not an open stream's silence) */
@@ -2640,6 +2646,29 @@ static void note_toggled(bool on)
 }
 
 #if CONFIG_CAPABILITIES_REGISTRY
+/* Muse's own work goes before an app's sound: a late reply or an options turn
+ * waiting, or a client asking for the mic. */
+static bool muse_first(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (mg_voice_capture_requested()) {
+        return true;
+    }
+#endif
+    return muse_hatch_reply_waiting();
+}
+
+/* An app's sound wakes a dark screen, as a late reply does, so what plays is
+ * in sight (the app's own view), and holds it lit until it ends
+ * (muse_voice_reply_holds_panel). */
+static void app_playing(bool on)
+{
+    if (on && muse_state_asleep()) {
+        muse_state_set_asleep(false);
+    }
+    s_app_playing = on;
+}
+
 /* Muted, or face down and quiet: an app's sound plays as silence, as a reply
  * does, so its timing and EV_SOUND stay the same. */
 static bool app_sound_muted(void)
@@ -2656,6 +2685,7 @@ static void play_tone(void)
     static int16_t buf[MUSE_AUDIO_CHUNK];
     float phase = 0, level = 0, step = 0, amp = 0;
     muse_input_event_t next;
+    app_playing(true);
     muse_wakeword_set_playback(true);
     while (s_tone && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
         taskENTER_CRITICAL(&s_tone_lock);
@@ -2689,6 +2719,7 @@ static void play_tone(void)
     }
     muse_audio_write_end();
     muse_wakeword_set_playback(false);
+    app_playing(false);
 }
 
 /* With s_sound_mutex held: cuts every app sample buffer short. */
@@ -2701,22 +2732,26 @@ static void drop_sounds(void)
 }
 
 /* Plays apps' samples a chunk at a time, each buffer straight after the last,
- * until none is left; a press waiting cuts them short. Ends with a 5 ms ramp
- * from the last sample to silence, so a cut doesn't click. */
+ * until none is left or Muse's own work waits (muse_first), which goes before
+ * the next buffer: the rest play after it. A press waiting cuts them short.
+ * Ends with a 5 ms ramp from the last sample to silence, so a cut doesn't
+ * click. */
 static void play_sound(void)
 {
     enum { FADE = MUSE_AUDIO_RATE / 200 };
     static int16_t buf[MUSE_AUDIO_CHUNK];
     int16_t last = 0;
     muse_input_event_t next;
+    app_playing(true);
     muse_wakeword_set_playback(true);
     for (;;) {
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
+        bool yield = muse_first();
         size_t n = 0;
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
         if (press) {
             drop_sounds();
-        } else if (s_sounds) {
+        } else if (s_sounds && !(yield && !s_sound[0].at)) {
             sound_t *s = &s_sound[0];
             n = s->frames - s->at < MUSE_AUDIO_CHUNK ? s->frames - s->at : MUSE_AUDIO_CHUNK;
             memcpy(buf, s->pcm + s->at, n * sizeof(int16_t));   /* the app's copy may go once done() runs */
@@ -2744,6 +2779,7 @@ static void play_sound(void)
     muse_audio_write(buf, FADE);
     muse_audio_write_end();
     muse_wakeword_set_playback(false);
+    app_playing(false);
 }
 #endif
 
@@ -2815,7 +2851,15 @@ static void voice_task(void *arg)
                 muse_state_wait_awake(s_waiting ? HELD_POLL_MS : REST_BACKSTOP_MS);
                 continue;
             }
-            if (s_chirp || s_mp3test || s_loopback || app_sound_waiting()) {
+#if CONFIG_CAPABILITIES_REGISTRY
+            /* An app's sound waits for Muse's own work and, as it claims the
+             * speaker (which ends a client's stream), for a client's reply to
+             * end. */
+            bool app_sound = app_sound_waiting() && !muse_first() && !client_playing();
+#else
+            bool app_sound = false;
+#endif
+            if (s_chirp || s_mp3test || s_loopback || app_sound) {
                 claim_audio(true);
             }
             if (s_chirp) {
@@ -2845,11 +2889,11 @@ static void voice_task(void *arg)
                 pre_reset();
             }
 #if CONFIG_CAPABILITIES_REGISTRY
-            if (s_tone) {
+            if (app_sound && s_tone) {
                 play_tone();
                 pre_reset();
             }
-            if (s_sounds) {
+            if (app_sound && s_sounds) {
                 play_sound();
                 pre_reset();
             }
@@ -3198,7 +3242,7 @@ static bool speaker_taken(void)
 {
     muse_mode_t mode = muse_state_mode(NULL);
     return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING ||
-           muse_voice_wifi_busy() || client_playing();
+           muse_voice_wifi_busy() || client_playing() || muse_first();
 }
 
 bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)

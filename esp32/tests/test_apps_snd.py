@@ -45,10 +45,21 @@ void muse_apps_free(void *p)
     used -= *b;
     free(b);
 }
+static int queue_full, wakes;
 bool muse_apps_post(int type, int a, int b)
 {
+    if (queue_full) return false;
     ev_type[posts] = type; ev_a[posts] = a; ev_b[posts] = b; posts++;
     return true;
+}
+void muse_apps_wake(void) { wakes++; }
+/* The app task's turn: each EV_SOUND waiting, in order. */
+static void drain(void)
+{
+    int a, b;
+    while (muse_apps_snd_take(&a, &b)) {
+        ev_type[posts] = GADGET_EV_SOUND; ev_a[posts] = a; ev_b[posts] = b; posts++;
+    }
 }
 
 /* ---- Muse's voice task: two slots, as muse_voice.c keeps them ---- */
@@ -103,10 +114,12 @@ int main(int argc, char **argv)
     } else if (test == 3) {   /* each played buffer goes, with EV_SOUND */
         assert(gadget_snd_play(NULL, pcm, 640) == 1 && gadget_snd_play(NULL, pcm, 320) == 2);
         finish(true);
+        drain();
         assert(posts == 1 && ev_type[0] == GADGET_EV_SOUND && ev_a[0] == 1 && ev_b[0] == 1 && used == 320);
         assert(gadget_snd_play(NULL, pcm, 100) == 2);
         finish(true);
         finish(true);
+        drain();
         assert(posts == 3 && ev_a[2] == 0 && ev_b[2] == 1 && used == 0);
         assert(gadget_snd_play(NULL, pcm, 100) == 1);
     } else if (test == 4) {   /* past the budget */
@@ -122,16 +135,32 @@ int main(int argc, char **argv)
     } else if (test == 6) {   /* snd_stop: everything cut, each with EV_SOUND */
         assert(gadget_snd_play(NULL, pcm, 640) == 1 && gadget_snd_play(NULL, pcm, 320) == 2);
         assert(gadget_snd_stop(NULL) == 0);
+        drain();
         assert(n_slots == 0 && used == 0 && posts == 2);
         assert(ev_a[0] == 1 && ev_b[0] == 0 && ev_a[1] == 0 && ev_b[1] == 0);
-        assert(gadget_snd_stop(NULL) == 0 && posts == 2);
+        assert(gadget_snd_stop(NULL) == 0);
+        drain();
+        assert(posts == 2);
     } else if (test == 7) {   /* the app stops: everything cut and freed, no events */
         assert(gadget_snd_play(NULL, pcm, 640) == 1 && gadget_snd_play(NULL, pcm, 320) == 2);
         muse_apps_snd_stop();
+        drain();
         assert(n_slots == 0 && used == 0 && posts == 0);
         assert(gadget_snd_play(NULL, pcm, 640) == 1);   /* the next app starts afresh */
         finish(true);
+        drain();
         assert(posts == 1 && ev_a[0] == 0);
+    } else if (test == 8) {   /* each EV_SOUND waits for the app task, its input queue full or not */
+        queue_full = 1;
+        assert(gadget_snd_play(NULL, pcm, 640) == 1 && gadget_snd_play(NULL, pcm, 320) == 2);
+        finish(true);
+        finish(false);
+        assert(gadget_snd_play(NULL, pcm, 320) == GADGET_ERR_LIMIT);   /* each counts until it's told */
+        int a, b;
+        assert(muse_apps_snd_take(&a, &b) && a == 1 && b == 1);
+        assert(muse_apps_snd_take(&a, &b) && a == 0 && b == 0);
+        assert(!muse_apps_snd_take(&a, &b) && wakes == 2 && used == 0);
+        assert(gadget_snd_play(NULL, pcm, 320) == 1);
     }
     return 0;
 }
@@ -147,7 +176,7 @@ class SoundCalls(unittest.TestCase):
                 (Path(tmp) / "fakes" / name).write_text(text)
             compile_and_run(self, tmp, "snd_calls",
                             [APPS / "muse_apps_snd.c", DEV / "capabilities_registry.c", ("harness.c", HARNESS)],
-                            [Path(tmp) / "fakes", APPS, DEV / "include"], 8)
+                            [Path(tmp) / "fakes", APPS, DEV / "include"], 9)
 
     def test_limit_matches_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}

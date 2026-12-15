@@ -88,7 +88,8 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                f'#define CONFIG_CAPABILITIES_REGISTRY {int(board == 1)}\n')
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -183,6 +184,17 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_saved_note_picked_before_an_account_change_never_goes(self):
         self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_an_apps_sound_wakes_a_dark_screen_and_holds_it_until_it_ends(self):
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 250, board=1, realtime=realtime)
+
+    def test_muses_late_reply_goes_before_an_apps_next_sound_buffer(self):
+        self.run_case('voice', 251, board=1, realtime=0)
+
+    def test_an_apps_sound_waits_for_a_clients_reply_and_never_ends_it(self):
+        self.run_case('voice', 252, board=1, realtime=0, ble=1)
 
     def test_another_hand_set_account_drops_the_saved_notes(self):
         # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can

@@ -266,6 +266,8 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 bool muse_hatch_incoming(void) { return false; }
+static bool late_reply;   /* a late reply waiting for muse_hatch_incoming (250-252) */
+bool muse_hatch_reply_waiting(void) { return late_reply; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -401,6 +403,9 @@ static void reply_tick(void);
 static void reply_tick(void) {}
 #endif
 static int synthetic_up_frame;   /* 192: the hands-free release after a barge-in's settle */
+/* An app's sound (250-252): a client's reply open on the speaker until this frame. */
+static int app_client_stops_at = -1;
+static void app_client_ends(void);
 esp_err_t muse_audio_read(int16_t *p,size_t n) {
     int64_t before=clock_us;
     reply_tick();   /* the reply's 20 ms on the speaker, unless held */
@@ -409,6 +414,7 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
     if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
     if(scenario==217 && frame==30) push(MUSE_PTT_UP);
+    if(scenario==252 && frame==app_client_stops_at) app_client_ends();
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -533,11 +539,13 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if (fail_until_frame && frame<=fail_until_frame) return ESP_FAIL;   /* closed: muse_audio says ESP_ERR_INVALID_STATE */
     return fail_read?ESP_FAIL:ESP_OK;
 }
+static void (*on_write)(void);   /* after each write, as the speaker takes it */
 esp_err_t muse_audio_write(const int16_t *p,size_t n) {
     assert(n && (!muse_voice_ptt_call() || !held || !p[0]));
     if(scenario!=22) clock_us+=20000;
     if(scenario==13 && ended_event && tail_reads==1 && p[0]) push(MUSE_PTT_DOWN);
     ++writes; if(frame<128) speaker_at[frame]=p[0];
+    if(on_write) on_write();
     return ESP_OK;
 }
 
@@ -595,7 +603,9 @@ void mg_voice_end(bool keep) {
     ++mg_ends; mg_order_add('E');
 }
 bool mg_voice_capture_requested(void) { return false; }
-void mg_voice_claim(bool claim) { (void)claim; }
+static bool client_playing;   /* a client's stream_audio open on the speaker */
+static int claims_over_client;   /* mg_voice_claim ends a client's open stream */
+void mg_voice_claim(bool claim) { if (claim && client_playing) ++claims_over_client; }
 /* The bench guard (ptt.minrise) off: its protocol is test_mg_ble's mg_proto_harness test_minrise. */
 bool mg_voice_hold(void) { return false; }
 bool mg_voice_turn_dropped(void) { return false; }
@@ -627,7 +637,6 @@ void mg_voice_claim_turn(bool on) {
     barge_on = false;   /* the turn decides (mg_proto_claim_turn) */
 }
 static void reply_tick(void) { if (reply_on && !barge_on && !turn_on) reply_pos += 320; }
-static bool client_playing;   /* a client's stream_audio open on the speaker */
 static bool client_audible;   /* ...and audio in it playing (mg_play_audible); unset: the same as open */
 static bool audible_set;
 bool mg_voice_playing(void) { return client_playing; }
@@ -652,9 +661,81 @@ static mg_route_t route_press(mg_policy_t policy, bool client, bool wifi, bool q
 }
 #endif
 
+#if CONFIG_CAPABILITIES_REGISTRY
+/* An app's sound: its lock (one thread here) and the speaker on. */
+SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *b) { return b; }
+int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }
+int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
+bool muse_settings_speaker_on(void) { return true; }
+static int app_dones, app_lit_writes, app_first_write_frame = -1;
+static bool app_played;
+static void app_done(void *ctx, bool played) { (void)ctx; ++app_dones; app_played = played; }
+/* Each of the sound's writes (the only ones here): the screen lit and held lit (250). */
+static void app_lit_check(void) {
+    if (!sleep_state && muse_voice_reply_holds_panel()) ++app_lit_writes;
+}
+/* Muse's late reply arriving as the app's first buffer starts (251). */
+static void late_reply_at_first_write(void) { if (writes == 1) late_reply = true; }
+static void app_first_write(void) { if (app_first_write_frame < 0) app_first_write_frame = frame; }   /* 252: its only writes */
+#endif
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+static void app_client_ends(void) { client_playing = false; }
+#else
+static void app_client_ends(void) {}
+#endif
+
 int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
+#if CONFIG_CAPABILITIES_REGISTRY
+    if(scenario>=250 && scenario<=252) {
+        /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
+        s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
+        static int16_t pcm[2*MUSE_AUDIO_CHUNK];
+        for(size_t i=0;i<2*MUSE_AUDIO_CHUNK;i++) pcm[i]=(int16_t)(500+i%100);
+        if(scenario==250) {
+            /* Sound that starts on a dark screen wakes it, as a late reply does, and holds it lit until it
+             * ends; then the usual timeout runs. */
+            sleep_state=true;
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=app_lit_check;
+            terminate_task=true; terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(app_dones==1 && app_played && wakes==1 && app_lit_writes>=2);
+            assert(!muse_voice_reply_holds_panel());
+        } else if(scenario==251) {
+            /* Muse's late reply waiting goes before the app's next buffer, which plays after it; no new one is
+             * taken meanwhile. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=late_reply_at_first_write;
+            play_sound();
+            on_write=NULL;
+            assert(app_dones==1 && app_played && s_sounds==1);
+            assert(!muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            late_reply=false;
+            play_sound();
+            assert(app_dones==2 && app_played && s_sounds==0);
+        } else {
+            /* A client's reply starting after the app's sound was taken: the sound waits for it to end, never
+             * claiming the speaker from it (which would end it). */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            client_playing=true;
+            app_client_stops_at=frame+10;
+            on_write=app_first_write;
+            terminate_task=true; terminate_after=frame+40;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(!claims_over_client && app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
+#else
+            assert(0);
+#endif
+        }
+        free(s_pre); return 0;
+    }
+#endif
 #if CONFIG_MUSE_RESEND_NOTES
     if(scenario>=210 && scenario<=218) {
         /* Notes that didn't send (CONFIG_MUSE_RESEND_NOTES): this build keeps

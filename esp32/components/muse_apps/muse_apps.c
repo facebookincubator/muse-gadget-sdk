@@ -820,6 +820,12 @@ __attribute__((weak)) void muse_apps_chat_stop(void) {}
 __attribute__((weak)) void muse_apps_files_stop(void) {}
 __attribute__((weak)) void muse_apps_dev_stop(void) {}
 __attribute__((weak)) void muse_apps_snd_stop(void) {}
+__attribute__((weak)) bool muse_apps_snd_take(int *left, int *played)
+{
+    (void)left;
+    (void)played;
+    return false;
+}
 __attribute__((weak)) void muse_apps_sys_stop(void) {}
 
 /* ---- Running an app (the app task) ---------------------------------------------------------------- */
@@ -1681,6 +1687,14 @@ static void turn(void)
      * mustn't keep stops, timers and frames waiting. */
     for (int k = 0; k < INPUT_QUEUE_LEN && s_app.running && xQueueReceive(s_inputs, &in, 0); k++) {
         if (in.type != EV_WAKE && !deliver(in.type, in.a, in.b)) {
+            return;
+        }
+    }
+    /* Sound that has finished, each told once; two at most a turn (all there can be), so an app that
+     * queues more from each EV_SOUND doesn't hold the turn. */
+    int left, played;
+    for (int k = 0; k < 2 && s_app.running && muse_apps_snd_take(&left, &played); k++) {
+        if (!deliver(GADGET_EV_SOUND, left, played)) {
             return;
         }
     }

@@ -909,6 +909,11 @@ bool muse_hatch_incoming(void)
     return false;   /* replies come on the turn's own session */
 }
 
+bool muse_hatch_reply_waiting(void)
+{
+    return false;
+}
+
 muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 {
     pump();

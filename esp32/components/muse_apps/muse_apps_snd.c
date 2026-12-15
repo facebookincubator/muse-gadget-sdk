@@ -18,7 +18,9 @@
  * snd_*: an app's samples on the gadget's speaker, played by Muse's voice
  * task (muse_voice_play_sound). snd_play copies them into the app's budget,
  * so the app can refill its buffer at once; the copy goes when it has played
- * or been cut short, with EV_SOUND.
+ * or been cut short, with EV_SOUND. The app task delivers each EV_SOUND from
+ * here (muse_apps_snd_take), not the input queue, so none is lost when that's
+ * full.
  */
 
 #include <stdatomic.h>
@@ -33,15 +35,47 @@
 
 static atomic_int s_queued;   /* the app's buffers the voice task holds */
 static atomic_bool s_quiet;   /* the app is stopping: no events */
+/* Buffers through whose EV_SOUND the app hasn't had yet, oldest first: added
+ * by whichever task finishes them (one at a time, muse_voice.h), taken by the
+ * app task. Each counts toward SOUNDS_QUEUED until it's taken, so these slots
+ * are enough. */
+static struct {
+    int left;
+    bool played;
+} s_done[SOUNDS_QUEUED];
+static atomic_uint s_done_in, s_done_out;
+
+static unsigned owed(void)
+{
+    return atomic_load(&s_done_in) - atomic_load(&s_done_out);
+}
 
 /* The voice task is through with a copy (muse_voice.h): one at a time. */
 static void sound_done(void *ctx, bool played)
 {
     muse_apps_free(ctx);
-    int left = atomic_fetch_sub(&s_queued, 1) - 1;
-    if (!atomic_load(&s_quiet)) {
-        muse_apps_post(GADGET_EV_SOUND, left, played);
+    if (atomic_load(&s_quiet)) {
+        atomic_fetch_sub(&s_queued, 1);
+        return;
     }
+    unsigned in = atomic_load(&s_done_in);
+    s_done[in % SOUNDS_QUEUED].left = atomic_load(&s_queued) - 1;
+    s_done[in % SOUNDS_QUEUED].played = played;
+    atomic_store(&s_done_in, in + 1);   /* owed before it stops being queued: never more than the slots */
+    atomic_fetch_sub(&s_queued, 1);
+    muse_apps_wake();
+}
+
+bool muse_apps_snd_take(int *left, int *played)
+{
+    unsigned out = atomic_load(&s_done_out);
+    if (out == atomic_load(&s_done_in)) {
+        return false;
+    }
+    *left = s_done[out % SOUNDS_QUEUED].left;
+    *played = s_done[out % SOUNDS_QUEUED].played;
+    atomic_store(&s_done_out, out + 1);
+    return true;
 }
 
 int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t samples_len)
@@ -53,7 +87,7 @@ int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t sampl
     if (!samples_len || samples_len % sizeof(int16_t) || samples_len > SOUND_MAX) {
         return GADGET_ERR_ARG;
     }
-    if (atomic_load(&s_queued) >= SOUNDS_QUEUED) {
+    if (atomic_load(&s_queued) + (int)owed() >= SOUNDS_QUEUED) {   /* queued read first: never too few */
         return GADGET_ERR_LIMIT;
     }
     int16_t *copy = muse_apps_alloc(samples_len);
@@ -81,5 +115,6 @@ void muse_apps_snd_stop(void)
 {
     atomic_store(&s_quiet, true);
     muse_voice_stop_sound();
+    atomic_store(&s_done_out, atomic_load(&s_done_in));   /* events the app won't have now */
     atomic_store(&s_quiet, false);
 }

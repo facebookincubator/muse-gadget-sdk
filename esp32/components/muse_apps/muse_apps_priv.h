@@ -175,6 +175,8 @@ void muse_apps_chat_stop(void);
 void muse_apps_files_stop(void);
 void muse_apps_dev_stop(void);
 void muse_apps_snd_stop(void);
+/* The next EV_SOUND for the app (muse_apps_snd.c), for the app task: false if none. */
+bool muse_apps_snd_take(int *left, int *played);
 void muse_apps_sys_stop(void);
 
 /* What Muse is doing, as GADGET_MUSE_*. */

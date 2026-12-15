@@ -485,13 +485,14 @@ while the person has muted it.
 
 - `snd_play(samples, bytes)` plays up to 64 KB (2 s) straight after whatever
   is still playing. The gadget copies them, so the buffer is free again at
-  once. Two at a time, the one playing included: queue the next while one
-  plays and there's no gap; a third answers `ERR_LIMIT`. `EV_SOUND` comes as
-  each finishes: `a` is how many are still queued, `b` 0 if it was cut
-  short. `snd_stop()` cuts them all.
+  once. Two at a time, the one playing included (one that has finished
+  counts until its `EV_SOUND`): queue the next while one plays and there's no
+  gap; a third answers `ERR_LIMIT`. `EV_SOUND` comes as each finishes: `a` is
+  how many are still queued, `b` 0 if it was cut short. `snd_stop()` cuts
+  them all. Sound wakes a dark screen and keeps it lit until it ends.
 - You have the speaker first: `snd_play` answers `ERR_BUSY` while you listen,
-  think or speak, and after `muse_talk_key(1)` a talk press cuts a sound
-  short.
+  think or speak, or have a reply waiting to play, which goes before the next
+  queued buffer; after `muse_talk_key(1)` a talk press cuts a sound short.
 - For a beep, the `speaker` device's `tone` action is enough.
 - Put `"speaker"` in `requires` for an app that's nothing without sound.
 
@@ -2031,10 +2032,11 @@ GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
 
 /*
  * Plays samples, straight after any still playing. The gadget copies them, so
- * the buffer is free again at once. Two at a time, the one playing included:
- * queue the next while one plays and there's no gap between them; a third is
- * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks. EV_SOUND says when
- * each has played. samples: 16-bit mono samples at 16 kHz (int16_t);
+ * the buffer is free again at once. Two at a time, the one playing included,
+ * and one that has finished until its EV_SOUND: queue the next while one plays
+ * and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse
+ * listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says
+ * when each has played. samples: 16-bit mono samples at 16 kHz (int16_t);
  * samples_len is in bytes, up to 64 KB (2 s). Returns how many are queued now,
  * the one playing and these included: 1 or 2.
  */
