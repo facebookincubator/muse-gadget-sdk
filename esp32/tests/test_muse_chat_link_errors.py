@@ -467,6 +467,28 @@ static void emptied_again_after_its_text_came_back(void) {
     final("c","note","Third"); pump(); assert(!strcmp(s_turn.text,"Second First again Third"));
     final("a","note",""); pump(); assert(!strcmp(s_turn.text,"Second Third"));
 }
+/* A shown reply's emptied row and then its corrected row, both before the voice task looks: the correction shows. */
+static void emptied_then_corrected_before_a_poll(void) {
+    begin(); release(); note_ack();
+    final("a","note","Draft answer"); assert_replied("Draft answer");
+    final("a","note",""); final("a","note","Corrected answer"); pump();
+    assert(!strcmp(s_turn.text,"Corrected answer"));
+}
+/* Persisted rows, the user's own included, number their own sequence apart from live events. */
+static void user_row_with_a_lower_persisted_sequence(void) {
+    begin(); release(); note_ack();
+    sub("{\"type\":\"event\",\"seq\":1150,\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"r\",\"reply_to_message_id\":\"note\"}}\n");
+    sub("{\"type\":\"event\",\"seq\":977,\"event\":\"message.user\",\"payload\":{\"message_id\":\"note\",\"display_text\":\"Hello\"}}\n");
+    pump(); assert(s_turn.heard);
+}
+/* The only reply shown, taken back: the caption lookup shows nothing (should the empty reply event be lost). */
+static void caption_lookup_after_a_take_back(void) {
+    begin(); release(); note_ack();
+    final("a","note","Draft answer"); assert_replied("Draft answer");
+    final("a","note",""); pump();
+    char page[64] = "stale";
+    assert(muse_hatch_turn_caption(0,page,sizeof(page)) && !page[0]);
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -495,6 +517,9 @@ int main(int argc,char **argv) {
     case 14: emptied_row_after_a_repeated_row(); break;
     case 16: emptied_before_it_streamed(); break;
     case 17: emptied_again_after_its_text_came_back(); break;
+    case 18: emptied_then_corrected_before_a_poll(); break;
+    case 19: user_row_with_a_lower_persisted_sequence(); break;
+    case 20: caption_lookup_after_a_take_back(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
@@ -579,3 +604,12 @@ int main(int argc,char **argv) {
 
     def test_a_reply_emptied_again_after_its_text_came_back_goes(self):
         self.run_case(17)
+
+    def test_an_emptied_then_corrected_reply_before_a_poll_shows_the_correction(self):
+        self.run_case(18)
+
+    def test_a_user_row_with_a_lower_persisted_sequence_is_heard(self):
+        self.run_case(19)
+
+    def test_the_caption_lookup_shows_nothing_after_a_take_back(self):
+        self.run_case(20)

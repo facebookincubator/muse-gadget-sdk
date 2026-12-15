@@ -407,7 +407,8 @@ static void text_append(char *out, size_t cap, const char *text)
 /* Called with the receive lock held; never waits on the voice task. */
 static void subscription_event(void)
 {
-    uint64_t *last = !strcmp(s_row.event, "message.assistant") ? &s_last_row_seq : &s_last_seq;
+    uint64_t *last = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "message.user") ? &s_last_row_seq
+                                                                                                     : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     bool append = !strcmp(s_row.event, "delta.text_append");
@@ -745,7 +746,13 @@ static void on_row(row_t *r)
         return;
     }
     for (unsigned i = 0; i < s_turn.seen_count; i++) {
-        if (!strcmp(r->msg, s_turn.seen[i])) return;
+        if (strcmp(r->msg, s_turn.seen[i])) continue;
+        size_t from = s_turn.seen_from[i] + (s_turn.seen_from[i] ? 1 : 0), to = s_turn.seen_to[i];
+        if (!r->text[0] || (from <= to && to - from == strlen(r->text) && !strncmp(s_turn.text + from, r->text, to - from))) {
+            return;   /* the same text again (its persisted row after its done) */
+        }
+        retract(r->msg);   /* other text for it (rows are upserted by id): in place of what was shown */
+        break;
     }
     if (r->text[0]) {
         if (s_turn.seen_count == 2) {
@@ -1013,6 +1020,10 @@ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;   /* no speech: the reply's page follows the reading pace */
     size_t len = strlen(s_turn.text);
+    if (s_turn.phase == T_REPLY && s_turn.replied && !len && cap) {
+        out[0] = '\0';   /* what it showed was taken back: nothing, should the emptied event not get through */
+        return true;
+    }
     if (s_turn.phase != T_REPLY || !s_turn.replied || !len) {
         return false;
     }

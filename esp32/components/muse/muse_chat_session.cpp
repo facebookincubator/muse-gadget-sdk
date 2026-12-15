@@ -332,6 +332,7 @@ struct turn_t {
     /* TTS */
     int tts_msg;             /* message being fetched (or shown, speaker off), or -1 */
     bool silent;             /* speaker off: tts_msg is paced by silence, not fetched */
+    bool taken_back;         /* the reply shown was emptied with nothing in its place: the caption shows nothing */
     uint8_t *mp3;            /* MP3_BUF */
     size_t mp3_len;
     bool mp3_ended;
@@ -2162,6 +2163,7 @@ static void forget_reply_text(int i)
             return;
         }
     }
+    s_turn.taken_back = true;   /* the voice task's caption lookup says so too, should this event not get through */
     emit(MUSE_HATCH_EV_REPLY, "");
 }
 
@@ -2747,6 +2749,11 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         return;
     }
     const char *id = msg_id(payload, line);
+    /* A live event of a message emptied on purpose in an earlier turn doesn't make it this turn's reply; only its row
+     * with text again does. */
+    if (!full && id && find_msg(id) < 0 && id_listed(s_withdrawn, s_nwithdrawn, id)) {
+        return;
+    }
     /* A late turn missed the start of anything that was already streaming: it takes that from its finished row. */
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
         return;
@@ -4013,6 +4020,10 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
             if (s_turn.msgs[i].len) {
                 return muse_hatch_caption_at(s_turn.texts + i * TEXT_MAX, 0, out, cap);
             }
+        }
+        if (s_turn.taken_back && cap) {
+            out[0] = '\0';   /* the reply shown was taken back: nothing in its place */
+            return true;
         }
         return false;
     }

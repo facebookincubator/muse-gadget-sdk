@@ -49,6 +49,12 @@ class ChatSession(unittest.TestCase):
         kinds = source[kinds:source.index('\n', kinds) + 1]
         tts = source.index('static void start_tts(void)')
         start_tts = source[tts:source.index('\n}\n', tts) + 3]
+        # The voice task's caption lookup, with the playback-cursor helpers it uses.
+        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
+        frames = source.index('static uint32_t reply_frames(')
+        lookup += source[frames:source.index('\n}\n', frames) + 3]
+        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
 #include <cassert>
@@ -170,7 +176,7 @@ static void *fail_one_malloc(size_t n) {
 static void disconnect(const char *) { disconnects++; }
 static bool open_note(void) { note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
 static bool send_reset(int64_t) { return true; }
-''' + done + reset + handlers + start_tts + check + chat + begin_turn + r'''
+''' + done + reset + handlers + start_tts + lookup + check + chat + begin_turn + r'''
 static void begin(bool typed = false) {
     clock_us = 12345;
     assert(turn_start(s_turn.gen + 1, typed));
@@ -942,6 +948,7 @@ static void emptied_transcript_drops_the_streamed_reply() {
                                R"("display_text":"","transcript":{"messages":[{"id":"assistant-msg-reply",)"
                                R"("role":"assistant","content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
                                R"("content":"Draft answer","transcript":"")"}) {
+        s_nwithdrawn = 0;   /* each variant is a message of its own */
         begin();
         streamed("reply", "Draft answer");
         row("delta.message_done", "reply", fields);
@@ -1317,6 +1324,34 @@ static void message_given_text_again_while_paced() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* A message emptied in one turn: its late live done (its old transcript) in the next request's turn isn't that turn's
+ * reply. */
+static void late_done_of_an_emptied_message_isnt_the_next_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("old", "Draft answer");
+    row("message.assistant", "old", R"("display_text":"")");
+    begin();
+    event("delta.message_done", "old", "", "");
+    row("delta.message_done", "old", R"("transcript":{"messages":[{"id":"assistant-msg-old","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(!s_turn.nmsgs);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* The only reply shown, emptied: the voice task's caption lookup says to show nothing (should the empty reply event be
+ * lost on a full queue). */
+static void caption_lookup_shows_nothing_once_taken_back() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    char page[64] = "stale";
+    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
 static void unreadable_transcript_entry_keeps_the_reply() {
     begin();
@@ -1493,6 +1528,8 @@ int main(int argc, char **argv) {
     case 87: question_in_the_same_words_from_a_title_stays(); break;
     case 89: transcript_cut_short_mid_character_gives_way(); break;
     case 90: message_given_text_again_while_paced(); break;
+    case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
+    case 92: caption_lookup_shows_nothing_once_taken_back(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -2002,6 +2039,12 @@ int main(int argc, char **argv) {
 
     def test_a_message_given_text_again_while_paced_gets_a_fresh_slot(self):
         self.run_case(90)
+
+    def test_a_late_done_of_a_message_emptied_earlier_isnt_the_next_reply(self):
+        self.run_case(91)
+
+    def test_the_caption_lookup_shows_nothing_once_the_reply_is_taken_back(self):
+        self.run_case(92)
 
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88):
