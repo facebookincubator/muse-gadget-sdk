@@ -31,6 +31,22 @@ OUT="$HERE/components/muse/fonts/muse_font_cjk_16.c"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Unifont's notice, above lv_font_conv's own header in both its fonts.
+unifont_notice() {
+    cat <<'EOF'
+/*
+ * GNU Unifont 16.0.04 (https://unifoundry.com/unifont/), an unaltered subset
+ * converted for LVGL by tools/muse/gen_cjk_font.sh.
+ * Copyright © 1998-2025 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew
+ * Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt,
+ * Ho-Seok Ee, et al.
+ * Dual licensed under the SIL Open Font License 1.1 and the GNU GPL version 2
+ * or later with the GNU font embedding exception; see LICENSE-unifont.txt.
+ */
+
+EOF
+}
+
 SHA256=0e3981ab552231b5a2a870f2b61741903a4bf25c23ef5aeb05fdced1b3c7af4d
 curl -fsSL -o "$TMP/unifont.otf" \
     "https://unifoundry.com/pub/unifont/unifont-$VERSION/font-builds/unifont-$VERSION.otf"
@@ -40,7 +56,7 @@ npx -y lv_font_conv@1.5.3 --font "$TMP/unifont.otf" --size 16 --bpp 1 \
     -r 0x3000-0x30FF -r 0x4E00-0x9FFF -r 0xFF00-0xFFEF \
     -r 0x1100-0x11FF -r 0x3130-0x318F -r 0xAC00-0xD7AF -o "$TMP/font.c"
 # The project includes LVGL as "lvgl.h"; the header names no temp paths.
-sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font.c" > "$OUT"
+{ unifont_notice; sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font.c"; } > "$OUT"
 echo "wrote $OUT"
 
 # The letters muse_text.c's latin_letter() keeps in a caption.
@@ -48,7 +64,7 @@ OUT="$HERE/components/muse/fonts/muse_font_latin_16.c"
 (cd "$TMP" && npx -y lv_font_conv@1.5.3 --font unifont.otf --size 16 --bpp 1 \
     --format lvgl --lv-font-name muse_font_latin_16 --no-compress \
     -r 0x20-0x7E -r 0xC0-0x17F -r 0x1A0-0x1B0 -r 0x1EA0-0x1EF9 -o font.c)
-sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' "$TMP/font.c" > "$OUT"
+{ unifont_notice; sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' "$TMP/font.c"; } > "$OUT"
 echo "wrote $OUT"
 
 # Vietnamese's letters: those of Latin-1 and Latin Extended-A it uses, the

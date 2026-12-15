@@ -1,3 +1,13 @@
+/*
+ * GNU Unifont 16.0.04 (https://unifoundry.com/unifont/), an unaltered subset
+ * converted for LVGL by tools/muse/gen_cjk_font.sh.
+ * Copyright © 1998-2025 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew
+ * Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt,
+ * Ho-Seok Ee, et al.
+ * Dual licensed under the SIL Open Font License 1.1 and the GNU GPL version 2
+ * or later with the GNU font embedding exception; see LICENSE-unifont.txt.
+ */
+
 /*******************************************************************************
  * Size: 16 px
  * Bpp: 1

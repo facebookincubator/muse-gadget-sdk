@@ -70,17 +70,21 @@ GNU Unifont is by Roman Czyborra, Paul Hardy and contributors
 SIL Open Font License, version 1.1 (https://openfontlicense.org), and under
 the GNU GPL version 2 or later with the GNU font embedding exception. This
 file and `muse_font_latin_16.c` are conversions of unaltered subsets of the
-font.
+font; each carries Unifont's copyright notice, and `LICENSE-unifont.txt` has
+the release's license terms in full.
 
 `muse_font_cjk_noto_16.c` is the anti-aliased alternative, built in instead
 with `CONFIG_MUSE_CJK_FONT_NOTO`: Noto Sans SC Medium at 16 px, 4 bpp, in the
 same cell, for CJK punctuation, kana, the 6763 hanzi of GB2312 and the
 fullwidth forms. It has no Hangul, so Korean shows as boxes with it.
-`tools/muse/gen_cjk_noto_font.sh` regenerates it.
+`tools/muse/gen_cjk_noto_font.sh` regenerates it from Noto Sans SC Medium
+2.004 at a fixed noto-cjk commit, and stops if the download's SHA-256 is not
+the one it names.
 
 Noto Sans SC is by Adobe and Google (https://github.com/notofonts/noto-cjk),
 licensed under the SIL Open Font License, version 1.1. This file is a
-conversion of an unaltered subset of the font.
+conversion of an unaltered subset of the font; it carries Adobe's copyright
+notice, and `LICENSE-noto-cjk.txt` has the license in full.
 
 `muse_font_emoji_16.c` is the caption font's colour emoji, built in only with
 `CONFIG_MUSE_EMOJI`: 190 of the emoji most common in chat replies, as 16x16
