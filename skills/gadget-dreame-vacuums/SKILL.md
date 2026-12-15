@@ -22,7 +22,7 @@ through the Setup section below before offering any operation; do not improvise 
 ## Setup
 
 1. Install the pinned client: clone https://github.com/Brandawg93/dreame-vacuum-client and check out commit
-   `d9b410ddb52131d274b9f53ec24b0d1ab226f9d4`, then verify `dreame_vacuum.py` has SHA-256 `f37cd716f8e3111505fdc54644c07a8252efc863fc8ebcefbd980f9f1d3c5221`. Install it on the machine
+   `d332f638f470b4b3786a5475917d55d6e8cbfafc`, then verify `dreame_vacuum.py` has SHA-256 `aebb8b761aacdcdeb20ae07fccfb5550bdb33cf1cc9f2270fbb6be5b32eacabd`. Install it on the machine
    that runs Muse for the home — a Linux Home Link, or another always-on Linux host the user approves for
    storing the account credentials — at a stable absolute path such as `/home/<user>/bin/dreame_vacuum.py`,
    and make it executable. Commands run with a fixed PATH (`/usr/local/bin`, `/usr/bin`, `/bin` and the
@@ -97,12 +97,17 @@ as-is instead of retrying blindly.
    vacuum.
 
 2. Read state first, before any write: `status` returns state, task status, battery, charging, error, cleaning
-   time/area, suction, water, cleaning mode, and progress where the model reports them. Report unknown state
-   or error codes numerically, exactly as returned — never guess a meaning.
+   time/area, suction, water, cleaning mode, and progress where the model reports them. On self-wash-base
+   models (detected by property 4/25, plus a known-model list) it returns `self_wash_base: true`,
+   `water: null`, and `water_unverified: true`, because the 4/5 water read there is not the setting that
+   governs the mop — report the water level as unverified on those models, not as a level. Report unknown
+   state or error codes numerically, exactly as returned — never guess a meaning.
 
 3. Confirm the requested operation is allowed: writes are start, pause, dock, stop, suction level
    (quiet/standard/strong/turbo), mop water level (low/medium/high; the client refuses this write on
-   self-wash-base models, where it is unverified — see Limits), cleaning mode
+   self-wash-base models, detected via property 4/25, where it is unverified — see Limits; `clean-rooms
+   --water` is refused there too, and without `--water` a room clean reuses the current water value rather
+   than defaulting to medium), cleaning mode
    (sweep/mop/sweep-mop/mop-after-sweep/customized), and room cleaning. For room cleaning, run `rooms`
    first, confirm the room *and its numeric segment ID* with the user, and pass the numeric ID to
    `clean-rooms`; do not pass cloud-returned room names on the command line, since names can collide
@@ -127,8 +132,12 @@ seconds, and one told to dock reports returning before it reports charging. For 
 wait a few seconds and run `status` once more before reporting the outcome; the immediate `status_after`
 can predate the cloud catching up. If the read-back fails, the client
 reports the change as unconfirmed (`status_after: null` with a `verify_error`) — pass that on plainly rather
-than trusting the command result alone. For a read-only request, report exactly what the cloud returned,
-including numeric codes for anything unrecognized.
+than trusting the command result alone. A mode change is a sequence of writes; if a later write fails, the
+client exits non-zero with `ok: false`, `partial: true`, the `completed_writes` and `failed_write`, and a
+re-read `status_after` — report that mixed state plainly and do not retry the mode write without the user's
+go-ahead. If the current mode property (4/23) cannot be read at all, the client refuses the mode write
+before sending anything, rather than risk zeroing its packed mop-wash and humidity bytes. For a read-only
+request, report exactly what the cloud returned, including numeric codes for anything unrecognized.
 
 ## Limits
 
@@ -157,7 +166,8 @@ including numeric codes for anything unrecognized.
   matches Tasshack's enum (0=sweep, 1=mop, 2=sweep-mop, 3=mop-after-sweep) once its mop-pad-lifting swap
   of raw 0 and 2 is accounted for. On self-wash-base models, 4/23 also packs the mop-wash area/time
   (byte 1) and mop humidity (byte 2); the client reads 4/23 first and preserves those bytes on mode
-  writes. The encoding may still vary by model or firmware. On any other model, verify before
+  writes, and refuses the write entirely (zero writes sent) when 4/23 cannot be read. The encoding may
+  still vary by model or firmware. On any other model, verify before
   trusting mode writes: set a mode in the Dreamehome app, read `status`, and confirm the reported mode
   matches the app; repeat for vacuum-only at minimum. If it does not match, do not use mode writes on that
   model — report the mismatch with the model string instead of guessing a corrected table.
@@ -165,7 +175,13 @@ including numeric codes for anything unrecognized.
 - Mop water writes are refused on self-wash-base models (the L40/X40/X50 class, including
   dreame.vacuum.r5025b): Tasshack never writes property 4/5 on those models — mop water there goes
   through the wetness level or the 4/23 humidity byte — so a 4/5 write is unverified and the client
-  refuses it rather than report a false success. Water reads work on all models.
+  refuses it rather than report a false success. Detection is by property 4/25
+  (SELF_WASH_BASE_STATUS), which only self-wash-base models report, so unlisted self-wash models are
+  covered too; a known-model list is kept as belt-and-braces. The same refusal applies to
+  `clean-rooms --water`; without `--water`, a room clean reuses the vacuum's current raw 4/5 value in
+  its per-room settings and refuses rather than defaulting to medium when that value cannot be read.
+  On self-wash-base models the water read is reported as unverified (`water: null`,
+  `water_unverified: true`) instead of as a trusted level.
 
 ## Sources
 
