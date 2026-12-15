@@ -2817,6 +2817,7 @@ static void voice_task(void *arg)
                     note_press(&ev);
                     muse_wifi_power(MUSE_WIFI_FULL);
                     if (muse_voice_call_ready()) {
+                        claim_audio(true);   /* the speaker is the call's: a client's playback stops (the loop releases it) */
                         run_call(false, 0);
                     } else {
                         if (!muse_wifi_connected()) muse_wifi_apply();

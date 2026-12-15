@@ -322,10 +322,12 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     return 0;
 }
 
+static bool speaker_claimed __attribute__((unused));   /* a client's playback held off (mg_voice_claim) */
+static int claimed_at_start __attribute__((unused));   /* calls started with the speaker claimed */
 #if CONFIG_MUSE_REALTIME_VOICE
 static int pending_at_ready = -1;
 bool muse_voice_call_ready(void) { pending_at_ready = (atomic_load(&s_call_pending)!=0); return ready; }
-void muse_voice_call_start(void) { ++starts; held=false; }
+void muse_voice_call_start(void) { ++starts; held=false; claimed_at_start += speaker_claimed; }
 void muse_voice_call_start_ptt(void) {
     ++starts; ++ptt_starts; held=true;
     if(scenario==33) overflow_input(MUSE_PTT_UP);
@@ -625,7 +627,7 @@ void mg_voice_end(bool keep) {
     ++mg_ends; mg_order_add('E');
 }
 bool mg_voice_capture_requested(void) { return false; }
-void mg_voice_claim(bool claim) { (void)claim; }
+void mg_voice_claim(bool claim) { speaker_claimed = claim; }
 /* The bench guard (ptt.minrise) off: its protocol is test_mg_ble's mg_proto_harness test_minrise. */
 bool mg_voice_hold(void) { return false; }
 bool mg_voice_turn_dropped(void) { return false; }
@@ -1454,6 +1456,9 @@ int main(int argc,char **argv) {
         if(!setjmp(finish)) voice_task(NULL);
         if(scenario==81) assert(!starts && !ptt_starts && !ends);
         else assert(starts==1 && !ptt_starts && !ends && ended_event && !atomic_load(&s_call_pending));
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+        if(scenario==79) assert(claimed_at_start==1 && !speaker_claimed);   /* the speaker the call's, then given back */
+#endif
         return 0;
     }
     if (scenario>=82 && scenario<=84) {
