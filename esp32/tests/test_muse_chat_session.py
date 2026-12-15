@@ -1141,6 +1141,93 @@ static void unready_row_keeps_a_question() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* A transcript entry for the message with an empty content list empties it for a picker too: its raw content isn't
+ * the question. */
+static void emptied_entry_picker_question() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("content":"Draft?","transcript":{"messages":[{"id":"assistant-msg-pick",)"
+        R"("role":"assistant","content":[]}]},)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+}
+/* A live done event after the row that emptied its message (its old transcript, the picker again) doesn't bring the
+ * question back. */
+static void late_done_event_keeps_the_question_empty() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"")");
+    row("delta.message_done", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft question?"}]}]},)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row not ready yet with an empty transcript string leaves a picker's question as it was. */
+static void unready_row_with_empty_transcript_keeps_a_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("transcript":"","display_text_ready":false,)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* An emptied message given text again after its caption was paced is paced again for that text. */
+static void message_given_text_again_is_paced_again() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A turn that ends with Muse still working and a message emptied: that message wasn't played, so its row with text
+ * later still plays. */
+static void emptied_message_isnt_played() {
+    pending_clear();
+    begin();
+    streamed("late", "Draft answer");
+    row("message.assistant", "late", R"("display_text":"")");
+    s_turn.agent_busy = true;
+    pending_arm();
+    s_turn.phase = P_IDLE;
+    event("message.assistant", "late", "note", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A transcript copy cut short at TEXT_MAX gives way to the row's whole content. */
+static void cut_short_transcript_gives_way_to_content() {
+    static char whole[TEXT_MAX + 500];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    cJSON *payload = cJSON_CreateObject(), *messages = cJSON_CreateArray(), *entry = cJSON_CreateObject();
+    cJSON *blocks = cJSON_CreateArray(), *block = cJSON_CreateObject(), *transcript = cJSON_CreateObject();
+    cJSON_AddStringToObject(payload, "content", whole);
+    cJSON_AddStringToObject(block, "type", "text");
+    cJSON_AddStringToObject(block, "text", whole);
+    cJSON_AddItemToArray(blocks, block);
+    cJSON_AddStringToObject(entry, "id", "assistant-msg-reply");
+    cJSON_AddStringToObject(entry, "role", "assistant");
+    cJSON_AddItemToObject(entry, "content", blocks);
+    cJSON_AddItemToArray(messages, entry);
+    cJSON_AddItemToObject(transcript, "messages", messages);
+    cJSON_AddItemToObject(payload, "transcript", transcript);
+    char *owned;
+    const char *text = reply_text(payload, "reply", &owned);
+    assert(text && strlen(text) == sizeof(whole) - 1);
+    free(owned);
+    cJSON_Delete(payload);
+}
 /* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
 static void unreadable_transcript_entry_keeps_the_reply() {
     begin();
@@ -1229,6 +1316,31 @@ static void emptied_after_the_turn_is_unreviewed() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* ...also after the next turn started (before it stored a reply of its own). */
+static void emptied_during_the_next_turn_is_unreviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("a", "Draft answer");
+    assert(!strcmp(reviewed(), "Draft answer"));
+    begin();
+    event("message.assistant", "a", "earlier", "");
+    assert(!reviewed()[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A reply cut short in the review copy, taken back: a reply stored after it is kept whole. */
+static void dropped_cut_short_reply_leaves_room() {
+    assert(muse_review_init() == 0);
+    static char whole[MUSE_REVIEW_CAP + 10];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    uint32_t turn = muse_review_turn();
+    muse_review_store_reply(turn, "a", whole, false);
+    muse_review_drop("a");
+    muse_review_store_reply(turn, "b", "Short answer", false);
+    assert(!strcmp(reviewed(), "Short answer"));
+}
 /* ...nor when a later row empties it after it was stored. */
 static void later_emptied_reply_is_unstored() {
     assert(muse_review_init() == 0);
@@ -1270,12 +1382,20 @@ int main(int argc, char **argv) {
     case 74: emptied_row_keeps_a_widget_title(); break;
     case 75: emptied_transcript_picker_question(); break;
     case 76: unready_row_keeps_a_question(); break;
+    case 79: message_given_text_again_is_paced_again(); break;
+    case 80: emptied_message_isnt_played(); break;
+    case 81: emptied_entry_picker_question(); break;
+    case 82: late_done_event_keeps_the_question_empty(); break;
+    case 83: unready_row_with_empty_transcript_keeps_a_question(); break;
+    case 84: cut_short_transcript_gives_way_to_content(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
     case 61: later_emptied_reply_leaves_the_next_reviewed(); break;
     case 71: later_emptied_whole_reply_leaves_the_other_reviewed(); break;
     case 72: emptied_after_the_turn_is_unreviewed(); break;
+    case 77: dropped_cut_short_reply_leaves_room(); break;
+    case 78: emptied_during_the_next_turn_is_unreviewed(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -1731,8 +1851,32 @@ int main(int argc, char **argv) {
     def test_a_row_not_ready_yet_keeps_a_picker_question(self):
         self.run_case(76)
 
+    def test_a_dropped_cut_short_reply_leaves_room_in_review(self):
+        self.run_case(77, watcher=True)
+
+    def test_a_reply_emptied_during_the_next_turn_leaves_review(self):
+        self.run_case(78, watcher=True)
+
+    def test_a_message_given_text_again_is_paced_again(self):
+        self.run_case(79)
+
+    def test_an_emptied_message_of_a_busy_turn_still_plays_its_text_later(self):
+        self.run_case(80)
+
+    def test_an_emptied_transcript_entry_never_gives_a_picker_raw_content(self):
+        self.run_case(81)
+
+    def test_a_late_done_event_keeps_a_picker_question_empty(self):
+        self.run_case(82)
+
+    def test_a_row_not_ready_yet_with_an_empty_transcript_keeps_a_question(self):
+        self.run_case(83)
+
+    def test_a_cut_short_transcript_gives_way_to_whole_content(self):
+        self.run_case(84)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

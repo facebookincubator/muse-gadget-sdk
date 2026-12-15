@@ -130,7 +130,7 @@ static bool receive_widget(const cJSON *widget, const char *message, const cJSON
      * streamed, and a question shown from it before goes. */
     bool ready = !cJSON_IsFalse(member(payload, "display_text_ready"));   /* not yet: its display_text says nothing */
     const char *display = ready ? string(payload, "display_text") : NULL, *transcript = string(payload, "transcript");
-    bool shown = display ? display[0] : !transcript || transcript[0];
+    bool shown = !ready || (display ? display[0] : !transcript || transcript[0]);
     const char *candidates[] = {string(widget, "title"), string(data, "title"),
         display, shown ? string(member(payload, "payload"), "content") : NULL,
         shown ? string(payload, "content") : NULL};

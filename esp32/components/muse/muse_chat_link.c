@@ -117,7 +117,6 @@ static struct {
     char *chunk;
     char note_id[80], parent_id[80], seen[2][80];
     size_t seen_from[2], seen_to[2];    /* each seen message's span in text, with the separator before it */
-    uint32_t seen_reply[2], replies;    /* each seen message's name in the review copy (muse_review_drop()) */
     unsigned seen_count;
     int64_t t_end, t_reply, t_show;
     bool heard, replied;
@@ -656,6 +655,9 @@ static void on_ack(void)
  * shows what's left, or nothing. Only the last two messages shown are known apart. */
 static void retract(const char *msg)
 {
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    muse_review_drop(msg);
+#endif
     for (unsigned k = 0; k < s_turn.seen_count; k++) {
         if (strcmp(msg, s_turn.seen[k])) continue;
         size_t len = strlen(s_turn.text), from = s_turn.seen_from[k], to = s_turn.seen_to[k];
@@ -665,15 +667,11 @@ static void retract(const char *msg)
         for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
             s_turn.seen_from[j - 1] = s_turn.seen_from[j] - (to - from);
             s_turn.seen_to[j - 1] = s_turn.seen_to[j] - (to - from);
-            s_turn.seen_reply[j - 1] = s_turn.seen_reply[j];
             if (!from && j == k + 1) s_turn.seen_from[j - 1] = 0;
             memcpy(s_turn.seen[j - 1], s_turn.seen[j], sizeof(s_turn.seen[0]));
         }
         s_turn.seen_count--;
         ESP_LOGI(TAG, "reply %s emptied by its row: %u chars taken back", msg, (unsigned)(to - from));
-#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-        muse_review_drop(s_turn.review, s_turn.seen_reply[k]);
-#endif
         s_turn.shown[0] = '\0';
         if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
         return;
@@ -721,17 +719,15 @@ static void on_row(row_t *r)
             memcpy(s_turn.seen[0], s_turn.seen[1], sizeof(s_turn.seen[0]));
             s_turn.seen_from[0] = s_turn.seen_from[1];
             s_turn.seen_to[0] = s_turn.seen_to[1];
-            s_turn.seen_reply[0] = s_turn.seen_reply[1];
             s_turn.seen_count = 1;
         }
         s_turn.seen_from[s_turn.seen_count] = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
         s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
-        s_turn.seen_reply[s_turn.seen_count] = ++s_turn.replies;
         strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-        muse_review_store_reply(s_turn.review, s_turn.seen_reply[s_turn.seen_count - 1], r->text, false);
+        muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
         if (!s_turn.replied) {

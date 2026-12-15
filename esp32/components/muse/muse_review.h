@@ -37,10 +37,11 @@ void muse_review_store(uint32_t turn, const char *text);
 void muse_review_unavailable(void);
 /* As store, with truncation already detected by the receiver. */
 void muse_review_store_complete(uint32_t turn, const char *text, bool shortened);
-/* As store_complete, naming the reply (nonzero, unique in the turn) so muse_review_drop() can take it back. */
-void muse_review_store_reply(uint32_t turn, uint32_t reply, const char *text, bool shortened);
-/* Takes back a reply stored under turn (emptied after it was stored), leaving the others as they were. */
-void muse_review_drop(uint32_t turn, uint32_t reply);
+/* As store_complete, naming the reply's message (its id) so muse_review_drop() can take it back. */
+void muse_review_store_reply(uint32_t turn, const char *message, const char *text, bool shortened);
+/* Takes back the reply kept for message (emptied after it was stored, during its turn or after), leaving the others as
+ * they were. */
+void muse_review_drop(const char *message);
 typedef struct {
     uint32_t revision; /* content only: Watcher paging never changes it */
     uint32_t epoch;    /* changes when the kept reply is forgotten (muse_review_forget()): a copy from before is gone */

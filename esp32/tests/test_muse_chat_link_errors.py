@@ -56,6 +56,24 @@ static int xSemaphoreCreateMutex(void) { return 1; }
 static void xSemaphoreTake(int lock, int wait) { (void)lock; (void)wait; }
 static void xSemaphoreGive(int lock) { (void)lock; }
 static void vTaskDelay(int ticks) { (void)ticks; }
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* The review copy as the replies kept, by message: what the chat keeps and takes back. */
+static char kept[8][80];
+static int nkept;
+static uint32_t muse_review_turn(void) { nkept = 0; return 1; }
+static void muse_review_store_reply(uint32_t turn, const char *message, const char *text, bool shortened) {
+    (void)turn; (void)text; (void)shortened;
+    if (nkept < 8) snprintf(kept[nkept++], sizeof(kept[0]), "%s", message);
+}
+static void muse_review_drop(const char *message) {
+    for (int i = 0; i < nkept; i++) {
+        if (strcmp(kept[i], message)) continue;
+        memmove(kept[i], kept[i + 1], (size_t)(nkept - i - 1) * sizeof(kept[0]));
+        nkept--;
+        return;
+    }
+}
+#endif
 typedef struct { unsigned count, size; unsigned char data[8][80]; } fake_queue_t;
 typedef fake_queue_t *QueueHandle_t;
 static fake_queue_t queue;
@@ -421,6 +439,16 @@ static void emptied_row_after_a_repeated_row(void) {
     final("a","note","First"); pump(); final("c","note","Third"); assert_replied("First Second Third");
     final("b","note",""); pump(); assert(!strcmp(s_turn.text,"First Third"));
 }
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* Taking back the first of two shown replies takes it, not the other, from the review copy. */
+static void emptied_row_leaves_the_other_reviewed(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    assert(nkept==2);
+    final("a","note",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+    assert(nkept==1 && !strcmp(kept[0],"b"));
+}
+#endif
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -447,6 +475,9 @@ int main(int argc,char **argv) {
     case 12: emptied_row_takes_back_a_shown_reply(); break;
     case 13: emptied_row_at_a_full_reply(); break;
     case 14: emptied_row_after_a_repeated_row(); break;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    case 15: emptied_row_leaves_the_other_reviewed(); break;
+#endif
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -456,21 +487,23 @@ int main(int argc,char **argv) {
         c = Path(cls.tmp.name) / 'chat.c'
         c.write_text(code)
         cls.binary = c.with_suffix('')
+        cls.watcher = Path(cls.tmp.name) / 'chat-watcher'   # with the Watcher's review copy
         cjson = cjson_dir()
-        compiled = subprocess.run([
-            os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-            '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
-            str(c), *cjson_source(cjson), '-o', str(cls.binary)
-        ], capture_output=True, text=True)
-        if compiled.returncode:
-            raise RuntimeError(compiled.stderr)
+        for binary, defines in ((cls.binary, []), (cls.watcher, ['-DCONFIG_MUSE_BOARD_SENSECAP_WATCHER=1'])):
+            compiled = subprocess.run([
+                os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', *defines,
+                '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
+                str(c), *cjson_source(cjson), '-o', str(binary)
+            ], capture_output=True, text=True)
+            if compiled.returncode:
+                raise RuntimeError(compiled.stderr)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_case(self, number):
-        subprocess.run([str(self.binary), str(number)], check=True)
+    def run_case(self, number, watcher=False):
+        subprocess.run([str(self.watcher if watcher else self.binary), str(number)], check=True)
 
     def test_fragmented_early_reply_ack_order_and_deduplication(self):
         self.run_case(0)
@@ -517,3 +550,6 @@ int main(int argc,char **argv) {
 
     def test_an_emptied_row_takes_back_a_reply_after_a_repeated_row(self):
         self.run_case(14)
+
+    def test_an_emptied_row_leaves_the_other_reply_reviewed(self):
+        self.run_case(15, watcher=True)

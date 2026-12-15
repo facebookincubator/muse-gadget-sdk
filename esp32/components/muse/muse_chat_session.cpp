@@ -2159,7 +2159,7 @@ static void empty_done_message(int i)
     }
     ESP_LOGI(TAG, "message %s emptied by a later row: dropping %u chars", m.id, (unsigned)m.len);
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
-    muse_review_drop(s_turn.review, i + 1);
+    muse_review_drop(m.id);
 #endif
     forget_reply_text(i);
     m.emptied = true;
@@ -2187,6 +2187,9 @@ static void message_done(int i, const char *final_text, bool row = false)
             ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
             m.done = m.emptied = false;
             m.console_bytes = 0;
+            if (m.tts == TTS_FINISHED) {
+                m.tts = TTS_NONE;   /* shown again, at its own pace */
+            }
             message_done(i, final_text, true);
         }
         return;
@@ -2228,7 +2231,7 @@ static void message_done(int i, const char *final_text, bool row = false)
                 review_truncated = true;
             }
         }
-        muse_review_store_reply(s_turn.review, i + 1, review, review_truncated);
+        muse_review_store_reply(s_turn.review, m.id, review, review_truncated);
         free(visible);
     }
 #endif
@@ -2436,9 +2439,14 @@ static const char *reply_text(cJSON *payload, const char *id, char **owned)
     cJSON *display = cJSON_GetObjectItem(payload, "display_text");
     if (cJSON_IsString(display)) return display->valuestring;
     const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned);
+    const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+    if (text && *owned && strlen(*owned) == TEXT_MAX - 1 && content && strlen(content) > TEXT_MAX - 1) {
+        free(*owned);   /* the transcript's copy is cut short: the whole text in its place */
+        *owned = nullptr;
+        return content;
+    }
     if (text) return text;
-    text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    return text && text[0] ? text : nullptr;
+    return content && content[0] ? content : nullptr;
 }
 
 /* With no turn running: Muse's status, and the reply of a request still waiting on it. */
@@ -2523,7 +2531,11 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        pending_remember_played(s_turn.msgs[i].id);
+        if (s_turn.msgs[i].emptied) {
+            id_remember(s_pending.emptied, &s_pending.nemptied, s_turn.msgs[i].id);   /* never played: a row may fill it */
+        } else {
+            pending_remember_played(s_turn.msgs[i].id);
+        }
     }
     s_pending.active = s_pending.ids[0][0] || s_pending.ids[1][0];
     s_pending.busy = s_turn.agent_busy;
@@ -2649,17 +2661,15 @@ static void on_event(cJSON *line)
         const char *final_text = id && ready && (i >= 0 || row) ? reply_text(payload, id, &owned) : nullptr;
         bool emptied = final_text && !final_text[0];
         free(owned);
-        if (emptied && row) {
-            muse_options_message_emptied(id);   /* a question from its text goes, whether the row repeats widgets or not */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
-            int kept = find_msg(id);
-            if (s_turn.phase == P_IDLE && kept >= 0) {
-                muse_review_drop(s_turn.review, kept + 1);   /* a message of the turn that ended: its review copy */
-            }
-#endif
+        if (emptied && row) {
+            muse_review_drop(id);   /* also a message of a turn that ended: the reply kept for review */
         }
-        const char *text = i >= 0 && !emptied && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
-                                                                                    : nullptr;
+#endif
+        /* Emptied by this event, or before and not given text again by a row: its text is no question. */
+        bool withdrawn = emptied || (i >= 0 && s_turn.msgs[i].emptied && !(row && final_text && final_text[0]));
+        const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
+                                                                                      : nullptr;
         if (muse_options_receive_message(payload, id, text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
@@ -2667,6 +2677,9 @@ static void on_event(cJSON *line)
                 muse_hatch_console("options", widgets, nullptr);
                 cJSON_free(widgets);
             }
+        }
+        if (withdrawn && id) {
+            muse_options_message_emptied(id);   /* a question from its text goes, whether the row repeats widgets or not */
         }
     }
     pending_retract(event, payload, line);
