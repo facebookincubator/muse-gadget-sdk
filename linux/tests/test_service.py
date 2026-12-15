@@ -21,6 +21,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -80,6 +81,20 @@ def run_with_socket(check) -> None:
                 server.close()
 
     asyncio.run(scenario())
+
+
+def test_on_a_mac_the_service_socket_is_in_a_directory_of_the_users_alone(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    async def scenario():
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            path = Path(tmp) / "run" / "mg.sock"
+            server = await Service(identity=Identity("02:00:00:00:00:01"),
+                                   executor=Executor(Account.current())).serve_local(path)
+            server.close()
+            return stat.S_IMODE(os.stat(path.parent).st_mode)
+
+    assert asyncio.run(scenario()) == 0o700
 
 
 def test_local_message_is_forwarded_to_the_live_session():

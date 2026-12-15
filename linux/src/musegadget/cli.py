@@ -34,8 +34,9 @@ WAKE_SPEECH_TIMEOUT = 5.0
 
 def _setup_open(window: SetupWindow) -> None:
     if not window.has_sdk_token:
-        print("No SDK token yet. Get one at gadgets.muse.ai and run "
-              "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.",
+        run = ("`bash install.sh` again in a terminal (it keeps the token in your login Keychain)"
+               if config.sdk_token_in_keychain() else "`bash install.sh --sdk-token mgst_…`")
+        print(f"No SDK token yet. Get one at gadgets.muse.ai and run {run}; gadgets without one will stop pairing.",
               file=sys.stderr)
     print(f"Setup open for {window.timeout_s // 60} minutes. In the Muse app, add a device")
     print(f"and choose {window.ble_name}.")

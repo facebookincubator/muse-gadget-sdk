@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -39,6 +40,8 @@ from musegadget import config
 
 NODE_ID_PREFIX = "gadget-"
 BLE_NAME_PREFIX = "MuseGadget"
+# macOS sends a name only in the advertisement, beside the setup UUID: 8 characters at most (protocols/README.md).
+MACOS_BLE_NAME = "MG-mac"
 _MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 
@@ -79,6 +82,8 @@ class Identity:
 
     @property
     def ble_name(self) -> str:
+        if sys.platform == "darwin":
+            return MACOS_BLE_NAME
         # No separator: the apps compare the text after the prefix with the
         # six hex digits that end the node id.
         return BLE_NAME_PREFIX + self.suffix.upper()

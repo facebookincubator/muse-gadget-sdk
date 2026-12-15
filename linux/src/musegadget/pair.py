@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -98,6 +99,7 @@ def _verify_and_save(credentials: Credentials, commit: Callable[[Callable[[], bo
 
     if not commit(save):
         raise ProvisionFailed("error_storage")
+    log.info("device token received; the service registers with it")
 
 
 def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
@@ -112,8 +114,11 @@ def pair(*, on_open: Callable[[SetupWindow], None], force: bool = False,
     and ``BluetoothUnavailable`` before ``on_open`` when Bluetooth won't turn on.
     """
     tls.client_context()
-    # BleServer needs D-Bus, which only a device that pairs has to install.
-    from musegadget.ble_server import BleServer
+    # BleServer needs D-Bus (or on macOS, Xcode's tools), which only a device that pairs has to install.
+    if sys.platform == "darwin":
+        from musegadget.ble_macos import BleServer
+    else:
+        from musegadget.ble_server import BleServer
 
     if config.load_json(config.PAIRING_FILE) and not force:
         return PairResult(PairOutcome.ALREADY_PAIRED)

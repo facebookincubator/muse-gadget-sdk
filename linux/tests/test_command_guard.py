@@ -26,6 +26,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -821,6 +822,8 @@ def test_the_install_check_enters_a_linked_package_directory(open_tmp, monkeypat
     assert str(tree / "helpers" / "helpers.py") in service_module.install_problems(other)
 
 
+@pytest.mark.skipif(not hasattr(os, "listxattr"), reason="without listxattr (macOS) the check can't rule out an "
+                    "ACL, so it counts every directory as one the account can search")
 def test_the_install_check_skips_what_the_account_can_t_reach(open_tmp, root_service):
     from musegadget.executor import Account
 
@@ -1277,7 +1280,7 @@ def test_another_spelling_of_the_home_is_expanded_as_the_shell_does(lpol, home, 
         assert run(lpol, shell, cwd=str(home)) == "block", shell
 
 
-def test_the_guarded_service_runs_as_the_plain_one_does(tmp_path, monkeypatch):
+def test_the_guarded_service_runs_as_the_plain_one_does(tmp_path, monkeypatch, request):
     # Reaps orphans as PID 1 and notes a crash for the next run to report.
     from musegadget import config, error_report, reaper
     from musegadget.executor import Account, Executor
@@ -1285,7 +1288,10 @@ def test_the_guarded_service_runs_as_the_plain_one_does(tmp_path, monkeypatch):
     from command_guard import service as service_module
 
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
-    monkeypatch.setenv("MUSEGADGET_SOCKET", str(tmp_path / "s.sock"))
+    # AF_UNIX paths are short on macOS, so avoid pytest's long tmp_path.
+    sockets = tempfile.TemporaryDirectory(dir="/tmp")
+    request.addfinalizer(sockets.cleanup)
+    monkeypatch.setenv("MUSEGADGET_SOCKET", os.path.join(sockets.name, "s.sock"))
     monkeypatch.delenv(error_report.ENABLE_ENV, raising=False)
     started = []
     monkeypatch.setattr(reaper, "start_child_reaper", lambda: started.append(True) or False)
