@@ -959,8 +959,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
 - A `MUSE_PTT_CALL` input event (`muse_input.h`, of the current
   `muse_input_call_epoch()`) starts a hands-free call at once, whatever the
   board's press gestures, the StopWatch's push-to-talk ones included: for a
-  device's own wake word, say. During a call, or in a build without live calls,
-  it changes nothing.
+  device's own wake word, say. The call takes the speaker from a client's
+  playback. One that comes while the voice task is busy (a voice-note reply,
+  which stops for it as for a press, a recording, a call's tail) is kept and
+  starts once that's done. During a call, during a phone's live call or 3 s
+  after it, or in a build without live calls, it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up. A full-UI board whose own audio path cancels the echo
@@ -975,11 +978,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
 - On a hands-free call the device can barge in itself, where Muse's voice
   detection can't hear the caller over its reply (a wake word over it, say):
-  `muse_voice_call_barge_in()` (any task) sends `response.cancel` for the
-  open response (its `response.created` id) and flushes as Muse's own
-  barge-in does: what's queued for the speaker goes (`muse_voice_call_read`
-  reports the flush), the reply's late audio never plays and its captions
-  clear. On push-to-talk calls a press does this; the call ignores it there.
+  `muse_voice_call_barge_in()` (any task) flushes as Muse's own barge-in
+  does: what's queued for the speaker goes (`muse_voice_call_read` reports
+  the flush), the reply's late audio never plays and its captions clear; then
+  it sends `response.cancel` for the open response (its `response.created`
+  id). On push-to-talk calls a press does this; the call ignores it there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,

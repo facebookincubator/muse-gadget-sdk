@@ -594,8 +594,8 @@ static muse_input_event_t s_call_req;
 static bool s_call_kept;
 static bool keep_call(const muse_input_event_t *ev)
 {
-    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch()) {
-        return false;   /* (a stale one is dropped as before) */
+    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on()) {
+        return false;   /* (a stale one, or one during a phone's call, is dropped as the idle loop drops it) */
     }
     s_call_req = *ev;
     s_call_kept = true;

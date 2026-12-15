@@ -263,7 +263,7 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
-static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==150; }
+static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89; }
 void muse_hatch_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
@@ -284,8 +284,8 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
 }
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
-static int late_replies;   /* 148, 149: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==148 || scenario==149) && !late_replies++; }
+static int late_replies;   /* 87, 88: one late reply waits at the start */
+bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88) && !late_replies++; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -316,11 +316,11 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else if (scenario==148 || scenario==149 || scenario==150) {
-        /* a call asked for mid-reply (149: of an older input epoch); the reply would end a while later */
+    else if (scenario>=87 && scenario<=89) {
+        /* a call asked for mid-reply (88: of an older input epoch); the reply would end a while later */
         static int after_call;
         if (!after_call++) {
-            muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch()-(scenario==149),.at_us=clock_us};
+            muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch()-(scenario==88),.at_us=clock_us};
             xQueueSend(&queue,&e,0);
         } else if (after_call > 20) hatch_end=MUSE_HATCH_EV_DONE;
     } else {
@@ -1440,7 +1440,7 @@ int main(int argc,char **argv) {
     }
 #if CONFIG_MUSE_REALTIME_VOICE
 #if HOLD_NOTES
-    if (scenario==150) {
+    if (scenario==89) {
         /* A saved note's reply stopped by a call asked for: the note counts as sent, as after a press, never sent
          * again. */
         s_rec=calloc(MAX_FRAMES,sizeof(*s_rec)); s_rec_n=2*MUSE_AUDIO_RATE; s_sent=0; s_live=s_tried=false;
@@ -1453,14 +1453,14 @@ int main(int argc,char **argv) {
         return 0;
     }
 #endif
-    if (scenario==148 || scenario==149) {
+    if (scenario==87 || scenario==88) {
         /* A hands-free call asked for while a reply plays (a late one here): the reply stops for it, as for a press
-         * (counted as heard: never sent again), no note follows, and the voice loop starts the call. 149: one of
+         * (counted as heard: never sent again), no note follows, and the voice loop starts the call. 88: one of
          * an older input epoch stops nothing and starts nothing. */
         ring_script=true;
         terminate_task=true; terminate_after=60;
         if(!setjmp(finish)) voice_task(NULL);
-        if(scenario==148) assert(turn_cancels==1 && starts==1 && !ptt_starts && !notes);
+        if(scenario==87) assert(turn_cancels==1 && starts==1 && !ptt_starts && !notes);
         else assert(!turn_cancels && !starts && !notes);
         return 0;
     }

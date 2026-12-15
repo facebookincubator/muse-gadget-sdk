@@ -350,7 +350,7 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario, board=0)
 
     def test_a_call_asked_for_during_a_voice_note_reply_stops_it_and_starts(self):
-        for scenario in (148, 149, 150):
+        for scenario in (87, 88, 89):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario)
                 self.run_case('voice', scenario, board=0)
