@@ -804,6 +804,16 @@ menu "Muse"
             them. Needs PSRAM. Without it, voice notes go over Home Link's own
             session to its paired VM and replies are shown as text.
 
+    config MUSE_DICTATION_FIELD
+        bool "Dictation into a text field"
+        depends on MUSE_HATCH
+        default n
+        help
+            muse_dictate_begin() starts a turn that only transcribes: speech
+            streams to Muse's dictation, the transcript so far is read with
+            muse_dictation_text(), and nothing goes to the chat. For a
+            keyboard's microphone key on a device with a text field.
+
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"
         depends on MUSE_HATCH && !MUSE_UI_FREEINK

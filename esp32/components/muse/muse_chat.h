@@ -89,6 +89,23 @@ void muse_hatch_turn_end(void);
 void muse_hatch_turn_cancel(void);
 
 /*
+ * Dictation into a text field (CONFIG_MUSE_DICTATION_FIELD): a turn that only
+ * transcribes. Speech goes to /api/voice/dictation (whatever the voice-note
+ * mode is) through muse_hatch_turn_audio() and muse_hatch_turn_end(); nothing
+ * is sent to the chat. While it runs, MUSE_HATCH_EV_HEARD says the transcript
+ * changed (its text is only the caption's tail: read the whole transcript with
+ * muse_dictation_text()); MUSE_HATCH_EV_DONE ends it with the final
+ * transcript in place, MUSE_HATCH_EV_ERROR if it failed. Cancel with
+ * muse_hatch_turn_cancel(). One turn at a time: not during a voice turn.
+ */
+void muse_dictate_begin(void);
+/* The dictation's whole transcript so far (cumulative: it replaces what came
+ * before), cut to cap-1 bytes on a character boundary. Returns a sequence
+ * number that changes with each new transcript (0: none yet); *final: this is
+ * the final one. Any thread. */
+uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
+
+/*
  * Photo with voice notes (CONFIG_MUSE_PHOTO_NOTES): sends a photo with a
  * voice note being recorded. Once the note's audio has gone, the photo
  * follows as an image item in the same request, so Muse gets them as one

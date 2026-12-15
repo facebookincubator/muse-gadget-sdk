@@ -185,6 +185,9 @@ enum cmd_type_t : uint8_t {
 #if CONFIG_MUSE_PHOTO_NOTES
     CMD_PHOTO,
 #endif
+#if CONFIG_MUSE_DICTATION_FIELD
+    CMD_DICTATE,
+#endif
 };
 
 struct cmd_t {
@@ -301,6 +304,9 @@ struct turn_t {
     uint32_t review;         /* this turn's identity for reply review (typed turns all have gen 0) */
 #endif
     bool text;               /* typed at the console: the reply goes there, unspoken */
+#if CONFIG_MUSE_DICTATION_FIELD
+    bool dictate;            /* dictation into a field: the transcript is the result, no chat */
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
     int64_t pace_us;
@@ -375,6 +381,26 @@ EXT_RAM_BSS_ATTR static pending_t s_pending;
 static muse_options_t *s_option_send, *s_option_save;
 static bool s_option_sending;
 static int64_t s_option_state_us;
+#if CONFIG_MUSE_DICTATION_FIELD
+/* Dictation's transcript (muse_dictation_text): written by the session task under a sequence lock, read from any
+ * thread. Never logged. */
+static std::atomic<uint32_t> s_dict_seq{0};
+static uint32_t s_dict_n;   /* transcripts published (the number readers see) */
+static char s_dict_text[1024];
+static bool s_dict_final;
+
+static void dict_publish(const char *text, bool final)
+{
+    s_dict_seq.fetch_add(1, std::memory_order_acq_rel);   /* odd: writing */
+    std::atomic_thread_fence(std::memory_order_release);
+    strlcpy(s_dict_text, text ? text : "", sizeof(s_dict_text));
+    s_dict_final = final;
+    s_dict_n++;
+    std::atomic_thread_fence(std::memory_order_release);
+    s_dict_seq.fetch_add(1, std::memory_order_acq_rel);   /* even: done */
+}
+#endif
+
 static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_hatch_incoming() */
 static std::atomic<bool> s_incoming_used{false};   /* a voice task plays them (the Voice PE's doesn't) */
 
@@ -1845,11 +1871,34 @@ static void on_dictation_line(cJSON *line)
     if (!strcmp(type, "partial") && text) {
         strlcpy(s_turn.partial, text, sizeof(s_turn.partial));
         snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] ? " " : "", text);
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.dictate) {
+            dict_publish(heard, false);
+        }
+#endif
         emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "final")) {
         snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] && text ? " " : "",
                  text ? text : "");
         s_turn.partial[0] = '\0';
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.dictate) {
+            if (s_turn.end_sent) {
+                /* the field's transcript is complete: no chat */
+                s_turn.chat_posted = true;
+                dict_publish(heard, true);
+                ESP_LOGI(TAG, "dictation: final, %u bytes", (unsigned)strlen(heard));
+                emit(MUSE_HATCH_EV_DONE, nullptr);
+                turn_finish();
+            } else {
+                /* a mid-utterance segment: kept, the rest follows */
+                strlcpy(s_turn.committed, heard, sizeof(s_turn.committed));
+                dict_publish(heard, false);
+                emit(MUSE_HATCH_EV_HEARD, heard);
+            }
+            return;
+        }
+#endif
         if (s_turn.end_sent) {
             post_chat(heard);
         } else {
@@ -1876,6 +1925,16 @@ static void on_dictation_end(bool ok)
     }
     char heard[1024];
     snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] ? " " : "", s_turn.partial);
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (s_turn.dictate) {
+        /* no final line: the last transcript stands */
+        s_turn.chat_posted = true;
+        dict_publish(heard, true);
+        emit(MUSE_HATCH_EV_DONE, nullptr);
+        turn_finish();
+        return;
+    }
+#endif
     post_chat(heard);
 }
 
@@ -3438,6 +3497,28 @@ static bool call_busy(void)
 #endif
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* Dictation into a field: the streaming dictation request whatever VOICE_NOTE says, and the transcript is the result
+ * (on_dictation_line). */
+static void dictate_begin(uint32_t gen)
+{
+    dict_publish("", false);
+    if (!turn_start(gen, false)) {
+        return;
+    }
+    s_turn.dictate = true;
+    char path[64];
+    snprintf(path, sizeof(path), "/api/voice/dictation?sample_rate_hz=%d", DICT_RATE);
+    s_turn.dict_id = open_stream(K_DICT, "POST", path, nullptr, "application/x-ndjson", nullptr, false);
+    if (!s_turn.dict_id) {
+        disconnect("dictation open failed");
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    s_turn.phase = P_LISTEN;
+}
+#endif
+
 static void handle(const cmd_t &cmd)
 {
     switch (cmd.type) {
@@ -3468,6 +3549,13 @@ static void handle(const cmd_t &cmd)
             turn_begin(cmd.gen);
         }
         break;
+#if CONFIG_MUSE_DICTATION_FIELD
+    case CMD_DICTATE:
+        if (cmd.gen == s_gen.load()) {
+            dictate_begin(cmd.gen);
+        }
+        break;
+#endif
     case CMD_END:
         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase == P_LISTEN) {
             s_turn.end_requested = true;
@@ -3653,7 +3741,11 @@ static void hatch_task(void *arg)
         }
         bool sent = true;
         if (s_turn.phase == P_LISTEN) {
+#if CONFIG_MUSE_DICTATION_FIELD
+            sent = VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
+#else
             sent = VOICE_NOTE ? record_note() : pump_mic();
+#endif
         }
         if (!sent) {
             drop_connection("send failed");
@@ -3806,6 +3898,52 @@ extern "C" void muse_hatch_turn_begin(void)
     drain_out();
     post(CMD_BEGIN, gen);
 }
+
+#if CONFIG_MUSE_DICTATION_FIELD
+extern "C" void muse_dictate_begin(void)
+{
+    uint32_t gen = ++s_gen;
+    xStreamBufferReset(s_in);
+    drain_out();
+    post(CMD_DICTATE, gen);
+}
+
+extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
+{
+    for (int tries = 0; tries < 64; tries++) {
+        uint32_t a = s_dict_seq.load(std::memory_order_acquire);
+        if (a & 1) {
+            continue;
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        size_t n = strnlen(s_dict_text, sizeof(s_dict_text) - 1);
+        if (cap) {
+            size_t k = n < cap - 1 ? n : cap - 1;
+            while (k > 0 && k < n && (static_cast<unsigned char>(s_dict_text[k]) & 0xC0) == 0x80) {
+                k--;   /* a whole character */
+            }
+            memcpy(out, s_dict_text, k);
+            out[k] = '\0';
+        }
+        bool f = s_dict_final;
+        uint32_t seen = s_dict_n;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (s_dict_seq.load(std::memory_order_acquire) == a) {
+            if (final) {
+                *final = f;
+            }
+            return seen;
+        }
+    }
+    if (cap) {
+        out[0] = '\0';
+    }
+    if (final) {
+        *final = false;
+    }
+    return 0;
+}
+#endif
 
 extern "C" void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {

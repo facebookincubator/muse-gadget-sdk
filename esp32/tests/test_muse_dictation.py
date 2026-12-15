@@ -1,0 +1,205 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Dictation into a text field (CONFIG_MUSE_DICTATION_FIELD: muse_dictate_begin): the production
+transcript handlers and the cross-thread transcript read, with host stubs. A
+dictation turn publishes each cumulative transcript, ends at the final with no
+chat message, keeps finals that arrive before the half-close, and settles on
+the last transcript when the stream ends without a final."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
+from host_cjson import cjson_dir, cjson_source  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+JSON = cjson_dir()
+
+
+class Dictation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
+        types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
+        store_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index("/* Dictation's transcript"))
+        store = source[store_at:source.index('static std::atomic<bool> s_incoming{false};')]
+        end = source.index('static void on_dictation_end(')
+        lines = source[source.index('static void on_dictation_line('):source.index('\n}\n', end) + 3]
+        read_at = source.index('extern "C" uint32_t muse_dictation_text(')
+        read = source[read_at:source.index('\n}\n', read_at) + 3]
+        code = r'''
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "host_compat.h"
+#include "cJSON.h"
+#include "minimp3.h"
+#include "muse_chat_priv.h"
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+''' + constants + types + r'''
+static turn_t s_turn;
+static int heard_events, done_events, fail_events, chats;
+static void emit(muse_hatch_ev_t type, const char *) {
+    if (type == MUSE_HATCH_EV_HEARD) heard_events++;
+    if (type == MUSE_HATCH_EV_DONE) done_events++;
+}
+static void turn_finish() { s_turn.phase = P_IDLE; s_turn.dict_id = 0; }
+static void turn_fail(const char *) { fail_events++; turn_finish(); }
+static void post_chat(const char *) { chats++; s_turn.chat_posted = true; }
+''' + store + lines + read + r'''
+static void line(const char *json) {
+    cJSON *j = cJSON_Parse(json);
+    assert(j);
+    on_dictation_line(j);
+    cJSON_Delete(j);
+}
+static void begin(bool dictate) {
+    s_turn = turn_t{};
+    s_turn.dictate = dictate;
+    s_turn.phase = P_LISTEN;
+    s_turn.dict_id = 3;
+    heard_events = done_events = fail_events = chats = 0;
+    dict_publish("", false);
+}
+static void transcript_is(const char *want, bool want_final) {
+    char out[1024];
+    bool final = !want_final;
+    uint32_t seq = muse_dictation_text(out, sizeof(out), &final);
+    assert(seq != 0);
+    if (strcmp(out, want) || final != want_final) {
+        fprintf(stderr, "got '%s' final %d, want '%s' final %d\n", out, final, want, want_final);
+        assert(0);
+    }
+}
+int main(int argc, char **argv) {
+    int c = argc > 1 ? atoi(argv[1]) : 0;
+    switch (c) {
+    case 1: {   /* partials replace each other; the final ends it without a chat message */
+        begin(true);
+        line("{\"type\":\"session\",\"session_id\":\"dictation-x\"}");
+        line("{\"type\":\"partial\",\"text\":\"hello wor\"}");
+        transcript_is("hello wor", false);
+        line("{\"type\":\"partial\",\"text\":\"hello world how\"}");
+        transcript_is("hello world how", false);
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"Hello world, how are you?\"}");
+        transcript_is("Hello world, how are you?", true);
+        assert(done_events == 1 && chats == 0 && s_turn.phase == P_IDLE && heard_events == 2);
+        return 0;
+    }
+    case 2: {   /* a final before the half-close is a segment: kept, and the rest follows */
+        begin(true);
+        line("{\"type\":\"final\",\"text\":\"First part.\"}");
+        transcript_is("First part.", false);
+        assert(done_events == 0 && s_turn.phase == P_LISTEN);
+        line("{\"type\":\"partial\",\"text\":\"second\"}");
+        transcript_is("First part. second", false);
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"Second part.\"}");
+        transcript_is("First part. Second part.", true);
+        assert(done_events == 1 && chats == 0);
+        return 0;
+    }
+    case 3: {   /* the stream ends after the half-close with no final: the last transcript stands */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"almost there\"}");
+        s_turn.end_sent = true;
+        on_dictation_end(true);
+        transcript_is("almost there", true);
+        assert(done_events == 1 && chats == 0 && fail_events == 0);
+        return 0;
+    }
+    case 4: {   /* the stream ends before the half-close: a failure, nothing posted */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"cut\"}");
+        on_dictation_end(false);
+        assert(fail_events == 1 && chats == 0 && done_events == 0);
+        return 0;
+    }
+    case 5: {   /* a voice turn still posts its transcript to the chat */
+        begin(false);
+        line("{\"type\":\"partial\",\"text\":\"voice note\"}");
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"Voice note.\"}");
+        assert(chats == 1);
+        return 0;
+    }
+    case 6: {   /* the read cuts on a character boundary */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"caf\\u00e9 au lait\"}");
+        char out[5];
+        bool final = true;
+        assert(muse_dictation_text(out, sizeof(out), &final) && !final);
+        assert(!strcmp(out, "caf"));
+        return 0;
+    }
+    default: return 2;
+    }
+}
+'''
+        (out / 'dict.cpp').write_text(code)
+        flags = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-variable', '-I', str(JSON),
+                 '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
+                 '-I', str(ROOT / 'components/minimp3/include'), '-DCONFIG_MUSE_DICTATION_FIELD=1',
+                 *sanitizer_flags('-fno-sanitize-recover=undefined')]
+        for command in [
+            [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', *flags,
+             '-c', *cjson_source(JSON), '-o', str(out / 'cjson.o')],
+            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags,
+             str(out / 'dict.cpp'), str(out / 'cjson.o'), '-o', str(out / 'dict')],
+        ]:
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'dict'
+
+    def run_case(self, case):
+        result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_partials_replace_and_the_final_ends_without_a_chat_message(self):
+        self.run_case(1)
+
+    def test_a_final_before_the_half_close_is_kept_and_continued(self):
+        self.run_case(2)
+
+    def test_no_final_after_the_half_close_settles_on_the_last_transcript(self):
+        self.run_case(3)
+
+    def test_a_stream_lost_before_the_half_close_fails_and_posts_nothing(self):
+        self.run_case(4)
+
+    def test_a_voice_turn_still_posts_to_the_chat(self):
+        self.run_case(5)
+
+    def test_the_read_keeps_whole_characters(self):
+        self.run_case(6)
+
+
+if __name__ == '__main__':
+    unittest.main()
