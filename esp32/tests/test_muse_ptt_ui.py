@@ -243,6 +243,15 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(realtime=realtime):
                 self.run_case('voice', 242, board=1, realtime=realtime)
 
+    def test_a_press_in_a_realtime_call_stops_a_waiting_clip(self):
+        self.run_case('voice', 245, board=1, realtime=1)
+
+    def test_a_clients_capture_stops_a_waiting_clip(self):
+        self.run_case('voice', 246, board=1, realtime=0, ble=1)
+
+    def test_a_clips_caption_counts_down_its_seconds(self):
+        self.run_case('voice', 248, board=1, realtime=0)
+
     def test_a_sound_play_clip_for_an_ended_session_frees_its_slot(self):
         self.run_case('voice', 243, board=1, realtime=0)
 

@@ -399,7 +399,8 @@ static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
 #define CLIP_FOR_CLIENT_REPLY "client reply"
-#define CAPTION_SOUND "Playing a sound from Muse"
+/* With the seconds left: each change is a fresh caption, which a home that shows one only briefly keeps up. */
+#define CAPTION_SOUND "Playing a sound from Muse (%u s)"
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
 /* A talk press or a mute stops a sound for good: one waiting to go on after a reply too, not only one playing. */
@@ -415,11 +416,13 @@ static void clip_drop(const char *why)
     free(clip);
 }
 #define clip_drop_for_press() clip_drop("a talk press")
+#define clip_drop_for_capture() clip_drop("a client's capture")
 /* Looked at while a reply plays ahead of it, so a mute then (even one undone before the reply ends) stops it. */
 #define clip_drop_if_muted() (clip_queued() && muse_voice_clip_muted() ? clip_drop("a mute") : (void)0)
 #else
 #define clip_queued() false
 #define clip_drop_for_press() ((void)0)
+#define clip_drop_for_capture() ((void)0)
 #define clip_drop_if_muted() ((void)0)
 #endif
 static atomic_int s_call_view;
@@ -1419,11 +1422,15 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
     }
     if (!played) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
-        vTaskDelay(pdMS_TO_TICKS(2500));
+        for (int elapsed = 0; elapsed < 2500; elapsed += 100) {
+            clip_drop_if_muted();
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
     } else {
         /* Keep the final caption and full ring visible long enough to register.
          * A new press still interrupts immediately and starts the next note. */
         for (int elapsed = 0; elapsed < REPLY_COMPLETE_HOLD_MS; elapsed += REPLY_COMPLETE_POLL_MS) {
+            clip_drop_if_muted();
             if (got_event(MUSE_PTT_DOWN)) {
                 ESP_LOGI(TAG, "reply interrupted after completion");
                 atomic_store(&s_reply_waiting, false);
@@ -2207,6 +2214,9 @@ static void call_input(call_ui_t *c)
         }
         if (ev.epoch != c->input_epoch) continue;
         if (c->hung_up) continue;
+        if (ev.type == MUSE_PTT_DOWN) {
+            clip_drop_for_press();   /* a press in a call stops a sound waiting for it to end, as any does */
+        }
         if (ev.type == MUSE_PTT_END_CALL || (!c->ptt && ev.type == MUSE_PTT_DOWN)) {
             c->hung_up = true;
         } else if (c->ptt && ev.type == MUSE_PTT_DOWN) {
@@ -2960,11 +2970,16 @@ static void play_clip(void)
     if (muse_state_asleep()) {
         muse_state_set_asleep(false);
     }
-    muse_state_set_caption("%s", CAPTION_SOUND);
+    unsigned left_s = 0;
     const char *stop = NULL;
     size_t played = from;
     muse_wakeword_set_playback(true);
     while (played < n && !(stop = clip_stop(owner, fence, token))) {
+        unsigned left = (unsigned)((n - played + MUSE_AUDIO_RATE - 1) / MUSE_AUDIO_RATE);
+        if (left != left_s) {
+            left_s = left;
+            muse_state_set_caption(CAPTION_SOUND, left);
+        }
         size_t chunk = n - played < MUSE_AUDIO_CHUNK ? n - played : MUSE_AUDIO_CHUNK;
         if (muse_audio_write(pcm + played, chunk) != ESP_OK) {
             stop = "write failed";
@@ -3024,6 +3039,7 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             if (mg_voice_capture_requested()) {
                 ESP_LOGI(TAG, "client capture: starting");
+                clip_drop_for_capture();   /* as it stops one playing: for good */
                 set_resting(false);
                 AT("client capture");
                 mg_turn(MG_ROUTE_BLE, true, false, false);

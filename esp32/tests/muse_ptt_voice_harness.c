@@ -922,10 +922,16 @@ static void mute_blip_then_client_stops(void) {
     client_stops();
 }
 #endif
+/* 248: the caption's changes while a clip plays (each a fresh one). */
+static int caption_changes;
+static char last_caption[sizeof(caption)];
+static void count_caption_changes(void) {
+    if (strcmp(caption, last_caption)) { ++caption_changes; snprintf(last_caption,sizeof(last_caption),"%s",caption); }
+}
 /* 242: each of the clip's writes with the screen lit, held lit, and saying so. */
 static int shown_writes;
 static void clip_shown_check(void) {
-    if (!sleep_state && muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse")) ++shown_writes;
+    if (!sleep_state && muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse (1 s)")) ++shown_writes;
 }
 /* 241: the clip's writes counted apart from the rest (the tap's own sounds); Muse's reply at its third. */
 static int clip_writes;
@@ -1117,7 +1123,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if((scenario>=230 && scenario<=244) || (scenario>=288 && scenario<=297)) {
+    if((scenario>=230 && scenario<=248) || (scenario>=288 && scenario<=297)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1333,6 +1339,40 @@ int main(int argc,char **argv) {
             assert(incoming_seq>0 && resume_seq>incoming_seq);
             assert(writes==11 && write_ends==1 && write_drops==1 && !clip_queued());
             assert(write_first[3]==pcm_at(3*MUSE_AUDIO_CHUNK) && write_first[3]!=write_first[0]);
+        } else if(scenario==245) {
+            /* A press in a push-to-talk realtime call stops a clip waiting for the call to end, as any press does. */
+#if CONFIG_MUSE_REALTIME_VOICE
+            call_ui_t c = { .ptt = true, .input_epoch = muse_input_call_epoch() };
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            push(MUSE_PTT_DOWN);
+            call_input(&c);
+            assert(c.held && !clip_queued() && !muse_voice_clip_pending());
+            muse_voice_call_set_talking(false);
+#else
+            assert(0);
+#endif
+        } else if(scenario==246) {
+            /* A client asking for the mic stops a clip waiting to play, as it stops one playing: for good. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            capture_requested=true;
+            terminate_task=true; terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; capture_requested=false;
+            assert(!writes && !clip_queued() && !muse_voice_clip_pending());
+#else
+            assert(0);
+#endif
+        } else if(scenario==248) {
+            /* A 2.5 s clip's caption counts its seconds down: three fresh captions, which a home that shows each
+             * only briefly keeps up, then none. */
+            size_t long_n=MUSE_AUDIO_RATE*5/2;
+            int16_t *long_pcm=clip_pcm(long_n);
+            assert(muse_voice_request_clip(long_pcm,long_n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            on_write=count_caption_changes;
+            play_clip();
+            on_write=NULL;
+            assert(caption_changes==3 && !strcmp(last_caption,"Playing a sound from Muse (1 s)") && !caption[0]);
         } else if(scenario==243) {
             /* A clip waiting for a session that has ended (a reconnect while a client's reply holds the speaker)
              * frees the slot at once: the next session's sound isn't refused for it. */
