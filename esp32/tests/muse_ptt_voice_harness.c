@@ -308,14 +308,21 @@ float muse_turn_progress(size_t played,int *message) {
     if (!ring_script) { *message=-1; return 0; }
     *message=reply_step<=3 ? 0 : 1;
     static const float fractions[]={0,.2f,.1f,1.f,.1f,.4f,.4f};
-    return fractions[reply_step];
+    return fractions[reply_step < 7 ? reply_step : 6];
 }
 size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     (void)ms;
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else {
+    else if (scenario==148) {
+        /* a call asked for mid-reply; the reply would end a while later */
+        static int after_call;
+        if (!after_call++) {
+            muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+            xQueueSend(&queue,&e,0);
+        } else if (after_call > 20) hatch_end=MUSE_HATCH_EV_DONE;
+    } else {
         hatch_end=scenario==145 ? MUSE_HATCH_EV_ERROR : MUSE_HATCH_EV_DONE;
         hatch_end_text=scenario==144 ? "REPLY INCOMPLETE" : scenario==145 ? "LOST CONNECTION TO MUSE" : "";
     }
@@ -1430,6 +1437,20 @@ int main(int argc,char **argv) {
         assert(!atomic_load(&s_call_pending) && starts==((ptt||tap_call)?1:0));
         return 0;
     }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (scenario==148) {
+        /* A hands-free call asked for while a voice-note reply plays: the reply stops for it (no note follows, as
+         * after a press) and the voice loop starts the call. */
+        ring_script=true;
+        bool received;
+        assert(!hatch_reply(&received, "Sending voice note") && turn_cancels==1);
+        ring_script=false;
+        terminate_task=true; terminate_after=40;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(starts==1 && !ptt_starts && !notes);
+        return 0;
+    }
+#endif
 #if HOLD_NOTES
     if (scenario==85) {
         /* A hands-free call asked for while a saved note is due goes first, as a press does: a stale release ahead
