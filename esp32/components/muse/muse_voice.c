@@ -1153,8 +1153,10 @@ static bool hatch_reply(bool *delivered, const char *opening)
 #endif
                 replied = *delivered = true;
                 /* Once speech starts, the caption follows it. The event only
-                 * has room for the page's start; the page itself comes below. */
-                if (!speaking && !muse_hatch_turn_caption(played, page, sizeof(page))) {
+                 * has room for the page's start; the page itself comes below.
+                 * An empty one is the reply taken back (emptied on purpose):
+                 * its page goes, speaking or not. */
+                if (!text[0] || (!speaking && !muse_hatch_turn_caption(played, page, sizeof(page)))) {
                     muse_state_set_caption("%s", text);
                 }
                 break;

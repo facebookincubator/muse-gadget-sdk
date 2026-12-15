@@ -414,6 +414,13 @@ static void emptied_row_takes_back_a_shown_reply(void) {
     delta("message_done","e","","");
     pump(); assert(!strcmp(s_turn.text,"Second"));
 }
+/* A shown message's row again (as after its done event) doesn't stop the one shown after it being taken back. */
+static void emptied_row_after_a_repeated_row(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); pump();
+    final("a","note","First"); pump(); final("c","note","Third"); assert_replied("First Second Third");
+    final("b","note",""); pump(); assert(!strcmp(s_turn.text,"First Third"));
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -439,6 +446,7 @@ int main(int argc,char **argv) {
     case 11: emptied_row_shows_nothing_streamed(); break;
     case 12: emptied_row_takes_back_a_shown_reply(); break;
     case 13: emptied_row_at_a_full_reply(); break;
+    case 14: emptied_row_after_a_repeated_row(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -506,3 +514,6 @@ int main(int argc,char **argv) {
 
     def test_an_emptied_row_takes_nothing_else_back_at_a_full_reply(self):
         self.run_case(13)
+
+    def test_an_emptied_row_takes_back_a_reply_after_a_repeated_row(self):
+        self.run_case(14)

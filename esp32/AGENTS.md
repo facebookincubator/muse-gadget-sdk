@@ -1051,8 +1051,8 @@ message), a picker's question and the review page, also when a later row of
 the message says so, and no other field stands in for it. A held late reply
 it empties never plays; replies to an emptied message are still the
 request's. Rows are upserted by message id: a later row giving it text again
-finishes it with that text. A row with `display_text_ready: false` says
-nothing yet. Only an absent `display_text` falls through: to the transcript,
+finishes it with that text (a live done event after the row doesn't). A row
+with `display_text_ready: false` says nothing yet. Only an absent `display_text` falls through: to the transcript,
 then `content`. The Home Link chat (`muse_chat_link.c`) follows the same rule
 for `display_text`, taking back either of the last two replies it showed.
 Messages the turn already played aren't announced again, and rows that

@@ -1053,8 +1053,12 @@ static void later_emptied_row_clears_a_paced_reply() {
     streamed("reply", "Draft answer");
     row("delta.message_done", "reply", "");
     s_turn.msgs[0].tts = TTS_ACTIVE;   /* as start_tts() leaves it */
+    s_turn.msgs[0].pcm_frames = 16000;
+    s_turn.tts_msg = 0;
+    s_turn.silent = true;
     row("message.assistant", "reply", R"("display_text":"")");
     assert(!s_turn.msgs[0].len && !s_turn.texts[0] && !last_caption[0]);
+    assert(!s_turn.msgs[0].pcm_frames);   /* nothing left to pace */
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1077,6 +1081,63 @@ static void emptied_message_given_text_again() {
     assert(s_turn.msgs[0].done && !s_turn.msgs[0].len);
     row("message.assistant", "reply", R"("display_text":"Final answer")");
     assert(s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED && !strcmp(s_turn.texts, "Final answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A live done event arriving after the row that emptied its message (its old transcript) doesn't bring the text back:
+ * only a later row does. */
+static void late_done_event_keeps_an_emptied_message_empty() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE && !s_turn.texts[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row emptying a message without repeating its picker: a question from the message's text goes. */
+static void emptied_row_without_widgets_clears_its_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("display_text":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...but a widget's own title isn't the message's text: it stays. */
+static void emptied_row_keeps_a_widget_title() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("display_text":"Which?",)"
+        R"("widgets":[{"kind":"option","widget_id":"choices","title":"Pick a colour","data":{"options":["Red","Green"]}}])");
+    row("message.assistant", "pick", R"("display_text":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick a colour"));
+}
+/* An empty transcript string empties the message for a picker too: its raw content is never the question. */
+static void emptied_transcript_picker_question() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("transcript":"","content":"Raw question?",)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+}
+/* A row not ready yet (an empty display_text, display_text_ready false) leaves a picker's question as it was. */
+static void unready_row_keeps_a_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("display_text":"","display_text_ready":false,)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1142,6 +1203,32 @@ static void later_emptied_reply_leaves_the_next_reviewed() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* ...also in a typed turn whose replies came whole: the other reply stays. */
+static void later_emptied_whole_reply_leaves_the_other_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin(true);
+    row("message.assistant", "a", R"("display_text":"First answer")");
+    row("message.assistant", "b", R"("display_text":"Second answer")");
+    assert(!strcmp(reviewed(), "First answer\n\nSecond answer"));
+    row("message.assistant", "b", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "First answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...and after its turn ended: the copy kept for review loses it. */
+static void emptied_after_the_turn_is_unreviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("a", "Draft answer");
+    assert(!strcmp(reviewed(), "Draft answer"));
+    s_turn.phase = P_IDLE;   /* the turn ended */
+    row("message.assistant", "a", R"("display_text":"")");
+    assert(!reviewed()[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* ...nor when a later row empties it after it was stored. */
 static void later_emptied_reply_is_unstored() {
     assert(muse_review_init() == 0);
@@ -1178,10 +1265,17 @@ int main(int argc, char **argv) {
     case 67: emptied_row_clears_a_picker_question(); break;
     case 68: picker_question_leaves_commentary_out(); break;
     case 69: emptied_message_given_text_again(); break;
+    case 70: late_done_event_keeps_an_emptied_message_empty(); break;
+    case 73: emptied_row_without_widgets_clears_its_question(); break;
+    case 74: emptied_row_keeps_a_widget_title(); break;
+    case 75: emptied_transcript_picker_question(); break;
+    case 76: unready_row_keeps_a_question(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
     case 61: later_emptied_reply_leaves_the_next_reviewed(); break;
+    case 71: later_emptied_whole_reply_leaves_the_other_reviewed(); break;
+    case 72: emptied_after_the_turn_is_unreviewed(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -1616,8 +1710,29 @@ int main(int argc, char **argv) {
     def test_an_emptied_message_given_text_again_finishes_with_it(self):
         self.run_case(69)
 
+    def test_a_late_done_event_keeps_an_emptied_message_empty(self):
+        self.run_case(70)
+
+    def test_a_later_emptied_whole_reply_leaves_the_other_reviewed(self):
+        self.run_case(71, watcher=True)
+
+    def test_a_reply_emptied_after_its_turn_leaves_review(self):
+        self.run_case(72, watcher=True)
+
+    def test_an_emptied_row_without_widgets_clears_its_question(self):
+        self.run_case(73)
+
+    def test_an_emptied_row_keeps_a_widget_title_as_the_question(self):
+        self.run_case(74)
+
+    def test_an_empty_transcript_string_never_gives_a_picker_raw_content(self):
+        self.run_case(75)
+
+    def test_a_row_not_ready_yet_keeps_a_picker_question(self):
+        self.run_case(76)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

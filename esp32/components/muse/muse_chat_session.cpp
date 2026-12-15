@@ -2149,21 +2149,6 @@ static void forget_reply_text(int i)
     emit(MUSE_HATCH_EV_REPLY, "");
 }
 
-#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
-/* The turn's review copy again, from its finished messages' text without message i (emptied after it was stored). */
-static void review_without(int i)
-{
-    muse_review_clear(s_turn.review);
-    for (int j = 0; s_turn.texts && j < s_turn.nmsgs; j++) {
-        const msg_t &o = s_turn.msgs[j];
-        const char *text = s_turn.texts + j * TEXT_MAX;
-        if (j != i && o.done && !o.emptied && o.len && strcmp(o.id, "local-notice")) {
-            muse_review_store_complete(s_turn.review, text, o.len > strlen(text));
-        }
-    }
-}
-#endif
-
 /* Its final emptied message i after its first one didn't (a later row: rows are updated by id): its text goes from
  * the caption, the speech not yet started, the console reader and the review page. */
 static void empty_done_message(int i)
@@ -2174,14 +2159,14 @@ static void empty_done_message(int i)
     }
     ESP_LOGI(TAG, "message %s emptied by a later row: dropping %u chars", m.id, (unsigned)m.len);
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
-    if (strcmp(m.id, "local-notice")) {
-        review_without(i);
-    }
+    muse_review_drop(s_turn.review, i + 1);
 #endif
     forget_reply_text(i);
     m.emptied = true;
     if (m.tts == TTS_QUEUED) {
         m.tts = TTS_NONE;
+    } else if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
+        m.pcm_frames = 0;   /* its caption's pacing ends: nothing is left to read */
     }
     if (s_turn.text) {
         muse_hatch_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
@@ -2189,19 +2174,20 @@ static void empty_done_message(int i)
     }
 }
 
-static void message_done(int i, const char *final_text)
+/* row: final_text is a message row's (persisted, upserted by id), not a live done event's. */
+static void message_done(int i, const char *final_text, bool row = false)
 {
     msg_t &m = s_turn.msgs[i];
     bool emptied = final_text && !final_text[0];
     if (m.done) {
         if (emptied) {
             empty_done_message(i);
-        } else if (m.emptied && final_text && final_text[0]) {
+        } else if (m.emptied && row && final_text && final_text[0]) {
             /* Given text again (rows are upserted by id): it finishes with it, as if it had come whole. */
             ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
             m.done = m.emptied = false;
             m.console_bytes = 0;
-            message_done(i, final_text);
+            message_done(i, final_text, true);
         }
         return;
     }
@@ -2242,8 +2228,7 @@ static void message_done(int i, const char *final_text)
                 review_truncated = true;
             }
         }
-        muse_review_store_complete(s_turn.review, review,
-            review_truncated);
+        muse_review_store_reply(s_turn.review, i + 1, review, review_truncated);
         free(visible);
     }
 #endif
@@ -2657,11 +2642,22 @@ static void on_event(cJSON *line)
     if (!strcmp(event, "message.assistant") || !strcmp(event, "delta.message_done")) {
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
+        bool row = !strcmp(event, "message.assistant");
+        bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
         /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
         char *owned = nullptr;
-        const char *final_text = i >= 0 ? reply_text(payload, id, &owned) : nullptr;
+        const char *final_text = id && ready && (i >= 0 || row) ? reply_text(payload, id, &owned) : nullptr;
         bool emptied = final_text && !final_text[0];
         free(owned);
+        if (emptied && row) {
+            muse_options_message_emptied(id);   /* a question from its text goes, whether the row repeats widgets or not */
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+            int kept = find_msg(id);
+            if (s_turn.phase == P_IDLE && kept >= 0) {
+                muse_review_drop(s_turn.review, kept + 1);   /* a message of the turn that ended: its review copy */
+            }
+#endif
+        }
         const char *text = i >= 0 && !emptied && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                     : nullptr;
         if (muse_options_receive_message(payload, id, text) && s_turn.text) {
@@ -2739,7 +2735,7 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         if (done || !cJSON_IsFalse(ready)) {
             char *owned;
             const char *text = reply_text(payload, id, &owned);
-            message_done(i, text);
+            message_done(i, text, full);
             free(owned);
         }
     }

@@ -128,16 +128,20 @@ static bool receive_widget(const cJSON *widget, const char *message, const cJSON
     /* A question is display-only and can be clipped; IDs and choices cannot. An empty display_text is the message's
      * text emptied on purpose: only the widget's own title stands in for it, never its content, transcript or what
      * streamed, and a question shown from it before goes. */
-    const char *display = string(payload, "display_text");
-    bool shown = !display || display[0];
+    bool ready = !cJSON_IsFalse(member(payload, "display_text_ready"));   /* not yet: its display_text says nothing */
+    const char *display = ready ? string(payload, "display_text") : NULL, *transcript = string(payload, "transcript");
+    bool shown = display ? display[0] : !transcript || transcript[0];
     const char *candidates[] = {string(widget, "title"), string(data, "title"),
-        string(payload, "display_text"), shown ? string(member(payload, "payload"), "content") : NULL,
+        display, shown ? string(member(payload, "payload"), "content") : NULL,
         shown ? string(payload, "content") : NULL};
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        if (question_text(q.question, sizeof(q.question), candidates[i])) break;
+    size_t from = 0;
+    for (; from < sizeof(candidates) / sizeof(candidates[0]); ++from) {
+        if (question_text(q.question, sizeof(q.question), candidates[from])) break;
     }
-    if (!q.question[0] && shown && !transcript_question(q.question, sizeof(q.question), payload)) {
-        question_text(q.question, sizeof(q.question), streamed_text);
+    q.question_from_message = q.question[0] && from >= 2;
+    if (!q.question[0] && shown) {
+        q.question_from_message = transcript_question(q.question, sizeof(q.question), payload) ||
+                                  question_text(q.question, sizeof(q.question), streamed_text);
     }
     q.question_emptied = !shown && !q.question[0];
     if (ok) *out = q;
