@@ -68,6 +68,7 @@ void muse_wakeword_status(muse_wakeword_status_t *out) { *out = (muse_wakeword_s
 void muse_f2_arm(int restart_s) { (void)restart_s; }
 void muse_f2_print_result(void) {}
 struct test_queue { muse_input_event_t items[64]; int n; } queue;
+static int ptt_starts;   /* push-to-talk calls among starts */
 static int scenario, frame, starts, ends, allocations, notes, writes, delivered, tail_reads;
 static int64_t clock_us;
 /* main's scenarios carried here are numbered 100 + theirs (141-149, 164-169, 185-215). */
@@ -308,7 +309,7 @@ static int pending_at_ready = -1;
 bool muse_voice_call_ready(void) { pending_at_ready = (atomic_load(&s_call_pending)!=0); return ready; }
 void muse_voice_call_start(void) { ++starts; held=false; }
 void muse_voice_call_start_ptt(void) {
-    ++starts; held=true;
+    ++starts; ++ptt_starts; held=true;
     if(scenario==33) overflow_input(MUSE_PTT_UP);
 }
 void muse_voice_call_set_talking(bool v) {
@@ -499,6 +500,10 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
         }
         if(scenario==28 && frame==4) push(MUSE_PTT_DOWN);
         if(scenario==28 && frame==6) push(MUSE_PTT_UP);
+    }
+    if(scenario==80 && frame==4) {   /* a hands-free call asked for again, in the call */
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
     }
     if(scenario>=30 && scenario<=32 && frame==2) {
         overflow_input(scenario==30?MUSE_PTT_UP:scenario==31?MUSE_PTT_END_CALL:MUSE_PTT_DOWN);
@@ -1396,6 +1401,18 @@ int main(int argc,char **argv) {
         terminate_task=true;
         if(!setjmp(finish)) voice_task(NULL);
         assert(!atomic_load(&s_call_pending) && starts==((ptt||tap_call)?1:0));
+        return 0;
+    }
+    if (scenario>=79 && scenario<=81) {
+        /* MUSE_PTT_CALL (a device's own wake word, say): a hands-free call now, on every board's gestures, the
+         * StopWatch's push-to-talk ones included; asked again during the call it changes nothing (no hang-up, no
+         * second call); one of an older input epoch starts nothing. */
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch()-(scenario==81),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=40;
+        if(!setjmp(finish)) voice_task(NULL);
+        if(scenario==81) assert(!starts && !ptt_starts && !ends);
+        else assert(starts==1 && !ptt_starts && !ends && ended_event && !atomic_load(&s_call_pending));
         return 0;
     }
     if (scenario==37) {

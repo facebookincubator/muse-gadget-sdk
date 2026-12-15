@@ -2756,6 +2756,26 @@ static void voice_task(void *arg)
                 continue;
             }
             muse_state_poke();
+#if CONFIG_MUSE_REALTIME_VOICE
+            if (ev.type == MUSE_PTT_CALL) {
+                /* A hands-free call asked for outright (muse_input.h): the mic open for the whole call, whatever
+                 * the board's gestures (push-to-talk calls included). */
+                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown)) {
+                    s_press_input_epoch = ev.epoch;
+                    s_press_mark = 0;
+                    note_press(&ev);
+                    muse_wifi_power(MUSE_WIFI_FULL);
+                    if (muse_voice_call_ready()) {
+                        run_call(false, 0);
+                    } else {
+                        if (!muse_wifi_connected()) muse_wifi_apply();
+                        go_idle(not_ready_reason());
+                    }
+                    pre_reset();
+                }
+                continue;
+            }
+#endif
             NOTE_REAL_EDGE(ev);
             /* Synthetic (wake word) edges carry no call epoch/mark. */
             if (ev.type != MUSE_PTT_DOWN ||

@@ -956,6 +956,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   call. Before that, an `error` event fails it too; after, only `session_dead`
   does.
 - Caller and reply text go to captions only, never the log.
+- A `MUSE_PTT_CALL` input event (`muse_input.h`, of the current
+  `muse_input_call_epoch()`) starts a hands-free call at once, whatever the
+  board's press gestures, the StopWatch's push-to-talk ones included: for a
+  device's own wake word, say. During a call, or in a build without live calls,
+  it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up.

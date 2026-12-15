@@ -42,6 +42,8 @@ typedef enum {
     MUSE_PTT_DOWN,
     MUSE_PTT_UP,
     MUSE_PTT_END_CALL,   /* StopWatch speaker (blue) press in a call; never a talk-button release */
+    MUSE_PTT_CALL,       /* start a hands-free call now, whatever the board's press gestures (a device's own wake
+                          * word, say): epoch muse_input_call_epoch(); ignored during a call, and without live calls */
 } muse_ptt_t;
 
 typedef struct {

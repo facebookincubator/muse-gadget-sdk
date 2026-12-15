@@ -343,6 +343,12 @@ class StopWatchPTT(unittest.TestCase):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
 
+    def test_call_now_starts_a_hands_free_call_on_any_board(self):
+        for scenario in (79, 80, 81):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
     def test_new_down_closes_old_tail_before_opening_new_press(self):
         self.run_case('voice', 28)
 
