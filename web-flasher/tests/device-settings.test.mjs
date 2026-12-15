@@ -333,6 +333,11 @@ test("a hatch token is never shown, only whether one is set", () => {
     assert.ok(!JSON.stringify(nested).includes(secret), JSON.stringify(token));
     assert.deepEqual(nested, [["Has a Muse credential", "Yes"]]);
   }
+  // A key spelled with the path's dots is that path too.
+  for (const status of [{ device: { "hatch.token": secret } }, { "device.hatch.token": secret }]) {
+    const dotted = statusRows(status);
+    assert.deepEqual(dotted, [["Has a Muse credential", "Yes"]], JSON.stringify(dotted));
+  }
   for (const [token, expected] of [[true, "Yes"], [false, "No"], ["", "No"], [null, "No"], [{}, "No"], [[], "No"]]) {
     const loopRows = statusRows({ device: { hatch: { token } } });
     assert.equal(Object.fromEntries(loopRows)["Has a Muse credential"], expected, JSON.stringify(token));

@@ -97,10 +97,12 @@ const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).le
 // compatibility name for the Muse connection.
 
 // A key named for a secret, at any depth, by the rule the log's masking uses
-// (redact.py's SECRET_KEY_PATTERN, the whole key): the Muse token
-// ("hatch.token") and any other a gadget reports, such as a device_key. Its
-// value, nested ones included, is never shown; token_type and key stay.
+// (redact.py's SECRET_KEY_PATTERN, the whole key, or any dot-separated part of
+// one, as the table's paths read): the Muse token ("hatch.token") and any other
+// a gadget reports, such as a device_key. Its value, nested ones included, is
+// never shown; token_type and key stay.
 const SECRET_KEY = new RegExp(`^(?:${SECRET_KEY_PATTERN})$`, "i");
+const isSecretKey = (key) => key.split(".").some((part) => SECRET_KEY.test(part));
 const SECRET = Symbol("secret");   // a masked value: no keys of its own, so one row
 
 function maskSecrets(value, depth = 0) {
@@ -108,7 +110,7 @@ function maskSecrets(value, depth = 0) {
   if (Array.isArray(value)) return value.map((child) => maskSecrets(child, depth + 1));
   // fromEntries keeps a "__proto__" key as a key of its own.
   return Object.fromEntries(Object.entries(value).map(([key, child]) =>
-    [key, SECRET_KEY.test(key) ? { [SECRET]: present(child) } : maskSecrets(child, depth + 1)]));
+    [key, isSecretKey(key) ? { [SECRET]: present(child) } : maskSecrets(child, depth + 1)]));
 }
 
 // Rows for the status table, as plain strings (the page sets them as text).
