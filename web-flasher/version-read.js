@@ -93,8 +93,9 @@ export async function readGadgetVersion(
     }
   })().catch((e) => {
     readError = failure("version.readFailed", e);
+    if (found) return;   // a version came in: a stuck write still gets its deadline
     readFailed();
-    if (!found) onReadError?.(readError);
+    onReadError?.(readError);
   });
 
   try {

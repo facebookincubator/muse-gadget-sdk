@@ -176,6 +176,45 @@ test("a version read before the read fails still counts", async () => {
   assert.equal(p.closes, 1);
 });
 
+test("a version read before the read fails while a write is stuck still gets the write timeout at the deadline", async () => {
+  let ctl;
+  let finishWrite;
+  let writeStarted;
+  const writing = new Promise((resolve) => { writeStarted = resolve; });
+  const p = port();
+  p.open = async function () {
+    this.readable = new ReadableStream({ start(c) { ctl = c; } });
+    this.writable = new WritableStream({
+      write: () => new Promise((resolve) => {
+        finishWrite = resolve;
+        writeStarted();
+      }),
+    });
+  };
+  let timedOut = false;
+  let heard = null;
+  let settled = false;
+  const reading = readGadgetVersion(p, {
+    firstAskMs: 0, timeoutMs: 100, onWriteTimeout: () => { timedOut = true; }, onReadError: (e) => { heard = e; },
+  });
+  reading.catch(() => {}).finally(() => { settled = true; });
+  await writing;
+  ctl.enqueue(new TextEncoder().encode("@version 1.2.3\n"));
+  await sleep(20);
+  ctl.error(lost());
+  await sleep(200);   // past the 100 ms deadline, with the write still out
+  assert.equal(timedOut, true, "the stalled port is told");
+  assert.equal(heard, null, "a read failure after the version isn't told");
+  assert.equal(settled, false, "the call waits for the write");
+  assert.equal(p.closes, 0, "the port stays open while the write is out");
+  finishWrite();
+  await assert.rejects(reading, (e) => {
+    assert.equal(e.i18n?.key, "version.writeTimeout");
+    assert.equal(p.closes, 1);
+    return true;
+  });
+});
+
 test("a gadget that never answers resolves to null, not an error", async () => {
   const p = portReading(() => new ReadableStream());
   assert.equal(await readGadgetVersion(p, { firstAskMs: 0, askEveryMs: 50, timeoutMs: 200 }), null);
