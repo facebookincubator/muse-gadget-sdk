@@ -409,6 +409,23 @@ def test_setup_prefers_an_adapter_still_starting_to_one_with_no_advertising_slot
     assert starting.powered and starting.alias and not full.alias
 
 
+def test_with_no_adapter_advertising_yet_setup_takes_them_in_bluez_order(state, monkeypatch, capsys):
+    starting, classic = FakeAdapter(le=False), FakeAdapter(le=False, powered=True)   # being on says nothing of LE
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": classic})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias and not classic.alias
+
+
+def test_a_blocked_adapter_doesnt_hide_one_still_starting(state, monkeypatch, capsys):
+    starting, blocked = FakeAdapter(le=False), FakeAdapter("org.bluez.Error.Blocked")
+    code, _ = pair_over_bluez(state, monkeypatch, [("hci1", "bluetooth", 1, 0)],
+                              adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": blocked})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias
+
+
 def test_setup_looks_again_when_the_adapters_it_listed_fail(state, monkeypatch, capsys):
     starting = FakeAdapter(le=False)   # hci0 not yet publishing its LE manager
     unplugged = FakeAdapter(powered=True, gone="org.freedesktop.DBus.Error.UnknownObject")

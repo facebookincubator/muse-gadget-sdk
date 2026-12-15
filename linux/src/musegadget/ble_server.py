@@ -97,22 +97,29 @@ _ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DB
                  "org.freedesktop.DBus.Error.InvalidArgs")
 
 
-def _le_adapters(bus: dbus.SystemBus) -> list[str]:
-    """BlueZ's adapters, the ones already on first: those that can serve setup (GATT and LE advertising, with
-    an advertising slot free: SupportedInstances, what BlueZ has left), or, when none can, every one, those
-    not known to be full first (one just attached may not have published its managers yet)."""
+def _le_adapters(bus: dbus.SystemBus, again: bool = False) -> list[str]:
+    """BlueZ's adapters that can serve setup (GATT and LE advertising, with an advertising slot free:
+    SupportedInstances, what BlueZ has left), the ones already on first. When none can: the rest in BlueZ's
+    order, as it lists them (one just attached may not have published its managers yet, and being on says
+    nothing about LE), and those known to be full last. ``again`` (a second look, after those failed): the
+    ones that can serve setup, then the rest, never one known to be full."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
-    found = []
+    usable, unknown, full = [], [], []
     for path, ifaces in objects.items():
         if ADAPTER_IFACE not in ifaces:
             continue
-        advertises = GATT_MANAGER_IFACE in ifaces and LE_ADV_MANAGER_IFACE in ifaces
-        slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances") if advertises else None
-        full = slots is not None and int(slots) <= 0
-        off = not bool(ifaces[ADAPTER_IFACE].get("Powered", False))
-        found.append((str(path), (full, not advertises, off)))
-    usable = [item for item in found if item[1][:2] == (False, False)]
-    return [path for path, _ in sorted(usable or found, key=lambda item: item[1])]
+        if not (GATT_MANAGER_IFACE in ifaces and LE_ADV_MANAGER_IFACE in ifaces):
+            unknown.append(str(path))
+            continue
+        slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances")
+        if slots is not None and int(slots) <= 0:
+            full.append(str(path))
+        else:
+            usable.append((str(path), not bool(ifaces[ADAPTER_IFACE].get("Powered", False))))
+    usable = [path for path, _ in sorted(usable, key=lambda item: item[1])]
+    if again:
+        return usable + unknown
+    return usable or unknown + full
 
 
 class Advertisement(dbus.service.Object):
@@ -282,7 +289,8 @@ class BleServer:
 
         Uses the first LE adapter that turns on, trying those already on first: a blocked onboard radio
         doesn't stop pairing on a working USB one. When none it listed does, it lists them once more and tries
-        any it hasn't: one may have finished starting (published its LE manager) meanwhile.
+        any it hasn't that isn't known to be full: one may have finished starting (published its LE manager)
+        meanwhile, or not have published it yet.
         """
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bus = self._bus = dbus.SystemBus()
@@ -317,7 +325,7 @@ class BleServer:
     def _then_new(self, adapters: list[str], tried: set[str]):
         """``adapters``, then those a second listing has that ``tried`` doesn't (it adds them)."""
         yield from adapters
-        again = [path for path in _le_adapters(self._bus) if path not in tried]
+        again = [path for path in _le_adapters(self._bus, again=True) if path not in tried]
         tried.update(again)
         yield from again
 
