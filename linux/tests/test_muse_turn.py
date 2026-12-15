@@ -238,6 +238,29 @@ def test_completed_message_reads_its_own_text_from_a_structured_transcript():
         Reply("r1", "Current answer", "", done=True, bound=True)]
 
 
+def test_a_transcript_only_reply_reads_its_canonical_row():
+    # Muse's canonical transcript rows carry the message id with an "assistant-msg-" prefix.
+    transcript = {"messages": [
+        {"id": "assistant-msg-r0", "role": "assistant", "content": [{"type": "text", "text": "Prior answer"}]},
+        {"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Current answer"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "A row with no id"}]},
+    ]}
+    turn = shared_turn()
+    assert turn.feed(event("delta.message_done", "r1", parent="u1", transcript=transcript)) == [
+        Reply("r1", "Current answer", "", done=True, bound=True)]
+
+
+def test_a_transcript_reply_leaves_commentary_out():
+    transcript = {"messages": [{"id": "r1", "role": "assistant", "content": [
+        {"type": "text", "recipient": "Commentary", "text": "A hidden aside"},
+        {"type": "text", "text": ""},
+        {"type": "text", "text": "Final answer"},
+    ]}]}
+    turn = shared_turn()
+    assert turn.feed(event("delta.message_done", "r1", parent="u1", transcript=transcript)) == [
+        Reply("r1", "Final answer", "", done=True, bound=True)]
+
+
 def test_abandoned_reply_counts_as_done():
     turn = shared_turn()
     turn.feed(event("delta.text_append", "r1", parent="u1", text="{broken"))
