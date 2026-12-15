@@ -2069,6 +2069,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_talk_reset(&c.talk);
     if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
                          (int)(CALL_AEC_CONVERGE_US / 1000), s_duplex_gate ? ", talker gate on" : "");
+    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
     bool ended = false;
     int64_t caption_until = 0;
 #if CONFIG_LV_USE_SNAPSHOT

@@ -24,7 +24,24 @@
 #include "muse_wakeword_glue.h"
 static int turn_ended_calls;
 #define muse_wakeword_turn_ended() (void)(++turn_ended_calls)
+/* muse_voice's call-start mode lines (call: full duplex / call: half duplex), counted. */
+#include "esp_log.h"   /* (the fakes, before ESP_LOGI is replaced for muse_voice.c) */
+static int full_duplex_lines, half_duplex_lines;
+static void voice_logi(const char *fmt, ...)
+{
+    char line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    full_duplex_lines += !strncmp(line, "call: full duplex", 17);
+    half_duplex_lines += !strncmp(line, "call: half duplex", 17);
+}
+#undef ESP_LOGI
+#define ESP_LOGI(tag, ...) ((void)(tag), voice_logi(__VA_ARGS__))
 #include "muse_voice.c"
+#undef ESP_LOGI
+#define ESP_LOGI(...) ((void)0)
 #define TAG INPUT_TAG
 #define s_queue input_queue
 #include "muse_input.c"
@@ -1458,6 +1475,8 @@ int main(int argc,char **argv) {
             assert(views[f]==MUSE_VOICE_VIEW_SPEAKING);
             if(mic_at[f]) { open_during++; if(first_open<0) first_open=f; }
         }
+        /* one mode line for the call's start */
+        assert(scenario==82 ? half_duplex_lines==1 && !full_duplex_lines : full_duplex_lines==1 && !half_duplex_lines);
         if(scenario==82) assert(!open_during);
         else {
             /* shut for the first second from when it sounds (~25 passes), open for the rest */
