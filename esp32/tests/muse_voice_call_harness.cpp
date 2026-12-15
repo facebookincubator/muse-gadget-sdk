@@ -1022,6 +1022,7 @@ static void hang_up_before_start(void)
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(local_hangup);
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 
@@ -1033,6 +1034,7 @@ static void hang_up_while_connecting(void)
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(local_hangup);
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 

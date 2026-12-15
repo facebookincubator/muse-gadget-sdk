@@ -59,6 +59,7 @@ unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uin
 HARNESS = r'''
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "muse_lang.h"
@@ -105,7 +106,7 @@ static void later(int ms) { now_us += (int64_t)ms * 1000; }
 
 int main(int argc, char **argv) {
     muse_state_init();
-    int test = argc > 1 ? argv[1][0] - '0' : -1;
+    int test = argc > 1 ? atoi(argv[1]) : -1;
     if (test == 0) {   /* a hint clears itself, once */
         muse_state_set_hint("HOLD LONGER TO TALK");
         assert(look() && strcmp(shown, "HOLD LONGER TO TALK") == 0);
@@ -234,7 +235,7 @@ int main(int argc, char **argv) {
     } else {
         return 2;
     }
-    puts("ok");
+    printf("ok %d\n", test);
     return 0;
 }
 '''
@@ -266,6 +267,7 @@ class CaptionHint(unittest.TestCase):
     def run_case(self, n):
         out = subprocess.run([str(self.exe), str(n)], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), f"ok {n}")
 
     def test_muse_status_keeps_whole_characters_and_wakes_once_for_approval(self):
         self.run_case(9)

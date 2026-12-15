@@ -1955,6 +1955,7 @@ static bool can_record(void)
  * shut after Muse's voice stops (these boards have no echo cancellation). */
 #define CALL_SPEAKER_LAG_US 120000
 #define CALL_TAIL_US 300000
+#define CALL_ENDED_HINT_MS 10000
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
 #define CALL_RELEASE_US 120000            /* bounded capture lag, as for voice notes */
 
@@ -2280,7 +2281,7 @@ static void run_call(bool ptt, size_t waking_chunks)
         /* A local hang-up may time out before the terminal event arrives.
          * If it did arrive, its reason wins over the button and display text. */
         bool transient = ended ? local_hangup : c.hung_up;
-        go_idle_for(caption, transient ? 10000 : 0);
+        go_idle_for(caption, transient ? CALL_ENDED_HINT_MS : 0);
     }
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
