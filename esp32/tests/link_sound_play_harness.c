@@ -1076,6 +1076,18 @@ static void test_an_owner_change_or_mute_while_it_decodes(void) {
     expect_dropped();
 }
 
+static void fail_the_next_json(void) {
+    g_json_fail_next = true;
+}
+
+static void test_a_sound_is_queued_only_with_its_answer(void) {
+    // Its answer can't be made: nothing plays (Muse would wait it out, and might ask again, while it played).
+    reset(100);
+    g_during_decode = fail_the_next_json;
+    expect_error(play("a.mp3"), "out_of_memory", "the gadget couldn't allocate the answer: nothing was played");
+    expect_dropped();
+}
+
 static void test_busy_clears_before_the_answer(void) {
     // Muse may ask again the moment it has an answer: that call starts.
     reset(100);
@@ -1165,6 +1177,7 @@ int main(void) {
     test_a_decoder_out_of_memory_is_not_called_not_mp3();
     test_one_worker_does_every_download();
     test_busy_clears_before_the_answer();
+    test_a_sound_is_queued_only_with_its_answer();
     reset(0);
     puts("sound_play harness: ok");
     return 0;

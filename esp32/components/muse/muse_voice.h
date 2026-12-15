@@ -120,7 +120,7 @@ typedef enum {
  * plays it at the current volume once it and a client's reply are idle and no reply from Muse waits, however
  * long that takes. A client's reply or one from Muse stops it, and it goes on from there after that reply; a
  * talk press, a client's capture, a mute, an owner change, a failed fence, a shutdown or a failed write stops
- * it for good. */
+ * it for good. Playing, it wakes a dark screen and says so in the caption, holding the screen lit until it ends. */
 muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
                                           uint32_t token);
 #endif

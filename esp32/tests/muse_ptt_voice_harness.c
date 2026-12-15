@@ -912,6 +912,21 @@ static void muse_reply_at_third_write(void) {
     if(writes==3) reply_waiting=true;
     if(writes==4) resume_seq=++order_seq;
 }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* 244: muted for three reads while the client's reply that stopped the clip plays, then that reply ends. */
+static int mute_at = -1;
+static void mute_blip_then_client_stops(void) {
+    if(mute_at<0 && client_playing) mute_at=frame+2;
+    if(frame==mute_at) volume_pct=0;
+    if(frame==mute_at+3) volume_pct=20;
+    client_stops();
+}
+#endif
+/* 242: each of the clip's writes with the screen lit, held lit, and saying so. */
+static int shown_writes;
+static void clip_shown_check(void) {
+    if (!sleep_state && muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse")) ++shown_writes;
+}
 /* 241: the clip's writes counted apart from the rest (the tap's own sounds); Muse's reply at its third. */
 static int clip_writes;
 static void count_clip_writes(void) {
@@ -1102,7 +1117,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if((scenario>=230 && scenario<=241) || (scenario>=288 && scenario<=297)) {
+    if((scenario>=230 && scenario<=244) || (scenario>=288 && scenario<=297)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1318,6 +1333,40 @@ int main(int argc,char **argv) {
             assert(incoming_seq>0 && resume_seq>incoming_seq);
             assert(writes==11 && write_ends==1 && write_drops==1 && !clip_queued());
             assert(write_first[3]==pcm_at(3*MUSE_AUDIO_CHUNK) && write_first[3]!=write_first[0]);
+        } else if(scenario==243) {
+            /* A clip waiting for a session that has ended (a reconnect while a client's reply holds the speaker)
+             * frees the slot at once: the next session's sound isn't refused for it. */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED && muse_voice_clip_pending());
+            clip_live=8;
+            assert(!muse_voice_clip_pending() && !clip_queued());
+            int16_t *next=clip_pcm(5);
+            assert(muse_voice_request_clip(next,5,owner,clip_fence,8)==MUSE_VOICE_CLIP_QUEUED);
+        } else if(scenario==244) {
+            /* A mute while the client's reply that stopped the clip plays, undone before that reply ends: the
+             * clip is stopped for good, and doesn't go on after it. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            on_read=mute_blip_then_client_stops;
+            on_write=client_starts_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            terminate_task=true; terminate_after=frame+50;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL; on_read=NULL;
+            assert(mute_at>0 && volume_pct==20 && !client_playing);
+            assert(writes==3 && write_drops==1 && !write_ends && !clip_queued() && !muse_voice_clip_pending());
+#else
+            assert(0);
+#endif
+        } else if(scenario==242) {
+            /* A clip that starts on a dark screen wakes it, as a late reply does, says what's playing and holds the
+             * screen lit until it ends; then the caption goes and the usual timeout runs. */
+            sleep_state=true;
+            on_write=clip_shown_check;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            terminate_task=true; terminate_after=frame+30;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(writes==11 && write_ends==1 && !clip_queued() && wakes==1 && shown_writes==11);
+            assert(!muse_voice_reply_holds_panel() && !caption[0]);
         } else if(scenario==241) {
             /* Muse's late reply stops the clip at its third chunk, and the talk key is tapped while the reply
              * plays: the clip doesn't go on after the user's turn, nor ever. */

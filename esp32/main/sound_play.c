@@ -376,6 +376,21 @@ static bool queue_clip(const job_t *job, int16_t **pcm, size_t frames, outcome_t
     }
 }
 
+/* The answer to a sound that will play, made before it's queued: without one Muse would wait it out (and might ask
+ * again) while it plays. NULL if it couldn't be made. */
+static cJSON *queued_json(size_t len, int duration_ms, bool truncated)
+{
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = NULL;
+    if (!cJSON_AddBoolToObject(result, "ok", true) || !(payload = cJSON_AddObjectToObject(result, "payload")) ||
+        !cJSON_AddBoolToObject(payload, "queued", true) || !cJSON_AddNumberToObject(payload, "duration_ms", duration_ms) ||
+        !cJSON_AddBoolToObject(payload, "truncated", truncated) || !cJSON_AddNumberToObject(payload, "bytes", (double)len)) {
+        cJSON_Delete(result);
+        return NULL;
+    }
+    return result;
+}
+
 static void run(job_t *job)
 {
     int64_t t0 = esp_timer_get_time();
@@ -407,24 +422,23 @@ static void run(job_t *job)
         }
     }
     free(mp3);
+    int duration_ms = (int)(frames * 1000 / SOUND_RATE);
+    cJSON *answer = NULL;
+    if (ok && !(answer = queued_json(len, duration_ms, truncated))) {
+        ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the answer: nothing was played");
+    }
     if (ok) {
         ok = queue_clip(job, &pcm, frames, &o);
     }
     free(pcm);
-    int duration_ms = (int)(frames * 1000 / SOUND_RATE);
     cJSON *result;
     if (ok) {
         ESP_LOGI(TAG, "queued: %u bytes of MP3 -> %d ms of sound%s (download %d ms)", (unsigned)len,
                  duration_ms, truncated ? ", cut at 30 s" : "", download_ms);
-        result = cJSON_CreateObject();
-        cJSON_AddBoolToObject(result, "ok", true);
-        cJSON *payload = cJSON_AddObjectToObject(result, "payload");
-        cJSON_AddBoolToObject(payload, "queued", true);
-        cJSON_AddNumberToObject(payload, "duration_ms", duration_ms);
-        cJSON_AddBoolToObject(payload, "truncated", truncated);
-        cJSON_AddNumberToObject(payload, "bytes", (double)len);
+        result = answer;
     } else {
         ESP_LOGW(TAG, "not played: %s (%u bytes, download %d ms)", o.code, (unsigned)len, download_ms);
+        cJSON_Delete(answer);
         result = failure_json(&o);
     }
     /* Free before the answer: Muse may ask again as soon as it has it. */

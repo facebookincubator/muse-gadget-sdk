@@ -399,23 +399,28 @@ static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
 #define CLIP_FOR_CLIENT_REPLY "client reply"
+#define CAPTION_SOUND "Playing a sound from Muse"
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
-/* A talk press stops a sound for good: one waiting to go on after a reply too, not only one playing. */
-static void clip_drop_for_press(void)
+/* A talk press or a mute stops a sound for good: one waiting to go on after a reply too, not only one playing. */
+static void clip_drop(const char *why)
 {
     taskENTER_CRITICAL(&s_clip_mux);
     int16_t *clip = s_clip;
     s_clip = NULL;
     taskEXIT_CRITICAL(&s_clip_mux);
     if (clip) {
-        ESP_LOGI(TAG, "sound.play: dropped for a talk press");
+        ESP_LOGI(TAG, "sound.play: dropped for %s", why);
     }
     free(clip);
 }
+#define clip_drop_for_press() clip_drop("a talk press")
+/* Looked at while a reply plays ahead of it, so a mute then (even one undone before the reply ends) stops it. */
+#define clip_drop_if_muted() (clip_queued() && muse_voice_clip_muted() ? clip_drop("a mute") : (void)0)
 #else
 #define clip_queued() false
 #define clip_drop_for_press() ((void)0)
+#define clip_drop_if_muted() ((void)0)
 #endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
@@ -431,6 +436,11 @@ bool muse_voice_wifi_busy(void) { return atomic_load(&s_wifi_turn) || muse_voice
 
 bool muse_voice_reply_holds_panel(void)
 {
+#if CONFIG_MUSE_SOUND_PLAY
+    if (s_clip_playing) {
+        return true;   /* Muse's sound: the screen saying so stays lit until it ends */
+    }
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     if (mg_voice_audible()) {
         return true;   /* a client's reply audio reaching the speaker (not an open stream's silence) */
@@ -1320,6 +1330,7 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
                 break;
             }
         }
+        clip_drop_if_muted();
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
             atomic_store(&s_reply_waiting, false);
@@ -2944,6 +2955,12 @@ static void play_clip(void)
     if (!pcm) {
         return;
     }
+    /* A sound never plays unseen: it wakes a dark screen, as a late reply does, and says what it is until it
+     * ends (muse_voice_reply_holds_panel holds the screen lit meanwhile). */
+    if (muse_state_asleep()) {
+        muse_state_set_asleep(false);
+    }
+    muse_state_set_caption("%s", CAPTION_SOUND);
     const char *stop = NULL;
     size_t played = from;
     muse_wakeword_set_playback(true);
@@ -2961,6 +2978,7 @@ static void play_clip(void)
         muse_audio_write_drop();   /* stopped: not even the chain's last 2 ms of it */
     }
     muse_wakeword_set_playback(false);
+    muse_state_set_caption("%s", "");
     /* A reply goes first, and the sound goes on from here once it has played. */
     bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY));
     taskENTER_CRITICAL(&s_clip_mux);
@@ -3097,6 +3115,7 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_SOUND_PLAY
             /* After the bench sounds, which play under the claim taken above: the clip's check releases it. A
              * reply goes first (Muse's below); the clip waits for a pass with none. */
+            clip_drop_if_muted();
             if (clip_queued() && !muse_hatch_reply_waiting() && claim_for_clip()) {
                 play_clip();
                 claim_audio(false);   /* a client's reply held for it plays now, not after the next read */
@@ -3550,6 +3569,23 @@ bool muse_voice_clip_muted(void)
 
 bool muse_voice_clip_pending(void)
 {
+    /* A clip waiting for a session that has ended never plays: it frees the slot now, not once the speaker is
+     * free (a client's reply may hold it long), so the next session's sound isn't refused meanwhile. */
+    taskENTER_CRITICAL(&s_clip_mux);
+    int16_t *waiting = s_clip_playing ? NULL : s_clip;
+    muse_voice_clip_fence_t fence = s_clip_fence;
+    uint32_t token = s_clip_token;
+    taskEXIT_CRITICAL(&s_clip_mux);
+    int16_t *stale = NULL;
+    if (waiting && !fence(token)) {   /* outside the lock: the fence may take its own */
+        taskENTER_CRITICAL(&s_clip_mux);
+        if (s_clip == waiting && !s_clip_playing && s_clip_fence == fence && s_clip_token == token) {
+            stale = s_clip;
+            s_clip = NULL;
+        }
+        taskEXIT_CRITICAL(&s_clip_mux);
+    }
+    free(stale);
     taskENTER_CRITICAL(&s_clip_mux);
     bool pending = s_clip || s_clip_playing;
     taskEXIT_CRITICAL(&s_clip_mux);
