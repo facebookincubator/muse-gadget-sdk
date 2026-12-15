@@ -431,7 +431,8 @@ listed here. Everything else is internal and can change.
   It uses the first Bluetooth LE adapter that turns on, those already on
   first, and only those with an advertising slot free while any has one; when
   none can serve setup, any adapter BlueZ lists (one just attached may not
-  have published its LE manager yet). When BlueZ has none or can't turn any on (rfkill blocks them, say), it
+  have published its LE manager yet), and when none of those turns on, any
+  new one a second listing shows. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
   raises `pair.BluetoothUnavailable` before `on_open`; the message says what to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
