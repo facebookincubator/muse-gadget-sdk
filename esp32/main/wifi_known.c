@@ -474,7 +474,8 @@ static bool save_locked(wifi_known_list_t *list) {
     char stored[WIFI_KNOWN_PASS_MAX + 1] = {0};
     wifi_known_auth_t stored_auth;
     (void)read_first(stored_ssid, stored, sizeof(stored), &stored_auth);   // unread: unknown, which changes kind
-    bool same_password = strcmp(stored, first->password) == 0;
+    // A password that can't be read reads empty: only one that isn't matches.
+    bool same_password = first->password[0] && strcmp(stored, first->password) == 0;
     wipe(stored, sizeof(stored));
     // The first network's proxy goes with the kind it was saved with. It goes
     // before anything else is written whenever it is dropped, the network

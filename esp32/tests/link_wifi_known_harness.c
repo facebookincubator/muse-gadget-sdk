@@ -1237,6 +1237,28 @@ static void test_power_cut_relabelling_a_network_keeps_its_password(void) {
     remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
     CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE && !strcmp(s_list.nets[0].password, "home-pass"),
           "relabelled as WPA3: not saved as WPA3");
+
+    // A password that can't be read matches nothing: putting back a WPA2
+    // record whose password was never written (a save cut short) over the
+    // WPA3 one keeps the ordered erase, so a cut never leaves the WPA3
+    // password saved as WPA2.
+    for (int cut = 0; cut < 24; cut++) {
+        fake_reset();
+        fake_put("ssid", "Home");
+        fake_put("wifi_auth", "psk:Home");
+        wifi_known_list_t *before = wifi_known_snapshot();
+        CHECK(before && before->count == 1, "a copy of the WPA2 record without its password");
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+        s_unreadable = "password";
+        s_commit_budget = cut;
+        (void)wifi_known_put_back(before);
+        s_commit_budget = -1;
+        s_unreadable = NULL;
+        load();
+        CHECK(!(s_list.count && !strcmp(s_list.nets[0].ssid, "Home") && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK
+                && !strcmp(s_list.nets[0].password, "home-pass")),
+              "put back over an unreadable password, cut after %d writes: the WPA3 password saved as WPA2", cut);
+    }
 }
 
 // A power cut while a hidden network becomes first never leaves it saved as
