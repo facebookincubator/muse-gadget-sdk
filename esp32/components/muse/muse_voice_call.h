@@ -137,6 +137,11 @@ bool muse_voice_call_working(void);
  * PSRAM: it must not read flash. */
 const char *muse_voice_call_device_id(void);
 
+/* Any task, on the way out: ends an open call (its end-call over the live
+ * session) and starts no other, waiting up to wait_ms for Muse to answer.
+ * True once nothing is left to end. */
+bool muse_voice_call_quit(int wait_ms);
+
 #ifdef __cplusplus
 }
 #endif

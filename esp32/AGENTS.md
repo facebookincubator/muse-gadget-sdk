@@ -897,9 +897,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   new call starts (which waits for one try, at most 10 s), up to 3 tries and
   for at most 10 minutes; a refused (4xx) end-call isn't retried. It names the old call's id, so it can't end a new
   call, and nothing else of the old call is sent again. A new call's admission
-  replaces the old one at Muse, which also ends the cleanup. The pending
-  cleanup is in RAM only: if the gadget loses power or restarts first, the
-  call stays until Muse's disconnect grace runs out. If Muse doesn't confirm the end-call
+  replaces the old one at Muse, which also ends the cleanup. On the
+  ESP32 the pending cleanup is in RAM only: if the gadget loses power or
+  restarts first, the call stays until Muse's disconnect grace runs out. A
+  platform with storage can keep it from the call's start until its end is
+  confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
+  start ends it the same way; `muse_voice_call_quit()` ends an open
+  call on the way out. If Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at

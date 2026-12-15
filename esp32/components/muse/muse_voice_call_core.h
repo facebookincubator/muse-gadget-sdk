@@ -500,6 +500,14 @@ bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting
  * (now_us - start_us) before it, and always ends at least 1 ms after its start. */
 bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap);
 const char *muse_vc_end_caption(muse_vc_end_t why);
+/* A call whose end isn't confirmed, as a platform keeps it across a restart
+ * (no secrets): {"call_id","started_ms","thread_id"?}. */
+#define MUSE_VC_SAVED_MAX 256
+bool muse_vc_saved_record(const char *call_id, int64_t started_wall_ms, const char *thread_id, char *out, size_t cap);
+/* That record's end-call body, ending at ended_wall_ms, and its call id. False
+ * (call_id "") for anything else. */
+bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, char call_id[MUSE_VC_CALL_ID_MAX],
+                            char *out, size_t cap);
 
 /* ---- Time and ids ---- */
 

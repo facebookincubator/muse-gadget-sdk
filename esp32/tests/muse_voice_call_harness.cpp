@@ -243,6 +243,46 @@ void muse_session_call_wake(void)
 {
     s_wakes++;
 }
+
+void vTaskDelay(TickType_t) {}
+
+/* The platform's record across a restart: the file $MUSE_VC_SAVED names
+ * (two runs share it), else memory. */
+static std::string s_saved;
+static int s_saves;
+
+bool muse_voice_call_save(const char *rec)
+{
+    s_saves++;
+    s_saved = rec ? rec : "";
+    const char *path = getenv("MUSE_VC_SAVED");
+    if (path) {
+        if (!rec) {
+            remove(path);
+        } else {
+            FILE *f = fopen(path, "w");
+            assert(f && fputs(rec, f) >= 0 && fclose(f) == 0);
+        }
+    }
+    return true;
+}
+
+size_t muse_voice_call_load(char *out, size_t cap)
+{
+    const char *path = getenv("MUSE_VC_SAVED");
+    if (path) {
+        FILE *f = fopen(path, "r");
+        if (!f) {
+            return 0;
+        }
+        size_t n = fread(out, 1, cap, f);
+        fclose(f);
+        return n;
+    }
+    size_t n = s_saved.size() < cap ? s_saved.size() : cap;
+    memcpy(out, s_saved.data(), n);
+    return n;
+}
 }
 
 /* ---- Helpers ---- */
@@ -3134,6 +3174,164 @@ static void hands_free_playout(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* ---- Across a restart, and the way out ---- */
+
+static bool saved_names(const std::string &call_id)
+{
+    return s_saved.find("\"call_id\":\"" + call_id + "\"") != std::string::npos;
+}
+
+static void saved_lifecycle(void)
+{
+    /* Kept from before the request until the end-call is confirmed. */
+    assert(s_saved.empty());
+    muse_voice_call_start();
+    poll();
+    int64_t id = media_id();
+    std::string call_id = call_id_of(id);
+    assert(saved_names(call_id) && s_saved.find("thread_id") == std::string::npos);
+    head(id, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id.c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    assert(saved_names(call_id) && s_saved.find("\"thread_id\":\"00000000-0000-4000-8000-000000000002\"") != std::string::npos);
+    muse_voice_call_end();
+    poll();
+    assert(saved_names(call_id));   /* sent, not answered yet */
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    /* Lost: kept with the pending cleanup, forgotten once that's confirmed. */
+    id = live_call();
+    call_id = call_id_of(id);
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(saved_names(call_id));
+    s_connected = true;
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id);
+    poll();
+    assert(s_saved.empty());
+    /* Refused (4xx): final, forgotten. */
+    id = live_call();
+    call_id = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_call_id(), 404);
+    assert(s_saved.empty());
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    /* Never admitted (the media request couldn't open): nothing kept. */
+    s_connected = true;
+    s_open_fails = true;
+    muse_voice_call_start();
+    s_now += 2000;
+    assert(!muse_voice_call_poll());
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    s_open_fails = false;
+}
+
+static void quit_open_call(void)
+{
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    auto ends = end_calls_for(call_id);
+    assert(ends.size() == 1 && ends[0].end && !muse_voice_call_quit(0));
+    answer_end(ends[0].id);
+    poll();
+    assert(muse_voice_call_quit(0) && s_saved.empty());
+    /* No new call on the way out. */
+    muse_voice_call_start();
+    poll(5);
+    assert(count("media") == 1 && muse_voice_call_quit(0));
+    print_ops("quit_open_call");
+}
+
+static void quit_unanswered(void)
+{
+    /* No answer before the process goes: the record stays for the next start. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    muse_voice_call_quit(0);
+    poll(10);
+    assert(end_calls_for(call_id).size() == 1 && !muse_voice_call_quit(0) && saved_names(call_id));
+}
+
+static void quit_idle(void)
+{
+    /* Nothing open: at once, and a start after it never goes. */
+    assert(muse_voice_call_quit(0));
+    muse_voice_call_start();
+    poll(5);
+    assert(count("media") == 0 && count("end_call") == 0 && muse_voice_call_quit(0));
+}
+
+static void saved_crash(void)
+{
+    /* The process dies mid-call: no end-call; the record is left. */
+    int64_t id = live_call();
+    printf("{\"call_id\":\"%s\"}\n", call_id_of(id).c_str());
+    assert(count("end_call") == 0 && !s_saved.empty());
+}
+
+static void saved_restart(void)
+{
+    /* The next start ends the kept call once the session is up, before a new call. */
+    s_connected = false;
+    poll(3, 1000000);
+    assert(count("end_call") == 0);
+    s_connected = true;
+    poll(1, 1000000);   /* looked again within a second */
+    assert(count("end_call") == 1);
+    muse_voice_call_start();   /* waits for that try */
+    poll();
+    assert(count("media") == 0);
+    answer_end(end_call_id());
+    poll();
+    int64_t id = media_id();
+    assert(count("media") == 1 && saved_names(call_id_of(id)));
+    head(id, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    print_ops("saved_restart");
+}
+
+static void saved_restart_bounded(void)
+{
+    /* Unconfirmed every time: three tries, then it's forgotten. */
+    poll();
+    for (int i = 0; i < 3; i++) {
+        assert(count("end_call") == i + 1);
+        answer_end(end_call_id(), 503);
+        poll(1, 6 * 1000000LL);
+    }
+    poll(30, 1000000);
+    assert(count("end_call") == 3 && s_saves == 1 && s_saved.empty());
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
+static void saved_nothing(void)
+{
+    poll(30, 1000000);
+    assert(count("end_call") == 0 && s_saves == 0);
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -3156,7 +3354,9 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, saved_lifecycle, quit_open_call,
+                                    quit_unanswered, quit_idle, saved_crash, saved_restart, saved_restart_bounded,
+                                    saved_nothing };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

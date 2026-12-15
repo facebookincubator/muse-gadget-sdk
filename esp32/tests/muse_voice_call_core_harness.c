@@ -298,6 +298,30 @@ static int mode_endcall(const char *id, const char *thread, long long wall_ms, l
     return 0;
 }
 
+/* saved CALL_ID STARTED_MS THREAD: the record; savedend WALL_MS: stdin's record -> its id and end-call */
+static int mode_saved(const char *id, long long started_ms, const char *thread)
+{
+    char out[MUSE_VC_SAVED_MAX];
+    if (!muse_vc_saved_record(id, started_ms, thread, out, sizeof(out))) {
+        printf("!toolong\n");
+        return 0;
+    }
+    fputs(out, stdout);
+    return 0;
+}
+
+static int mode_savedend(long long wall_ms)
+{
+    char rec[MUSE_VC_SAVED_MAX * 2], id[MUSE_VC_CALL_ID_MAX], out[MUSE_VC_END_CALL_MAX];
+    size_t n = fread(rec, 1, sizeof(rec), stdin);
+    if (!muse_vc_saved_end_call(rec, n, wall_ms, id, out, sizeof(out))) {
+        printf("!bad %s\n", id);
+        return 0;
+    }
+    printf("%s\n%s\n", id, out);
+    return 0;
+}
+
 /* ---- unit: the lifecycle, the gate, and the line bounds ---- */
 
 static const muse_vc_limits_t LIMITS = {
@@ -819,6 +843,8 @@ int main(int argc, char **argv)
     if (!strcmp(m, "time")) return mode_time();
     if (!strcmp(m, "admission") && argc == 6) return mode_admission(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]));
     if (!strcmp(m, "endcall") && argc == 6) return mode_endcall(argv[2], argv[3], atoll(argv[4]), atoll(argv[5]));
+    if (!strcmp(m, "saved") && argc == 5) return mode_saved(argv[2], atoll(argv[3]), argv[4]);
+    if (!strcmp(m, "savedend") && argc == 3) return mode_savedend(atoll(argv[2]));
     if (!strcmp(m, "unit")) {
         unit_lifecycle();
         unit_gate();

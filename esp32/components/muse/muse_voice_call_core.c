@@ -1781,10 +1781,9 @@ bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting
     return n > 0 && (size_t)n < cap;
 }
 
-bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap)
+static bool end_body(const char *call_id, const char *thread_id, int64_t started, int64_t ended_wall_ms, char *out,
+                     size_t cap)
 {
-    int64_t elapsed_ms = now_us > c->start_us ? (now_us - c->start_us) / 1000 : 0;
-    int64_t started = ended_wall_ms - elapsed_ms;
     if (started < 0) {
         started = 0;
     }
@@ -1793,12 +1792,63 @@ bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64
     muse_vc_rfc3339(started, s);
     muse_vc_rfc3339(ended, e);
     char id[MUSE_VC_CALL_ID_MAX * 6], thread[MUSE_VC_ID_MAX * 6];
-    if (!muse_vc_json_escape(c->call_id, id, sizeof(id)) || !muse_vc_json_escape(c->thread_id, thread, sizeof(thread))) {
+    if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(thread_id, thread, sizeof(thread))) {
         return false;
     }
     int n = snprintf(out, cap, "{\"call_id\":\"%s\",\"call_started_at\":\"%s\",\"call_ended_at\":\"%s\"%s%s%s}", id, s, e,
                      thread[0] ? ",\"thread_id\":\"" : "", thread, thread[0] ? "\"" : "");
     return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_end_call_body(const muse_vc_call_t *c, int64_t ended_wall_ms, int64_t now_us, char *out, size_t cap)
+{
+    int64_t elapsed_ms = now_us > c->start_us ? (now_us - c->start_us) / 1000 : 0;
+    return end_body(c->call_id, c->thread_id, ended_wall_ms - elapsed_ms, ended_wall_ms, out, cap);
+}
+
+bool muse_vc_saved_record(const char *call_id, int64_t started_wall_ms, const char *thread_id, char *out, size_t cap)
+{
+    char id[MUSE_VC_CALL_ID_MAX * 6], thread[MUSE_VC_ID_MAX * 6];
+    if (!call_id[0] || !muse_vc_json_escape(call_id, id, sizeof(id)) ||
+        !muse_vc_json_escape(thread_id ? thread_id : "", thread, sizeof(thread))) {
+        return false;
+    }
+    int n = snprintf(out, cap, "{\"call_id\":\"%s\",\"started_ms\":%lld%s%s%s}\n", id,
+                     (long long)(started_wall_ms > 0 ? started_wall_ms : 0), thread[0] ? ",\"thread_id\":\"" : "", thread,
+                     thread[0] ? "\"" : "");
+    return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, char call_id[MUSE_VC_CALL_ID_MAX],
+                            char *out, size_t cap)
+{
+    muse_vc_span_t id, at, thread = { 0 };
+    char thread_id[MUSE_VC_ID_MAX] = "", digits[20];
+    call_id[0] = '\0';
+    if (muse_vc_json_get(rec, len, "call_id", &id) != MUSE_VC_J_STRING ||
+        muse_vc_json_get(rec, len, "started_ms", &at) != MUSE_VC_J_NUMBER || at.n >= sizeof(digits) ||
+        !take_id(id, call_id, MUSE_VC_CALL_ID_MAX)) {
+        call_id[0] = '\0';
+        return false;
+    }
+    for (size_t i = 0; i < at.n; i++) {
+        if (at.p[i] < '0' || at.p[i] > '9') {
+            call_id[0] = '\0';
+            return false;
+        }
+    }
+    memcpy(digits, at.p, at.n);
+    digits[at.n] = '\0';
+    muse_vc_jkind_t tk = muse_vc_json_get(rec, len, "thread_id", &thread);
+    if ((tk != MUSE_VC_J_NONE && tk != MUSE_VC_J_STRING) || (tk == MUSE_VC_J_STRING && !take_id(thread, thread_id, sizeof(thread_id)))) {
+        call_id[0] = '\0';
+        return false;
+    }
+    if (!end_body(call_id, thread_id, strtoll(digits, NULL, 10), ended_wall_ms, out, cap)) {
+        call_id[0] = '\0';
+        return false;
+    }
+    return true;
 }
 
 const char *muse_vc_end_caption(muse_vc_end_t why)

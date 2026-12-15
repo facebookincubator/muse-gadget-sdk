@@ -33,7 +33,9 @@
  * side, where another connection can take it over during the disconnect
  * grace. So its end-call is kept, unchanged, as the one pending cleanup, and
  * sent again on the next connection, before a new call starts and within a
- * few bounded tries. It's in RAM only: a restart forgets it.
+ * few bounded tries. The platform may keep it across a restart
+ * (muse_voice_call_save, from the call's start until its end is confirmed);
+ * the ESP32 keeps it in RAM only.
  *
  * Push-to-talk calls (start_ptt, set_talking): the voice task pushes mic audio
  * only while held, and muse_voice_call_audio refuses it otherwise, so all
@@ -64,6 +66,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/stream_buffer.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_app_view.h"
@@ -206,6 +209,10 @@ static int64_t s_cleanup_id, s_cleanup_at;   /* its end-call stream in flight, a
 EXT_RAM_BSS_ATTR static char s_cleanup_ans[END_BODY_MAX];
 static size_t s_cleanup_len;
 static uint32_t s_gate_started, s_gate_done;  /* the start that waited for a cleanup try */
+static char s_saved_id[MUSE_VC_CALL_ID_MAX];  /* the call the platform keeps ("" none) */
+static int64_t s_saved_started_ms;
+static std::atomic<bool> s_quit{false}, s_quit_done{false};   /* muse_voice_call_quit */
+static std::atomic<bool> s_settled{true};   /* no call and no end-call in flight, as of the last poll */
 static uint32_t s_in_read;           /* bytes taken from s_in */
 static uint32_t s_in_from;           /* the call's audio starts at this byte */
 static uint32_t s_taken_gen;         /* the newest start the session took */
@@ -493,14 +500,70 @@ static int64_t wall_ms(int64_t now)
 
 static bool take(uint32_t acts);
 
+/* ---- Across a restart (muse_voice_call_priv.h) ---- */
+
+extern "C" __attribute__((weak)) bool muse_voice_call_save(const char *rec)
+{
+    (void)rec;
+    return false;
+}
+
+extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t cap)
+{
+    (void)out;
+    (void)cap;
+    return 0;
+}
+
+/* Keeps the current call's record: its id from the start, its thread once known. */
+static void saved_put(void)
+{
+    char rec[MUSE_VC_SAVED_MAX];
+    if (muse_vc_saved_record(s_call.call_id, s_saved_started_ms, s_call.thread_id, rec, sizeof(rec)) &&
+        muse_voice_call_save(rec)) {
+        strlcpy(s_saved_id, s_call.call_id, sizeof(s_saved_id));
+    }
+}
+
+/* Forgets the kept record if it's this call's. */
+static void saved_clear(const char *call_id)
+{
+    if (s_saved_id[0] && !strcmp(s_saved_id, call_id)) {
+        s_saved_id[0] = '\0';
+        muse_voice_call_save(nullptr);
+    }
+}
+
 /* ---- Cleanup of a call whose end wasn't confirmed ---- */
 
 static void cleanup_drop(const char *why)
 {
     if (s_cleanup.active) {
         ESP_LOGI(TAG, "earlier call %s: %s", s_cleanup.call_id, why);
+        saved_clear(s_cleanup.call_id);
     }
     s_cleanup = cleanup_t{};
+}
+
+/* A call kept from before a restart becomes the pending cleanup. */
+static void saved_restore(int64_t now)
+{
+    char rec[MUSE_VC_SAVED_MAX];
+    size_t n = muse_voice_call_load(rec, sizeof(rec) - 1);
+    if (!n) {
+        return;
+    }
+    rec[n] = '\0';
+    cleanup_t c = {};
+    if (!muse_vc_saved_end_call(rec, n, wall_ms(now), c.call_id, c.body, sizeof(c.body))) {
+        muse_voice_call_save(nullptr);
+        return;
+    }
+    c.active = true;
+    c.since_us = c.next_us = now;
+    s_cleanup = c;
+    strlcpy(s_saved_id, c.call_id, sizeof(s_saved_id));
+    ESP_LOGW(TAG, "call %s may still be open on Muse from before a restart: ending it", c.call_id);
 }
 
 /* Keeps this call's end-call (the one sent, or one built now) for the next connection. */
@@ -635,6 +698,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         if (s_cleanup.active && !s_cleanup_id) {
             cleanup_drop("replaced by this call");
         }
+        saved_put();
         muse_vc_uplink_init(&s_up);
         s_mic_len = s_mic_off = 0;
         emit(MUSE_VOICE_CALL_EV_READY, nullptr);
@@ -656,6 +720,9 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
                  (unsigned)s_frames_out, (unsigned)s_dropped_audio, (unsigned)s_bad_audio, (unsigned)s_bad_lines,
                  (unsigned)s_lines.skipped);
         s_media_id = s_end_id = 0;
+        if (!s_cleanup.active || strcmp(s_cleanup.call_id, s_call.call_id) != 0) {
+            saved_clear(s_call.call_id);   /* ended, or never needed ending */
+        }
         emit(MUSE_VOICE_CALL_EV_ENDED, why);
     }
     return true;
@@ -1292,6 +1359,8 @@ static bool begin_call(uint32_t gen)
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+    s_saved_started_ms = wall_ms(now);
+    saved_put();   /* before the request: Muse may hold the call from here on */
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);
     muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);
     muse_vc_uplink_init(&s_up);
@@ -1361,6 +1430,7 @@ bool muse_voice_call_init(void)
         return false;   /* muse_voice_call_ready() stays false */
     }
     muse_vc_reply_gate_init(s_gate);   /* a press reads it before the first call begins */
+    saved_restore(now_us());
     s_inited = true;
     return true;
 }
@@ -1411,13 +1481,17 @@ static void take_commands(int64_t now)
     }
 }
 
-bool muse_voice_call_poll(void)
+static bool poll_once(void)
 {
-    if (!s_inited) {
-        return true;
-    }
     int64_t now = now_us();
     take_commands(now);
+    if (s_quit.load()) {
+        /* On the way out: no new call, and the open one hung up. */
+        s_pending_gen = 0;
+        if (s_call.state != MUSE_VC_IDLE) {
+            take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));
+        }
+    }
     take(muse_vc_call_poll(&s_call, now));
     uint32_t acts = s_acts;
     s_acts = 0;
@@ -1463,6 +1537,22 @@ bool muse_voice_call_poll(void)
     pump_caption(now_us());
     bool ok = pump_mic(now_us());
     publish();
+    return ok;
+}
+
+bool muse_voice_call_poll(void)
+{
+    if (!s_inited) {
+        return true;
+    }
+    bool ok = poll_once();
+    s_settled.store(s_call.state == MUSE_VC_IDLE && !s_pending_gen && !s_cleanup_id);
+    if (s_quit.load()) {
+        /* Done once no end-call is due or waiting for its answer. */
+        bool settled = s_call.state == MUSE_VC_IDLE ||
+                       (s_call.state == MUSE_VC_ENDING && !s_call.end_call_pending && !s_call.end_call_open);
+        s_quit_done.store(settled && !s_cleanup_id);
+    }
     return ok;
 }
 
@@ -1546,6 +1636,9 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
         /* A 4xx is Muse's final word on this id (refused, unknown): sending it
          * again wouldn't change it, now or after a reconnect. */
         s_end_final = confirmed || (status >= 400 && status < 500);
+        if (s_end_final) {
+            saved_clear(s_call.call_id);
+        }
         if (!confirmed) {
             ESP_LOGW(TAG, "end-call not confirmed (HTTP %d)", status);
             s_drop = true;
@@ -1616,6 +1709,27 @@ static uint32_t publish_start(bool ptt)
     s_gen.store(gen);
     muse_session_call_wake();
     return gen;
+}
+
+extern "C" bool muse_voice_call_quit(int wait_ms)
+{
+    if (!s_inited) {
+        return true;
+    }
+    s_quit.store(true);
+    if (s_settled.load()) {
+        return true;   /* nothing to end (a start not taken yet never is) */
+    }
+    muse_session_call_wake();
+    for (int waited = 0;; waited += 10) {
+        if (s_quit_done.load()) {
+            return true;
+        }
+        if (waited >= wait_ms) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }
 
 extern "C" bool muse_voice_call_ready(void)
