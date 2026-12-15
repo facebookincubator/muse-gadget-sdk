@@ -281,15 +281,16 @@ class BleServer:
         """Turn an adapter on, or raise ``BluetoothUnavailable`` saying why none will.
 
         Uses the first LE adapter that turns on, trying those already on first: a blocked onboard radio
-        doesn't stop pairing on a working USB one.
+        doesn't stop pairing on a working USB one. When none it listed does, it lists them once more and tries
+        any it hasn't: one may have finished starting (published its LE manager) meanwhile.
         """
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bus = self._bus = dbus.SystemBus()
         adapters = _le_adapters(bus)
         if not adapters:
             raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
-        failed, blocks = [], []
-        for path in adapters:
+        failed, blocks, tried = [], [], set(adapters)
+        for path in self._then_new(adapters, tried):
             adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, path), DBUS_PROP_IFACE)
             try:
                 saved = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
@@ -312,6 +313,13 @@ class BleServer:
         raise BluetoothUnavailable(next((block for block in blocks if block), None)
                                    or "Bluetooth didn't turn on: check `rfkill list` and `bluetoothctl show`, "
                                    "then pair again.")
+
+    def _then_new(self, adapters: list[str], tried: set[str]):
+        """``adapters``, then those a second listing has that ``tried`` doesn't (it adds them)."""
+        yield from adapters
+        again = [path for path in _le_adapters(self._bus) if path not in tried]
+        tried.update(again)
+        yield from again
 
     def run(self) -> None:
         """Start advertising and serve until :meth:`stop`, after :meth:`open`. Blocks."""

@@ -401,6 +401,27 @@ def test_setup_opens_on_an_adapter_still_publishing_its_le_manager(state, monkey
     assert attached.powered and attached.alias
 
 
+def test_setup_looks_again_when_the_adapters_it_listed_fail(state, monkeypatch, capsys):
+    starting = FakeAdapter(le=False)   # hci0 not yet publishing its LE manager
+    unplugged = FakeAdapter(powered=True, gone="org.freedesktop.DBus.Error.UnknownObject")
+    listings = []
+    listing = FakeBlueZ.GetManagedObjects
+
+    def list_again(self, dbus_interface):
+        listings.append(dbus_interface)
+        if len(listings) > 1:   # by the second listing hci0 has started and hci1 is gone
+            starting.le = True
+            self.adapters.pop("/org/bluez/hci1", None)
+        return listing(self, dbus_interface)
+
+    monkeypatch.setattr(FakeBlueZ, "GetManagedObjects", list_again)
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting,
+                                                            "/org/bluez/hci1": unplugged})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias
+
+
 def test_a_blocked_adapter_is_reported_rather_than_one_with_no_advertising_slot(state, monkeypatch, capsys):
     full = FakeAdapter(powered=True, slots=0)
     code, _ = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1, 0)],
