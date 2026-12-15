@@ -45,6 +45,9 @@ typedef struct {
 } part_t;
 static part_t s_parts[REVIEW_PARTS];
 static int s_nparts;
+/* The messages of the replies the last fresh store replaced: a copy shown from before may still hold one. */
+static char s_replaced[REVIEW_PARTS][80];
+static int s_nreplaced;
 static int s_page, s_pages;   /* s_pages: 0 until the text is paged */
 
 esp_err_t muse_review_init(void)
@@ -96,6 +99,8 @@ void muse_review_store_reply(uint32_t turn, const char *message, const char *tex
             s_have_turn = true;
             s_active = false;
             s_page = 0;
+            for (int i = 0; i < s_nparts; i++) strlcpy(s_replaced[i], s_parts[i].message, sizeof(s_replaced[i]));
+            s_nreplaced = s_nparts;
             s_nparts = 0;
         }
         size_t from = strlen(s_text);
@@ -133,6 +138,12 @@ void muse_review_drop(const char *message)
 {
     if (!s_lock || !message || !message[0]) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < s_nreplaced; i++) {
+        if (!strcmp(s_replaced[i], message)) {
+            s_replaced[i][0] = '\0';
+            s_withdrawn++;   /* not kept any more, but a copy shown may still read it: reload */
+        }
+    }
     for (int i = 0; s_text && s_have_turn && i < s_nparts; i++) {
         if (strcmp(s_parts[i].message, message)) continue;
         bool shortened = s_parts[i].shortened;

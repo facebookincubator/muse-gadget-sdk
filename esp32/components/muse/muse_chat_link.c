@@ -103,7 +103,34 @@ static QueueHandle_t s_events;
  * completed messages until the voice task drains them, including before ACK. */
 static row_t s_row, s_delta, s_pending[2];
 static unsigned s_pending_count;
-static char s_queued[2][80];   /* the last messages whose finals went to the voice task, for an emptied row after */
+/* Receive side, under s_rx_lock: the latest messages whose finals went to the voice task (it shows the last two of
+ * them, for an emptied row after), and the latest emptied on purpose and not given text since (their pieces don't
+ * count). */
+#define LINK_IDS 8
+static char s_queued[LINK_IDS][80], s_gone[LINK_IDS][80];
+
+static bool id_in(char (*ids)[80], const char *id)
+{
+    for (unsigned i = 0; i < LINK_IDS; i++) {
+        if (!strcmp(ids[i], id)) return true;
+    }
+    return false;
+}
+
+/* The newest of ids, the oldest dropped; already there, it stays where it is. */
+static void id_add(char (*ids)[80], const char *id)
+{
+    if (id_in(ids, id)) return;
+    memmove(ids[0], ids[1], sizeof(ids[0]) * (LINK_IDS - 1));
+    strlcpy(ids[LINK_IDS - 1], id, sizeof(ids[0]));
+}
+
+static void id_remove(char (*ids)[80], const char *id)
+{
+    for (unsigned i = 0; i < LINK_IDS; i++) {
+        if (!strcmp(ids[i], id)) ids[i][0] = '\0';
+    }
+}
 static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
 static bool s_early_evicted, s_skipped_big;
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
@@ -390,6 +417,7 @@ static void subscription_event(void)
     bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (!related(&s_row)) return;
+    if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));
@@ -402,24 +430,28 @@ static void subscription_event(void)
         return;
     }
     if (!done && !s_row.ready) return;
+    if (s_row.emptied && !user) {
+        id_add(s_gone, s_row.msg);
+    } else if (full && s_row.text[0]) {
+        id_remove(s_gone, s_row.msg);   /* given text again */
+    }
+    if (done && id_in(s_gone, s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
     if (!strcmp(s_row.msg, s_delta.msg)) {
         /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
         if (s_row.emptied) {
             s_delta.text[0] = '\0';
             s_delta.emptied = true;
         }
-        if (!s_row.text[0]) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
+        if (!s_row.text[0] && !id_in(s_gone, s_row.msg)) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
         if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
     }
     if (!related(&s_row)) return;
     if (!s_row.text[0]) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task takes its place, waiting
          * or not: the voice task takes back what it showed of it. */
-        if (!s_row.emptied || user || (strcmp(s_queued[0], s_row.msg) && strcmp(s_queued[1], s_row.msg))) return;
-    } else if (!user && strcmp(s_queued[0], s_row.msg) && strcmp(s_queued[1], s_row.msg)) {
-        /* As the voice task's last two shown: a message again (its persisted row after its done) doesn't count. */
-        memcpy(s_queued[0], s_queued[1], sizeof(s_queued[0]));
-        strlcpy(s_queued[1], s_row.msg, sizeof(s_queued[1]));
+        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
+    } else if (!user) {
+        id_add(s_queued, s_row.msg);
     }
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
@@ -502,6 +534,7 @@ static void rx_clear(rx_t *rx)
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
+        memset(s_gone, 0, sizeof(s_gone));
     }
 }
 

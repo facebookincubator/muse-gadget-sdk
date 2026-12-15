@@ -1934,6 +1934,22 @@ static bool pending_emptied(const char *id)
     return id_listed(s_pending.emptied, s_pending.nemptied, id);
 }
 
+/* Messages emptied on purpose and not given text again by a row since (the latest MAX_MSGS), whatever turn they were
+ * in: a late live event of one never brings its text back to a picker. */
+static char s_withdrawn[MAX_MSGS][80];
+static int s_nwithdrawn;
+
+static void withdrawn_forget(const char *id)
+{
+    for (int i = 0; i < s_nwithdrawn; i++) {
+        if (!strcmp(id, s_withdrawn[i])) {
+            memmove(s_withdrawn[i], s_withdrawn[i + 1], sizeof(s_withdrawn[0]) * (size_t)(s_nwithdrawn - i - 1));
+            s_nwithdrawn--;
+            return;
+        }
+    }
+}
+
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
@@ -2191,6 +2207,12 @@ static void message_done(int i, const char *final_text, bool row = false)
                 m.tts = TTS_NONE;   /* shown again, at its own pace */
             }
             message_done(i, final_text, true);
+            if (m.tts == TTS_ACTIVE && s_turn.silent && s_turn.tts_msg == i) {
+                /* Still in its old pacing slot: a fresh one for this text, from now. */
+                size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
+                m.pcm_start = s_turn.pcm_out;
+                m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
+            }
         }
         return;
     }
@@ -2396,8 +2418,9 @@ static cJSON *reply_row(cJSON *rows, const char *id)
 
 /* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
  * bounded buffer (release it with free()), "" for an entry with none; nullptr when it has no entry for the message. */
-static const char *transcript_text(cJSON *transcript, const char *id, char **owned)
+static const char *transcript_text(cJSON *transcript, const char *id, char **owned, bool *clipped)
 {
+    *clipped = false;
     if (cJSON_IsString(transcript)) return transcript->valuestring;
     cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
@@ -2422,7 +2445,10 @@ static const char *transcript_text(cJSON *transcript, const char *id, char **own
         memcpy(*owned + used, text, n);
         used += n;
         (*owned)[used] = '\0';
-        if (n < strlen(text) || used == TEXT_MAX - 1) return *owned;
+        if (n < strlen(text)) {
+            *clipped = true;   /* more than TEXT_MAX holds */
+            return *owned;
+        }
     }
     return *owned ? *owned : "";
 }
@@ -2438,9 +2464,10 @@ static const char *reply_text(cJSON *payload, const char *id, char **owned)
     *owned = nullptr;
     cJSON *display = cJSON_GetObjectItem(payload, "display_text");
     if (cJSON_IsString(display)) return display->valuestring;
-    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned);
+    bool clipped;
+    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned, &clipped);
     const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (text && *owned && strlen(*owned) == TEXT_MAX - 1 && content && strlen(content) > TEXT_MAX - 1) {
+    if (clipped && content && strlen(content) > strlen(text)) {
         free(*owned);   /* the transcript's copy is cut short: the whole text in its place */
         *owned = nullptr;
         return content;
@@ -2659,15 +2686,21 @@ static void on_event(cJSON *line)
         /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
         char *owned = nullptr;
         const char *final_text = id && ready && (i >= 0 || row) ? reply_text(payload, id, &owned) : nullptr;
-        bool emptied = final_text && !final_text[0];
+        bool emptied = final_text && !final_text[0], given = final_text && final_text[0];
         free(owned);
+        final_text = nullptr;   /* it may have been owned */
+        if (emptied) {
+            id_remember(s_withdrawn, &s_nwithdrawn, id);
+        } else if (row && given) {
+            withdrawn_forget(id);   /* given text again */
+        }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
         if (emptied && row) {
             muse_review_drop(id);   /* also a message of a turn that ended: the reply kept for review */
         }
 #endif
-        /* Emptied by this event, or before and not given text again by a row: its text is no question. */
-        bool withdrawn = emptied || (i >= 0 && s_turn.msgs[i].emptied && !(row && final_text && final_text[0]));
+        /* Emptied by this event, or before and not given text again by a row since: its text is no question. */
+        bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
         if (muse_options_receive_message(payload, id, text) && s_turn.text) {

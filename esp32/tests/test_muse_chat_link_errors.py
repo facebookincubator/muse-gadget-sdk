@@ -449,6 +449,24 @@ static void emptied_row_leaves_the_other_reviewed(void) {
     assert(nkept==1 && !strcmp(kept[0],"b"));
 }
 #endif
+/* A message emptied by its row before it streamed: what streams of it after never shows. */
+static void emptied_before_it_streamed(void) {
+    begin(); release(); note_ack();
+    final("a","note","");
+    delta("message_start","a","note","");
+    delta("text_append","a","","Draft answer");
+    delta("message_done","a","","");
+    pump(); assert(!s_pending_count && !s_turn.replied && !s_turn.text[0]);
+}
+/* A reply taken back, given text again, then taken back again after another shows: it goes each time. */
+static void emptied_again_after_its_text_came_back(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    final("a","note",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+    final("a","note","First again"); pump(); assert(!strcmp(s_turn.text,"Second First again"));
+    final("c","note","Third"); pump(); assert(!strcmp(s_turn.text,"Second First again Third"));
+    final("a","note",""); pump(); assert(!strcmp(s_turn.text,"Second Third"));
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -475,6 +493,8 @@ int main(int argc,char **argv) {
     case 12: emptied_row_takes_back_a_shown_reply(); break;
     case 13: emptied_row_at_a_full_reply(); break;
     case 14: emptied_row_after_a_repeated_row(); break;
+    case 16: emptied_before_it_streamed(); break;
+    case 17: emptied_again_after_its_text_came_back(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
@@ -553,3 +573,9 @@ int main(int argc,char **argv) {
 
     def test_an_emptied_row_leaves_the_other_reply_reviewed(self):
         self.run_case(15, watcher=True)
+
+    def test_a_message_emptied_before_it_streamed_never_shows(self):
+        self.run_case(16)
+
+    def test_a_reply_emptied_again_after_its_text_came_back_goes(self):
+        self.run_case(17)
