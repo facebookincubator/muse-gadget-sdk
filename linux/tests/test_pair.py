@@ -241,19 +241,23 @@ class DBusException(Exception):
         return self.name
 
 
-class FakeBlueZ:
-    """The system bus, BlueZ and its adapters in one: setting Powered raises ``powered_error``."""
+class FakeAdapter:
+    """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE, and
+    ``slots`` how many advertisements it has room for (SupportedInstances)."""
 
-    def __init__(self, adapters, powered_error):
-        self.adapters, self.powered_error, self.powered = adapters, powered_error, False
+    def __init__(self, powered_error=None, powered=False, le=True, slots=4, gone=None):
+        self.powered_error, self.powered, self.le, self.slots, self.alias = powered_error, powered, le, slots, None
+        self.gone = gone   # unplugged after BlueZ listed it: the error BlueZ answers with
 
-    def get_object(self, service, path):
-        return self
-
-    def GetManagedObjects(self, dbus_interface):
-        return {path: {"org.bluez.Adapter1": {}} for path in self.adapters}
+    def interfaces(self):
+        ifaces = {"org.bluez.Adapter1": {"Powered": self.powered}, "org.bluez.GattManager1": {}}
+        if self.le:
+            ifaces["org.bluez.LEAdvertisingManager1"] = {"SupportedInstances": self.slots}
+        return ifaces
 
     def Get(self, interface, key):
+        if self.gone:
+            raise DBusException(self.gone)
         return key
 
     def Set(self, interface, key, value):
@@ -263,8 +267,32 @@ class FakeBlueZ:
             if self.powered_error:
                 raise self.powered_error
             self.powered = value
+        if key == "Alias" and value != "Alias":   # setup's name, not the one teardown puts back
+            self.alias = value
 
-    def __getattr__(self, name):  # signal receivers, (un)registering the GATT app and advertisement
+    def __getattr__(self, name):  # (un)registering the GATT app and advertisement
+        return lambda *args, **kwargs: None
+
+
+class FakeBlueZ:
+    """The system bus and BlueZ: ``adapters`` are paths whose adapters raise ``powered_error``, or a dict of
+    path to FakeAdapter."""
+
+    def __init__(self, adapters, powered_error):
+        self.adapters = adapters if isinstance(adapters, dict) else {
+            path: FakeAdapter(powered_error) for path in adapters}
+
+    @property
+    def powered(self):
+        return any(adapter.powered for adapter in self.adapters.values())
+
+    def get_object(self, service, path):
+        return self.adapters.get(path, self)
+
+    def GetManagedObjects(self, dbus_interface):
+        return {path: adapter.interfaces() for path, adapter in self.adapters.items()}
+
+    def __getattr__(self, name):  # signal receivers
         return lambda *args, **kwargs: None
 
 
@@ -341,6 +369,92 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
     output = capsys.readouterr()
     assert output.out.startswith("Setup open for 1 minutes.")
     assert output.err.endswith("Setup window closed without pairing.\n")
+
+
+@pytest.mark.parametrize("first, second, used", [
+    ({"powered_error": "org.bluez.Error.Blocked"}, {}, 1),   # an onboard radio soft-blocked, a USB one working
+    ({"powered_error": "org.bluez.Error.Busy"}, {}, 1),      # one still changing power
+    ({"le": False}, {}, 1),                                  # a radio that can't advertise LE
+    ({}, {"powered": True}, 0),                              # BlueZ's order, as main, even with the other on
+    ({}, {"powered": True, "slots": 0}, 0),                  # on, but its advertising slots are all taken
+    ({"gone": "org.freedesktop.DBus.Error.UnknownObject"}, {}, 1),   # unplugged once listed
+    ({"gone": "org.freedesktop.DBus.Error.UnknownMethod"}, {}, 1),   # the same, as libdbus names it
+], ids=["first blocked", "first busy", "first not LE", "first off second on", "second on but full", "first gone",
+        "first gone (libdbus)"])
+def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first, second, used):
+    first, second = FakeAdapter(**first), FakeAdapter(**second)
+    code, bus = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1 if first.powered_error else 0, 0)],
+                                adapters={"/org/bluez/hci0": first, "/org/bluez/hci1": second})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    chosen, other = (first, second) if used == 0 else (second, first)
+    assert chosen.powered and chosen.alias and not other.alias
+    if used == 1:
+        assert not first.powered
+
+
+def test_setup_opens_on_an_adapter_still_publishing_its_le_manager(state, monkeypatch, capsys):
+    attached = FakeAdapter(le=False)   # BlueZ publishes Adapter1 before LEAdvertisingManager1
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": attached})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert attached.powered and attached.alias
+
+
+def test_setup_prefers_an_adapter_still_starting_to_one_with_no_advertising_slot(state, monkeypatch, capsys):
+    starting, full = FakeAdapter(le=False), FakeAdapter(powered=True, slots=0)
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": full})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias and not full.alias
+
+
+def test_with_no_adapter_advertising_yet_setup_takes_them_in_bluez_order(state, monkeypatch, capsys):
+    starting, classic = FakeAdapter(le=False), FakeAdapter(le=False, powered=True)   # being on says nothing of LE
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": classic})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias and not classic.alias
+
+
+def test_a_blocked_adapter_doesnt_hide_one_still_starting(state, monkeypatch, capsys):
+    starting, blocked = FakeAdapter(le=False), FakeAdapter("org.bluez.Error.Blocked")
+    code, _ = pair_over_bluez(state, monkeypatch, [("hci1", "bluetooth", 1, 0)],
+                              adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": blocked})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias
+
+
+def test_setup_looks_again_when_the_adapters_it_listed_fail(state, monkeypatch, capsys):
+    starting = FakeAdapter(le=False)   # hci0 not yet publishing its LE manager
+    unplugged = FakeAdapter(powered=True, gone="org.freedesktop.DBus.Error.UnknownObject")
+    listings = []
+    listing = FakeBlueZ.GetManagedObjects
+
+    def list_again(self, dbus_interface):
+        listings.append(dbus_interface)
+        if len(listings) > 1:   # by the second listing hci0 has started and hci1 is gone
+            starting.le = True
+            self.adapters.pop("/org/bluez/hci1", None)
+        return listing(self, dbus_interface)
+
+    monkeypatch.setattr(FakeBlueZ, "GetManagedObjects", list_again)
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting,
+                                                            "/org/bluez/hci1": unplugged})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias
+
+
+def test_a_blocked_adapter_is_reported_rather_than_one_with_no_advertising_slot(state, monkeypatch, capsys):
+    full = FakeAdapter(powered=True, slots=0)
+    code, _ = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1, 0)],
+                              adapters={"/org/bluez/hci0": FakeAdapter("org.bluez.Error.Blocked"),
+                                        "/org/bluez/hci1": full})
+
+    assert code == 1 and capsys.readouterr() == ("", SOFT_BLOCK)
+    assert not full.alias
 
 
 def test_ctrl_c_while_bluetooth_starts_closes_setup_quietly(state, monkeypatch, capsys):
