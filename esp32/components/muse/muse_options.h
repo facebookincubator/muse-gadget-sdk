@@ -44,6 +44,7 @@ typedef struct {
     double state_version;
     muse_options_status_t status;
     bool saved;
+    bool question_emptied;   /* its message's text emptied on purpose: no question, and an earlier one from it goes */
     char detail[96];
 } muse_options_t;
 

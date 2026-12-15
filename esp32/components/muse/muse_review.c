@@ -34,6 +34,7 @@ static uint32_t s_turn, s_next_turn, s_version;
 static uint32_t s_first_turn;   /* the first turn whose reply may still be stored (muse_review_forget()) */
 static bool s_have_turn, s_active, s_shortened, s_failed;
 static uint32_t s_content_version;
+static uint32_t s_withdrawn;   /* muse_review_clear()s so far */
 static int s_page, s_pages;   /* s_pages: 0 until the text is paged */
 
 esp_err_t muse_review_init(void)
@@ -103,18 +104,17 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
     xSemaphoreGive(s_lock);
 }
 
-void muse_review_unstore(uint32_t turn, const char *text)
+void muse_review_clear(uint32_t turn)
 {
-    if (!s_lock || !text || !text[0]) return;
+    if (!s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    size_t len = s_text ? strlen(s_text) : 0, n = strlen(text);
-    if (s_have_turn && turn == s_turn && !s_shortened && n <= len && !strcmp(s_text + len - n, text)) {
-        len -= n;
-        if (len >= 2 && !strncmp(s_text + len - 2, "\n\n", 2)) len -= 2;   /* the break before it */
-        s_text[len] = '\0';
+    if (s_text && s_have_turn && turn == s_turn) {
+        s_text[0] = '\0';
+        s_shortened = false;
+        s_page = s_pages = 0;
         s_content_version++;
         s_version++;
-        s_pages = 0;
+        s_withdrawn++;
     }
     xSemaphoreGive(s_lock);
 }
@@ -148,6 +148,7 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snapshot->revision = s_content_version;
     snapshot->epoch = s_first_turn;
+    snapshot->withdrawn = s_withdrawn;
     snapshot->available = s_text && s_text[0];
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;

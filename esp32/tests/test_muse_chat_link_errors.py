@@ -394,6 +394,34 @@ static void emptied_row_shows_nothing_streamed(void) {
     assert(last==MUSE_HATCH_EV_REPLY && !text[0]);
     now+=SETTLE_US+1; pump(); assert(s_turn.phase==T_IDLE);
 }
+/* A shown reply emptied by its row: taken back whatever order its rows come in (a persisted row numbers its own
+ * sequence), once for two rows, and a piece streamed after the row doesn't bring it back. */
+static void emptied_row_takes_back_a_shown_reply(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    final("a","note",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+    final("c","note","Third"); assert_replied("Second Third");
+    final("c","note",""); final("c","note",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+    sub("{\"type\":\"event\",\"seq\":1149,\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"d\",\"reply_to_message_id\":\"note\",\"text\":\"Fourth\"}}\n");
+    sub("{\"type\":\"event\",\"seq\":1150,\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"d\"}}\n");
+    assert_replied("Second Fourth");
+    sub("{\"type\":\"event\",\"seq\":977,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"d\",\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n");
+    pump(); assert(!strcmp(s_turn.text,"Second"));
+    delta("message_start","e","note","");
+    delta("text_append","e","","Fifth");
+    final("e","note","");
+    delta("text_append","e",""," more");
+    delta("message_done","e","","");
+    pump(); assert(!strcmp(s_turn.text,"Second"));
+}
+/* With the reply text full, a message that added nothing takes nothing back of the one before. */
+static void emptied_row_at_a_full_reply(void) {
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump(); assert(strlen(s_turn.text)==TEXT_MAX-1);
+    final("b","note","Second"); pump(); assert(strlen(s_turn.text)==TEXT_MAX-1);
+    final("b","note",""); pump(); assert(!strcmp(s_turn.text,full));
+}
 int main(int argc,char **argv) {
     assert(argc==2); muse_hatch_start();
     switch(atoi(argv[1])) {
@@ -409,6 +437,8 @@ int main(int argc,char **argv) {
     case 9: rejected_before_ack(); break;
     case 10: bounded_rejections(); break;
     case 11: emptied_row_shows_nothing_streamed(); break;
+    case 12: emptied_row_takes_back_a_shown_reply(); break;
+    case 13: emptied_row_at_a_full_reply(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -470,3 +500,9 @@ int main(int argc,char **argv) {
 
     def test_an_emptied_row_shows_nothing_of_what_streamed(self):
         self.run_case(11)
+
+    def test_an_emptied_row_takes_back_a_shown_reply(self):
+        self.run_case(12)
+
+    def test_an_emptied_row_takes_nothing_else_back_at_a_full_reply(self):
+        self.run_case(13)

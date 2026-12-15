@@ -131,7 +131,7 @@ bool muse_options_publish(const muse_options_t *q)
     if (same && s_question->count == q->count && !memcmp(s_question->labels, q->labels, sizeof(q->labels))) {
         /* Widgets can precede their question text. Refresh the displayed text
          * without creating a new question or reopening an answered picker. */
-        bool changed = q->question[0] && strcmp(s_question->question, q->question);
+        bool changed = (q->question[0] || q->question_emptied) && strcmp(s_question->question, q->question);
         if (changed) memcpy(s_question->question, q->question, sizeof(q->question));
         if (q->state_version > s_question->state_version) s_question->state_version = q->state_version;
         if (q->selected >= 0 && q->state_version >= s_question->state_version) {

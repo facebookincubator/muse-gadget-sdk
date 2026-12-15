@@ -1004,18 +1004,114 @@ static void later_emptied_row_tells_the_reader() {
     assert(console_finals == 1 && !console_final[0]);
     assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
 }
-/* A picker on a row that empties its message never takes the streamed draft, or the row's content, as its question. */
+#define CHOICES R"("widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}])"
+/* A picker on a row that empties its message never takes the streamed draft, the row's content or its transcript as
+ * its question. */
 static void emptied_row_picker_question() {
     muse_options_clear();
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
     streamed("pick", "Draft question?");
     row("message.assistant", "pick", R"("display_text":"","content":"Raw question?",)"
-        R"("widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}])");
+        R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant","content":[)"
+        R"({"type":"text","recipient":"commentary","text":"Hidden aside?"},{"type":"text","text":"Transcript question?"}]}]},)"
+        CHOICES);
     muse_options_t q;
-    assert(muse_options_snapshot(&q) && !strstr(q.question, "Draft") && !strstr(q.question, "Raw"));
+    assert(muse_options_snapshot(&q) && !q.question[0]);
     free(s_turn.texts);
     s_turn.texts = nullptr;
+}
+/* ...and one a picker showed before goes. */
+static void emptied_row_clears_a_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    row("message.assistant", "pick", R"("display_text":"",)" CHOICES);
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A picker's question from a transcript leaves its commentary (a hidden aside) out. */
+static void picker_question_leaves_commentary_out() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","recipient":"Commentary","text":"Hidden aside"},{"type":"text","text":"Pick one?"}]}]},)"
+        CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+}
+/* A later row emptying a done message whose caption is being paced (silence in place of speech): its text and the
+ * caption showing it still go. */
+static void later_emptied_row_clears_a_paced_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    s_turn.msgs[0].tts = TTS_ACTIVE;   /* as start_tts() leaves it */
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(!s_turn.msgs[0].len && !s_turn.texts[0] && !last_caption[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...a typed reply that came whole (no pieces streamed): the reader is still told. */
+static void later_emptied_whole_reply_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    row("message.assistant", "reply", R"("display_text":"Draft answer")");
+    assert(console_finals == 1 && !strcmp(console_final, "Draft answer"));
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 2 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+/* An emptied message given text again by a later row (rows are upserted by id) finishes with that text. */
+static void emptied_message_given_text_again() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len);
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED && !strcmp(s_turn.texts, "Final answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
+static void unreadable_transcript_entry_keeps_the_reply() {
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+        R"("content":"Draft answer"}]})");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+}
+/* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
+static void unready_row_keeps_a_held_reply() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    row("message.assistant", "late", R"("display_text":"","display_text_ready":false)");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A reply to a message of the request that came emptied (a hidden aside, say) is still the request's. */
+static void reply_to_an_emptied_message_is_held() {
+    detach();
+    event("message.assistant", "aside", "note", "");
+    event("message.assistant", "child", "aside", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* The last held reply emptied after the voice task was woken for it: the wake plays nothing, and a real answer after
+ * is still waited for. */
+static void wake_for_an_emptied_reply_keeps_waiting() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    event("message.assistant", "late", "note", "");
+    incoming_play(s_turn.gen + 1);
+    assert(s_pending.active && s_turn.phase == P_IDLE);
+    event("message.assistant", "after", "note", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 /* An emptied reply never becomes the one read back: the last answer stays. */
@@ -1028,6 +1124,21 @@ static void emptied_reply_is_not_reviewed() {
     streamed("draft", "Draft answer");
     row("message.assistant", "draft", R"("display_text":"")");
     assert(!strcmp(reviewed(), "Earlier answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...also when the reply after it ends with the same text: that one stays whole. */
+static void later_emptied_reply_leaves_the_next_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("a", "yes");
+    row("delta.message_done", "a", "");
+    streamed("b", "say yes");
+    row("delta.message_done", "b", "");
+    assert(!strcmp(reviewed(), "yes\n\nsay yes"));
+    row("message.assistant", "a", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "say yes"));
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1058,9 +1169,19 @@ int main(int argc, char **argv) {
     case 56: later_emptied_row_drops_a_done_reply(); break;
     case 57: later_emptied_row_tells_the_reader(); break;
     case 58: emptied_row_picker_question(); break;
+    case 60: later_emptied_row_clears_a_paced_reply(); break;
+    case 62: later_emptied_whole_reply_tells_the_reader(); break;
+    case 63: unready_row_keeps_a_held_reply(); break;
+    case 64: reply_to_an_emptied_message_is_held(); break;
+    case 65: wake_for_an_emptied_reply_keeps_waiting(); break;
+    case 66: unreadable_transcript_entry_keeps_the_reply(); break;
+    case 67: emptied_row_clears_a_picker_question(); break;
+    case 68: picker_question_leaves_commentary_out(); break;
+    case 69: emptied_message_given_text_again(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
+    case 61: later_emptied_reply_leaves_the_next_reviewed(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -1465,8 +1586,38 @@ int main(int argc, char **argv) {
     def test_a_later_emptied_reply_is_taken_back_from_review(self):
         self.run_case(59, watcher=True)
 
+    def test_a_later_emptied_row_clears_a_reply_whose_caption_is_paced(self):
+        self.run_case(60)
+
+    def test_a_later_emptied_reply_leaves_the_next_one_reviewed_whole(self):
+        self.run_case(61, watcher=True)
+
+    def test_a_later_emptied_whole_typed_reply_tells_the_console_reader(self):
+        self.run_case(62)
+
+    def test_a_row_not_ready_yet_keeps_a_held_reply(self):
+        self.run_case(63)
+
+    def test_a_reply_to_an_emptied_message_is_held(self):
+        self.run_case(64)
+
+    def test_a_wake_for_an_emptied_reply_keeps_waiting_for_the_answer(self):
+        self.run_case(65)
+
+    def test_an_unreadable_transcript_entry_keeps_the_reply(self):
+        self.run_case(66)
+
+    def test_an_emptied_row_clears_a_picker_question_shown_before(self):
+        self.run_case(67)
+
+    def test_a_picker_question_from_a_transcript_leaves_commentary_out(self):
+        self.run_case(68)
+
+    def test_an_emptied_message_given_text_again_finishes_with_it(self):
+        self.run_case(69)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <string.h>
+#include <strings.h>
 
 static const cJSON *member(const cJSON *j, const char *key) { return cJSON_GetObjectItemCaseSensitive(j, key); }
 static const char *string(const cJSON *j, const char *key) { return cJSON_GetStringValue(member(j, key)); }
@@ -85,8 +86,8 @@ static bool transcript_question(char *out, size_t cap, const cJSON *payload)
         if (!role || strcmp(role, "assistant")) continue;
         const cJSON *blocks = member(row, "content"), *block;
         cJSON_ArrayForEach(block, blocks) {
-            const char *type = string(block, "type"), *text = string(block, "text");
-            if (!type || strcmp(type, "text") || !text || !text[0]) continue;
+            const char *type = string(block, "type"), *text = string(block, "text"), *to = string(block, "recipient");
+            if (!type || strcmp(type, "text") || !text || !text[0] || (to && !strcasecmp(to, "commentary"))) continue;
             if (out[0]) append_question(out, cap, "\n");
             append_question(out, cap, text);
         }
@@ -125,7 +126,8 @@ static bool receive_widget(const cJSON *widget, const char *message, const cJSON
         if (selected && !strcmp(selected, q.labels[i])) q.selected = i;
     }
     /* A question is display-only and can be clipped; IDs and choices cannot. An empty display_text is the message's
-     * text emptied on purpose: neither its content nor what streamed stands in for it. */
+     * text emptied on purpose: only the widget's own title stands in for it, never its content, transcript or what
+     * streamed, and a question shown from it before goes. */
     const char *display = string(payload, "display_text");
     bool shown = !display || display[0];
     const char *candidates[] = {string(widget, "title"), string(data, "title"),
@@ -134,9 +136,10 @@ static bool receive_widget(const cJSON *widget, const char *message, const cJSON
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         if (question_text(q.question, sizeof(q.question), candidates[i])) break;
     }
-    if (!q.question[0] && !transcript_question(q.question, sizeof(q.question), payload) && shown) {
+    if (!q.question[0] && shown && !transcript_question(q.question, sizeof(q.question), payload)) {
         question_text(q.question, sizeof(q.question), streamed_text);
     }
+    q.question_emptied = !shown && !q.question[0];
     if (ok) *out = q;
     cJSON_Delete(data_owned);
     cJSON_Delete(state_owned);
