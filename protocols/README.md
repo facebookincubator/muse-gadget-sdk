@@ -297,8 +297,8 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   committed (`auth_ok` went out) is used up: another `provision_v2` on it
   gets `error_pairing_confirm_required` and changes nothing, so every setup,
   first or again, takes a new `pairing_client_hello` and a new confirmation. An
-  attempt that failed committed nothing, and its session may try again where
-  the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
+  attempt that failed keeps nothing of itself, and its session may try again
+  where the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
 - **The press.** `pairing_policy` is always `confirm_press`. Setup and
   re-setup are confirmed by one press on the unit: one press of the confirm
   key named on the screen or in the docs ("Press <key> to pair"), or on

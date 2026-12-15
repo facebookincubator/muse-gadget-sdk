@@ -1290,7 +1290,7 @@ static bool setup_unpair_keeping_network(const char *ssid) {
 // back never wipes), and the next boot finishes it.
 #define OWNER_WIPE_KEY "owner_wipe"
 static bool s_owner_wipe_due;
-// A re-setup committed whose owner cleanup didn't finish (commit_setup()): it fails with no auth_ok, unpaired
+// A setup committed whose cleanup didn't finish, its marks left (commit_setup()): it fails with no auth_ok, unpaired
 // (setup_fail_for_session()).
 static bool s_owner_change_unfinished;
 #endif
@@ -1519,7 +1519,8 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // the old setup comes back, and the device stays set up and connected as
     // it was (protocols/README.md, Gadget setup v2). If the old values can't
     // be put back, it ends up clean, never with parts of two setups. Nor can
-    // they once it committed: a commit whose owner cleanup didn't finish.
+    // they once it committed: a commit whose cleanup didn't finish (a first
+    // setup's ends unpaired the same way).
     bool committed = s_owner_change_unfinished;
     s_owner_change_unfinished = false;
     bool resetup = committed || config_reprovision_open();
@@ -1568,6 +1569,11 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // That's an unpair: their networks go too (the ones from before the setup aren't put back). Any other failure
     // keeps the networks the setup rules leave (SETUP_RESET_FAILED_SETUP).
     bool unowned = resetup && !restored;
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // No owner: no VM session either, whatever the cleanup below manages (the last setup's VM never keeps a gadget
+    // whose setup changed hands, as a commit's own forget_vm_session()).
+    if (unowned) forget_vm_session();
+#endif
     bool forgot = !unowned || owner_data_forget_making_room(stage, true, false);
     // Not recorded: the pairing stays, the journal still open for the next boot's recovery (a storage error; a held
     // setup's store refuses the wipe, config_hold_setup()).
@@ -1778,24 +1784,26 @@ static bool commit_setup(void) {
     // An owner change's wipe first, then its late part with the passcode (owner_data.h).
     bool links = !resetup || owner_change_forget("Link setup", true, true);   // the new owner's phone keeps its bond
     bool forgot = passcode_forget("Link setup");
-    if (resetup) {
-        s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified (owner_wipe_retire)
-        owner_wipe_retire();
-        // A mark still there (the owner change's or the clips'): no auth_ok. A restart would finish the cleanup with no
-        // phone to keep, taking the new phone's bond and what it saved, so the setup fails, unpaired
-        // (setup_fail_for_session()). Its marker goes first: a restart before that unpair finishes takes the setup for
-        // one cut short and clears it (setup_boot.h), never keeping it set up.
-        bool wipe_left = config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;
-        if (wipe_left || config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND) {
-            bool unmarked = config_clear_setup_complete();
-            ESP_LOGE(TAG, "set up again, but the last owner's cleanup didn't finish (%s): unpairing%s",
-                     !links ? "the bonds or owner data" : !forgot ? "the passcode or face records"
-                     : wipe_left ? "the passcode's save or the mark's erase" : "the clips' mark",
-                     unmarked ? "" : " (the setup marker stays)");
-            s_owner_wipe_retire = false;   // the unpair's own cleanup decides the mark now
-            s_owner_change_unfinished = true;
-            return false;
-        }
+    // The owner change's mark goes here, once its cleanup is verified (owner_wipe_retire() is a boot replay's).
+#if CONFIG_MUSE_ENABLED
+    bool saved = muse_passcode_store_clean();
+#else
+    bool saved = true;
+#endif
+    if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);
+    // A mark still there (the owner change's or the clips'): no auth_ok. A restart would finish the cleanup with no
+    // phone to keep, taking the new phone's bond and what it saved, or forget the clips recorded since, so the setup
+    // fails, unpaired (setup_fail_for_session()). Its marker goes first: a restart before that unpair finishes takes
+    // the setup for one cut short and clears it (setup_boot.h), never keeping it set up.
+    bool wipe_left = resetup && config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;
+    if (wipe_left || config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND) {
+        bool unmarked = config_clear_setup_complete();
+        ESP_LOGE(TAG, "set up, but the cleanup before it didn't finish (%s): unpairing%s",
+                 !wipe_left ? "the clips or their mark" : !links ? "the bonds or owner data"
+                 : !forgot ? "the passcode or face records" : !saved ? "the passcode's save" : "the owner change's mark",
+                 unmarked ? "" : " (the setup marker stays)");
+        s_owner_change_unfinished = true;
+        return false;
     }
     // A gadget set up with another id takes this setup's now.
     if (identity_refresh_node_id()) {

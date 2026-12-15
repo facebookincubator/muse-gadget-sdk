@@ -1534,8 +1534,10 @@ its constants.
   failed setup's rollback, at once or at boot, erases both marks before it
   closes the journal (`config_reprovision_rollback()`; one it can't erase
   leaves the journal open): the owner who keeps the gadget keeps all of it.
-  The device session's token update is refused while either mark is there:
-  boot couldn't tell its journal, cut short, from a re-setup's. The session that committed is used up (`s_consumed_session`):
+  A token update's journal says it is one (`rp_token`), so its rollback, at
+  once or at boot, leaves the marks an earlier owner change still owes. A
+  first setup's `auth_ok` waits for the clips' mark too, unpairing the same
+  way; a setup that ends unpaired ends the last setup's VM session at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up

@@ -679,6 +679,7 @@ static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
+static __attribute__((unused)) void forget_vm_session(void) {}   // a failed setup left with no owner: no VM session
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD

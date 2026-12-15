@@ -109,6 +109,8 @@ static bool config_reprovision_rollback(void) {
  * none here. */
 static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
 static void disconnect_vm_transports(void) { disconnects++; }
+static int vm_forgets;   /* the setup's VM session ended, nothing kept to resume it */
+static void forget_vm_session(void) { vm_forgets++; }
 static void session_tokens_release(void) {
     /* The old tokens are usable again only once the old servers are back in RAM. */
     assert(disconnects == 1);
@@ -181,7 +183,7 @@ static void new_setup_live(void) {
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
     s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = wipe_mark_erased = false;
     committed_unfinished = false;
-    owes = 0;
+    owes = vm_forgets = 0;
     owner_wipes = passcode_forgets = owner_links = restarts = s_queued = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
@@ -256,6 +258,12 @@ int main(void) {
         assert(!rolled_back && wiped && owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1
                && owner_links == 1 && wipe_mark_erased && restarts == 1 && !s_owner_change_unfinished);
         assert(!strcmp(sent_status, "error_storage"));
+        /* ...and when even that unpair can't be recorded (queued, writes held), the last setup's VM session still ends
+         * now: it never keeps a gadget whose setup changed hands. */
+        new_setup_live();
+        s_owner_change_unfinished = committed_unfinished = wipe_unrecorded = true;
+        setup_fail_for_session("storage", "error_storage", "", 1);
+        assert(s_queued == 1 && vm_forgets == 1 && !strcmp(sent_status, "error_storage"));
 #endif
         /* A first setup: wiped, and the defaults in RAM; no journal, nothing owed (a setup never finished reverts
          * at boot by itself). */

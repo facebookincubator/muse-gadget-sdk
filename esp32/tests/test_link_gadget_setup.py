@@ -705,12 +705,17 @@ int main(void) {
     owner_forget_fails = unpair_fails = false;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* The clips' mark not erased (their forget or its erase failed): no auth_ok either, or a restart would forget the
-     * clips the new owner records from then on. */
+     * clips the new owner records from then on; on a first setup too. */
     set_up_first(LINK_WIFI_OPTIONAL);
     fail_erase_key = "mg_q_forget";
     run2();
     fail_erase_key = NULL;
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete() && !stops);
+    reset();
+    fail_erase_key = "mg_q_forget";
+    run();
+    fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */
     /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */

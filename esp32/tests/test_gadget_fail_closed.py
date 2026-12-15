@@ -216,14 +216,14 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         commit = fn(APP, "static bool commit_setup(void) {")
         self.assertLess(commit.index('if (resetup && !config_set_str(OWNER_WIPE_KEY, "1")) return false;'),
                         commit.index("if (resetup && !config_reprovision_commit()) return false;"))
-        self.assertLess(commit.index('bool forgot = passcode_forget("Link setup");'),
-                        commit.index("s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified"))
+        retire = "if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);"
+        self.assertLess(commit.index('bool forgot = passcode_forget("Link setup");'), commit.index(retire))
         # A committed owner change also forgets the owner's settings, apps and bonds, before the late part with the
         # passcode; never on a rollback (after the commit point); a failed erase keeps the mark.
         links = 'bool links = !resetup || owner_change_forget("Link setup", true, true);'
         self.assertLess(commit.index("if (resetup && !config_reprovision_commit()) return false;"), commit.index(links))
         self.assertLess(commit.index(links), commit.index('bool forgot = passcode_forget("Link setup");'))
-        self.assertLess(commit.index(links), commit.index("s_owner_wipe_retire = forgot && links;"))
+        self.assertLess(commit.index(links), commit.index(retire))
         forget = fn(APP, "static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {")
         self.assertIn("    bool wiped = owned ? owner_data_forget(why, false)\n"
                       "                       : owner_data_forget_unowned(why) && owner_data_forget_late(false);\n"
@@ -267,9 +267,11 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         first = commit[:commit.index("if (!config_mark_setup_complete()) return false;")]
         self.assertIn('if (!resetup && !owner_change_forget("Link setup", true, false)) return false;', first)
         self.assertNotIn("#if CONFIG_MUSE_ENABLED", first[first.rindex("bool resetup = config_reprovision_open();"):])
-        self.assertNotIn("config_erase_key(OWNER_WIPE_KEY)", commit)   # retired only once verified
-        # The mark retires only once the face's erase worked and the passcode store is clean; the tick loops retire
-        # one whose passcode save was still pending.
+        # Retired only once verified: the bonds, owner data, passcode and face erased and the passcode store clean.
+        self.assertEqual(commit.count("config_erase_key(OWNER_WIPE_KEY)"), 1)
+        self.assertIn("if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);", commit)
+        self.assertIn("    bool saved = muse_passcode_store_clean();\n", commit)
+        # A boot replay's mark retires the same way; the tick loops retire one whose passcode save was still pending.
         ret = fn(APP, "static void owner_wipe_retire(void) {")
         self.assertLess(ret.index("if (!muse_passcode_store_clean()) return;"),
                         ret.index("if (config_erase_key(OWNER_WIPE_KEY)"))
