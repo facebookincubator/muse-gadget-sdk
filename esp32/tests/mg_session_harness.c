@@ -120,9 +120,14 @@ static bool f_busy(void *ctx) { (void)ctx; return resetup_busy; }
 static int no_wifi = -1;   /* the next setup: -1 no client_refreshes op; 0/1 the gadget holds Wi-Fi / none */
 static bool f_no_wifi(void *ctx) { (void)ctx; return no_wifi == 1; }
 static uint64_t stored_expires;   /* the pair's access_expires_at, as the device keeps it (0: none) */
+static bool creds_unreadable;   /* the device holds a credential it can't read now */
 static bool f_credentials(void *ctx, mg_session_creds_t *c)
 {
     (void)ctx;
+    if (creds_unreadable) {
+        c->unreadable = true;
+        return false;
+    }
     if (!holds_token) {
         return false;
     }
@@ -804,6 +809,14 @@ static void test_small_max_message_at(uint32_t max)
         }
     }
     CHECK(f_credentials(NULL, &c) && mg_session_creds_json(&c, js, sizeof(js)));   /* the next hello's, whole */
+    /* A stored credential that can't be read whole now (its node id, say): nothing to check the pair against, so
+     * it's refused busy (the client tries again), never stored unchecked. */
+    creds_unreadable = true;
+    int stored = stores;
+    nnotes = 0;
+    s_update("{\"access_token\":\"a2\",\"refresh_token\":\"r2\"}", 247);
+    CHECK(is_error(0, mg_error_code_busy) && stores == stored);
+    creds_unreadable = false;
 }
 
 static void test_small_max_message(void)

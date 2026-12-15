@@ -89,15 +89,24 @@ export function flattenStatus(value, path = "", depth = 0) {
   return [{ path, value }];
 }
 
+const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).length > 0);
+
 // Labels for the status fields the firmware sends today are
 // "status.<path>" in i18n.js. The "hatch" key is the firmware's
 // compatibility name for the Muse connection.
 
 // Rows for the status table, as plain strings (the page sets them as text).
+// The Muse token is a secret: the table only says whether there is one.
 export function statusRows(status) {
+  const hatch = status?.device?.hatch;
+  if (hatch && typeof hatch === "object" && Object.hasOwn(hatch, "token")) {
+    status = { ...status, device: { ...status.device, hatch: { ...hatch, token: present(hatch.token) } } };
+  }
   return flattenStatus(status).map(({ path, value }) => [
     hasString(`status.${path}`) ? t(`status.${path}`) : path,
-    typeof value === "string" ? value : JSON.stringify(value),
+    path === "device.hatch.token"
+      ? t(value ? "settings.credentialSet" : "settings.credentialNotSet")
+      : typeof value === "string" ? value : JSON.stringify(value),
   ]);
 }
 

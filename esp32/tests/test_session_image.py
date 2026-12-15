@@ -117,6 +117,10 @@ int main(void) {
     n = simg_chat_body(body, sizeof(body), "Evil\" name\\ \n", "node\"\\ x");
     printf("body2 %s\n", body);
     printf("small %zu\n", simg_chat_body(body, 20, "MuseGadget-SCW1-5AFC3C", "gadget-5afc3c"));
+    /* No node id (or none of its characters left): no request. */
+    printf("nonode %zu %zu %zu\n", simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", ""),
+           simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", NULL),
+           simg_chat_body(body, sizeof(body), "MuseGadget-SCW1-5AFC3C", "\" \\"));
 
     /* The test's run: press, Muse takes it, calls, the picture shows, ends. */
     simg_run_t r;
@@ -233,6 +237,7 @@ class CoreTest(unittest.TestCase):
                                            "gadget Evil name  for 5 seconds.")
         self.assertEqual(body2["node_id"], "nodex")   # a node id's own characters only
         self.assertIn("small 0", lines)
+        self.assertIn("nonode 0 0 0", lines)
 
 
 

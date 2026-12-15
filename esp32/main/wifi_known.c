@@ -627,6 +627,34 @@ bool wifi_known_forget(const char *ssid) {
     return update(edit_forget, ssid);
 }
 
+static bool edit_keep_only(const wifi_known_list_t *cur,
+                           wifi_known_list_t *next, const void *arg) {
+    const char *ssid = arg;
+    for (int i = 0; i < cur->count; i++) {
+        if (strcmp(cur->nets[i].ssid, ssid) != 0) continue;
+        append(next, cur->nets[i].ssid, cur->nets[i].password,
+               cur->nets[i].auth, visibility_of(&cur->nets[i]));
+        if (next->count) next->nets[0].proxy = cur->nets[i].proxy;
+        break;
+    }
+    return false;   // the trial went first (wifi_known_keep_only())
+}
+
+bool wifi_known_keep_only(const char *ssid) {
+    if (!ssid || !ssid[0]) return false;
+    // Saved, in a list read whole (else nothing changes); then the trial,
+    // verified gone, so nothing saved before is left to go back to; then the
+    // list with it alone.
+    wifi_known_list_t *now = wifi_known_snapshot();
+    bool saved = now && find(now, ssid) >= 0;
+    wifi_known_drop(now);
+    if (!saved) return false;
+    lock();
+    bool ok = erase_trial_locked();
+    unlock();
+    return ok && update(edit_keep_only, ssid);
+}
+
 // Needs nothing read: it works on a list that can't be. (On the heap, as
 // every list here: callers' stacks are small.)
 bool wifi_known_forget_all(void) {

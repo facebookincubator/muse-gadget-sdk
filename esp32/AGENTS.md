@@ -626,11 +626,39 @@ stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
 its tokens goes out), is unpaired at boot as an unpair does it
 (`boot_forget_owner()`, its saved Wi-Fi with it; an update still to be
 verified is kept first, or the unpair waits for the next boot and that boot
-runs unset, its tokens withheld) and must be set up again (`main/identity.h`,
+runs unset, its tokens withheld; a Wi-Fi setup on that boot keeps the update,
+then finishes the unpair before it stores anything, every saved network but
+the one it joined going with it (`setup_unpair_keeping_network()`), and
+restarts once its `auth_ok` is out) and must be set up again (`main/identity.h`,
 `tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
-gadget set up without its proof key goes the same way, in the same decision.
+gadget set up without its proof key goes the same way, in the same decision,
+but its whole setup goes, Wi-Fi with it (a setup from before ids had neither
+field, so on a Muse Gadgets build that's the case).
 A stored id that can't be read is never taken for none: no mint, refresh or
-`link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
+VM list under the device's credentials, no chat turn and no `link.register`
+goes out until it reads (`tests/test_link_node_id.py`); a Muse token set by
+hand still lists its own VMs. Nor does boot clear a setup for a saved
+network, or a Wi-Fi skip mark, that can't be read: only one verifiably gone
+counts. Nor is a pair from before the marker taken as set up on a network
+that can't be read: that boot holds it, as an unreadable marker is held, and
+the next boot decides (`tests/test_link_token_refusal.py`).
+The setup marker reads as set up, unset or unknown (`config_setup_state()`):
+one that can't be read is neither. A boot that reads it unknown holds the
+setup (`config_hold_setup()`) until the restart: everything kept, its tokens
+withheld; no setup window or setup advertising, no hello or provisioning
+taken (`error_pairing_unavailable`, `error_storage`), no talk-key confirm,
+no Wi-Fi trial verdict or trial cleanup; and the store itself refuses what
+would decide it (pairing erase, owner reset record, marker, token pair, a
+recorded owner wipe), so no path erases on it but the owner's own reset,
+which lifts the hold first; a marker that
+reads back as anything but "1" counts as unknown, and so does a token-only
+scope a boot can't read; a gadget's BLE comes up as when set up, so the boot
+guard finds it reachable. The owner's reset still works (one that can't
+verify its erase is retried at the next boot, as ever); the next boot
+decides. What only an unset device does asks `config_setup_unset()`, what
+only a set-up one does asks `config_setup_complete()`
+(`tests/test_link_token_refusal.py`, `tests/test_ble_server.py`). A deferred unpair keeps its
+setup marker, so while it reads that boot opens no setup window and says none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5
@@ -763,8 +791,9 @@ all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
 phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
 stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
-credentials, never taking them for a pair from older firmware,
-`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+credentials, never taking them for a pair from older firmware, and one that
+finds them beside a setup marker finishes the unpair of the owner they went
+over, `main/setup_boot.h`) and checks the VM where the board checks one (a crash
 report from before the setup goes just before that check, on every build that
 checks), so a setup
 that fails anywhere before its commit (a captive portal, refused tokens, an

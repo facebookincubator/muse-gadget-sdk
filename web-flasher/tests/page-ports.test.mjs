@@ -140,6 +140,7 @@ class SerialPort {
 const picks = [];
 let granted = [];
 let portRequests = 0;
+let requestError = null;   // when set, the picker rejects with it
 globalThis.SerialPort = SerialPort;
 globalThis.window = { localStorage: null, SerialPort, addEventListener() {} };
 Object.defineProperty(globalThis, "navigator", {
@@ -149,6 +150,7 @@ Object.defineProperty(globalThis, "navigator", {
     serial: {
       requestPort: async () => {
         portRequests++;
+        if (requestError) throw requestError;
         if (!picks.length) throw Object.assign(new Error("No port selected"), { name: "NotFoundError" });
         return picks.shift();
       },
@@ -168,8 +170,10 @@ AbortSignal.timeout = (ms) => {
 };
 let stallFirst = true;
 let releaseStall = () => {};
+const fetches = [];   // what the page asked for, with the options that matter here
 globalThis.fetch = async (path, options = {}) => {
-  if (path === "boards.json") return { json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
+  fetches.push({ path, cache: options.cache, signal: Boolean(options.signal) });
+  if (path === "boards.json") return { ok: true, json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
   if (stallFirst && path.endsWith("/manifest.json")) {
     stallFirst = false;
     return new Promise((resolve, reject) => {
@@ -252,6 +256,17 @@ test("a stalled first manifest times out instead of keeping the installer off", 
   select.value = select.options[0].value;
   await select.dispatch("change");
   assert.equal(el("install-activate").disabled, false);
+});
+test("the page asks the browser to revalidate boards.json, build.json and each manifest", async () => {
+  await pageLoaded;
+  for (const path of ["boards.json", "build.json"]) {
+    const asked = fetches.filter((f) => f.path === path);
+    assert.ok(asked.length, `${path} is requested`);
+    for (const f of asked) assert.equal(f.cache, "no-cache", path);
+  }
+  const manifests = fetches.filter((f) => f.path.endsWith("/manifest.json"));
+  assert.ok(manifests.length, "a manifest is requested");
+  for (const f of manifests) assert.deepEqual([f.cache, f.signal], ["no-cache", true], `${f.path} keeps its timeout`);
 });
 const portSteps = () => ({ install: el("install-activate").disabled, token: el("send-token").disabled });
 
@@ -339,6 +354,78 @@ test("a silent gadget's token goes to no other port", async (t) => {
   assert.equal(el("token-status").textContent, STRINGS.en["token.noAnswerTryOther"]);
 });
 
+const STATUS_LINES = ["token-check", "install-status", "token-status", "settings-status"];
+
+test("the status lines are polite live regions from the start, errors included", async (t) => {
+  const input = el("token");
+  t.after(async () => {
+    input.value = "";
+    await input.dispatch("input");
+  });
+  input.value = "mgst_not-a-token";
+  await input.dispatch("input");
+  assert.equal(el("token-check").className, "status error");
+  for (const id of STATUS_LINES) {
+    assert.equal(el(id).attributes.role, "status", id);
+    assert.equal(el(id).attributes["aria-live"], undefined, `${id}: role="status" is polite on its own`);
+  }
+});
+
+test("a status line that hasn't changed isn't written again, so it isn't announced again", async (t) => {
+  const input = el("token");
+  const check = el("token-check");
+  let text = check.textContent;
+  const writes = [];
+  Object.defineProperty(check, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete check.textContent;
+    check.textContent = text;
+    input.value = "";
+    await input.dispatch("input");
+  });
+  for (const typed of ["mgst_a", "mgst_ab"]) {
+    input.value = typed;
+    await input.dispatch("input");
+  }
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /isn't an SDK token/);
+  input.value = "";
+  await input.dispatch("input");
+  assert.deepEqual(writes.slice(1), [""], "clearing the field clears the line once");
+  assert.equal(check.className, "status", "a cleared line isn't an error");
+});
+
+test("install progress that shows the same lines writes the install status once", async (t) => {
+  const status = el("install-status");
+  const select = el("board");
+  let text = status.textContent;
+  const writes = [];
+  Object.defineProperty(status, "textContent", {
+    configurable: true,
+    get: () => text,
+    set: (value) => { writes.push(value); text = value; },
+  });
+  t.after(async () => {
+    delete status.textContent;
+    status.textContent = text;
+    // A manifest that fails, then one that loads, clears the install status as the page does.
+    const path = `firmware/${select.value}/manifest.json`;
+    heldManifests.set(path, { promise: Promise.resolve({ version: "1.0.0" }) });
+    await select.dispatch("change");
+    heldManifests.delete(path);
+    await select.dispatch("change");
+    assert.equal(status.textContent, "");
+  });
+  const dialog = new InstallDialog();
+  for (const percentage of [10, 20]) dialog._installState = { state: "writing", details: { percentage } };
+  assert.equal(writes.length, 1, JSON.stringify(writes));
+  assert.match(writes[0], /Don't unplug or touch the gadget/);
+});
+
 test("the installer stays off until ESP Web Tools' install dialog is defined", async (t) => {
   // The button opens the port before the dialog that closes it: a dialog module that
   // didn't load (a deploy or rollback took it away) must not leave a port held open.
@@ -386,6 +473,17 @@ test("the installer stays off until the selected board's manifest is in, and off
   }
 });
 
+test("with Web Serial the token and settings cards show no unsupported note, and their buttons come on", async () => {
+  assert.equal(el("token-unsupported").hidden, true);
+  assert.equal(el("settings-unsupported").hidden, true);
+  const ids = ["send-token", "check-version", "settings-connect"];
+  for (const id of ids) {
+    const [, , attrs] = [...html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)].find(([, , a]) => a.includes(`id="${id}"`));
+    assert.match(attrs, /\bdisabled\b/, `${id} starts disabled in the markup`);
+  }
+  await until(() => ids.every((id) => !el(id).disabled), "the page turns on the buttons the markup starts disabled");
+});
+
 test("the version read back is the one the installer wrote, not an older manifest the page loaded", async (t) => {
   // The page loaded the board's manifest for 1.0.0; a newer build (2.0.0) was
   // published before the installer fetched its own manifest and wrote it.
@@ -428,4 +526,28 @@ test("the version read back is the one the installer wrote, not an older manifes
   await closing;
   assert.match(status, /runs 2\.0\.0/);
   assert.doesNotMatch(status, /didn't take/);
+});
+
+test("a cancelled picker leaves its status alone, any other picker failure says why", async () => {
+  try {
+    el("token").value = `mgst_${"a".repeat(42)}A`;
+    await el("token").dispatch("input");
+    await until(() => !el("send-token").disabled && !el("check-version").disabled && !el("settings-connect").disabled,
+      "the buttons that ask for a port are on");
+    for (const [button, status] of [["send-token", "token-status"], ["check-version", "token-status"], ["settings-connect", "settings-status"]]) {
+      el(status).textContent = "unchanged";
+      requestError = Object.assign(new Error("No port selected"), { name: "NotFoundError" });
+      const asked = portRequests;
+      await el(button).click();
+      assert.equal(portRequests, asked + 1, `${button} asks for a port`);
+      assert.equal(el(status).textContent, "unchanged", `${button}: cancelling says nothing`);
+      requestError = Object.assign(new Error("blocked"), { name: "SecurityError" });
+      await el(button).click();
+      assert.match(el(status).textContent, /Couldn't open the port picker \(blocked\)/, button);
+      assert.equal(el(status).className, "status error", button);
+    }
+    assert.equal(el("settings-reload").hidden, true, "the card stays disconnected");
+  } finally {
+    requestError = null;
+  }
 });

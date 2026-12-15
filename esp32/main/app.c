@@ -387,7 +387,7 @@ static BaseType_t start_confirm_timeout(confirm_to_t kind, uint32_t generation, 
     return rc;
 }
 
-static void open_setup_window(const char *reason);
+static bool open_setup_window(const char *reason);
 static void heap_snapshot(const char *label);
 
 // ---- Helpers ---------------------------------------------------------------
@@ -1241,6 +1241,7 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
     return clear_setup_credentials(scope);
 }
 
+
 // The owner data wipe goes before the pairing's erase (owner_data.h), with the Wi-Fi driver's and Muse's own copies of
 // the network on an unpair or reset (forget_wifi; a setup keeps the network it brings). An NVS too full to take its
 // marks still takes
@@ -1249,6 +1250,7 @@ static bool setup_wipe_to_clean(setup_reset_scope_t scope) {
 // no room, or another failure: the reset doesn't go ahead, and the gadget stays set up. locks_held: the caller holds
 // the token locks (a revoked token's unpair), so none is taken here.
 static bool owner_data_forget_making_room(const char *source, bool forget_wifi, bool locks_held) {
+    if (config_setup_held()) return false;   // held: nobody's things go until it's decided (config_hold_setup())
     if (owner_data_forget(source, forget_wifi)) return true;
     if (!owner_data_short_of_room()) return false;   // any other failure keeps everything
     bool made;
@@ -1267,6 +1269,19 @@ static bool owner_data_forget_making_room(const char *source, bool forget_wifi, 
     }
     return made && owner_data_forget(source, forget_wifi);
 }
+
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A Wi-Fi setup's erase of the last owner's setup a boot left unpaired for later (on_provision(), their data's wipe
+// recorded, once it has saved and joined its own network, ssid): config_unpair()'s, in its order, but the network this
+// setup joined stays, and nothing waits for a restart (the setup goes on). Their pairing, then every other saved
+// network (with the trial that would bring them back: there's nothing of theirs to go back to) and the other copies of
+// their networks (the Wi-Fi driver's and Muse's own; the live connection is this setup's), and the setup marker last,
+// so a cut anywhere leaves the marker for the next boot's unpair. False: a step not verified.
+static bool setup_unpair_keeping_network(const char *ssid) {
+    return config_clear_pairing() && wifi_known_keep_only(ssid) && owner_data_forget_wifi_copies()
+           && config_clear_setup_complete();
+}
+#endif
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // A re-setup's owner cleanup (the passcode, the face, the clips: passcode_forget()) runs right after its commit;
@@ -1480,6 +1495,15 @@ static void pair_lock_take(void) {}
 static void pair_lock_give(void) {}
 #endif
 
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+// A boot that left the last owner's unpair for later (an update to verify it couldn't keep: unusable_setup_at_boot())
+// keeps their setup whole in NVS, its tokens withheld, and runs unset. A setup on that boot finishes the unpair first,
+// once it has committed the image (on_provision()); until then its failure leaves that setup for the next boot, and
+// from then on the setup is an owner change: it ends with the unpair's late part and a restart
+// (setup_fail_for_session(), or after auth_ok).
+static bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+#endif
+
 // reason: why, for the phone (protocols/README.md, wifi_failed), as this
 // attempt found it, or "". Passed in, never read back from an earlier join: a
 // setup refused before it joined anything has its own.
@@ -1521,7 +1545,14 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         session_tokens_release();
     }
 #else
-    bool resetup = false, restored = false;
+    // A setup on a boot that left the last owner's unpair for later, before it finished that unpair (on_provision()):
+    // their setup stays whole for the next boot, and this one stored nothing beside it but its network, which goes back
+    // (done:). Once it has, its failure ends the unpair as a re-setup's that couldn't be put back does (below).
+    bool restored = s_owner_unpair_deferred, resetup = s_setup_unpaired_owner;
+    if (restored) {
+        ESP_LOGW(TAG, "setup failed at stage '%s' (%s); the last owner's setup stays for the next boot's unpair",
+                 stage, status);
+    }
 #endif
     if (!restored) {
         ESP_LOGW(TAG, "pairing failed at stage '%s' (%s); wiping partial state for clean re-pair",
@@ -1537,7 +1568,8 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     // keeps the networks the setup rules leave (SETUP_RESET_FAILED_SETUP).
     bool unowned = resetup && !restored;
     bool forgot = !unowned || owner_data_forget_making_room(stage, true, false);
-    // Not recorded: the pairing stays, the journal still open for the next boot's recovery (a storage error).
+    // Not recorded: the pairing stays, the journal still open for the next boot's recovery (a storage error; a held
+    // setup's store refuses the wipe, config_hold_setup()).
     bool cleared = restored || (forgot && setup_wipe_to_clean(unowned ? SETUP_RESET_UNPAIR : SETUP_RESET_FAILED_SETUP));
     if (resetup && !restored && cleared) {
         forgot = passcode_forget(stage) && forgot;
@@ -1793,6 +1825,9 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
         if (!link_pairing_commit_provisioning(session_generation, commit_setup)) {
             return false;
         }
+        // An owner change restarts once auth_ok is out (owner_data_restart_owed()): what was written back since its
+        // wipe goes before that answer, so what the new owner's phone writes meanwhile stays.
+        if (owner_data_restart_owed()) owner_data_sweep_before_answer();
         ble_server_send_pairing_status("auth_ok", session_generation);
     } else if (!config_mark_setup_complete()) {
         ESP_LOGW(TAG, "failed to mark setup complete");
@@ -1973,9 +2008,18 @@ static void handle_device_token_revoked_unlocked(const char *context) {
     s_last_vm_auth_refusal_us = 0;
     s_vm_auth_refresh_interval_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     s_vm_auth_refusals = 0;
+    // One reading decides (read once): a setup marker that can't be read is a staged setup's refusal or an owner's
+    // revocation, there's no telling which, so nothing goes (an owner wipe could take what predates a staged setup).
+    // Held: the tokens unused, the next boot decides (they're refused again then, under a marker that reads).
+    config_setup_t setup = config_setup_state();
+    if (setup == CONFIG_SETUP_UNKNOWN) {
+        ESP_LOGW(TAG, "%s: the setup marker can't be read; held for the next boot", context);
+        config_hold_setup();
+        return;
+    }
     // A Wi-Fi setup's staged credentials refused before its commit (its VM check): nobody was set up, so nothing set
     // by hand goes; only what it staged does (the setup's failure clears it too).
-    if (!config_setup_complete_or_unreadable() && config_setup_staged_or_unreadable()) {
+    if (setup == CONFIG_SETUP_UNSET && config_setup_staged_or_unreadable()) {
         if (!config_clear_pairing()) ESP_LOGE(TAG, "%s: the staged setup's deletion could not be verified", context);
         return;
     }
@@ -2257,6 +2301,12 @@ done:
 }
 
 static int fetch_vms_with_refresh_with_gate_held(vm_info_t *vms, int max) {
+    // No id the stored tokens are for (identity.h): the device's bearer goes nowhere, so no VM list (nor the
+    // Muse VM's token for chat) under none.
+    if (!paired_node_id()[0]) {
+        ESP_LOGE(TAG, "no node id for these credentials; no VM list");
+        return VM_API_ERR_FAILED;
+    }
     if (!ensure_access_token_ready_with_gate_held(false, true)) {
         return VM_API_ERR_FAILED;
     }
@@ -2870,6 +2920,15 @@ static void on_provision(const char *ssid, const char *password,
     // It has no partial state to roll back and must not erase a later setup.
     if (!link_pairing_provisioning_session_valid(session_generation)) goto done;
 
+    // A setup marker that can't be read (config_setup_t): no setup, first or again, lands on what may be an owner's.
+    config_setup_t setup = config_setup_state();
+    if (setup == CONFIG_SETUP_UNKNOWN) {
+        ESP_LOGW(TAG, "provision refused: the setup marker can't be read");
+        ble_server_send_pairing_status("error_storage", session_generation);
+        ble_server_disconnect_pairing_session(session_generation);
+        goto done;
+    }
+
     // Refused before anything is touched: this build cannot check a VM's
     // attestation (no verifier, or msg2 cannot fit), so the binding could
     // never connect.
@@ -2910,7 +2969,7 @@ static void on_provision(const char *ssid, const char *password,
     // The old setup is kept aside until the commit, so a failure, an
     // abandoned session or a power loss before it leaves the device set up
     // as it was (config_store.h, re-provisioning journal).
-    bool reprovisioning = config_setup_complete();
+    bool reprovisioning = setup == CONFIG_SETUP_DONE;   // the reading above, under the gate: never read twice
     if (reprovisioning && !reprovision_begin_holding_session_tokens()) {
         ble_server_send_pairing_status("error_storage", session_generation);
         ble_server_disconnect_pairing_session(session_generation);
@@ -3050,6 +3109,33 @@ static void on_provision(const char *ssid, const char *password,
         goto done;
     }
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
+    // The last owner's unpair a boot left for later (it couldn't keep the update this commit just kept): it goes now,
+    // as that boot would have done it, before this setup stores anything, so no cut, failed check or refused token from
+    // here leaves this setup's pair beside the last owner's data. The setting-up phone keeps its bond; the late part
+    // (the passcode, the face) and the restart come at the setup's end, its commit or its failure.
+    if (s_owner_unpair_deferred) {
+        // Their data's wipe recorded first, beside their pairing. Not recorded: nothing is erased, and their setup
+        // stays whole for the next boot's unpair (setup_fail_for_session()), their networks put back (done:).
+        if (!owner_data_forget_making_room("a setup after a deferred unpair", false, false)) {
+            ESP_LOGE(TAG, "a setup after a deferred unpair: the owner data wipe wasn't recorded");
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
+            goto done;
+        }
+        // Unpaired from here (the rest of a failed erase too): their networks are gone for good, so a failure puts
+        // none of them back (done:) and ends as an unpair does (setup_fail_for_session()); this setup's stays until
+        // then.
+        s_owner_unpair_deferred = false;
+        s_setup_unpaired_owner = true;
+        s_setup_wifi_out = false;   // not on trial: the trial goes with their networks
+        wifi_known_drop(wifi_before);
+        wifi_before = NULL;
+        if (!setup_unpair_keeping_network(ssid)) {
+            ESP_LOGE(TAG, "a setup after a deferred unpair: the last owner's setup and networks weren't all erased");
+            setup_fail_for_session("storage", "error_storage", "", session_generation);
+            goto done;
+        }
+        if (!forget_owner_live(true)) ESP_LOGE(TAG, "the last owner's bonded phones weren't erased");
+    }
     // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
     // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
     // stays until the commit (commit_setup), so a setup that fails its VM check, or any step, keeps it.
@@ -3174,6 +3260,15 @@ static void on_provision(const char *ssid, const char *password,
     atomic_store(&s_setup_credentials_on_trial, false);   // committed: the pairing's now
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
+#if !PAIR_THEN_RESTART
+    // An owner change (a setup that finished the last owner's unpair) restarts once auth_ok is out, before the new
+    // owner uses the gadget, as a gadget's setup again does; the operation gate stays held until then.
+    if (owner_data_restart_owed()) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        restart_after_setup_reset();
+        return;
+    }
+#endif
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
@@ -3379,6 +3474,8 @@ static bool reset_setup_with_gate_held(const char *source,
                                        setup_reset_scope_t scope, bool *erased) {
     if (erased) *erased = false;
     ESP_LOGI(TAG, "%s - reset setup", source);
+    // The owner's own reset decides a held setup (config_hold_setup()); a revocation's (its scope) never does.
+    if (scope != SETUP_RESET_KEEP_DEVICE_KEY) config_release_setup_hold();
     setup_stage_set("reset");
     // The owner's apps, files, clips, records and networks go on every build, recorded before the pairing's erase: a
     // power cut between the two still wipes them (owner_data.h). Not recorded: no reset.
@@ -3479,8 +3576,10 @@ static bool boot_forget_owner(const char *why) {
 // unpair does it (boot_forget_owner(): its saved Wi-Fi with it).
 // UNUSABLE_SETUP_UNPAIRED: done. UNUSABLE_SETUP_DEFERRED: the update couldn't be kept, so the setup stays whole in
 // NVS for the next boot and its tokens are withheld until then (config_withhold_credentials()): nothing connects,
-// refreshes or registers with them, and the gadget runs unset. UNUSABLE_SETUP_KEPT: the unpair didn't go through (its
-// wipe not recorded, its erase not verified): the setup stays for the next boot to try again (boot_forget_owner()).
+// refreshes or registers with them, and the gadget runs unset; a Wi-Fi setup on this boot finishes the unpair first
+// (on_provision()), and a gadget's sets the gadget up again over it (its journal). UNUSABLE_SETUP_KEPT: the unpair
+// didn't go through (its wipe not recorded, its erase not verified): the setup stays for the next boot to try again
+// (boot_forget_owner()).
 typedef enum { UNUSABLE_SETUP_UNPAIRED, UNUSABLE_SETUP_DEFERRED, UNUSABLE_SETUP_KEPT } unusable_setup_t;
 static unusable_setup_t unusable_setup_at_boot(const char *why) {
     ESP_LOGW(TAG, "%s at boot; unpairing for a fresh setup", why);
@@ -3488,9 +3587,38 @@ static unusable_setup_t unusable_setup_at_boot(const char *why) {
         ESP_LOGE(TAG, "%s: the update to verify couldn't be kept; the unpair waits for the next boot, unset until then",
                  why);
         config_withhold_credentials();
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO
+        s_owner_unpair_deferred = true;
+#endif
         return UNUSABLE_SETUP_DEFERRED;
     }
     return boot_forget_owner(why) ? UNUSABLE_SETUP_UNPAIRED : UNUSABLE_SETUP_KEPT;
+}
+
+// The setup marker as a boot reads it (config_setup_t). Unknown holds the setup until the restart (config_hold_setup()):
+// everything kept, its tokens withheld, no setup and no setup window; the next boot decides.
+static config_setup_t boot_setup_reading(void) {
+    config_setup_t setup = config_setup_state();
+    if (setup == CONFIG_SETUP_UNKNOWN) {
+        ESP_LOGW(TAG, "the setup marker can't be read at boot; held for the next boot");
+        config_hold_setup();
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+        mg_glue_setup_changed();   // the musegadgets service read it before: held, it's set up there too
+#endif
+    }
+    return setup;
+}
+
+// A key boot decides on, read once: there (its value in `value`), verifiably absent, or neither (CONFIG_KEY_LOOKUP_ERROR:
+// its lookup failed, or it's there and its value doesn't read). Boot never clears a setup on "neither".
+static config_key_lookup_t boot_key(const char *key, char *value, size_t cap) {
+    value[0] = '\0';
+    config_key_lookup_t entry = config_key_lookup(key);
+    if (entry == CONFIG_KEY_FOUND && !config_get_str(key, value, cap)) {
+        value[0] = '\0';
+        return CONFIG_KEY_LOOKUP_ERROR;
+    }
+    return entry;
 }
 
 // An owner change's late part a power cut stopped once the pairing had gone (owner_data_late_owed()): a boot that
@@ -4800,11 +4928,13 @@ bool app_resetup_open(void) {
     return !talk_key_only() || app_setup_mode();
 }
 
-// A talk-key press on a set-up gadget's pairing prompt outside setup mode: the talk key never confirms a re-setup,
-// so it only dismisses the prompt (no confirm, no talk turn).
+// A press that only dismisses the pairing prompt (no confirm, no talk turn): a talk-key press on a set-up gadget's
+// prompt outside setup mode (the talk key never confirms a re-setup), or any press while the setup marker can't be
+// read (config_setup_t: no setup is confirmed over what may be an owner's, setup mode or not).
 #if CONFIG_MUSE_ENABLED || CONFIG_MUSE_GADGET_BLE_AUDIO   /* its callers' builds */
 static bool talk_press_dismisses(bool talk_key) {
-    return talk_key && config_setup_complete() && !app_setup_mode();
+    config_setup_t setup = config_setup_state();
+    return setup == CONFIG_SETUP_UNKNOWN || (talk_key && setup == CONFIG_SETUP_DONE && !app_setup_mode());
 }
 #endif
 
@@ -4884,8 +5014,8 @@ static void on_client_connected(void) {
     ui_set_ble("connected");
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A phone reading a set-up gadget's device_info isn't setting it up: its
-    // status stays until a setup asks for the press (confirm_required).
-    if (config_setup_complete()) return;
+    // status stays until a setup asks for the press (confirm_required). Nor one whose marker can't be read.
+    if (!config_setup_unset()) return;
 #endif
     led_status_set_state(LED_STATE_BLE_CONNECTED);
 }
@@ -4927,7 +5057,7 @@ static void on_client_disconnected(void) {
         &s_scan_refresh_flags,
         (unsigned)~SCAN_REFRESH_REPLY_PENDING,
         memory_order_acq_rel);
-    if (config_setup_complete()) {
+    if (!config_setup_unset()) {   // set up, or unknown: no setup to fall back to
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         leave_abandoned_setup();
 #endif
@@ -5053,14 +5183,18 @@ static const ble_commands_ops_t s_ble_cmd_ops = {
 };
 #endif
 
-static void open_setup_window(const char *reason) {
-    if (config_setup_complete()) {
-        ESP_LOGI(TAG, "%s ignored; setup already complete", reason);
-        return;
+// True: opened. False: not verifiably unset (config_setup_unset()): set up, a setup a boot left for the next one, or
+// one it holds (its tokens withheld either way).
+static bool open_setup_window(const char *reason) {
+    if (!config_setup_unset()) {
+        ESP_LOGI(TAG, "%s ignored; %s", reason,
+                 config_credentials_withheld() ? "the setup waits for the next boot" : "setup already complete");
+        return false;
     }
 
     start_ble_setup_server_if_needed();
     enter_advertising_state(reason);
+    return true;
 }
 
 static void on_button_short_press(void) {
@@ -5069,6 +5203,10 @@ static void on_button_short_press(void) {
     if (link_pairing_confirmation_required()) {
         if (!ble_server_has_connection()) {
             ESP_LOGI(TAG, "button short-press ignored; no active BLE session");
+            return;
+        }
+        if (config_setup_state() == CONFIG_SETUP_UNKNOWN) {   // no setup confirmed over what may be an owner's
+            ESP_LOGI(TAG, "button short-press didn't confirm: the setup marker can't be read");
             return;
         }
         uint32_t session_generation =
@@ -5347,6 +5485,13 @@ static void wifi_trial_tick(void) {
         operation_gate_give();
         return;
     }
+    // A setup marker that can't be read (config_setup_t): neither finished nor not, so nothing about the trial is
+    // decided, its backup included, until it reads (a held boot's restart).
+    config_setup_t setup = config_setup_state();
+    if (setup == CONFIG_SETUP_UNKNOWN) {
+        operation_gate_give();
+        return;
+    }
     // Its network gone from the saved ones (forgotten by firmware that knows
     // nothing of trials, a factory reset there): so is the trial, and nothing
     // it kept comes back. Not while a revert is owed: one half done (a save
@@ -5378,7 +5523,7 @@ static void wifi_trial_tick(void) {
     const char *revert = NULL;   // why the networks from before come back
     if (wifi_known_trial_revert_owed() || s_trial_revert_due) {
         revert = "the re-setup that saved it was cut short";
-    } else if (!config_setup_complete()) {
+    } else if (setup == CONFIG_SETUP_UNSET) {
         revert = "the setup that saved it never finished";
     } else if (answered) {
         if (wifi_known_trial_end()) ESP_LOGI(TAG, "Muse answered over Wi-Fi %s: keeping it", trial);
@@ -6145,7 +6290,8 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     // midway, a setup from Wi-Fi firmware, which left no key, or one from
     // before ids were stored, whose tokens are another id's: identity.h)
     // can't pass the token proof or would go by the wrong id, so start over.
-    bool setup_complete = config_setup_complete();
+    // A marker that can't be read decides nothing: the setup is held (boot_setup_reading()).
+    bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;
     config_key_lookup_t key = config_key_lookup("mg_proof_k");
     bool have_key = key == CONFIG_KEY_FOUND;
     bool no_id = !identity_unstored_id_usable() && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
@@ -6205,8 +6351,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     }
 #endif
     if (!setup_complete) {
-        open_setup_window("boot: not set up");
-        ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        if (open_setup_window("boot: not set up")) {
+            ESP_LOGI(TAG, "BLE setup advertising; press the button to confirm pairing");
+        }
     } else {
         ESP_LOGI(TAG, "set up; long-press reset (or the token proof's clear) to set up again");
     }
@@ -6298,7 +6445,7 @@ static void guard_tick(void *arg) {
 static void __attribute__((noreturn)) run_safe_bluetooth_only(void) {
     ESP_LOGW(TAG, "SAFE mode: Bluetooth only (Link setup, musegadgets, the BLE update); "
                   "Wi-Fi, the Muse session and Wi-Fi OTA stay off this boot");
-    bool setup_complete = config_setup_complete();
+    bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;   // held if it can't be read, as at any boot
     boot_finish_late(setup_complete);   // before a setup here can take the gadget: no old bonds or lock for it
     s_setup_stage = setup_complete ? "done" : "idle";
     start_ble_setup_server_if_needed();
@@ -6514,10 +6661,14 @@ void app_run(void) {
     }
     xTaskCreate(ota_verify_task, "ota_verify", 4096, NULL, 4, NULL);
 
-    bool setup_complete = config_setup_complete();
+    // A setup marker that can't be read is neither set up nor unset: the boot holds the setup (boot_setup_reading()).
+    bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;
     bool provisioned = config_is_provisioned();
-    char probe_ssid[33] = {0};
-    bool have_wifi = config_get_str("ssid", probe_ssid, sizeof(probe_ssid)) && probe_ssid[0];
+    // A saved network that can't be read (boot_key()) is taken as there: no decision below clears a setup for it (nor
+    // marks a pair from before the marker set up on it: below).
+    char probe_ssid[33];
+    config_key_lookup_t ssid_entry = boot_key("ssid", probe_ssid, sizeof(probe_ssid));
+    bool have_wifi = (ssid_entry == CONFIG_KEY_FOUND && probe_ssid[0]) || ssid_entry == CONFIG_KEY_LOOKUP_ERROR;
     bool credentials_absent = setup_complete && !provisioned
         && config_key_lookup("access_token") == CONFIG_KEY_NOT_FOUND
         && config_key_lookup("auth_token") == CONFIG_KEY_NOT_FOUND;
@@ -6527,7 +6678,11 @@ void app_run(void) {
     // (config_unpair(), as every unpair).
     // A gadget's token-only setup skipped Wi-Fi on purpose (written before its
     // tokens, so a partial one never looks like a Wi-Fi pair).
-    bool wifi_skipped = config_wifi_skipped();
+    // Read once as there, absent or neither (boot_key()): a mark that can't be read never unpairs a token-only setup
+    // for having no network (SETUP_BOOT_CLEAR_NO_WIFI).
+    char skip[8];
+    config_key_lookup_t skip_entry = boot_key("setup_wifi", skip, sizeof(skip));
+    bool wifi_skipped = skip_entry == CONFIG_KEY_FOUND && !strcmp(skip, "skipped");
     // A Wi-Fi setup's staged mark that can't be read: the pair is neither promoted (it may be staged) nor cleared (it
     // may be a pair from older firmware); the next boot reads the mark again.
     config_key_lookup_t staged = config_key_lookup(SETUP_STAGED_KEY);
@@ -6535,10 +6690,16 @@ void app_run(void) {
     // was going, so the setup is finished here, never dropped. Not finished (a failed erase), or a mark whose value
     // can't be read, it's neither finished nor dropped; the next boot tries again.
     bool commit_owed = false;
+    // A staged mark beside the setup marker: a Wi-Fi setup staged over a last owner's setup it never unpaired, and
+    // was cut before its commit (setup_boot.h). One whose commit began ("commit") is that commit cut between the
+    // marker and the mark's erase: committed, the marker wins.
+    bool staged_over_owner = false;
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
-    if (!setup_complete && staged == CONFIG_KEY_FOUND) {
+    if (!config_setup_held() && staged == CONFIG_KEY_FOUND) {   // never on a held setup
         char mark[8] = {0};
-        commit_owed = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
+        bool committing = !config_get_str(SETUP_STAGED_KEY, mark, sizeof(mark)) || !strcmp(mark, SETUP_STAGED_COMMITTING);
+        commit_owed = !setup_complete && committing;
+        staged_over_owner = setup_complete && !committing;
         if (commit_owed && !strcmp(mark, SETUP_STAGED_COMMITTING)) {
             ESP_LOGW(TAG, "a setup's commit was cut short; finishing it");
             if (finish_staged_commit("a setup's commit cut short")) {
@@ -6556,9 +6717,26 @@ void app_run(void) {
     setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi, credentials_absent,
                                                         CONFIG_HOMEHUB_WIFI_SSID[0] != '\0', WIFI_WITHOUT_PAIRING,
                                                         atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,
-                                                        staged == CONFIG_KEY_FOUND && !commit_owed);
+                                                        setup_complete ? staged_over_owner
+                                                                       : staged == CONFIG_KEY_FOUND && !commit_owed);
     if (staged == CONFIG_KEY_LOOKUP_ERROR && boot_action == SETUP_BOOT_MARK_COMPLETE) boot_action = SETUP_BOOT_KEEP;
+    // Nor is a pair from before the marker taken as set up on a network that didn't read (the dev override's tokens
+    // need none): no marker is written on a read that didn't happen (with tokens from before node ids, being set up
+    // would unpair it whole below, its owner's data with it). Held instead, as an unreadable marker is (config_hold_setup():
+    // its tokens withheld, no first setup over the pair it keeps); the next boot reads the network again.
+    if (ssid_entry == CONFIG_KEY_LOOKUP_ERROR && CONFIG_HOMEHUB_WIFI_SSID[0] == '\0'
+        && boot_action == SETUP_BOOT_MARK_COMPLETE) {
+        ESP_LOGW(TAG, "a pair from before the setup marker, its saved network unreadable at boot; held for the next boot");
+        config_hold_setup();
+        provisioned = false;
+        boot_action = SETUP_BOOT_KEEP;
+    }
     if (commit_owed) boot_action = SETUP_BOOT_KEEP;   // its tokens stay unused until it's finished (below)
+    // Read once for every decision below, so each decides the same scope (the whole setup when the proof key is gone);
+    // a proof key that can't be read can't tell that scope, and nothing goes on it.
+    config_key_lookup_t proof_entry = GADGET_PROOF ? config_key_lookup("mg_proof_k") : CONFIG_KEY_FOUND;
+    bool proof_key_gone = proof_entry == CONFIG_KEY_NOT_FOUND;
+    bool scope_unknown = skip_entry == CONFIG_KEY_LOOKUP_ERROR || proof_entry == CONFIG_KEY_LOOKUP_ERROR;
     switch (boot_action) {
         case SETUP_BOOT_MARK_COMPLETE:
             setup_complete = config_mark_setup_complete();
@@ -6590,20 +6768,19 @@ void app_run(void) {
             provisioned = false;
             break;
         case SETUP_BOOT_FINISH_UNPAIR:
-            ESP_LOGW(TAG, "setup done but no device credentials; finishing the unpair");
+            ESP_LOGW(TAG, "an unpair cut short (%s); finishing it",
+                     staged_over_owner ? "a setup staged over it" : "setup done but no device credentials");
             // Unpaired, or unset for this boot only (an update to verify not kept: NVS keeps it for the next).
             setup_complete = unusable_setup_at_boot("an unpair cut short") == UNUSABLE_SETUP_KEPT;
+            // Not unpaired this time (the next boot tries again): a pair staged beside the marker is still never used.
+            if (setup_complete && staged_over_owner) config_withhold_credentials();
+            provisioned = config_is_provisioned();   // withheld tokens don't count
             break;
-        case SETUP_BOOT_CLEAR_NO_WIFI: {
-            // Only a network verifiably gone (no entry, or an empty one read back): one that can't be read, or read
-            // only now, isn't, and the owner keeps the setup and its networks.
-            char ssid_again[33] = {0};
-            config_key_lookup_t ssid_entry = config_key_lookup("ssid");
-            bool gone = ssid_entry == CONFIG_KEY_NOT_FOUND
-                || (ssid_entry == CONFIG_KEY_FOUND && config_get_str("ssid", ssid_again, sizeof(ssid_again))
-                    && !ssid_again[0]);
-            if (!gone) {
-                ESP_LOGW(TAG, "setup done but the saved wifi didn't read; keeping it");
+        case SETUP_BOOT_CLEAR_NO_WIFI:
+            // Only on a setup that verifiably didn't skip Wi-Fi, by a scope it can tell: one whose skip mark or proof
+            // key can't be read keeps its setup.
+            if (scope_unknown) {
+                ESP_LOGW(TAG, "setup done but its Wi-Fi skip mark or proof key didn't read; keeping it");
                 break;
             }
             ESP_LOGW(TAG, "setup done but no saved wifi; clearing for a fresh pair");
@@ -6612,7 +6789,6 @@ void app_run(void) {
                 provisioned = config_is_provisioned();   // withheld tokens don't count
             }
             break;
-        }
         case SETUP_BOOT_KEEP:
             break;
     }
@@ -6629,8 +6805,15 @@ void app_run(void) {
     // the next one and this boot runs unset, its tokens withheld.
     bool no_node_id = setup_complete && provisioned && !identity_unstored_id_usable()
         && config_key_lookup("node_id") == CONFIG_KEY_NOT_FOUND;
-    bool no_proof_key = GADGET_PROOF && setup_complete && config_key_lookup("mg_proof_k") == CONFIG_KEY_NOT_FOUND;
-    if (no_node_id || no_proof_key) {
+    bool no_proof_key = setup_complete && proof_key_gone;
+    if (no_node_id && !no_proof_key && scope_unknown) {
+        // Its scope turns on a skip mark or proof key that can't be read (no proof key, or a token-only setup: the
+        // whole setup, Wi-Fi with it; else the tokens, Wi-Fi kept): nothing goes on a guess. Held for the next boot.
+        ESP_LOGW(TAG, "set up with no node id, its Wi-Fi skip mark or proof key unreadable; held for the next boot");
+        config_hold_setup();
+        setup_complete = false;
+        provisioned = false;
+    } else if (no_node_id || no_proof_key) {
         unusable_setup_t done = unusable_setup_at_boot(no_node_id ? "set up with no node id"
                                                                   : "set up with no proof key");
         if (done != UNUSABLE_SETUP_KEPT) {
@@ -6733,11 +6916,14 @@ void app_run(void) {
     reterminal_battery_init();
 #endif
 
-    if (!setup_complete) {
+    // A held setup (config_hold_setup()) goes the set-up way: no setup window, the recovery BLE up as when set up.
+    if (!setup_complete && !config_setup_held()) {
         // Unpaired devices advertise automatically — no button press is needed
         // to become discoverable. Pairing enforces the configured confirmation policy.
-        open_setup_window("boot: unpaired");
-        ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        // Said only when it does: a setup left for the next boot opens no window.
+        if (open_setup_window("boot: unpaired")) {
+            ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+        }
         vTaskDelay(pdMS_TO_TICKS(500));
         if (!schedule_scan_refresh(false, NULL)) {
             ESP_LOGW(TAG, "background boot scan unavailable");
@@ -6923,6 +7109,9 @@ void app_run(void) {
 #endif
 
         wifi_trial_tick();
+        // A node id that couldn't be read (identity.h): read again here, where flash reads are safe, so what can't
+        // read flash (chat) has one once it reads.
+        if (!identity_node_id()[0]) (void)identity_paired_node_id();
 #if CONFIG_MUSE_ENABLED
         muse_keep_vm_session();
 #else

@@ -381,7 +381,8 @@ no power. Progress is a bar along the bottom edge, as on Muse's square panels.
 The AI button starts a voice note and confirms pairing; touch swipes to
 Settings and confirms pairing too. Up/Down only wake the screen. There is no
 speaker: replies are text on screen. Text uses the LVGL UI's fonts, drawn from
-their TTFs, and Muse's CJK caption font for Chinese, Japanese and Korean.
+their TTFs, and, when turned on, Muse's CJK caption font for Chinese, Japanese
+and Korean ([CJK captions](#cjk-captions)).
 The microSD slot is off by default (`CONFIG_MUSE_STICKY_SD`):
 turned on, an inserted card is mounted at `/sdcard` without formatting, though
 nothing reads it yet. The SHT40 on
@@ -969,7 +970,7 @@ and the hardware verification checklist.
 
 Experimental port of FoloToy's ESP32-C3 wearable, tested with ESP-IDF 6.0.1.
 Supports the display, buttons, BLE/Wi-Fi pairing, voice notes, text replies
-(with `CONFIG_MUSE_CJK_FONT` for Chinese, Japanese and Korean) and the
+(Chinese, Japanese and Korean once [turned on](#cjk-captions)) and the
 battery gauge.
 
 - The three buttons on the right edge share one ADC ladder on GPIO0. Hold
@@ -1171,6 +1172,18 @@ of flash or more, except the StickS3, StickC Plus2, Cardputer ADV, AtomS3, AI Pa
 to the 8 MB layout in [`partitions_muse_8mb.csv`](../partitions_muse_8mb.csv).
 [`AGENTS.md`](../AGENTS.md) covers flashing, monitoring, and what to do when a
 build picks up stale settings.
+
+### CJK captions
+
+Chinese, Japanese and Korean captions are opt-in on every board, to save
+flash. To turn them on, add an overlay with `CONFIG_MUSE_CJK_FONT=y` after the
+board's overlays, or enable **Show Chinese, Japanese and Korean in captions**
+under **Muse** in the build's `menuconfig`, and rebuild. That's GNU Unifont,
+about 1.2 MB of flash and no RAM. Add `CONFIG_MUSE_CJK_FONT_NOTO=y` too for
+anti-aliased Noto Sans SC instead, about 910 KB: kana and GB2312's hanzi, no
+Hangul (not on the reTerminal Sticky, whose e-paper UI draws Unifont). Without
+the font, those characters show as boxes and call subtitles ask for Latin-1
+only.
 
 ## Waveshare ESP32-S3-Touch-AMOLED-1.75C motion controls
 
@@ -1461,8 +1474,8 @@ maker's short init sequence; power and gamma come from the panel's OTP.
 
 BOOT is push-to-talk and pairing confirmation; VOL- opens the menu and moves
 down it, VOL+ moves up it, and BOOT selects. There's no touch, so set it up
-over BLE. Replies are mostly Chinese, so the overlay turns on
-`CONFIG_MUSE_CJK_FONT`. The battery shows the gauge's charge and voltage.
+over BLE. Chinese captions are opt-in ([CJK captions](#cjk-captions)). The
+battery shows the gauge's charge and voltage.
 Powering off from Muse cuts the rail that feeds the screen, audio and gauge
 and puts the ESP32-S3 in deep sleep. Only BOOT wakes it: the volume buttons
 aren't on RTC pins. The vibration motor, SD card slot and 32 kHz crystal

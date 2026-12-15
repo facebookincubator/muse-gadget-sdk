@@ -365,6 +365,9 @@ static void text_modality(void) {
     cJSON_Delete(text);
     /* a buffer too small for the head is refused */
     assert(muse_note_head(body,40,muse_chat_node_id())==0);
+    /* no node (none the credentials are for), or none left of one: no note goes under none */
+    assert(muse_note_head(body,sizeof(body),"")==0 && muse_note_head(body,sizeof(body),NULL)==0);
+    assert(muse_note_head(body,sizeof(body),"\"\\\n")==0);
 }
 int main(int argc,char **argv) {
     assert(argc==2); muse_hatch_start();

@@ -221,12 +221,14 @@ bool session_image_ask(char *why, size_t why_cap)
     }
     const char *fail = NULL;
     char body[400];
-    size_t len = simg_chat_body(body, sizeof(body), identity_ble_name(), identity_node_id());
+    /* The id the credentials are for, read again when it couldn't be: none, no request (never one naming none). */
+    const char *node = identity_paired_node_id();
+    size_t len = simg_chat_body(body, sizeof(body), identity_ble_name(), node);
     /* No session open: the request waits for one (up to 10 s, asked for at
      * once, as mgcommands.h says), and only then fails with "isn't
      * connected yet" (on_chat, NOISE_CTRL_REQ_NO_SESSION). */
     if (!len) {
-        fail = "the request doesn't fit";
+        fail = node[0] ? "the request doesn't fit" : "no node id for the gadget's credentials yet";
     }
     int64_t id = 0;
     if (!fail) {
