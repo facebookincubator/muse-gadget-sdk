@@ -103,6 +103,22 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
     xSemaphoreGive(s_lock);
 }
 
+void muse_review_unstore(uint32_t turn, const char *text)
+{
+    if (!s_lock || !text || !text[0]) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t len = s_text ? strlen(s_text) : 0, n = strlen(text);
+    if (s_have_turn && turn == s_turn && !s_shortened && n <= len && !strcmp(s_text + len - n, text)) {
+        len -= n;
+        if (len >= 2 && !strncmp(s_text + len - 2, "\n\n", 2)) len -= 2;   /* the break before it */
+        s_text[len] = '\0';
+        s_content_version++;
+        s_version++;
+        s_pages = 0;
+    }
+    xSemaphoreGive(s_lock);
+}
+
 void muse_review_forget(void)
 {
     if (!s_lock) return;

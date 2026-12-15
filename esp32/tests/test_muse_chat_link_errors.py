@@ -385,6 +385,14 @@ static void emptied_row_shows_nothing_streamed(void) {
     delta("message_done","reply","","");
     pump(); assert(!s_pending_count && !s_turn.replied);
     final("next","note","Real answer"); assert_replied("Real answer");
+    /* Already shown: the row takes its text back, leaving the rest, or nothing. */
+    final("draft","note","Draft answer"); assert_replied("Real answer Draft answer");
+    final("draft","note",""); pump(); assert(!strcmp(s_turn.text,"Real answer") && !strcmp(s_turn.shown,"Real answer"));
+    final("next","note",""); pump(); assert(!s_turn.text[0] && s_turn.replied);
+    char text[72]; int ev, last=MUSE_HATCH_EV_NONE;
+    while((ev=muse_hatch_turn_event(text,sizeof(text)))!=MUSE_HATCH_EV_NONE) last=ev;
+    assert(last==MUSE_HATCH_EV_REPLY && !text[0]);
+    now+=SETTLE_US+1; pump(); assert(s_turn.phase==T_IDLE);
 }
 int main(int argc,char **argv) {
     assert(argc==2); muse_hatch_start();

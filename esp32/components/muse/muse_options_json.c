@@ -124,14 +124,17 @@ static bool receive_widget(const cJSON *widget, const char *message, const cJSON
         for (int k = 0; ok && k < i; ++k) if (!strcmp(q.labels[k], q.labels[i])) ok = false;
         if (selected && !strcmp(selected, q.labels[i])) q.selected = i;
     }
-    /* A question is display-only and can be clipped; IDs and choices cannot. */
+    /* A question is display-only and can be clipped; IDs and choices cannot. An empty display_text is the message's
+     * text emptied on purpose: neither its content nor what streamed stands in for it. */
+    const char *display = string(payload, "display_text");
+    bool shown = !display || display[0];
     const char *candidates[] = {string(widget, "title"), string(data, "title"),
-        string(payload, "display_text"), string(member(payload, "payload"), "content"),
-        string(payload, "content")};
+        string(payload, "display_text"), shown ? string(member(payload, "payload"), "content") : NULL,
+        shown ? string(payload, "content") : NULL};
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
         if (question_text(q.question, sizeof(q.question), candidates[i])) break;
     }
-    if (!q.question[0] && !transcript_question(q.question, sizeof(q.question), payload)) {
+    if (!q.question[0] && !transcript_question(q.question, sizeof(q.question), payload) && shown) {
         question_text(q.question, sizeof(q.question), streamed_text);
     }
     if (ok) *out = q;

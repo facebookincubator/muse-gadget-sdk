@@ -37,6 +37,9 @@ void muse_review_store(uint32_t turn, const char *text);
 void muse_review_unavailable(void);
 /* As store, with truncation already detected by the receiver. */
 void muse_review_store_complete(uint32_t turn, const char *text, bool shortened);
+/* Takes back text, the last reply stored under turn, when nothing was stored after it and it wasn't cut short: a reply
+ * emptied after it was stored is never read back. */
+void muse_review_unstore(uint32_t turn, const char *text);
 typedef struct {
     uint32_t revision; /* content only: Watcher paging never changes it */
     uint32_t epoch;    /* changes when the kept reply is forgotten (muse_review_forget()): a copy from before is gone */

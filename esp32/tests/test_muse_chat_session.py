@@ -915,6 +915,12 @@ static void emptied_display_text_drops_the_streamed_reply() {
     const msg_t &m = s_turn.msgs[0];
     assert(m.done && !m.len && m.tts == TTS_NONE && !s_turn.texts[0] && !m.tail[0]);
     assert(captions == 2 && !last_caption[0]);
+    /* Nor its transcript's text: Muse reads hidden commentary back with an empty display_text. */
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+        R"("role":"assistant","content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE);
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -927,14 +933,18 @@ static void final_without_display_text_falls_through() {
     row("message.assistant", "more", R"("content":"From content")");
     assert(s_turn.nmsgs == 2 && s_turn.msgs[1].done && s_turn.msgs[1].len == 12 && s_turn.msgs[1].tts == TTS_QUEUED);
 }
-/* An empty transcript empties it too: the message's own entry with no reply text in it (commentary only), or "". */
+/* An empty transcript empties it too: the message's own entry with no reply text in it (commentary only), or "";
+ * also beside an empty display_text, and with content (raw text) beside it. */
 static void emptied_transcript_drops_the_streamed_reply() {
-    for (const char *transcript : {R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
-                                   R"("content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
-                                   R"("transcript":"")"}) {
+    for (const char *fields : {R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+                               R"("content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
+                               R"("transcript":"")",
+                               R"("display_text":"","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+                               R"("role":"assistant","content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
+                               R"("content":"Draft answer","transcript":"")"}) {
         begin();
         streamed("reply", "Draft answer");
-        row("delta.message_done", "reply", transcript);
+        row("delta.message_done", "reply", fields);
         assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE);
     }
 }
@@ -947,13 +957,65 @@ static void typed_emptied_reply_tells_the_reader() {
     assert(console_finals == 1 && !console_final[0]);
     assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
 }
-/* A late reply held for the voice task, then emptied by its message's next row: it never plays. */
+/* A late reply held for the voice task, then emptied by its message's next row: it never plays, and nothing is left
+ * to wake the board for; a reply to it is still the request's. */
 static void emptied_row_drops_a_held_reply() {
     detach();
     event("message.assistant", "late", "note", "Held answer");
     assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
     event("message.assistant", "late", "note", "");
-    assert(!s_incoming && !cJSON_GetArraySize(s_pending.replies));
+    assert(!s_incoming && !s_pending.replies && s_pending.active);
+    event("message.assistant", "after", "late", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* ...also when its row comes while another turn runs: the held row doesn't play after it. */
+static void emptied_row_drops_a_held_reply_during_a_turn() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    begin(true);
+    strlcpy(s_turn.user_ids[0], "typed", sizeof(s_turn.user_ids[0]));
+    strlcpy(s_turn.user_ids[1], "typed-parent", sizeof(s_turn.user_ids[1]));
+    event("message.assistant", "late", "note", "");
+    assert(!s_pending.replies && !s_incoming);
+}
+/* A later row emptying a message already done whose speech hasn't started: it isn't spoken, the caption showing it
+ * clears, and a straggling piece doesn't bring it back. */
+static void later_emptied_row_drops_a_done_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].tts == TTS_QUEUED);
+    row("message.assistant", "reply", R"("display_text":"")");
+    const msg_t &m = s_turn.msgs[0];
+    assert(!m.len && m.tts == TTS_NONE && !s_turn.texts[0] && !last_caption[0]);
+    event("delta.text_append", "reply", "", " more");
+    assert(!m.len && !s_turn.texts[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...in a typed turn, the console reader is told so after its message_done. */
+static void later_emptied_row_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 1 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+/* A picker on a row that empties its message never takes the streamed draft, or the row's content, as its question. */
+static void emptied_row_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"","content":"Raw question?",)"
+        R"("widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}])");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strstr(q.question, "Draft") && !strstr(q.question, "Raw"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 /* An emptied reply never becomes the one read back: the last answer stays. */
@@ -969,6 +1031,20 @@ static void emptied_reply_is_not_reviewed() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* ...nor when a later row empties it after it was stored. */
+static void later_emptied_reply_is_unstored() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("first", "Earlier part");
+    streamed("draft", "Draft answer");
+    row("delta.message_done", "draft", "");
+    assert(!strcmp(reviewed(), "Earlier part\n\nDraft answer"));
+    row("message.assistant", "draft", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "Earlier part"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 #endif
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -978,8 +1054,13 @@ int main(int argc, char **argv) {
     case 51: emptied_transcript_drops_the_streamed_reply(); break;
     case 52: typed_emptied_reply_tells_the_reader(); break;
     case 53: emptied_row_drops_a_held_reply(); break;
+    case 55: emptied_row_drops_a_held_reply_during_a_turn(); break;
+    case 56: later_emptied_row_drops_a_done_reply(); break;
+    case 57: later_emptied_row_tells_the_reader(); break;
+    case 58: emptied_row_picker_question(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
+    case 59: later_emptied_reply_is_unstored(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -1369,8 +1450,23 @@ int main(int argc, char **argv) {
     def test_an_emptied_reply_is_not_reviewed(self):
         self.run_case(54, watcher=True)
 
+    def test_an_emptied_row_drops_a_held_late_reply_during_another_turn(self):
+        self.run_case(55)
+
+    def test_a_later_emptied_row_drops_a_done_reply_not_yet_spoken(self):
+        self.run_case(56)
+
+    def test_a_later_emptied_row_tells_the_console_reader(self):
+        self.run_case(57)
+
+    def test_an_emptied_row_never_gives_a_picker_the_draft_as_its_question(self):
+        self.run_case(58)
+
+    def test_a_later_emptied_reply_is_taken_back_from_review(self):
+        self.run_case(59, watcher=True)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

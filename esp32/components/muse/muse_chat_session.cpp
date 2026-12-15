@@ -281,6 +281,7 @@ struct msg_t {
     bool inside_marker, closing_bracket;
     char tail[128];          /* its last characters, for the caption */
     bool done;
+    bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -1902,6 +1903,19 @@ static bool pending_played(const char *id)
     return false;
 }
 
+/* The request's message id counts as played (the latest MAX_MSGS): never announced, and still its own. */
+static void pending_remember_played(const char *id)
+{
+    if (pending_played(id)) {
+        return;
+    }
+    if (s_pending.nplayed == MAX_MSGS) {
+        memmove(s_pending.played[0], s_pending.played[1], sizeof(s_pending.played[0]) * (MAX_MSGS - 1));
+        s_pending.nplayed--;
+    }
+    strlcpy(s_pending.played[s_pending.nplayed++], id, sizeof(s_pending.played[0]));
+}
+
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
@@ -2117,16 +2131,47 @@ static void forget_reply_text(int i)
     emit(MUSE_HATCH_EV_REPLY, "");
 }
 
+/* Its final emptied message i after its first one didn't (a later row: rows are updated by id): what hasn't been
+ * spoken goes, from the caption, the speech, the console reader and the review page. */
+static void empty_done_message(int i)
+{
+    msg_t &m = s_turn.msgs[i];
+    if (m.emptied || m.tts == TTS_ACTIVE || m.tts == TTS_FINISHED) {
+        return;   /* already heard: a correction can't take it back */
+    }
+    ESP_LOGI(TAG, "message %s emptied by a later row: dropping %u chars", m.id, (unsigned)m.len);
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    if (m.len && s_turn.texts && strcmp(m.id, "local-notice")) {
+        muse_review_unstore(s_turn.review, s_turn.texts + i * TEXT_MAX);
+    }
+#endif
+    forget_reply_text(i);
+    m.emptied = true;
+    if (m.tts == TTS_QUEUED) {
+        m.tts = TTS_NONE;
+    }
+    if (s_turn.text && m.console_bytes) {
+        muse_hatch_console("final", "", "\"msg\":%d", i);
+        muse_hatch_console("message_done", nullptr, "\"msg\":%d,\"bytes\":0", i);
+    }
+}
+
 static void message_done(int i, const char *final_text)
 {
     msg_t &m = s_turn.msgs[i];
+    bool emptied = final_text && !final_text[0];
     if (m.done) {
+        if (emptied) {
+            empty_done_message(i);
+        }
         return;
     }
-    bool emptied = final_text && !final_text[0];
-    if (emptied && (m.len || m.marker_prefix || m.inside_marker)) {
-        ESP_LOGI(TAG, "message %s emptied by its final row: dropping %u streamed chars", m.id, (unsigned)m.len);
-        forget_reply_text(i);
+    if (emptied) {
+        if (m.len || m.marker_prefix || m.inside_marker) {
+            ESP_LOGI(TAG, "message %s emptied by its final: dropping %u streamed chars", m.id, (unsigned)m.len);
+            forget_reply_text(i);
+        }
+        m.emptied = true;
     }
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
@@ -2253,9 +2298,23 @@ static bool pending_held(const char *id)
     return false;
 }
 
-/* Lets go of a held row; with none left, nothing is waiting to play. */
-static void pending_drop(const char *id)
+static const char *reply_text(cJSON *payload, const char *id, char **owned);
+
+/* A held row whose message a later row emptied on purpose (rows are updated by id), whatever runs meanwhile: it never
+ * plays, and its id stays the request's (a reply to it is still one), as a played message's does. */
+static void pending_retract(const char *event, cJSON *payload, cJSON *line)
 {
+    const char *id = strcmp(event, "message.assistant") ? nullptr : msg_id(payload, line);
+    if (!id || !pending_held(id)) {
+        return;
+    }
+    char *owned;
+    const char *text = reply_text(payload, id, &owned);
+    bool emptied = text && !text[0];
+    free(owned);
+    if (!emptied) {
+        return;
+    }
     int i = 0;
     cJSON *row;
     cJSON_ArrayForEach(row, s_pending.replies) {
@@ -2265,7 +2324,11 @@ static void pending_drop(const char *id)
         }
         i++;
     }
+    pending_remember_played(id);
+    ESP_LOGI(TAG, "held reply %s emptied by its row: it won't play", id);
     if (!cJSON_GetArraySize(s_pending.replies)) {
+        cJSON_Delete(s_pending.replies);   /* nothing waiting to play: no wake for it */
+        s_pending.replies = nullptr;
         s_incoming = false;
     }
 }
@@ -2304,23 +2367,15 @@ static cJSON *reply_row(cJSON *rows, const char *id)
     return ids ? nullptr : last;
 }
 
-/* A finished message's text, or nullptr when the row doesn't say. An empty
- * display_text or transcript is its public view emptied on purpose (commentary,
- * a retraction, a reduced answer): "", never other text in its place. Without
- * display_text, content, then the transcript: canonical rows can carry only a
- * transcript; collect one assistant message's text into a bounded buffer; release it with free(). */
-static const char *reply_text(cJSON *payload, const char *id, char **owned)
+/* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
+ * bounded buffer (release it with free()), "" for an entry with none; nullptr when it has no entry for the message. */
+static const char *transcript_text(cJSON *transcript, const char *id, char **owned)
 {
-    *owned = nullptr;
-    cJSON *display = cJSON_GetObjectItem(payload, "display_text");
-    if (cJSON_IsString(display)) return display->valuestring;
-    const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
-    if (text && text[0]) return text;
-    cJSON *transcript = cJSON_GetObjectItem(payload, "transcript");
     if (cJSON_IsString(transcript)) return transcript->valuestring;
     cJSON *rows = cJSON_GetObjectItem(transcript, "messages");
     cJSON *row = cJSON_IsArray(rows) ? reply_row(rows, id) : nullptr;
     if (!row) return nullptr;
+    const char *text;
     cJSON *block;
     size_t used = 0;
     cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2342,7 +2397,24 @@ static const char *reply_text(cJSON *payload, const char *id, char **owned)
         (*owned)[used] = '\0';
         if (n < strlen(text) || used == TEXT_MAX - 1) return *owned;
     }
-    return *owned ? *owned : "";   /* its message, with no reply text in it */
+    return *owned ? *owned : "";
+}
+
+/* A finished message's text, or nullptr when the row doesn't say. An empty
+ * display_text or transcript is its public view emptied on purpose (Muse reads
+ * unmarked commentary back with an empty display_text; a retraction, a reduced
+ * answer): "", never other text in its place. Without display_text, the
+ * transcript (canonical rows can carry their text only there), then content.
+ * Release *owned with free(). */
+static const char *reply_text(cJSON *payload, const char *id, char **owned)
+{
+    *owned = nullptr;
+    cJSON *display = cJSON_GetObjectItem(payload, "display_text");
+    if (cJSON_IsString(display)) return display->valuestring;
+    const char *text = transcript_text(cJSON_GetObjectItem(payload, "transcript"), id, owned);
+    if (text) return text;
+    text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+    return text && text[0] ? text : nullptr;
 }
 
 /* With no turn running: Muse's status, and the reply of a request still waiting on it. */
@@ -2373,13 +2445,12 @@ static void pending_event(const char *event, cJSON *payload, cJSON *line)
         cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"))) {
         return;
     }
+    if (pending_held(id) || cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS) {
+        return;
+    }
     char *owned;
     const char *text = reply_text(payload, id, &owned);
-    bool held = pending_held(id);
-    if (held && text && !text[0]) {
-        pending_drop(id);   /* emptied since it was held (rows are updated by id): it never plays */
-    }
-    if (held || !text || !text[0] || cJSON_GetArraySize(s_pending.replies) >= MAX_MSGS) {
+    if (!text || !text[0]) {
         free(owned);
         return;
     }
@@ -2425,14 +2496,7 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (pending_played(s_turn.msgs[i].id)) {
-            continue;
-        }
-        if (s_pending.nplayed == MAX_MSGS) {
-            memmove(s_pending.played[0], s_pending.played[1], sizeof(s_pending.played[0]) * (MAX_MSGS - 1));
-            s_pending.nplayed--;
-        }
-        strlcpy(s_pending.played[s_pending.nplayed++], s_turn.msgs[i].id, sizeof(s_pending.played[0]));
+        pending_remember_played(s_turn.msgs[i].id);
     }
     s_pending.active = s_pending.ids[0][0] || s_pending.ids[1][0];
     s_pending.busy = s_turn.agent_busy;
@@ -2548,8 +2612,13 @@ static void on_event(cJSON *line)
     if (!strcmp(event, "message.assistant") || !strcmp(event, "delta.message_done")) {
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
-        /* Done events can carry widgets without repeating the streamed text. */
-        const char *text = i >= 0 && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+        /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
+        char *owned = nullptr;
+        const char *final_text = i >= 0 ? reply_text(payload, id, &owned) : nullptr;
+        bool emptied = final_text && !final_text[0];
+        free(owned);
+        const char *text = i >= 0 && !emptied && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
+                                                                                    : nullptr;
         if (muse_options_receive_message(payload, id, text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
@@ -2559,6 +2628,7 @@ static void on_event(cJSON *line)
             }
         }
     }
+    pending_retract(event, payload, line);
     if (s_turn.phase == P_IDLE) {
         pending_event(event, payload, line);
         return;
@@ -2600,6 +2670,9 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
     msg_t &m = s_turn.msgs[i];
+    if (append && m.emptied) {
+        return;   /* emptied on purpose: a straggling piece doesn't bring it back */
+    }
     if (append) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
         if (text && text[0] && s_turn.text) {

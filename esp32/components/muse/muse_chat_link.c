@@ -103,6 +103,7 @@ static QueueHandle_t s_events;
  * completed messages until the voice task drains them, including before ACK. */
 static row_t s_row, s_delta, s_pending[2];
 static unsigned s_pending_count;
+static char s_queued[2][80];   /* the last messages whose finals went to the voice task, for an emptied row after */
 static uint64_t s_last_seq;
 static bool s_early_evicted, s_skipped_big;
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
@@ -115,6 +116,7 @@ static struct {
     size_t stage_len;
     char *chunk;
     char note_id[80], parent_id[80], seen[2][80];
+    size_t seen_at[2];                  /* where each seen message's text starts in text */
     unsigned seen_count;
     int64_t t_end, t_reply, t_show;
     bool heard, replied;
@@ -407,15 +409,20 @@ static void subscription_event(void)
     }
     if (!related(&s_row)) return;
     if (!s_row.text[0]) {
-        /* Nothing to show. An emptied row replaces a final of its message still waiting, whose text is gone too. */
-        for (unsigned i = 0; s_row.emptied && !user && i < s_pending_count; i++) {
+        /* Nothing to show. An emptied row replaces a final of its message still waiting, whose text is gone too, and
+         * goes to the voice task itself when that final already did (it takes the shown text back). */
+        if (!s_row.emptied || user) return;
+        for (unsigned i = 0; i < s_pending_count; i++) {
             if (!strcmp(s_pending[i].msg, s_row.msg)) {
                 memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
                 s_pending_count--;
-                break;
+                return;
             }
         }
-        return;
+        if (strcmp(s_queued[0], s_row.msg) && strcmp(s_queued[1], s_row.msg)) return;
+    } else if (!user && strcmp(s_queued[1], s_row.msg)) {
+        memcpy(s_queued[0], s_queued[1], sizeof(s_queued[0]));
+        strlcpy(s_queued[1], s_row.msg, sizeof(s_queued[1]));
     }
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
@@ -497,6 +504,7 @@ static void rx_clear(rx_t *rx)
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
+        memset(s_queued, 0, sizeof(s_queued));
     }
 }
 
@@ -647,6 +655,36 @@ static void on_ack(void)
 }
 
 /* Handles a completed subscription row on the voice task. */
+/* A shown message emptied on purpose by its row: its text leaves the reply (and the review copy), and the caption
+ * shows what's left, or nothing. */
+static void retract(const char *msg)
+{
+    for (unsigned k = 0; k < s_turn.seen_count; k++) {
+        if (strcmp(msg, s_turn.seen[k])) continue;
+        size_t len = strlen(s_turn.text), start = s_turn.seen_at[k];
+        size_t end = k + 1 < s_turn.seen_count ? s_turn.seen_at[k + 1] - 1 : len;
+        if (start > end || end > len) return;
+        /* With its separator: the one before it, or the one after when it comes first. */
+        size_t from = start ? start - 1 : 0, to = start || end == len ? end : end + 1;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+        static char gone[TEXT_MAX];   /* voice task only */
+        memcpy(gone, s_turn.text + start, end - start);
+        gone[end - start] = '\0';
+        muse_review_unstore(s_turn.review, gone);
+#endif
+        memmove(s_turn.text + from, s_turn.text + to, len - to + 1);
+        for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
+            s_turn.seen_at[j - 1] = s_turn.seen_at[j] - (to - from);
+            memcpy(s_turn.seen[j - 1], s_turn.seen[j], sizeof(s_turn.seen[0]));
+        }
+        s_turn.seen_count--;
+        ESP_LOGI(TAG, "reply %s emptied by its row: %u chars taken back", msg, (unsigned)(end - start));
+        s_turn.shown[0] = '\0';
+        if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
+        return;
+    }
+}
+
 static void on_row(row_t *r)
 {
     if (!strcmp(r->event, "message.user")) {
@@ -675,16 +713,22 @@ static void on_row(row_t *r)
     if (!r->ready) {
         return;
     }
+    if (r->emptied && !r->text[0]) {
+        retract(r->msg);
+        return;
+    }
     for (unsigned i = 0; i < s_turn.seen_count; i++) {
         if (!strcmp(r->msg, s_turn.seen[i])) return;
     }
     if (r->text[0]) {
         if (s_turn.seen_count == 2) {
             memcpy(s_turn.seen[0], s_turn.seen[1], sizeof(s_turn.seen[0]));
+            s_turn.seen_at[0] = s_turn.seen_at[1];
             s_turn.seen_count = 1;
         }
-        strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
+        s_turn.seen_at[s_turn.seen_count] = strlen(s_turn.text);
+        strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         muse_review_store(s_turn.review, r->text);
@@ -722,6 +766,7 @@ static size_t read_at(int64_t now)
 static bool scroll(int64_t now)
 {
     size_t len = strlen(s_turn.text);
+    if (!len) return true;   /* its only reply emptied */
     size_t at = read_at(now);
     char line[EV_TEXT];
     if (muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
