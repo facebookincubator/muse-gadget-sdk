@@ -339,6 +339,31 @@ test("a hatch token is never shown, only whether one is set", () => {
   }
 });
 
+test("any key named for a secret, at any depth, shows only whether one is set", () => {
+  const secret = "s3cr3t-" + "x".repeat(24);
+  const rows = statusRows({
+    board: "Gadget",
+    sdk_token: secret,
+    device: {
+      wifi: { ssid: "HomeNet", password: secret },
+      extras: [{ name: "a", apiKey: secret }, { name: "b", client_secret: { value: secret } }],
+      credentials: { user: "x", pin: secret },
+      access_token: "",
+    },
+  });
+  assert.ok(!JSON.stringify(rows).includes(secret), JSON.stringify(rows));
+  const shown = Object.fromEntries(rows);
+  for (const path of ["sdk_token", "device.wifi.password", "device.extras[0].apiKey",
+    "device.extras[1].client_secret", "device.credentials"]) {
+    assert.equal(shown[path], "Yes", path);
+  }
+  assert.equal(shown["device.access_token"], "No");
+  assert.equal(shown["Wi-Fi network"], "HomeNet");
+  assert.equal(shown["device.extras[0].name"], "a");
+  // A gadget's own "__proto__" key is still a row of its own.
+  assert.deepEqual(statusRows(JSON.parse('{"__proto__": {"token": "t"}}')), [["__proto__.token", "Yes"]]);
+});
+
 test("the card loads every stored value without rounding, and draws device text as text", () => {
   // A coarser step would snap a stored value (mic_gain 32 on a 3 dB step) into
   // an edit the next save writes back.

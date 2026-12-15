@@ -266,9 +266,10 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
     before the flag stored either form, so the board erases it: every board
     set up before version 2 is set up again once.
 
-  A record that's missing its id or can't be read fails closed into a new
-  setup, never a token used under an id it wasn't issued for. Apps pass the id
-  through. A credentials-only gadget registers no
+  A record that reads but names no id fails closed into a new setup, never a
+  token used under an id it wasn't issued for. One that can't be read is not
+  that: it erases nothing and sends no device token until it reads, as above.
+  Apps pass the id through. A credentials-only gadget registers no
   node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new

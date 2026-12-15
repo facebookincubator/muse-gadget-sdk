@@ -95,17 +95,26 @@ const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).le
 // "status.<path>" in i18n.js. The "hatch" key is the firmware's
 // compatibility name for the Muse connection.
 
+// A key named for a secret, at any depth: the Muse token ("hatch.token") and
+// any other a gadget reports. Its value, nested ones included, is never shown.
+const SECRET_KEY = /token|secret|passw|passphrase|passcode|psk|credential|api_?key|private_?key/i;
+const SECRET = Symbol("secret");   // a masked value: no keys of its own, so one row
+
+function maskSecrets(value, depth = 0) {
+  if (value === null || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value)) return value.map((child) => maskSecrets(child, depth + 1));
+  // fromEntries keeps a "__proto__" key as a key of its own.
+  return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+    [key, SECRET_KEY.test(key) ? { [SECRET]: present(child) } : maskSecrets(child, depth + 1)]));
+}
+
 // Rows for the status table, as plain strings (the page sets them as text).
-// The Muse token is a secret: the table only says whether there is one.
+// A secret shows only whether there is one.
 export function statusRows(status) {
-  const hatch = status?.device?.hatch;
-  if (hatch && typeof hatch === "object" && Object.hasOwn(hatch, "token")) {
-    status = { ...status, device: { ...status.device, hatch: { ...hatch, token: present(hatch.token) } } };
-  }
-  return flattenStatus(status).map(({ path, value }) => [
+  return flattenStatus(maskSecrets(status)).map(({ path, value }) => [
     hasString(`status.${path}`) ? t(`status.${path}`) : path,
-    path === "device.hatch.token"
-      ? t(value ? "settings.credentialSet" : "settings.credentialNotSet")
+    value !== null && typeof value === "object" && SECRET in value
+      ? t(value[SECRET] ? "settings.credentialSet" : "settings.credentialNotSet")
       : typeof value === "string" ? value : JSON.stringify(value),
   ]);
 }
