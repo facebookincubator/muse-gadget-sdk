@@ -66,6 +66,12 @@ class DailyWakeWiring(unittest.TestCase):
         self.assertIn("bool app_discover_claim(void)", app)
         dw = (MAIN / "daily_wake.c").read_text()
         self.assertIn("app_auth_claim()", dw)
+        # A scan that outlasts its command's minute still sends its reply:
+        # the minute restarts before the slot opens to the daily wake's sleep.
+        task = app[app.index("static void discover_task(void *arg)"):]
+        task = task[:task.index("\n}\n")]
+        self.assertLess(task.index("daily_wake_command();"), task.index("discover_end();"))
+        self.assertLess(task.index("discover_end();"), task.index("noise_ctrl_send_command_result("))
         # A new image's health check holds off the sleep, and so does an OTA
         # state that can't be read: app.c's check, both otadata copies.
         self.assertIn("esp_err_t app_image_rollback_pending(bool *pending)", app)
@@ -112,6 +118,16 @@ class DailyWakeWiring(unittest.TestCase):
         # A kept picture gives way to the setup screen when the boot unpairs.
         self.assertIn("s_kept_panel = false;", epd)
         self.assertIn("led_status_claim_panel", epd)
+        # Other e-paper boards build as before: every use of the kept panel is
+        # behind the daily wake's flag.
+        depth = 0
+        for line in epd.splitlines():
+            if line.startswith("#if"):
+                depth += "CONFIG_HOMEHUB_DAILY_WAKE" in line or depth > 0
+            elif line.startswith("#endif") and depth:
+                depth -= 1
+            elif "s_kept_panel" in line or "s_shown_for_wake" in line:
+                self.assertTrue(depth, line)
         cmake = (MAIN / "CMakeLists.txt").read_text()
         self.assertIn('"daily_wake.c"', cmake)
         self.assertIn('"daily_wake_core.c"', cmake)
@@ -128,7 +144,11 @@ class DailyWakeWiring(unittest.TestCase):
             self.assertIn("reterminal-e1002-daily", (ROOT / doc).read_text(), doc)
         # CI builds the profile with both overlays.
         ci = (ROOT.parent / ".github/workflows/esp32.yml").read_text()
+        row = '- board: reterminal-e1002-daily'
         self.assertIn('overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"', ci)
+        # Last in the list, so the other build groups keep their caches.
+        boards = ci[:ci.index("          BOARDS\n")]
+        self.assertEqual(boards.rindex("- board: "), boards.index(row))
         # The plain E1002 profile stays always-on.
         self.assertNotIn("DAILY_WAKE", (ROOT / "devices/sdkconfig.reterminal-e1002").read_text())
 

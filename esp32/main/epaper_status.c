@@ -24,11 +24,13 @@
 // the refresh, so photos keep their tones and the inks themselves stay exact.
 
 #include "led_status.h"
-#include "config_store.h"
 #include "daily_wake.h"
 #include "muse_bootguard.h"
 #include "epd_panel.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE
+#include "config_store.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -295,8 +297,8 @@ static SemaphoreHandle_t s_lock;
 static bool s_image_mode;
 // The picture kept from before a daily-wake sleep or restart, until an image
 // is drawn: it gives way to the setup screen if the boot ends up unpaired.
-static bool s_kept_panel;
 #if CONFIG_HOMEHUB_DAILY_WAKE
+static bool s_kept_panel;
 // What the last image refresh did, for led_status_take_shown(): 1 showed it,
 // -1 failed, 0 none since it last looked.
 static int s_shown_for_wake;
@@ -503,6 +505,7 @@ bool led_status_init(void) {
         return false;
     }
     s_ready = true;
+#if CONFIG_HOMEHUB_DAILY_WAKE
     if (daily_wake_keep_panel()) {
         // Back from the daily sleep: the panel still shows the last image (or
         // status), and redrawing it would cost a 30 s refresh and the picture.
@@ -516,6 +519,9 @@ bool led_status_init(void) {
     } else {
         xTaskNotifyGive(s_task);
     }
+#else
+    xTaskNotifyGive(s_task);
+#endif
     ESP_LOGI(TAG, "LED status ready: %s %dx%d e-paper, %s",
              s_panel->name, EPD_W, EPD_H, s_panel->depth);
     return true;
@@ -651,14 +657,14 @@ static bool draw_done(int gray_levels) {
         }
     }
     xSemaphoreGive(s_panel_lock);
+#if CONFIG_HOMEHUB_DAILY_WAKE
     if (show) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (err == ESP_OK) s_kept_panel = false;
-#if CONFIG_HOMEHUB_DAILY_WAKE
         s_shown_for_wake = err == ESP_OK ? 1 : -1;
-#endif
         xSemaphoreGive(s_lock);
     }
+#endif
     return err == ESP_OK;
 }
 

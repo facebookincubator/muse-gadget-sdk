@@ -362,7 +362,9 @@ static const char *sleep_blocker(void) {
         release_claims();
         return "token refresh";
     }
-    // A device.discover scan (about 90 s, longer than a command's minute).
+    // A device.discover scan (~25 s on a /24, ~50 s at the 1024-host cap: it
+    // can outlast its command's minute). discover_task() restarts that minute
+    // before it frees the slot, so the reply goes out before any sleep.
     if (!(s_held_discover = app_discover_claim())) {
         release_claims();
         return "network scan";

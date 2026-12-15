@@ -3704,6 +3704,10 @@ static void discover_task(void *arg) {
     discover_task_args_t *args = (discover_task_args_t *)arg;
     ESP_LOGI(TAG, "starting network discovery scan");
     cJSON *result = net_discovery_run(args->params);
+    // A scan can outlast its command's minute: restart the daily wake's
+    // after-command minute here, before the slot opens to its sleep, so the
+    // board stays up to send the reply.
+    daily_wake_command();
     // The scan's sockets are closed: a scan sent once this result arrives can run.
     discover_end();
     cJSON *wrapper = result ? cJSON_CreateObject() : NULL;

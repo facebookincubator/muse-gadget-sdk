@@ -167,6 +167,17 @@ static void test_awake_schedule(void) {
     dw_awake_command(&a, &POLICY, 1000);
     CHECK(!dw_awake_quiet(&a, 2000));
     CHECK(dw_awake_quiet(&a, 61000));
+
+    // A device.discover sent a minute after the morning image, that runs past
+    // its command's minute: discover_task() restarts the minute when the scan
+    // ends, so the board is still up to send the reply.
+    dw_awake_begin(&a, &POLICY, DW_WAKE_SCHEDULE, 0, t0646, true, 0);
+    dw_awake_drawn(&a, &POLICY, 300000, t0646 + 300);
+    dw_awake_command(&a, &POLICY, 330000);          // device.discover arrives
+    CHECK(may_sleep(&a, &POLICY, 390000, t0646 + 390)); // (held by the scan slot)
+    dw_awake_command(&a, &POLICY, 400000);          // the scan ends at 70 s
+    CHECK(!may_sleep(&a, &POLICY, 459999, t0646 + 459));
+    CHECK(may_sleep(&a, &POLICY, 460000, t0646 + 460));
 }
 
 static void test_awake_button(void) {
