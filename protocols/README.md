@@ -283,10 +283,12 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   made with the old K on a live musegadgets connection no longer counts. A
   setup that fails or is abandoned before the commit (a refused
   `provision_v2`, a storage error, a timeout, a disconnect, a power loss)
-  leaves the old token pair and K, and the gadget stays set up. One that
-  commits but can't finish erasing what the last owner left beside the setup
-  answers `error_storage` too: their pair is gone by then, so the gadget
-  unpairs rather than keep a setup the app was told wasn't stored. Nothing has
+  leaves the old token pair and K, and the gadget stays set up. On an ESP32
+  gadget, one that commits but can't finish erasing what the last owner left
+  beside the setup answers `error_storage` too: their pair is gone by then, so
+  the gadget unpairs rather than keep a setup the app was told wasn't stored
+  (if even the unpair can't be stored yet, it's held and finished before
+  anything else is saved). Nothing has
   to be forgotten, reset or cleared first; hold-to-reset and clear (the
   token proof's, or the sealed session's on a device that declares
   `mg_session_cap_sealed_clear`) still work. ESP32 gadgets keep the old

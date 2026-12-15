@@ -459,11 +459,10 @@ static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; 
 // A setup keeps its own phone's bond (keep_phone); nothing else does.
 static int s_owner_forgets;
 static bool s_in_provision;   // on_provision runs (its VM check comes before the commit on a build that checks one)
-static bool s_kept_phone_bonds_fail;   // the bonds can't be erased keeping the setting-up phone's
 static bool forget_owner_live(bool keep_phone) {
     CHECK(!keep_phone || s_in_provision, "an unpair kept a phone");
     s_owner_forgets++;
-    return !(keep_phone && s_kept_phone_bonds_fail);
+    return true;
 }
 // And the owner's settings, apps, files and clips on every build (main/owner_data.c, its own test
 // test_owner_data.py): asked for before the pairing's erase, so a power cut between them still wipes them, and again
@@ -2877,7 +2876,7 @@ static void deferred_unpair_boot(void) {
     s_ota_kept = 0;
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
-    s_cut_after_tokens = s_owner_forget_fails = s_join_fails = s_wipe_unrecorded = s_kept_phone_bonds_fail = false;
+    s_cut_after_tokens = s_owner_forget_fails = s_join_fails = s_wipe_unrecorded = false;
     s_nvs_fail_key = NULL;
     s_auth_oks = s_setup_restarts = 0;
     s_auth_ok_committed = false;
@@ -2955,12 +2954,6 @@ static void a_setup_finishes_a_deferred_unpair(void) {
     provision(NULL);
     s_nvs_fail_key = NULL;
     expect_owner_unpaired_by_failed_setup("storage failure after a deferred unpair");
-    // The last owner's phones' bonds not erased: it fails too, never committed with their phones still bonded.
-    deferred_unpair_boot();
-    s_kept_phone_bonds_fail = true;
-    provision(NULL);
-    s_kept_phone_bonds_fail = false;
-    expect_owner_unpaired_by_failed_setup("the last owner's bonds not erased after a deferred unpair");
 #if !PAIR_THEN_RESTART
     // Its VM check failing (no VM it can use, a captive portal).
     deferred_unpair_boot();

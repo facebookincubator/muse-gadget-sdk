@@ -1524,15 +1524,18 @@ its constants.
   `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
-  verified (`owner_wipe_retire()`), and `auth_ok` waits for it: a commit
-  whose cleanup doesn't finish answers `error_storage` and unpairs, the last
-  owner's things going as at any unpair (the old setup is gone by then). A
-  power cut before the cleanup leaves the mark, and the next boot does the
-  cleanup again, every bond included, before Wi-Fi, BLE or SAFE mode let
-  anyone use the gadget. A failed setup's rollback, at once or at boot,
-  erases the mark and the clips' `mg_q_forget` before it closes the journal
-  (`config_reprovision_rollback()`; one it can't erase leaves the journal
-  open): the owner who keeps the gadget keeps all of it. The session that committed is used up (`s_consumed_session`):
+  verified (`owner_wipe_retire()`), and `auth_ok` waits for it and for the
+  clips' `mg_q_forget`: a commit whose cleanup doesn't finish erases its
+  setup marker (a restart before the unpair clears it as a setup cut short),
+  answers `error_storage` and unpairs, the last owner's things going as at
+  any unpair (the old setup is gone by then). A power cut before the cleanup
+  leaves the mark, and the next boot does the cleanup again, every bond
+  included, before Wi-Fi, BLE or SAFE mode let anyone use the gadget. A
+  failed setup's rollback, at once or at boot, erases both marks before it
+  closes the journal (`config_reprovision_rollback()`; one it can't erase
+  leaves the journal open): the owner who keeps the gadget keeps all of it.
+  The device session's token update is refused while either mark is there:
+  boot couldn't tell its journal, cut short, from a re-setup's. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up

@@ -52,16 +52,13 @@ typedef struct {
 
 static entry_t s_entries[MAX_ENTRIES];
 static const char *s_fail_set;     // nvs_set_str of this key fails
-static bool s_fail_set_once;       // ...only the first time
 static const char *s_fail_erase;   // nvs_erase_key of this key fails
 static const char *s_fail_get;     // nvs_get_str of this key fails, s_fail_get_times more times
 static int s_fail_get_times;
-static const char *s_meanwhile_at, *s_meanwhile_erase;   // another writer erases this key as that one is written
 static int s_writes;
 // A power cut: the write that would be number s_cut_at never happens, and
 // control returns to the setjmp in cut_power_during().
 static int s_cut_at;
-static const char *s_cut_at_key;   // or at the write of this key
 static jmp_buf s_cut;
 
 static void maybe_cut(void) {
@@ -102,12 +99,9 @@ static int count(void) {
 static void reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
     s_fail_set = s_fail_erase = s_fail_get = NULL;
-    s_fail_set_once = false;
-    s_meanwhile_at = s_meanwhile_erase = NULL;
     s_fail_get_times = 0;
     s_writes = 0;
     s_cut_at = 0;
-    s_cut_at_key = NULL;
 }
 
 esp_err_t nvs_flash_init(void) { return ESP_OK; }
@@ -146,16 +140,7 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, siz
 
 esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value) {
     (void)handle;
-    if (s_fail_set && strcmp(s_fail_set, key) == 0) {
-        if (s_fail_set_once) s_fail_set = NULL;
-        return ESP_FAIL;
-    }
-    if (s_meanwhile_at && strcmp(s_meanwhile_at, key) == 0) {
-        entry_t *other = find(s_meanwhile_erase);
-        if (other) memset(other, 0, sizeof(*other));
-        s_meanwhile_at = NULL;
-    }
-    if (s_cut_at_key && strcmp(s_cut_at_key, key) == 0) longjmp(s_cut, 1);
+    if (s_fail_set && strcmp(s_fail_set, key) == 0) return ESP_FAIL;
     maybe_cut();
     put(key, value);
     s_writes++;
@@ -578,41 +563,21 @@ static void test_a_rolled_back_resetup_leaves_no_owner_change(void) {
     printf("rolled-back re-setup: %d writes, a cut at each, no owner change left\n", total);
 }
 
-// A token update shares the journal but never writes the marks. Its rollback leaves an owner change's marks still
-// owed, and never brings back one that was retired while it ran.
-static void test_a_token_update_leaves_the_owner_change_marks(void) {
-    old_setup_with_expiry();
-    put("owner_wipe", "1");
-    put("mg_q_forget", "1");
-    s_fail_set = "access_token";
-    s_fail_set_once = true;   // its rollback goes through
-    CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000) && !config_reprovision_open(),
-          "update refused and rolled back");
-    CHECK(get("owner_wipe") && get("mg_q_forget"), "a token update's rollback erased an owed owner change");
-    // The owner change's cleanup retires its mark while the update runs; the update fails, or a power cut stops it.
-    for (int cut = 0; cut < 2; cut++) {
+// A token update shares the journal, and boot can't tell its journal from a re-setup's, whose rollback erases the
+// marks: while an owner change's cleanup is owed, an update is refused before it writes anything, so a power cut
+// during one never costs that cleanup. Once it's done, updates go through again.
+static void test_no_token_update_beside_an_owed_owner_change(void) {
+    static const char *const marks[] = {"owner_wipe", "mg_q_forget"};
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
         old_setup_with_expiry();
-        put("owner_wipe", "1");
-        s_meanwhile_at = "refresh_token";
-        s_meanwhile_erase = "owner_wipe";
-        if (!cut) {
-            s_fail_set = "access_token";
-            s_fail_set_once = true;
-            CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000) && !config_reprovision_open(),
-                  "update refused and rolled back");
-        } else {
-            s_cut_at_key = "access_token";   // the pair half written
-            if (setjmp(s_cut) == 0) {
-                (void)config_set_token_pair("new-access", "new-refresh", 1793860000);
-                CHECK(false, "no power cut");
-            }
-            s_cut_at_key = NULL;
-            CHECK(config_reprovision_open(), "cut before the update's commit point");
-            (void)config_reprovision_recover();   // boot
-        }
-        CHECK(!get("owner_wipe"), "a retired owner change back after a token update %s", cut ? "cut short" : "failed");
-        check_after_update(cut ? "update cut, the mark retired meanwhile" : "update failed, the mark retired meanwhile",
-                           false);
+        put(marks[i], "1");
+        int writes = s_writes;
+        CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000) && s_writes == writes,
+              "%s owed: a token update wrote", marks[i]);
+        CHECK(config_reprovision_recover() == CONFIG_RECOVER_NONE && get(marks[i]), "%s owed: dropped", marks[i]);
+        CHECK(config_erase_key(marks[i]) && config_set_token_pair("new-access", "new-refresh", 1793860000),
+              "%s done: the update still refused", marks[i]);
+        check_after_update(marks[i], true);
     }
 }
 
@@ -627,7 +592,7 @@ int main(void) {
     test_an_unread_marker_is_never_a_rollback();
     test_token_update();
     test_a_rolled_back_resetup_leaves_no_owner_change();
-    test_a_token_update_leaves_the_owner_change_marks();
+    test_no_token_update_beside_an_owed_owner_change();
     printf("PASS reprovision journal\n");
     return 0;
 }

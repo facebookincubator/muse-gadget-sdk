@@ -1781,12 +1781,18 @@ static bool commit_setup(void) {
     if (resetup) {
         s_owner_wipe_retire = forgot && links;   // the mark goes once the cleanup is verified (owner_wipe_retire)
         owner_wipe_retire();
-        // Its mark still there: no auth_ok. A restart would finish the cleanup with no phone to keep, taking the new
-        // phone's bond and what it saved, so the setup fails, unpaired (setup_fail_for_session()).
-        if (config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND) {
-            ESP_LOGE(TAG, "set up again, but the last owner's cleanup didn't finish (%s): unpairing",
+        // A mark still there (the owner change's or the clips'): no auth_ok. A restart would finish the cleanup with no
+        // phone to keep, taking the new phone's bond and what it saved, so the setup fails, unpaired
+        // (setup_fail_for_session()). Its marker goes first: a restart before that unpair finishes takes the setup for
+        // one cut short and clears it (setup_boot.h), never keeping it set up.
+        bool wipe_left = config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;
+        if (wipe_left || config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND) {
+            bool unmarked = config_clear_setup_complete();
+            ESP_LOGE(TAG, "set up again, but the last owner's cleanup didn't finish (%s): unpairing%s",
                      !links ? "the bonds or owner data" : !forgot ? "the passcode or face records"
-                     : "the passcode's save or the mark's erase");
+                     : wipe_left ? "the passcode's save or the mark's erase" : "the clips' mark",
+                     unmarked ? "" : " (the setup marker stays)");
+            s_owner_wipe_retire = false;   // the unpair's own cleanup decides the mark now
             s_owner_change_unfinished = true;
             return false;
         }
@@ -3148,11 +3154,7 @@ static void on_provision(const char *ssid, const char *password,
             setup_fail_for_session("storage", "error_storage", "", session_generation);
             goto done;
         }
-        if (!forget_owner_live(true)) {
-            ESP_LOGE(TAG, "a setup after a deferred unpair: the last owner's bonded phones weren't erased");
-            setup_fail_for_session("storage", "error_storage", "", session_generation);
-            goto done;
-        }
+        if (!forget_owner_live(true)) ESP_LOGE(TAG, "the last owner's bonded phones weren't erased");
     }
     // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
     // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
