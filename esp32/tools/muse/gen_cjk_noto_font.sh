@@ -15,7 +15,7 @@
 
 # Regenerates components/muse/fonts/muse_font_cjk_noto_16.c: Noto Sans SC
 # Medium at 16 px, 4 bpp, for CJK punctuation, kana, the 6763 hanzi of GB2312
-# and the fullwidth forms. Needs curl, python3 and npx.
+# and the fullwidth forms. Needs curl, shasum, python3 and npx.
 set -eu
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"

@@ -22,7 +22,7 @@
 # with accents, Vietnamese's among them. And muse_font_vi_<px>.c, Montserrat
 # Medium's Vietnamese letters for the menu (CONFIG_MUSE_UI_LANG_VI), from the
 # copy in the lvgl component, which needs one build to be in
-# managed_components/. Needs curl and npx (Node.js).
+# managed_components/. Needs curl, shasum and npx (Node.js).
 set -eu
 
 VERSION=16.0.04
@@ -33,9 +33,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Unifont's notice, above lv_font_conv's own header in both its fonts.
 unifont_notice() {
-    cat <<'EOF'
+    cat <<EOF
 /*
- * GNU Unifont 16.0.04 (https://unifoundry.com/unifont/), an unaltered subset
+ * GNU Unifont $VERSION (https://unifoundry.com/unifont/), an unaltered subset
  * converted for LVGL by tools/muse/gen_cjk_font.sh.
  * Copyright © 1998-2025 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew
  * Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt,

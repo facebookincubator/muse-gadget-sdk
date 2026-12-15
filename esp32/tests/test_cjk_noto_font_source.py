@@ -34,7 +34,7 @@ FAKE_CURL = '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; d
 FAKE_NPX = '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\nprintf "/* font */\\n" > "$out"\n'
 
 
-@unittest.skipUnless(shutil.which("sh") and shutil.which("python3"), "needs sh and python3")
+@unittest.skipUnless(all(shutil.which(tool) for tool in ("sh", "python3", "shasum")), "needs sh, python3 and shasum")
 class NotoFontSourceTest(unittest.TestCase):
     def test_a_different_download_writes_no_font(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
