@@ -375,12 +375,12 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
     ({"powered_error": "org.bluez.Error.Blocked"}, {}, 1),   # an onboard radio soft-blocked, a USB one working
     ({"powered_error": "org.bluez.Error.Busy"}, {}, 1),      # one still changing power
     ({"le": False}, {}, 1),                                  # a radio that can't advertise LE
-    ({}, {"powered": True}, 1),                              # off, while the other is already on
+    ({}, {"powered": True}, 0),                              # BlueZ's order, as main, even with the other on
     ({}, {"powered": True, "slots": 0}, 0),                  # on, but its advertising slots are all taken
-    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownObject"}, 0),   # on, but unplugged once
-    ({}, {"powered": True, "gone": "org.freedesktop.DBus.Error.UnknownMethod"}, 0),   # listed (libdbus's name)
-], ids=["first blocked", "first busy", "first not LE", "second already on", "second on but full", "second gone",
-        "second gone (libdbus)"])
+    ({"gone": "org.freedesktop.DBus.Error.UnknownObject"}, {}, 1),   # unplugged once listed
+    ({"gone": "org.freedesktop.DBus.Error.UnknownMethod"}, {}, 1),   # the same, as libdbus names it
+], ids=["first blocked", "first busy", "first not LE", "first off second on", "second on but full", "first gone",
+        "first gone (libdbus)"])
 def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first, second, used):
     first, second = FakeAdapter(**first), FakeAdapter(**second)
     code, bus = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1 if first.powered_error else 0, 0)],

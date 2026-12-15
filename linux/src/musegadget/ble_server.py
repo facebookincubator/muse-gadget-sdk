@@ -98,11 +98,11 @@ _ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DB
 
 
 def _le_adapters(bus: dbus.SystemBus, again: bool = False) -> list[str]:
-    """BlueZ's adapters that can serve setup (GATT and LE advertising, with an advertising slot free:
-    SupportedInstances, what BlueZ has left), the ones already on first. When none can: the rest in BlueZ's
-    order, as it lists them (one just attached may not have published its managers yet, and being on says
-    nothing about LE), and those known to be full last. ``again`` (a second look, after those failed): the
-    ones that can serve setup, then the rest, never one known to be full."""
+    """BlueZ's adapters, in its order, that can serve setup (GATT and LE advertising, with an advertising slot
+    free: SupportedInstances, what BlueZ has left), so the first is BlueZ's first whenever that one can. When
+    none can: the rest (one just attached may not have published its managers yet), those known to be full
+    last. ``again`` (a second look, after those failed): the ones that can serve setup, then the rest, never
+    one known to be full."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
     usable, unknown, full = [], [], []
     for path, ifaces in objects.items():
@@ -112,11 +112,7 @@ def _le_adapters(bus: dbus.SystemBus, again: bool = False) -> list[str]:
             unknown.append(str(path))
             continue
         slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances")
-        if slots is not None and int(slots) <= 0:
-            full.append(str(path))
-        else:
-            usable.append((str(path), not bool(ifaces[ADAPTER_IFACE].get("Powered", False))))
-    usable = [path for path, _ in sorted(usable, key=lambda item: item[1])]
+        (full if slots is not None and int(slots) <= 0 else usable).append(str(path))
     if again:
         return usable + unknown
     return usable or unknown + full
@@ -287,8 +283,8 @@ class BleServer:
     def open(self) -> None:
         """Turn an adapter on, or raise ``BluetoothUnavailable`` saying why none will.
 
-        Uses the first LE adapter that turns on, trying those already on first: a blocked onboard radio
-        doesn't stop pairing on a working USB one. When none it listed does, it lists them once more and tries
+        Uses the first LE adapter, in BlueZ's order, that turns on: a blocked onboard radio doesn't stop
+        pairing on a working USB one. When none it listed does, it lists them once more and tries
         any it hasn't that isn't known to be full: one may have finished starting (published its LE manager)
         meanwhile, or not have published it yet.
         """
