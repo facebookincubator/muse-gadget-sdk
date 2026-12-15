@@ -29,6 +29,8 @@ const reason = (e) => tidy(e?.message) || tidy(e?.name) || tidy(e) || message("t
 // After one of these Web Serial hands out a fresh readable, so the send reads on (onReadRetry hears each);
 // the gadget resetting as the port opens can cause them.
 const RECOVERABLE = new Set(["FramingError", "ParityError", "BufferOverrunError", "BreakError"]);
+// The gadget answers a line within milliseconds: what it says this long after a lone newline came before our command.
+const FLUSH_SETTLE_MS = 150;
 
 // Resolves once the gadget has stored the token, else rejects with why; opening can restart it, so the command repeats
 // until it answers or `timeoutMs` passes. onAnswered(null or the error), onReadError(error) and onWriteTimeout(error)
@@ -125,6 +127,7 @@ export async function sendSdkToken(
   const reading = (async () => {
     let decoder = new TextDecoder();
     let text = "";
+    let lineAfter = 0;   // the commands sent when the line in `text` began
     for (;;) {
       let chunk;
       try {
@@ -148,13 +151,16 @@ export async function sendSdkToken(
       }
       const { value, done } = chunk;
       if (done) return;
+      if (!text) lineAfter = writes;
       text += decoder.decode(value, { stream: true });
       let nl;
       while ((nl = text.indexOf("\n")) >= 0) {
         const line = text.slice(0, nl).replace(/\r$/, "");
         text = text.slice(nl + 1);
+        const began = lineAfter;
+        lineAfter = writes;
         const m = line.match(/@sdk_token (ok|error \S+)/);
-        if (!m || !writes) continue;   // before this send's first command: an earlier one's
+        if (!m || !began) continue;   // begun before this send's first command: an earlier one's
         replies++;
         // An ok decides (the gadget restarts after it, and anything later isn't its answer), and so does a
         // refusal once every command sent has answered.
@@ -174,44 +180,55 @@ export async function sendSdkToken(
     readFailed();
   });
 
+  // Writes `text`, waiting until it's out; a write still out at the deadline ends the send.
+  const writeOut = async (text) => {
+    const writer = port.writable.getWriter();
+    let timer;
+    let write;
+    try {
+      writing = true;
+      write = writer.write(new TextEncoder().encode(text));
+      const stalled = new Promise((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+      });
+      const finished = await Promise.race([
+        write.then(() => true),
+        readFailure.then(() => true),
+        answerHeard.then(() => true),
+        stalled.then(() => false),
+      ]);
+      if (!finished) {
+        ending = true;
+        stuck = true;
+        const error = new LocalizedError("token.writeTimeout");
+        onWriteTimeout(error);
+        throw error;
+      }
+      // Answered with this write still out: it keeps the port until it settles, and still being out at the deadline is told.
+      if (answer) stalled.then(() => onWriteTimeout(stuckAfterAnswer()));
+    } finally {
+      // A paced write can still hold the underlying serial writer. Keep
+      // the send pending until it settles so the page keeps the port reserved.
+      await write?.catch(() => {});
+      writing = false;
+      if (refusal) waitForRetry();
+      stuck = false;
+      clearTimeout(timer);
+      writer.releaseLock();
+    }
+  };
+
   try {
     await Promise.race([sleep(1000), readFailure]);   // a gadget restarted by the port opening boots first
+    // A command an interrupted earlier send left half-written on the gadget is ended by a newline of its own first,
+    // and its reply, heard before ours is sent, dropped: the first reply to our command is this send's answer.
+    if (!readError) {
+      await writeOut("\n");
+      await Promise.race([sleep(FLUSH_SETTLE_MS), readFailure]);
+    }
     while (!answer && !refusal && !readError && Date.now() < deadline) {
-      const writer = port.writable.getWriter();
-      let timer;
-      let write;
-      try {
-        writes++;
-        writing = true;
-        write = writer.write(new TextEncoder().encode(`\n>sdk_token=${token}\n`));
-        const stalled = new Promise((resolve) => {
-          timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-        });
-        const finished = await Promise.race([
-          write.then(() => true),
-          readFailure.then(() => true),
-          answerHeard.then(() => true),
-          stalled.then(() => false),
-        ]);
-        if (!finished) {
-          ending = true;
-          stuck = true;
-          const error = new LocalizedError("token.writeTimeout");
-          onWriteTimeout(error);
-          throw error;
-        }
-        // Answered with this write still out: it keeps the port until it settles, and still being out at the deadline is told.
-        if (answer) stalled.then(() => onWriteTimeout(stuckAfterAnswer()));
-      } finally {
-        // A paced write can still hold the underlying serial writer. Keep
-        // the send pending until it settles so the page keeps the port reserved.
-        await write?.catch(() => {});
-        writing = false;
-        if (refusal) waitForRetry();
-        stuck = false;
-        clearTimeout(timer);
-        writer.releaseLock();
-      }
+      writes++;
+      await writeOut(`\n>sdk_token=${token}\n`);
       const wait = Math.min(deadline, Date.now() + retryMs);
       while (!answer && !refusal && !readError && Date.now() < wait) await sleep(Math.min(100, wait - Date.now()));
     }

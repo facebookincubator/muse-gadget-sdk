@@ -559,6 +559,8 @@ test("the board is off while a token goes out and while a version read holds the
 });
 
 // The five controls that take a port.
+// A token send first writes a lone newline, ending a command an earlier send left half-written.
+const isFlush = (bytes) => new TextDecoder().decode(bytes) === "\n";
 const PORT_CONTROLS = ["board", "install-activate", "send-token", "check-version", "settings-connect"];
 const DISCONNECTED = "Couldn't read the port: the connection dropped as soon as the port opened. Unplug the gadget, plug it back in and try again.";
 
@@ -600,8 +602,8 @@ test("a token send reads on past a framing error, logs it, and says Done", async
       this.isOpen = true;
       stream = new ReadableStream({ start: (c) => { controller = c; } });
       this.writable = new WritableStream({
-        write: () => {
-          if (garbled) return;
+        write: (bytes) => {
+          if (isFlush(bytes) || garbled) return;
           garbled = true;
           controller.error(new DOMException("Framing error.", "FramingError"));
           stream = new ReadableStream({ start: (c) => c.enqueue(encode("@sdk_token ok\r\n")) });
@@ -644,8 +646,8 @@ test("a token send logs its first three recoverable read errors, then how many m
       this.isOpen = true;
       stream = new ReadableStream({ start: (c) => { controller = c; } });
       this.writable = new WritableStream({
-        write: () => {
-          if (broken) return;
+        write: (bytes) => {
+          if (isFlush(bytes) || broken) return;
           broken = 1;
           controller.error(new DOMException("Break received.", "BreakError"));
           stream = null;
@@ -717,6 +719,7 @@ test("a paced retry stuck as the first command's ok arrives shows Done at once, 
   const sizes = [];
   port._writable = new WritableStream({
     write: (bytes) => {
+      if (isFlush(bytes)) return undefined;
       sizes.push(bytes.length);
       return sizes.length === 3 ? new Promise((resolve) => { finishWrite = resolve; }) : undefined;
     },
@@ -799,7 +802,9 @@ test("after an install, a stalled token write is told at once in the install's w
   // The token send's 25 s deadline, and nothing shorter, comes after 50 ms.
   globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 50 : ms, ...args);
   port.opening.resolve();
-  port._writable = new WritableStream({ write: () => new Promise((resolve) => { finishWrite = resolve; }) });
+  port._writable = new WritableStream({
+    write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { finishWrite = resolve; })),
+  });
   await until(() => finishWrite, "the token goes out");
   await until(() => el("install-status").className === "status error", "the stall is told");
   assert.equal(
@@ -835,7 +840,9 @@ test("after an install, an answer during a stuck write says Done at once, then t
   // The token send's 25 s deadline, and nothing shorter, comes after 300 ms.
   globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 300 : ms, ...args);
   port.opening.resolve();
-  port._writable = new WritableStream({ write: () => new Promise((resolve) => { finishWrite = resolve; }) });
+  port._writable = new WritableStream({
+    write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { finishWrite = resolve; })),
+  });
   await until(() => finishWrite, "the token goes out");
   port.controller.enqueue(new TextEncoder().encode("@sdk_token ok\r\n"));
   await until(() => el("install-status").className === "status ok", "the answer is shown");
@@ -872,7 +879,9 @@ test("a refusal during a stuck write stays in view past the deadline, with the u
   const refuse = async (port, statusEl, before, done) => {
     globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 300 : ms, ...args);
     port.opening.resolve();
-    port._writable = new WritableStream({ write: () => new Promise((resolve) => { port.finishWrite = resolve; }) });
+    port._writable = new WritableStream({
+      write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { port.finishWrite = resolve; })),
+    });
     await until(() => port.finishWrite, "the token goes out");
     port.controller.enqueue(new TextEncoder().encode("@sdk_token error storage\r\n"));
     await until(() => el(statusEl).textContent === `${before}${REFUSED}`, "the refusal is shown at once");

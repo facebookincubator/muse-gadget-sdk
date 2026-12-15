@@ -20,6 +20,8 @@ import { installPacedSerial } from "../paced-serial.js";
 import { sendSdkToken } from "../sdk-token.js";
 
 const token = "mgst_" + "A".repeat(43);
+// A send first writes a lone newline, ending a command an earlier send left half-written; the fakes answer commands.
+const isFlush = (bytes) => new TextDecoder().decode(bytes) === "\n";
 
 test("a stalled paced token write reports the timeout before releasing the port", { timeout: 5000 }, async () => {
   let finishWrite;
@@ -69,6 +71,7 @@ test("an acknowledged token write still succeeds and closes the port", async () 
     readable: new ReadableStream({ start: (controller) => { reader = controller; } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return;
         assert.equal(new TextDecoder().decode(bytes), "\n>sdk_token=" + token + "\n");
         reader.enqueue(new TextEncoder().encode("@sdk_token ok\n"));
       },
@@ -96,6 +99,7 @@ function port(failures = 0, errorName = "InvalidStateError") {
       this.readable = new ReadableStream({ start(c) { controller = c; } });
       this.writable = new WritableStream({
         write(value) {
+          if (isFlush(value)) return undefined;
           p.writes.push(new TextDecoder().decode(value));
           controller.enqueue(new TextEncoder().encode("@sdk_token ok\n"));
         },
@@ -258,6 +262,7 @@ function failingPort(error, { answers = false, after = "fresh" } = {}) {
     },
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         if (answers) controller.enqueue(new TextEncoder().encode("@sdk_token ok\n"));
         failed = true;
@@ -318,6 +323,7 @@ test("a recoverable read error is heard and the send reads on to the gadget's an
       get readable() { return stream; },
       writable: new WritableStream({
         write(bytes) {
+          if (isFlush(bytes)) return undefined;
           p.writes.push(new TextDecoder().decode(bytes));
           if (p.writes.length > 1) return;
           // The line garbles as the token goes out; the browser's next stream carries the gadget's answer.
@@ -358,7 +364,7 @@ test("recoverable read errors until the deadline end in no answer, not a read fa
       }
       return current;
     },
-    writable: new WritableStream({ write(bytes) { p.writes.push(new TextDecoder().decode(bytes)); } }),
+    writable: new WritableStream({ write(bytes) { if (isFlush(bytes)) return undefined; p.writes.push(new TextDecoder().decode(bytes)); } }),
     async open() {},
     async setSignals() {},
     async close() { this.closes++; },
@@ -389,6 +395,7 @@ function splitPort(before, after) {
     get readable() { return stream; },
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         if (p.writes.length > 1) return;
         controller.enqueue(encode(before));
@@ -424,7 +431,7 @@ test("streams that fail as they're made still let the send write, and it ends in
       p.streams++;
       return new ReadableStream({ start: (c) => c.error(new DOMException("Break received.", "BreakError")) });
     },
-    writable: new WritableStream({ write(bytes) { p.writes.push(new TextDecoder().decode(bytes)); } }),
+    writable: new WritableStream({ write(bytes) { if (isFlush(bytes)) return undefined; p.writes.push(new TextDecoder().decode(bytes)); } }),
     async open() {},
     async setSignals() {},
     async close() { this.closes++; },
@@ -453,6 +460,7 @@ test("an answer is told at once and stands: a write failing after it changes not
     readable: new ReadableStream({ start(c) { replies = c; } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         failing.writes.push(new TextDecoder().decode(bytes));
         if (failing.writes.length < 2) return undefined;
         replies.enqueue(encode("@sdk_token ok\n"));
@@ -471,6 +479,7 @@ test("an answer is told at once and stands: a write failing after it changes not
     readable: new ReadableStream({ start(c) { answer = () => c.enqueue(encode("@sdk_token ok\n")); } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         stuck.writes.push(new TextDecoder().decode(bytes));
         setTimeout(answer, 50);
         return new Promise((resolve) => { finishWrite = resolve; });
@@ -489,10 +498,10 @@ test("an answer is told at once and stands: a write failing after it changes not
   let stuckSettled = false;
   const sending = [
     sendSdkToken(failing, token, { retryMs: 200, ...listen(heard.failing) }),
-    sendSdkToken(stuck, token, { timeoutMs: 1300, ...listen(heard.stuck) }),
+    sendSdkToken(stuck, token, { timeoutMs: 1450, ...listen(heard.stuck) }),
   ];
   sending[1].finally(() => { stuckSettled = true; });
-  await sleep(1150);   // the answer is in; the deadline is still to come
+  await sleep(1300);   // the answer is in; the deadline is still to come
   assert.deepEqual(heard.stuck, ["stored"], "the answer is told at once");
   assert.equal(stuckSettled, false, "while the write keeps the port");
   await sleep(350);   // past the deadline
@@ -525,6 +534,7 @@ test("the gadget's first reply stands: a later one doesn't overwrite it", async 
       writable: new WritableStream({
         // The replies come in separate chunks while the write is still out.
         write(bytes) {
+          if (isFlush(bytes)) return undefined;
           p.writes.push(new TextDecoder().decode(bytes));
           setTimeout(() => replies.enqueue(encode(first)), 10);
           setTimeout(() => replies.enqueue(encode(second)), 30);
@@ -567,6 +577,7 @@ test("a refusal followed by an ok ends stored when a retry was out: the retry wa
       readable: new ReadableStream({ start(c) { replies = c; } }),
       writable: new WritableStream({
         write(bytes) {
+          if (isFlush(bytes)) return undefined;
           p.writes.push(new TextDecoder().decode(bytes));
           if (p.writes.length === 2) setTimeout(() => chunks.forEach((chunk) => replies.enqueue(encode(chunk))), 10);
         },
@@ -591,6 +602,7 @@ test("a refusal with a retry out that never answers is told once the retry has h
     readable: new ReadableStream({ start(c) { replies = c; } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         if (p.writes.length === 2) setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n")), 10);
       },
@@ -619,6 +631,7 @@ test("a reply before the send's first command is an earlier command's, not this 
     readable: new ReadableStream({ start(c) { replies = c; setTimeout(() => c.enqueue(encode("@sdk_token ok\n")), 100); } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         setTimeout(() => replies.enqueue(encode("@sdk_token error storage\n")), 10);
       },
@@ -640,6 +653,7 @@ test("a refusal with a retry still being written waits for the retry's own answe
     readable: new ReadableStream({ start(c) { replies = c; } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         if (p.writes.length !== 2) return undefined;
         // The first command's refusal comes while the retry is still going out, slower than a retry's time.
@@ -669,6 +683,7 @@ test("a read that fails while a retry is unanswered after a refusal is told as a
     readable: new ReadableStream({ start(c) { replies = c; } }),
     writable: new WritableStream({
       write(bytes) {
+        if (isFlush(bytes)) return undefined;
         p.writes.push(new TextDecoder().decode(bytes));
         if (p.writes.length !== 2) return;
         setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n")), 10);
@@ -685,6 +700,63 @@ test("a read that fails while a retry is unanswered after a refusal is told as a
   assert.equal(p.closes, 1);
 });
 
+test("a command an interrupted send left half-written on the gadget is refused before this send's own, which decides", async () => {
+  // The gadget as its console reads lines: a line starting ">sdk_token=" gets ok for a valid token, else a refusal.
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  let line = ">sdk_token=mgst_AAAA";   // what the interrupted send got out
+  const said = [];
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; } }),
+    writable: new WritableStream({
+      write(bytes) {
+        p.writes.push(new TextDecoder().decode(bytes));
+        for (const ch of new TextDecoder().decode(bytes)) {
+          if (ch !== "\n") { line += ch; continue; }
+          if (line.startsWith(">sdk_token=")) {
+            const reply = line === `>sdk_token=${token}` ? "@sdk_token ok" : "@sdk_token error invalid";
+            said.push(reply);
+            setTimeout(() => replies.enqueue(encode(`${reply}\n`)), 2);
+          }
+          line = "";
+        }
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  const answers = [];
+  await sendSdkToken(p, token, { retryMs: 300, timeoutMs: 5000, onAnswered: (e) => answers.push(e) });
+  assert.deepEqual(said, ["@sdk_token error invalid", "@sdk_token ok"], "the old command was refused, ours stored");
+  assert.deepEqual(answers, [null]);
+  assert.equal(p.closes, 1);
+});
+
+test("a reply line begun before this send's command is an earlier one's, even when it ends after the command", async () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; setTimeout(() => c.enqueue(encode("@sdk_token ok\r")), 100); } }),
+    writable: new WritableStream({
+      write(bytes) {
+        if (isFlush(bytes)) return undefined;
+        p.writes.push(new TextDecoder().decode(bytes));
+        setTimeout(() => replies.enqueue(encode("\n@sdk_token error storage\n")), 10);
+        return undefined;
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  await assert.rejects(sendSdkToken(p, token, { retryMs: 300, timeoutMs: 5000 }),
+    (e) => e.i18n?.key === "token.storeFailed");
+  assert.equal(p.writes.length, 1);
+});
+
 test("an answer that comes while a write stuck past the deadline is still out is told, then that the port is still stuck, with a refusal kept in view", async () => {
   await Promise.all([
     ["@sdk_token ok\n", ["token.writeTimeout", "stored", "token.storedStalled"], null],
@@ -697,6 +769,7 @@ test("an answer that comes while a write stuck past the deadline is still out is
       readable: new ReadableStream({ start(c) { answer = () => c.enqueue(new TextEncoder().encode(reply)); } }),
       writable: new WritableStream({
         write(bytes) {
+          if (isFlush(bytes)) return undefined;
           p.writes.push(new TextDecoder().decode(bytes));
           return new Promise((resolve) => { finishWrite = resolve; });
         },
@@ -708,12 +781,12 @@ test("an answer that comes while a write stuck past the deadline is still out is
     const told = [];
     const notices = [];
     const send = sendSdkToken(p, token, {
-      timeoutMs: 1100,
+      timeoutMs: 1250,
       onWriteTimeout: (e) => { told.push(e.i18n.key); notices.push(e); },
       onAnswered: (e) => told.push(e === null ? "stored" : e.i18n.key),
     });
     send.catch(() => {});
-    await sleep(1300);   // past the deadline, the write still out
+    await sleep(1450);   // past the deadline, the write still out
     assert.deepEqual(told, ["token.writeTimeout"], reply);
     answer();
     await sleep(50);
