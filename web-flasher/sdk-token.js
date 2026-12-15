@@ -154,6 +154,7 @@ export async function sendSdkToken(
       if (!text) lineAfter = writes;
       text += decoder.decode(value, { stream: true });
       let nl;
+      let heard = null;   // this read's answer: an ok read with a refusal wins, the refusal an earlier line's
       while ((nl = text.indexOf("\n")) >= 0) {
         const line = text.slice(0, nl).replace(/\r$/, "");
         text = text.slice(nl + 1);
@@ -164,12 +165,18 @@ export async function sendSdkToken(
         replies++;
         // An ok decides (the gadget restarts after it, and anything later isn't its answer), and so does a
         // refusal once every command sent has answered.
-        if (m[1] === "ok" || replies >= writes) {
-          decide(m[1]);
-          return;
+        if (m[1] === "ok") {
+          heard = "ok";
+        } else if (replies >= writes) {
+          heard ??= m[1];
+        } else {
+          refusal = m[1];
+          waitForRetry();
         }
-        refusal = m[1];
-        waitForRetry();
+      }
+      if (heard) {
+        decide(heard);
+        return;
       }
     }
   })().catch((e) => {
@@ -222,7 +229,7 @@ export async function sendSdkToken(
     await Promise.race([sleep(1000), readFailure]);   // a gadget restarted by the port opening boots first
     // A command an interrupted earlier send left half-written on the gadget is ended by a newline of its own first,
     // and its reply, heard before ours is sent, dropped: the first reply to our command is this send's answer.
-    if (!readError) {
+    if (!readError && Date.now() < deadline) {
       await writeOut("\n");
       await Promise.race([sleep(FLUSH_SETTLE_MS), readFailure]);
     }

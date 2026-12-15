@@ -734,6 +734,44 @@ test("a command an interrupted send left half-written on the gadget is refused b
   assert.equal(p.closes, 1);
 });
 
+test("a late refusal of the half-written command, read with this send's ok, leaves the ok deciding", async () => {
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; } }),
+    writable: new WritableStream({
+      write(bytes) {
+        if (isFlush(bytes)) return undefined;   // the gadget's refusal of the old line comes late, with our ok
+        p.writes.push(new TextDecoder().decode(bytes));
+        setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n@sdk_token ok\n")), 5);
+        return undefined;
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  const answers = [];
+  await sendSdkToken(p, token, { retryMs: 300, timeoutMs: 5000, onAnswered: (e) => answers.push(e) });
+  assert.deepEqual(answers, [null]);
+  assert.equal(p.writes.length, 1);
+});
+
+test("a deadline that passes while the gadget boots sends nothing, not even the newline", async () => {
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream(),
+    writable: new WritableStream({ write(bytes) { p.writes.push(new TextDecoder().decode(bytes)); } }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  await assert.rejects(sendSdkToken(p, token, { timeoutMs: 500 }), (e) => e.i18n?.key === "token.noAnswer");
+  assert.deepEqual(p.writes, []);
+  assert.equal(p.closes, 1);
+});
+
 test("a reply line begun before this send's command is an earlier one's, even when it ends after the command", async () => {
   const encode = (text) => new TextEncoder().encode(text);
   let replies;
