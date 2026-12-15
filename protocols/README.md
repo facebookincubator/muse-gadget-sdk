@@ -294,7 +294,11 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   token proof's, or the sealed session's on a device that declares
   `mg_session_cap_sealed_clear`) still work. ESP32 gadgets keep the old
   setup aside in a journal until the commit (`config_store.h`), Zephyr
-  gadgets in a second slot. A session whose `provision_v2`
+  gadgets in a second slot. A Zephyr gadget whose commit holds but can't
+  finish erasing the last owner's settings answers `error_storage` and
+  unpairs, ending that session; while their settings, or the set itself,
+  can't be erased it keeps the new set with that erase owed, and saves
+  neither settings nor the clock until it's done. A session whose `provision_v2`
   committed (`auth_ok` went out) is used up: another `provision_v2` on it
   gets `error_pairing_confirm_required` and changes nothing, so every setup,
   first or again, takes a new `pairing_client_hello` and a new confirmation. An
