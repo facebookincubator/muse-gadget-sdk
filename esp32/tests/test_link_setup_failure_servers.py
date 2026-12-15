@@ -46,6 +46,7 @@ HARNESS = r"""
 #include "vm_api.h"
 #include "muse_server_hosts.h"
 #define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
 #if CONFIG_HOMEHUB_CUSTOM_SERVER_HOSTS
 #define OLD_API_IN_RAM "https://old-api.example"
 #define OLD_NOISE_IN_RAM "old-noise.example"
@@ -109,8 +110,11 @@ static bool config_reprovision_rollback(void) {
  * none here. */
 static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
 static void disconnect_vm_transports(void) { disconnects++; }
-static int vm_forgets;   /* the setup's VM session ended, nothing kept to resume it */
+static int vm_forgets, setup_changes;   /* the setup's VM session ended; its token proof dropped */
 static void forget_vm_session(void) { vm_forgets++; }
+static __attribute__((unused)) void mg_glue_setup_changed(void) { setup_changes++; }
+static int unmarks;   /* the setup marker erased */
+static __attribute__((unused)) bool config_clear_setup_complete(void) { unmarks++; return true; }
 static void session_tokens_release(void) {
     /* The old tokens are usable again only once the old servers are back in RAM. */
     assert(disconnects == 1);
@@ -183,7 +187,8 @@ static void new_setup_live(void) {
     rolled_back = wiped = rollback_fails = owner_wipe_before_erase = wipe_unrecorded = false;
     s_setup_wifi_out = s_setup_wifi_owed_now = owed_with_journal_open = owe_fails = wipe_mark_erased = false;
     committed_unfinished = false;
-    owes = vm_forgets = 0;
+    owes = vm_forgets = setup_changes = unmarks = 0;
+    s_unpair_took_part = wipe_fails = false;
     owner_wipes = passcode_forgets = owner_links = restarts = s_queued = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
@@ -258,12 +263,22 @@ int main(void) {
         assert(!rolled_back && wiped && owner_wipes == 1 && owner_wipe_before_erase && passcode_forgets == 1
                && owner_links == 1 && wipe_mark_erased && restarts == 1 && !s_owner_change_unfinished);
         assert(!strcmp(sent_status, "error_storage"));
-        /* ...and when even that unpair can't be recorded (queued, writes held), the last setup's VM session still ends
-         * now: it never keeps a gadget whose setup changed hands. */
+        assert(vm_forgets == 1 && setup_changes == 1);   /* nothing the last setup authorized goes on */
+        /* The owner data's record not stored: its unpair goes on all the same, the setup's own marks carrying the
+         * owner cleanup to the next boot (the mark stays). */
         new_setup_live();
         s_owner_change_unfinished = committed_unfinished = wipe_unrecorded = true;
         setup_fail_for_session("storage", "error_storage", "", 1);
-        assert(s_queued == 1 && vm_forgets == 1 && !strcmp(sent_status, "error_storage"));
+        assert(wiped && !wipe_mark_erased && s_queued == 0 && vm_forgets == 1 && setup_changes == 1);
+        assert(!strcmp(sent_status, "error_storage"));
+        /* ...and when the unpair itself can't be stored (queued, writes held), the setup marker goes, so a restart
+         * meanwhile never keeps the setup, and the last setup's VM session and token proof still end now. */
+        new_setup_live();
+        s_owner_change_unfinished = committed_unfinished = wipe_fails = true;
+        setup_fail_for_session("storage", "error_storage", "", 1);
+        assert(s_queued == 1 && unmarks == 1 && vm_forgets == 1 && setup_changes == 1);
+        assert(!strcmp(sent_status, "error_storage"));
+        wipe_fails = false;
 #endif
         /* A first setup: wiped, and the defaults in RAM; no journal, nothing owed (a setup never finished reverts
          * at boot by itself). */

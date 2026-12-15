@@ -559,7 +559,7 @@ bool config_clear_pairing(void) {
     static const char *const keys[] = {
         "rp_at", "rp_rt", "rp_auth", "rp_k", "rp_wifi", "rp_user",
         "rp_api", "rp_api2", "rp_noise", "rp_hint", "rp_vm", "rp_svm", "rp_node", "rp_exp",
-        "rp_dk", "rp_dkid", "rp_bvm", "rp_bvk",
+        "rp_dk", "rp_dkid", "rp_bvm", "rp_bvk", TOKEN_JOURNAL_KEY,
         "access_token",
         "refresh_token",
         "auth_token",
@@ -670,7 +670,7 @@ bool config_store_owns(const char *key) {
     // this store's to keep: config_clear_pairing() erases it with the pairing, and every owner change's sweep does,
     // so a new owner's setup never starts from the last owner's VM.
     static const char *const own[] = {
-        "setup_complete", "rp_open", "tok_update", "owner_reset", SETUP_STAGED_KEY,
+        "setup_complete", "rp_open", TOKEN_JOURNAL_KEY, "tok_update", "owner_reset", SETUP_STAGED_KEY,
     };
     for (size_t i = 0; i < REPROVISION_COUNT; i++) {
         if (!strcmp(key, REPROVISION_KEYS[i][0]) || !strcmp(key, REPROVISION_KEYS[i][1])) return true;
@@ -1279,12 +1279,16 @@ static bool reprovision_rollback(void) {
     }
     atomic_store(&s_restoring_withheld, false);
     // Then a re-setup's marks, of the owner change it never committed (SETUP_COMMIT_MARKS); a token update's leaves
-    // them (TOKEN_JOURNAL_KEY).
-    size_t marks = sizeof(SETUP_COMMIT_MARKS) / sizeof(SETUP_COMMIT_MARKS[0]);
-    bool resetup = config_key_lookup(TOKEN_JOURNAL_KEY) != CONFIG_KEY_FOUND;
-    if (ok && resetup && !clear_and_verify(SETUP_COMMIT_MARKS, marks)) {
-        ESP_LOGE(TAG, "rollback: the owner change's marks weren't erased; the journal stays open");
-        ok = false;
+    // them (TOKEN_JOURNAL_KEY, read again if a read failed; still unreadable, a re-setup's).
+    config_key_lookup_t token = config_key_lookup(TOKEN_JOURNAL_KEY);
+    if (token == CONFIG_KEY_LOOKUP_ERROR) token = config_key_lookup(TOKEN_JOURNAL_KEY);
+    for (size_t i = 0; ok && token != CONFIG_KEY_FOUND && i < sizeof(SETUP_COMMIT_MARKS) / sizeof(SETUP_COMMIT_MARKS[0]);
+         i++) {
+        if (!config_erase_key(SETUP_COMMIT_MARKS[i])) {
+            ESP_LOGE(TAG, "rollback: the owner change's mark %s wasn't erased; the journal stays open",
+                     SETUP_COMMIT_MARKS[i]);
+            ok = false;
+        }
     }
     // Only once every value is back does the journal go; until then a
     // retry, or the next boot, restores again.

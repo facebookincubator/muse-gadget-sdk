@@ -1524,11 +1524,12 @@ its constants.
   `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
-  verified (`owner_wipe_retire()`), and `auth_ok` waits for it and for the
-  clips' `mg_q_forget`: a commit whose cleanup doesn't finish erases its
-  setup marker (a restart before the unpair clears it as a setup cut short),
-  answers `error_storage` and unpairs, the last owner's things going as at
-  any unpair (the old setup is gone by then). A power cut before the cleanup
+  verified (`commit_setup()`), and `auth_ok` waits for it and for the
+  clips' `mg_q_forget`: a commit whose cleanup doesn't finish answers
+  `error_storage` and unpairs, the last owner's things going as at any
+  unpair (the old setup is gone by then; the marks carry what's left of its
+  cleanup to the next boot; an unpair that can't be stored is queued with
+  the setup marker erased). A power cut before the cleanup
   leaves the mark, and the next boot does the cleanup again, every bond
   included, before Wi-Fi, BLE or SAFE mode let anyone use the gadget. A
   failed setup's rollback, at once or at boot, erases both marks before it
@@ -1536,8 +1537,9 @@ its constants.
   leaves the journal open): the owner who keeps the gadget keeps all of it.
   A token update's journal says it is one (`rp_token`), so its rollback, at
   once or at boot, leaves the marks an earlier owner change still owes. A
-  first setup's `auth_ok` waits for the clips' mark too, unpairing the same
-  way; a setup that ends unpaired ends the last setup's VM session at once. The session that committed is used up (`s_consumed_session`):
+  first setup's `auth_ok` waits for both marks too, unpairing the same way; a
+  setup that ends unpaired ends the last setup's VM session and token proof
+  at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up

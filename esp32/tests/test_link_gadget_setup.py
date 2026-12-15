@@ -697,13 +697,6 @@ int main(void) {
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && owner_forgets == 1 && !stops);
     assert(!get("access_token") && !get("mg_proof_k") && !config_setup_complete());
     owner_forget_fails = false;
-    /* ...and when that unpair can't be stored yet, the setup is still never left set up: its marker went first, so a
-     * restart before the unpair finishes clears it as a setup cut short. */
-    set_up_first(LINK_WIFI_OPTIONAL);
-    owner_forget_fails = unpair_fails = true;
-    run2();
-    owner_forget_fails = unpair_fails = false;
-    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* The clips' mark not erased (their forget or its erase failed): no auth_ok either, or a restart would forget the
      * clips the new owner records from then on; on a first setup too. */
     set_up_first(LINK_WIFI_OPTIONAL);
@@ -715,6 +708,12 @@ int main(void) {
     fail_erase_key = "mg_q_forget";
     run();
     fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A first setup on a gadget whose earlier owner change's cleanup a boot couldn't finish (its mark still there):
+     * no auth_ok either, or the next boot's replay would take the new phone's bond. */
+    reset();
+    assert(config_set_str("owner_wipe", "1"));
+    run();
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */

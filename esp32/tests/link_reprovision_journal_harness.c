@@ -559,6 +559,14 @@ static void test_a_rolled_back_resetup_leaves_no_owner_change(void) {
         CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && !owner_change_marked(),
               "%s not erased, then a boot: not put back whole", marks[i]);
         check_old(marks[i]);
+        // A read that fails on an absent mark: nothing failed to go, so the old setup is back and the journal closed.
+        resetup_marked();
+        s_fail_get = marks[i];
+        s_fail_get_times = 2;
+        CHECK(config_reprovision_rollback() && !config_reprovision_open(), "%s unreadable: not put back", marks[i]);
+        s_fail_get = NULL;
+        CHECK(!owner_change_marked(), "%s unreadable: a mark left", marks[i]);
+        check_old(marks[i]);
     }
     printf("rolled-back re-setup: %d writes, a cut at each, no owner change left\n", total);
 }
@@ -588,7 +596,10 @@ static void test_a_token_update_leaves_an_owed_owner_change(void) {
             CHECK(false, "%s: no power cut", when);
         }
         s_cut_at = 0;
+        s_fail_get = "rp_token";   // and a read of its tag that fails once: read again
+        s_fail_get_times = 1;
         (void)config_reprovision_recover();   // the next boot
+        s_fail_get = NULL;
         CHECK(get("owner_wipe") && get("mg_q_forget"), "%s, then a boot: an owed mark dropped", when);
     }
     printf("token update beside owed marks: %d writes, a cut at each, the marks kept\n", total);
