@@ -139,6 +139,7 @@ static void id_remove(char (*ids)[80], const char *id)
  * it took when it started, so a newer user row can come first: each of the three keeps its own. */
 static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
+static bool s_other_user; /* the last user row was another message's: parentless replies may be its answer */
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 
@@ -384,11 +385,14 @@ static bool parse_event(const char *data, size_t len)
 static bool related(const row_t *row)
 {
     if (!strcmp(row->event, "message.user")) {
-        return !s_note_id[0] || !strcmp(row->msg, s_note_id) || !strcmp(row->msg, s_parent_id);
+        bool ours = !s_note_id[0] || !strcmp(row->msg, s_note_id) || !strcmp(row->msg, s_parent_id);
+        if (s_note_id[0]) s_other_user = !ours;
+        return ours;
     }
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
+        if (s_other_user && strcmp(row->msg, s_delta.msg)) return false;
         /* After overflow, parentless events must match a correlated delta. */
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
@@ -557,7 +561,7 @@ static void rx_clear(rx_t *rx)
         s_skipped_big = false;
         s_pending_count = 0;
         s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
-        s_early_evicted = false;
+        s_early_evicted = s_other_user = false;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));

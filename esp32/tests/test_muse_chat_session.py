@@ -809,6 +809,18 @@ static void user_row_leaves_the_reply_deltas() {
     numbered("delta.text_append", "reply", "", 7, "text", "!");
     assert(s_turn.msgs[0].len == 4);   /* a repeated live event is still dropped */
 }
+/* While this gadget's note waits, another client's message is saved (its user row) and Muse streams the
+ * answer to it: streamed pieces name no request, so they aren't this turn's reply. */
+static void another_clients_reply_while_waiting() {
+    begin();
+    s_last_seq = s_last_row_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    numbered("message.assistant", "r", "phone", 980, "content", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+}
 /* A late reply's row keeps the number it took when it started, so a newer user row can come first. */
 static void late_row_after_a_newer_user_row() {
     detach();
@@ -1703,6 +1715,7 @@ int main(int argc, char **argv) {
     case 30: late_rows_by_their_own_order_and_content(); break;
     case 96: user_row_leaves_the_reply_deltas(); break;
     case 97: late_row_after_a_newer_user_row(); break;
+    case 98: another_clients_reply_while_waiting(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -1982,6 +1995,9 @@ int main(int argc, char **argv) {
 
     def test_late_reply_row_numbered_below_a_newer_user_row_is_held(self):
         self.run_case(97)
+
+    def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
+        self.run_case(98)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)

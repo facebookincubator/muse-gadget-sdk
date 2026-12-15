@@ -306,6 +306,7 @@ struct turn_t {
     int64_t pace_us;
 #endif
     bool end_requested, end_sent, chat_posted, acked;
+    bool other_user;   /* the last user row seen this turn was another message's */
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
     uint64_t sent24;         /* 24 kHz frames sent to dictation */
@@ -1978,8 +1979,8 @@ static int bind_msg(const char *id, cJSON *payload)
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
-    if ((!parent || !parent[0]) && s_turn.rejected.overflow) {
-        return -1;
+    if ((!parent || !parent[0]) && (s_turn.rejected.overflow || s_turn.other_user)) {
+        return -1;   /* streamed pieces name no request: after another message's row they may be its reply */
     }
     if (s_turn.nmsgs == MAX_MSGS) {
         return -1;
@@ -2651,7 +2652,11 @@ static void on_event(cJSON *line)
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
     if (!strcmp(event, "message.user")) {
-        /* Nothing here reads it, and its seq on either counter would hide a later reply's events. */
+        /* Not counted: its seq on either counter would hide a later reply's events. A row for another
+         * message means new parentless replies may be its answer, until ours comes back. */
+        if (s_turn.phase == P_WAIT_REPLY) {
+            s_turn.other_user = !is_user_id(msg_id(cJSON_GetObjectItem(line, "payload"), line));
+        }
         return;
     }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");

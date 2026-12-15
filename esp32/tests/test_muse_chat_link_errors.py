@@ -372,6 +372,17 @@ static void rows_and_live_events_numbered_apart(void) {
     numbered(980,"message.assistant","late","note","And later");
     assert_replied("Noon And later");
 }
+/* Another client's message is saved while this note waits, and Muse streams its answer: streamed pieces
+ * name no request, so they aren't this note's reply. */
+static void another_clients_reply(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    pump();
+    assert(!s_turn.replied);
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -581,6 +592,7 @@ int main(int argc,char **argv) {
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
     case 25: rows_and_live_events_numbered_apart(); break;
+    case 26: another_clients_reply(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -686,3 +698,6 @@ int main(int argc,char **argv) {
 
     def test_rows_and_live_events_are_numbered_apart(self):
         self.run_case(25)
+
+    def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
+        self.run_case(26)
