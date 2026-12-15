@@ -84,6 +84,7 @@ typedef struct {
     char event[24];
     char msg[80];
     char reply_to[80];
+    char after[80];     /* a reply naming no request: the user row it followed (its stream's, at its start) */
     char text[TEXT_MAX];
 } row_t;
 
@@ -139,7 +140,7 @@ static void id_remove(char (*ids)[80], const char *id)
  * it took when it started, so a newer user row can come first: each of the three keeps its own. */
 static uint64_t s_last_seq, s_last_user_seq, s_last_reply_seq;
 static bool s_early_evicted, s_skipped_big;
-static bool s_other_user; /* the last user row was another message's: parentless replies may be its answer */
+static char s_user_row[80]; /* the newest user row's message: a reply naming no request after it may be its answer */
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 
@@ -382,17 +383,20 @@ static bool parse_event(const char *data, size_t len)
     return !payload.p || parse_row(&payload, &s_row, NULL);
 }
 
+static bool ours(const char *msg)
+{
+    return !strcmp(msg, s_note_id) || !strcmp(msg, s_parent_id);
+}
+
 static bool related(const row_t *row)
 {
     if (!strcmp(row->event, "message.user")) {
-        bool ours = !s_note_id[0] || !strcmp(row->msg, s_note_id) || !strcmp(row->msg, s_parent_id);
-        if (s_note_id[0]) s_other_user = !ours;
-        return ours;
+        return !s_note_id[0] || ours(row->msg);
     }
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
-        if (s_other_user && strcmp(row->msg, s_delta.msg)) return false;
+        if (row->after[0] && !ours(row->after)) return false;   /* after another message's row: maybe its answer */
         /* After overflow, parentless events must match a correlated delta. */
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
@@ -426,12 +430,20 @@ static void subscription_event(void)
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
+    if (user) {
+        strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+    } else {
+        /* Judged against the ACK when it comes: a stream by the user row before its start. */
+        bool streaming = !strcmp(s_row.msg, s_delta.msg);
+        strlcpy(s_row.after, streaming ? s_delta.after : s_user_row, sizeof(s_row.after));
+    }
     if (!related(&s_row)) return;
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
+            strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
         if (append && !s_delta.emptied) {   /* not after its row emptied it */
@@ -561,7 +573,8 @@ static void rx_clear(rx_t *rx)
         s_skipped_big = false;
         s_pending_count = 0;
         s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
-        s_early_evicted = s_other_user = false;
+        s_early_evicted = false;
+        s_user_row[0] = 0;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));

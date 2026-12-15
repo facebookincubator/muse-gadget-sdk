@@ -306,7 +306,7 @@ struct turn_t {
     int64_t pace_us;
 #endif
     bool end_requested, end_sent, chat_posted, acked;
-    bool other_user;   /* the last user row seen this turn was another message's */
+    char user_row[80];   /* the newest user row seen this turn (compared with ours once the ack names them) */
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
     uint64_t sent24;         /* 24 kHz frames sent to dictation */
@@ -397,6 +397,7 @@ static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
 static int64_t s_last_seq;
 static int64_t s_last_row_seq;   /* message rows are numbered in the chat's own order, apart from live events */
+static int64_t s_last_user_seq;  /* ...and user rows on their own: a newer user row can come before Muse's */
 
 static int64_t now_us(void)
 {
@@ -1128,7 +1129,7 @@ static bool resolve_vm(char *err, size_t err_cap)
 
 static bool open_subscription(void)
 {
-    s_last_seq = s_last_row_seq = 0;
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     s_conn.sub_id = open_stream(K_SUB, "POST", "/chat/subscribe", "application/json", "application/x-ndjson", "{}",
                                 true);
     return s_conn.sub_id != 0;
@@ -1979,8 +1980,11 @@ static int bind_msg(const char *id, cJSON *payload)
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
-    if ((!parent || !parent[0]) && (s_turn.rejected.overflow || s_turn.other_user)) {
-        return -1;   /* streamed pieces name no request: after another message's row they may be its reply */
+    /* Streamed pieces name no request: after another message's row they may be its reply. Before the ack
+     * nobody knows whose a row is, and ours often comes first. */
+    bool other_user = s_turn.acked && s_turn.user_row[0] && !is_user_id(s_turn.user_row);
+    if ((!parent || !parent[0]) && (s_turn.rejected.overflow || other_user)) {
+        return -1;
     }
     if (s_turn.nmsgs == MAX_MSGS) {
         return -1;
@@ -2652,10 +2656,17 @@ static void on_event(cJSON *line)
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
     if (!strcmp(event, "message.user")) {
-        /* Not counted: its seq on either counter would hide a later reply's events. A row for another
-         * message means new parentless replies may be its answer, until ours comes back. */
+        /* On its own counter: its seq on either of the others would hide a later reply's events. A replay
+         * isn't the newest row. */
+        cJSON *seq = cJSON_GetObjectItem(line, "seq");
+        int64_t v = cJSON_IsNumber(seq) ? (int64_t)seq->valuedouble : 0;
+        if (v > 0 && v <= s_last_user_seq) {
+            return;
+        }
+        s_last_user_seq = v > s_last_user_seq ? v : s_last_user_seq;
+        const char *id = msg_id(cJSON_GetObjectItem(line, "payload"), line);
         if (s_turn.phase == P_WAIT_REPLY) {
-            s_turn.other_user = !is_user_id(msg_id(cJSON_GetObjectItem(line, "payload"), line));
+            strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
         }
         return;
     }

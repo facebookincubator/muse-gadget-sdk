@@ -82,7 +82,7 @@ static pending_t s_pending;
 static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
-static int64_t s_last_seq, s_last_row_seq, s_marks[4];
+static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
 static void *psram_alloc(size_t n) { return malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
@@ -813,12 +813,40 @@ static void user_row_leaves_the_reply_deltas() {
  * answer to it: streamed pieces name no request, so they aren't this turn's reply. */
 static void another_clients_reply_while_waiting() {
     begin();
-    s_last_seq = s_last_row_seq = 0;
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     numbered("message.user", "phone", "", 981, "content", "Sent from the app");
     numbered("delta.message_start", "r", "", 5, "text", "");
     numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
     numbered("delta.message_done", "r", "", 7, "text", "");
     numbered("message.assistant", "r", "phone", 980, "content", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+}
+/* Our own user row and the reply's start can come before the ack names our message: the reply is ours. */
+static void own_user_row_before_the_ack() {
+    begin();
+    s_turn.acked = false;
+    s_turn.user_ids[0][0] = s_turn.user_ids[1][0] = '\0';
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    strlcpy(s_turn.user_ids[0], "note", sizeof(s_turn.user_ids[0]));   /* the ack */
+    strlcpy(s_turn.user_ids[1], "parent", sizeof(s_turn.user_ids[1]));
+    s_turn.acked = true;
+    numbered("delta.text_append", "r", "", 7, "text", " now");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done && s_turn.msgs[0].len == 8);
+}
+/* A replay of our user row after another client's isn't the newest row: that client's answer stays its own. */
+static void replayed_own_row_after_another_clients() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
     assert(s_turn.nmsgs == 0);
 }
 /* A late reply's row keeps the number it took when it started, so a newer user row can come first. */
@@ -1716,6 +1744,8 @@ int main(int argc, char **argv) {
     case 96: user_row_leaves_the_reply_deltas(); break;
     case 97: late_row_after_a_newer_user_row(); break;
     case 98: another_clients_reply_while_waiting(); break;
+    case 99: own_user_row_before_the_ack(); break;
+    case 100: replayed_own_row_after_another_clients(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -1998,6 +2028,12 @@ int main(int argc, char **argv) {
 
     def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
         self.run_case(98)
+
+    def test_own_user_row_before_the_ack_keeps_the_reply(self):
+        self.run_case(99)
+
+    def test_a_replayed_own_row_doesnt_take_another_clients_reply(self):
+        self.run_case(100)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)

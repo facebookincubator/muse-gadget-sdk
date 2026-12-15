@@ -383,6 +383,27 @@ static void another_clients_reply(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* The same before the ACK: the reply waits for it, and the ACK says the row before it wasn't this note's. */
+static void another_clients_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
+/* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
+static void own_row_and_reply_before_the_ack(void) {
+    begin(); release();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(7,"delta.message_done","r","","");
+    note_ack();
+    assert_replied("Noon");
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -593,6 +614,8 @@ int main(int argc,char **argv) {
 #endif
     case 25: rows_and_live_events_numbered_apart(); break;
     case 26: another_clients_reply(); break;
+    case 27: another_clients_reply_before_the_ack(); break;
+    case 28: own_row_and_reply_before_the_ack(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -701,3 +724,9 @@ int main(int argc,char **argv) {
 
     def test_another_clients_reply_while_the_note_waits_is_not_its_reply(self):
         self.run_case(26)
+
+    def test_another_clients_reply_before_the_ack_is_not_its_reply(self):
+        self.run_case(27)
+
+    def test_own_row_and_reply_before_the_ack_are_its_reply(self):
+        self.run_case(28)
