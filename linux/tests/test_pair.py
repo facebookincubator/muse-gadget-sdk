@@ -241,17 +241,17 @@ class DBusException(Exception):
         return self.name
 
 
-class FakeBlueZ:
-    """The system bus, BlueZ and its adapters in one: setting Powered raises ``powered_error``."""
+class FakeAdapter:
+    """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE."""
 
-    def __init__(self, adapters, powered_error):
-        self.adapters, self.powered_error, self.powered = adapters, powered_error, False
+    def __init__(self, powered_error=None, powered=False, le=True):
+        self.powered_error, self.powered, self.le, self.alias = powered_error, powered, le, None
 
-    def get_object(self, service, path):
-        return self
-
-    def GetManagedObjects(self, dbus_interface):
-        return {path: {"org.bluez.Adapter1": {}} for path in self.adapters}
+    def interfaces(self):
+        ifaces = {"org.bluez.Adapter1": {"Powered": self.powered}, "org.bluez.GattManager1": {}}
+        if self.le:
+            ifaces["org.bluez.LEAdvertisingManager1"] = {}
+        return ifaces
 
     def Get(self, interface, key):
         return key
@@ -263,8 +263,32 @@ class FakeBlueZ:
             if self.powered_error:
                 raise self.powered_error
             self.powered = value
+        if key == "Alias" and value != "Alias":   # setup's name, not the one teardown puts back
+            self.alias = value
 
-    def __getattr__(self, name):  # signal receivers, (un)registering the GATT app and advertisement
+    def __getattr__(self, name):  # (un)registering the GATT app and advertisement
+        return lambda *args, **kwargs: None
+
+
+class FakeBlueZ:
+    """The system bus and BlueZ: ``adapters`` are paths whose adapters raise ``powered_error``, or a dict of
+    path to FakeAdapter."""
+
+    def __init__(self, adapters, powered_error):
+        self.adapters = adapters if isinstance(adapters, dict) else {
+            path: FakeAdapter(powered_error) for path in adapters}
+
+    @property
+    def powered(self):
+        return any(adapter.powered for adapter in self.adapters.values())
+
+    def get_object(self, service, path):
+        return self.adapters.get(path, self)
+
+    def GetManagedObjects(self, dbus_interface):
+        return {path: adapter.interfaces() for path, adapter in self.adapters.items()}
+
+    def __getattr__(self, name):  # signal receivers
         return lambda *args, **kwargs: None
 
 
@@ -341,6 +365,21 @@ def test_an_adapter_that_turns_on_opens_setup_whatever_other_radios_are_blocked(
     output = capsys.readouterr()
     assert output.out.startswith("Setup open for 1 minutes.")
     assert output.err.endswith("Setup window closed without pairing.\n")
+
+
+@pytest.mark.parametrize("first", [
+    FakeAdapter("org.bluez.Error.Blocked"),   # an onboard radio soft-blocked, a USB one working
+    FakeAdapter(le=False),                    # a radio that can't advertise LE
+    FakeAdapter(),                            # off, while the other is already on
+], ids=["first blocked", "first not LE", "second already on"])
+def test_setup_opens_on_an_adapter_that_can_serve_it(state, monkeypatch, capsys, first):
+    usable = FakeAdapter(powered=first.le and not first.powered_error)
+    code, bus = pair_over_bluez(state, monkeypatch, [("hci0", "bluetooth", 1 if first.powered_error else 0, 0)],
+                                adapters={"/org/bluez/hci0": first, "/org/bluez/hci1": usable})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert usable.powered and usable.alias and not first.alias
+    assert not first.powered
 
 
 def test_ctrl_c_while_bluetooth_starts_closes_setup_quietly(state, monkeypatch, capsys):

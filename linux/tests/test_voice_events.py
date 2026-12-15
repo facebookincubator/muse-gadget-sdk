@@ -1380,15 +1380,20 @@ def test_the_mic_reopens_one_settle_after_a_reply_finishes_playing(
     )
 
 
-def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
-    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8)
+@pytest.mark.parametrize("device, frames", [
+    ((0.04, 1, None), 8),
+    ((0.32, 8, 0.35), 2),   # its first pull 350 ms after the first write, past the estimate
+], ids=["fast", "late_starting"])
+def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch, device, frames):
+    period, pull, first_pull = device
+    output = DeviceOutput([1000.0], period, pull, capacity=8, room=8, first_pull=first_pull)
 
     async def scenario():
         call = device_call(monkeypatch, output)
         call.idle_timeout = 0.15
         call._started_mono = output.clock[0]  # as run() sets it
         call.ready.set()
-        call._queue_pcm(TONE * 8, "r1")  # an eight-frame tail, written at once
+        call._queue_pcm(TONE * frames, "r1")  # the reply's tail, written at once
         player = asyncio.create_task(call._play())
         try:
             await asyncio.wait_for(call._watchdog(), 20)
@@ -1398,6 +1403,67 @@ def test_a_short_idle_timeout_waits_for_queued_audio_to_play(monkeypatch):
             await asyncio.gather(player, return_exceptions=True)
 
     assert asyncio.run(scenario()) == ("idle_timeout", 0)  # it played out first
+
+
+def test_a_device_that_stops_pulling_still_lets_an_idle_call_end(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, dies_at=1)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call.idle_timeout = 0.15
+        call._started_mono = output.clock[0]
+        call.ready.set()
+        call._queue_pcm(TONE * 2, "r1")
+        player = asyncio.create_task(call._play())
+        try:
+            await asyncio.wait_for(call._watchdog(), 20)
+            return call.reason, output.queued, output.clock[0] - output.writes[-1]
+        finally:
+            player.cancel()
+            await asyncio.gather(player, return_exceptions=True)
+
+    reason, queued, waited = asyncio.run(scenario())
+    # Idle once it has taken nothing for as long as its room takes to play, plus a frame, and
+    # the idle timeout after that (the watchdog looks every 0.1 s).
+    assert reason == "idle_timeout" and queued == 2 * voice.FRAME_BYTES
+    assert waited <= 8 * voice.FRAME_SECONDS + voice.FRAME_SECONDS + 0.15 + 0.1 + 1e-6
+
+
+class StoppingDevice(DeviceOutput):
+    """Its stream stops after write number ``stops_at``: reading what it holds then raises."""
+
+    def __init__(self, *args, stops_at, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stops_at = stops_at
+
+    @property
+    def queued_bytes(self):
+        if len(self.writes) >= self.stops_at:
+            raise OSError("audio device stopped")
+        return self.queued
+
+
+@pytest.mark.parametrize("tail", [TONE, b"\0" * voice.FRAME_BYTES], ids=["while_playing", "at_call_end"])
+def test_a_device_that_stops_after_the_last_write_fails_the_call(monkeypatch, tail):
+    output = StoppingDevice([1000.0], 0.04, 1, capacity=8, room=8, first_pull=0.2, stops_at=2)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(tail * 2, "r1")
+        player = asyncio.create_task(call._play())
+        try:
+            while len(output.writes) < 2:
+                await asyncio.sleep(0)
+            if tail == TONE:   # playback watches the reply play out
+                await asyncio.wait_for(asyncio.shield(player), 20)
+            else:   # the remote ends, and the drain waits for the device to play it
+                await asyncio.wait_for(call._drain_playback(), 20)
+        finally:
+            player.cancel()
+            await asyncio.gather(player, return_exceptions=True)
+
+    with pytest.raises(OSError, match="audio device stopped"):
+        asyncio.run(scenario())
 
 
 class BrokenRoom(DeviceOutput):

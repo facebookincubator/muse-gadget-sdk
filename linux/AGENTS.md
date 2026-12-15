@@ -428,7 +428,8 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
-  When BlueZ has no adapter or can't turn it on (rfkill blocks it, say), it
+  It uses the first Bluetooth LE adapter that turns on, those already on
+  first. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
   raises `pair.BluetoothUnavailable` before `on_open`; the message says what to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
@@ -671,7 +672,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   before; `queued_bytes` raising (a stopped device) ends the call as a failed
   `write()` does. While a declared output still holds audible audio, the
   half-duplex mic gate stays shut and the end-of-call drain waits, and that
-  audio counts as activity for the idle timeout until it has played.
+  audio counts as activity for the idle timeout until it has played, unless
+  the output takes none of it for as long as its room takes to play plus a
+  frame (it has stalled).
 
 ## Say Muse, never Hatch
 

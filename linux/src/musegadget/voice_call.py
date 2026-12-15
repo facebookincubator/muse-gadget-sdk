@@ -300,6 +300,7 @@ class VoiceCall:
         self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
         self._audible_queued = 0  # audible bytes still queued in a declared output
         self._audible_seen = 0.0  # when _audible_queued was last observed
+        self._audible_moved = 0.0  # when it was written, or last went down: the output taking it
         self._quiet_since_audible = 0  # bytes written to it after its last audible write
         self._activity = time.monotonic()
         self._used = False
@@ -796,12 +797,8 @@ class VoiceCall:
             await asyncio.sleep(FRAME_SECONDS)
 
     def _output_holds(self) -> bool:
-        if self._output_room() is None:
-            return False
-        try:
-            return int(self._output.queued_bytes) > 0
-        except Exception:
-            return False
+        # queued_bytes raising (a stopped device) ends the call, as a failed write() does.
+        return self._output_room() is not None and int(self._output.queued_bytes) > 0
 
     async def barge_in(self) -> None:
         """Fence interrupted audio until a new caller turn; cancel agent work best-effort."""
@@ -838,6 +835,7 @@ class VoiceCall:
         self._audible_frames = 0
         self._audible_queued = 0
         self._audible_seen = 0.0
+        self._audible_moved = 0.0
         self._quiet_since_audible = 0
         self._received_audio = False
         self._playing_until = self._output_until = 0
@@ -877,10 +875,9 @@ class VoiceCall:
             or time.monotonic() < self._playing_until))
 
     def _read_queued(self) -> int:
-        try:
-            return max(0, int(self._output.queued_bytes))
-        except Exception:
-            return 0
+        # Read only from an output that declares its room: raising (a stopped device) ends the
+        # call, as a failed write() does.
+        return max(0, int(self._output.queued_bytes))
 
     def _observe_audible(self) -> None:
         if not self._audible_queued:
@@ -888,6 +885,8 @@ class VoiceCall:
         now = time.monotonic()
         audible = self._read_queued() - self._quiet_since_audible
         if audible > 0:
+            if audible < self._audible_queued:
+                self._audible_moved = now
             self._audible_queued = audible
             self._audible_seen = now
             return
@@ -896,6 +895,18 @@ class VoiceCall:
         self._playing_until = max(self._playing_until, finished + SETTLE_SECONDS)
         self._audible_queued = 0
         self._audible_seen = 0.0
+        self._audible_moved = 0.0
+
+    def _last_activity(self, now: float) -> float:
+        """When the call was last active, for the idle timeout: audible audio still queued in a
+        declared output counts until it has played, while the output keeps taking it. One that
+        takes none of it for as long as all it can hold takes to play, plus a frame (playback's
+        own stall rule), has stalled, and it stops counting."""
+        last = max(self._activity, self._playing_until - SETTLE_SECONDS)
+        room = self._output_room() if self._audible_queued else None
+        if room is not None:
+            last = max(last, min(now, self._audible_moved + room / (SAMPLE_RATE * 2) + FRAME_SECONDS))
+        return last
 
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
@@ -1035,7 +1046,7 @@ class VoiceCall:
                 self._playing_until = self._output_until + SETTLE_SECONDS
                 self._activity = now
                 self._quiet_since_audible = 0
-                self._audible_seen = now
+                self._audible_seen = self._audible_moved = now
                 if room is not None:
                     self._audible_queued = max(0, pending) if reported else self._read_queued()
                 else:
@@ -1062,10 +1073,8 @@ class VoiceCall:
                 return
             if not self.ready.is_set() and now >= self._ready_deadline:
                 raise asyncio.TimeoutError("voice readiness timed out")
-            # Audible audio still queued in the output counts as activity until it has played.
             if (self.ready.is_set() and not self._active_turns
-                    and now - max(self._activity, self._playing_until - SETTLE_SECONDS)
-                    >= self.idle_timeout):
+                    and now - self._last_activity(now) >= self.idle_timeout):
                 self.reason = "idle_timeout"
                 return
             if self._quiet_left is not None and self._quiet_left <= 0:
