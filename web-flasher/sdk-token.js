@@ -132,15 +132,16 @@ export async function sendSdkToken(
         const line = text.slice(0, nl).replace(/\r$/, "");
         text = text.slice(nl + 1);
         const m = line.match(/@sdk_token (ok|error \S+)/);
-        if (m) {
-          // The first reply decides: the gadget restarts after it, and anything later isn't its answer.
-          answer = m[1];
-          answerError = verdict(answer);
-          answered();
-          onAnswered(answerError);
-          if (stuck) onWriteTimeout(stuckAfterAnswer());
-          return;
-        }
+        // The first reply decides, but an ok read with it wins: a retry stored after a refused first command.
+        if (m && (!answer || m[1] === "ok")) answer = m[1];
+      }
+      if (answer) {
+        // The gadget restarts after it, and anything later isn't its answer.
+        answerError = verdict(answer);
+        answered();
+        onAnswered(answerError);
+        if (stuck) onWriteTimeout(stuckAfterAnswer());
+        return;
       }
     }
   })().catch((e) => {

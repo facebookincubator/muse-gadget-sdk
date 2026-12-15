@@ -553,6 +553,31 @@ test("the gadget's first reply stands: a later one doesn't overwrite it", async 
   }));
 });
 
+test("a refusal and an ok read together end stored: the retry was stored after a cut first command", async () => {
+  // The gadget, still booting when the first command came, refused what it caught of it, stored the retry and
+  // printed both replies at once.
+  const encode = (text) => new TextEncoder().encode(text);
+  let replies;
+  const p = {
+    writes: [], closes: 0,
+    readable: new ReadableStream({ start(c) { replies = c; } }),
+    writable: new WritableStream({
+      write(bytes) {
+        p.writes.push(new TextDecoder().decode(bytes));
+        if (p.writes.length === 2) setTimeout(() => replies.enqueue(encode("@sdk_token error invalid\n@sdk_token ok\n")), 10);
+      },
+    }),
+    async open() {},
+    async setSignals() {},
+    async close() { this.closes++; },
+  };
+  const answers = [];
+  await sendSdkToken(p, token, { retryMs: 100, timeoutMs: 5000, onAnswered: (e) => answers.push(e) });
+  assert.deepEqual(answers, [null]);
+  assert.equal(p.writes.length, 2);
+  assert.equal(p.closes, 1);
+});
+
 test("an answer that comes while a write stuck past the deadline is still out is told, then that the port is still stuck, with a refusal kept in view", async () => {
   await Promise.all([
     ["@sdk_token ok\n", ["token.writeTimeout", "stored", "token.storedStalled"], null],
