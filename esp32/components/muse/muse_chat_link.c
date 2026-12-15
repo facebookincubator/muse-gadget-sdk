@@ -407,10 +407,8 @@ static bool related(const row_t *row)
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
-        if (row->after[0] && !ours(row->after) && !elsewhere(row->after_chat)) {
-            muse_chat_reject(&s_rejected, row->msg);   /* after another message's row: maybe its answer, all of it */
-            return false;
-        }
+        /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
+        if (row->after[0] && !ours(row->after) && !elsewhere(row->after_chat)) return false;
         /* After overflow, parentless events must match a correlated delta. */
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
@@ -437,6 +435,7 @@ static void subscription_event(void)
 {
     bool full = !strcmp(s_row.event, "message.assistant");
     bool user = !strcmp(s_row.event, "message.user");
+    if (user && elsewhere(s_row.chat)) return;   /* another chat's row says nothing of ours, and isn't counted */
     uint64_t *last = user ? &s_last_user_seq : full ? &s_last_reply_seq : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
@@ -445,10 +444,8 @@ static void subscription_event(void)
     bool done = !strcmp(s_row.event, "delta.message_done");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (user) {
-        if (!elsewhere(s_row.chat)) {   /* another chat's row isn't the newest on ours */
-            strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
-            strlcpy(s_user_row_chat, s_row.chat, sizeof(s_user_row_chat));
-        }
+        strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
+        strlcpy(s_user_row_chat, s_row.chat, sizeof(s_user_row_chat));
     } else {
         /* A piece naming its own message names no request. A stream's pieces carry its start's request, and
          * one naming none is judged (against the ACK, when it comes) by the user row before its start. */

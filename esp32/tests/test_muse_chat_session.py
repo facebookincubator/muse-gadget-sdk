@@ -850,16 +850,39 @@ static void another_clients_start_before_the_ack() {
     numbered("delta.message_done", "r", "", 7, "text", "");
     assert(s_turn.nmsgs == 0);
 }
-/* A reply declined after another client's row stays declined, whatever user row comes next. */
-static void a_declined_reply_stays_declined() {
+/* A reply declined after another client's row is still ours when its finished row names our message. */
+static void a_declined_reply_named_ours_later() {
     begin();
     s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     numbered("message.user", "phone", "", 981, "content", "Sent from the app");
     numbered("delta.message_start", "r", "", 5, "text", "");
-    numbered("message.user", "note", "", 982, "content", "What time is it?");
-    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
-    numbered("delta.message_done", "r", "", 7, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* Every reply that started before the ack after another client's row goes at the ack, one with text too. */
+static void every_foreign_start_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "a", "", 5, "text", "");
+    numbered("delta.text_append", "a", "", 6, "text", "Phone answer");
+    numbered("delta.message_start", "b", "", 7, "text", "");
+    ack_note();
+    numbered("delta.text_append", "a", "", 8, "text", " more");
+    numbered("delta.text_append", "b", "", 9, "text", "Also the phone's");
     assert(s_turn.nmsgs == 0);
+}
+/* A side chat's row, numbered on past ours, doesn't hide our next row. */
+static void a_side_chats_newer_row_leaves_ours() {
+    unacked();
+    ack_note();
+    user_row_in("main", "phone", 981);
+    user_row_in("side", "s1", 2000);
+    user_row_in("main", "note", 982);
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
 /* A side chat's user row says nothing of ours: our reply naming no request after it is ours. */
 static void a_side_chats_row_leaves_our_reply() {
@@ -1793,7 +1816,9 @@ int main(int argc, char **argv) {
     case 99: own_user_row_before_the_ack(); break;
     case 100: replayed_own_row_after_another_clients(); break;
     case 101: another_clients_start_before_the_ack(); break;
-    case 102: a_declined_reply_stays_declined(); break;
+    case 102: a_declined_reply_named_ours_later(); break;
+    case 104: every_foreign_start_before_the_ack(); break;
+    case 105: a_side_chats_newer_row_leaves_ours(); break;
     case 103: a_side_chats_row_leaves_our_reply(); break;
     case 31: {
         muse_options_clear();
@@ -2087,8 +2112,14 @@ int main(int argc, char **argv) {
     def test_another_clients_answer_started_before_the_ack_is_not_the_reply(self):
         self.run_case(101)
 
-    def test_a_reply_declined_after_another_clients_row_stays_declined(self):
+    def test_a_declined_reply_named_ours_later_is_the_reply(self):
         self.run_case(102)
+
+    def test_every_foreign_start_before_the_ack_goes_at_the_ack(self):
+        self.run_case(104)
+
+    def test_a_side_chats_newer_row_leaves_ours(self):
+        self.run_case(105)
 
     def test_a_side_chats_user_row_leaves_our_reply(self):
         self.run_case(103)

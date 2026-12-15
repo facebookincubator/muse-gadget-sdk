@@ -424,16 +424,26 @@ static void pieces_naming_their_own_reply(void) {
     numbered(978,"message.assistant","r","note","Noon");
     assert_replied("Noon");
 }
-/* A reply declined after another client's row stays declined, whatever user row comes next. */
-static void a_declined_reply_stays_declined(void) {
+/* A reply declined after another client's row is still ours when its finished row names the note. */
+static void a_declined_reply_named_ours_later(void) {
     begin(); release(); note_ack();
     numbered(981,"message.user","phone","","Sent from the app");
     numbered(5,"delta.message_start","r","","");
-    numbered(982,"message.user","note","","What time is it?");
-    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(6,"delta.text_append","r","","Noon");
+    numbered(980,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
+/* A side chat's row, numbered on past ours, doesn't hide our next row. */
+static void a_side_chats_newer_row_leaves_ours(void) {
+    begin(); release();
+    ack("{\"result\":{\"message_id\":\"note\",\"reply_to_message_id\":\"parent\",\"session_id\":\"main\"}}");
+    raw("{\"type\":\"event\",\"seq\":981,\"event\":\"message.user\",\"payload\":{\"message_id\":\"phone\",\"session_id\":\"main\",\"text\":\"App\"}}\n");
+    raw("{\"type\":\"event\",\"seq\":2000,\"event\":\"message.user\",\"payload\":{\"message_id\":\"s1\",\"session_id\":\"side\",\"text\":\"Elsewhere\"}}\n");
+    raw("{\"type\":\"event\",\"seq\":982,\"event\":\"message.user\",\"payload\":{\"message_id\":\"note\",\"session_id\":\"main\",\"text\":\"Hi\"}}\n");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","","Noon");
     numbered(7,"delta.message_done","r","","");
-    pump();
-    assert(!s_turn.replied);
+    assert_replied("Noon");
 }
 /* A side chat's user row says nothing of ours: our reply naming no request after it is ours. */
 static void a_side_chats_row_leaves_our_reply(void) {
@@ -660,8 +670,9 @@ int main(int argc,char **argv) {
     case 28: own_row_and_reply_before_the_ack(); break;
     case 29: a_named_reply_after_another_clients_row(); break;
     case 30: pieces_naming_their_own_reply(); break;
-    case 31: a_declined_reply_stays_declined(); break;
+    case 31: a_declined_reply_named_ours_later(); break;
     case 32: a_side_chats_row_leaves_our_reply(); break;
+    case 33: a_side_chats_newer_row_leaves_ours(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -783,8 +794,11 @@ int main(int argc,char **argv) {
     def test_pieces_naming_their_own_reply_are_its_text(self):
         self.run_case(30)
 
-    def test_a_reply_declined_after_another_clients_row_stays_declined(self):
+    def test_a_declined_reply_named_ours_later_is_the_reply(self):
         self.run_case(31)
 
     def test_a_side_chats_user_row_leaves_our_reply(self):
         self.run_case(32)
+
+    def test_a_side_chats_newer_row_leaves_ours(self):
+        self.run_case(33)
