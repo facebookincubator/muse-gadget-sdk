@@ -1,0 +1,95 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: iOS Muse Gadget
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "ios/musegadget/**"
+      - "linux/tests/vectors/link_pairing_v5.json"
+      - "linux/tests/vectors/distrusted_roots.pem"
+      - "protocols/test-vectors/vm-select-v1.json"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/musegadget/**"
+      - "linux/tests/vectors/link_pairing_v5.json"
+      - "linux/tests/vectors/distrusted_roots.pem"
+      - "protocols/test-vectors/vm-select-v1.json"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: SwiftPM and iOS Simulator tests
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios/musegadget
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          xcrun swift --version
+
+      - name: Run MuseGadgetKit SwiftPM tests
+        run: xcrun swift test
+
+      - name: Select an available iPhone Simulator
+        id: simulator
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              version = (int(m.group(1)), int(m.group(2)))
+              for dev in devices:
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and "iPhone" in name:
+                      is_booted = 1 if dev.get("state") == "Booted" else 0
+                      candidates.append((is_booted, version, name, dev["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone Simulator found")
+          candidates.sort(reverse=True)
+          print(candidates[0][3])
+          ')
+          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "Selected simulator UDID: ${SIM_UDID}"
+
+      - name: Run Xcode unit tests on iPhone Simulator
+        run: |
+          xcodebuild test \
+            -project MuseGadget.xcodeproj \
+            -scheme MuseGadget \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
