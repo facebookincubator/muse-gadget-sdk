@@ -461,8 +461,9 @@ if (pacing) {
       },
       // The install takes the port: stop the read first, then install only if this Install click is
       // still the run's one pending click, on the same screen of a dialog that is still up. A read
-      // that won't stop means the install couldn't take the port either: close the dialog. A click
-      // dropped meanwhile (Back) leaves the dialog as the user left it.
+      // that won't stop means the install couldn't take the port either, and so does an unplug since
+      // the dialog connected: close the dialog. A click dropped meanwhile (Back) leaves the dialog as
+      // the user left it.
       beforeInstall: async (dialog) => {
         const s = installRun;
         if (!s) return !closingDialogs.has(dialog);
@@ -472,7 +473,7 @@ if (pacing) {
         const current = s.attempt === attempt;
         if (current) s.attempt = null;
         if (!current || installRun !== s) return false;
-        if (!stopped) {
+        if (!stopped || unplugsOf(s.port) !== s.unplugs) {
           if (!closingDialogs.has(dialog)) {
             closingDialogs.add(dialog);
             dialog._closeDialog?.();

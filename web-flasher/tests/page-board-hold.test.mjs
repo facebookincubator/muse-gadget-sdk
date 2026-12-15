@@ -1285,6 +1285,31 @@ test("a stuck port unplugged while an Install click waits on its read is free wh
   assert.equal(picked, port, "plugged back in, the port isn't kept out of use");
 });
 
+test("a gadget unplugged while an Install click waits on the version read closes the dialog instead of installing", async (t) => {
+  await idle();
+  const port = strictPort();
+  let held;
+  let dialog;
+  let confirming;
+  t.after(async () => {
+    await unstall(port, held);
+    await drive(port, Promise.allSettled([confirming, dialog?.closedByPage]));
+  });
+  let release;
+  ({ dialog, held, release } = await heldDialog(port));
+  dialog._state = "INSTALL";
+  confirming = dialog._confirmInstall();
+  await pause(300);
+  port.dispatchEvent(new Event("disconnect"));   // unplugged: the stuck write fails and the read ends
+  release();
+  await atMost(confirming, 4000);
+  assert.equal(await settledNow(confirming), true, "the click gave up");
+  assert.equal(dialog.installs, undefined, "nothing installs on the unplugged port");
+  assert.equal(dialog.closeCalls, 1, "the dialog closes");
+  await dialog.closedByPage;
+  await until(actionsOn, "the port actions come back", 6000);
+});
+
 test("an unplugged stuck port that comes back as the same object is never closed by its old quarantine", async (t) => {
   await idle();
   const port = strictPort();
