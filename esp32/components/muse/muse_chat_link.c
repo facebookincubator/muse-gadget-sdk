@@ -109,6 +109,9 @@ static unsigned s_pending_count;
  * count). */
 #define LINK_IDS 8
 static char s_queued[LINK_IDS][80], s_gone[LINK_IDS][80];
+/* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
+static char s_retract[LINK_IDS][80];
+static unsigned s_retract_count;
 
 static bool id_in(char (*ids)[80], const char *id)
 {
@@ -449,9 +452,25 @@ static void subscription_event(void)
     }
     if (!related(&s_row)) return;
     if (!s_row.text[0]) {
-        /* Nothing to show. An emptied row of a message whose final went to the voice task takes its place, waiting
-         * or not: the voice task takes back what it showed of it. */
+        /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
+         * still waiting, and the voice task takes back whatever it showed of it. */
         if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
+        for (unsigned i = 0; i < s_pending_count; i++) {
+            if (!strcmp(s_pending[i].msg, s_row.msg)) {
+                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+                s_pending_count--;
+                break;
+            }
+        }
+        for (unsigned i = 0; i < s_retract_count; i++) {
+            if (!strcmp(s_retract[i], s_row.msg)) return;
+        }
+        if (s_retract_count == LINK_IDS) {
+            memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
+            s_retract_count--;
+        }
+        strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        return;
     } else if (!user) {
         id_add(s_queued, s_row.msg);
     }
@@ -466,14 +485,12 @@ static void subscription_event(void)
             return;
         }
     }
-    /* Keep the two newest finals if the voice task has not drained the queue,
-     * but a shown reply's take-back before them: it can't come again.
+    /* Keep the two newest finals if the voice task has not drained the queue.
      * Before ACK they are provisional: unrelated traffic must not fail a turn
      * or grow memory without bound. Remember eviction for a useful timeout. */
     if (s_pending_count == 2) {
         if (!s_note_id[0]) s_early_evicted = true;
-        unsigned keep = s_pending[0].emptied && !s_pending[1].emptied ? 0 : 1;
-        s_pending[0] = s_pending[keep];
+        s_pending[0] = s_pending[1];
         s_pending_count--;
     }
     s_pending[s_pending_count++] = s_row;
@@ -544,6 +561,7 @@ static void rx_clear(rx_t *rx)
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
         memset(s_gone, 0, sizeof(s_gone));
+        s_retract_count = 0;
     }
 }
 
@@ -843,6 +861,14 @@ static void pump(void)
         return;
     }
     if (s_turn.phase == T_REPLY) {
+        /* Take-backs first: a final for the same message after one is its text again. */
+        static char retract_ids[LINK_IDS][80];   /* voice task only */
+        xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+        unsigned retracts = s_retract_count;
+        memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
+        s_retract_count = 0;
+        xSemaphoreGive(s_rx_lock);
+        for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             bool have = s_pending_count > 0;

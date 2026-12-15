@@ -505,6 +505,13 @@ static void take_back_kept_under_queue_pressure(void) {
     final("a","note",""); final("b","note","Second"); final("c","note","Third"); pump();
     assert(!strstr(s_turn.text,"Draft") && strstr(s_turn.text,"Third"));
 }
+/* Both shown replies emptied, then another final, all before the voice task looks: both are taken back. */
+static void two_take_backs_and_a_final_before_a_poll(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    final("a","note",""); final("b","note",""); final("c","note","Third"); pump();
+    assert(!strcmp(s_turn.text,"Third"));
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -538,6 +545,7 @@ int main(int argc,char **argv) {
     case 20: caption_lookup_after_a_take_back(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
+    case 23: two_take_backs_and_a_final_before_a_poll(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
@@ -637,3 +645,6 @@ int main(int argc,char **argv) {
 
     def test_a_take_back_is_kept_under_queue_pressure(self):
         self.run_case(22)
+
+    def test_two_take_backs_and_a_final_before_a_poll_take_both_back(self):
+        self.run_case(23)

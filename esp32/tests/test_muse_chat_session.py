@@ -1352,6 +1352,18 @@ static void caption_lookup_shows_nothing_once_taken_back() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* A message given text again by its row, then a stale live done of it (an empty transcript): the row's text stays. */
+static void stale_live_done_keeps_a_restored_message() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    row("delta.message_done", "reply", R"("transcript":"")");
+    assert(s_turn.msgs[0].len == 12 && !strcmp(s_turn.texts, "Final answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
 static void unreadable_transcript_entry_keeps_the_reply() {
     begin();
@@ -1530,6 +1542,7 @@ int main(int argc, char **argv) {
     case 90: message_given_text_again_while_paced(); break;
     case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
+    case 93: stale_live_done_keeps_a_restored_message(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -2045,6 +2058,9 @@ int main(int argc, char **argv) {
 
     def test_the_caption_lookup_shows_nothing_once_the_reply_is_taken_back(self):
         self.run_case(92)
+
+    def test_a_stale_live_done_keeps_a_restored_message(self):
+        self.run_case(93)
 
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88):

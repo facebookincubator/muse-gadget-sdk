@@ -2198,8 +2198,8 @@ static void message_done(int i, const char *final_text, bool row = false)
     msg_t &m = s_turn.msgs[i];
     bool emptied = final_text && !final_text[0];
     if (m.done) {
-        if (emptied) {
-            empty_done_message(i);
+        if (emptied && row) {
+            empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
         } else if (m.emptied && row && final_text && final_text[0]) {
             /* Given text again (rows are upserted by id): it finishes with it, as if it had come whole. */
             ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
