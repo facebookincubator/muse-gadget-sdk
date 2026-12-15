@@ -93,8 +93,8 @@ def bluetooth_block(adapter: str | None = None) -> str | None:
 
 
 def _le_adapters(bus: dbus.SystemBus) -> list[str]:
-    """BlueZ's adapters that can serve setup (GATT and LE advertising): those with an advertising slot free
-    (SupportedInstances, what BlueZ has left) first, and of those the ones already on first."""
+    """BlueZ's adapters that can serve setup (GATT and LE advertising), the ones already on first: those with
+    an advertising slot free (SupportedInstances, what BlueZ has left), or, when none has one, the others."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
     found = []
     for path, ifaces in objects.items():
@@ -102,7 +102,8 @@ def _le_adapters(bus: dbus.SystemBus) -> list[str]:
             slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances")
             full = slots is not None and int(slots) <= 0
             found.append((str(path), full, not bool(ifaces[ADAPTER_IFACE].get("Powered", False))))
-    return [path for path, *_ in sorted(found, key=lambda item: item[1:])]
+    free = [item for item in found if not item[1]]
+    return [path for path, _, _ in sorted(free or found, key=lambda item: item[2])]
 
 
 class Advertisement(dbus.service.Object):
@@ -278,20 +279,24 @@ class BleServer:
         adapters = _le_adapters(bus)
         if not adapters:
             raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
-        blocks = []
+        failed, blocks = [], []
         for path in adapters:
             adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, path), DBUS_PROP_IFACE)
-            saved = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
             try:
+                saved = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
                 adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
             except dbus.exceptions.DBusException as exc:
+                if exc.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownObject":   # unplugged since
+                    log.debug("%s is gone", path)
+                    continue
                 if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
                     raise
                 log.debug("BlueZ didn't power %s: %s", path, exc)
+                failed.append(path)
                 blocks.append(bluetooth_block(path))
                 continue
-            if blocks:
-                log.info("pairing on %s: %s didn't turn on", path, ", ".join(adapters[:len(blocks)]))
+            if failed:
+                log.info("pairing on %s: %s didn't turn on", path, ", ".join(failed))
             self._adapter_path, self._saved_adapter = path, saved
             return
         raise BluetoothUnavailable(next((block for block in blocks if block), None)
