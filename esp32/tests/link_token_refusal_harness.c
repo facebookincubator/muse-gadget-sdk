@@ -459,10 +459,11 @@ static bool passcode_forget(const char *why) { (void)why; s_passcode_forgets++; 
 // A setup keeps its own phone's bond (keep_phone); nothing else does.
 static int s_owner_forgets;
 static bool s_in_provision;   // on_provision runs (its VM check comes before the commit on a build that checks one)
+static bool s_kept_phone_bonds_fail;   // the bonds can't be erased keeping the setting-up phone's
 static bool forget_owner_live(bool keep_phone) {
     CHECK(!keep_phone || s_in_provision, "an unpair kept a phone");
     s_owner_forgets++;
-    return true;
+    return !(keep_phone && s_kept_phone_bonds_fail);
 }
 // And the owner's settings, apps, files and clips on every build (main/owner_data.c, its own test
 // test_owner_data.py): asked for before the pairing's erase, so a power cut between them still wipes them, and again
@@ -2376,6 +2377,8 @@ static void an_unreadable_marker_decides_nothing(void) {
                   && s_passcode_forgets == 0 && s_restarts == 0 && config_setup_held()
                   && config_credentials_withheld(), "an unreadable marker (%d, kind %d) was decided on", times, kind);
             CHECK(s_windows_opened == 0 && !logged("advertising"), "an unreadable marker opened a setup window");
+            CHECK(!logged("clearing") && !logged("could not be verified"),
+                  "a held boot (%d, kind %d) reported a clear of the setup it keeps", times, kind);
             CHECK(s_ble_starts == GADGET_PROOF, "a held boot's BLE: %d starts", s_ble_starts);
             // Held, whatever a later read says.
             CHECK(config_setup_state() == CONFIG_SETUP_UNKNOWN && !open_setup_window("test"), "held, then not");
@@ -2874,7 +2877,7 @@ static void deferred_unpair_boot(void) {
     s_ota_kept = 0;
     s_fetch_rc = s_refresh_rc = s_mint_rc = 0;
     s_fetch_vm_count = 1;
-    s_cut_after_tokens = s_owner_forget_fails = s_join_fails = s_wipe_unrecorded = false;
+    s_cut_after_tokens = s_owner_forget_fails = s_join_fails = s_wipe_unrecorded = s_kept_phone_bonds_fail = false;
     s_nvs_fail_key = NULL;
     s_auth_oks = s_setup_restarts = 0;
     s_auth_ok_committed = false;
@@ -2952,6 +2955,12 @@ static void a_setup_finishes_a_deferred_unpair(void) {
     provision(NULL);
     s_nvs_fail_key = NULL;
     expect_owner_unpaired_by_failed_setup("storage failure after a deferred unpair");
+    // The last owner's phones' bonds not erased: it fails too, never committed with their phones still bonded.
+    deferred_unpair_boot();
+    s_kept_phone_bonds_fail = true;
+    provision(NULL);
+    s_kept_phone_bonds_fail = false;
+    expect_owner_unpaired_by_failed_setup("the last owner's bonds not erased after a deferred unpair");
 #if !PAIR_THEN_RESTART
     // Its VM check failing (no VM it can use, a captive portal).
     deferred_unpair_boot();
