@@ -22,6 +22,7 @@
 // here first: never Wi-Fi, pairing or token commands (the SDK token goes
 // through sdk-token.js).
 
+import { SECRET_KEY_PATTERN } from "./flasher-core.js";
 import { LocalizedError, hasString, t } from "./i18n.js";
 
 // `code` says what went wrong; the message is "error.<code>" in i18n.js.
@@ -95,9 +96,11 @@ const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).le
 // "status.<path>" in i18n.js. The "hatch" key is the firmware's
 // compatibility name for the Muse connection.
 
-// A key named for a secret, at any depth: the Muse token ("hatch.token") and
-// any other a gadget reports. Its value, nested ones included, is never shown.
-const SECRET_KEY = /token|secret|passw|passphrase|passcode|psk|credential|api_?key|private_?key/i;
+// A key named for a secret, at any depth, by the rule the log's masking uses
+// (redact.py's SECRET_KEY_PATTERN, the whole key): the Muse token
+// ("hatch.token") and any other a gadget reports, such as a device_key. Its
+// value, nested ones included, is never shown; token_type and key stay.
+const SECRET_KEY = new RegExp(`^(?:${SECRET_KEY_PATTERN})$`, "i");
 const SECRET = Symbol("secret");   // a masked value: no keys of its own, so one row
 
 function maskSecrets(value, depth = 0) {

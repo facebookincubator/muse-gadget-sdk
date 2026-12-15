@@ -346,18 +346,23 @@ test("any key named for a secret, at any depth, shows only whether one is set", 
     sdk_token: secret,
     device: {
       wifi: { ssid: "HomeNet", password: secret },
-      extras: [{ name: "a", apiKey: secret }, { name: "b", client_secret: { value: secret } }],
-      credentials: { user: "x", pin: secret },
+      extras: [{ name: "a", api_key: secret }, { name: "b", client_secret: { value: secret } }],
+      device_key: secret,
+      token_type: "device", key: "volume", key_id: "k1",
       access_token: "",
     },
   });
   assert.ok(!JSON.stringify(rows).includes(secret), JSON.stringify(rows));
   const shown = Object.fromEntries(rows);
-  for (const path of ["sdk_token", "device.wifi.password", "device.extras[0].apiKey",
-    "device.extras[1].client_secret", "device.credentials"]) {
+  for (const path of ["sdk_token", "device.wifi.password", "device.extras[0].api_key",
+    "device.extras[1].client_secret", "device.device_key"]) {
     assert.equal(shown[path], "Yes", path);
   }
   assert.equal(shown["device.access_token"], "No");
+  // Names that aren't secrets, by the log's rule, stay readable.
+  assert.equal(shown["device.token_type"], "device");
+  assert.equal(shown["device.key"], "volume");
+  assert.equal(shown["device.key_id"], "k1");
   assert.equal(shown["Wi-Fi network"], "HomeNet");
   assert.equal(shown["device.extras[0].name"], "a");
   // A gadget's own "__proto__" key is still a row of its own.
