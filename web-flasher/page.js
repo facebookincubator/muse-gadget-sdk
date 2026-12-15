@@ -262,14 +262,29 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
   log.add("token", `sending the SDK token (${fingerprint(value)})`);
   tokenSending = true;
   renderSettings();
+  const failed = (e) => showStatus(statusEl, says.failed?.(e) ?? e, "error");
+  let stored = false;
+  const storedIt = () => {
+    if (!stored) {
+      stored = true;
+      memory.sent(value);
+      log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
+      showRemember();
+    }
+    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+  };
+  let retries = 0;
   try {
     await sendSdkToken(port, value, {
-      onWriteTimeout: (error) => showStatus(statusEl, error, "error"),
+      // Said at once; the port controls stay off until the send ends.
+      onAnswered: (error) => (error ? failed(error) : storedIt()),
+      onWriteTimeout: (error) => (stored ? showStatus(statusEl, error, "error") : failed(error)),
+      onReadError: failed,
+      onReadRetry: (e) => {
+        if (++retries <= 3) log.add("token", `read error, reading on: ${e?.name}${e?.message ? ` (${e.message})` : ""}`);
+      },
     });
-    memory.sent(value);
-    log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
-    showRemember();
-    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+    storedIt();
   } catch (e) {
     log.add("token", `failed: ${e.message}`);
     const shown = hintOtherPort && e?.i18n?.key === "token.noAnswer"
@@ -277,6 +292,8 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
       : e;
     showStatus(statusEl, says.failed?.(e) ?? shown, "error");
   } finally {
+    const more = retries - 3;
+    if (more > 0) log.add("token", `${more} more read error${more === 1 ? "" : "s"}, read on the same way`);
     tokenSending = false;
     renderSettings();
   }
