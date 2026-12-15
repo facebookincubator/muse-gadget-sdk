@@ -1622,10 +1622,12 @@ def test_a_quiet_tail_on_a_stopped_speaker_fails_the_drain_before_an_idle_timeou
         player.cancel()
         await asyncio.gather(player, return_exceptions=True)
         output.stopped = OSError("audio device stopped")
+        call._activity = output.clock[0]   # the call was active just now
+        drain = asyncio.create_task(call._drain_playback())   # the remote ends
         watchdog = asyncio.create_task(call._watchdog())
         try:
             with pytest.raises(OSError, match="audio device stopped"):
-                await asyncio.wait_for(call._drain_playback(), 20)   # the remote ends
+                await asyncio.wait_for(drain, 20)
             return watchdog.done()
         finally:
             watchdog.cancel()
