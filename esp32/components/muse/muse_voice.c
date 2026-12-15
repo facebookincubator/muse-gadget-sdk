@@ -2809,7 +2809,8 @@ static void voice_task(void *arg)
             if (ev.type == MUSE_PTT_CALL) {
                 /* A hands-free call asked for outright (muse_input.h): the mic open for the whole call, whatever
                  * the board's gestures (push-to-talk calls included). */
-                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown)) {
+                /* Not during a phone's call (or just after it): that call owns the mic. */
+                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown) && !call_on()) {
                     s_press_input_epoch = ev.epoch;
                     s_press_mark = 0;
                     note_press(&ev);
