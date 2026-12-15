@@ -592,9 +592,9 @@ void muse_settings_set_brightness_min(int pct)
 {
     s_brightness_min = clampi(pct, 1, 100);
 }
-#endif
 
-int muse_settings_brightness_min(void) { return BRIGHTNESS_MIN; }
+int muse_settings_brightness_min(void) { return s_brightness_min; }
+#endif
 
 void muse_settings_set_brightness(int pct)
 {

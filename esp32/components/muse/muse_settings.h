@@ -183,10 +183,14 @@ bool muse_settings_volume_is_ram(void);
 int muse_settings_saved_speaker_volume(void);
 void muse_settings_set_mic_gain(int db);
 void muse_settings_set_brightness(int pct);
-/* The lowest brightness a person can choose: 10, or what the device set with CONFIG_MUSE_BRIGHTNESS_FLOOR. */
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* The lowest brightness a person can choose: what the device set (1..100, before muse_settings_init()), else 10. */
 int muse_settings_brightness_min(void);
-/* CONFIG_MUSE_BRIGHTNESS_FLOOR: sets it (1..100), before muse_settings_init(). */
 void muse_settings_set_brightness_min(int pct);
+#else
+/* The lowest brightness a person can choose (CONFIG_MUSE_BRIGHTNESS_FLOOR lets the device set its own). */
+static inline int muse_settings_brightness_min(void) { return 10; }
+#endif
 void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
 muse_talk_mode_t muse_settings_talk_mode(void);
