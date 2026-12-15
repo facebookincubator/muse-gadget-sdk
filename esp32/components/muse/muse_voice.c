@@ -594,8 +594,8 @@ static muse_input_event_t s_call_req;
 static bool s_call_kept;
 static bool keep_call(const muse_input_event_t *ev)
 {
-    if (ev->type != MUSE_PTT_CALL) {
-        return false;
+    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch()) {
+        return false;   /* (a stale one is dropped as before) */
     }
     s_call_req = *ev;
     s_call_kept = true;
@@ -1213,14 +1213,14 @@ static bool hatch_reply(bool *delivered, const char *opening)
             return true;
         }
 #if CONFIG_MUSE_REALTIME_VOICE
-        if (s_call_kept) {   /* a call asked for: the reply stops for it, and no note follows */
+        if (s_call_kept) {   /* a call asked for: the reply stops for it, as for a press (the voice loop starts it) */
             ESP_LOGI(TAG, "reply interrupted by a call");
             atomic_store(&s_reply_waiting, false);
             muse_hatch_turn_cancel();
             muse_state_set_progress(0);
             muse_state_set_level(0);
             muse_wakeword_set_playback(false);
-            return false;
+            return true;
         }
 #endif
         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
@@ -2786,6 +2786,9 @@ static void voice_task(void *arg)
                 atomic_store(&s_wifi_turn, true);
                 AT("sending a saved note");
                 pending_down = send_held(asleep);
+#if CONFIG_MUSE_REALTIME_VOICE
+                pending_down = pending_down && !s_call_kept;   /* stopped for a call asked for: no press waits */
+#endif
                 pre_reset();
                 if (!pending_down && !asleep && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     muse_state_make_happy();
@@ -2867,6 +2870,9 @@ static void voice_task(void *arg)
                 atomic_store(&s_wifi_turn, true);
                 AT("a late reply");
                 pending_down = hatch_reply(&delivered, "Muse has an answer");   /* a late reply: no note to send */
+#if CONFIG_MUSE_REALTIME_VOICE
+                pending_down = pending_down && !s_call_kept;   /* stopped for a call asked for: no press waits */
+#endif
                 pre_reset();
                 if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
                     muse_state_make_happy();
@@ -3131,6 +3137,9 @@ static void voice_task(void *arg)
         }
         AT("note's reply (Wi-Fi)");
         pending_down = finish_note();
+#if CONFIG_MUSE_REALTIME_VOICE
+        pending_down = pending_down && !s_call_kept;   /* stopped for a call asked for: no press waits */
+#endif
         pre_reset();
         if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
             muse_state_make_happy();
