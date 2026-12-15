@@ -5155,6 +5155,9 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
 {
     *pcm_out = nullptr;
     *truncated = false;
+    if (len >= 128 && !memcmp(mp3_start + len - 128, "TAG", 3)) {
+        len -= 128;   /* an ID3v1 tag at the end: not audio, and it hides the last frame's end */
+    }
     mp3dec_t *dec = (mp3dec_t *)psram_alloc(sizeof(mp3dec_t));
     int16_t *pcm = (int16_t *)psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
     /* One frame resampled: never more than a stereo frame's count, and resample()'s 2. */

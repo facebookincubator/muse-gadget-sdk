@@ -460,9 +460,6 @@ cJSON *sound_play_command(cJSON *params, const char *request_id,
     if (muse_voice_clip_muted()) {
         return error_result("muted", MSG_MUTED);
     }
-    if (muse_voice_clip_pending()) {
-        return error_result("busy", MSG_BUSY);   /* before its download, which would hold a second sound's PSRAM */
-    }
     uint32_t session = noise_ctrl_session_live();
     if (!session) {
         return error_result("session_changed", MSG_STALE);
@@ -470,6 +467,12 @@ cJSON *sound_play_command(cJSON *params, const char *request_id,
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_busy, &idle, true)) {
         return error_result("busy", "a sound is still downloading: try again in a moment");
+    }
+    /* Under the reservation: a download that queues its sound and frees the worker can't slip in between, and
+     * none starts while a sound waits or plays (its download would hold a second sound's PSRAM). */
+    if (muse_voice_clip_pending()) {
+        atomic_store(&s_busy, false);
+        return error_result("busy", MSG_BUSY);
     }
     /* Its stack in PSRAM: the task writes no flash, and internal RAM is the Noise session's. */
     if (!s_worker && xTaskCreateWithCaps(worker, "sound_play", SOUND_TASK_STACK, NULL, 4, &s_worker,

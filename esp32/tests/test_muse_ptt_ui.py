@@ -230,6 +230,12 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, board=1, realtime=0, ble=1)
 
+    def test_a_talk_press_during_the_reply_that_stopped_a_clip_stops_it_for_good(self):
+        # A late reply from Muse stops the clip; a tap of the talk key while it plays: the clip never goes on (241).
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 241, board=1, realtime=realtime)
+
     def test_a_sound_play_clip_waits_out_a_long_reply(self):
         # A client's reply the clock jumps 31 s inside (233, BLE build): a clip queued behind it plays whole
         # after it, and one stopped for it goes on from its fourth chunk, as one queued during a 35 s reply

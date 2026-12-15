@@ -401,8 +401,21 @@ static volatile bool s_clip_playing;
 #define CLIP_FOR_CLIENT_REPLY "client reply"
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
+/* A talk press stops a sound for good: one waiting to go on after a reply too, not only one playing. */
+static void clip_drop_for_press(void)
+{
+    taskENTER_CRITICAL(&s_clip_mux);
+    int16_t *clip = s_clip;
+    s_clip = NULL;
+    taskEXIT_CRITICAL(&s_clip_mux);
+    if (clip) {
+        ESP_LOGI(TAG, "sound.play: dropped for a talk press");
+    }
+    free(clip);
+}
 #else
 #define clip_queued() false
+#define clip_drop_for_press() ((void)0)
 #endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
@@ -731,6 +744,7 @@ static bool got_event(muse_ptt_t type)
                 s_press_mark = ev.mark;
                 note_press(&ev);
                 note_press_synthetic(&ev);
+                clip_drop_for_press();
             }
             return true;
         }
@@ -3206,6 +3220,7 @@ static void voice_task(void *arg)
             synthetic = ev_synthetic(&ev);
         }
         s_barge_owed = true;   /* this press is being decided: its touch-down's pause is ours to end */
+        clip_drop_for_press();
         bool ptt = muse_voice_ptt_enabled();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         /* The voice transport, picked at the press: the BLE client, the

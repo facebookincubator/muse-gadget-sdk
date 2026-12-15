@@ -472,8 +472,14 @@ bool muse_voice_clip_muted(void) {
     return !g_speaker_on || g_volume <= 0 || g_quiet;
 }
 
+static void (*g_after_pending_check)(void);   // runs once, just after a look at the clip slot
+
 bool muse_voice_clip_pending(void) {
-    return g_clip || g_clip_playing;
+    bool pending = g_clip || g_clip_playing;
+    void (*after)(void) = g_after_pending_check;
+    g_after_pending_check = NULL;
+    if (after) after();
+    return pending;
 }
 
 unsigned muse_voice_owner(void) {
@@ -831,6 +837,30 @@ static void test_one_download_at_a_time(void) {
     expect_played(play("c.mp3"), 100, false);   // free again
 }
 
+static void finish_the_held_download(void) {
+    g_hold_task = false;
+    run_worker();   // its sound queued, the worker free again
+}
+
+static void test_a_download_finishing_as_a_request_looks_starts_no_second(void) {
+    // The first download queues its sound and frees the worker just after the second request looked at the
+    // clip slot: the second still downloads nothing while that sound waits.
+    reset(100);
+    g_hold_task = true;
+    cJSON *first = command(params_with_path("a.mp3"));
+    CHECK(is_async(first), "the first starts");
+    cJSON_Delete(first);
+    g_after_pending_check = finish_the_held_download;
+    cJSON *second = command(params_with_path("b.mp3"));
+    CHECK(!is_async(second), "a second download starts while the first sound waits");
+    cJSON_Delete(second);
+    if (g_after_pending_check) {   // looked at the slot only under its reservation, which the first still held
+        g_after_pending_check = NULL;
+        finish_the_held_download();
+    }
+    CHECK(g_jobs == 1 && g_clip, "%u downloads", g_jobs);
+}
+
 static void test_muted_or_no_speaker_is_refused_up_front(void) {
     for (int i = 0; i < 4; i++) {
         reset(100);
@@ -1124,6 +1154,7 @@ int main(void) {
     test_an_empty_file_or_not_an_mp3();
     test_paths_are_checked_before_anything_starts();
     test_one_download_at_a_time();
+    test_a_download_finishing_as_a_request_looks_starts_no_second();
     test_muted_or_no_speaker_is_refused_up_front();
     test_refused_up_front_while_a_sound_waits_or_plays();
     test_no_memory_for_the_answer_starts_nothing();

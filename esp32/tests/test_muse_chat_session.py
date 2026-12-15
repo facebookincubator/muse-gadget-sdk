@@ -3437,6 +3437,14 @@ int main(int argc, char **argv) {
     size_t got = mp3_decode_buf(mp3, len, n, &pcm, &cut);
     assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
     free(pcm);
+    /* An ID3v1 tag after the last frame (128 bytes from "TAG"): the same sound as without it, not a frame short. */
+    static uint8_t with_id3v1[sizeof(mp3) + 128];
+    memcpy(with_id3v1, mp3, len);
+    memset(with_id3v1 + len, ' ', 128);
+    memcpy(with_id3v1 + len, "TAGA title", 10);
+    got = mp3_decode_buf(with_id3v1, len + 128, big, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
     /* One sample short, and a cap inside a frame: what fits, cut. */
     const size_t caps[] = {n - 1, n / 2 + 7, 1};
     for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
@@ -3615,6 +3623,7 @@ int main(int argc, char **argv) {
             at += 4 + 10 + 9 + 2
 
     def test_cut_only_when_samples_are_left_out_8khz_refused_and_each_search_bounded(self):
+        # Also: test_reply.mp3 with an ID3v1 tag appended decodes to the same samples as without it.
         result = subprocess.run([str(self.binary), str(ROOT / 'components/muse/test_reply.mp3'),
                                  str(self.files / '8khz.mp3'), str(self.files / 'headers.mp3'),
                                  str(self.files / 'headers8k.mp3')],

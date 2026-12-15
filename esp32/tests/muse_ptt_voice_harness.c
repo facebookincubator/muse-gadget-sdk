@@ -331,8 +331,10 @@ static bool reply_waiting;
 static int order_seq, incoming_seq = -1;
 static int64_t reply_turn_us;   /* how long the reply's turn takes */
 bool muse_hatch_reply_waiting(void) { return reply_waiting; }
+static bool tap_in_reply;   /* the talk key is tapped while the reply plays (241) */
 bool muse_hatch_incoming(void) {
     if (reply_waiting) { reply_waiting = false; incoming_seq = ++order_seq; clock_us += reply_turn_us; }
+    if (tap_in_reply && incoming_seq) { tap_in_reply = false; push(MUSE_PTT_DOWN); push(MUSE_PTT_UP); }
     return (scenario==87 || scenario==88 || scenario==90 || scenario==52) && !late_replies++;
 }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
@@ -910,6 +912,12 @@ static void muse_reply_at_third_write(void) {
     if(writes==3) reply_waiting=true;
     if(writes==4) resume_seq=++order_seq;
 }
+/* 241: the clip's writes counted apart from the rest (the tap's own sounds); Muse's reply at its third. */
+static int clip_writes;
+static void count_clip_writes(void) {
+    if(!s_clip_playing) return;
+    if(++clip_writes==3) reply_waiting=true;
+}
 /* What stops a clip in scenarios 290-293, 295, 297 and 240, at its third chunk. */
 static void stop_clip_at_third_write(void) {
     if(writes!=3) return;
@@ -1094,7 +1102,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if((scenario>=230 && scenario<=240) || (scenario>=288 && scenario<=297)) {
+    if((scenario>=230 && scenario<=241) || (scenario>=288 && scenario<=297)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1310,6 +1318,17 @@ int main(int argc,char **argv) {
             assert(incoming_seq>0 && resume_seq>incoming_seq);
             assert(writes==11 && write_ends==1 && write_drops==1 && !clip_queued());
             assert(write_first[3]==pcm_at(3*MUSE_AUDIO_CHUNK) && write_first[3]!=write_first[0]);
+        } else if(scenario==241) {
+            /* Muse's late reply stops the clip at its third chunk, and the talk key is tapped while the reply
+             * plays: the clip doesn't go on after the user's turn, nor ever. */
+            on_write=count_clip_writes;
+            tap_in_reply=true;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            terminate_task=true; terminate_after=frame+60;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(incoming_seq>0 && !tap_in_reply);
+            assert(clip_writes==3 && !clip_queued() && !muse_voice_clip_pending());
         } else if(scenario==239) {
             /* A client's reply starting during a clip: held for it, never refused; the clip stops before its next
              * chunk and the reply plays at the release. */
