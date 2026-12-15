@@ -353,7 +353,7 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
-             'caption_not_utf8', 'hang_up_while_connecting']
+             'caption_not_utf8', 'hang_up_while_connecting', 'cleanup_account_changed']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -613,6 +613,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_cleanup_expires(self):
         self.run_case('cleanup_expires')
+
+    def test_an_account_change_sends_the_last_calls_end_call_nowhere(self):
+        self.run_case('cleanup_account_changed')
 
     def test_start_during_background_try_waits_for_that_try_only(self):
         self.run_case('cleanup_gate_inflight')

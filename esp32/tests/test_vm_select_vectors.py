@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The VM a device without a device key connects to, and the id its session
-names, against the cases the Linux client checks too
+"""The VM a device without a device key connects to, the one a session asking
+for a VM by id takes (Muse's voice and chat), and the id its session names,
+against the cases the Linux client checks too
 (protocols/test-vectors/vm-select-v1.json): main/vm_connect.h compiled on the
 host."""
 
@@ -59,6 +60,12 @@ class VmSelectVectorsTest(unittest.TestCase):
             body.append(f"""    {{  /* {case['name']} */
         vm_info_t v[] = {{{vms}}};
         const vm_info_t *got = vm_select_unbound(v, {len(case['vms'])}, NULL, {_c(case['preferred'])});
+        /* A session asking for that VM by id (Muse's voice and chat) takes the same one. */
+        const vm_info_t *asked = vm_select_asked(v, {len(case['vms'])}, {_c(case['preferred'])}, NULL, NULL);
+        if (asked != got) {{
+            fprintf(stderr, "case {n}: control chose %s, a session asking for it %s\\n", got->vm_name, asked->vm_name);
+            return 1;
+        }}
         char id[64] = "";
         const char *token = NULL;
         bool ok = vm_connect_params(got, id, sizeof(id), &token);

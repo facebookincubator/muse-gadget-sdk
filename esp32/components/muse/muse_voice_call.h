@@ -65,6 +65,9 @@ typedef enum {
 bool muse_voice_call_ready(void);
 /* Starts a call (a new one each time); MUSE_VOICE_CALL_EV_ENDED always follows. */
 void muse_voice_call_start(void);
+/* Another account, server or VM (muse_account_forget(), any task): an end-call kept for the next connection belongs
+ * to the last one and goes unsent; one re-saving the same settings changes nothing here. */
+void muse_voice_call_account_changed(void);
 /* Starts a push-to-talk call, held (the press that starts it is the first
  * hold). Held audio is buffered while the call connects, so the first words
  * aren't lost; MUSE_VOICE_CALL_EV_ENDED always follows. */
