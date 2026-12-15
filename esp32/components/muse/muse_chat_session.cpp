@@ -678,6 +678,13 @@ static void query_escape(const char *in, char *out, size_t cap)
     out[o] = '\0';
 }
 
+/* Declared as max_body_chunk on the upgrade: a server frame's BodyChunk data
+ * stays under this, so the frame fits rx, tf and sr (each SCRATCH). */
+static constexpr size_t MAX_BODY_CHUNK = ClientSession::MaxInboundBodyChunk(SCRATCH);
+static_assert(MAX_BODY_CHUNK >= ClientSession::kMinDeclaredBodyChunk &&
+                  MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize <= SCRATCH,
+              "a frame at max_body_chunk must fit the receive buffers");
+
 /* Returns the HTTP status of the upgrade (101 on success), or 0. */
 static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
 {
@@ -702,7 +709,7 @@ static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
         return 0;
     }
     int len = snprintf(req, cap,
-                       "GET " NOISE_PATH "?vm_id=%s%s HTTP/1.1\r\n"
+                       "GET " NOISE_PATH "?vm_id=%s%s&max_body_chunk=%u HTTP/1.1\r\n"
                        "Host: %s\r\n"
                        "Authorization: Bearer %s\r\n"
                        "Upgrade: websocket\r\n"
@@ -710,7 +717,7 @@ static int ws_upgrade(esp_tls_t *tls, const char *vm_id, const char *token)
                        "Sec-WebSocket-Version: 13\r\n"
                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
                        "\r\n",
-                       id, app, s_host, token);
+                       id, app, static_cast<unsigned>(MAX_BODY_CHUNK), s_host, token);
     bool sent = write_all(tls, req, len);
     free(req);
     if (!sent) {

@@ -244,6 +244,23 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #define INBOUND_IN_PLACE 0
 #endif
 
+// The most BodyChunk data one inbound frame may carry here, declared as
+// max_body_chunk on the /v1/noise upgrade: the server splits larger Gadget API
+// body writes into chunks this size (not Link's control and tunnel streams,
+// whose chunks keep their framing), and fails a Link invoke too large for one
+// rather than send it (a frame over SVC_FRAME_SCRATCH or WS_RX_BUF_SIZE ends
+// the session). Daemon replies aren't split: a large one still ends the
+// session (NOISE_CTRL_REQ_TOO_LARGE).
+static constexpr size_t MAX_BODY_CHUNK = ClientSession::MaxInboundBodyChunk(
+    SVC_FRAME_SCRATCH < WS_RX_BUF_SIZE ? SVC_FRAME_SCRATCH : WS_RX_BUF_SIZE);
+static_assert(MAX_BODY_CHUNK >= ClientSession::kMinDeclaredBodyChunk,
+              "receive buffers too small for the least max_body_chunk a server takes");
+static_assert(MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize
+                  <= SVC_FRAME_SCRATCH &&
+              MAX_BODY_CHUNK + ClientSession::kInboundBodyChunkFraming + Transport::kTagSize
+                  <= WS_RX_BUF_SIZE,
+              "a frame at max_body_chunk must fit the receive buffers");
+
 // A device-key msg2 arrives whole in the WebSocket buffer. One from a VM that
 // must attest carries its evidence (up to NOISE_DEVICE_KEY_MSG2_PAYLOAD_MAX), so
 // only a build with a verifier and a buffer that holds the largest one can
@@ -881,7 +898,7 @@ static noise_upgrade_result_t ws_upgrade(esp_tls_t *tls) {
     }
     int req_len = noise_upgrade_build_request(
         NOISE_PATH, s_vm_id, s_noise_host,
-        s_auth_token ? s_auth_token : "", req, req_cap);
+        s_auth_token ? s_auth_token : "", static_cast<unsigned>(MAX_BODY_CHUNK), req, req_cap);
 
     if (req_len <= 0) {
         ESP_LOGE(TAG, "upgrade request rejected before send");
