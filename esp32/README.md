@@ -352,6 +352,9 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
 | [Seeed Wio Tracker L2 (IPS, experimental)](devices/seeed-wio-tracker-l2.md) | Touch UI, U/B push-to-talk, ES8311 speaker and ES7243E mic (hardware verification pending) | `tools/muse/board.sh build l2` |
 | [Seeed XIAO ESP32-S3 1.47 Touch Display](devices/seeed-xiao-s3-147.md) | UI, USR1 push-to-talk, touch, settings, images; PDM mic, no speaker | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED Display, 2.05" module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED Display, 1.75" round module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED Display, 2.16" square module (experimental) | UI, ENTER push-to-talk, touch, settings, images | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack CoreS3 Lite | UI, touch, PWR push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack Stack-Chan | UI, touch, PWR push-to-talk, settings, images, pan/tilt head and base LEDs | `tools/muse/board.sh build stackchan`, see [setup](devices/m5stack-stackchan.md) |
@@ -710,9 +713,12 @@ their upstream licenses:
   the ST77916 panel initialization table from 78/xiaozhi-esp32, is MIT, as its
   retained upstream notice says.
 - [`main/epd_ssd1677.c`](main/epd_ssd1677.c), the reTerminal Sticky SSD1677
-  driver based on the Seeed-reTerminal-E10xx-Firmware refresh sequence (the
-  Sticky's Link status profile), is MIT and retains the source's copyright and
-  license notice.
+  and SSD2677 driver based on the Seeed-reTerminal-E10xx-Firmware refresh
+  sequences (the Sticky's Link status profile), is MIT and retains the source's
+  copyright and license notice.
+- [`components/muse/eink/freeink_idf_shim/SPI.h`](components/muse/eink/freeink_idf_shim/SPI.h),
+  FreeInk's ESP-IDF `SPI.h` with two accessors added, is MIT and retains
+  FreeInk's notice.
 - [`main/uc8179_gray4_lut.h`](main/uc8179_gray4_lut.h) adapts the Seeed_GFX2
   UC8179 four-gray waveforms and retains the MIT license and copyright notice.
 - [`main/epd_it8951.c`](main/epd_it8951.c), the reTerminal E1003 IT8951

@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Free-Ink/freeink-sdk
-          ref: 2c047df7792cedece1191503793f18f5d8f1c695
+          ref: fe8d01fd4ceaa18fa60f9eed5d2577f25d7103d8
           path: freeink-host-source
           persist-credentials: false
 
@@ -316,6 +316,15 @@ jobs:
           - board: muse-aipi-voice-note-toggle
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi;devices/sdkconfig.muse-voice-note-toggle"
+          - board: muse-seeed-xiao-amoled-175
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-175"
+          - board: muse-seeed-xiao-amoled-205
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-205"
+          - board: muse-seeed-xiao-amoled-216
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-216"
           - board: muse-aipi
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi"

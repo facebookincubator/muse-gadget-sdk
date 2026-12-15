@@ -71,7 +71,7 @@ class MuseEinkNavigationTest(unittest.TestCase):
         result = subprocess.run(
             [*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-UNDEBUG", "-pthread", "-g",
              *sanitizer_flags("-fno-sanitize-recover=all"),
-             "-I", str(out), "-I", str(ui_root / "include"),
+             "-I", str(out), "-isystem", str(ui_root / "include"),
              str(ROOT / "tests/muse_eink_navigation_harness.cpp"), str(ui_root / "src/FreeInkUI.cpp"),
              "-o", str(cls.binary)],
             capture_output=True, text=True, timeout=120,

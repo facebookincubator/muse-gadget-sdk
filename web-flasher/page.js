@@ -250,10 +250,12 @@ if (token()) select.focus();
 
 // While the token goes out, Device settings can't take a port.
 let tokenSending = false;
-// Sends the token over `port`, saying how it goes in statusEl. `says`
-// gives what to say while sending, once the gadget stored it and on a
-// failure (the install step names the version it checked).
-const send = async (port, statusEl, says = {}) => {
+// Sends the token over `port`, the one picked for this send and no other,
+// saying how it goes in statusEl. `says` gives what to say while sending,
+// once the gadget stored it and on a failure (the install step names the
+// version it checked). `hintOtherPort`: a silent port gets the hint to
+// pick the board's other port (a CH342 bridge shows two, #556).
+const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) => {
   if (tokenSending) return;
   const value = token();
   showStatus(statusEl, says.sending ?? message("token.sending"));
@@ -270,7 +272,10 @@ const send = async (port, statusEl, says = {}) => {
     showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
   } catch (e) {
     log.add("token", `failed: ${e.message}`);
-    showStatus(statusEl, says.failed?.(e) ?? e, "error");
+    const shown = hintOtherPort && e?.i18n?.key === "token.noAnswer"
+      ? message("token.noAnswerTryOther")
+      : e;
+    showStatus(statusEl, says.failed?.(e) ?? shown, "error");
   } finally {
     tokenSending = false;
     renderSettings();
@@ -556,7 +561,7 @@ $("send-token").addEventListener("click", async () => {
     return;
   }
   const port = await askForPort($("token-status"));
-  if (port) await send(port, $("token-status"));
+  if (port) await send(port, $("token-status"), {}, { hintOtherPort: true });
 });
 
 $("check-version").disabled = !pacing;
