@@ -1509,13 +1509,18 @@ static void drop_rec(void)
 }
 
 #if HOLD_NOTES
-/* True if a press or a call asked for (MUSE_PTT_CALL) is queued, left there for the loop; releases ahead of it are
- * dropped. */
+/* True if a press (or, with live calls, a call asked for: MUSE_PTT_CALL) is queued, left there for the loop; releases
+ * ahead of it are dropped. */
 static bool press_waiting(void)
 {
     muse_input_event_t ev;
     while (xQueuePeek(s_queue, &ev, 0) == pdTRUE) {
-        if (ev.type == MUSE_PTT_DOWN || ev.type == MUSE_PTT_CALL) {
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (ev.type == MUSE_PTT_CALL) {
+            return true;
+        }
+#endif
+        if (ev.type == MUSE_PTT_DOWN) {
             return true;
         }
         xQueueReceive(s_queue, &ev, 0);
