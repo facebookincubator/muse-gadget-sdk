@@ -184,10 +184,16 @@ static esp_err_t epd_wait_idle(void) {
 }
 
 // After a refresh starts (DRF, 0x12): BUSY going active first, then idle, so
-// the panel isn't powered down before its waveform has begun.
+// the panel isn't powered down before its waveform has begun. A BUSY that
+// never goes active is a refresh that didn't run (or a BUSY line stuck idle):
+// it fails, and the caller makes the next refresh a full one.
 static esp_err_t ssd2677_wait_refresh(void) {
     int64_t give_up = esp_timer_get_time() + EPD_BUSY_START_MS * 1000LL;
-    while (gpio_get_level(EPD_PIN_BUSY) != 0 && esp_timer_get_time() < give_up) {
+    while (gpio_get_level(EPD_PIN_BUSY) != 0) {
+        if (esp_timer_get_time() >= give_up) {
+            ESP_LOGE(TAG, "e-paper refresh: BUSY not active %d ms after DRF", EPD_BUSY_START_MS);
+            return ESP_ERR_TIMEOUT;
+        }
         vTaskDelay(1);
     }
     return epd_wait_idle();

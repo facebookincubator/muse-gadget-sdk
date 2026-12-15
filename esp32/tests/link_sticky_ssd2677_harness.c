@@ -17,7 +17,8 @@
 /*
  * The Sticky Link status screen's SSD2677 refreshes (main/epd_ssd1677.c),
  * against a fake panel: a clock, a BUSY line that starts a moment after a
- * refresh begins (as the controller may), and a SPI bus that can fail.
+ * refresh begins (as the controller may) or never does, and a SPI bus that
+ * can fail.
  * test_link_sticky_ssd2677.py puts the driver's own code in epd_ssd2677.inc.
  */
 #include <assert.h>
@@ -58,6 +59,7 @@ static int64_t s_refresh_at = -1;     /* when the last DRF (0x12) arrived */
 static int64_t s_after_refresh = -1;  /* when the next command after it arrived */
 static int s_fail_data_after = -1;    /* data transfers before the one that fails */
 #define BUSY_STARTS_US 30000LL        /* BUSY goes low this long after DRF */
+static bool s_busy_never;             /* ... or never: a refresh that doesn't run */
 #define REFRESH_US 1500000LL          /* ... and stays low this long */
 
 static void gpio_set_level(int pin, int level) {
@@ -65,7 +67,7 @@ static void gpio_set_level(int pin, int level) {
 }
 static int gpio_get_level(int pin) {
     (void)pin;
-    if (s_refresh_at < 0) return 1;   /* idle: the SSD2677's BUSY idles high */
+    if (s_refresh_at < 0 || s_busy_never) return 1;   /* idle: the SSD2677's BUSY idles high */
     int64_t since = s_now_us - s_refresh_at;
     return since >= BUSY_STARTS_US && since < BUSY_STARTS_US + REFRESH_US ? 0 : 1;
 }
@@ -125,6 +127,17 @@ int main(void) {
     s_fail_data_after = 12 + 5;
     assert(ssd2677_update_gray4(gray4) != ESP_OK);
     s_fail_data_after = -1;
+
+    /* A refresh whose BUSY never goes active (the panel didn't start it, or
+     * BUSY is stuck idle) is a failed one too, and the next one is full. */
+    s_busy_never = true;
+    for (int i = 0; i < 2; i++) {
+        s_full_needed = false;
+        assert(ssd2677_update(frame, prev, i == 0) != ESP_OK);
+        assert(s_full_needed);
+    }
+    assert(ssd2677_update_gray4(gray4) != ESP_OK);
+    s_busy_never = false;
 
     free(s_chunk);
     puts("ok");
