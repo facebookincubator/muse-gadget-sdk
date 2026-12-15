@@ -66,18 +66,18 @@ static void drain(void)
 typedef struct { const int16_t *pcm; size_t frames; muse_voice_sound_done_t done; void *ctx; } slot_t;
 static slot_t slots[2];
 static int n_slots, taken;   /* taken: Muse has the speaker */
-bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
-{
-    if (taken || n_slots == 2) return false;
-    slots[n_slots++] = (slot_t){pcm, frames, done, ctx};
-    return true;
-}
 static void finish(bool played)
 {
     slot_t s = slots[0];
     slots[0] = slots[1];
     n_slots--;
     s.done(s.ctx, played);
+}
+bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
+{
+    if (taken || n_slots == 2) return false;
+    slots[n_slots++] = (slot_t){pcm, frames, done, ctx};
+    return true;
 }
 void muse_voice_stop_sound(void) { while (n_slots) finish(false); }
 
