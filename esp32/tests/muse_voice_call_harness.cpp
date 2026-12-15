@@ -2529,6 +2529,41 @@ static void ptt_bad_turn_identity(void)
     }
 }
 
+/* A hands-free call's barge-in from the device (a wake word over Muse's reply): response.cancel for the open
+ * response, what's queued flushed, its late audio dropped even after the ack, the next response plays. */
+static void device_barge_in(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    for (int i = 0; i < 20; i++) {
+        line(id, cavd(9000));
+    }
+    size_t before = s_ops.size();
+    muse_voice_call_barge_in();
+    poll();
+    int cancels = 0;
+    for (size_t k = before; k < s_ops.size(); k++) {
+        if (s_ops[k].op == "send" && s_ops[k].id == id) {
+            cancels += s_ops[k].body == "{\"type\":\"response.cancel\",\"response_id\":\"resp_a\"}\n";
+        }
+    }
+    assert(cancels == 1);
+    line(id, cavd(9000));
+    bool flushed = false;
+    std::vector<int16_t> got;
+    read_all(&got, &flushed);
+    assert(flushed && got.empty());
+    line(id, cavd(9000));   /* resp_a's late audio after the ack: still dropped */
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, ev_created("resp_b"));   /* the next response plays */
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640 && !flushed);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* Several provider responses in one confirmed turn (a tool continuation
  * with no alias turn): the newest takes over at once, the older one's
  * queued and trailing audio is dropped, so they never interleave. A press
@@ -3356,7 +3391,7 @@ int main(int argc, char **argv)
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
                                     caption_not_utf8, hang_up_while_connecting, saved_lifecycle, quit_open_call,
                                     quit_unanswered, quit_idle, saved_crash, saved_restart, saved_restart_bounded,
-                                    saved_nothing };
+                                    saved_nothing, device_barge_in };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

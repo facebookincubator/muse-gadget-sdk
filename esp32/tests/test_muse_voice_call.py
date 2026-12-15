@@ -403,7 +403,7 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
              'caption_not_utf8', 'hang_up_while_connecting', 'saved_lifecycle', 'quit_open_call', 'quit_unanswered',
-             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing']
+             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -539,6 +539,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_ptt_newest_reply_takes_over_and_press_cancels(self):
         self.run_case('ptt_playing_while_waiting')
+
+    def test_hands_free_device_barge_in_cancels_and_drops_the_reply(self):
+        self.run_case('device_barge_in')
 
     def test_ptt_reply_captions_follow_the_gate(self):
         self.run_case('ptt_captions')

@@ -236,6 +236,13 @@ static ring_t s_defer, s_wait;
  * work bound to that response, if any; the server's barge-in on the new
  * speech is what stops the provider's own speech. */
 static char s_cancel[MUSE_VC_TURN_ID_MAX];
+/* A hands-free call's barge-in from the device (muse_voice_call_barge_in: a wake word over Muse's reply): the voice
+ * task asks, the session cancels the open response (s_resp_open, from its response.created), flushes what's queued and
+ * drops that response's late audio until the next response starts. */
+static std::atomic<uint32_t> s_barge_req{0};
+static uint32_t s_barge_done;
+static bool s_barge_drop;
+static char s_resp_open[MUSE_VC_TURN_ID_MAX];
 static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
@@ -1037,6 +1044,9 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     if (!s_ptt && s_flush_req.load() != s_flush_ack.load()) {
         return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
     }
+    if (!s_ptt && s_barge_drop) {
+        return;   /* the response the device barged in on: what still arrives of it never plays */
+    }
     muse_vc_gate_verdict_t verdict = MUSE_VC_GATE_PLAY;
     if (s_ptt) {
         verdict = muse_vc_reply_gate_audio(s_gate, &ev);
@@ -1136,6 +1146,10 @@ static void on_line(void *ctx, const char *line, size_t len)
             s_word_changed_us = now;
         }
         s_reply[0] = '\0';
+        s_barge_drop = false;   /* (a new response: it plays) */
+        if (!ev.mapper_response_id.p || !muse_vc_json_unescape(ev.mapper_response_id, s_resp_open, sizeof(s_resp_open))) {
+            s_resp_open[0] = '\0';
+        }
         break;
     case MUSE_VC_EV_REPLY_TEXT:
         if (before && captions) {
@@ -1161,6 +1175,7 @@ static void on_line(void *ctx, const char *line, size_t len)
             muse_vc_json_unescape(ev.status, status, sizeof(status));
         }
         ESP_LOGI(TAG, "response done%s%s", status[0] ? ": " : "", status);
+        s_resp_open[0] = '\0';
         break;
     }
     case MUSE_VC_EV_ERROR: {
@@ -1292,6 +1307,25 @@ static bool pump_mic(int64_t now)
     if (s_ptt && s_call.state == MUSE_VC_LIVE && !s_call.held && s_media_id) {
         return pump_ptt(now);
     }
+    uint32_t barge = s_barge_req.load();
+    if (barge != s_barge_done) {
+        s_barge_done = barge;
+        if (!s_ptt && s_call.state == MUSE_VC_LIVE && s_media_id) {
+            if (s_resp_open[0]) {
+                char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
+                if (muse_vc_json_escape(s_resp_open, esc, sizeof(esc))) {
+                    int n = snprintf(cancel, sizeof(cancel), "{\"type\":\"response.cancel\",\"response_id\":\"%s\"}\n", esc);
+                    if (n > 0 && (size_t)n < sizeof(cancel) &&
+                        !muse_session_call_send(s_media_id, reinterpret_cast<const uint8_t *>(cancel), (size_t)n, false)) {
+                        return false;
+                    }
+                }
+            }
+            s_barge_drop = true;
+            s_flush_req.fetch_add(1);   /* the reader empties what's queued */
+            ESP_LOGI(TAG, "barge-in from the device: %s", s_resp_open[0] ? "the reply cancelled" : "playback flushed");
+        }
+    }
     if (s_call.state != MUSE_VC_LIVE || s_call.held || !s_media_id) {
         /* Not live, held, or hung up (a mute, say): the mic goes nowhere, and
          * a partly filled append is dropped, never sent. */
@@ -1368,6 +1402,9 @@ static bool begin_call(uint32_t gen)
     s_format = audio_format::unknown;
     s_duplicate_audio = s_retired_audio = s_pcm_written = 0;
     muse_vc_reply_gate_init(s_gate);
+    s_barge_drop = false;   /* (a new call: nothing barged in on yet) */
+    s_resp_open[0] = '\0';
+    s_barge_done = s_barge_req.load();
     if (s_ptt) {
         defer_clear();
         s_cancel[0] = '\0';
@@ -1783,6 +1820,14 @@ extern "C" void muse_voice_call_set_talking(bool held)
     }
     talk_word(s_gen.load(), held);
     muse_session_call_wake();
+}
+
+extern "C" void muse_voice_call_barge_in(void)
+{
+    if (s_inited && !v_ptt) {
+        s_barge_req.fetch_add(1);
+        muse_session_call_wake();
+    }
 }
 
 extern "C" void muse_voice_call_end(void)

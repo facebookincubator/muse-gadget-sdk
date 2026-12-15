@@ -973,6 +973,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
+- On a hands-free call the device can barge in itself, where Muse's voice
+  detection can't hear the caller over its reply (a wake word over it, say):
+  `muse_voice_call_barge_in()` sends `response.cancel` for the open response
+  (its `response.created` id), flushes what's queued for the speaker
+  (`muse_voice_call_read` reports the flush) and drops that response's late
+  audio until the next response is created. On push-to-talk calls a press
+  does this; the call ignores it there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,
