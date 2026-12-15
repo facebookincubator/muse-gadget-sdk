@@ -63,7 +63,8 @@ in only with `CONFIG_MUSE_UI_LANG_PT_BR`. They come from the same
 `lv_font_conv --font Montserrat-Medium.ttf --size <px> --bpp 4 --format lvgl
 --lv-font-name muse_font_pt_<px> --no-compress -r
 0xC0-0xC3,0xC7,0xC9-0xCA,0xCD,0xD3-0xD5,0xDA,0xDC,0xE0-0xE3,0xE7,0xE9-0xEA,0xED,0xF3-0xF5,0xFA,0xFC`,
-with the include changed to `lvgl.h` as in the Vietnamese ones.
+with the include changed to `lvgl.h` as in the Vietnamese ones, and the
+same Montserrat notice above lv_font_conv's header.
 
 GNU Unifont is by Roman Czyborra, Paul Hardy and contributors
 (https://unifoundry.com/unifont/). Its compiled fonts are licensed under the
@@ -84,7 +85,10 @@ the one it names.
 Noto Sans SC is by Adobe and Google (https://github.com/notofonts/noto-cjk),
 licensed under the SIL Open Font License, version 1.1. This file is a
 conversion of an unaltered subset of the font; it carries Adobe's copyright
-notice, and `LICENSE-noto-cjk.txt` has the license in full.
+notice, and `LICENSE-noto-cjk.txt` has the license in full, as noto-cjk
+gives them. (`licenses/LICENSE-noto-sans-sc.txt`, for the OLIGHKER's
+`epd420_cjk.bin`, is Google Fonts' packaging of the same family, from another
+source font.)
 
 `muse_font_emoji_16.c` is the caption font's colour emoji, built in only with
 `CONFIG_MUSE_EMOJI`: 190 of the emoji most common in chat replies, as 16x16

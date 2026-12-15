@@ -82,6 +82,9 @@ for PX in 12 14 20 28; do
     OUT="$HERE/components/muse/fonts/muse_font_vi_$PX.c"
     (cd "$TMP" && npx -y lv_font_conv@1.5.3 --font Montserrat-Medium.ttf --size "$PX" --bpp 4 \
         --format lvgl --lv-font-name "muse_font_vi_$PX" --no-compress -r "$VI" -o font.c)
-    sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' "$TMP/font.c" > "$OUT"
+    { printf '/* Muse Vietnamese letters (tools/muse/gen_cjk_font.sh): Montserrat Medium %s px, from\n' "$PX"
+      printf ' * the copy in the lvgl component. Montserrat: SIL Open Font License 1.1, see\n'
+      printf ' * licenses/montserrat-ofl.txt. Don'"'"'t edit: regenerate. */\n'
+      sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' "$TMP/font.c"; } > "$OUT"
     echo "wrote $OUT"
 done
