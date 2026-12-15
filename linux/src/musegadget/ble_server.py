@@ -100,7 +100,7 @@ _ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DB
 def _le_adapters(bus: dbus.SystemBus) -> list[str]:
     """BlueZ's adapters, the ones already on first: those that can serve setup (GATT and LE advertising, with
     an advertising slot free: SupportedInstances, what BlueZ has left), or, when none can, every one, those
-    with LE advertising and a slot first (one just attached may not have published its managers yet)."""
+    not known to be full first (one just attached may not have published its managers yet)."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
     found = []
     for path, ifaces in objects.items():
@@ -110,7 +110,7 @@ def _le_adapters(bus: dbus.SystemBus) -> list[str]:
         slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances") if advertises else None
         full = slots is not None and int(slots) <= 0
         off = not bool(ifaces[ADAPTER_IFACE].get("Powered", False))
-        found.append((str(path), (not advertises, full, off)))
+        found.append((str(path), (full, not advertises, off)))
     usable = [item for item in found if item[1][:2] == (False, False)]
     return [path for path, _ in sorted(usable or found, key=lambda item: item[1])]
 

@@ -401,6 +401,14 @@ def test_setup_opens_on_an_adapter_still_publishing_its_le_manager(state, monkey
     assert attached.powered and attached.alias
 
 
+def test_setup_prefers_an_adapter_still_starting_to_one_with_no_advertising_slot(state, monkeypatch, capsys):
+    starting, full = FakeAdapter(le=False), FakeAdapter(powered=True, slots=0)
+    code, _ = pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": starting, "/org/bluez/hci1": full})
+
+    assert code == 1 and capsys.readouterr().out.startswith("Setup open for 1 minutes.")
+    assert starting.powered and starting.alias and not full.alias
+
+
 def test_setup_looks_again_when_the_adapters_it_listed_fail(state, monkeypatch, capsys):
     starting = FakeAdapter(le=False)   # hci0 not yet publishing its LE manager
     unplugged = FakeAdapter(powered=True, gone="org.freedesktop.DBus.Error.UnknownObject")
