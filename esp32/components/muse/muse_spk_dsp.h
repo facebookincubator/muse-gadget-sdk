@@ -17,12 +17,11 @@
 #pragma once
 
 /*
- * A speech loudness chain for a small speaker (the ESP-Mosaico's, measured
- * with a UMIK-1: almost nothing below ~700 Hz, +12 dB/oct up to 1.5
- * kHz, the NS4150B clipping at DAC -5 dBFS), on every reply's way to the
- * speaker of a board with muse_board_t.speaker_speech_chain (the musegadgets
- * player's stream_audio, push-to-talk and Live call replies alike, and the
- * device's own sounds through muse_audio_write; muse_audio.h):
+ * A speech loudness chain for small speakers (e.g. ESP-Mosaico, OpenGND S1)
+ * on every reply's way to the speaker of a board with
+ * muse_board_t.speaker_speech_chain (the musegadgets player's stream_audio,
+ * push-to-talk and Live call replies alike, and the device's own sounds
+ * through muse_audio_write; muse_audio.h):
  *   1. high-pass, 4th-order Butterworth (two biquads) at hpf_hz: the 200-800
  *      Hz of speech the speaker can't make only eats the amp's headroom;
  *   2. a compressor: peak detector (attack, release), hard knee at thr_db,
@@ -113,6 +112,9 @@ void muse_spk_dsp_stats(muse_spk_dsp_t *d, muse_spk_dsp_stats_t *out, bool reset
  * first use (muse_audio_init asks once on a board with the chain).
  */
 void muse_spk_dsp_config(muse_spk_dsp_cfg_t *out, bool *enabled, uint32_t *gen);
+/* Board-specific in-memory default HPF (Hz; 50..4000), applied before NVS loads
+ * and never persisted at boot (so saved >spk.dsp settings still win). */
+void muse_spk_dsp_set_default_hpf(float hpf_hz);
 /* The >spk.dsp values' ranges: HPF 0 (none) or 50..4000 Hz, THR -60..0 dBFS, RATIO 1..20, MAKEUP 0..30 dB. */
 bool muse_spk_dsp_settings_ok(float hpf_hz, float thr_db, float ratio, float makeup_db);
 void muse_spk_dsp_set(const muse_spk_dsp_cfg_t *c);

@@ -129,12 +129,16 @@ typedef struct {
      * (mg_boost_t). 0: none. */
     int speaker_boost_db10;
     /* A small speaker that needs speech made loud for it: the speech
-     * loudness chain (muse_spk_dsp.h: 700 Hz high-pass, compressor, -1 dBFS
-     * limiter) on everything it plays, the musegadgets player's replies
-     * (stream_audio, push-to-talk and Live call) and the device's own sounds
-     * (muse_audio_write). The ESP-Mosaico (its volume curve tops at DAC -5
-     * dB, the amp's clip). false: audio reaches the codec as it comes. */
+     * loudness chain (muse_spk_dsp.h: high-pass, compressor, -1 dBFS limiter)
+     * on everything it plays, the musegadgets player's replies (stream_audio,
+     * push-to-talk and Live call) and the device's own sounds
+     * (muse_audio_write), e.g. ESP-Mosaico and OpenGND S1. false: audio
+     * reaches the codec as it comes. */
     bool speaker_speech_chain;
+    /* Optional in-memory high-pass default for speaker_speech_chain (Hz;
+     * 0 uses muse_spk_dsp_defaults()'s 700 Hz). Applied before NVS loads and
+     * never persisted at boot, so a saved >spk.dsp record still wins. */
+    float speaker_dsp_hpf_hz;
     int avatar_px;          /* optional avatar canvas size; 0 uses the UI default */
 
     /* Power rails, buses, expanders. Runs first. */

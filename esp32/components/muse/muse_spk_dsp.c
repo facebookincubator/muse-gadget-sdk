@@ -24,6 +24,8 @@
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "nvs.h"   /* the settings persist (>spk.dsp) */
+#elif defined(MUSE_SPK_DSP_TEST_NVS)
+#include "nvs.h"
 #endif
 
 #ifndef M_PI
@@ -287,6 +289,7 @@ void muse_spk_dsp_stats(muse_spk_dsp_t *d, muse_spk_dsp_stats_t *o, bool reset)
 static muse_spk_dsp_cfg_t s_cfg;
 static volatile bool s_cfg_init, s_enabled = true;
 static uint32_t s_gen = 2;
+static float s_default_hpf_hz;
 #ifdef ESP_PLATFORM
 static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 #define CFG_LOCK() portENTER_CRITICAL(&s_cfg_mux)
@@ -349,7 +352,7 @@ bool muse_spk_dsp_blob_unpack(const uint8_t *blob, size_t len, muse_spk_dsp_cfg_
 
 static void load(muse_spk_dsp_cfg_t *c, bool *on)
 {
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) || defined(MUSE_SPK_DSP_TEST_NVS)
     nvs_handle_t h;
     if (nvs_open("muse_spk", NVS_READONLY, &h) != ESP_OK) {
         return;
@@ -371,7 +374,7 @@ static void load(muse_spk_dsp_cfg_t *c, bool *on)
 
 static void save(void)
 {
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) || defined(MUSE_SPK_DSP_TEST_NVS)
     uint8_t blob[MUSE_SPK_DSP_BLOB_LEN];
     CFG_LOCK();
     muse_spk_dsp_cfg_t cfg = s_cfg;
@@ -389,12 +392,24 @@ static void save(void)
 #endif
 }
 
+void muse_spk_dsp_set_default_hpf(float hpf_hz)
+{
+    if (hpf_hz >= 50.0f && hpf_hz <= 4000.0f) {
+        CFG_LOCK();
+        s_default_hpf_hz = hpf_hz;
+        CFG_UNLOCK();
+    }
+}
+
 static void cfg_ready(void)
 {
     if (!s_cfg_init) {
         muse_spk_dsp_cfg_t c;
         bool on = true;
         muse_spk_dsp_defaults(&c);
+        if (s_default_hpf_hz > 0.0f) {
+            c.hpf_hz = s_default_hpf_hz;
+        }
         load(&c, &on);   /* outside the lock: NVS */
         CFG_LOCK();
         if (!s_cfg_init) {

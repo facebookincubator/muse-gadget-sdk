@@ -61,7 +61,6 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs.h"
 #include "soc/rtc.h"
 #include "soc/rtc_cntl_reg.h"
 #include "soc/rtc_cntl_struct.h"
@@ -84,7 +83,6 @@
 #include "muse_mem.h"
 #include "muse_passcode.h"
 #include "muse_restart.h"
-#include "muse_spk_dsp.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 
@@ -801,29 +799,12 @@ static void panel_sleep(bool sleep)
  * codec_dac_voltage = 3.3 V avoids esp_codec_dev's +3.6 dB compensation,
  * capping volume 100 at -7.5 dB while .speaker_speech_chain (muse_spk_dsp:
  * 400 Hz HPF + compressor + -1 dBFS look-ahead limiter) recovers clean speech
- * loudness without clipping (same pattern as board_esp_mosaico.c).
+ * loudness without clipping.
  */
 #define SPK_HW_PA_V    3.3f
 #define SPK_HW_DAC_V   3.3f
 #define SPK_VOL_TOP_DB (-7.5f)
 #define SPK_DSP_HPF_HZ 400.0f
-
-static void init_spk_dsp_default(void)
-{
-    nvs_handle_t h;
-    size_t len = 0;
-    bool has_saved = false;
-    if (nvs_open("muse_spk", NVS_READONLY, &h) == ESP_OK) {
-        has_saved = (nvs_get_blob(h, "dsp", NULL, &len) == ESP_OK && len > 0);
-        nvs_close(h);
-    }
-    if (!has_saved) {
-        muse_spk_dsp_cfg_t c;
-        muse_spk_dsp_defaults(&c);
-        c.hpf_hz = SPK_DSP_HPF_HZ;
-        muse_spk_dsp_set(&c);
-    }
-}
 
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
@@ -894,9 +875,10 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
         esp_codec_dev_vol_map_t map[2] = { { .vol = 0, .db_value = SPK_VOL_TOP_DB - 50.0f },
                                            { .vol = 100, .db_value = SPK_VOL_TOP_DB } };
         esp_codec_dev_vol_curve_t curve = { .vol_map = map, .count = 2 };
-        esp_codec_dev_set_vol_curve(*spk, &curve);   /* volume 0 stays -96 dB (mute) */
+        if (esp_codec_dev_set_vol_curve(*spk, &curve) != ESP_CODEC_DEV_OK) {
+            ESP_LOGW(TAG, "speaker volume curve failed");
+        }
     }
-    init_spk_dsp_default();
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
@@ -1108,6 +1090,7 @@ static const muse_board_t s_board = {
     .panel_sleep = panel_sleep,
     .audio_init = audio_init,
     .speaker_speech_chain = true,   /* replies & sounds through muse_spk_dsp (SPK_VOL_TOP_DB above) */
+    .speaker_dsp_hpf_hz = SPK_DSP_HPF_HZ,
     .mic_slot = 0,
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,
