@@ -137,6 +137,8 @@ int64_t esp_timer_get_time(void)
 
 static bool s_configured = true, s_reachable = true;
 static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
+static bool s_quit_on_connect;     /* another task quits while the session connects... */
+static int s_quit_result = -1;     /* ...and quit(0) answered this */
 
 bool muse_hatch_ready(void)
 {
@@ -233,6 +235,10 @@ bool muse_session_call_connect(void)
     if (s_end_on_connect) {
         muse_voice_call_end();
     }
+    if (s_quit_on_connect) {
+        s_quit_on_connect = false;
+        s_quit_result = muse_voice_call_quit(0);
+    }
     if (s_reachable) {
         s_connected = true;
     }
@@ -277,7 +283,8 @@ size_t muse_voice_call_load(char *out, size_t cap)
         }
         size_t n = fread(out, 1, cap, f);
         fclose(f);
-        return n;
+        const char *extra = getenv("MUSE_VC_LOAD_EXTRA");   /* a hook that reports more than it was given room for */
+        return n + (extra ? (size_t)atoi(extra) : 0);
     }
     size_t n = s_saved.size() < cap ? s_saved.size() : cap;
     memcpy(out, s_saved.data(), n);
@@ -424,7 +431,7 @@ static muse_voice_call_ev_t next_event(char *text, size_t cap)
 
 static muse_voice_call_ev_t expect_event(muse_voice_call_ev_t want, char *text = nullptr)
 {
-    char buf[96];
+    char buf[96] = "";
     muse_voice_call_ev_t ev = next_event(buf, sizeof(buf));
     if (ev != want) {
         fprintf(stderr, "expected event %d, got %d (%s)\n", want, ev, buf);
@@ -522,7 +529,7 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
-    s_end_on_connect = false;
+    s_end_on_connect = s_quit_on_connect = false;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -2531,34 +2538,111 @@ static void ptt_bad_turn_identity(void)
 
 /* A hands-free call's barge-in from the device (a wake word over Muse's reply): response.cancel for the open
  * response, what's queued flushed, its late audio dropped even after the ack, the next response plays. */
+/* response.cancel sends for `response` on media stream `id` since op `from`. */
+static int cancels_since(size_t from, int64_t id, const char *response)
+{
+    std::string want = std::string("{\"type\":\"response.cancel\",\"response_id\":\"") + response + "\"}\n";
+    int n = 0;
+    for (size_t k = from; k < s_ops.size(); k++) {
+        n += s_ops[k].op == "send" && s_ops[k].id == id && s_ops[k].body == want;
+    }
+    return n;
+}
+
+/* A hands-free barge-in from the device works as Muse's own: the open response is cancelled, what's queued goes,
+ * and the reply's late audio never plays, even after the next response starts; the next reply plays whether or not
+ * a response.created comes first. */
 static void device_barge_in(void)
 {
     int64_t id = live_call();
     line(id, ev_created("resp_a"));
     for (int i = 0; i < 20; i++) {
-        line(id, cavd(9000));
+        line(id, cavd_id(9000, "pa"));
     }
     size_t before = s_ops.size();
     muse_voice_call_barge_in();
     poll();
-    int cancels = 0;
-    for (size_t k = before; k < s_ops.size(); k++) {
-        if (s_ops[k].op == "send" && s_ops[k].id == id) {
-            cancels += s_ops[k].body == "{\"type\":\"response.cancel\",\"response_id\":\"resp_a\"}\n";
-        }
-    }
-    assert(cancels == 1);
-    line(id, cavd(9000));
+    assert(cancels_since(before, id, "resp_a") == 1);
+    line(id, cavd_id(9000, "pa"));   /* before the reader's ack */
     bool flushed = false;
     std::vector<int16_t> got;
     read_all(&got, &flushed);
     assert(flushed && got.empty());
-    line(id, cavd(9000));   /* resp_a's late audio after the ack: still dropped */
+    line(id, ev_created("resp_b"));
+    line(id, cavd_id(9000, "pa"));   /* resp_a's, after resp_b started */
     flushed = false;
-    assert(read_all(&got, &flushed) == 0);
-    line(id, ev_created("resp_b"));   /* the next response plays */
-    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 0 && !flushed);
+    line(id, cavd_id(9000, "pb"));
     assert(read_all(&got, &flushed) == 640 && !flushed);
+    muse_voice_call_barge_in();
+    poll();
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, cavd(9000));   /* a reply with no response.created */
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in the next reply resamples as on a fresh call, bit for bit. */
+static void device_barge_in_resync(void)
+{
+    std::vector<std::string> next;
+    for (size_t i = 0; i < 6; i++) {
+        next.push_back(delta(tone24(960, 330, 7000, i * 960)));
+    }
+    int64_t id = live_call();
+    for (const std::string &ev : next) {
+        line(id, ev);
+    }
+    std::vector<int16_t> ref;
+    read_all(&ref);
+    assert(ref.size() == 6 * 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+
+    id = live_call();
+    for (size_t i = 0; i < 5; i++) {
+        line(id, delta(tone24(960, 440, 9000, i * 960)));
+    }
+    line(id, delta(tone24(961, 440, 9000, 5 * 960 + 37)));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    for (const std::string &ev : next) {
+        line(id, ev);
+    }
+    std::vector<int16_t> got;
+    flushed = false;
+    read_all(&got, &flushed);
+    assert(!flushed && got == ref);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* An earlier response finishing late doesn't hide the open one: a device barge-in still cancels the newer. */
+static void device_barge_in_late_done(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    line(id, ev_created("resp_b"));
+    line(id, ev_done("resp_a"));
+    size_t before = s_ops.size();
+    muse_voice_call_barge_in();
+    poll();
+    assert(cancels_since(before, id, "resp_b") == 1 && cancels_since(before, id, "resp_a") == 0);
+    line(id, ev_done("resp_b"));
+    before = s_ops.size();
+    muse_voice_call_barge_in();   /* nothing open: a flush, no cancel */
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed && cancels_since(before, id, "resp_b") == 0);
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
@@ -3303,11 +3387,48 @@ static void quit_unanswered(void)
 
 static void quit_idle(void)
 {
-    /* Nothing open: at once, and a start after it never goes. */
+    /* Nothing open: at once, and a start after it ends without going. */
     assert(muse_voice_call_quit(0));
     muse_voice_call_start();
     poll(5);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
     assert(count("media") == 0 && count("end_call") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_pending_start(void)
+{
+    /* A start not taken yet: quit doesn't call that idle, and the start ends without going. */
+    muse_voice_call_start();
+    assert(!muse_voice_call_quit(0));
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_while_connecting(void)
+{
+    /* Quit while a start's connection is made or checked: not idle, and the call is never placed. */
+    s_quit_on_connect = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_quit_result == 0 && count("media") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_unconfirmed(void)
+{
+    /* Muse doesn't confirm the end-call: false, the call kept for the next start. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(!muse_voice_call_quit(0) && saved_names(call_id));
 }
 
 static void saved_crash(void)
@@ -3367,6 +3488,14 @@ static void saved_nothing(void)
     muse_session_call_wake();   /* (no call: the harness expects the session woken) */
 }
 
+static void saved_overlong(void)
+{
+    /* The load hook reported more than it had room for: no end-call from it, and the record is forgotten. */
+    poll(30, 1000000);
+    assert(count("end_call") == 0);
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -3391,7 +3520,9 @@ int main(int argc, char **argv)
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
                                     caption_not_utf8, hang_up_while_connecting, saved_lifecycle, quit_open_call,
                                     quit_unanswered, quit_idle, saved_crash, saved_restart, saved_restart_bounded,
-                                    saved_nothing, device_barge_in };
+                                    saved_nothing, device_barge_in,
+                                    device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
+                                    quit_while_connecting, quit_unconfirmed, saved_overlong };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

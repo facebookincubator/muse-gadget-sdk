@@ -1028,7 +1028,8 @@ bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us)
 
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us)
 {
-    return g->full_duplex ? now_us >= g->hold_until_us : now_us >= g->audible_until_us;
+    /* Full duplex: shut while converging, but never past what plays (a reply shorter than the hold). */
+    return now_us >= g->audible_until_us || (g->full_duplex && now_us >= g->hold_until_us);
 }
 
 /* ---- Lifecycle ---- */
@@ -1965,10 +1966,10 @@ bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, 
                             char *out, size_t cap)
 {
     muse_vc_span_t id, at, thread = { 0 };
-    char thread_id[MUSE_VC_ID_MAX] = "", digits[20];
+    char thread_id[MUSE_VC_ID_MAX] = "", digits[MUSE_VC_SAVED_MS_DIGITS + 1];
     call_id[0] = '\0';
     if (muse_vc_json_get(rec, len, "call_id", &id) != MUSE_VC_J_STRING ||
-        muse_vc_json_get(rec, len, "started_ms", &at) != MUSE_VC_J_NUMBER || at.n >= sizeof(digits) ||
+        muse_vc_json_get(rec, len, "started_ms", &at) != MUSE_VC_J_NUMBER || at.n > MUSE_VC_SAVED_MS_DIGITS ||
         !take_id(id, call_id, MUSE_VC_CALL_ID_MAX)) {
         call_id[0] = '\0';
         return false;

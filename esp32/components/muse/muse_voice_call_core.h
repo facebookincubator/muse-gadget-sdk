@@ -227,8 +227,9 @@ typedef struct {
 
 void muse_vc_gate_init(muse_vc_gate_t *g, bool full_duplex, int64_t tail_us);
 /* Full duplex with an echo canceller that converges after quiet: the mic stays shut for converge_us from when
- * audible audio starts after MUSE_VC_GATE_QUIET_US of quiet (a new reply; a sentence's pause is the same one), then
- * opens while Muse talks. A barge-in flush opens it at once. 0 (the default): never shut. */
+ * audible audio starts after MUSE_VC_GATE_QUIET_US of quiet (a new reply; a sentence's pause is the same one), or
+ * until a shorter reply has played (plus the tail), then opens while Muse talks. A barge-in flush opens it at once.
+ * 0 (the default): never shut. */
 #define MUSE_VC_GATE_QUIET_US 3000000
 void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us);
 /* n samples (16 kHz) handed to the speaker at now_us with queued_us of audio
@@ -545,9 +546,8 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
  * screen it adds "screen":false; with one it leaves the key out. */
 bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
 /* The kind of Muse client the admission record names, and the caller's IANA
- * time zone, for a platform whose calls join as another kind of client (Muse's
- * own app joins its audio calls as "app-audio" with the zone). Both unset by
- * default: the record names no kind and no zone, as above. Set them once,
+ * time zone, for a platform whose calls join as another kind of client. Both
+ * unset by default: the record names no kind and no zone, as above. Set them once,
  * before the first call; NULL or "" unsets one. False, and nothing changed,
  * for a kind outside [a-z0-9-] or over 31 bytes, or a zone outside
  * [A-Za-z0-9_+/-] or over 63 bytes. */
@@ -567,7 +567,9 @@ const char *muse_vc_end_caption(muse_vc_end_t why);
 #define MUSE_VC_SAVED_MAX 256
 bool muse_vc_saved_record(const char *call_id, int64_t started_wall_ms, const char *thread_id, char *out, size_t cap);
 /* That record's end-call body, ending at ended_wall_ms, and its call id. False
- * (call_id "") for anything else. */
+ * (call_id "") for anything else, a started_ms over MUSE_VC_SAVED_MS_DIGITS
+ * digits included. */
+#define MUSE_VC_SAVED_MS_DIGITS 15   /* past the year 30000, far from overflowing */
 bool muse_vc_saved_end_call(const char *rec, size_t len, int64_t ended_wall_ms, char call_id[MUSE_VC_CALL_ID_MAX],
                             char *out, size_t cap);
 

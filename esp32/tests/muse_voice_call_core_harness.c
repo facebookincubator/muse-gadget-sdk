@@ -804,19 +804,26 @@ static void unit_gate(void)
     assert(muse_vc_gate_mic_open(&g, 13300000));
     muse_vc_gate_playout(&g, loud, 320, 15000000, 100000);   /* a sentence's 1.5 s pause: the same reply too */
     assert(muse_vc_gate_mic_open(&g, 15100000));
-    muse_vc_gate_playout(&g, loud, 320, 20000000, 100000);   /* after quiet: a new reply */
+    /* After quiet: a new reply. */
+    for (int i = 0; i < 20; i++) muse_vc_gate_playout(&g, loud, 320, 20000000 + i * 20000, 100000);
     assert(!muse_vc_gate_mic_open(&g, 20500000));
     muse_vc_gate_flush(&g, 20500000);
     assert(muse_vc_gate_mic_open(&g, 20500000));
     /* The call's first reply is a new one however soon it comes. */
     muse_vc_gate_init(&g, true, 300000);
     muse_vc_gate_set_converge(&g, 1000000);
-    muse_vc_gate_playout(&g, loud, 320, 400000, 100000);
+    for (int i = 0; i < 75; i++) muse_vc_gate_playout(&g, loud, 320, 400000 + i * 20000, 100000);   /* 1.5 s */
     assert(!muse_vc_gate_mic_open(&g, 400000 + 100000 + 999999) && muse_vc_gate_mic_open(&g, 400000 + 100000 + 1000000));
     /* Audible (the call shows SPEAKING) for what plays plus the tail, open mic or not. */
     muse_vc_gate_playout(&g, loud, 320, 30000000, 100000);
     assert(muse_vc_gate_audible(&g, 30000000) && muse_vc_gate_audible(&g, 30000000 + 100000 + 20000 + 300000 - 1));
     assert(!muse_vc_gate_audible(&g, 30000000 + 100000 + 20000 + 300000));
+    /* A reply shorter than the hold: open once it has played, plus the tail, as half duplex. */
+    muse_vc_gate_init(&g, true, 300000);
+    muse_vc_gate_set_converge(&g, 1000000);
+    for (int i = 0; i < 10; i++) muse_vc_gate_playout(&g, loud, 320, 50000000 + i * 20000, 100000);   /* 0.2 s */
+    assert(!muse_vc_gate_mic_open(&g, 50000000 + 180000 + 100000 + 20000 + 300000 - 1));
+    assert(muse_vc_gate_mic_open(&g, 50000000 + 180000 + 100000 + 20000 + 300000));
 }
 
 /* A talker over Muse. Muse's speech: 120 ms syllables at -12 dBFS with 60 ms between them, a 400 ms pause every

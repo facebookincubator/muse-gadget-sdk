@@ -316,18 +316,18 @@ class VoiceCallCore(unittest.TestCase):
             return [ok == '1' for ok in oks], json.loads(record)
 
         # Set: the record names the kind and the zone, beside the device id.
-        oks, record = run('app-audio', 'America/Los_Angeles')
-        self.assertEqual((oks, record), ([True], {**base, 'device': 'app-audio', 'timezone': 'America/Los_Angeles'}))
-        self.assertEqual(run('app-audio', '-')[1], {**base, 'device': 'app-audio'})
+        oks, record = run('room-audio', 'America/Los_Angeles')
+        self.assertEqual((oks, record), ([True], {**base, 'device': 'room-audio', 'timezone': 'America/Los_Angeles'}))
+        self.assertEqual(run('room-audio', '-')[1], {**base, 'device': 'room-audio'})
         self.assertEqual(run('-', 'Etc/GMT+8')[1], {**base, 'timezone': 'Etc/GMT+8'})
         # Unset again ("" or NULL): the record is the default one, no kind and no zone.
-        self.assertEqual(run('app-audio', 'UTC', '', '')[1], base)
-        self.assertEqual(run('app-audio', 'UTC', '-', '-')[1], base)
+        self.assertEqual(run('room-audio', 'UTC', '', '')[1], base)
+        self.assertEqual(run('room-audio', 'UTC', '-', '-')[1], base)
         # Refused values change nothing: the earlier setting stays.
-        for kind, zone in (('App-Audio', 'UTC'), ('app audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
-                           ('app-audio', 'Europe/Lon"don'), ('app-audio', 'z' * 64), ('app-audio', 'A\\b')):
-            oks, record = run('app-audio', 'UTC', kind, zone)
-            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'app-audio', 'timezone': 'UTC'}),
+        for kind, zone in (('Room-Audio', 'UTC'), ('room audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
+                           ('room-audio', 'Europe/Lon"don'), ('room-audio', 'z' * 64), ('room-audio', 'A\\b')):
+            oks, record = run('room-audio', 'UTC', kind, zone)
+            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'room-audio', 'timezone': 'UTC'}),
                              (kind, zone))
         # The longest of each still fits the record.
         oks, record = run('k' * 31, 'Z' * 63)
@@ -366,8 +366,12 @@ class VoiceCallCore(unittest.TestCase):
         for bad in [b'', b'{}', b'not json', b'{"call_id":"x"}', b'{"call_id":"x","started_ms":-1}',
                     b'{"call_id":"x","started_ms":1.5}', b'{"call_id":"","started_ms":1}',
                     b'{"call_id":"x\\u0001","started_ms":1}', b'{"call_id":7,"started_ms":1}',
-                    b'{"call_id":"x","started_ms":1,"thread_id":3}', b'{"call_id":"x","started_ms":1}{']:
+                    b'{"call_id":"x","started_ms":1,"thread_id":3}', b'{"call_id":"x","started_ms":1}{',
+                    b'{"call_id":"x","started_ms":9999999999999999999}',
+                    b'{"call_id":"x","started_ms":1000000000000000}']:
             self.assertEqual(self.run_mode('savedend', 1, data=bad), '!bad \n', bad)
+        got_id, _ = self.run_mode('savedend', 1, data=b'{"call_id":"x","started_ms":999999999999999}').splitlines()
+        self.assertEqual(got_id, 'x')
 
     def test_time_helpers(self):
         rng = random.Random(9)
@@ -403,7 +407,9 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
              'caption_not_utf8', 'hang_up_while_connecting', 'saved_lifecycle', 'quit_open_call', 'quit_unanswered',
-             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in']
+             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
+             'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
+             'quit_unconfirmed', 'saved_overlong']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -542,6 +548,12 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_hands_free_device_barge_in_cancels_and_drops_the_reply(self):
         self.run_case('device_barge_in')
+
+    def test_device_barge_in_resyncs_the_downlink(self):
+        self.run_case('device_barge_in_resync')
+
+    def test_device_barge_in_cancels_the_open_response_after_a_late_done(self):
+        self.run_case('device_barge_in_late_done')
 
     def test_ptt_reply_captions_follow_the_gate(self):
         self.run_case('ptt_captions')
@@ -682,6 +694,15 @@ class VoiceCallSession(unittest.TestCase):
         self.run_case('quit_unanswered')
         self.run_case('quit_idle')
 
+    def test_quit_is_false_while_an_unconfirmed_call_is_kept(self):
+        self.run_case('quit_unconfirmed')
+
+    def test_quit_ends_a_start_not_taken_yet(self):
+        self.run_case('quit_pending_start')
+
+    def test_quit_during_a_blocked_connect_places_no_call(self):
+        self.run_case('quit_while_connecting')
+
     def test_a_crash_leaves_the_call_and_the_next_start_ends_it(self):
         saved = Path(self.tmp.name) / 'saved.json'
         saved.unlink(missing_ok=True)
@@ -701,6 +722,14 @@ class VoiceCallSession(unittest.TestCase):
         self.assertFalse(saved.exists())
         # Nothing kept: nothing sent.
         self.run_case('saved_nothing', env=env)
+
+    def test_a_saved_call_longer_than_its_room_is_forgotten(self):
+        saved = Path(self.tmp.name) / 'saved-overlong.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.assertTrue(saved.exists())
+        self.run_case('saved_overlong', env={**env, 'MUSE_VC_LOAD_EXTRA': '256'})
+        self.assertFalse(saved.exists())
 
     def test_send_failure(self):
         self.run_case('send_fails')

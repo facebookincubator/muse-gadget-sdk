@@ -80,9 +80,9 @@ void muse_voice_call_start_ptt(void);
 void muse_voice_call_set_talking(bool held);
 /* Hangs up the current call. */
 void muse_voice_call_end(void);
-/* A hands-free call: the device barges in on Muse's reply (a wake word over it, say): the open response is cancelled,
- * what's queued is flushed (muse_voice_call_read reports it) and its late audio dropped. Push-to-talk: a press does
- * this. */
+/* Any task. A hands-free call: the device barges in on Muse's reply (a wake word over it, say): the open response is
+ * cancelled and playback flushed as on Muse's own barge-in (muse_voice_call_read reports it); that reply's late audio
+ * never plays. A push-to-talk call ignores it: a press does this. */
 void muse_voice_call_barge_in(void);
 /*
  * Mic audio for the call, 16 kHz mono, as it's captured. False if it was
@@ -142,8 +142,10 @@ bool muse_voice_call_working(void);
 const char *muse_voice_call_device_id(void);
 
 /* Any task, on the way out: ends an open call (its end-call over the live
- * session) and starts no other, waiting up to wait_ms for Muse to answer.
- * True once nothing is left to end. */
+ * session), and a start not placed yet, and places no other, waiting up to
+ * wait_ms for Muse to answer. True once nothing is left to end; false while
+ * the end-call waits, or if Muse didn't confirm it (it's kept for the next
+ * start, and in the platform's saved record). */
 bool muse_voice_call_quit(int wait_ms);
 
 #ifdef __cplusplus

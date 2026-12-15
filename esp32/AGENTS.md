@@ -882,8 +882,7 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   send it, for short plain replies (`MUSE_CHAT_SPOKEN_DEVICE`). A platform
   whose calls should join as another kind of Muse client sets the kind and
   the caller's time zone once, before its first call, with
-  `muse_vc_set_admission_kind()` (Muse's own app joins audio calls as
-  `app-audio` with the zone); unset, as on every ESP32 board, the record
+  `muse_vc_set_admission_kind()`; unset, as on every ESP32 board, the record
   names neither.
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
@@ -908,7 +907,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   platform with storage can keep it from the call's start until its end is
   confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
   start ends it the same way; `muse_voice_call_quit()` ends an open
-  call on the way out. If Muse doesn't confirm the end-call
+  call, and a start not placed yet, on the way out, and places no other. If
+  Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
@@ -967,19 +967,19 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
   hands-free calls run full duplex, so the caller can talk over a reply and
   Muse's voice detection barges in. The mic is shut only for the first second
-  of a reply that starts after 3 s of quiet, while the canceller converges (a
-  barge-in's flush opens it at once), and the call shows SPEAKING while Muse
-  is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  of a reply that starts after 3 s of quiet (a shorter reply: until it has
+  played), while the canceller converges (a barge-in's flush opens it at
+  once), and the call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
 - On a hands-free call the device can barge in itself, where Muse's voice
   detection can't hear the caller over its reply (a wake word over it, say):
-  `muse_voice_call_barge_in()` sends `response.cancel` for the open response
-  (its `response.created` id), flushes what's queued for the speaker
-  (`muse_voice_call_read` reports the flush) and drops that response's late
-  audio until the next response is created. On push-to-talk calls a press
-  does this; the call ignores it there.
+  `muse_voice_call_barge_in()` (any task) sends `response.cancel` for the
+  open response (its `response.created` id) and flushes as Muse's own
+  barge-in does: what's queued for the speaker goes (`muse_voice_call_read`
+  reports the flush), the reply's late audio never plays and its captions
+  clear. On push-to-talk calls a press does this; the call ignores it there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,

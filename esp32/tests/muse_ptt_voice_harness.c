@@ -1411,6 +1411,22 @@ int main(int argc,char **argv) {
         assert(!atomic_load(&s_call_pending) && starts==((ptt||tap_call)?1:0));
         return 0;
     }
+#if HOLD_NOTES
+    if (scenario==85) {
+        /* A hands-free call asked for while a saved note is due goes first, as a press does: a stale release ahead
+         * of it is dropped, the request isn't. */
+        s_rec=calloc(MAX_FRAMES,sizeof(*s_rec)); s_rec_n=2*MUSE_AUDIO_RATE; s_sent=0; s_live=s_tried=false;
+        hold_rec(false);
+        assert(s_held_count==1 && held_due());
+        push(MUSE_PTT_UP);
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=40;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(starts==1 && !ptt_starts);
+        return 0;
+    }
+#endif
     if (scenario>=79 && scenario<=81) {
         /* MUSE_PTT_CALL (a device's own wake word, say): a hands-free call now, on every board's gestures, the
          * StopWatch's push-to-talk ones included; asked again during the call it changes nothing (no hang-up, no

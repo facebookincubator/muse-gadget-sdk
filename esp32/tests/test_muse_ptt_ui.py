@@ -349,6 +349,10 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario)
                 self.run_case('voice', scenario, board=0)
 
+    def test_a_call_asked_for_while_a_saved_note_is_due_starts(self):
+        self.run_case('voice', 85)
+        self.run_case('voice', 85, board=0)
+
     def test_echo_cancelled_board_calls_full_duplex(self):
         for scenario in (82, 83, 84):
             with self.subTest(scenario=scenario):
