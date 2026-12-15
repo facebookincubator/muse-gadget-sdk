@@ -29,7 +29,8 @@ pairing, Wi-Fi, voice-input, reply-caption and menu flows.
 
 - Phone pairing and Wi-Fi through the Muse app.
 - Animated display and text replies. Chinese, Japanese and Korean captions
-  are opt-in: add `CONFIG_MUSE_CJK_FONT=y` ([CJK captions](README.md#cjk-captions)).
+  are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+  ([CJK captions](README.md#cjk-captions)).
 - A-button voice input and pairing confirmation; B-button menu controls.
 - ES7243E microphone and NS4168 speaker drivers using the existing audio path.
 - Three RGB LEDs for setup, connection, recording, thinking and errors.

@@ -547,20 +547,20 @@ menu "Muse"
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
             Call subtitles fall back to it too. Takes about 1.2 MB of
-            flash and no RAM. Without it those characters show as boxes,
+            flash. Without it those characters show as boxes,
             and the subtitles' capabilities say Latin-1 only, so a client
             sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
-        depends on MUSE_CJK_FONT
+        depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
         default n
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
             1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
             rarer characters and Korean show as boxes. Takes about 910 KB of
-            flash, against about 1.2 MB.
+            flash, against about 1.2 MB. E-paper boards draw Unifont only.
 
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
