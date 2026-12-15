@@ -337,17 +337,6 @@ static void test_clock(void)
 	}
 }
 
-static const char *pick(uint32_t flags, enum mg_led_face face, enum mg_led_event ev)
-{
-	const struct mg_led_inputs in = {.flags = flags, .face = face, .event = ev};
-
-	return mg_led_pick(&in)->name;
-}
-
-/* A remote LED command (device.led) never darkens or changes the mic's
- * light: capture and offline recording win; the command shows otherwise. */
-/* A stored setting on a gadget that isn't set up reaches flash at most once
- * per 10 min, the window starting at boot; a set-up gadget saves at once. */
 /* While a re-setup's erase of the last owner's settings is owed (one a boot
  * couldn't finish), the new owner's clock change isn't saved: that erase
  * would take it later. Saved once it's done. */
@@ -368,6 +357,17 @@ static void test_clock_not_saved_while_owner_erase_owed(void)
 	CHECK(host_settings_len("mg/clk") == 3);
 }
 
+static const char *pick(uint32_t flags, enum mg_led_face face, enum mg_led_event ev)
+{
+	const struct mg_led_inputs in = {.flags = flags, .face = face, .event = ev};
+
+	return mg_led_pick(&in)->name;
+}
+
+/* A remote LED command (device.led) never darkens or changes the mic's
+ * light: capture and offline recording win; the command shows otherwise. */
+/* A stored setting on a gadget that isn't set up reaches flash at most once
+ * per 10 min, the window starting at boot; a set-up gadget saves at once. */
 static void test_settings_window(void)
 {
 	printf("  settings from a central before setup: at most one write per 10 min\n");

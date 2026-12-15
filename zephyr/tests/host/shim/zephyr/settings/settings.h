@@ -40,6 +40,8 @@ void host_settings_clear(void);
 void host_settings_fail_save(int nth);
 /* The nth settings_delete() from now fails (-EIO); 0 turns it off. */
 void host_settings_fail_delete(int nth);
+/* The nth settings_delete() from now and every one after it fail (-EIO); 0 turns it off. */
+void host_settings_fail_deletes_from(int nth);
 /* The nth entry read from now fails (-EIO); 0 turns it off. */
 void host_settings_fail_read(int nth);
 /* A listing (settings_load_subtree_direct) ends, silently and returning 0,

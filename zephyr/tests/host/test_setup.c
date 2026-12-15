@@ -1035,6 +1035,21 @@ static void test_reprovision(void)
 	CHECK(status_is(app_recv_enc(), "auth_ok"));
 	mg_setup_disconnected();
 	CHECK(!mg_setup_store_owner_due() && host_settings_count() == 4);
+	/* ...and when the set can't be deleted either (every delete from the
+	 * unpair's first on fails): what flash still holds stays the set, its
+	 * erase owed and writes held, never taken for an unpaired gadget. */
+	connect();
+	handshake();
+	host_settings_fail_save(5); /* the set (four writes), then the record clearing the mark */
+	host_settings_fail_deletes_from(13); /* the free slot and the old one (six each), then the unpair's */
+	provision("access-three", "refresh-3");
+	CHECK(status_is(app_recv_enc(), "error_storage"));
+	CHECK(mg_setup_store_complete() && mg_setup_store_owner_due() && holds_k_for("access-three"));
+	host_settings_fail_deletes_from(0);
+	host_advance(600);
+	mg_setup_disconnected();
+	boot();
+	CHECK(mg_setup_store_complete() && !mg_setup_store_owner_due() && host_settings_count() == 4);
 	/* Once the erase holds: auth_ok, and what the new owner saves from then
 	 * on stays across a reboot. */
 	connect();

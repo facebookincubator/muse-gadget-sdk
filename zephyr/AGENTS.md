@@ -597,8 +597,8 @@ statuses, `link_pairing.c` session, `app.c` phases):
   done, and boot finishes it first if a power loss or a failed erase left it
   owed (`mg_setup_owner_resume()`). `auth_ok` goes out only once that erase
   is done: one that fails answers `error_storage` and unpairs as Forget does,
-  so nothing of the new setup stays (their settings go first: if they still
-  can't, the new set stays with the erase owed). While it's owed (after a
+  so nothing of the new setup stays (their settings go first: if they, or
+  the set itself, still can't, the new set stays with the erase owed). While it's owed (after a
   boot that couldn't finish it too), nothing saves the settings or the clock
   (`mg_setup_store_owner_due()`), so the owed erase never takes what the new
   owner set. A first setup keeps what

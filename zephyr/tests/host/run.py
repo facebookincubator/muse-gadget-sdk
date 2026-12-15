@@ -414,7 +414,6 @@ def owner_keys_check():
     under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
     store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
     here, never left to a listing alone."""
-    import re
     setup = (SRC / "mg_setup.c").read_text()
     known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
     written = set()

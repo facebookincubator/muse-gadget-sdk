@@ -1231,6 +1231,12 @@ static void handle_provision(const struct mg_json_obj *o)
 	 * clock until boot finishes it. */
 	int kept = owed ? erase_setup() : 0;
 
+	if (kept && !mg_setup_store_complete()) {
+		/* The set's own erase failed part-way: what flash still holds, not
+		 * what that erase left in RAM. A set it couldn't delete stays the
+		 * set, its erase owed and writes held. */
+		(void)mg_setup_store_load();
+	}
 	forget_clips("set up again");
 	/* The old tokens, K and device key are gone: no proof made with them
 	 * stands, and no device session opened with them goes on. */
@@ -1239,9 +1245,14 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_vm_session_connection_reset();
 #endif
 	if (owed) {
+		bool stays = mg_setup_store_complete();
+
 		LOG_ERR("set up again, but the last owner's settings weren't erased (%d): %s", owed,
-			kept ? "the new setup stays until they are" : "unpaired");
+			stays ? "the new setup stays until they are" : "unpaired");
 		(void)send_status("error_storage", gen);
+		if (!stays) {
+			mg_transport_adv_boost(); /* a just-reset gadget's fast window, as Forget's */
+		}
 		mg_ble_refresh_advertising();
 		mg_core_link_refresh();
 		disconnect_later(500, gen);

@@ -191,6 +191,7 @@ static struct entry store[32];
 static int fail_save_in;
 static int fail_read_in;
 static int fail_delete_in;
+static int fail_deletes_from;
 static int list_only = -1;
 static int fail_len_in;
 
@@ -202,6 +203,7 @@ void host_settings_clear(void)
 	memset(store, 0, sizeof(store));
 	fail_save_in = 0;
 	fail_delete_in = 0;
+	fail_deletes_from = 0;
 	fail_read_in = 0;
 	list_only = -1;
 	fail_len_in = 0;
@@ -230,6 +232,11 @@ void host_settings_fail_save(int nth)
 void host_settings_fail_delete(int nth)
 {
 	fail_delete_in = nth;
+}
+
+void host_settings_fail_deletes_from(int nth)
+{
+	fail_deletes_from = nth;
 }
 
 static struct entry *find(const char *name)
@@ -272,6 +279,12 @@ int settings_delete(const char *name)
 {
 	if (fail_delete_in > 0 && --fail_delete_in == 0) {
 		return -EIO;
+	}
+	if (fail_deletes_from == 1) {
+		return -EIO; /* the nth delete and every one after it */
+	}
+	if (fail_deletes_from > 1) {
+		fail_deletes_from--;
 	}
 	struct entry *e = find(name);
 
