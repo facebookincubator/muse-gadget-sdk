@@ -917,7 +917,7 @@ static void muse_reply_at_third_write(void) {
 static int mute_at = -1;
 static void mute_blip_then_client_stops(void) {
     if(mute_at<0 && client_playing) mute_at=frame+2;
-    if(frame==mute_at) volume_pct=0;
+    if(frame==mute_at) { volume_pct=0; muse_voice_clip_mute_changed(); }   /* as the settings listener calls it */
     if(frame==mute_at+3) volume_pct=20;
     client_stops();
 }
@@ -1123,7 +1123,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if((scenario>=230 && scenario<=248) || (scenario>=288 && scenario<=297)) {
+    if((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1351,6 +1351,12 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==249) {
+            /* A talk press, as the input task posts it: a clip waiting stops for good at once, whichever loop
+             * takes the press (a call's, its last audio's, a reply's). */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            muse_voice_talk_pressed();
+            assert(!clip_queued() && !muse_voice_clip_pending());
         } else if(scenario==246) {
             /* A client asking for the mic stops a clip waiting to play, as it stops one playing: for good. */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO

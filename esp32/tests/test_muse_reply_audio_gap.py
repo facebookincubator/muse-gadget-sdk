@@ -110,7 +110,6 @@ size_t muse_hatch_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     return 0;
 }
 static float muse_audio_level(const int16_t *buf,size_t n) { (void)buf; (void)n; return 0; }
-#define clip_drop_if_muted() ((void)0)   /* sound.play's kept clip: none here */
 static void muse_audio_write_end(void) {}   /* the speech chain's tail */
 static void muse_audio_write(const int16_t *buf,size_t n) {
     (void)buf; (void)n;

@@ -246,6 +246,20 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_press_in_a_realtime_call_stops_a_waiting_clip(self):
         self.run_case('voice', 245, board=1, realtime=1)
 
+    def test_a_talk_press_stops_a_waiting_clip_at_the_press(self):
+        self.run_case('voice', 249, board=1, realtime=1)
+
+    def test_a_mute_reaches_a_waiting_clip_from_its_listeners(self):
+        # The speaker settings' listener (muse_app.c) and face-down quiet (muse_motion.c) tell the voice task
+        # (muse_voice_clip_mute_changed, scenario 244), so a mute stops a waiting clip whatever loop runs.
+        app = (MUSE / 'muse_app.c').read_text()
+        for case in ('    case MUSE_SETTING_VOLUME:', '    case MUSE_SETTING_SPEAKER:'):
+            body = app[app.index(case):]
+            body = body[:body.index('break;')]
+            self.assertIn('muse_voice_clip_mute_changed();', body)
+        motion = (MUSE / 'muse_motion.c').read_text()
+        self.assertIn('if (quiet && !was_quiet) {\n        muse_voice_clip_mute_changed();', motion)
+
     def test_a_clients_capture_stops_a_waiting_clip(self):
         self.run_case('voice', 246, board=1, realtime=0, ble=1)
 

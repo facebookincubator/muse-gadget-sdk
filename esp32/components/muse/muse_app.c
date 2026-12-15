@@ -76,9 +76,15 @@ static void on_setting(muse_setting_t what)
     case MUSE_SETTING_VOLUME:
         muse_audio_set_volume(muse_settings_volume());
         wake_for_outside_volume();
+#if CONFIG_MUSE_SOUND_PLAY
+        muse_voice_clip_mute_changed();
+#endif
         break;
     case MUSE_SETTING_SPEAKER:
         wake_for_outside_volume();
+#if CONFIG_MUSE_SOUND_PLAY
+        muse_voice_clip_mute_changed();
+#endif
         break;
     case MUSE_SETTING_MIC_GAIN:
         /* A client's set_mic_gain keeps its connection's gain; the new

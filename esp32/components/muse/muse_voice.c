@@ -417,13 +417,10 @@ static void clip_drop(const char *why)
 }
 #define clip_drop_for_press() clip_drop("a talk press")
 #define clip_drop_for_capture() clip_drop("a client's capture")
-/* Looked at while a reply plays ahead of it, so a mute then (even one undone before the reply ends) stops it. */
-#define clip_drop_if_muted() (clip_queued() && muse_voice_clip_muted() ? clip_drop("a mute") : (void)0)
 #else
 #define clip_queued() false
 #define clip_drop_for_press() ((void)0)
 #define clip_drop_for_capture() ((void)0)
-#define clip_drop_if_muted() ((void)0)
 #endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
@@ -816,6 +813,7 @@ void muse_voice_talk_pressed(void)
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_voice_barge_pause(true);
 #endif
+    clip_drop_for_press();   /* at the press, whichever loop takes it (a call's, a reply's) */
 }
 
 static void barge_resume(void)
@@ -1333,7 +1331,6 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
                 break;
             }
         }
-        clip_drop_if_muted();
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
             atomic_store(&s_reply_waiting, false);
@@ -1422,15 +1419,11 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
     }
     if (!played) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
-        for (int elapsed = 0; elapsed < 2500; elapsed += 100) {
-            clip_drop_if_muted();
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
+        vTaskDelay(pdMS_TO_TICKS(2500));
     } else {
         /* Keep the final caption and full ring visible long enough to register.
          * A new press still interrupts immediately and starts the next note. */
         for (int elapsed = 0; elapsed < REPLY_COMPLETE_HOLD_MS; elapsed += REPLY_COMPLETE_POLL_MS) {
-            clip_drop_if_muted();
             if (got_event(MUSE_PTT_DOWN)) {
                 ESP_LOGI(TAG, "reply interrupted after completion");
                 atomic_store(&s_reply_waiting, false);
@@ -3131,7 +3124,6 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_SOUND_PLAY
             /* After the bench sounds, which play under the claim taken above: the clip's check releases it. A
              * reply goes first (Muse's below); the clip waits for a pass with none. */
-            clip_drop_if_muted();
             if (clip_queued() && !muse_hatch_reply_waiting() && claim_for_clip()) {
                 play_clip();
                 claim_audio(false);   /* a client's reply held for it plays now, not after the next read */
@@ -3581,6 +3573,13 @@ unsigned muse_voice_owner(void)
 bool muse_voice_clip_muted(void)
 {
     return muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()) || muse_motion_quiet();
+}
+
+void muse_voice_clip_mute_changed(void)
+{
+    if (muse_voice_clip_muted()) {
+        clip_drop("a mute");
+    }
 }
 
 bool muse_voice_clip_pending(void)

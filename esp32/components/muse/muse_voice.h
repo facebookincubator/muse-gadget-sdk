@@ -104,6 +104,9 @@ bool muse_voice_clip_supported(void);
 unsigned muse_voice_owner(void);
 /* The speaker off, at volume 0 or quiet face down (muse_motion_quiet()): a clip wouldn't be heard. Any task. */
 bool muse_voice_clip_muted(void);
+/* The speaker setting or face-down quiet changed (their listeners call it): muted now, a clip waiting to play or
+ * to go on after a reply is stopped for good, as one playing is. Any task. */
+void muse_voice_clip_mute_changed(void);
 /* A clip queued or playing: another would need PSRAM beside it. Any task. */
 bool muse_voice_clip_pending(void);
 /* Whether a clip's token (its session, say) is still current: checked before each chunk, so it must not block. */
