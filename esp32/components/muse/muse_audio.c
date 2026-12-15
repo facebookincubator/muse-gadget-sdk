@@ -665,6 +665,13 @@ void muse_audio_write_end(void)
     }
 }
 
+void muse_audio_write_drop(void)
+{
+    if (s_chain) {
+        muse_spk_chain_reset(s_chain);
+    }
+}
+
 esp_err_t muse_audio_write_chained(const int16_t *mono, size_t frames)
 {
     bool mirror_only = muse_mirror_audio_playback(mono, frames);

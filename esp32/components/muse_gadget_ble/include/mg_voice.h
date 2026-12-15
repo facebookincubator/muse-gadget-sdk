@@ -125,6 +125,12 @@ bool mg_voice_capturing(void);
  * refused until it's released.
  */
 void mg_voice_claim(bool claim);
+/* mg_voice_claim(true) only while no client's stream is open or still writing its tail, which plays on
+ * untouched; true if claimed (or no client to claim from). Check and claim are one step: a stream starting
+ * after it is held until the release, and mg_voice_reply_waiting() says so, for the sound to stop for it.
+ * Release it with mg_voice_claim(false). */
+bool mg_voice_claim_idle(void);
+bool mg_voice_reply_waiting(void);
 /* A push-to-talk turn holds the speaker (mg_proto_claim_turn): a client's
  * reply that starts meanwhile waits and plays once this goes off. */
 void mg_voice_claim_turn(bool on);

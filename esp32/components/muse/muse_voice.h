@@ -97,6 +97,34 @@ void muse_voice_request_loopback(void);
 /* Bench test: decodes and plays a built-in MP3 reply. */
 void muse_voice_request_mp3test(void);
 
+#if CONFIG_MUSE_SOUND_PLAY
+/* sound.play: the voice task runs and the board has a speaker. Any task. */
+bool muse_voice_clip_supported(void);
+/* The owner a clip is for: it changes with muse_voice_notes_forget(). Any task. */
+unsigned muse_voice_owner(void);
+/* The speaker off, at volume 0 or quiet face down (muse_motion_quiet()): a clip wouldn't be heard. Any task. */
+bool muse_voice_clip_muted(void);
+/* A clip queued or playing: another would need PSRAM beside it. Any task. */
+bool muse_voice_clip_pending(void);
+/* Whether a clip's token (its session, say) is still current: checked before each chunk, so it must not block. */
+typedef bool (*muse_voice_clip_fence_t)(uint32_t token);
+typedef enum {
+    MUSE_VOICE_CLIP_QUEUED,
+    MUSE_VOICE_CLIP_BUSY,          /* another clip waits or plays */
+    MUSE_VOICE_CLIP_MUTED,         /* muse_voice_clip_muted() */
+    MUSE_VOICE_CLIP_UNSUPPORTED,   /* not muse_voice_clip_supported() */
+    MUSE_VOICE_CLIP_STALE,         /* owner isn't muse_voice_owner() any more */
+    MUSE_VOICE_CLIP_FENCED,        /* fence(token) is false */
+} muse_voice_clip_t;
+/* Queues a decoded 16 kHz mono clip for owner while fence(token) holds, taking it on QUEUED. The voice task
+ * plays it at the current volume once it and a client's reply are idle and no reply from Muse waits, however
+ * long that takes. A client's reply or one from Muse stops it, and it goes on from there after that reply; a
+ * talk press, a client's capture, a mute, an owner change, a failed fence, a shutdown or a failed write stops
+ * it for good. */
+muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
+                                          uint32_t token);
+#endif
+
 /*
  * A musegadgets client's assistant_state (mg_assistant_state_t), for the
  * face after a BLE turn; idle when it disconnects. Any task.
@@ -118,8 +146,8 @@ bool muse_voice_notes_waiting(void);
 int muse_voice_notes_saved(void);
 
 /* The gadget changed hands (a Link setup's owner change): every note recorded so far, one being recorded included, was
- * the last owner's, and none of them goes. Any task: it wakes the voice task, which drops them at once. Notes recorded
- * after it stay. */
+ * the last owner's, and none of them goes, nor does a sound.play clip queued or playing. Any task: it wakes the voice
+ * task, which drops them at once. Notes recorded after it stay. */
 void muse_voice_notes_forget(void);
 
 /* A voice note over Wi-Fi is under way (recorded, going up, or its reply on

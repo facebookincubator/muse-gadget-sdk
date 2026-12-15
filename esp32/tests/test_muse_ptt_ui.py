@@ -88,6 +88,7 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_MUSE_RESEND_NOTES {int(board == 4)}\n'
+                f'#define CONFIG_MUSE_SOUND_PLAY {int(board == 1)}\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
@@ -204,6 +205,49 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_saved_note_picked_before_an_account_change_never_goes(self):
         self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_a_sound_play_clip_is_queued_for_its_owner_and_session(self):
+        # Played whole; refused while another waits, muted, for an earlier owner or a session that has gone, or
+        # with no speaker or voice task (288). An owner change (289) or the same owner's switch to another VM
+        # (296) drops one still queued.
+        for scenario in (288, 289, 296):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=0)
+
+    def test_a_sound_play_clip_plays_from_the_voice_loop_once_a_client_is_idle(self):
+        # Through voice_task: played at its idle pass (231), after a late reply from Muse waiting then (237), and
+        # on from where it stopped after one arriving during it (238); on a musegadgets BLE build it waits for a
+        # client's reply to end before claiming the speaker (230), and a reply starting at the claim (232) or
+        # during the clip (239) keeps the speaker or is held while the clip stops for it, never cut short,
+        # refused or played over, the clip going on after it (239). Every chunk is written under the claim.
+        for scenario in (231, 237, 238):
+            for realtime in (0, 1):
+                with self.subTest(scenario=scenario, realtime=realtime):
+                    self.run_case('voice', scenario, board=1, realtime=realtime)
+        # A chirp's (235) or the bench loopback's (236) claim in the same pass pauses a Live call's reply for that
+        # sound only, never for the clip; the loopback plays under its claim.
+        for scenario in (230, 232, 235, 236, 239):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=1, realtime=0, ble=1)
+
+    def test_a_sound_play_clip_waits_out_a_long_reply(self):
+        # A client's reply the clock jumps 31 s inside (233, BLE build): a clip queued behind it plays whole
+        # after it, and one stopped for it goes on from its fourth chunk, as one queued during a 35 s reply
+        # over Wi-Fi plays after it (234).
+        self.run_case('voice', 233, board=1, realtime=0, ble=1)
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 234, board=1, realtime=realtime)
+
+    def test_a_sound_play_clip_stops_between_chunks(self):
+        # A talk press (left queued for the loop), a mute, an owner change, a shutdown, a failed write, a
+        # switch to another VM or a face-down quiet (290-294, 297, 240); on a musegadgets BLE build a client's
+        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played.
+        for scenario in (290, 291, 292, 293, 294, 297, 240):
+            for realtime in (0, 1):
+                with self.subTest(scenario=scenario, realtime=realtime):
+                    self.run_case('voice', scenario, board=1, realtime=realtime)
+        self.run_case('voice', 295, board=1, realtime=0, ble=1)
 
     def test_another_hand_set_account_drops_the_saved_notes(self):
         # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can

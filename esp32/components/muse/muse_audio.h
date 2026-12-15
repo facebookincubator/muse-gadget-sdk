@@ -76,6 +76,9 @@ esp_err_t muse_audio_write_chained(const int16_t *mono, size_t frames);
  * still holds play now (a sound followed by silence would lose them); does
  * nothing elsewhere. */
 void muse_audio_write_end(void);
+/* A sound cut off: on a board with the chain, the 2 ms its look-ahead holds are dropped, never played (what
+ * the DMA already holds plays out); does nothing elsewhere. */
+void muse_audio_write_drop(void);
 
 /*
  * The speaker's DMA, cleared at a barge-in (muse_audio_tx.h; the barge-in
