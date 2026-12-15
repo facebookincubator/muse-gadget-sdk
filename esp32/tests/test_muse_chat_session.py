@@ -1364,6 +1364,21 @@ static void stale_live_done_keeps_a_restored_message() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* A message given text again by its row (asking its picker's question), then a stale live done of it with an empty
+ * transcript: the question stays. */
+static void stale_live_done_keeps_a_restored_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"")");
+    row("message.assistant", "pick", R"("display_text":"Final question?",)" CHOICES);
+    row("delta.message_done", "pick", R"("transcript":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Final question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
 static void unreadable_transcript_entry_keeps_the_reply() {
     begin();
@@ -1476,6 +1491,19 @@ static void replaced_reply_emptied_reloads_a_copy() {
     muse_review_snapshot(nullptr, 0, &after);
     assert(after.withdrawn != before.withdrawn && !strcmp(reviewed(), "Next answer"));
 }
+/* ...also when a reply came after it while the copy was full (that one was never kept). */
+static void dropped_cut_short_reply_leaves_room_after_a_lost_one() {
+    assert(muse_review_init() == 0);
+    static char whole[MUSE_REVIEW_CAP + 10];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    uint32_t turn = muse_review_turn();
+    muse_review_store_reply(turn, "a", whole, false);
+    muse_review_store_reply(turn, "b", "Second answer", false);
+    muse_review_drop("a");
+    muse_review_store_reply(turn, "c", "Third answer", false);
+    assert(!strcmp(reviewed(), "Third answer"));
+}
 /* A reply cut short in the review copy, taken back: a reply stored after it is kept whole. */
 static void dropped_cut_short_reply_leaves_room() {
     assert(muse_review_init() == 0);
@@ -1543,6 +1571,7 @@ int main(int argc, char **argv) {
     case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
     case 93: stale_live_done_keeps_a_restored_message(); break;
+    case 94: stale_live_done_keeps_a_restored_question(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -1552,6 +1581,7 @@ int main(int argc, char **argv) {
     case 77: dropped_cut_short_reply_leaves_room(); break;
     case 78: emptied_during_the_next_turn_is_unreviewed(); break;
     case 88: replaced_reply_emptied_reloads_a_copy(); break;
+    case 95: dropped_cut_short_reply_leaves_room_after_a_lost_one(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -2062,8 +2092,14 @@ int main(int argc, char **argv) {
     def test_a_stale_live_done_keeps_a_restored_message(self):
         self.run_case(93)
 
+    def test_a_stale_live_done_keeps_a_restored_question(self):
+        self.run_case(94)
+
+    def test_a_dropped_cut_short_reply_leaves_room_after_a_lost_one(self):
+        self.run_case(95, watcher=True)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

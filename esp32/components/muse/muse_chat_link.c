@@ -441,6 +441,8 @@ static void subscription_event(void)
         id_remove(s_gone, s_row.msg);   /* given text again */
     }
     if (done && id_in(s_gone, s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
+    /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
+    s_row.persisted = full && s_row.text[0];
     if (!strcmp(s_row.msg, s_delta.msg)) {
         /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
         if (s_row.emptied) {
@@ -474,7 +476,6 @@ static void subscription_event(void)
     } else if (!user) {
         id_add(s_queued, s_row.msg);
     }
-    s_row.persisted = full;
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
     /* Coalesce the done event and persisted full message, including before ACK: a live done never replaces the
@@ -849,7 +850,6 @@ static void pump(void)
     }
     if (s_turn.phase == T_IDLE) return;
     /* Preserve early events until the POST ACK supplies the note IDs. */
-    static row_t pending; /* voice task only; avoid a large stack frame */
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     int status = s_rx[RX_SUB].status;
     bool closed = s_rx[RX_SUB].done;
@@ -861,24 +861,20 @@ static void pump(void)
         return;
     }
     if (s_turn.phase == T_REPLY) {
-        /* Take-backs first: a final for the same message after one is its text again. */
+        /* Take-backs and finals taken together, take-backs first: a final for the same message after one is its
+         * text again (an emptied row drops a waiting final of its message, so the one left came after it). */
         static char retract_ids[LINK_IDS][80];   /* voice task only */
-        xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-        unsigned retracts = s_retract_count;
-        memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
-        s_retract_count = 0;
-        xSemaphoreGive(s_rx_lock);
-        for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
+        static row_t finals[2];   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            bool have = s_pending_count > 0;
-            if (have) {
-                pending = s_pending[0];
-                if (--s_pending_count) s_pending[0] = s_pending[1];
-            }
+            unsigned retracts = s_retract_count, count = s_pending_count;
+            memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
+            memcpy(finals, s_pending, sizeof(finals[0]) * count);
+            s_retract_count = s_pending_count = 0;
             xSemaphoreGive(s_rx_lock);
-            if (!have) break;
-            on_row(&pending);
+            if (!retracts && !count) break;
+            for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
+            for (unsigned i = 0; i < count; i++) on_row(&finals[i]);
         }
         if (closed && !s_turn.replied) {
             subscription_error(status);

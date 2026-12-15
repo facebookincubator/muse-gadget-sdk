@@ -41,7 +41,7 @@ static uint32_t s_withdrawn;   /* muse_review_drop()s so far */
 typedef struct {
     char message[80];
     size_t from, to;
-    bool shortened;   /* cut short here, or stored after it was (nothing of it kept) */
+    bool shortened;   /* the text was cut short here (a reply stored after that keeps nothing, and says nothing) */
 } part_t;
 static part_t s_parts[REVIEW_PARTS];
 static int s_nparts;
@@ -104,6 +104,7 @@ void muse_review_store_reply(uint32_t turn, const char *message, const char *tex
             s_nparts = 0;
         }
         size_t from = strlen(s_text);
+        bool cut = !s_shortened;   /* whether this store can be the one cut short */
         if (!fresh && s_text[0] && !s_shortened) {
             strlcat(s_text, "\n\n", REVIEW_CAP);
         }
@@ -128,7 +129,7 @@ void muse_review_store_reply(uint32_t turn, const char *message, const char *tex
             strlcpy(part->message, message, sizeof(part->message));
             part->from = from;
             part->to = strlen(s_text);
-            part->shortened = s_shortened;
+            part->shortened = cut && s_shortened;
         }
     }
     xSemaphoreGive(s_lock);

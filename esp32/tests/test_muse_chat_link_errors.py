@@ -512,6 +512,15 @@ static void two_take_backs_and_a_final_before_a_poll(void) {
     final("a","note",""); final("b","note",""); final("c","note","Third"); pump();
     assert(!strcmp(s_turn.text,"Third"));
 }
+/* A shown row's text, then a row of the message with no text of its own: what streamed doesn't replace the text. */
+static void row_without_text_after_the_shown_row(void) {
+    begin(); release(); note_ack();
+    delta("message_start","a","note","");
+    delta("text_append","a","","Draft answer");
+    final("a","note","Final answer"); assert_replied("Final answer");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\"}}\n");
+    pump(); assert(!strcmp(s_turn.text,"Final answer"));
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -546,6 +555,7 @@ int main(int argc,char **argv) {
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
+    case 24: row_without_text_after_the_shown_row(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
@@ -648,3 +658,6 @@ int main(int argc,char **argv) {
 
     def test_two_take_backs_and_a_final_before_a_poll_take_both_back(self):
         self.run_case(23)
+
+    def test_a_row_without_text_after_the_shown_row_keeps_its_text(self):
+        self.run_case(24)

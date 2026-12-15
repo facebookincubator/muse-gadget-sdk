@@ -2691,7 +2691,7 @@ static void on_event(cJSON *line)
         bool emptied = final_text && !final_text[0], given = final_text && final_text[0];
         free(owned);
         final_text = nullptr;   /* it may have been owned */
-        if (emptied) {
+        if (emptied && (row || i < 0 || !s_turn.msgs[i].done)) {   /* after it's done, only its row says so */
             id_remember(s_withdrawn, &s_nwithdrawn, id);
         } else if (row && given) {
             withdrawn_forget(id);   /* given text again */
