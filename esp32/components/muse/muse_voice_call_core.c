@@ -1766,6 +1766,34 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us)
     }
 }
 
+static char s_adm_kind[32];   /* "" names none */
+static char s_adm_tz[64];     /* "" sends none */
+
+static bool admission_chars(const char *v, bool zone)
+{
+    for (const char *c = v; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' ||
+                  (zone && ((*c >= 'A' && *c <= 'Z') || *c == '_' || *c == '+' || *c == '/'));
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool muse_vc_set_admission_kind(const char *kind, const char *timezone)
+{
+    const char *k = kind ? kind : "";
+    const char *z = timezone ? timezone : "";
+    if (strlen(k) >= sizeof(s_adm_kind) || strlen(z) >= sizeof(s_adm_tz) || !admission_chars(k, false) ||
+        !admission_chars(z, true)) {
+        return false;
+    }
+    memcpy(s_adm_kind, k, strlen(k) + 1);
+    memcpy(s_adm_tz, z, strlen(z) + 1);
+    return true;
+}
+
 bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
@@ -1773,11 +1801,13 @@ bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting
     if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev))) {
         return false;
     }
+    /* The kind and the zone hold only characters JSON needn't escape (muse_vc_set_admission_kind). */
     int n = snprintf(out, cap,
                      "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
-                     "%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
-                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", greeting ? "true" : "false",
-                     screen ? "" : ",\"screen\":false");
+                     "%s%s%s%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     id, s_adm_kind[0] ? ",\"device\":\"" : "", s_adm_kind, s_adm_kind[0] ? "\"" : "",
+                     dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", s_adm_tz[0] ? ",\"timezone\":\"" : "",
+                     s_adm_tz, s_adm_tz[0] ? "\"" : "", greeting ? "true" : "false", screen ? "" : ",\"screen\":false");
     return n > 0 && (size_t)n < cap;
 }
 

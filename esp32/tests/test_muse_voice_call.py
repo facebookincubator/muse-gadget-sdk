@@ -306,6 +306,33 @@ class VoiceCallCore(unittest.TestCase):
             'proactive_greeting_enabled': False, 'screen': False})
         self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
+    def test_admission_kind_and_zone(self):
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        base = {'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+                'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False}
+
+        def run(*sets):
+            *oks, record = self.run_mode('admkind', call_id, 'gadget-00a1b2', *sets).splitlines()
+            return [ok == '1' for ok in oks], json.loads(record)
+
+        # Set: the record names the kind and the zone, beside the device id.
+        oks, record = run('app-audio', 'America/Los_Angeles')
+        self.assertEqual((oks, record), ([True], {**base, 'device': 'app-audio', 'timezone': 'America/Los_Angeles'}))
+        self.assertEqual(run('app-audio', '-')[1], {**base, 'device': 'app-audio'})
+        self.assertEqual(run('-', 'Etc/GMT+8')[1], {**base, 'timezone': 'Etc/GMT+8'})
+        # Unset again ("" or NULL): the record is the default one, no kind and no zone.
+        self.assertEqual(run('app-audio', 'UTC', '', '')[1], base)
+        self.assertEqual(run('app-audio', 'UTC', '-', '-')[1], base)
+        # Refused values change nothing: the earlier setting stays.
+        for kind, zone in (('App-Audio', 'UTC'), ('app audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
+                           ('app-audio', 'Europe/Lon"don'), ('app-audio', 'z' * 64), ('app-audio', 'A\\b')):
+            oks, record = run('app-audio', 'UTC', kind, zone)
+            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'app-audio', 'timezone': 'UTC'}),
+                             (kind, zone))
+        # The longest of each still fits the record.
+        oks, record = run('k' * 31, 'Z' * 63)
+        self.assertEqual((oks, record['device'], record['timezone']), ([True], 'k' * 31, 'Z' * 63))
+
     def test_end_call_body(self):
         wall = 1791527758123
         body = json.loads(self.run_mode('endcall', 'call-1', 'thread-1', wall, 61500))

@@ -282,6 +282,18 @@ static int mode_admission(const char *id, const char *dev, int greeting, int scr
     return 0;
 }
 
+/* admkind CALL_ID DEVICE_ID KIND ZONE [KIND ZONE ...]: each muse_vc_set_admission_kind ("-" NULL) prints 1 or 0,
+ * then the record (greeting off, a screen) */
+static int mode_admkind(int argc, char **argv)
+{
+    for (int i = 4; i + 1 < argc; i += 2) {
+        const char *k = strcmp(argv[i], "-") ? argv[i] : NULL;
+        const char *z = strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
+        printf("%d\n", muse_vc_set_admission_kind(k, z));
+    }
+    return mode_admission(argv[2], argv[3], 0, 1);
+}
+
 static int mode_endcall(const char *id, const char *thread, long long wall_ms, long long elapsed_ms)
 {
     static const muse_vc_limits_t limits = { 1, 1, 1, 1, 1, 1 };
@@ -842,6 +854,7 @@ int main(int argc, char **argv)
     if (!strcmp(m, "down") && argc == 4) return mode_down((unsigned)atoi(argv[2]), argv[3]);
     if (!strcmp(m, "time")) return mode_time();
     if (!strcmp(m, "admission") && argc == 6) return mode_admission(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]));
+    if (!strcmp(m, "admkind") && argc >= 6 && argc % 2 == 0) return mode_admkind(argc, argv);
     if (!strcmp(m, "endcall") && argc == 6) return mode_endcall(argv[2], argv[3], atoll(argv[4]), atoll(argv[5]));
     if (!strcmp(m, "saved") && argc == 5) return mode_saved(argv[2], atoll(argv[3]), argv[4]);
     if (!strcmp(m, "savedend") && argc == 3) return mode_savedend(atoll(argv[2]));

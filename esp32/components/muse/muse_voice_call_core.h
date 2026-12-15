@@ -486,10 +486,18 @@ uint32_t muse_vc_call_lost(muse_vc_call_t *c, int64_t now_us);
 uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
 
 /* The admission record line (newline-terminated). device_id may be empty. It
- * names no device class: the wearable one drops speech Muse takes as not
+ * names no device class unless muse_vc_set_admission_kind() set one: the wearable one drops speech Muse takes as not
  * addressed to it, such as a call's opening sentences (#344). Without a
  * screen it adds "screen":false; with one it leaves the key out. */
 bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
+/* The kind of Muse client the admission record names, and the caller's IANA
+ * time zone, for a platform whose calls join as another kind of client (Muse's
+ * own app joins its audio calls as "app-audio" with the zone). Both unset by
+ * default: the record names no kind and no zone, as above. Set them once,
+ * before the first call; NULL or "" unsets one. False, and nothing changed,
+ * for a kind outside [a-z0-9-] or over 31 bytes, or a zone outside
+ * [A-Za-z0-9_+/-] or over 63 bytes. */
+bool muse_vc_set_admission_kind(const char *kind, const char *timezone);
 /* The capability offer that follows the admission record: the gadget ends the
  * call on a session_control stop (it drains playback, then sends end-call), so
  * Muse may end a call that way when the caller says goodbye, instead of a
