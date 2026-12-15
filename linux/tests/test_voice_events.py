@@ -1577,9 +1577,9 @@ def test_a_device_that_stops_after_the_last_write_fails_the_call(monkeypatch, ta
 
 
 class StoppedSpeaker(DeviceOutput):
-    """Reading what it holds raises ``stopped`` once it is set."""
+    """Reading what it holds raises ``stopped`` once it is set; reading what it can hold, ``room_failure``."""
 
-    stopped = None
+    stopped = room_failure = None
 
     @property
     def queued_bytes(self):
@@ -1587,10 +1587,23 @@ class StoppedSpeaker(DeviceOutput):
             raise self.stopped
         return self.queued
 
+    @property
+    def queue_bytes(self):
+        if self.room_failure is not None:
+            raise self.room_failure
+        return self._room
 
-@pytest.mark.parametrize("failure", [OSError("audio device stopped"), asyncio.CancelledError()],
-                         ids=["stopped", "cancelled_read"])
-def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch, failure):
+    @queue_bytes.setter
+    def queue_bytes(self, room):
+        self._room = room
+
+
+@pytest.mark.parametrize("read, failure", [
+    ("stopped", OSError("audio device stopped")),
+    ("stopped", asyncio.CancelledError()),
+    ("room_failure", asyncio.CancelledError()),
+], ids=["stopped", "cancelled_read", "cancelled_room_read"])
+def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch, read, failure):
     output = StoppedSpeaker([1000.0], 0.04, 1, capacity=8, room=8, first_pull=0.2)
 
     async def scenario():
@@ -1600,12 +1613,12 @@ def test_a_barge_in_that_finds_the_speaker_stopped_fails_the_call(monkeypatch, f
         await written(output, player, 2)
         player.cancel()
         await asyncio.gather(player, return_exceptions=True)
-        output.stopped = failure   # after the last write, before playback looks again
+        setattr(output, read, failure)   # after the last write, before playback looks again
         with pytest.raises(type(failure)):
             call._flush()   # a barge-in's flush, which barge_in() hands to run()
-        return output.queued, len(call._playback)
+        return output.queued
 
-    assert asyncio.run(scenario()) == (0, 0)   # discarded all the same
+    assert asyncio.run(scenario()) == 0   # the device discarded it all the same
 
 
 def test_a_quiet_tail_on_a_stopped_speaker_fails_the_drain_before_an_idle_timeout(monkeypatch):

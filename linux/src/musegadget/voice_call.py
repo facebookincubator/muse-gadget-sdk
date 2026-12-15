@@ -839,10 +839,10 @@ class VoiceCall:
         error = None
         try:
             self._observe_audible()   # what the output holds now, not when playback last looked
+            now = time.monotonic()
+            self._activity = min(now, self._last_activity(now))
         except BaseException as exc:   # a stopped device (or a cancelled read): discard all the same, then raise
             error = exc
-        now = time.monotonic()
-        self._activity = min(now, self._last_activity(now))
         self._clear_waiting()
         self._playback.clear()
         self._playback_bytes = 0
