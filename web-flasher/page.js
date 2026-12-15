@@ -370,6 +370,7 @@ const quarantine = (port, readDone) => {
 // of use only while the connection it had is still there, since an unplugged port can come back as the
 // same object, opened by something else.
 const unplugs = new WeakMap();
+const pickedAt = new WeakMap();   // a port's unplugs when the installer last picked it
 const unplugsOf = (port) => {
   if (!unplugs.has(port)) {
     unplugs.set(port, 0);
@@ -444,7 +445,7 @@ if (pacing) {
         } else {
           installRun = {
             dialog, board, manifest, port: dialog.port, started: false, erased: false, writeStarted: false,
-            installed: false, oldVersion: null, unplugs: unplugsOf(dialog.port),
+            installed: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
@@ -538,6 +539,7 @@ if (pacing) {
       return null;
     }
     awaitingOpen.set(port, hold);
+    pickedAt.set(port, unplugsOf(port));   // an unplug before the dialog connects counts too
     if (!lastClose.has(port)) {
       lastClose.set(port, null);
       const { open, close } = port;

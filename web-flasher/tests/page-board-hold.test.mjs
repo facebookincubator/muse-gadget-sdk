@@ -1310,6 +1310,31 @@ test("a gadget unplugged while an Install click waits on the version read closes
   await until(actionsOn, "the port actions come back", 6000);
 });
 
+test("a gadget unplugged after the installer picked it, before its dialog connected, gets no install", async (t) => {
+  await idle();
+  const port = strictPort();
+  let dialog;
+  let confirming;
+  t.after(async () => {
+    await drive(port, Promise.allSettled([confirming, dialog?.closedByPage]));
+  });
+  const { opening } = await openForInstall(port);
+  port.opening.resolve();
+  await opening;
+  port.dispatchEvent(new Event("disconnect"));   // while the installer still fetches its manifest
+  dialog = new InstallDialog();
+  dialog.port = port;
+  await dialog._initialize();
+  dialog._state = "INSTALL";
+  confirming = dialog._confirmInstall();
+  await atMost(confirming, 4000);
+  assert.equal(await settledNow(confirming), true, "the click gave up");
+  assert.equal(dialog.installs, undefined, "nothing installs on the unplugged port");
+  assert.equal(dialog.closeCalls, 1, "the dialog closes");
+  await dialog.closedByPage;
+  await until(actionsOn, "the port actions come back", 6000);
+});
+
 test("an unplugged stuck port that comes back as the same object is never closed by its old quarantine", async (t) => {
   await idle();
   const port = strictPort();
