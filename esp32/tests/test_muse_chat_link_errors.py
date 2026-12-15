@@ -489,6 +489,22 @@ static void caption_lookup_after_a_take_back(void) {
     char page[64] = "stale";
     assert(muse_hatch_turn_caption(0,page,sizeof(page)) && !page[0]);
 }
+/* A shown persisted row, then the message's live done (what streamed before): the row's text stays. */
+static void live_done_after_the_shown_row(void) {
+    begin(); release(); note_ack();
+    delta("message_start","a","note","");
+    delta("text_append","a","","Draft answer");
+    final("a","note","Final answer"); assert_replied("Final answer");
+    delta("message_done","a","",""); pump();
+    assert(!strcmp(s_turn.text,"Final answer"));
+}
+/* A shown reply's take-back and two other finals before the voice task looks: the take-back isn't the one dropped. */
+static void take_back_kept_under_queue_pressure(void) {
+    begin(); release(); note_ack();
+    final("a","note","Draft answer"); assert_replied("Draft answer");
+    final("a","note",""); final("b","note","Second"); final("c","note","Third"); pump();
+    assert(!strstr(s_turn.text,"Draft") && strstr(s_turn.text,"Third"));
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -520,6 +536,8 @@ int main(int argc,char **argv) {
     case 18: emptied_then_corrected_before_a_poll(); break;
     case 19: user_row_with_a_lower_persisted_sequence(); break;
     case 20: caption_lookup_after_a_take_back(); break;
+    case 21: live_done_after_the_shown_row(); break;
+    case 22: take_back_kept_under_queue_pressure(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
@@ -613,3 +631,9 @@ int main(int argc,char **argv) {
 
     def test_the_caption_lookup_shows_nothing_after_a_take_back(self):
         self.run_case(20)
+
+    def test_a_live_done_after_the_shown_row_keeps_the_rows_text(self):
+        self.run_case(21)
+
+    def test_a_take_back_is_kept_under_queue_pressure(self):
+        self.run_case(22)

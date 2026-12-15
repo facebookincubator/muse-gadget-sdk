@@ -189,6 +189,18 @@ int main(void) {
     speak_and_end();
     assert(s_page_bands == 0 && s_draw_done == 0);
 
+    // A reply taken back after its page went up: at the end its page goes
+    // again, empty, though it is still one page.
+    reset_counts();
+    turn_until_speaking("Draft answer");
+    page_follow_voice(LED_VOICE_SPEAKING);
+    (void)page_serve();
+    assert(s_draw_done == 1);
+    s_reply = "";
+    page_follow_voice(LED_VOICE_IDLE);
+    (void)page_serve();
+    assert(s_draw_done == 2);
+
     // Only until the next turn: that one goes back to the status screen,
     // and its reply's page goes up.
     reset_counts();

@@ -79,6 +79,7 @@ typedef struct {
     char type[16];
     bool ready;         /* display_text_ready */
     bool emptied;       /* an empty display_text: its public view emptied on purpose */
+    bool persisted;     /* the message's row (upserted by id), not a live done event standing in for one */
     uint64_t seq;
     char event[24];
     char msg[80];
@@ -454,18 +455,25 @@ static void subscription_event(void)
     } else if (!user) {
         id_add(s_queued, s_row.msg);
     }
+    s_row.persisted = full;
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
-    /* Coalesce the done event and persisted full message, including before ACK. */
+    /* Coalesce the done event and persisted full message, including before ACK: a live done never replaces the
+     * message's row. */
     for (unsigned i = 0; i < s_pending_count; i++) {
-        if (!strcmp(s_pending[i].msg, s_row.msg)) { s_pending[i] = s_row; return; }
+        if (!strcmp(s_pending[i].msg, s_row.msg)) {
+            if (s_row.persisted || !s_pending[i].persisted) s_pending[i] = s_row;
+            return;
+        }
     }
-    /* Keep the two newest finals if the voice task has not drained the queue.
+    /* Keep the two newest finals if the voice task has not drained the queue,
+     * but a shown reply's take-back before them: it can't come again.
      * Before ACK they are provisional: unrelated traffic must not fail a turn
      * or grow memory without bound. Remember eviction for a useful timeout. */
     if (s_pending_count == 2) {
         if (!s_note_id[0]) s_early_evicted = true;
-        s_pending[0] = s_pending[1];
+        unsigned keep = s_pending[0].emptied && !s_pending[1].emptied ? 0 : 1;
+        s_pending[0] = s_pending[keep];
         s_pending_count--;
     }
     s_pending[s_pending_count++] = s_row;
@@ -748,8 +756,9 @@ static void on_row(row_t *r)
     for (unsigned i = 0; i < s_turn.seen_count; i++) {
         if (strcmp(r->msg, s_turn.seen[i])) continue;
         size_t from = s_turn.seen_from[i] + (s_turn.seen_from[i] ? 1 : 0), to = s_turn.seen_to[i];
-        if (!r->text[0] || (from <= to && to - from == strlen(r->text) && !strncmp(s_turn.text + from, r->text, to - from))) {
-            return;   /* the same text again (its persisted row after its done) */
+        if (!r->text[0] || !r->persisted ||
+            (from <= to && to - from == strlen(r->text) && !strncmp(s_turn.text + from, r->text, to - from))) {
+            return;   /* the same text again, or a live done's stand-in after what was shown */
         }
         retract(r->msg);   /* other text for it (rows are upserted by id): in place of what was shown */
         break;
