@@ -270,6 +270,11 @@ static void noise_ctrl_set_node_id(const char *node) { (void)node; }
 static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
+/* The VM the session was connecting to (noise_ctrl_copy_vm_id()). */
+static bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
+    snprintf(out, capacity, "vm-1");
+    return true;
+}
 // muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
 static volatile bool s_muse_resume_vm;
 static char s_ui_wifi[48] = "down";
@@ -347,12 +352,24 @@ static char s_vm_name[] = "vm";
 static const char *s_setup_stage = "idle";
 static atomic_bool s_setup_credentials_on_trial;
 static const char *s_stage_on_fetch;   // what the UI's stage becomes during a fetch (the phone disconnecting, say)
+// An access token past its lifetime (none: NULL): every request with it is refused, as a 401.
+static const char *s_expired_access;
+// POST /vm/wake (vm_api_wake_vm()): its answer for a token that isn't expired, and the tokens the wakes took.
+static int s_wake_rc, s_wakes;
+static char s_wake_tokens[4][32];
+int vm_api_wake_vm(const char *access, const char *vm_id) {
+    CHECK(!strcmp(vm_id, "vm-1"), "woke %s", vm_id);
+    if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
+    s_wakes++;
+    if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
+    return s_wake_rc;
+}
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
-    (void)access;
     if (s_stage_on_fetch) s_setup_stage = s_stage_on_fetch;
     s_fetches++;
     s_now += s_fetch_takes_us;
     s_fetch_budget_ms = s_budget_ms;
+    if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
     if (s_fetch_rc != 0) return s_fetch_rc;
     if (s_fetch_vm_count == 0) return 0;
     CHECK(max > 0, "fetch max");
@@ -440,6 +457,9 @@ static bool commit_pending_image_on_this_stack(const char *reason) {
     atomic_store(&s_ota_pending_verify, false);
     return true;
 }
+static atomic_bool s_vm_wake_pending;
+static int64_t s_vm_wake_due_us;
+static bool s_vm_wake_refusal_logged;
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -772,6 +792,10 @@ static void paired_device(void) {
     s_fetch_vm_count = 1;
     s_fetch_takes_us = 0;
     s_last_link_session_retry_us = 0;
+    s_expired_access = NULL;
+    s_wake_rc = s_wakes = 0;
+    s_vm_wake_due_us = 0;
+    s_vm_wake_refusal_logged = false;
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
@@ -3076,6 +3100,52 @@ static void a_setup_finishes_a_deferred_unpair(void) {
 }
 #endif
 
+// The edge couldn't reach the session's VM (on_vm_unreachable(), vm_wake_task()): the device asks the API to wake
+// it. The stored access token is refreshed only when a request is refused, so the first wake after a long session
+// often carries an expired one: fetch_vms then refreshes it and the wake goes once more. Only a token fetch_vms has
+// just accepted being refused holds the next wake off for the long interval.
+static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void) {
+    paired_device();
+    s_expired_access = "access-1";
+    int takes = s_gate_takes, gives = s_gate_gives;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && !strcmp(s_wake_tokens[0], "access-1") && !strcmp(s_wake_tokens[1], "access-2"),
+          "expired: %d wakes (%s, %s)", s_wakes, s_wake_tokens[0], s_wakes > 1 ? s_wake_tokens[1] : "-");
+    CHECK(s_refreshes == 1 && !strcmp(value_of("access_token"), "access-2"), "expired: the token wasn't refreshed");
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US && !s_vm_wake_refusal_logged
+          && !logged("refused to wake"), "expired: held off as a refusal");
+    CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "expired: the operation gate kept");
+    CHECK(!atomic_load(&s_vm_wake_pending), "expired: the wake stays claimed");
+    on_vm_unreachable();   // the next unreachable connect, within the interval: nothing
+    CHECK(s_wakes == 2, "a wake within the interval");
+
+    // The fresh token refused too: a refusal.
+    paired_device();
+    s_expired_access = "access-1";
+    s_wake_rc = VM_API_ERR_AUTH;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && s_refreshes == 1, "fresh refused: %d wakes, %d refreshes", s_wakes, s_refreshes);
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US && s_vm_wake_refusal_logged
+          && logged("refused to wake"), "fresh refused: not held off");
+
+    // A working token refused: a refusal, without a refresh or a second wake.
+    paired_device();
+    s_wake_rc = VM_API_ERR_AUTH;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_fetches == 1 && s_refreshes == 0,
+          "working refused: %d wakes, %d fetches, %d refreshes", s_wakes, s_fetches, s_refreshes);
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US && s_vm_wake_refusal_logged,
+          "working refused: not held off");
+
+    // fetch_vms without an answer says nothing of the token: the usual interval.
+    paired_device();
+    s_wake_rc = VM_API_ERR_AUTH;
+    s_fetch_rc = VM_API_ERR_FAILED;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US && !s_vm_wake_refusal_logged,
+          "no fetch answer: held off as a refusal");
+}
+
 int main(void) {
     // Fakes only one build profile's code paths reach.
     (void)ble_server_stop_advertising;
@@ -3119,6 +3189,7 @@ int main(void) {
     server_backoffs_are_spread();
     retries_wait_from_a_slow_attempts_end();
     list_vms_answers_off_the_session_task();
+    a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one();
     explicit_unpairs_forget_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();

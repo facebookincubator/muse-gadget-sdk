@@ -2609,6 +2609,26 @@ static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
 static int64_t s_vm_wake_due_us;
 static bool s_vm_wake_refusal_logged;
 
+// A refused wake may only mean the stored access token expired: it's refreshed
+// when a request is refused, and the session reconnects without fetch_vms.
+// fetch_vms judges it, refreshing it on a 401; with a new token the wake goes
+// once more. VM_API_ERR_AUTH only for a token fetch_vms has just accepted.
+static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
+    vm_info_t vms[VM_API_MAX_VMS];
+    int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    if (count < 0) return VM_API_ERR_FAILED;   // no answer, or the token's own trouble: not the wake's
+    vm_list_free(vms, count);
+    char *now = load_token("access_token");
+    if (!now) return VM_API_ERR_FAILED;
+    if (strcmp(now, *access) == 0) {   // the token works: the wake itself was refused
+        free(now);
+        return VM_API_ERR_AUTH;
+    }
+    free(*access);
+    *access = now;
+    return vm_api_wake_vm(*access, vm_id);
+}
+
 // Holds the operation gate for the whole wake, as the credential refresh does,
 // and skips it when another operation has it: the token, the VM and the API
 // base the wake goes to are then one setup's, never a setup's being replaced.
@@ -2623,6 +2643,7 @@ static void vm_wake_task(void *arg) {
         if (access) {
             ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);
             int rc = vm_api_wake_vm(access, vm_id);
+            if (rc == VM_API_ERR_AUTH && have_operation_gate) rc = vm_wake_refused_with_gate_held(&access, vm_id);
             free(access);
             // Not a refused token (only fetch_vms says that): leave the pairing be.
             if (rc == VM_API_ERR_AUTH) {

@@ -93,6 +93,9 @@ FUNCTIONS = (
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
+    "static int vm_wake_refused_with_gate_held(",
+    "static void vm_wake_task(",
+    "static void on_vm_unreachable(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static void queue_failed_reset(",
@@ -137,7 +140,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|WIFI_CONNECT_TIMEOUT_MS|"
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|VM_WAKE_\w+|WIFI_CONNECT_TIMEOUT_MS|"
             r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
