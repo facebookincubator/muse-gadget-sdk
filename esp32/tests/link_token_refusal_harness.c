@@ -679,6 +679,7 @@ static bool muse_bootguard_leave_safe(const char *why) { (void)why; return false
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     (void)expires_in_s; (void)server_date_s; return 0;
 }
+static __attribute__((unused)) void forget_vm_session(void) {}   // a failed setup left with no owner: no VM session
 #include "app_token_paths.inc"
 
 #if !MUSE_BUILD
@@ -2376,6 +2377,8 @@ static void an_unreadable_marker_decides_nothing(void) {
                   && s_passcode_forgets == 0 && s_restarts == 0 && config_setup_held()
                   && config_credentials_withheld(), "an unreadable marker (%d, kind %d) was decided on", times, kind);
             CHECK(s_windows_opened == 0 && !logged("advertising"), "an unreadable marker opened a setup window");
+            CHECK(!logged("clearing") && !logged("could not be verified"),
+                  "a held boot (%d, kind %d) reported a clear of the setup it keeps", times, kind);
             CHECK(s_ble_starts == GADGET_PROOF, "a held boot's BLE: %d starts", s_ble_starts);
             // Held, whatever a later read says.
             CHECK(config_setup_state() == CONFIG_SETUP_UNKNOWN && !open_setup_window("test"), "held, then not");

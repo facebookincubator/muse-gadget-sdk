@@ -222,9 +222,10 @@ TOKEN_ONLY = r"""
 #define TAG "app"
 static atomic_uint s_setup_gen;   /* a commit bumps it: a reset asked for under an older pairing never erases this one */
 static void log_sink(const char *fmt, ...) { (void)fmt; }
+static int errors_logged;   /* the firmware's error lines */
 #define ESP_LOGI(tag, ...) log_sink(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(__VA_ARGS__)
-#define ESP_LOGE(tag, ...) log_sink(__VA_ARGS__)
+#define ESP_LOGE(tag, ...) (errors_logged++, log_sink(__VA_ARGS__))
 #define LED_STATE_AUTH_OK 0
 typedef enum { CONFIG_KEY_LOOKUP_ERROR = -1, CONFIG_KEY_NOT_FOUND = 0, CONFIG_KEY_FOUND = 1 } config_key_lookup_t;
 
@@ -244,8 +245,9 @@ static bool config_set_str(const char *k, const char *v) {
     snprintf(vals[i], sizeof(vals[i]), "%s", v);
     return true;
 }
+static const char *fail_erase_key;   /* only its erase fails */
 static bool config_erase_key(const char *k) {
-    if (fail_key && !strcmp(fail_key, k)) return false;
+    if ((fail_key && !strcmp(fail_key, k)) || (fail_erase_key && !strcmp(fail_erase_key, k))) return false;
     int i = find(k);
     if (i >= 0) keys[i][0] = 0;
     return true;
@@ -308,12 +310,14 @@ static bool reprovision_begin_holding_session_tokens(void) {
 }
 static void session_tokens_release(void) { tokens_held = false; }
 #define OWNER_WIPE_KEY "owner_wipe"   /* app.c: an owner change's cleanup, marked before the commit */
+static __attribute__((unused)) bool s_owner_change_unfinished;   /* app.c: a committed re-setup whose cleanup didn't finish */
 /* A failed re-setup's servers back in RAM (tests/test_link_setup_failure_servers.py) and the old setup's session
  * forgotten at the commit (tests/test_link_owner_change_session.py): not this harness's. */
 static void disconnect_vm_transports(void) {}
 static void forget_vm_session(void) {}
 static void endpoints_from_store(void) {}
 static bool config_mark_setup_complete(void) { return config_set_str("setup_complete", "1"); }
+static bool config_clear_setup_complete(void) { return config_erase_key("setup_complete"); }
 /* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
 typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
 static bool setup_held, marker_unknown;
@@ -373,11 +377,12 @@ static void noise_ctrl_set_node_id(const char *node) { assert(!strcmp(node, iden
 static int disconnects;
 static void ble_server_disconnect_pairing_session(uint32_t g) { assert(g != 0); disconnects++; }
 static void identity_note_paired_sdk_token(void) { config_set_str("pair_sdk_hint", "mgst_hint"); }
+static bool unpair_fails;   /* the failure's unpair can't be stored now (app.c queues it, writes held) */
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
     (void)stage; (void)reason; assert(g != 0);
 @FAIL_RESTORE@
     (void)resetup;   /* a failed rollback's owner wipe: test_link_setup_failure_servers.py */
-    bool cleared = restored || config_clear_setup();   /* as the app's: setup_wipe_to_clean() */
+    bool cleared = restored || (!unpair_fails && config_clear_setup());   /* as the app's: setup_wipe_to_clean() */
     char what[64];
     snprintf(what, sizeof(what), "fail:%s", cleared ? status : "error_storage");
     record(what);
@@ -483,8 +488,9 @@ done:
 }
 static void reset(void) {
     config_clear_setup();
-    fail_key = NULL;
+    fail_key = fail_erase_key = NULL;
     journal_fails = NULL;
+    unpair_fails = false;
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
     swept_before_answer = -1;
@@ -635,7 +641,9 @@ int main(void) {
         config_set_str("access_token", "a");
         int keys = count();
         marker_unknown = true;
+        int errors = errors_logged;
         assert(!standalone_boot() && count() == keys && owner_wipes == 0 && withheld && setup_held);
+        assert(errors_logged == errors);   /* no clear tried, so none reported failed */
         assert(setup_changes >= 1);   /* the musegadgets service reads it again: held, set up there too */
         marker_unknown = setup_held = withheld = false;
         assert(standalone_boot() == whole && count() == (whole ? keys : 0));
@@ -680,13 +688,33 @@ int main(void) {
         assert(owner_forgets == 1 && !get(OWNER_WIPE_KEY));
         assert(owner_forget_kept_phone);   /* the new owner's phone keeps its bond; earlier phones' go */
     }
-    /* Their erase failed: still committed, but not clean: the mark stays for the next boot's replay. */
+    /* Their erase failed after the commit point: no auth_ok. The old setup can't come back, so the setup fails
+     * unpaired, nothing of it left for the phone to think stored, rather than answer auth_ok with the cleanup still
+     * owed (its replay at a restart would take the new phone's bond and what it saved). */
     set_up_first(LINK_WIFI_OPTIONAL);
     owner_forget_fails = true;
     run2();
-    assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && owner_forgets == 1);
-    assert(get(OWNER_WIPE_KEY) && !strcmp(get(OWNER_WIPE_KEY), "1"));
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && owner_forgets == 1 && !stops);
+    assert(!get("access_token") && !get("mg_proof_k") && !config_setup_complete());
     owner_forget_fails = false;
+    /* The clips' mark not erased (their forget or its erase failed): no auth_ok either, or a restart would forget the
+     * clips the new owner records from then on; on a first setup too. */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    fail_erase_key = "mg_q_forget";
+    run2();
+    fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete() && !stops);
+    reset();
+    fail_erase_key = "mg_q_forget";
+    run();
+    fail_erase_key = NULL;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A first setup on a gadget whose earlier owner change's cleanup a boot couldn't finish (its mark still there):
+     * no auth_ok either, or the next boot's replay would take the new phone's bond. */
+    reset();
+    assert(config_set_str("owner_wipe", "1"));
+    run();
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */
     /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */
