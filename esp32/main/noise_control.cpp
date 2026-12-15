@@ -2131,12 +2131,6 @@ static void add_register_metadata_string(cJSON **metadata, cJSON *params,
     cJSON_AddStringToObject(*metadata, key, value);
 }
 
-#if CONFIG_HOMEHUB_ERROR_REPORT
-// Set while build_register_json_to_send() builds a registration again without
-// boot.
-static bool s_register_skip_boot;
-#endif
-
 // params.boot: how this run started and how long it has been up, sent again
 // on every reconnect (protocols/ERROR_REPORT.md, How every run started).
 // Muse tells runs apart with it, so a reset that sends no error report (losing
@@ -2144,7 +2138,6 @@ static bool s_register_skip_boot;
 // the switch for crash reporting as a whole.
 static void add_register_boot(cJSON *params) {
 #if CONFIG_HOMEHUB_ERROR_REPORT
-    if (s_register_skip_boot) return;
     cJSON *boot = cJSON_CreateObject();
     if (!boot) return;
     if (!cJSON_AddStringToObject(boot, "reset_reason", reset_reason_name(esp_reset_reason()))
@@ -2185,7 +2178,6 @@ static char *build_register_json(void) {
     cJSON_AddStringToObject(params, "device_family", register_device_family());
     cJSON_AddStringToObject(params, "model_id", register_model_id());
     cJSON_AddBoolToObject(params, "is_wakeup_supported", false);
-    add_register_boot(params);
     cJSON *metadata = nullptr;
     // metadata.model_name, once: the board's short product name where its
     // overlay sets one (StopWatch, Watcher, ...,
@@ -2595,38 +2587,31 @@ static char *build_register_json(void) {
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
     char *json = nullptr;
-    for (;;) {
-        for (int size = 2048; size <= 8192 && !json; size += 512) {
-            json = (char *)malloc(size);
-            if (!json) break;
-            if (!cJSON_PrintPreallocated(root, json, size, false)) {
+    int json_size = 0;
+    for (int size = 2048; size <= 8192 && !json; size += 512) {
+        json = (char *)malloc(size);
+        if (!json) break;
+        if (!cJSON_PrintPreallocated(root, json, size, false)) {
+            free(json);
+            json = nullptr;
+        } else {
+            json_size = size;
+        }
+    }
+    // boot goes only in the buffer the registration takes without it, so it
+    // never costs one more memory to build, hold or send than it would without
+    // boot: the registration goes without it otherwise.
+    if (json) {
+        add_register_boot(params);
+        if (cJSON_GetObjectItem(params, "boot") && !cJSON_PrintPreallocated(root, json, json_size, false)) {
+            cJSON_DeleteItemFromObject(params, "boot");
+            if (!cJSON_PrintPreallocated(root, json, json_size, false)) {   // it printed just now
                 free(json);
                 json = nullptr;
             }
         }
-        // boot is the one field a registration can go without: one it would
-        // push past the limit goes without it rather than not at all.
-        if (json || !cJSON_GetObjectItem(params, "boot")) break;
-        cJSON_DeleteItemFromObject(params, "boot");
     }
     cJSON_Delete(root);
-    return json;
-}
-
-// The registration a Wi-Fi session sends. Sending holds a control message
-// while DMA-capable RAM is short (send_json_body_chunk()), and the printed
-// registration is held in that RAM: one that leaves it short is built again
-// without boot, so boot never holds a registration that would go without it.
-static char *build_register_json_to_send(void) {
-    char *json = build_register_json();
-#if CONFIG_HOMEHUB_ERROR_REPORT
-    if (json && (!noise_tx_has_dma_headroom(nullptr) || !noise_tx_has_contiguous_dma_headroom())) {
-        free(json);
-        s_register_skip_boot = true;
-        json = build_register_json();
-        s_register_skip_boot = false;
-    }
-#endif
     return json;
 }
 
@@ -3809,7 +3794,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
         s_register_acked = false;
         s_register_rejected = false;
         s_heartbeat_registered = false;
-        char *reg_json = build_register_json_to_send();
+        char *reg_json = build_register_json();
         if (!reg_json && !s_node_id[0]) {
             ESP_LOGE(TAG, "no node id to register with");
             end_reason = "no node id";

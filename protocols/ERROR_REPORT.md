@@ -119,10 +119,10 @@ registration is built, so one held back before it goes out (while the device
 is short of memory to send) can look like a new run. A run that ended in a
 crash shows up here even when its error report never arrived, and a run that
 hung and lost power shows up as `power_on`. The same rules apply as for the
-report: neither field says anything about the person or the place. A
-registration goes without `boot` when it wouldn't fit its 8 KB with it, or
-when, built, it would leave the device short of the memory sending needs.
-Linux sends no `boot`. Muse ignores it if it doesn't know it.
+report: neither field says anything about the person or the place. `boot`
+goes only when it fits the buffer the registration takes without it, so it
+never costs a registration memory or its 8 KB: otherwise that registration
+goes without it. Linux sends no `boot`. Muse ignores it if it doesn't know it.
 
 ## Compatibility
 
