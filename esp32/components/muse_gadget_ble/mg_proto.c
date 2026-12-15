@@ -3111,6 +3111,7 @@ static void video_start(mg_proto_t *p, const uint8_t *a, size_t n)
     }
     p->video.shown = p->video.dropped = 0;
     p->video.granted = p->video.overrun_asked = false;   /* a new stream's first update grants its credit */
+    p->video.credit_wait = false;
     p->video.decode_ms = 0;
     p->video.have_shown = false;
     p->video.got_bytes = false;
@@ -3215,7 +3216,11 @@ static bool credit_room(const mg_proto_t *p)
 
 void mg_proto_video_tick(mg_proto_t *p)
 {
-    if (!p->video.active || !p->connected || !credit_room(p)) {
+    if (!p->video.active || !p->connected) {
+        return;
+    }
+    p->video.credit_wait = !credit_room(p);
+    if (p->video.credit_wait) {
         return;
     }
     uint32_t since = now_ms(p) - p->video.update_ms;
@@ -3245,6 +3250,11 @@ void mg_proto_video_tick(mg_proto_t *p)
     if (since >= MG_VIDEO_NEWS_MS || taken >= MG_VIDEO_CREDIT_STEP || got >= MG_VIDEO_CREDIT_STEP || (ui && shown)) {
         video_send_update(p);
     }
+}
+
+bool mg_proto_video_credit_waiting(const mg_proto_t *p)
+{
+    return p->video.active && p->connected && p->video.credit_wait;
 }
 
 void mg_proto_video_shown(mg_proto_t *p, uint16_t number, uint32_t at_ms)

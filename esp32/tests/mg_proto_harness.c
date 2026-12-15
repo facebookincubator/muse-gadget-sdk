@@ -9268,6 +9268,89 @@ static void test_credit_msys_floor(void)
     if (!failures) printf("PASS credit floor: no credit while the stack has no room for one, then the whole grant\n");
 }
 
+/* The video buffer_updates in notes[]. */
+static int video_updates(void)
+{
+    int k = 0;
+    for (int i = 0; i < nnotes; i++) {
+        k += notes[i].ch == MG_CH_CONTROL && notes[i].d[0] == mg_command_stream_video &&
+             notes[i].d[1] == mg_stream_video_buffer_update;
+    }
+    return k;
+}
+
+/*
+ * A UI stream's credit for a frame the decoder took while the stack had no room stays owed past the still window:
+ * mg_proto_video_credit_waiting says so (mg_ble keeps ticking while it does, a still picture's stream too) and the
+ * first tick with room sends it, with no new Data or touch. A tick with room clears it, owed or not.
+ */
+static void test_ui_credit_waits_for_room(void)
+{
+    uint32_t saved_now = now;
+    static uint8_t ring[8192], out[4096], au[1200];
+    static muse_vstream_t vs;
+    muse_vstream_init(&vs, ring, sizeof(ring), 4096);
+    static const mg_video_caps_t caps = {
+        .display_w = 466, .display_h = 466, .round = true, .max_w = 240, .max_h = 240, .max_fps = 30,
+        .sug_w = 232, .sug_h = 232, .sug_fps = 30, .sug_kbps = 450,
+        .ui_w = 466, .ui_h = 466, .ui_fps = 15, .ui_max_frame = 4096,
+    };
+    mg_proto_config_t cfg = { .video = &caps, .vstream = &vs };
+    mg_proto_ops_t ops = base_ops();
+    ops.notify = sync_notify;
+    ops.video_begin = sync_video_begin;
+    ops.video_end = sync_video_end;
+    ops.credit_room = f_credit_room;
+    static mg_proto_t p;
+    sync_p = &p;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    mg_proto_connect(&p);
+    mg_proto_set_mtu(&p, 247);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    now = 20000;
+    credit_room_ok = true;
+    write_hex(&p, MG_CH_CONTROL, "84 02 04 01 18 02 d201 03 d201 08 01");   /* a UI stream */
+    CHECK(mg_proto_video_active(&p) && mg_proto_video_content(&p) == mg_video_content_ui);
+    CHECK(!mg_proto_video_credit_waiting(&p));
+
+    /* The picture's last frame comes, and its credit goes. */
+    au[3] = 1;
+    now += 10;
+    video_frame(&p, 0, true, au, sizeof(au), 244);
+    clear_notes();
+    now += 10;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
+
+    /* The decoder takes it with no room in the stack: no credit, and it's owed. */
+    credit_room_ok = false;
+    muse_vframe_t fr;
+    CHECK(muse_vstream_pop(&vs, out, sizeof(out), &fr) == (int)sizeof(au));
+    clear_notes();
+    for (int i = 0; i < 300; i++) {   /* 1.5 s: past the still window */
+        now += 5;
+        mg_proto_video_tick(&p);
+    }
+    CHECK(video_updates() == 0 && mg_proto_video_credit_waiting(&p));
+
+    /* Room again: the next tick sends it, with no new Data, and nothing is owed. */
+    credit_room_ok = true;
+    now += 5;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
+    clear_notes();
+    now += 100;
+    mg_proto_video_tick(&p);   /* nothing new: nothing sent, nothing owed */
+    CHECK(video_updates() == 0 && !mg_proto_video_credit_waiting(&p));
+    write_hex(&p, MG_CH_CONTROL, "84 03 01");
+    CHECK(!mg_proto_video_credit_waiting(&p));
+    mg_proto_disconnect(&p);
+
+    now = saved_now;
+    if (!failures) printf("PASS ui credit: a UI stream's credit with no room stays owed until a tick with room sends it\n");
+}
+
 /* mgcommands.h: data past the credit granted is dropped and counted in every build, never buffered
  * though it fits. Audio: past the latest buffer_update's received + available (a live depth's 50 ms window, less than
  * the ring), the write whole, counted in received. Video: the write with its frame, then request_keyframe. */
@@ -9657,6 +9740,7 @@ int main(int argc, char **argv)
     test_credit_overrun();
     test_notify_tx_in_send();
     test_credit_msys_floor();
+    test_ui_credit_waits_for_room();
     test_device_end_hold();
     test_video_playout();
     test_video_bands();

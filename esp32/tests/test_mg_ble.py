@@ -247,6 +247,47 @@ int main(void) {
         self.assertEqual(n, "8")
 
 
+class CreditFloorLeavesRoomForAReply(unittest.TestCase):
+    """mg_ble.c's credit floor (op_credit_room), compiled from the glue itself with the stack's free msys count
+    faked: a credit it lets go leaves room for a Control reply after it, and it lets one go whenever that holds.
+    NimBLE holds two msys blocks for each notification until the controller takes it: its data
+    (ble_hs_mbuf_from_flat) and the ATT header ble_att_clt_tx_notify prepends."""
+
+    def test_room_for_a_reply_after_a_credit(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+        i = ble.index("static bool op_credit_room(void *ctx)\n{")
+        fn = ble[i:ble.index("\n}\n", i) + 3]
+        defs = "".join(l + "\n" for l in ble.splitlines() if l.startswith("#define CREDIT_MSYS_"))
+        drv = r"""
+#include <stdbool.h>
+#include <stdio.h>
+static int free_blocks;
+static int os_msys_num_free(void) { return free_blocks; }
+@DEFS@
+@FN@
+int main(void) {
+    for (free_blocks = 0; free_blocks <= 16; free_blocks++) {
+        printf("%d:%d\n", free_blocks, op_credit_room(NULL) ? 1 : 0);
+    }
+    return 0;
+}
+"""
+        src = drv.replace("@DEFS@", defs).replace("@FN@", fn)
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                str(Path(t, "d.c")), "-o", str(Path(t, "d"))], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        per_notification = 2
+        for line in r.stdout.split():
+            free, room = (int(x) for x in line.split(":"))
+            fits = free - per_notification >= per_notification   # the credit, then a Control reply
+            self.assertEqual(bool(room), fits, f"{free} msys blocks free: credit {'sent' if room else 'held'}")
+
+
 class OfflineClipsAfterAForget(unittest.TestCase):
     """mg_ble.c's clip_stale(), compiled from the glue itself with its clock (mg_now_ms) and the marks a setup's
     forget sets (mg_ble_queue_forget), esp_timer faked: a clip recorded before the forget is the last owner's and isn't

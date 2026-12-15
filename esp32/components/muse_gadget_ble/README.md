@@ -375,8 +375,9 @@ gestures were sent once, lost if the stack was full. Now:
   and the worker's 5 ms rounds (5 ms while anything is held, and the link
   counts as busy with push-to-talk capture until it's empty), whole frames,
   as many as fit a notification. Held audio leaves the stack 4 msys blocks
-  (`CAPQ_MSYS_KEEP`), and credits 2 (`CREDIT_MSYS_KEEP`), so a control
-  message always finds one. Nothing in it
+  (`CAPQ_MSYS_KEEP`), and credits 2 after their own two (`CREDIT_MSYS_KEEP`;
+  a notification holds its data and NimBLE's ATT header), so a control
+  message finds one. Nothing in it
   blocks the voice task.
 - Control messages wait in place between the audio and are never dropped,
   only retried at every pump until they go or the link drops. Only when the
@@ -793,8 +794,8 @@ Voice PE doesn't offer it yet.
   from inside the send, as it queues the notification, not when it goes on
   air, so this isn't one per connection event: a link slower than 10 ms
   carries several in one. Credits leave the stack's last 2 msys blocks
-  (`CREDIT_MSYS_KEEP`) for Control replies: one that finds no room goes at a
-  later round with the whole grant. (On the Watcher,
+  (`CREDIT_MSYS_KEEP`) for Control replies, after the 2 each one holds: one
+  that finds no room goes at a later round with the whole grant. (On the Watcher,
   an app pausing at queued 100 ms underran 270 times in 70 s on the
   100 ms cadence.) Writes the client sent past the depth are kept, just not
   credited again until the depth falls. A stream that starts before the
@@ -1140,9 +1141,10 @@ the frame format, decoding and drawing are the Wi-Fi path's;
   apart, each once the stack has taken video's own last update
   (`video.update_seq`: its NOTIFY_TX, `mg_proto_control_sent`, which wakes
   the worker, or 40 ms; NimBLE reports it from inside the send, so this is
-  no per-connection-event limit), none while the stack is down to its last
+  no per-connection-event limit), none that would leave the stack fewer than
   2 msys blocks (`CREDIT_MSYS_KEEP`), at least every 250 ms for camera
-  video, nothing while a UI stream is still;
+  video, nothing while a UI stream is still (one whose credit found no room
+  keeps the worker's 5 ms rounds until it goes, `mg_proto_video_credit_waiting`);
   request_buffer_update is answered at once. `test_mg_ble`: a client keeping
   3 KB in flight until the decoder takes it, a 15 ms link, 0-30 ms of jitter,
   25 fps at 300 kb/s for 60 s, keeps the rate with no stall over 40 ms (the

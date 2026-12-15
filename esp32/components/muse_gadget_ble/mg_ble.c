@@ -2677,15 +2677,16 @@ static bool op_data_room(void *ctx)
 }
 
 /* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave the stack
- * this many msys blocks for Control replies (stop_mic, the proof's answer, request answers): each one the
- * controller hasn't taken yet holds a block, and on a slow link several can wait at once. Below CAPQ_MSYS_KEEP, so
- * credit still goes while held audio waits. */
+ * this many msys blocks for Control replies (stop_mic, the proof's answer, request answers): each notification the
+ * controller hasn't taken yet holds two (its data, and NimBLE's ATT header in ble_att_clt_tx_notify), and on a slow
+ * link several can wait at once. A credit goes only with room for its own two besides. */
 #define CREDIT_MSYS_KEEP 2
+#define CREDIT_MSYS_BLOCKS 2   /* one notification's */
 
 static bool op_credit_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() > CREDIT_MSYS_KEEP;
+    return os_msys_num_free() >= CREDIT_MSYS_KEEP + CREDIT_MSYS_BLOCKS;
 }
 
 /* Logs an end of utterance the outbox delivered since the last call, on
@@ -5146,6 +5147,7 @@ static void worker(void *arg)
          * a Live call's depth is capped at 100 ms, and a pending notification keeps a ready link
          * listening at every event), so the worker looks every 5 ms while one plays. */
         bool video = mg_proto_video_active(&s_proto);
+        bool video_credit_owed = mg_proto_video_credit_waiting(&s_proto);   /* no room for it at the last tick */
         bool session = mg_proto_session_pump(&s_proto);   /* what a full stack held back */
         /* A capture's held audio and its end (mg_capq_t): sent as the link takes them, every 5 ms; a
          * token proof answer the stack refused goes ahead of it (busy after 1 s). */
@@ -5194,12 +5196,13 @@ static void worker(void *arg)
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
         if (video) {
             int64_t t = esp_timer_get_time();
-            bool still = s_ui_stream && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
+            bool still = s_ui_stream && !video_credit_owed && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
                          t - s_last_touch_us > UI_TOUCH_FAST_US;
             if (!still && !busy) {
                 busy = s_ui_stream ? "UI stream" : "video stream";
             }
-            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. */
+            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. One whose credit found no room
+             * keeps them until it goes (the client waits for it before the next frame). */
             if (still) {
                 video = false;
             }
