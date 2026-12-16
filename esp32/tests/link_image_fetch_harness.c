@@ -551,6 +551,8 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
 static bool g_refresh_fails, g_refresh_skipped;
 static int g_shown, g_wake_drawn;
 
+void daily_wake_drawn(void);   // the fake below
+
 int led_status_take_shown(bool counts) {
     int shown = g_shown;
     g_shown = 0;

@@ -31,13 +31,18 @@ plain `reterminal-e1002` profile is unchanged and stays connected all day.
   board is offline the rest of the day, but not when the window is: that's a
   build setting the guide can't see. Schedule Muse's morning job to send the
   image a few minutes after the window opens (07:00 with the defaults).
-- **Clock.** SNTP on every wake. On one board the sleep timer ran about 1.1
-  to 1.3 % fast (2 s over 153 s, 9 s over 13 min), so a sleep aims 3 % (at
-  least 5 min) early. A scheduled wake that SNTP shows is more than 2 min
-  early goes back to sleep until the window. On a network that blocks NTP,
-  the `Date` header of the server's answers over HTTPS sets the clock once
-  SNTP has been silent for a minute after Wi-Fi comes up; an SNTP clock more
-  than 10 min from the server's `Date` gives way to it.
+- **Clock.** The schedule (when the window closes, an early wake's sleep,
+  the sleep's length) runs on the `Date` header of the server's answers over
+  HTTPS and the time since, as soon as one comes; before one, on the clock
+  the board slept with when a `Date` had set that. SNTP never decides it (an
+  unauthenticated answer could end the morning's wait); it sets the board's
+  own clock for TLS and the log, and the `Date` corrects that clock when SNTP
+  is silent for a minute after Wi-Fi comes up or more than 10 min off. With
+  neither, a wake keeps its no-clock budget and tries again in an hour. On
+  one board the sleep timer ran about 1.1 to 1.3 % fast (2 s over 153 s, 9 s
+  over 13 min), so a sleep aims 3 % (at least 5 min) early. A scheduled wake
+  the `Date` shows is more than 2 min early goes back to sleep until the
+  window.
 - **Panel.** Once set up, no boot (a wake from the sleep, or a restart) redraws
   the status screen: the panel keeps its picture. The status screen still
   shows while the board is unpaired, and a 5 s setup reset restarts into it.

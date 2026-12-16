@@ -343,6 +343,23 @@ static void test_awake_image_gone(void) {
     CHECK(a.deadline_ms == 20 * 60 * 1000);
 }
 
+// A 00:00-23:59 window: a timer wake at 23:55 that a press keeps up past
+// midnight waits for the new day's image instead of sleeping a day.
+static void test_awake_timer_past_midnight(void) {
+    dw_policy_t p = POLICY;
+    p.window_start_min = 0;
+    p.window_end_min = 23 * 60 + 59;
+    dw_awake_t a;
+    time_t t2355 = local(2026, 12, 1, 23, 55, 0);
+    dw_awake_begin(&a, &p, DW_WAKE_SCHEDULE, 0, t2355, true, 0);
+    dw_awake_clock_set(&a, &p, 0, t2355);
+    dw_awake_press(&a, &p, 2 * 60 * 1000);   // 23:57: up until 00:02
+    int64_t at = 7 * 60 * 1000;               // 00:02
+    CHECK(!dw_awake_may_sleep(&a, &p, at, t2355 + 7 * 60, true));
+    CHECK(a.want_draw);
+    CHECK(a.deadline_ms == at + (int64_t)(local(2026, 12, 2, 23, 59, 0) - (t2355 + 7 * 60)) * 1000);
+}
+
 static void test_awake_long_window(void) {
     // A 06:00-10:00 window: a scheduled wake at 06:00 waits the full four hours.
     dw_policy_t p = POLICY;
@@ -538,6 +555,7 @@ int main(void) {
     test_awake_schedule();
     test_awake_button();
     test_awake_long_window();
+    test_awake_timer_past_midnight();
     test_awake_press_into_window();
     test_awake_clockless_draw();
     test_debounce();

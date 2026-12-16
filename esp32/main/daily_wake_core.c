@@ -229,9 +229,10 @@ void dw_awake_clock_set(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, tim
 
 bool dw_awake_may_sleep(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall, bool clock_known) {
     if (now_ms < a->deadline_ms || !dw_awake_quiet(a, now_ms)) return false;
-    // The window opened while a press kept it up, or opens sooner than a
-    // sleep could last, and nothing has come yet.
-    if (clock_known && a->why != DW_WAKE_SCHEDULE) {
+    // The window opened while a press kept it up (a timer wake's too: a press
+    // can carry one past midnight into the next day's window), or opens
+    // sooner than a sleep could last, and nothing has come yet.
+    if (clock_known) {
         int64_t wait_s = window_wait_s(a, p, wall, p->near_window_s);
         if (wait_s > 0) {
             a->want_draw = true;
