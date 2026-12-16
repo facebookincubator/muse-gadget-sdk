@@ -1426,29 +1426,31 @@ int main(int argc,char **argv) {
         return 0;
     }
     if (scenario==52) {
-        /* A waking tap that interrupts a late reply (the firmware would say yes): let go before a tap's length,
-         * it starts no call at all, never an open mic for a whole one. */
+        /* A waking tap that interrupts a late reply: its hold was never measured, so the hook isn't asked and
+         * no hands-free call opens the mic (the firmware would say yes); push-to-talk, as without the hook. */
         harness_handsfree = true;
         ring_script = true;
         terminate_task = true; terminate_after = 60;
         if (!setjmp(finish)) voice_task(NULL);
-        assert(!free_starts && !ptt_starts && !starts);
+        assert(!harness_handsfree_asks && !free_starts);
         return 0;
     }
     if (scenario>=53 && scenario<=54) {
-        /* A press on a lit screen (not a waking one), the firmware saying yes: 53 a tap (100 ms, as a touch that
-         * turns out a swipe is let go) starts no call; 54 held past a tap's length (400 ms) starts it hands-free,
-         * its release not ending it. */
+        /* A press on a lit screen (not a waking one), the firmware saying yes: 53 from the screen (posted at its
+         * touch-down, before it can tell a hold from a swipe): not asked, push-to-talk, its release ending the
+         * talk; 54 the talk key's: hands-free, its release not ending the call. */
         harness_handsfree = true;
         clock_us = 1000000;
         up_at_us = clock_us + (scenario == 53 ? 100000 : 400000);
+        s_post_touch = scenario == 53;
         post(MUSE_PTT_DOWN, false);
+        s_post_touch = false;
         terminate_task = true; terminate_after = 80;
         int outcome = setjmp(finish);
         if (!outcome) voice_task(NULL);
-        assert(outcome == 1 && harness_handsfree_asks == 1);
-        if (scenario == 53) assert(!starts && !free_starts && !ptt_starts);
-        else assert(starts == 1 && free_starts == 1 && !ptt_starts && !ends && !older_frames && delivered);
+        assert(outcome == 1 && starts == 1);
+        if (scenario == 53) assert(!harness_handsfree_asks && ptt_starts == 1 && !free_starts);
+        else assert(harness_handsfree_asks == 1 && free_starts == 1 && !ptt_starts && !ends && !older_frames && delivered);
         return 0;
     }
 #endif
