@@ -108,7 +108,7 @@ def test_wake_names_the_vm_with_the_device_token(monkeypatch):
         return Answer()
 
     monkeypatch.setattr(muse_api, "_open", fake_open)
-    assert muse_api.wake_vm("a", "vm-1", "https://api.example") == 200
+    assert muse_api.wake_vm("a", "vm-1", "https://api.example") == muse_api.WakeAnswer(200, None)
     assert sent == [("POST", "https://api.example/vm/wake", "Bearer a", {"vm_id": "vm-1"})]
 
 
@@ -123,4 +123,42 @@ def test_a_failed_wake_reports_its_status_and_never_raises(monkeypatch, failure,
         raise failure(req)
 
     monkeypatch.setattr(muse_api, "_open", fake_open)
-    assert muse_api.wake_vm("a", "vm-1") == status
+    assert muse_api.wake_vm("a", "vm-1") == muse_api.WakeAnswer(status, None)
+
+
+def _headers(**fields):
+    message = http.client.HTTPMessage()
+    for name, value in fields.items():
+        message[name.replace("_", "-")] = value
+    return message
+
+
+@pytest.mark.parametrize("headers, retry_after", [
+    (_headers(Retry_After="120"), 120),
+    (_headers(Retry_After="0"), 0),
+    (_headers(retry_after="45"), 45),   # header names are case-insensitive
+    (_headers(Retry_After="Thu, 05 Nov 2026 10:40:00 GMT", Date="Thu, 05 Nov 2026 09:40:00 GMT"), 3600),
+    (_headers(Retry_After="Thu, 05 Nov 2026 09:00:00 GMT", Date="Thu, 05 Nov 2026 09:40:00 GMT"), 0),
+    (_headers(), None),
+    (_headers(Retry_After="soon"), None),
+    (_headers(Retry_After="12s"), None),
+    (None, None),
+])
+def test_a_limited_wake_reports_its_retry_after(monkeypatch, headers, retry_after):
+    def fake_open(req, timeout):
+        raise muse_api.urllib.error.HTTPError(req.full_url, 429, "", headers, io.BytesIO(b""))
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.wake_vm("a", "vm-1") == muse_api.WakeAnswer(429, retry_after)
+
+
+def test_retry_after_forms():
+    assert muse_api.retry_after_s("30") == 30
+    assert muse_api.retry_after_s("99999999999999") == 86400            # capped at a day
+    at = "Thu, 05 Nov 2026 09:41:00 GMT"
+    assert muse_api.retry_after_s(at, now=1793871600) == 60               # from this clock without a Date
+    assert muse_api.retry_after_s(at, "Thu, 05 Nov 2026 09:40:30 GMT", now=1) == 30   # the server's Date first
+    assert muse_api.retry_after_s(at, "garbage", now=1793871600) == 60   # an unreadable Date: this clock
+    assert muse_api.retry_after_s("Fri, 06 Nov 2026 09:41:00 GMT", now=1793871600) == 86400
+    for value in (None, "", " ", "-5", "1.5", "١٢"):
+        assert muse_api.retry_after_s(value) is None, value

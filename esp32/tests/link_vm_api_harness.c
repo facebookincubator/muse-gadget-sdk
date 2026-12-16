@@ -1204,9 +1204,10 @@ static void expect_fetch_failure_for_body(const char *body) {
 static void test_wake_names_the_vm_with_the_device_token(void) {
     fake_queue_response(200, "{}");
 
-    int rc = vm_api_wake_vm("access", "vm-1");
+    long retry_after_s = 7;
+    int rc = vm_api_wake_vm("access", "vm-1", &retry_after_s);
 
-    CHECK(rc == 0, "wake rc=%d", rc);
+    CHECK(rc == 0 && retry_after_s == -1, "wake rc=%d retry_after=%ld", rc, retry_after_s);
     CHECK(g_request_count == 1, "wake request count=%d", g_request_count);
     expect_url(&g_requests[0], "/vm/wake");
     CHECK(g_requests[0].method == HTTP_METHOD_POST, "wake should POST");
@@ -1218,31 +1219,72 @@ static void test_wake_names_the_vm_with_the_device_token(void) {
 
 // One attempt whatever the answer: the session's next unreachable connect
 // sends another. A refusal comes back as an auth failure for the caller to
-// leave alone.
+// leave alone; a limit and a missing wake each as their own answer, a 429
+// (even with a short Retry-After) never waited out here.
 static void test_wake_is_never_retried(void) {
     static const struct { int status; int rc; } cases[] = {
-        {401, VM_API_ERR_AUTH}, {403, VM_API_ERR_AUTH}, {404, VM_API_ERR_FAILED},
-        {429, VM_API_ERR_FAILED}, {500, VM_API_ERR_FAILED},
+        {401, VM_API_ERR_AUTH}, {403, VM_API_ERR_AUTH}, {404, VM_API_ERR_NOT_FOUND},
+        {429, VM_API_ERR_LIMITED}, {500, VM_API_ERR_FAILED}, {503, VM_API_ERR_FAILED},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fake_reset();
         fake_queue_response(cases[i].status, "");
-        int rc = vm_api_wake_vm("access", "vm-1");
+        g_responses[g_response_count - 1].retry_after = "1";
+        long retry_after_s = 7;
+        int rc = vm_api_wake_vm("access", "vm-1", &retry_after_s);
         CHECK(rc == cases[i].rc, "wake HTTP %d rc=%d", cases[i].status, rc);
+        CHECK(retry_after_s == (cases[i].status == 429 ? 1 : -1), "wake HTTP %d retry_after=%ld",
+              cases[i].status, retry_after_s);
         CHECK(g_request_count == 1, "wake HTTP %d sent %d requests", cases[i].status, g_request_count);
         CHECK(g_delay_count == 0, "wake HTTP %d waited", cases[i].status);
     }
     fake_reset();
     fake_queue_connect_failure();
-    CHECK(vm_api_wake_vm("access", "vm-1") == VM_API_ERR_FAILED, "wake without an answer");
+    CHECK(vm_api_wake_vm("access", "vm-1", NULL) == VM_API_ERR_FAILED, "wake without an answer");
     CHECK(g_request_count == 1 && g_delay_count == 0, "a failed wake was retried");
 }
 
+// A limited wake's Retry-After in either form: delta-seconds, or an HTTP-date counted from the response's own
+// Date (never this device's clock when the server sent one); none, or one that isn't either form: -1.
+static void test_wake_limit_reports_its_retry_after(void) {
+    static const struct { const char *retry_after, *date; long want; } cases[] = {
+        {"120", NULL, 120},
+        {"0", NULL, 0},
+        {"Thu, 05 Nov 2026 10:40:00 GMT", "Thu, 05 Nov 2026 09:40:00 GMT", 3600},
+        {"Thu, 05 Nov 2026 09:00:00 GMT", "Thu, 05 Nov 2026 09:40:00 GMT", 0},   // passed already
+        {NULL, NULL, -1},
+        {"soon", NULL, -1},
+        {"12s", NULL, -1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        fake_queue_response(429, "");
+        g_responses[g_response_count - 1].retry_after = cases[i].retry_after;
+        g_responses[g_response_count - 1].date = cases[i].date;
+        long retry_after_s = 7;
+        CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_LIMITED, "case %zu: not limited", i);
+        CHECK(retry_after_s == cases[i].want, "case %zu: retry_after=%ld want %ld", i, retry_after_s, cases[i].want);
+    }
+}
+
+static void test_retry_after_s_forms(void) {
+    CHECK(vm_api_retry_after_s("30", 0, 0) == 30, "delta");
+    CHECK(vm_api_retry_after_s("99999999999999", 0, 0) == 86400, "a long delta is capped at a day");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 0, 1793871600) == 60, "a date from this clock");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 1793871630, 1793871600) == 30,
+          "the server's Date first");
+    CHECK(vm_api_retry_after_s("Thu, 05 Nov 2026 09:41:00 GMT", 0, 0) == -1, "a date with no clock");
+    CHECK(vm_api_retry_after_s("Fri, 06 Nov 2026 09:41:00 GMT", 0, 1793871600) == 86400, "a far date is capped");
+    CHECK(vm_api_retry_after_s("", 0, 0) == -1 && vm_api_retry_after_s(NULL, 0, 0) == -1, "none");
+    CHECK(vm_api_retry_after_s("-5", 0, 0) == -1 && vm_api_retry_after_s("1.5", 0, 0) == -1, "not a form");
+}
+
 static void test_wake_bad_inputs_do_not_send_http(void) {
-    CHECK(vm_api_wake_vm(NULL, "vm-1") == VM_API_ERR_FAILED, "NULL token");
-    CHECK(vm_api_wake_vm("", "vm-1") == VM_API_ERR_FAILED, "empty token");
-    CHECK(vm_api_wake_vm("access", NULL) == VM_API_ERR_FAILED, "NULL vm id");
-    CHECK(vm_api_wake_vm("access", "") == VM_API_ERR_FAILED, "empty vm id");
+    long retry_after_s = 7;
+    CHECK(vm_api_wake_vm(NULL, "vm-1", &retry_after_s) == VM_API_ERR_FAILED && retry_after_s == -1, "NULL token");
+    CHECK(vm_api_wake_vm("", "vm-1", NULL) == VM_API_ERR_FAILED, "empty token");
+    CHECK(vm_api_wake_vm("access", NULL, NULL) == VM_API_ERR_FAILED, "NULL vm id");
+    CHECK(vm_api_wake_vm("access", "", NULL) == VM_API_ERR_FAILED, "empty vm id");
     CHECK(g_request_count == 0, "bad wake inputs sent HTTP");
 }
 
@@ -1513,6 +1555,8 @@ int main(void) {
     RUN_TEST(test_a_budget_bounds_requests_and_waits);
     RUN_TEST(test_wake_names_the_vm_with_the_device_token);
     RUN_TEST(test_wake_is_never_retried);
+    RUN_TEST(test_wake_limit_reports_its_retry_after);
+    RUN_TEST(test_retry_after_s_forms);
     RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);

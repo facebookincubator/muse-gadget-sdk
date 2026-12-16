@@ -22,6 +22,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
+#include <sys/time.h>
 
 #include "esp_http_client.h"
 #include "network_proxy_tls.h"
@@ -72,6 +73,7 @@ typedef struct {
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
+    char retry_after[40];     // that header as sent ("": none), for an HTTP-date's Date-relative reading
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
     bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
@@ -179,6 +181,23 @@ uint32_t vm_api_jittered_ms(uint32_t ms) {
     return ms + (half ? esp_random() % (half + 1) : 0);
 }
 
+long vm_api_retry_after_s(const char *s, int64_t date_s, int64_t now_s) {
+    if (!s || !*s) return -1;
+    if (*s >= '0' && *s <= '9') {   // delta-seconds: digits only
+        unsigned long v = 0;
+        for (const char *p = s; *p; p++) {
+            if (*p < '0' || *p > '9') return -1;
+            if (v < 86400) v = v * 10 + (unsigned long)(*p - '0');
+        }
+        return v > 86400 ? 86400 : (long)v;
+    }
+    int64_t at = vm_api_parse_http_date(s);
+    int64_t from = date_s ? date_s : now_s;
+    if (!at || !from) return -1;
+    int64_t d = at - from;
+    return d <= 0 ? 0 : d > 86400 ? 86400 : (long)d;
+}
+
 unsigned vm_api_parse_retry_after(const char *s) {
     // Delta-seconds only (RFC 9110 10.2.3); an HTTP-date form is ignored.
     if (!s || !*s || strlen(s) > 9) return 0;
@@ -212,6 +231,7 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
         && strcasecmp(evt->header_key, "Retry-After") == 0) {
         r->retry_after_s = vm_api_parse_retry_after(evt->header_value);
+        snprintf(r->retry_after, sizeof(r->retry_after), "%s", evt->header_value ? evt->header_value : "");
         return ESP_OK;
     }
     if (evt->event_id != HTTP_EVENT_ON_DATA || !r) return ESP_OK;
@@ -342,6 +362,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
         resp->retry_after_s = 0;
+        resp->retry_after[0] = '\0';
     }
     esp_http_client_cleanup(client);
     if (transport) esp_transport_destroy(transport);
@@ -598,7 +619,8 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     return count;
 }
 
-int vm_api_wake_vm(const char *access_token, const char *vm_id) {
+int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_after_s) {
+    if (retry_after_s) *retry_after_s = -1;
     if (!access_token || !*access_token || !vm_id || !*vm_id) return VM_API_ERR_FAILED;
 
     char *auth_header = make_bearer(access_token);
@@ -623,6 +645,13 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id) {
     free_auth_header(auth_header);
     cJSON_free(body);
     if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
+    if (rc == VM_API_ERR_FAILED && status == 429) {
+        struct timeval tv;
+        int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;
+        if (retry_after_s) *retry_after_s = vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
+        return VM_API_ERR_LIMITED;
+    }
+    if (rc == VM_API_ERR_FAILED && status == 404) return VM_API_ERR_NOT_FOUND;
     return rc;
 }
 

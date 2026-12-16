@@ -23,10 +23,13 @@ import logging
 import platform
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from musegadget import __version__, server_hosts, tls
 
@@ -243,12 +246,50 @@ def fetch_vms_with_status(
     return vms, status
 
 
-def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> int | None:
+RETRY_AFTER_MAX_S = 86400
+
+
+def retry_after_s(value: str | None, date: str | None = None, now: float | None = None) -> float | None:
+    """A Retry-After header in either form, as seconds from now (capped at a day).
+
+    Delta-seconds, or an HTTP-date counted from the response's own ``date``
+    header when it has one, else from ``now`` (this clock). ``None`` for no
+    header or anything else; 0 for a time already passed.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    if value.isascii() and value.isdigit():
+        return float(min(int(value), RETRY_AFTER_MAX_S))
+    try:
+        at = parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    base = None
+    if date:
+        try:
+            base = parsedate_to_datetime(date).timestamp()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            base = None
+    if base is None:
+        base = time.time() if now is None else now
+    return float(min(max(at - base, 0.0), RETRY_AFTER_MAX_S))
+
+
+class WakeAnswer(NamedTuple):
+    """What ``wake_vm`` heard: the HTTP status (``None``: no response) and, on a 429, its Retry-After in
+    seconds (``retry_after_s``; ``None`` without one)."""
+    status: int | None
+    retry_after: float | None = None
+
+
+def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> WakeAnswer:
     """Ask the Muse API to start a suspended VM, as the Muse app does before it connects.
 
-    Returns the HTTP status, or ``None`` when no response arrived; 200 also
-    answers for a VM that is already up. Never raises. A refusal says nothing
-    about the device token: only ``fetch_vms`` decides whether it still works.
+    Returns the HTTP status (``None`` when no response arrived; 200 also
+    answers for a VM that is already up) and, on a 429, its Retry-After. Never
+    raises. No answer says anything about the device token: only
+    ``fetch_vms`` decides whether it still works.
     """
     req = urllib.request.Request(
         root + WAKE_PATH,
@@ -261,12 +302,15 @@ def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> int | None
     req.add_header("User-Agent", user_agent())
     try:
         with _open(req, WAKE_TIMEOUT_S) as resp:
-            return resp.getcode()
+            return WakeAnswer(resp.getcode())
     except urllib.error.HTTPError as exc:
-        return exc.code
+        if exc.code != 429:
+            return WakeAnswer(exc.code)
+        headers = exc.headers if exc.headers is not None else {}
+        return WakeAnswer(429, retry_after_s(headers.get("Retry-After"), headers.get("Date")))
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         log.warning("VM wake failed: %s", exc)
-        return None
+        return WakeAnswer(None)
 
 
 def _post_refresh(

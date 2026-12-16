@@ -249,8 +249,14 @@ never has a command's parameters, output or error message.
   `POST /vm/wake` with `{"vm_id": ...}` and the device token
   (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
   still the one the session ran with, at most once every 30 s, then reconnects
-  on its usual backoff. A refused wake (401, 403) is logged once, waits 10
-  minutes before the next and is never taken for a rejected token.
+  on its usual backoff. A refused wake (401, 403) or one the API has no wake
+  for (404) is logged once and waits 10 minutes before the next. A limited
+  wake (429) waits its `Retry-After` (delta-seconds, or an HTTP-date counted
+  from the response's `Date`), at least 30 s and at most an hour; without one,
+  twice the last such wait (60 s, 120 s, ... up to an hour), until the API
+  answers a wake with anything but a limit or a failure. None of these is ever
+  taken for a rejected token. The ESP32 does the same (`esp32/main/app.c`,
+  "VM wake").
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a

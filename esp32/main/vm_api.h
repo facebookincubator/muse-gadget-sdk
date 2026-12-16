@@ -25,6 +25,9 @@
 // A device-token mint or refresh refused with a 401: the token service says
 // the credential will never work again (revoked, replaced or already used).
 #define VM_API_ERR_REVOKED -3
+// A wake the API limited (429) or has nothing to wake for (404): vm_api_wake_vm() only.
+#define VM_API_ERR_LIMITED -4
+#define VM_API_ERR_NOT_FOUND -5
 #define VM_API_DEFAULT_BASE_URL "https://api.muse.ai"
 
 typedef struct {
@@ -55,6 +58,12 @@ int64_t vm_api_parse_http_date(const char *s);
 // A Retry-After header's delta-seconds (capped at a day); 0 for none, an
 // HTTP-date or anything else.
 unsigned vm_api_parse_retry_after(const char *s);
+
+// A Retry-After header in either form, as seconds from now (capped at a day):
+// delta-seconds, or an HTTP-date counted from the response's own Date
+// (date_s), else from now_s (0: this clock isn't set). -1 for none, anything
+// else, or an HTTP-date with no clock to count from; 0 for a time passed.
+long vm_api_retry_after_s(const char *s, int64_t date_s, int64_t now_s);
 
 // A wait of ms plus a random part of its half, so devices that failed
 // together don't retry in the same instant. Never shorter than ms.
@@ -103,9 +112,11 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max);
 // Ask the API to start a suspended VM (POST /vm/wake), as the Muse app does
 // before it connects. One attempt: the session reconnects either way, and the
 // next connect the edge can't route sends another. Returns 0 (200 also answers
-// for a VM already up), VM_API_ERR_AUTH on 401/403, or VM_API_ERR_FAILED. A
-// refusal says nothing about the device token: only fetch_vms decides that.
-int vm_api_wake_vm(const char *access_token, const char *vm_id);
+// for a VM already up), VM_API_ERR_AUTH on 401/403, VM_API_ERR_LIMITED on 429
+// (*retry_after_s: its Retry-After in seconds, vm_api_retry_after_s(), -1 for
+// none), VM_API_ERR_NOT_FOUND on 404, or VM_API_ERR_FAILED. None of these says
+// anything about the device token: only fetch_vms decides that.
+int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_after_s);
 
 // Exchange a user/session token for a short-lived device token pair.
 // Returns 0 on success, VM_API_ERR_REVOKED on 401, VM_API_ERR_AUTH on 403, or

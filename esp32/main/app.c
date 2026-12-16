@@ -2631,23 +2631,28 @@ static void schedule_vm_auth_refresh(void) {
 // something wakes it. The Muse app wakes it before connecting; a gadget that is
 // the VM's only client has to ask itself. At most one wake per
 // VM_WAKE_INTERVAL_US, since the reconnects while the VM resumes fail too, and
-// per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one: asking every
-// 30 s would change nothing.
+// per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one or has no wake
+// for it (404): asking every 30 s would change nothing. A wake the API limits
+// (429) waits its Retry-After, else twice the last such wait, from that floor
+// up to VM_WAKE_LIMITED_MAX_US: wakes every 30 s while the edge can't route
+// would use up the owner's whole wake budget.
 #define VM_WAKE_INTERVAL_US         (30LL * 1000000LL)
 #define VM_WAKE_REFUSED_INTERVAL_US (10LL * 60 * 1000000LL)
+#define VM_WAKE_LIMITED_MAX_US      (60LL * 60 * 1000000LL)
 
 // Claimed by on_vm_unreachable() and released by its task; the statics below
 // are touched only by whoever holds it. Not the auth lock: the session task must
 // not wait out a token refresh.
 static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
 static int64_t s_vm_wake_due_us;
-static bool s_vm_wake_refusal_logged;
+static bool s_vm_wake_refusal_logged, s_vm_wake_missing_logged;
+static int64_t s_vm_wake_backoff_us;   // the last limited wait without a Retry-After (0: none since an answer)
 
 // A refused wake may only mean the stored access token expired: it's refreshed
 // when a request is refused, and the session reconnects without fetch_vms.
 // fetch_vms judges it, refreshing it on a 401; with a new token the wake goes
 // once more. VM_API_ERR_AUTH only for a token fetch_vms has just accepted.
-static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
+static int vm_wake_refused_with_gate_held(char **access, const char *vm_id, long *retry_after_s) {
     vm_info_t vms[VM_API_MAX_VMS];
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
     if (count < 0) return VM_API_ERR_FAILED;   // no answer, or the token's own trouble: not the wake's
@@ -2660,7 +2665,20 @@ static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
     }
     free(*access);
     *access = now;
-    return vm_api_wake_vm(*access, vm_id);
+    return vm_api_wake_vm(*access, vm_id, retry_after_s);
+}
+
+// How long a limited wake (429) holds the next off: its Retry-After, at least the floor and at most
+// VM_WAKE_LIMITED_MAX_US; without one, twice the last such wait (the first: twice the floor).
+static int64_t vm_wake_limited_wait_us(long retry_after_s) {
+    if (retry_after_s >= 0) {
+        int64_t us = (int64_t)retry_after_s * 1000000LL;
+        if (us < VM_WAKE_INTERVAL_US) return VM_WAKE_INTERVAL_US;
+        return us > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : us;
+    }
+    int64_t last = s_vm_wake_backoff_us ? s_vm_wake_backoff_us : VM_WAKE_INTERVAL_US;
+    s_vm_wake_backoff_us = last * 2 > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : last * 2;
+    return s_vm_wake_backoff_us;
 }
 
 // Holds the operation gate for the whole wake, as the credential refresh does,
@@ -2676,15 +2694,27 @@ static void vm_wake_task(void *arg) {
                        ? load_token("access_token") : NULL;
         if (access) {
             ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);
-            int rc = vm_api_wake_vm(access, vm_id);
-            if (rc == VM_API_ERR_AUTH && have_operation_gate) rc = vm_wake_refused_with_gate_held(&access, vm_id);
+            long retry_after_s = -1;
+            int rc = vm_api_wake_vm(access, vm_id, &retry_after_s);
+            if (rc == VM_API_ERR_AUTH && have_operation_gate) {
+                rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);
+            }
             free(access);
-            // Not a refused token (only fetch_vms says that): leave the pairing be.
-            if (rc == VM_API_ERR_AUTH) {
+            // None of these is a refused token (only fetch_vms says that): leave the pairing be.
+            if (rc == VM_API_ERR_LIMITED) {
+                int64_t wait_us = vm_wake_limited_wait_us(retry_after_s);
+                s_vm_wake_due_us = esp_timer_get_time() + jittered_us(wait_us);
+                ESP_LOGW(TAG, "the API limited VM wakes; the next in %lld s or later", (long long)(wait_us / 1000000));
+            } else if (rc == 0 || rc == VM_API_ERR_AUTH || rc == VM_API_ERR_NOT_FOUND) {
+                s_vm_wake_backoff_us = 0;   // an answer that isn't a limit
+            }
+            if (rc == VM_API_ERR_AUTH || rc == VM_API_ERR_NOT_FOUND) {
                 s_vm_wake_due_us = esp_timer_get_time() + jittered_us(VM_WAKE_REFUSED_INTERVAL_US);
-                if (!s_vm_wake_refusal_logged) {
-                    s_vm_wake_refusal_logged = true;
-                    ESP_LOGW(TAG, "the API refused to wake the VM; opening the Muse app wakes it");
+                bool *logged = rc == VM_API_ERR_AUTH ? &s_vm_wake_refusal_logged : &s_vm_wake_missing_logged;
+                if (!*logged) {
+                    *logged = true;
+                    ESP_LOGW(TAG, "the API %s; opening the Muse app wakes it",
+                             rc == VM_API_ERR_AUTH ? "refused to wake the VM" : "has no wake for the VM (HTTP 404)");
                 }
             }
         }

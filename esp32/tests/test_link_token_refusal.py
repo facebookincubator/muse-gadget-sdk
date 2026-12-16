@@ -94,6 +94,7 @@ FUNCTIONS = (
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
     "static int vm_wake_refused_with_gate_held(",
+    "static int64_t vm_wake_limited_wait_us(",
     "static void vm_wake_task(",
     "static void on_vm_unreachable(",
     "static void finish_setup_reset_with_gate_held(",

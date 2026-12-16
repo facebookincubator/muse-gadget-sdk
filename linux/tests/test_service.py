@@ -1178,7 +1178,7 @@ def test_a_message_waiting_to_go_never_goes_to_an_owner_who_left_meanwhile(monke
 
 
 
-@pytest.mark.parametrize("wake_status", [200, 401, None])
+@pytest.mark.parametrize("wake_status", [200, 401, 404, 429, 502, None])
 def test_an_unreachable_vm_is_woken_at_most_once_per_interval(paired_device, monkeypatch, caplog, wake_status):
     clock = [100.0]
     monkeypatch.setattr(service_module, "time", SimpleNamespace(
@@ -1186,7 +1186,7 @@ def test_an_unreachable_vm_is_woken_at_most_once_per_interval(paired_device, mon
     ))
     woken, refreshed = [], []
     monkeypatch.setattr(muse_api, "wake_vm", lambda token, vm_id, api: woken.append((token, vm_id, clock[0]))
-                        or wake_status)
+                        or muse_api.WakeAnswer(wake_status))
     monkeypatch.setattr(muse_api, "refresh_device_token",
                         lambda *args, **kwargs: refreshed.append(args) or (None, 500))
     pending = iter([Outcome.UNREACHABLE] * 5 + [Outcome.CLOSED])
@@ -1210,14 +1210,85 @@ def test_an_unreachable_vm_is_woken_at_most_once_per_interval(paired_device, mon
     asyncio.run(scenario())
     # Waking changes nothing about the reconnect delay. The attempts come at
     # 100, 102, 106, 114 and 130 s: the fifth is the first 30 s after a wake,
-    # unless the API refused it, which holds the next one off for 10 minutes.
+    # unless the API refused it or has no wake for it (10 minutes), or limited it (60 s without a Retry-After).
     assert waited == [2, 4, 8, 16, 32, 60]
-    if wake_status == 401:
+    if wake_status in (401, 404, 429):
         assert woken == [("a", "vm-1", 100.0)]
-        assert caplog.text.count("didn't let this device wake its Muse") == 1
+        logged = {401: "didn't let this device wake its Muse", 404: "has no wake for this device's Muse",
+                  429: "limited VM wakes"}[wake_status]
+        assert caplog.text.count(logged) == 1
     else:
         assert woken == [("a", "vm-1", 100.0), ("a", "vm-1", 130.0)]
-    assert refreshed == []      # a refused wake is not a refused token
+    assert refreshed == []      # no wake's answer is a refused token
+
+
+def test_a_limited_wake_waits_its_retry_after_else_backs_off(paired_device, monkeypatch, caplog):
+    clock = [1000.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    answers, refreshed = [], []
+    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: answers.pop(0))
+    monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args, **kwargs: refreshed.append(args) or (None, 500))
+    vm = {"vm_id": "vm-1", "vm_name": "muse", "vm_auth_token": "vm-token"}
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        pairing = config.load_json(config.PAIRING_FILE)
+
+        async def wake(status, retry_after=None):
+            answers.append(muse_api.WakeAnswer(status, retry_after))
+            service._next_wake = clock[0] + service_module.WAKE_INTERVAL_S   # as _start_wake sets it
+            await service._wake(vm, pairing, "https://api.example")
+            return service._next_wake - clock[0]
+
+        # Its Retry-After, at least the 30 s floor and at most an hour.
+        assert [await wake(429, s) for s in (120.0, 5.0, 0.0, 86400.0)] == [120, 30, 30, 3600]
+        # Without one: twice the last such wait, up to an hour.
+        assert [await wake(429) for _ in range(8)] == [60, 120, 240, 480, 960, 1920, 3600, 3600]
+        assert await wake(200) == 30                            # a working wake starts it over
+        assert await wake(429) == 60
+        # No answer, or a 5xx (the API's own trouble), says nothing of the limit: the floor for it, and the
+        # backoff carries on.
+        assert [await wake(None), await wake(502), await wake(429)] == [30, 30, 120]
+        # A 404 holds the next off like a refusal, logged once, and ends the limit too.
+        assert [await wake(404), await wake(404), await wake(429)] == [600, 600, 60]
+        assert [await wake(401), await wake(429)] == [600, 60]
+
+    asyncio.run(scenario())
+    assert answers == [] and refreshed == []
+    assert caplog.text.count("has no wake for this device's Muse") == 1
+
+
+def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
+    # The edge answers every reconnect with a 502 (Outcome.UNREACHABLE) for an hour; the API limits wakes with a
+    # 429 now and then and fails with its own 502 in between. Wakes never come more often than every 30 s, and the
+    # 429s' backoff keeps growing through the 502s.
+    clock = [0.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    statuses = iter([429, 502] * 10)
+    woken = []
+    monkeypatch.setattr(muse_api, "wake_vm",
+                        lambda *args: woken.append(clock[0]) or muse_api.WakeAnswer(next(statuses)))
+
+    class Lamp(Service):
+        async def serve(self, session, vm, stop):
+            return Outcome.UNREACHABLE if clock[0] < 3600 else Outcome.STOPPED
+
+        async def _sleep(self, seconds):
+            if self._wake_task is not None:
+                await asyncio.gather(self._wake_task, return_exceptions=True)
+            clock[0] += seconds
+            await asyncio.sleep(0)
+
+    async def scenario():
+        lamp = Lamp(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        await asyncio.wait_for(lamp.run(), 10)
+
+    asyncio.run(scenario())
+    gaps = [b - a for a, b in zip(woken, woken[1:])]
+    assert all(gap >= 30 for gap in gaps), gaps
+    after_limit = gaps[0::2]   # the waits after each 429: 60, 120, 240, ... s at least
+    assert all(gap >= 60 * 2 ** i for i, gap in enumerate(after_limit)), after_limit
+    assert len(woken) <= 12, woken
 
 
 def test_the_reconnect_backoff_does_not_wait_for_the_wake(paired_device, monkeypatch):
@@ -1226,7 +1297,7 @@ def test_the_reconnect_backoff_does_not_wait_for_the_wake(paired_device, monkeyp
 
     def wake_vm(token, vm_id, api):
         answered.append(sleeping.wait(2))   # the API answers only once the backoff has started
-        return 200
+        return muse_api.WakeAnswer(200)
 
     monkeypatch.setattr(muse_api, "wake_vm", wake_vm)
     pending = iter([Outcome.UNREACHABLE])
@@ -1249,7 +1320,7 @@ def test_the_reconnect_backoff_does_not_wait_for_the_wake(paired_device, monkeyp
 
 def test_no_wake_goes_for_a_pairing_replaced_meanwhile(paired_device, monkeypatch):
     woken = []
-    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or 200)
+    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or muse_api.WakeAnswer(200))
     vm = {"vm_id": "vm-1", "vm_name": "muse", "vm_auth_token": "vm-token"}
 
     async def scenario():
@@ -1265,7 +1336,7 @@ def test_no_wake_goes_for_a_pairing_replaced_meanwhile(paired_device, monkeypatc
 
 def test_a_vm_that_was_reached_is_not_woken(paired_device, monkeypatch):
     woken = []
-    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or 200)
+    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or muse_api.WakeAnswer(200))
     pending = iter([Outcome.CLOSED, Outcome.AUTH_REJECTED, Outcome.FORBIDDEN])
 
     class Lamp(Service):

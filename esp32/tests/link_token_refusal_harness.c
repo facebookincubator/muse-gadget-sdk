@@ -178,6 +178,12 @@ static bool logged(const char *what) {
     s_log[s_log_len < sizeof(s_log) ? s_log_len : sizeof(s_log) - 1] = '\0';
     return strstr(s_log, what) != NULL;
 }
+static int times_logged(const char *what) {
+    s_log[s_log_len < sizeof(s_log) ? s_log_len : sizeof(s_log) - 1] = '\0';
+    int n = 0;
+    for (const char *p = strstr(s_log, what); p; p = strstr(p + 1, what)) n++;
+    return n;
+}
 #define ESP_LOGI(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGE(tag, ...) log_sink(tag, __VA_ARGS__)
@@ -356,12 +362,16 @@ static const char *s_stage_on_fetch;   // what the UI's stage becomes during a f
 static const char *s_expired_access;
 // POST /vm/wake (vm_api_wake_vm()): its answer for a token that isn't expired, and the tokens the wakes took.
 static int s_wake_rc, s_wakes;
+static long s_wake_retry_after_s = -1;   // a limited wake's Retry-After (-1: none)
 static char s_wake_tokens[4][32];
-int vm_api_wake_vm(const char *access, const char *vm_id) {
+int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
     CHECK(!strcmp(vm_id, "vm-1"), "woke %s", vm_id);
+    CHECK(retry_after_s != NULL, "no room for a Retry-After");
+    *retry_after_s = -1;
     if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
     s_wakes++;
     if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
+    if (s_wake_rc == VM_API_ERR_LIMITED) *retry_after_s = s_wake_retry_after_s;
     return s_wake_rc;
 }
 int vm_api_fetch_vms(const char *access, vm_info_t *out, int max) {
@@ -459,7 +469,8 @@ static bool commit_pending_image_on_this_stack(const char *reason) {
 }
 static atomic_bool s_vm_wake_pending;
 static int64_t s_vm_wake_due_us;
-static bool s_vm_wake_refusal_logged;
+static bool s_vm_wake_refusal_logged, s_vm_wake_missing_logged;
+static int64_t s_vm_wake_backoff_us;
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -795,8 +806,10 @@ static void paired_device(void) {
     s_last_link_session_retry_us = 0;
     s_expired_access = NULL;
     s_wake_rc = s_wakes = 0;
+    s_wake_retry_after_s = -1;
     s_vm_wake_due_us = 0;
-    s_vm_wake_refusal_logged = false;
+    s_vm_wake_refusal_logged = s_vm_wake_missing_logged = false;
+    s_vm_wake_backoff_us = 0;
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
@@ -3149,6 +3162,82 @@ static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void
           "no fetch answer: held off as a refusal");
 }
 
+// A wake the API limits (429) waits its Retry-After (at least the 30 s floor, at most an hour), else twice the
+// last such wait; a 404 holds the next off like a refusal, logged once. Neither runs fetch_vms or touches the
+// token, and any other answer starts the backoff over.
+static void a_limited_or_missing_wake_backs_off(void) {
+    static const struct { long retry_after_s; int64_t want_us; } limited[] = {
+        {120, 120 * 1000000LL}, {5, VM_WAKE_INTERVAL_US}, {0, VM_WAKE_INTERVAL_US},
+        {86400, VM_WAKE_LIMITED_MAX_US},
+    };
+    for (size_t i = 0; i < sizeof(limited) / sizeof(limited[0]); i++) {
+        paired_device();
+        s_wake_rc = VM_API_ERR_LIMITED;
+        s_wake_retry_after_s = limited[i].retry_after_s;
+        on_vm_unreachable();
+        CHECK(s_wakes == 1 && s_fetches == 0 && s_refreshes == 0, "limited %ld: %d wakes, %d fetches, %d refreshes",
+              limited[i].retry_after_s, s_wakes, s_fetches, s_refreshes);
+        CHECK(s_vm_wake_due_us == s_now + limited[i].want_us, "limited %ld: due in %lld us",
+              limited[i].retry_after_s, (long long)(s_vm_wake_due_us - s_now));
+        CHECK(!atomic_load(&s_vm_wake_pending) && !s_vm_wake_refusal_logged, "limited %ld: claimed or a refusal",
+              limited[i].retry_after_s);
+    }
+
+    // Without a Retry-After: 60 s, 120 s, ... up to an hour; a working wake starts it over. The edge's unreachable
+    // connects meanwhile (one every few seconds behind a 502) send nothing until the wait is over.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    int64_t want = VM_WAKE_INTERVAL_US;
+    for (int i = 0; i < 9; i++) {
+        want = want * 2 > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : want * 2;
+        s_now = s_vm_wake_due_us;
+        on_vm_unreachable();
+        CHECK(s_wakes == i + 1 && s_vm_wake_due_us == s_now + want, "backoff %d: due in %lld us, want %lld", i,
+              (long long)(s_vm_wake_due_us - s_now), (long long)want);
+        int64_t due = s_vm_wake_due_us;
+        for (s_now += 2000000; s_now < due; s_now += 2000000) on_vm_unreachable();
+        CHECK(s_wakes == i + 1, "backoff %d: a wake before its time", i);
+    }
+    s_wake_rc = 0;
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US, "after a working wake");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_vm_wake_due_us == s_now + 2 * VM_WAKE_INTERVAL_US, "the backoff didn't start over");
+    // No answer, or one that isn't a limit's or a refusal's (a 5xx: the API's own trouble, VM_API_ERR_FAILED), says
+    // nothing of the budget: the floor for it, and the backoff carries on from where it was.
+    s_wake_rc = VM_API_ERR_FAILED;
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US, "no answer: the floor");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_vm_wake_due_us == s_now + 4 * VM_WAKE_INTERVAL_US, "no answer reset the backoff");
+
+    // A 404: the refusal's hold, logged once, no fetch_vms.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_fetches == 0 && s_refreshes == 0, "404: %d wakes, %d fetches", s_wakes, s_fetches);
+    CHECK(s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US && s_vm_wake_missing_logged
+          && logged("has no wake for the VM"), "404: not held off");
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 1, "404 logged again");
+
+    // A limit after the token's own refusal and refresh: the limit's wait, not the refusal's hold.
+    paired_device();
+    s_expired_access = "access-1";
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 300;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && s_refreshes == 1 && s_vm_wake_due_us == s_now + 300 * 1000000LL && !s_vm_wake_refusal_logged,
+          "refresh then limit: %d wakes, due in %lld us", s_wakes, (long long)(s_vm_wake_due_us - s_now));
+}
+
 int main(void) {
     // Fakes only one build profile's code paths reach.
     (void)ble_server_stop_advertising;
@@ -3193,6 +3282,7 @@ int main(void) {
     retries_wait_from_a_slow_attempts_end();
     list_vms_answers_off_the_session_task();
     a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one();
+    a_limited_or_missing_wake_backs_off();
     explicit_unpairs_forget_wifi();
     user_factory_reset_forgets_wifi();
     device_key_follows_only_owner_resets();
