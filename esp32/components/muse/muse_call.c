@@ -1540,6 +1540,11 @@ static struct {
     int64_t t0_us;    /* when (the End call tap's hold, for its log) */
 } s_press;
 
+void muse_call_touch_lost(void)
+{
+    s_press.down = false;
+}
+
 void muse_call_card(bool up)
 {
     if (up == s_card) {

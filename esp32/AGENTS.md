@@ -874,8 +874,30 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   not from a request header, and refuses calls without one. With the option
   on, this applies to everything on that connection, voice notes and typed
   turns included.
-- The voice session never sends `link.register`: Link's own control
-  connection keeps the device's registration.
+- Muse takes the device that registered on a call's own connection as the
+  calling device: it reads that registration once, when it admits the call,
+  to list the device's commands for the call, and its commands during the
+  call go there. So where the platform owns Link's commands
+  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`),
+  the voice session opens `POST /api/gadget/control` on its connection before
+  the call and sends Link's own `link.register` (same node, commands and
+  metadata), waits up to 1.5 s from that first `link.register` for the answer
+  (a connection dropped meanwhile: registered again on the next, within the
+  same 1.5 s), then places the call whatever it was; it answers the
+  `link.invoke` frames that come there during the call. Muse keeps the newest
+  registration and tells the connection it took the node from nothing, so
+  Link's own session does nothing when a call takes it. When the call ends
+  Link's session registers again (asked up to 3 times, 1 s apart, while
+  unanswered), and once it has, 0.5 s later, the voice session closes its
+  control stream (Muse drops the node with the stream or connection that
+  holds it). A call that starts meanwhile registers at once on the same
+  stream, and again if Link's registration is answered after it. A control
+  stream or connection that goes first has Link register again at once, the
+  same way. An answer none of which went on the stream goes through Link's
+  session; one whose send failed part way goes nowhere else (Muse may have
+  part of it), the stream closes, and a failed send drops the connection as
+  any other does. The ESP32 boards here set no platform: their calls don't
+  register, and Link's control connection keeps the registration.
 - The admission record names no device class, on any board: Muse's wearable
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
@@ -889,6 +911,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   XVF3800, adds `"screen": false` to the admission record. A build with a
   screen leaves the key out; nothing sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
+  With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
+  the quiet and length limits below, for each call
+  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the
@@ -919,7 +944,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
-  `CONFIG_MUSE_REALTIME_VOICE_MAX_S`. Held input, a caller mid-sentence (until
+  `CONFIG_MUSE_REALTIME_VOICE_MAX_S` (with the hooks, that call's limits,
+  within the same ranges). Held input, a caller mid-sentence (until
   that speech item's own stop) and a turn Muse is still working on aren't idle;
   silent keepalive audio is. Turns are tracked by `submission_message_id` and
   input `item_id`: a `turn_settled` retires its submission and the earlier ones

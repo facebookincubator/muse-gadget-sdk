@@ -162,6 +162,26 @@ const char *muse_voice_call_device_id(void)
     return "gadget-00a1b2";
 }
 
+/* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
+ * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
+bool muse_voice_call_greeting(void)
+{
+    const char *g = getenv("HARNESS_GREETING");
+    return g && g[0] == '1';
+}
+
+int muse_voice_call_idle_s(void)
+{
+    const char *g = getenv("HARNESS_IDLE_S");
+    return g ? atoi(g) : 0;
+}
+
+int muse_voice_call_max_s(void)
+{
+    const char *g = getenv("HARNESS_MAX_S");
+    return g ? atoi(g) : 0;
+}
+
 /* ---- The session ---- */
 
 struct op_t {
@@ -250,6 +270,28 @@ bool muse_session_call_connect(void)
 void muse_session_call_wake(void)
 {
     s_wakes++;
+}
+
+/* The device's registration on the call's connection, for the cases that set s_registers: recorded once per start,
+ * and waited on for s_register_waits more asks. Else there's nothing to register (no platform). */
+static bool s_registers;
+static int s_register_waits;
+static uint32_t s_register_gen;
+
+bool muse_session_call_register(uint32_t gen)
+{
+    if (!s_registers) {
+        return false;
+    }
+    if (gen != s_register_gen) {
+        s_register_gen = gen;
+        s_ops.push_back({ "register", "", std::to_string(gen), 0, false });
+    }
+    if (s_register_waits > 0) {
+        s_register_waits--;
+        return true;
+    }
+    return false;
 }
 
 static TickType_t s_max_delay;   /* the longest single wait asked for */
@@ -543,6 +585,8 @@ static void reset_world(void)
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
     s_end_on_connect = s_quit_on_connect = s_quit_on_save = s_end_on_save = false;
+    s_registers = false;
+    s_register_waits = 0;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -1097,6 +1141,49 @@ static void hang_up_while_connecting(void)
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 
+static void register_gate(void)
+{
+    /* The device registers on the call's connection before the call is placed, and the call waits for the answer. */
+    s_registers = true;
+    s_register_waits = 3;
+    muse_voice_call_start();
+    for (int i = 0; i < 3; i++) {
+        poll();
+        assert(media_id() == 0 && muse_voice_call_busy());   /* waiting: no call yet, and the session stays busy */
+    }
+    poll();
+    int64_t id = media_id();
+    assert(id && s_ops[0].op == "register" && s_ops[1].op == "media");
+    assert(count("register") == 1);
+    head(id, 200, "Fri, 09 Oct 2026 06:35:58 GMT");
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    print_ops("register_gate");
+}
+
+static void register_hang_up(void)
+{
+    /* A hang-up while the registration is answered: the call is never placed. */
+    s_registers = true;
+    s_register_waits = 100;
+    muse_voice_call_start();
+    poll(3);
+    muse_voice_call_end();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(media_id() == 0 && !muse_voice_call_busy());
+    for (const op_t &o : s_ops) {
+        assert(o.op == "register");
+    }
+}
+
 static void long_line(void)
 {
     int64_t id = live_call();
@@ -1193,6 +1280,66 @@ static void hold_race(void)
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* When the call must end (HARNESS_END_S, in seconds), with the limits the firmware's hooks gave it. */
+static int64_t harness_end_us(void)
+{
+    const char *e = getenv("HARNESS_END_S");
+    int64_t end = e ? atoll(e) * 1000000LL : 0;
+    assert(end > 0);
+    return end;
+}
+
+/* The clock's step between polls: HARNESS_STEP_MS, else a 40 ms frame (long limits take bigger steps). */
+static int64_t harness_step_us(void)
+{
+    const char *e = getenv("HARNESS_STEP_MS");
+    return (e ? atoll(e) : 40) * 1000LL;
+}
+
+/* HARNESS_MAX_S: the firmware's length limit for this call. The caller talks on, and the call ends on its time limit
+ * at HARNESS_END_S. */
+static void hook_max(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"item_id\":\"i\"}");
+    while (!count("end_call")) {
+        mic(640);
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL TIME LIMIT"));
+}
+
+/* HARNESS_IDLE_S: the firmware's quiet limit for this call. Keepalive silence keeps it up until HARNESS_END_S, when it
+ * ends all quiet. */
+static void hook_idle(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    while (!count("end_call")) {
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
 }
 
 static void long_speech(void)
@@ -3822,7 +3969,8 @@ int main(int argc, char **argv)
                                     saved_earlier_outlives_a_later_start,
                                     device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
                                     saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
-                                    quit_while_a_start_waits, device_barge_in_turn_then_stop };
+                                    quit_while_a_start_waits, device_barge_in_turn_then_stop,
+                                    register_gate, register_hang_up, hook_max, hook_idle };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

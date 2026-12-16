@@ -48,11 +48,11 @@ const document = {
 };
 
 // The gadget: its status, and its answer to each line ("cmd: ok" or a refusal), as a notification.
-const gadget = { host: 'hatch.metaaivm.com', vm: '', refuse: new Set(), lines: [] };
+const gadget = { host: 'hatch.metaaivm.com', vm: '', refuse: new Set(), lines: [], brightness: 80, floor: undefined };
 function status() {
   return { name: 'MuseGadget-test', fw: '1.0', wifi: { on: true, state: 'connected', ssid: 'Home', ip: '' },
            hatch: { state: 'ready', host: gadget.host, vm: gadget.vm, token: false }, battery: -1, volume: 50,
-           speaker: true, mic_gain: 12, brightness: 80, sleep: 60 };
+           speaker: true, mic_gain: 12, brightness: gadget.brightness, brightness_min: gadget.floor, sleep: 60 };
 }
 let notify = null;
 const enc = s => new TextEncoder().encode(s);
@@ -97,6 +97,33 @@ new Function('document', 'navigator', script)(document, navigator);
   await settle();
   assert.strictEqual($('host').value, 'hatch.metaaivm.com');
 
+  if (process.argv[3] === 'under') {
+    // A gadget showing a brightness under 10 without reporting a floor: the slider still shows it.
+    gadget.brightness = 3;
+    notify({ target: { value: enc('volume: ok') } });
+    await settle();
+    assert.strictEqual($('bright').min, 3);
+    assert.strictEqual(Number($('bright').value), 3);
+    console.log('PASS under');
+    process.exit(0);
+  }
+  if (process.argv[3] === 'floor') {
+    // The brightness slider starts at the gadget's own floor when it reports one, else at 10.
+    assert.strictEqual($('bright').min, 10);
+    gadget.floor = 1; gadget.brightness = 3;
+    notify({ target: { value: enc('volume: ok') } });
+    await settle();
+    assert.strictEqual($('bright').min, 1);
+    assert.strictEqual(Number($('bright').value), 3);
+    gadget.floor = undefined;   // a status too long to carry the floor: what this connection learned holds
+    notify({ target: { value: enc('volume: ok') } });
+    await settle();
+    assert.strictEqual($('bright').min, 1);
+    assert.strictEqual(Number($('bright').value), 3);
+    console.log('PASS floor');
+    process.exit(0);
+  }
+
   // A refused Save: the server and VM typed stay, through the status read that follows.
   $('host').value = 'custom.example.com'; $('host').oninput();
   $('vm').value = 'my-vm'; $('vm').oninput();
@@ -123,6 +150,7 @@ new Function('document', 'navigator', script)(document, navigator);
   await $('wifi-join').onclick();
   await settle();
   assert.deepStrictEqual(gadget.lines, ['wifi.ssid=Cafe', 'wifi.connect=']);
+
   console.log('PASS ble_setup');
   process.exit(0);   // the page's 40 s result timers would hold Node open
 })().catch(e => { console.error(e); process.exit(1); });
@@ -131,13 +159,22 @@ new Function('document', 'navigator', script)(document, navigator);
 
 @unittest.skipUnless(shutil.which("node"), "needs Node (CI installs nodejs)")
 class BleSetupPage(unittest.TestCase):
-    def test_a_refused_save_keeps_what_was_typed(self) -> None:
+    def run_page(self, *mode: str) -> str:
         with tempfile.TemporaryDirectory(prefix="ble-setup-") as tmp:
             driver = Path(tmp) / "driver.js"
             driver.write_text(DRIVER)
-            run = subprocess.run(["node", str(driver), str(PAGE)], capture_output=True, text=True, timeout=60)
+            run = subprocess.run(["node", str(driver), str(PAGE), *mode], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn("PASS ble_setup", run.stdout)
+        return run.stdout
+
+    def test_a_refused_save_keeps_what_was_typed(self) -> None:
+        self.assertIn("PASS ble_setup", self.run_page())
+
+    def test_the_brightness_slider_starts_at_the_gadgets_floor(self) -> None:
+        self.assertIn("PASS floor", self.run_page("floor"))
+
+    def test_the_brightness_slider_shows_a_brightness_under_10(self) -> None:
+        self.assertIn("PASS under", self.run_page("under"))
 
 
 if __name__ == "__main__":

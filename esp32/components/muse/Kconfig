@@ -477,6 +477,15 @@ menu "Muse"
         range 0 100
         default 70
 
+    config MUSE_BRIGHTNESS_FLOOR
+        bool "The device sets its own lowest brightness"
+        default n
+        help
+            muse_settings_set_brightness_min() sets the lowest brightness a
+            person can choose (1-100), before muse_settings_init(): for a
+            screen whose percent follows a calibrated curve all the way down,
+            where 1% is still readable. Without it the lowest is 10%.
+
     config MUSE_POWER_TEST
         bool "Isolated board BSP power-characterization firmware"
         # Boards implementing boards/muse_power_test_board.h; extend this list
@@ -804,6 +813,16 @@ menu "Muse"
             them. Needs PSRAM. Without it, voice notes go over Home Link's own
             session to its paired VM and replies are shown as text.
 
+    config MUSE_DICTATION_FIELD
+        bool "Dictation into a text field"
+        depends on MUSE_HATCH
+        default n
+        help
+            muse_dictate_begin() starts a turn that only transcribes: speech
+            streams to Muse's dictation, the transcript so far is read with
+            muse_dictation_text(), and nothing goes to the chat. For a
+            keyboard's microphone key on a device with a text field.
+
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"
         depends on MUSE_HATCH && !MUSE_UI_FREEINK
@@ -916,6 +935,17 @@ if MUSE_REALTIME_VOICE
     config MUSE_REALTIME_VOICE_GREETING
         bool "Muse says hello when a call starts"
         default n
+
+    config MUSE_REALTIME_VOICE_CALL_HOOKS
+        bool "The firmware decides each call's greeting and limits"
+        default n
+        help
+            Each call asks the firmware's muse_voice_call_greeting(),
+            muse_voice_call_idle_s() and muse_voice_call_max_s()
+            (muse_voice_call_priv.h) at its admission: whether Muse greets
+            first, and that call's quiet and length limits. The weak
+            defaults return the three settings above. Off, every call takes
+            the settings and the hooks aren't built.
 
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
         bool "Keep the mic open while Muse talks if echo is cancelled"

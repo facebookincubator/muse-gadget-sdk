@@ -8,6 +8,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "avatar_identity.h"
 #include "avatar_webp.h"
 #include "cJSON.h"
@@ -16,14 +19,28 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The light variant when it is a valid URL, else the dark one. */
-const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
-    static const char *const appearances[] = {"light", "dark"};
+static const char *pick(const cJSON *urls, size_t cap, const char *first, const char *then) {
+    const char *const appearances[] = {first, then};
     for (size_t i = 0; i < sizeof(appearances) / sizeof(appearances[0]); i++) {
         const cJSON *url = cJSON_GetObjectItemCaseSensitive(urls, appearances[i]);
         if (cJSON_IsString(url) && avatar_identity_url_ok(url->valuestring, cap)) return url->valuestring;
     }
     return NULL;
+}
+
+/* The dark variant (the avatar on black, as the screen around it) when it is a valid URL, else the light one. */
+const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
+    return pick(urls, cap, "dark", "light");
+}
+
+/* The still: as avatar_identity_pick_url, but with the white matte the light one first, whose white background the
+ * matte makes transparent over whatever the screen shows (a dark one's black background stays). */
+static const char *pick_still_url(const cJSON *urls, size_t cap) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+    return pick(urls, cap, "light", "dark");
+#else
+    return avatar_identity_pick_url(urls, cap);
+#endif
 }
 
 bool avatar_identity_etag_ok(const char *etag) {
@@ -129,7 +146,7 @@ int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out) 
          * not prove the person chose the built-in character. */
         if (!avatar || cJSON_IsNull(avatar) || (cJSON_IsObject(avatar) && (!image || cJSON_IsNull(image)))) status = 0;
         else if (cJSON_IsObject(image)) {
-            const char *url = avatar_identity_pick_url(image, sizeof(candidate.path));
+            const char *url = pick_still_url(image, sizeof(candidate.path));
             if (url) {
                 size_t n = strlen(url);
                 memcpy(candidate.path, url, n + 1);

@@ -2440,6 +2440,20 @@ static void note_bound_vm_connected_with_gate_held(void) {
     s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 }
 
+// A VM id as the VM wake keeps it: a hash (FNV-1a), never 0.
+static unsigned vm_wake_hash(const char *vm_id) {
+    unsigned h = 2166136261u;
+    for (const unsigned char *c = (const unsigned char *)vm_id; *c; c++) h = (h ^ *c) * 16777619u;
+    return h ? h : 1;
+}
+
+// The VM the session connects to (vm_wake_hash(); 0: none yet): a VM wake's limits and holds are that VM's
+// (on_vm_unreachable()).
+static atomic_uint s_vm_wake_vm = ATOMIC_VAR_INIT(0);
+static void vm_wake_target(const char *vm_id) {
+    atomic_store(&s_vm_wake_vm, vm_wake_hash(vm_id));
+}
+
 static bool connect_vm_target(const vm_info_t *target) {
     // vm_connect_params() owns the whole admission decision: it refuses an
     // entry that cannot supply both an id and its own token, and there is no
@@ -2474,6 +2488,7 @@ static bool connect_vm_target(const vm_info_t *target) {
         ESP_LOGE(TAG, "noise control start failed for %s", target->vm_url);
         return false;
     }
+    vm_wake_target(vm_id);
     ESP_LOGI(TAG, "connecting to VM %s", vm_id);
     // The data-plane tunnel is multiplexed on the control session (stream 2);
     // no separate connection to start here.
@@ -2629,25 +2644,53 @@ static void schedule_vm_auth_refresh(void) {
 //
 // A suspended VM has no route at the edge, so every connect to it fails until
 // something wakes it. The Muse app wakes it before connecting; a gadget that is
-// the VM's only client has to ask itself. At most one wake per
+// the VM's only client has to ask itself (on a 502, 503 or 504 from the edge:
+// noise_upgrade_status_is_vm_unreachable()). At most one wake per
 // VM_WAKE_INTERVAL_US, since the reconnects while the VM resumes fail too, and
-// per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one: asking every
-// 30 s would change nothing.
+// per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one or has no wake
+// for it (404): asking every 30 s would change nothing. A wake the API limits
+// (429, or 503 with a Retry-After) waits its Retry-After; a 429 without one
+// twice the last such wait, from that floor up to VM_WAKE_LIMITED_MAX_US:
+// wakes every 30 s while the edge can't route would use up the owner's whole
+// wake budget. Every wait runs up to a quarter longer at random (jittered_us()).
 #define VM_WAKE_INTERVAL_US         (30LL * 1000000LL)
 #define VM_WAKE_REFUSED_INTERVAL_US (10LL * 60 * 1000000LL)
+#define VM_WAKE_LIMITED_MAX_US      (60LL * 60 * 1000000LL)
+// The vm_api budget a refused wake's fetch_vms, refresh and second wake run under, from its answer
+// (vm_api_budget_begin()): none of them starts past it, so the gate's non-blocking takers (an unpair, an update, a
+// rejoin) aren't held off by a chain of them. The first wake isn't under it: a slow refusal leaves the check its
+// whole budget.
+#define VM_WAKE_BUDGET_MS 10000
+
+// One wake hold per VM a pairing can list (VM_API_MAX_VMS): a VM past those
+// takes the place of one whose hold has ended, and waits while none has.
+#define VM_WAKE_VMS VM_API_MAX_VMS
+
+// One VM's wake hold.
+typedef struct {
+    bool used;
+    unsigned vm;          // the VM (vm_wake_hash())
+    int64_t due_us;       // no wake of this VM before
+    int64_t backoff_us;   // its last limited wait without a Retry-After (0: none since an answer)
+    bool refusal_logged, missing_logged;
+} vm_wake_hold_t;
 
 // Claimed by on_vm_unreachable() and released by its task; the statics below
 // are touched only by whoever holds it. Not the auth lock: the session task must
-// not wait out a token refresh.
+// not wait out a token refresh. The floor and the holds are one pairing's
+// (s_setup_gen): another's start afresh, and an answer that comes back after it
+// changed holds nothing off. Each hold is one VM's, kept while the session
+// moves to another and back.
 static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
-static int64_t s_vm_wake_due_us;
-static bool s_vm_wake_refusal_logged;
+static int64_t s_vm_wake_due_us;   // no wake of any VM before (the floor)
+static vm_wake_hold_t s_vm_wake_holds[VM_WAKE_VMS];
+static unsigned s_vm_wake_for_setup;   // the pairing the floor and the holds are for
 
 // A refused wake may only mean the stored access token expired: it's refreshed
 // when a request is refused, and the session reconnects without fetch_vms.
 // fetch_vms judges it, refreshing it on a 401; with a new token the wake goes
 // once more. VM_API_ERR_AUTH only for a token fetch_vms has just accepted.
-static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
+static int vm_wake_refused_with_gate_held(char **access, const char *vm_id, long *retry_after_s) {
     vm_info_t vms[VM_API_MAX_VMS];
     int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
     if (count < 0) return VM_API_ERR_FAILED;   // no answer, or the token's own trouble: not the wake's
@@ -2660,12 +2703,41 @@ static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
     }
     free(*access);
     *access = now;
-    return vm_api_wake_vm(*access, vm_id);
+    return vm_api_wake_vm(*access, vm_id, retry_after_s);
+}
+
+// The VM's hold, from now on kept: its own, an unused one, else one whose hold has ended (one with no backoff
+// running first). NULL while every one holds its VM off still: no wake until one ends.
+static vm_wake_hold_t *vm_wake_hold(unsigned vm, int64_t now) {
+    vm_wake_hold_t *slot = NULL;
+    for (int i = 0; i < VM_WAKE_VMS; i++) {
+        vm_wake_hold_t *hold = &s_vm_wake_holds[i];
+        if (hold->used && hold->vm == vm) return hold;
+        if (slot && !slot->used) continue;
+        if (!hold->used || (hold->due_us <= now && (!slot || (slot->backoff_us && !hold->backoff_us)))) slot = hold;
+    }
+    if (slot) *slot = (vm_wake_hold_t){.used = true, .vm = vm};
+    return slot;
+}
+
+// How long a limited wake (429, or 503 with a Retry-After) holds its VM's next off: its Retry-After, at least the
+// floor and at most VM_WAKE_LIMITED_MAX_US; without one, twice the VM's last such wait (the first: twice the floor).
+static int64_t vm_wake_limited_wait_us(vm_wake_hold_t *hold, long retry_after_s) {
+    if (retry_after_s >= 0) {
+        int64_t us = (int64_t)retry_after_s * 1000000LL;
+        if (us < VM_WAKE_INTERVAL_US) return VM_WAKE_INTERVAL_US;
+        return us > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : us;
+    }
+    int64_t last = hold->backoff_us ? hold->backoff_us : VM_WAKE_INTERVAL_US;
+    hold->backoff_us = last * 2 > VM_WAKE_LIMITED_MAX_US ? VM_WAKE_LIMITED_MAX_US : last * 2;
+    return hold->backoff_us;
 }
 
 // Holds the operation gate for the whole wake, as the credential refresh does,
 // and skips it when another operation has it: the token, the VM and the API
 // base the wake goes to are then one setup's, never a setup's being replaced.
+// The VM is the session's under the gate, its hold checked again there: the
+// session may have moved since on_vm_unreachable() looked.
 static void vm_wake_task(void *arg) {
     (void)arg;
     bool have_operation_gate = false;
@@ -2674,20 +2746,40 @@ static void vm_wake_task(void *arg) {
         char vm_id[128];
         char *access = noise_ctrl_is_running() && noise_ctrl_copy_vm_id(vm_id, sizeof(vm_id))
                        ? load_token("access_token") : NULL;
-        if (access) {
+        vm_wake_hold_t *hold = access && atomic_load(&s_setup_gen) == s_vm_wake_for_setup
+                               ? vm_wake_hold(vm_wake_hash(vm_id), esp_timer_get_time()) : NULL;
+        if (hold && esp_timer_get_time() < hold->due_us) hold = NULL;   // that VM is held off still
+        if (hold) {
             ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);
-            int rc = vm_api_wake_vm(access, vm_id);
-            if (rc == VM_API_ERR_AUTH && have_operation_gate) rc = vm_wake_refused_with_gate_held(&access, vm_id);
-            free(access);
-            // Not a refused token (only fetch_vms says that): leave the pairing be.
-            if (rc == VM_API_ERR_AUTH) {
-                s_vm_wake_due_us = esp_timer_get_time() + jittered_us(VM_WAKE_REFUSED_INTERVAL_US);
-                if (!s_vm_wake_refusal_logged) {
-                    s_vm_wake_refusal_logged = true;
-                    ESP_LOGW(TAG, "the API refused to wake the VM; opening the Muse app wakes it");
+            long retry_after_s = -1;
+            int rc = vm_api_wake_vm(access, vm_id, &retry_after_s);
+            if (rc == VM_API_ERR_AUTH && have_operation_gate) {
+                vm_api_budget_begin(VM_WAKE_BUDGET_MS);
+                rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);
+                vm_api_budget_end();
+            }
+            // Another pairing's by now: its answer holds nothing off for it.
+            if (atomic_load(&s_setup_gen) != s_vm_wake_for_setup) hold = NULL;
+            if (hold) hold->due_us = 0;   // this answer decides the VM's next hold
+            // None of these is a refused token (only fetch_vms says that): leave the pairing be.
+            if (hold && rc == VM_API_ERR_LIMITED) {
+                int64_t wait_us = vm_wake_limited_wait_us(hold, retry_after_s);
+                hold->due_us = esp_timer_get_time() + jittered_us(wait_us);
+                ESP_LOGW(TAG, "the API limited VM wakes; the next in %lld s or later", (long long)(wait_us / 1000000));
+            } else if (hold && (rc == 0 || rc == VM_API_ERR_AUTH || rc == VM_API_ERR_NOT_FOUND)) {
+                hold->backoff_us = 0;   // an answer that isn't a limit
+            }
+            if (hold && (rc == VM_API_ERR_AUTH || rc == VM_API_ERR_NOT_FOUND)) {
+                hold->due_us = esp_timer_get_time() + jittered_us(VM_WAKE_REFUSED_INTERVAL_US);
+                bool *logged = rc == VM_API_ERR_AUTH ? &hold->refusal_logged : &hold->missing_logged;
+                if (!*logged) {
+                    *logged = true;
+                    ESP_LOGW(TAG, "the API %s; opening the Muse app wakes it",
+                             rc == VM_API_ERR_AUTH ? "refused to wake the VM" : "has no wake for the VM (HTTP 404)");
                 }
             }
         }
+        free(access);
         if (have_operation_gate) operation_gate_give();
     }
     atomic_store(&s_vm_wake_pending, false);
@@ -2699,8 +2791,15 @@ static void vm_wake_task(void *arg) {
 static void on_vm_unreachable(void) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_vm_wake_pending, &idle, true)) return;
+    unsigned setup = atomic_load(&s_setup_gen);
+    if (setup != s_vm_wake_for_setup) {   // another pairing: none of this was its
+        s_vm_wake_for_setup = setup;
+        s_vm_wake_due_us = 0;
+        memset(s_vm_wake_holds, 0, sizeof(s_vm_wake_holds));
+    }
     int64_t now = esp_timer_get_time();
-    if (now < s_vm_wake_due_us) {
+    vm_wake_hold_t *hold = now < s_vm_wake_due_us ? NULL : vm_wake_hold(atomic_load(&s_vm_wake_vm), now);
+    if (!hold || now < hold->due_us) {
         atomic_store(&s_vm_wake_pending, false);
         return;
     }
