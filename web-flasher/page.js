@@ -23,7 +23,7 @@ import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
 import { createTokenMemory } from "./token-memory.js";
 import { readGadgetVersion } from "./version-read.js";
-import { DeviceSettingsSession, SETTINGS, statusRows } from "./device-settings.js";
+import { DeviceSettingsSession, SETTINGS, brightnessMin, statusRows } from "./device-settings.js";
 import {
   LocalizedError, hasString, initLanguage, language, message, render, renderRich, setLanguage, t, translatePage,
 } from "./i18n.js";
@@ -95,11 +95,43 @@ const showStatus = (el, text, kind = "") => {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A board list or build commit that hasn't come in by then fails like a missing one.
+const STARTUP_WAIT_MS = 20000;
+const errorText = (e) => e?.message || e?.name || String(e);
+
+// build.json only names the footer's commit, so startup doesn't wait for it.
+let buildState = "loading";   // then "loaded" or "unknown"
+const showUnknownBuild = () => {
+  if (buildState === "unknown") $("commit").textContent = t("footer.built.unknown");
+};
+redraws.push(showUnknownBuild);
+const loadBuild = async () => {
+  const r = await fetch("build.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const commit = (await r.json())?.commit;
+  if (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/i.test(commit)) throw new Error("no commit id");
+  return commit;
+};
+loadBuild().then(
+  (commit) => {
+    buildState = "loaded";
+    log.add("page", `built from ${commit}`);
+    const link = $("commit");
+    link.href += `/commit/${commit}`;
+    link.textContent = commit.slice(0, 7);
+  },
+  (e) => {
+    buildState = "unknown";
+    log.add("page", `built from an unknown commit (build.json: ${errorText(e)})`);
+    showUnknownBuild();
+  },
+);
+
 // Without a board list the page can't install, but the token step, Check
 // version and Device settings still run: with no port filter and no
 // board-specific write pacing.
 const loadBoards = async () => {
-  const r = await fetch("boards.json", { cache: "no-cache" });
+  const r = await fetch("boards.json", { cache: "no-cache", signal: AbortSignal.timeout(STARTUP_WAIT_MS) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const list = await r.json();
   const named = (value) => typeof value === "string" && value !== "";
@@ -108,14 +140,10 @@ const loadBoards = async () => {
   }
   return list;
 };
-const [boards, build] = await Promise.all([
-  loadBoards().catch((e) => {
-    log.add("page", `boards.json failed to load (${e.message})`);
-    return [];
-  }),
-  fetch("build.json", { cache: "no-cache" }).then((r) => r.json()).catch(() => null),
-]);
-log.add("page", `built from ${build?.commit ?? "an unknown commit"}`);
+const boards = await loadBoards().catch((e) => {
+  log.add("page", `boards.json failed to load (${errorText(e)})`);
+  return [];
+});
 for (const { board, name } of boards) {
   select.add(new Option(name, board));
 }
@@ -173,8 +201,8 @@ const update = async () => {
 };
 // A board's note is "note.<board>" in i18n.js, if it has one.
 const showBoardNote = () => {
-  const key = `note.${board?.board}`;
-  renderRich($("board-note"), board && hasString(key) ? t(key) : "");
+  const key = board ? `note.${board.board}` : null;
+  renderRich($("board-note"), key && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
 const selectBoard = async () => {
@@ -262,14 +290,29 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
   log.add("token", `sending the SDK token (${fingerprint(value)})`);
   tokenSending = true;
   renderSettings();
+  const failed = (e) => showStatus(statusEl, says.failed?.(e) ?? e, "error");
+  let stored = false;
+  const storedIt = () => {
+    if (!stored) {
+      stored = true;
+      memory.sent(value);
+      log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
+      showRemember();
+    }
+    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+  };
+  let retries = 0;
   try {
     await sendSdkToken(port, value, {
-      onWriteTimeout: (error) => showStatus(statusEl, error, "error"),
+      // Said at once; the port controls stay off until the send ends.
+      onAnswered: (error) => (error ? failed(error) : storedIt()),
+      onWriteTimeout: (error) => (stored ? showStatus(statusEl, error, "error") : failed(error)),
+      onReadError: failed,
+      onReadRetry: (e) => {
+        if (++retries <= 3) log.add("token", `read error, reading on: ${e?.name}${e?.message ? ` (${e.message})` : ""}`);
+      },
     });
-    memory.sent(value);
-    log.add("token", `the gadget stored it and restarts with it${memory.saved() ? "; saved on this computer" : ""}`);
-    showRemember();
-    showStatus(statusEl, says.sent ?? message("token.sent"), "ok");
+    storedIt();
   } catch (e) {
     log.add("token", `failed: ${e.message}`);
     const shown = hintOtherPort && e?.i18n?.key === "token.noAnswer"
@@ -277,6 +320,8 @@ const send = async (port, statusEl, says = {}, { hintOtherPort = false } = {}) =
       : e;
     showStatus(statusEl, says.failed?.(e) ?? shown, "error");
   } finally {
+    const more = retries - 3;
+    if (more > 0) log.add("token", `${more} more read error${more === 1 ? "" : "s"}, read on the same way`);
     tokenSending = false;
     renderSettings();
   }
@@ -729,6 +774,7 @@ $("check-version").addEventListener("click", async () => {
 });
 
 $("save-log").addEventListener("click", () => {
+  if (buildState === "loading") log.add("page", "build.json still loading, so the commit isn't known yet");
   log.add("page", "log saved");
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([log.text()], { type: "text/plain" }));
@@ -816,6 +862,7 @@ const renderSettings = () => {
 const showSettings = (status) => {
   confirmed = status;
   if (status) {
+    field("brightness").min = brightnessMin(status);   // the gadget's own floor, if it has one
     for (const key of SETTING_KEYS) {
       if (key === "speaker") field(key).checked = status.device[key];
       else field(key).value = status.device[key];
@@ -940,9 +987,3 @@ window.addEventListener("pagehide", () => settings?.close().catch(() => {}));
 redraws.push(renderSettings);
 renderControls = renderSettings;
 renderSettings();
-
-if (build?.commit) {
-  const link = $("commit");
-  link.href += `/commit/${build.commit}`;
-  link.textContent = build.commit.slice(0, 7);
-}

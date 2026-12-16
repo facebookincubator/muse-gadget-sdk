@@ -507,7 +507,7 @@ test("an install run whose port didn't come through the picker still holds the b
   assert.equal(el("board").disabled, false, "once the page is done with the port");
 });
 
-test("a finished install holds the board through the version read back and the token send", async (t) => {
+test("a finished install holds the board through the version read back and the token send, and says why the send failed", async (t) => {
   await idle();
   const port = new SerialPort();
   let closing;
@@ -576,10 +576,14 @@ test("a finished install holds the board through the version read back and the t
   await until(() => port.opening, "the token step opens the port");
   await redraw();
   assert.equal(el("board").disabled, true, "while the token goes out");
-  port.opening.reject(new Error("unplugged"));
+  port.opening.reject(new DOMException("Failed to open serial port.", "NetworkError"));
   await closed;
   assert.equal(el("board").disabled, false, "once the install's last step is over");
-  assert.match(el("install-status").textContent, /1\.0\.0 is installed and checked/);
+  assert.equal(
+    el("install-status").textContent,
+    "1.0.0 is installed and checked, but your SDK token didn't go through: Couldn't open the port (Failed to open serial port). "
+      + "Close any other tab or program using it, or unplug the gadget and plug it back in, then try again.",
+  );
 });
 
 test("the board is off while a token goes out and while a version read holds the port", async (t) => {
@@ -622,23 +626,384 @@ test("the board is off while a token goes out and while a version read holds the
   assert.match(el("token-status").textContent, /runs 1\.0\.0/);
 });
 
-test("a token send whose gadget goes away before it can read gives the board back when the send ends", async (t) => {
+// The five controls that take a port.
+// A token send first writes a lone newline, ending a command an earlier send left half-written.
+const isFlush = (bytes) => new TextDecoder().decode(bytes) === "\n";
+const PORT_CONTROLS = ["board", "install-activate", "send-token", "check-version", "settings-connect"];
+const DISCONNECTED = "Couldn't read the port: the connection dropped as soon as the port opened. Unplug the gadget, plug it back in and try again.";
+
+test("a token send whose gadget goes away before it can read says so at once, and keeps the port controls off until its close settles", async (t) => {
   await idle();
   const port = new SerialPort();
   let sending;
-  t.after(() => settle(port, sending));
+  // A close still pending is the send's own: settle() would start another.
+  t.after(() => { port.closing?.(); return settle(port, sending); });
   el("token").value = `mgst_${"a".repeat(42)}A`;
   await el("token").dispatch("input");
-  // Unplugged right after it opens: there's no stream to read, and the sender doesn't close it.
+  // Unplugged right after it opens: there's no stream to read.
   Object.defineProperty(port, "readable", { configurable: true, get: () => null });
   picks.push(port);
   sending = el("send-token").click();
   await until(() => port.opening, "the token step opens the port");
-  assert.equal(el("board").disabled, true, "while the token goes out");
   port.opening.resolve();
+  await until(() => port.closing, "the send closes the port it opened");
+  await redraw();
+  assert.equal(el("token-status").textContent, DISCONNECTED, "said before the close settles");
+  assert.equal(el("token-status").className, "status error");
+  for (const id of PORT_CONTROLS) assert.equal(el(id).disabled, true, `${id} stays off while the port closes`);
+  port.closing();
   await sending;
-  assert.equal(port.closing, null, "nothing closed the port");
-  assert.equal(el("board").disabled, false, "once the send has ended");
+  for (const id of PORT_CONTROLS) assert.equal(el(id).disabled, false, `${id} comes back once it has closed`);
+  assert.equal(el("token-status").textContent, DISCONNECTED);
+});
+
+test("a token send reads on past a framing error, logs it, and says Done", async (t) => {
+  await idle();
+  const encode = (text) => new TextEncoder().encode(text);
+  let controller;
+  let stream = null;
+  let garbled = false;
+  // The line garbles as the token goes out; the browser's next stream carries the gadget's answer.
+  const port = {
+    isOpen: false, closes: 0,
+    async open() {
+      this.isOpen = true;
+      stream = new ReadableStream({ start: (c) => { controller = c; } });
+      this.writable = new WritableStream({
+        write: (bytes) => {
+          if (isFlush(bytes) || garbled) return;
+          garbled = true;
+          controller.error(new DOMException("Framing error.", "FramingError"));
+          stream = new ReadableStream({ start: (c) => c.enqueue(encode("@sdk_token ok\r\n")) });
+        },
+      });
+    },
+    get readable() { return this.isOpen ? stream : null; },
+    async setSignals() {},
+    async close() {
+      this.closes++;
+      this.isOpen = false;
+    },
+    getInfo() { return {}; },
+  };
+  const { createObjectURL, revokeObjectURL } = URL;
+  t.after(() => Object.assign(URL, { createObjectURL, revokeObjectURL }));
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  picks.push(port);
+  await el("send-token").click();
+  assert.equal(el("token-status").textContent, "Done. The gadget restarts with your token; set it up in the Muse app.");
+  assert.equal(port.closes, 1);
+  let saved;
+  URL.createObjectURL = (blob) => { saved = blob; return "blob:log"; };
+  URL.revokeObjectURL = () => {};
+  await el("save-log").click();
+  assert.match(await saved.text(), /\[token\] read error, reading on: FramingError \(Framing error\.\)/);
+});
+
+test("a token send logs its first three recoverable read errors, then how many more", async (t) => {
+  await idle();
+  const encode = (text) => new TextEncoder().encode(text);
+  let controller;
+  let stream = null;
+  let broken = 0;
+  // As the token goes out the line breaks, and the next three streams are broken too; the fourth carries the answer.
+  const port = {
+    isOpen: false,
+    async open() {
+      this.isOpen = true;
+      stream = new ReadableStream({ start: (c) => { controller = c; } });
+      this.writable = new WritableStream({
+        write: (bytes) => {
+          if (isFlush(bytes) || broken) return;
+          broken = 1;
+          controller.error(new DOMException("Break received.", "BreakError"));
+          stream = null;
+        },
+      });
+    },
+    get readable() {
+      if (!this.isOpen) return null;
+      stream ??= new ReadableStream({
+        start: (c) => {
+          if (broken++ < 4) c.error(new DOMException("Break received.", "BreakError"));
+          else c.enqueue(encode("@sdk_token ok\r\n"));
+        },
+      });
+      const current = stream;
+      if (broken <= 4) stream = null;
+      return current;
+    },
+    async setSignals() {},
+    async close() { this.isOpen = false; },
+    getInfo() { return {}; },
+  };
+  const { createObjectURL, revokeObjectURL } = URL;
+  t.after(() => Object.assign(URL, { createObjectURL, revokeObjectURL }));
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  picks.push(port);
+  await el("send-token").click();
+  assert.equal(el("token-status").textContent, "Done. The gadget restarts with your token; set it up in the Muse app.");
+  let saved;
+  URL.createObjectURL = (blob) => { saved = blob; return "blob:log"; };
+  URL.revokeObjectURL = () => {};
+  await el("save-log").click();
+  const text = await saved.text();
+  assert.equal(text.match(/\[token\] read error, reading on: BreakError \(Break received\.\)/g)?.length, 3, text);
+  assert.match(text, /\[token\] 1 more read error, read on the same way/);
+});
+
+const STALLED = "The gadget stored your token, but the serial port is stuck. Unplug the gadget to release it, then plug it back in and set it up in the Muse app.";
+
+test("a paced retry stuck as the first command's ok arrives shows Done at once, then that the port is stuck, with the port controls off until the write settles", async (t) => {
+  await idle();
+  const select = el("board");
+  const first = select.value;
+  select.value = "muse-sensecap-watcher";   // paced: 32-byte chunks
+  await select.dispatch("change");
+  await idle();
+  const port = new SerialPort();
+  const realSetTimeout = globalThis.setTimeout;
+  let finishWrite = null;
+  let sending;
+  t.after(async () => {
+    globalThis.setTimeout = realSetTimeout;
+    finishWrite?.();
+    port.closing?.();
+    await settle(port, sending);
+    select.value = first;
+    await select.dispatch("change");
+  });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  // The send's 25 s deadline, and nothing shorter, comes after 400 ms.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 400 : ms, ...args);
+  picks.push(port);
+  sending = el("send-token").click();
+  await until(() => port.opening, "the token step opens the port");
+  port.opening.resolve();
+  // The bridge takes the first command's chunks, but the retry's first chunk sticks.
+  const sizes = [];
+  port._writable = new WritableStream({
+    write: (bytes) => {
+      if (isFlush(bytes)) return undefined;
+      sizes.push(bytes.length);
+      return sizes.length === 3 ? new Promise((resolve) => { finishWrite = resolve; }) : undefined;
+    },
+  });
+  await until(() => finishWrite, "the retry sticks", 8000);
+  assert.deepEqual(sizes, [32, 29, 32], "the commands go out paced");
+  port.controller.enqueue(new TextEncoder().encode("@sdk_token ok\r\n"));   // the first command's answer, late
+  await until(() => el("token-status").className === "status ok", "the answer is shown");
+  assert.equal(el("token-status").textContent, "Done. The gadget restarts with your token; set it up in the Muse app.");
+  assert.equal(port.closing, null, "before the send has let the port go");
+  await until(() => el("token-status").textContent === STALLED, "at the deadline, the stuck port is told");
+  assert.equal(el("token-status").className, "status error");
+  await redraw();
+  for (const id of PORT_CONTROLS) assert.equal(el(id).disabled, true, `${id} stays off while the write is stuck`);
+  finishWrite();
+  await until(() => port.closing, "the send closes the port once the write has settled");
+  port.closing();
+  await sending;
+  for (const id of PORT_CONTROLS) assert.equal(el(id).disabled, false, `${id} comes back once the port has closed`);
+  assert.equal(el("token-status").textContent, "Done. The gadget restarts with your token; set it up in the Muse app.");
+});
+
+// Runs an install through its version read back, with no checks. Resolves once the
+// token step is opening the port, to { closed }: the page's handling of the dialog's close.
+async function installUntilTokenStep(port) {
+  const { opening } = await openForInstall(port);
+  port.opening.resolve();
+  await opening;
+  const dialog = new InstallDialog();
+  dialog.port = port;
+  await dialog._initialize();
+  const confirming = dialog._confirmInstall();
+  await until(() => port.closing, "the dialog closes the port to install");
+  port.closing();
+  await until(() => port.opening, "esptool opens the port again");
+  port.opening.resolve();
+  await confirming;
+  dialog._manifest = { version: "1.0.0", min_flash_bytes: 4 * 1024 * 1024 };
+  dialog._startInstall(false);
+  window.esploader = {
+    DETECTED_FLASH_SIZES: { 0x18: "16MB" },
+    readFlashId: async () => 0x180000,
+    flashSizeBytes: () => 16 * 1024 * 1024,
+    eraseFlash: async () => {},
+    writeFlash: async () => {},
+  };
+  await window.esploader.writeFlash({});
+  const lettingGo = port.close();
+  port.closing();
+  await lettingGo;
+  const reopening = port.open({ baudRate: 115200 });
+  port.opening.resolve();
+  await reopening;
+  const closing = port.close();
+  const closed = dialogClosed(dialog);
+  port.closing();
+  await closing;
+  await until(() => port.opening, "the page opens the port to read the version back");
+  port.opening.resolve();
+  await until(() => port.closing, "the read-back gives the port back");
+  port.closing();
+  await until(() => port.opening, "the token step opens the port");
+  return { closed };
+}
+
+test("after an install, a stalled token write is told at once in the install's words, and holds the board until it settles", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let closed;
+  let finishWrite;
+  const realSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = realSetTimeout;
+    finishWrite?.();
+    return settle(port, closed);
+  });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  ({ closed } = await installUntilTokenStep(port));
+  // The token send's 25 s deadline, and nothing shorter, comes after 50 ms.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 50 : ms, ...args);
+  port.opening.resolve();
+  port._writable = new WritableStream({
+    write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { finishWrite = resolve; })),
+  });
+  await until(() => finishWrite, "the token goes out");
+  await until(() => el("install-status").className === "status error", "the stall is told");
+  assert.equal(
+    el("install-status").textContent,
+    "1.0.0 is installed and checked, but your SDK token didn't go through: "
+      + "The serial write stalled. Unplug the gadget to release the port, then plug it back in and retry.",
+  );
+  await redraw();
+  assert.equal(el("board").disabled, true, "the stuck write still holds the port");
+  assert.equal(port.closing, null, "and the port isn't closed yet");
+  finishWrite();
+  await until(() => port.closing, "the send closes the port once the write has settled");
+  port.closing();
+  await closed;
+  assert.equal(el("board").disabled, false, "once the port has closed");
+});
+
+test("after an install, an answer during a stuck write says Done at once, then that the port is stuck, never that the token didn't go through", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let closed;
+  let finishWrite;
+  const realSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = realSetTimeout;
+    finishWrite?.();
+    port.closing?.();
+    return settle(port, closed);
+  });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  ({ closed } = await installUntilTokenStep(port));
+  // The token send's 25 s deadline, and nothing shorter, comes after 300 ms.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 300 : ms, ...args);
+  port.opening.resolve();
+  port._writable = new WritableStream({
+    write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { finishWrite = resolve; })),
+  });
+  await until(() => finishWrite, "the token goes out");
+  port.controller.enqueue(new TextEncoder().encode("@sdk_token ok\r\n"));
+  await until(() => el("install-status").className === "status ok", "the answer is shown");
+  assert.equal(el("install-status").textContent, "Done. The gadget runs 1.0.0 and restarts with your token; set it up in the Muse app.");
+  await until(() => el("install-status").textContent === STALLED, "at the deadline, the stuck port is told");
+  await redraw();
+  assert.equal(el("board").disabled, true, "the stuck write still holds the port");
+  finishWrite();
+  await until(() => port.closing, "the send closes the port once the write has settled");
+  port.closing();
+  await closed;
+  assert.equal(el("board").disabled, false);
+  assert.equal(el("install-status").textContent, "Done. The gadget runs 1.0.0 and restarts with your token; set it up in the Muse app.");
+});
+
+test("a refusal during a stuck write stays in view past the deadline, with the unplug advice after it, for Send token and after an install", async (t) => {
+  const REFUSED = "The gadget couldn't store the token (error storage).";
+  const STUCK_TOO = "The serial port is stuck too: unplug the gadget to release it, then plug it back in and try again.";
+  const realSetTimeout = globalThis.setTimeout;
+  const ports = [];
+  let pending = [];
+  t.after(async () => {
+    globalThis.setTimeout = realSetTimeout;
+    for (const port of ports) {
+      port.finishWrite?.();
+      port.closing?.();
+    }
+    await Promise.all(ports.map((port, i) => settle(port, pending[i])));
+  });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  // Runs one send on `port` (already opening) to its end: the first write sticks, the gadget refuses the token
+  // while it's out, the deadline passes, then the write settles.
+  const refuse = async (port, statusEl, before, done) => {
+    globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 10000 ? 300 : ms, ...args);
+    port.opening.resolve();
+    port._writable = new WritableStream({
+      write: (bytes) => (isFlush(bytes) ? undefined : new Promise((resolve) => { port.finishWrite = resolve; })),
+    });
+    await until(() => port.finishWrite, "the token goes out");
+    port.controller.enqueue(new TextEncoder().encode("@sdk_token error storage\r\n"));
+    await until(() => el(statusEl).textContent === `${before}${REFUSED}`, "the refusal is shown at once");
+    await until(() => el(statusEl).textContent === `${before}${REFUSED} ${STUCK_TOO}`, "at the deadline, the stuck port is added");
+    await redraw();
+    assert.equal(el("board").disabled, true, "the stuck write still holds the port");
+    globalThis.setTimeout = realSetTimeout;
+    port.finishWrite();
+    await until(() => port.closing, "the send closes the port once the write has settled");
+    port.closing();
+    await done();
+    assert.equal(el(statusEl).textContent, `${before}${REFUSED}`, "the refusal is what's left");
+    assert.equal(el(statusEl).className, "status error");
+  };
+
+  await idle();
+  const alone = new SerialPort();
+  ports.push(alone);
+  picks.push(alone);
+  pending[0] = el("send-token").click();
+  await until(() => alone.opening, "Send token opens the port");
+  await refuse(alone, "token-status", "", () => pending[0]);
+
+  await idle();
+  const installed = new SerialPort();
+  ports.push(installed);
+  const { closed } = await installUntilTokenStep(installed);
+  pending[1] = closed;
+  await refuse(installed, "install-status", "1.0.0 is installed and checked, but your SDK token didn't go through: ", () => closed);
+});
+
+test("after an install, a token send that can't read says so at once in the install's words, and holds the board until its close settles", async (t) => {
+  await idle();
+  const port = new SerialPort();
+  let closed;
+  t.after(() => { port.closing?.(); return settle(port, closed); });
+  el("token").value = `mgst_${"a".repeat(42)}A`;
+  await el("token").dispatch("input");
+  ({ closed } = await installUntilTokenStep(port));
+  assert.match(el("install-status").textContent, /Sending your SDK token/);
+  Object.defineProperty(port, "readable", { configurable: true, get: () => null });
+  port.opening.resolve();
+  await until(() => port.closing, "the send closes the port it opened");
+  await redraw();
+  assert.equal(
+    el("install-status").textContent,
+    `1.0.0 is installed and checked, but your SDK token didn't go through: ${DISCONNECTED}`,
+    "said before the close settles",
+  );
+  assert.equal(el("install-status").className, "status error");
+  assert.equal(el("board").disabled, true, "the install still holds the board");
+  port.closing();
+  await closed;
+  assert.equal(el("board").disabled, false, "once the install's last step is over");
 });
 
 test("Device settings leaves the board on, and changing it closes the card's port", async (t) => {

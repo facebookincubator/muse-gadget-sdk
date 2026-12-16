@@ -40,6 +40,9 @@
 #              Seeed reTerminal E1001 (ESP32-S3) with a 7.5 inch e-paper
 #   reterminal-e1002
 #              Seeed reTerminal E1002 (ESP32-S3) with a 7.3 inch colour e-paper
+#   reterminal-e1002-daily
+#              The E1002 for a once-a-morning update: deep sleep outside a
+#              morning window, buttons wake it (main/daily_wake.h)
 #   reterminal-e1003
 #              Seeed reTerminal E1003 (ESP32-S3) with a 10.3 inch e-paper
 #   reterminal-sticky
@@ -63,7 +66,7 @@
 set -euo pipefail
 umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,65p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -112,6 +115,11 @@ case "$BOARD" in
   reterminal-e1001|reterminal-e1002|reterminal-e1003)
     TARGET=esp32s3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
+    PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
+    ;;
+  reterminal-e1002-daily)
+    TARGET=esp32s3
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.reterminal-e1002;devices/sdkconfig.$BOARD"
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
     ;;
   reterminal-sticky)

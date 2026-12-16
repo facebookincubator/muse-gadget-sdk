@@ -42,6 +42,8 @@ typedef enum {
     MUSE_PTT_DOWN,
     MUSE_PTT_UP,
     MUSE_PTT_END_CALL,   /* StopWatch speaker (blue) press in a call; never a talk-button release */
+    MUSE_PTT_CALL,       /* start a hands-free call now, whatever the board's press gestures (a device's own wake
+                          * word, say): epoch muse_input_call_epoch(); ignored during a call, and without live calls */
 } muse_ptt_t;
 
 typedef struct {
@@ -107,6 +109,13 @@ bool muse_input_console_post(const char *line);
 /* From any task: the screen on now (and its idle timer reset), as a press
  * would, for something the user must see (a Live call's subtitles). */
 void muse_input_wake(const char *why);
+
+/* Asks for a hands-free call now (MUSE_PTT_CALL of the current epoch: a device's own wake word, say), from any task,
+ * and wakes the screen and a resting voice task for it. False, asking nothing, in a build without live calls, if the
+ * input queue had no room, or on a locked gadget (the keypad opens with "Unlock to call", as for a call press). Asked
+ * while Wi-Fi naps, the call waits up to 10 s for Muse to be in reach (esp32/AGENTS.md). */
+bool muse_input_call(void);
+
 /* An update over Bluetooth asks for its confirm press: wake the screen (to the keypad with "Unlock to update"
  * when locked). Any task. */
 void muse_input_update_wake(bool locked);

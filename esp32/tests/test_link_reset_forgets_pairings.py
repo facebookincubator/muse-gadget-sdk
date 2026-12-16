@@ -15,7 +15,8 @@
 server, VM and token back to their defaults (main/app.c's
 forget_owner_live()): the user's Reset pairing and the button hold, the
 phone's unpair, the server's node.unpaired and device.unpair, and the token
-service's refusal."""
+service's refusal. With them goes the connectivity history saved while
+offline (link_events_forget_owner())."""
 
 from __future__ import annotations
 
@@ -63,6 +64,22 @@ class ResetsForgetPairings(unittest.TestCase):
         self.assertLess(unpair.index("if (!clear_setup_credentials(SETUP_RESET_UNPAIR)) {"),
                         unpair.index("if (!forget_owner_live(false))"))
         self.assertLess(unpair.index("args->setup_credentials_cleared = true;"), unpair.index("if (!forget_owner_live(false))"))
+
+    def test_a_reset_that_restarts_before_forget_owner_live_forgets_the_history_first(self) -> None:
+        # A reset whose record is stored but a later step failed restarts, and boot finishes it: the history saved
+        # while offline goes before that restart, which would otherwise save it again.
+        reset = _function_body(self.app, "static bool reset_setup_with_gate_held(")
+        recorded = reset[reset.index("if (config_owner_reset_recorded()) {"):reset.index("} else {")]
+        self.assertIn("link_events_forget_owner();", recorded)
+        queue = _function_body(self.app, "static cJSON *queue_ws_control(")
+        recorded = queue[queue.index("if (config_owner_reset_recorded()) {"):]
+        self.assertLess(recorded.index("link_events_forget_owner();"), recorded.index("restart_after_setup_reset();"))
+        # A boot finishing an owner change a power cut stopped: what it restored goes from RAM too, before a sweep
+        # that fails can return early.
+        late = _function_body(self.app, "static void boot_finish_late(")
+        self.assertLess(late.index("link_events_forget_owner();"), late.index("if (!owner_data_sweep_early())"))
+        # Nothing else erases it: every path reaches it through forget_owner_live().
+        self.assertNotIn("link_events_forget_persisted", self.app)
 
     def test_after_an_owner_change_the_muse_settings_boot_at_their_defaults(self) -> None:
         muse = ROOT / "components" / "muse"
@@ -392,6 +409,12 @@ static int clock_forgets;   /* muse_clock.c: the clock's offset */
 static void muse_clock_forget_owner(void) { clock_forgets++; }
 static bool report_waiting;   /* error_report.c: a crash report kept in retained RAM to send */
 static void error_report_discard(void) { report_waiting = false; }
+static bool history_saved, history_erase_fails;   /* link_events.c: the connectivity history saved while offline */
+static bool link_events_forget_owner(void) {
+    if (history_erase_fails) return false;
+    history_saved = false;
+    return true;
+}
 static int hid_forgets;   /* mg_ble.c: the live HID keymap */
 static void mg_glue_owner_forget(void) { hid_forgets++; }
 static bool wipe_unrecorded;
@@ -669,6 +692,25 @@ int main(void) {
     set_bonds();
     report_waiting = true;
     assert(owner_change_forget("t", true, false) && !report_waiting);
+    /* And the connectivity history saved while offline, on every owner change; an erase that fails is reported (the
+     * reset says error_storage), what lives in RAM still going. */
+    set_bonds();
+    history_saved = true;
+    assert(forget_owner_live(false) && !history_saved);
+    set_bonds();
+    history_saved = true;
+    assert(owner_change_forget("t", true, true) && !history_saved);
+    set_bonds();
+    history_saved = true;
+    assert(owner_change_forget("first setup", true, false) && !history_saved);
+    set_bonds();
+    history_erase_fails = true;
+    forgets = owner_forgets;
+    report_waiting = true;
+    assert(!forget_owner_live(false) && nbonds == 0 && owner_forgets == forgets + 1 && !report_waiting);
+    set_bonds();
+    assert(!owner_change_forget("t", true, true));
+    history_erase_fails = false;
     puts("PASS keep the new phone");
     return 0;
 }

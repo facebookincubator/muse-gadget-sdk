@@ -78,7 +78,13 @@ export const STRINGS = Object.freeze({
 
     "token.sending": "Sending your SDK token to the gadget…",
     "token.sent": "Done. The gadget restarts with your token; set it up in the Muse app.",
-    "token.openFailed": "Couldn't open the port ({error}). Close the installer's dialog first.",
+    "token.openFailed": "Couldn't open the port ({error}). Close any other tab or program using it, or unplug the gadget and plug it back in, then try again.",
+    "token.openDenied": "Couldn't open the port ({error}). Reload the page and try again.",
+    "token.readFailed": "Couldn't read the port ({error}). Unplug the gadget, plug it back in and try again.",
+    "token.disconnected": "Couldn't read the port: the connection dropped as soon as the port opened. Unplug the gadget, plug it back in and try again.",
+    "token.unknownError": "unknown error",
+    "token.storedStalled": "The gadget stored your token, but the serial port is stuck. Unplug the gadget to release it, then plug it back in and set it up in the Muse app.",
+    "token.refusedStalled": "{error} The serial port is stuck too: unplug the gadget to release it, then plug it back in and try again.",
     "token.rejected": "The gadget says that isn't an SDK token.",
     "token.storeFailed": "The gadget couldn't store the token ({answer}).",
     "token.writeTimeout": "The serial write stalled. Unplug the gadget to release the port, then plug it back in and retry.",
@@ -169,6 +175,7 @@ export const STRINGS = Object.freeze({
     "status.device.speaker": "Speaker on",
     "status.device.mic_gain": "Microphone gain (dB)",
     "status.device.brightness": "Brightness (%)",
+    "status.device.brightness_min": "Lowest brightness (%)",
     "status.device.sleep": "Screen sleep (seconds)",
     "status.device.last": "Last command",
 
@@ -180,6 +187,7 @@ export const STRINGS = Object.freeze({
     "footer.boot.after": " while plugging in USB.",
     "footer.built.before": " Built from ",
     "footer.built.after": ".",
+    "footer.built.unknown": "an unknown commit",
 
     "note.muse-waveshare-s3-175c": "Check that your board is the **1.75C (32 MB flash)** before installing. The 1.75 without the C has different wiring, and its USB port looks the same.",
     "note.muse-sensecap-watcher": "Pick the **second** USB Dual_Serial port, the one with the higher number; the first is the camera chip. Flashing is slow on this board, about 4 minutes; keep the tab in front. Muse overwrites the Watcher's factory data, which is unique to each device, so **back it up first** and don't erase the device: `esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
@@ -252,7 +260,13 @@ export const STRINGS = Object.freeze({
 
     "token.sending": "SDKトークンを実機に送信しています…",
     "token.sent": "完了しました。実機はトークンを反映して再起動します。Museアプリでセットアップしてください。",
-    "token.openFailed": "ポートを開けませんでした（{error}）。先にインストーラーのダイアログを閉じてください。",
+    "token.openFailed": "ポートを開けませんでした（{error}）。このポートを使っている他のタブやプログラムを閉じるか、実機のUSBを抜き差ししてから、もう一度お試しください。",
+    "token.openDenied": "ポートを開けませんでした（{error}）。ページを再読み込みして、もう一度お試しください。",
+    "token.readFailed": "ポートを読み取れませんでした（{error}）。実機のUSBを抜き差しして、もう一度お試しください。",
+    "token.disconnected": "ポートを読み取れませんでした。ポートを開いた直後に接続が切れました。実機のUSBを抜き差しして、もう一度お試しください。",
+    "token.unknownError": "不明なエラー",
+    "token.storedStalled": "実機にトークンは保存されましたが、シリアルポートが止まっています。実機のUSBを抜いてポートを解放し、挿し直してからMuseアプリでセットアップしてください。",
+    "token.refusedStalled": "{error}シリアルポートも止まっています。実機のUSBを抜いてポートを解放し、挿し直してからもう一度お試しください。",
     "token.rejected": "実機により、有効なSDKトークンではないと判定されました。",
     "token.storeFailed": "実機にトークンを保存できませんでした（{answer}）。",
     "token.writeTimeout": "シリアル書き込みが止まりました。実機のUSBを抜いてポートを解放し、挿し直してからやり直してください。",
@@ -343,6 +357,7 @@ export const STRINGS = Object.freeze({
     "status.device.speaker": "スピーカー有効",
     "status.device.mic_gain": "マイクゲイン（dB）",
     "status.device.brightness": "明るさ（%）",
+    "status.device.brightness_min": "最低の明るさ（%）",
     "status.device.sleep": "自動消灯までの時間（秒）",
     "status.device.last": "直前のコマンド結果",
 
@@ -354,6 +369,7 @@ export const STRINGS = Object.freeze({
     "footer.boot.after": " を押しながらUSBを接続する必要があります。",
     "footer.built.before": " ビルド元：",
     "footer.built.after": "",
+    "footer.built.unknown": "不明なコミット",
 
     "note.muse-waveshare-s3-175c": "インストールする前に、お使いのボードが**1.75C（32 MBフラッシュ）**であることを確認してください。末尾にCが付かない1.75は配線が異なりますが、USBポートの見た目は同じです。",
     "note.muse-sensecap-watcher": "番号が大きい方の**2番目**の USB Dual_Serial ポートを選択してください（1番目はカメラチップ用です）。このボードへの書き込みには約4分かかります。タブを前面に表示したままにしてください。Museは各Watcherに固有の工場出荷時データを上書きするため、**必ず事前にバックアップを取り**、デバイスの消去（イレース）は行わないでください：`esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
