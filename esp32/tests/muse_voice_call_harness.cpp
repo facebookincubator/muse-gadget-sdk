@@ -253,7 +253,8 @@ void muse_session_call_wake(void)
 }
 
 static TickType_t s_max_delay;   /* the longest single wait asked for */
-void vTaskDelay(TickType_t t) { if (t > s_max_delay) s_max_delay = t; }
+static bool s_delay_takes_time;   /* quit_budget: each wait takes what it asked, and 0.9 ms more */
+void vTaskDelay(TickType_t t) { if (t > s_max_delay) s_max_delay = t; if (s_delay_takes_time) s_now += (int64_t)t * 1000 + 900; }
 
 /* The platform's record across a restart: the file $MUSE_VC_SAVED names
  * (two runs share it), else memory. */
@@ -3607,11 +3608,58 @@ static void quit_after_cleanup_gives_up(void)
 
 static void quit_budget(void)
 {
-    /* quit(1) never waits past its 1 ms. */
+    /* Quit never waits past its budget: quit(1) asks for 1 ms at most, and quit(20), whose waits each run 0.9 ms
+     * long, asks only for what's left after each. */
     live_call();
     s_max_delay = 0;
     assert(!muse_voice_call_quit(1));
     assert(s_max_delay <= 1);
+    s_delay_takes_time = true;
+    int64_t t0 = s_now;
+    assert(!muse_voice_call_quit(20));
+    s_delay_takes_time = false;
+    assert(s_now - t0 <= 20 * 1000 + 900);
+}
+
+static void quit_while_a_start_waits(void)
+{
+    /* Quit while a call ends and a new start waits for it: the start ends at once, and the ending call's own end is
+     * never told as the new start's. */
+    int64_t id = live_call();
+    muse_voice_call_end();
+    poll();
+    muse_voice_call_start();
+    poll();
+    assert(!muse_voice_call_quit(0));
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    serve_ending(id);
+    poll();
+    char text[96];
+    assert(next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE);
+}
+
+static void device_barge_in_turn_then_stop(void)
+{
+    /* After a device barge-in the caller's turn (turn_started for its item) ends its speech before the stop: the
+     * fence lifts there, and the next reply plays with no response.created. */
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    line(id, ev_speech("i2"));
+    read_all(nullptr, &flushed);
+    line(id, ev_turn("s2", "i2"));
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
 static void quit_refused(void)
@@ -3673,6 +3721,9 @@ static void saved_crash(void)
     int64_t id = live_call();
     printf("{\"call_id\":\"%s\"}\n", call_id_of(id).c_str());
     assert(count("end_call") == 0 && !s_saved.empty());
+    /* Saved once the call is up, its start by the server's Date (this clock was never set): October 2026. */
+    size_t at = s_saved.find("\"started_ms\":");
+    assert(at != std::string::npos && atoll(s_saved.c_str() + at + 13) >= 1790000000000LL);
 }
 
 static void saved_restart(void)
@@ -3762,7 +3813,8 @@ int main(int argc, char **argv)
                                     quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
                                     saved_earlier_outlives_a_later_start,
                                     device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
-                                    saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget };
+                                    saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
+                                    quit_while_a_start_waits, device_barge_in_turn_then_stop };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

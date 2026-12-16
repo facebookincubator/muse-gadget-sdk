@@ -293,6 +293,22 @@ static bool emit(muse_voice_call_ev_t type, const char *text)
     return xQueueSend(s_events, &ev, type == MUSE_VOICE_CALL_EV_ENDED || type == MUSE_VOICE_CALL_EV_READY ? pdMS_TO_TICKS(200) : 0) == pdTRUE;
 }
 
+/* A start never placed ends. With no call open it takes the call's place, as before; while an older call is still
+ * ending, only its own ENDED goes, so nothing of the older call is ever told as this start's. */
+static void end_unplaced(uint32_t gen)
+{
+    if (s_call.state == MUSE_VC_IDLE) {
+        s_call_gen = gen;
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        return;
+    }
+    call_ev_t ev = {};
+    ev.type = MUSE_VOICE_CALL_EV_ENDED;
+    ev.gen = gen;
+    strlcpy(ev.text, muse_vc_end_caption(MUSE_VC_END_LOCAL), sizeof(ev.text));
+    xQueueSend(s_events, &ev, pdMS_TO_TICKS(200));
+}
+
 /* The audio decoder and transcript decoder run serially on the session task.
  * A final transcript can occupy almost the entire NDJSON line. */
 static const char *decode_caption(muse_vc_span_t raw)
@@ -508,6 +524,12 @@ static int64_t wall_ms(int64_t now)
         return ms;
     }
     return now / 1000 + (s_wall_known ? s_wall_offset_ms : 0);
+}
+
+/* The wall clock at uptime at_us, as best known now (a server Date may have set it since). */
+static int64_t wall_at(int64_t at_us, int64_t now)
+{
+    return wall_ms(now) - (now - at_us) / 1000;
 }
 
 /* ---- Actions ---- */
@@ -745,6 +767,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         if (s_cleanup.active && !s_cleanup_id) {
             cleanup_drop("replaced by this call");
         }
+        s_saved_started_ms = wall_at(s_call.start_us, now);   /* the clock may have been set since it started */
         saved_put();
         muse_vc_uplink_init(&s_up);
         s_mic_len = s_mic_off = 0;
@@ -1241,8 +1264,8 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
-    if (ev.kind == MUSE_VC_EV_SPEECH_STOPPED && was_speaking && !s_call.speaking) {
-        s_barge_fenced = false;   /* the caller's turn over (its own item's stop, never an older one's) */
+    if (was_speaking && !s_call.speaking) {
+        s_barge_fenced = false;   /* the caller's speech over (its own item's stop or turn, never an older one's) */
     }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
@@ -1557,8 +1580,7 @@ static void take_commands(int64_t now)
     uint32_t end = s_end_gen.load();
     if (end && end == s_pending_gen) {
         s_pending_gen = 0;
-        s_call_gen = end;
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        end_unplaced(end);
     } else if (end && end == s_call_gen) {
         take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));
     }
@@ -1582,9 +1604,9 @@ static bool poll_once(void)
     if (s_quit.load()) {
         /* On the way out: no new call (a start not placed yet ends here), and the open one hung up. */
         if (s_pending_gen) {
-            s_call_gen = s_pending_gen;
+            uint32_t gen = s_pending_gen;
             s_pending_gen = 0;
-            emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+            end_unplaced(gen);
         }
         if (s_call.state != MUSE_VC_IDLE) {
             take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));
@@ -1831,11 +1853,14 @@ extern "C" bool muse_voice_call_quit(int wait_ms)
         if (s_quit_done.load()) {
             return s_quit_clean.load();
         }
-        if (waited >= wait_ms || now_us() >= deadline) {
+        /* Each wait is what's left of the budget (by the clock, and by the waits asked for), at most 10 ms. */
+        int left = (int)((deadline - now_us()) / 1000);
+        if (wait_ms - waited < left) left = wait_ms - waited;
+        int step = left < 10 ? left : 10;
+        if (step <= 0 || !pdMS_TO_TICKS(step)) {
             return false;
         }
-        int step = wait_ms - waited < 10 ? wait_ms - waited : 10;   /* never past the budget */
-        vTaskDelay(pdMS_TO_TICKS(step) ? pdMS_TO_TICKS(step) : 1);
+        vTaskDelay(pdMS_TO_TICKS(step));
         waited += step;
     }
 }
