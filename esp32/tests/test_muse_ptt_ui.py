@@ -592,8 +592,10 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_press_starts_a_handsfree_call_when_the_firmware_asks(self):
         # muse_voice_call_handsfree() says yes: the press's call is hands-free (no holding, its release doesn't end
         # it, no pre-roll); it says no: push-to-talk, the pre-roll first, as without the hook. A gadget locked by the
-        # time the press is decided isn't asked: push-to-talk; nor is a waking tap that interrupted a reply.
-        for scenario in (46, 47, 48, 49):
+        # time the press is decided isn't asked: push-to-talk. With the firmware saying yes, a press let go before a
+        # tap's length starts nothing (a waking tap behind a reply, a tap or a swipe on a lit screen); one held past
+        # it on a lit screen is hands-free.
+        for scenario in (46, 47, 48, 52, 53, 54):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario)
 

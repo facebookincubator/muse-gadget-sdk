@@ -61,11 +61,11 @@ bool muse_voice_ptt_call(void);
 bool muse_voice_ptt_enabled(void);   /* next press, not the current call */
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
 /* Asked on the voice task when a push-to-talk press starts a call: true starts that call hands-free instead (an open
- * mic and Muse's turn-taking: no holding to talk, no pre-roll), as a tap does on boards without push-to-talk. Not
- * asked for a gadget that's locked, during a phone's call, or for a waking tap that interrupted a reply (push-to-talk
- * then). No default: with the hooks on, the firmware defines it, in any of its files (a missing one fails the link,
- * never a silent default in its place). It runs on the voice task (its stack in PSRAM: no flash reads or writes) and
- * must answer at once; a C++ definition needs C linkage (extern "C"). */
+ * mic and Muse's turn-taking: no holding to talk, no pre-roll), once the press is held past a tap's length (one let
+ * go sooner, a touch that turns out a swipe included, starts nothing). Not asked for a gadget that's locked or during
+ * a phone's call (push-to-talk then). No default: with the hooks on, the firmware defines it, in any of its files (a
+ * missing one fails the link, never a silent default in its place). It runs on the voice task (its stack in PSRAM: no
+ * flash reads or writes) and must answer at once; a C++ definition needs C linkage (extern "C"). */
 bool muse_voice_call_handsfree(void);
 #endif
 const char *muse_voice_call_label(void);   /* NULL outside a PTT call */

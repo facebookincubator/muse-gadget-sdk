@@ -299,7 +299,7 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==49) && !late_replies++; }
+bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==52) && !late_replies++; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -335,7 +335,7 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else if (scenario==49) {   /* a waking tap (100 ms) on the talk key while a late reply plays */
+    else if (scenario==52) {   /* a waking tap (100 ms) on the talk key while a late reply plays */
         static int tapped;
         if (!tapped++) { post(MUSE_PTT_DOWN,true); up_at_us=clock_us+100000; }
         else if (tapped > 20) hatch_end=MUSE_HATCH_EV_DONE;
@@ -1425,15 +1425,30 @@ int main(int argc,char **argv) {
         else assert(ptt_starts == 1 && !free_starts && older_frames);
         return 0;
     }
-    if (scenario==49) {
-        /* A waking tap that interrupts a late reply: its hold was never measured, so the hook isn't asked and
-         * no hands-free call opens the mic (the firmware would say yes); push-to-talk ends at the tap's release,
-         * as without the hook. */
+    if (scenario==52) {
+        /* A waking tap that interrupts a late reply (the firmware would say yes): let go before a tap's length,
+         * it starts no call at all, never an open mic for a whole one. */
         harness_handsfree = true;
         ring_script = true;
         terminate_task = true; terminate_after = 60;
         if (!setjmp(finish)) voice_task(NULL);
-        assert(!harness_handsfree_asks && !free_starts);
+        assert(!free_starts && !ptt_starts && !starts);
+        return 0;
+    }
+    if (scenario>=53 && scenario<=54) {
+        /* A press on a lit screen (not a waking one), the firmware saying yes: 53 a tap (100 ms, as a touch that
+         * turns out a swipe is let go) starts no call; 54 held past a tap's length (400 ms) starts it hands-free,
+         * its release not ending it. */
+        harness_handsfree = true;
+        clock_us = 1000000;
+        up_at_us = clock_us + (scenario == 53 ? 100000 : 400000);
+        post(MUSE_PTT_DOWN, false);
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        assert(outcome == 1 && harness_handsfree_asks == 1);
+        if (scenario == 53) assert(!starts && !free_starts && !ptt_starts);
+        else assert(starts == 1 && free_starts == 1 && !ptt_starts && !ends && !older_frames && delivered);
         return 0;
     }
 #endif

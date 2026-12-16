@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 /* A firmware's muse_voice_call_handsfree() (CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS), in its own translation unit as a
- * firmware's would be, so it takes the place of muse_voice.c's weak default at link time. */
+ * firmware's would be, linked from an archive member nothing else references (test_muse_ptt_ui.py): the hook has no
+ * default, so the link pulls it in. */
 #include <stdbool.h>
 
 extern bool harness_handsfree;
