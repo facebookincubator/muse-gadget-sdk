@@ -628,6 +628,29 @@ static void eight_take_backs_and_an_unshown_one(void) {
     final("I","note","TI"); final("I","note",""); pump();
     assert(!s_turn.text[0]);
 }
+/* A piece naming only its own message, its parentless done, then its canonical row answering another request, before
+ * the voice task looks: nothing of it shows. */
+static void self_named_piece_of_another_requests_reply(void) {
+    begin(); release(); note_ack();
+    delta("text_append","r0","r0","Old");
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"r0\"}}\n");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-r0\","
+        "\"reply_to_message_id\":\"elsewhere\",\"display_text\":\"Old\"}}\n");
+    pump(); assert(!s_turn.replied && !s_turn.text[0]);
+}
+/* Nine replies shown (the first's text gone with the ninth), then the other eight and the first taken back before the
+ * voice task looks: all of them go. */
+static void take_backs_after_the_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i <= LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    for (int i = 1; i <= LINK_IDS; i++) { snprintf(id,sizeof(id),"%c",'A'+i); final(id,"note",""); }
+    final("A","note",""); pump();
+    assert(!s_turn.text[0]);
+}
 /* A shown reply corrected after reading passed it is read again, from the correction. */
 static void correction_behind_the_reading_is_read_again(void) {
     begin(); release(); note_ack();
@@ -723,6 +746,8 @@ int main(int argc,char **argv) {
     case 50: take_back_of_the_first_under_queue_pressure(); break;
     case 52: textless_row_keeps_the_dones_text(); break;
     case 53: eight_take_backs_and_an_unshown_one(); break;
+    case 54: self_named_piece_of_another_requests_reply(); break;
+    case 55: take_backs_after_the_ninth(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -870,6 +895,12 @@ int main(int argc,char **argv) {
 
     def test_eight_take_backs_and_an_unshown_one_all_go(self):
         self.run_case(53)
+
+    def test_a_self_named_piece_of_another_requests_reply_never_shows(self):
+        self.run_case(54)
+
+    def test_take_backs_after_a_ninth_reply_all_go(self):
+        self.run_case(55)
 
     def test_an_unshown_reply_emptied_leaves_the_review(self):
         self.run_case(51, watcher=True)

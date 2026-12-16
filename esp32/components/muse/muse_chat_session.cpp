@@ -289,7 +289,6 @@ struct msg_t {
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
     bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
-    bool loose;              /* bound with no parent: a later parent of someone else's drops it */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -2141,8 +2140,6 @@ static const char *parent_id(cJSON *payload)
     return key ? key : parent;
 }
 
-static void empty_done_message(int i);
-
 /* Once the ack names our message, replies to anything else are someone else's
  * (a late turn's request includes the messages its earlier turns played). */
 static bool foreign_parent(const char *parent)
@@ -2158,21 +2155,14 @@ static int bind_msg(const char *id, cJSON *payload)
         return -1;
     }
     const char *parent = parent_id(payload);
-    if (parent && !strcmp(parent, id)) {
-        parent = nullptr;   /* pieces naming their own message as their parent: as if they named none */
-    }
     int i = find_msg(id);
-    if (i >= 0 && s_turn.phase == P_WAIT_REPLY && s_turn.msgs[i].loose && parent && parent[0]) {
-        if (!foreign_parent(parent)) {
-            s_turn.msgs[i].loose = false;
-        } else {
-            /* Bound with no parent, then named as someone else's reply: not this turn's after all. */
-            ESP_LOGI(TAG, "message %s answers another request: dropping it", s_turn.msgs[i].id);
-            empty_done_message(i);
-            s_turn.msgs[i].done = true;
-            muse_chat_reject(&s_turn.rejected, id);
+    if (parent && !strcmp(parent, id)) {
+        /* A piece naming its own message as its parent continues one already bound; otherwise it's skipped (not
+         * rejected), and the message's later events decide whose it is. */
+        if (i < 0) {
             return -1;
         }
+        parent = nullptr;
     }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
@@ -2193,7 +2183,6 @@ static int bind_msg(const char *id, cJSON *payload)
     msg_t &m = s_turn.msgs[s_turn.nmsgs];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
-    m.loose = !parent || !parent[0];
     return s_turn.nmsgs++;
 }
 

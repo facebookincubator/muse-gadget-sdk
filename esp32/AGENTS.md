@@ -1133,8 +1133,9 @@ the message in one transcript, the last counts. A message's id and its
 canonical rows' `assistant-msg-<id>` name one message, for finding,
 finishing, emptying, review and a picker's question
 (`muse_chat_message_key()`); the prefix alone names none, and a picker's
-answer still names the message as its row did. Pieces that name their own
-message as their parent count as having none. The Home Link chat
+answer still names the message as its row did. A piece naming its own message
+as its parent continues a message already taken, and is otherwise skipped:
+the message's later events decide whose it is. The Home Link chat
 (`muse_chat_link.c`) follows the same rules, transcript included, as does the
 Linux client: `../protocols/test-vectors/reply-text-v1.json` holds the cases
 all three replay. Home Link takes back any of the latest eight replies it

@@ -1521,8 +1521,8 @@ static void message_given_text_after_another_is_the_caption() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
-/* A message bound with no parent (its piece names only itself), then its canonical row answering another request:
- * it isn't this turn's, so nothing of it is kept or spoken. */
+/* A message whose piece names only itself (skipped: the turn hasn't taken it), then its canonical row answering
+ * another request: it isn't this turn's, so nothing of it is kept or spoken. */
 static void loose_message_named_as_another_requests_is_dropped() {
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
@@ -2327,7 +2327,7 @@ int main(int argc, char **argv) {
     def test_a_message_given_text_after_another_started_is_the_caption(self):
         self.run_case(104)
 
-    def test_a_loose_message_named_as_another_requests_reply_is_dropped(self):
+    def test_a_self_named_piece_then_another_requests_row_keeps_nothing(self):
         self.run_case(105)
 
     def test_a_piece_after_the_row_adds_nothing(self):

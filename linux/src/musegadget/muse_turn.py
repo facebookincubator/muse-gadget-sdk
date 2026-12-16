@@ -490,17 +490,16 @@ class MuseTurn:
         if identity is None or payload.get("role") == "user":
             return []
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
-        if _bare_message_id(parent) == identity:
-            parent = None   # pieces naming their own message as their parent: as if they named none
         key = self._reply_keys.get(identity, message_id)
         reply = self._replies.get(key)
+        if _bare_message_id(parent) == identity:
+            # A piece naming its own message as its parent continues a reply already taken (or any on the gadget's own
+            # chat); otherwise it's skipped, and the message's later events decide whose it is.
+            if reply is None and not scoped:
+                return []
+            parent = None
         parent_key = self._reply_key(parent)
         if parent and parent not in self._user_ids and parent_key is None:
-            if reply is not None and not reply.bound and not scoped:
-                # Taken with no parent, then named as another request's reply: never this one's.
-                del self._replies[key]
-                del self._reply_keys[identity]
-                reply = None
             if reply is None:
                 self._ignore(identity)
             return []

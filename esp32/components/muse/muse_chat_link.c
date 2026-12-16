@@ -588,7 +588,12 @@ static void subscription_event(void)
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
-    if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = '\0';   /* pieces naming their own message: no parent */
+    if (!strcmp(s_row.reply_to, s_row.msg)) {
+        /* A piece naming its own message as its parent continues one already taken (streaming, or queued); otherwise
+         * it's skipped, and the message's later events decide whose it is. */
+        if (strcmp(s_delta.msg, s_row.msg) && !id_in(ID_LIST(s_queued), s_row.msg)) return;
+        s_row.reply_to[0] = '\0';
+    }
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
@@ -1024,7 +1029,11 @@ static void on_row(row_t *r)
     }
     if (r->text[0]) {
         if (s_turn.seen_count == LINK_IDS) {
-            forget_seen(0);   /* the oldest message's text goes with it: whatever the reply holds can be taken back */
+            /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown any more. */
+            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+            id_remove(ID_LIST(s_queued), s_turn.seen[0]);
+            xSemaphoreGive(s_rx_lock);
+            forget_seen(0);
         }
         size_t at = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
