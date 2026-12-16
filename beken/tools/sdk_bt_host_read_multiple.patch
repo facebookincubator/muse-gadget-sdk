@@ -12,49 +12,60 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Two single-halfword fixes to the SDK's prebuilt Bluetooth host archive, until Beken ships a corrected
-# build (reported upstream). The archive's GATT server (the ethermind reference server it compiles in)
-# mishandles an incoming ATT Read Multiple request (opcode 0x0E) from any connected central, before any
-# authorization:
-#   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: the request's handle list is copied into an
-#      11-entry stack table BEFORE the size check (appl_gatt_server.c:2325-2331 vs :1083), so a longer
-#      list overwrites the stack past the table, the saved return address included. The dispatch table's
-#      halfword for opcode 0x0E (0x01e2 -> 0x002c) now routes it to the existing unsupported-opcode
-#      answer (ATT Error, Request Not Supported). Read Multiple is optional in ATT and the musegadgets
-#      protocol never uses it.
-#   2. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x9a: the authorization walk counts
-#      handles in an 8-bit counter against a 16-bit length (appl_service.c:1001 vs :1006), so a 512-byte
-#      list never terminates. uxtb r5,r5 (0xb2ed) -> uxth r5,r5 (0xb2ad) gives the counter the loop
-#      bound's width. (Unreachable once 0x0E is refused; kept for the class.)
-# Both bytes are function-local; no relocations touch them, and the members' other bytes are identical
-# (the pinned post-patch hashes in sdk_pins.sh check the whole archive and the hash file). The patch also
-# rewrites bk7258_ap/hash/libs_hash.txt (tools/build_tools/compute_files_hash.py over the libs directory),
-# which the SDK's bk_libs build verifies. A git binary delta, applied by fetch_sdk.sh like the source patches.
+# Build-time fixes to the SDK's prebuilt Bluetooth host archive, until Beken ships a corrected
+# build (reported upstream). The archive's GATT server (the ethermind reference server it compiles
+# in) mishandles incoming ATT requests from any connected central, before any pairing:
+#   - ATT Read Multiple (opcode 0x0E): the handler's copy loop runs before its 11-entry size check
+#     (appl_gatt_server.c:2325-2331 vs :1083), overwriting the stack past the table.
+#   - ATT Prepare Write (opcode 0x16): a truncated PDU underflows the value length (datalen-4 as
+#     u16), and the response echoes memory far past the request (appl_att_cb +0x55e..+0x576).
+#   - The authorization walk (appl_check_attr_dev_authorization, appl_service.c:995-1009) runs
+#     BEFORE the opcode dispatch and indexes the attribute table by attacker-supplied handles
+#     bounded only by 254 against the 120 attributes this firmware registers: out-of-bounds reads
+#     and an ATT-error-code oracle, plus an 8-bit counter against a 16-bit length that never
+#     terminates on a 512-byte handle list.
+# Three changes, all function-local bytes (no relocations touch them):
+#   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: dispatch-table halfword for opcode 0x0E,
+#      0x01e2 -> 0x002c, the existing unsupported-opcode answer (ATT Error, Request Not Supported).
+#      The protocol never uses Read Multiple.
+#   2. appl_gatt_server.c.obj, .text.appl_att_cb +0xcc: the same for opcode 0x16 (0x025d -> 0x002c).
+#      Long writes are refused by this firmware's GATT handler anyway (one write is one PDU), and
+#      its table's CCC descriptors never need a prepared write.
+#   3. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
+#      movs r0,#0; bx lr (f8b5 bdf8... -> 0020 7047): ATT-layer authorization reports nothing to
+#      enforce, which is this firmware's actual state - its table registers plain read/write
+#      permissions only (BK_GATT_PERM_READ/WRITE; the SDK's authorization bit is "not used now"),
+#      so no walk or table lookup ever runs on attacker-supplied handles.
+# The patch also rewrites bk7258_ap/hash/libs_hash.txt (tools/build_tools/compute_files_hash.py over
+# the libs directory), which the SDK's bk_libs build verifies. The pinned hashes in sdk_pins.sh
+# cover the archive and the hash file; sdk_bt_host_read_multiple.before-after.txt shows the exact
+# bytes. A git binary delta, applied by fetch_sdk.sh like the source patches; the modified archive
+# itself is never committed or redistributed.
 diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
-index e871d497..3a852f47 100755
+index e871d497..45041b14 100755
 --- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 +++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 @@ -1 +1 @@
 -26d15ace2a4ddc9e175e0a8fd6c557cd
-+dd10dbed629ce4975804eb0c3985e6b3
++60da4bf1841dd0872da77e0e7fdafd46
 diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
-index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..8374ad781791604ed931ad635cb30875ad69aa83 100644
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..572baf88d8fc4143075bb9872e72f640aca76099 100644
 GIT binary patch
-delta 638
-zcmZw8Nlz1D0DxgyD@w5}TBOJ}eozr;ONY)dGwgyO%A)KjARx$67TFYpg4E;-N#mh6
-z&b>7x97z*?2fx8HKY<r6TsS=M?Y)Zsb6g?rajJ%8ge+4xji`{qCWT#!2U0kscqm1>
-z6py5MEJcPCPAM{_cycaW;Y7*Zr6{$!p<0R>3@XY^>ohHOnsCL_ZD%J9Nmsz;J`N{c
-zsc<suBI3RMOv_TW`#wd{byL$$HvEo?)Vep@lV$g%9mhi1$U!ci;u+k?!*k@rg95xj
-zA&O9p5|l#0O9+&q9A3Oa1zw{PRj7s!egsg1AXL;M1PwasV8DchdNiOBO=w07TJZ*L
-zXvbT0pcC)Vh4=V?ZuFoRefWq^=*IvCF@#}^U=(Bcj4v3+1SatnQ<%mKzF`(~_>Orj
-vU=d3QV;L)0#TtHK9UIuh7Pj#dzp#T{{Kg*k5y1ft@drnUredML|1YlrXoKMK
+delta 650
+zcmaLONl#Nz0LAe~X;sj+QUt3EUN6+5w9rT2Yk4vWhy@f-kU>!f0l@-Vz=?TCZrHG3
+zN75Zh6B72MUxfHMx?)Gdzbkg;<acs5Cv$jU&*0FTuScz@5w;97vMZI$QPQSlu99{o
+z9ZKF%@}`ovl+05yU&-4_-Z_)b_;LC5ONcr%s#`)2g@nj<#4ysQ$Ic6fT@#7ee(J=T
+zPMx@RHhus92w|G_hH<nMwENQupWEy51hjy5nG?`-TXto$pA5Tk7X|R35cg1oV%&!p
+z5AYBrC`B2{@dyHsAyI)!`0xaNRN*O}p&9`MQG;59pra097%&k*6!oz191Unh6PnS2
+z7idKr+VK({c!d}`(S>fj#vAmY7kzk(cj(6e-eV9$7{&-b;3G!y37;{BaZF$mUoeGf
+z%-}0#F^6x6V;&1w#CQBa0!vuN3Vz}je&Y}RVijvx#|AdBg>CF$H=PXc{X4$`N1EwY
 
-delta 578
-zcmWN=M=yh60KoB-*Vfw9R;yNdXi;13y=w10YSrGOk|&aeq__7baqEGjG;#J3d;$k2
-z5+A|;m;C-b56T}sdbP)-=v_hzjTC-T_)DQk5g<jN6hTr1OA#VPs1#vRgue;x^t1Z%
-zWHb0)pS6#HnqRfXt1Z?H-#ffopTnzrzf^xd>;|RWYO$z$CdKG;=0xaqeqWk<w>g55
-zjAArn7|S@uGl6<0GKtAdVJg#@&I}ru$t-3whq*K|kNGTMA&Y2YF-s^|$}*a1VL2;U
-zNh_;Z%^KFSj`eI{BW-MAGh5ioHny{ao$O*ad)Ui9_H%%P9HO1W9N{R(IL--9a*ETO
-z;VkDk&jl`WiOXE!D%ZHq4LZ2VEpBs%yL57o`#j(wk9f=zp7M<6yx=9Tc+DH$(&clT
-I@4i3(0TR{P-~a#s
+delta 590
+zcmWl|M=!%+0Kj4DU%P6nt@dbnX>0Gj_uhMt*4|X|#>K&{iGxJaq!*6TlbeqqK7g}>
+z#KlG8Cr_TQ+Z*MJw>n3=QPJ6j6rNJ3r0|kLkwPtnw-i27_)6g?g})R5QUpE=&G>`k
+z@xDgyetOV+tCgSUm!E5=OXGIBf-cV-pRav-#ZqiGJ8VWJ!);B|>ViT)JPjVd%vTva
+z{!OT^?@U?-GlZcGV>lxi$tda=%^1cqj`2)jB9o|RGE<n!G^R6ynapA~b7-KExy++r
+zJ_~4~nHCnZh{Y^nDa%;S3Rbd;)vRGH>sZeQHnNG$Y+)<g*v<}ivWwm9VK4jG&jAi{
+zh{GJ=D91R?2~Ki~)12Wf=Qz&=E^>*>T;VF$xXul3a*I~lxXm5za*z8w;31EA%oCpS
+QjOV=ICGGAz)7AUiA8i5Um;e9(
 

@@ -1,39 +1,33 @@
-Before/after disassembly of the two sites sdk_bt_host_read_multiple.patch changes in
-libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 15bc89ce... after; sdk_pins.sh pins the
+Before/after disassembly of the three sites sdk_bt_host_read_multiple.patch changes in
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, f883140a... after; sdk_pins.sh pins the
 post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
 build verifies over the libs directory).
 
 1. appl_gatt_server.c.obj, .text.appl_att_cb: the ATT opcode dispatch table (tbh [pc, r3, lsl #1],
-   index = opcode - 2). The halfword at section offset 0xbc is opcode 0x0E's slot: its handler's copy
-   loop (appl_gatt_server.c:2325-2331) runs before the <=11 size check (:1083), so a longer handle
-   list from any connected central overwrites the stack past an 11-entry table.
+   index = opcode - 2). Two slots move to 0x002c, the unsupported-opcode answer (ATT Error 0x06,
+   Request Not Supported), the same path out-of-range opcodes already take:
+   - +0xbc, opcode 0x0E (Read Multiple): its handler copies the handle list before the 11-entry
+     size check (appl_gatt_server.c:2325-2331 vs :1083). The protocol never uses Read Multiple.
+   - +0xcc, opcode 0x16 (Prepare Write): its handler underflows a truncated PDU's value length
+     (datalen-4 as u16 at +0x55e..+0x576) and the response echoes memory far past the request.
+     This firmware refuses long writes (one write is one PDU), so nothing needs Prepare Write.
 
-   Before (slot 0x01e2 -> that handler):
- 00a0 dfe813f0 76002c00 44012c00 5c012c00  ....v.,.D.,.\.,.
- 00b0 9d012c00 d1012c00 dc012c00 e2012c00  ..,...,...,...,.
+   Before:  00b0 9d012c00 d1012c00 dc012c00 e2012c00
+            00c0 fd012c00 31022c00 2c002c00 5d022c00
+   After:   00b0 9d012c00 d1012c00 dc012c00 2c002c00
+            00c0 fd012c00 31022c00 2c002c00 2c002c00
 
-   After (slot 0x002c -> the unsupported-opcode answer, ATT Error 0x06 Request Not Supported, the
-   same path out-of-range opcodes already take; the protocol never uses Read Multiple):
- 00a0 dfe813f0 76002c00 44012c00 5c012c00  ....v.,.D.,.\.,.
- 00b0 9d012c00 d1012c00 dc012c00 2c002c00  ..,...,...,.,.,.
+2. appl_service.c.obj, .text.appl_check_attr_dev_authorization: called BEFORE the dispatch
+   (appl_gatt_server.c:1822 vs :1835); walks or looks up attacker-supplied 16-bit handles in the
+   attribute table bounded only by 254, against the 120 attributes this firmware registers
+   (out-of-bounds reads, an ATT-error-code oracle, and an 8-bit counter that never terminates on a
+   512-byte list). This firmware registers no ATT-level authorization (plain read/write permissions
+   only), so the function reports nothing to enforce:
 
-2. appl_service.c.obj, .text.appl_check_attr_dev_authorization: the walk runs BEFORE the dispatch
-   (appl_gatt_server.c:1822 calls it; the dispatch table is at :1835), gated on an opcode mask at +0xc8
-   (read by the ldr at +0x34): 0x00445400 = opcodes 0x0A/0x0C/0x0E/0x12/0x16. Each walked handle indexes
-   the attribute table unchecked (+0x9c..+0xa4), so Read Multiple also loses its mask bit and skips the
-   walk entirely, falling to the dispatch's refusal.
+   Before:  0: f8b5  push {r3, r4, r5, r6, r7, lr}
+               ... (the walk and lookups)
+   After:   0: 2000  movs r0, #0
+            2: 4770  bx lr
+            (every following byte of the function is unreachable vendor code, unchanged)
 
-   Before:   c8: .word 0x00445400
-   After:    c8: .word 0x00441400   (bit 14, opcode 0x0E, cleared)
-
-   And the walk's counter (+0x9a) counts
-   handles in an 8-bit counter against a 16-bit length (appl_service.c:1001 vs :1006), so a 512-byte
-   list never terminates. The counter gets the bound's width:
-
-   Before:
-  9a:	b2ed      	uxtb	r5, r5
-
-   After:
-  9a:	b2ad      	uxth	r5, r5
-
-Every other byte of both members is unchanged (cmp -l shows exactly these bytes).
+Every other byte of both members is unchanged (cmp -l shows exactly these bytes: four per member).

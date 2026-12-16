@@ -43,6 +43,9 @@ case "${1:-}" in
 esac
 
 root=${BEKEN_SDK_ROOT:-$HOME/beken-sdk}
+root=$(cd "$root" && pwd) || { echo "build.sh: no SDK at $root: run tools/fetch_sdk.sh" >&2; exit 1; }
+# Absolute from here on: make later changes directory (projects/aitoy), so a relative BEKEN_SDK_ROOT would
+# resolve SDK and toolchain paths against the wrong directory there.
 # Each checkout at its pin, with its tracked files as fetch_sdk.sh leaves them: the solution untouched, the SDK with
 # its patches (sdk_usb_ep0.patch, sdk_camera_close.patch, sdk_wifi_sae_only.patch, sdk_lwip_icmp_quote.patch) and
 # nothing else.
@@ -100,7 +103,8 @@ python3 "$here/tools/package_ota.py" key-header --key "$key" "${dev_key[@]}" "$M
 # the signing key, so two different images never share one and one tree
 # always builds the same. The update envelope carries it (package_ota.py).
 repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
-inputs=(beken xplat protocols esp32/components esp32/main/net_discovery.c esp32/main/net_discovery.h)
+inputs=(beken xplat protocols esp32/components esp32/main/net_discovery.c esp32/main/net_discovery.h
+	esp32/main/wifi_mgr.h esp32/main/wifi_known_auth.h)
 if [ -n "$repo" ]; then
 	bid=$({ echo "$variant"; cat "$MG_GEN_DIR/mg_bk_sign_key.h"; git -C "$repo" rev-parse HEAD; cd "$repo"
 		git diff HEAD --binary -- "${inputs[@]}"
