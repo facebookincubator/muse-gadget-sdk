@@ -948,6 +948,20 @@ if MUSE_REALTIME_VOICE
             there are no defaults, so an image without them fails to link.
             Off, every call takes the settings and nothing asks for them.
 
+    config MUSE_REALTIME_VOICE_SAVED_CALL
+        bool "The platform keeps a call to end across a restart"
+        default n
+        help
+            The platform defines muse_voice_call_save() and
+            muse_voice_call_load() (muse_voice_call_priv.h), in any of
+            its files, and the voice session keeps a call whose end
+            Muse hasn't confirmed through them, so the next start
+            after a restart still ends it. An image without them fails
+            to link. They can run on the voice session's task, whose
+            stack is in PSRAM: a store that writes flash hands the write
+            to another task. Off, as on every board here, the call is
+            kept in RAM only.
+
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
         bool "Keep the mic open while Muse talks if echo is cancelled"
         depends on HOMEHUB_VOICE

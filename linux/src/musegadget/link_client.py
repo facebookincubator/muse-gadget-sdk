@@ -369,9 +369,10 @@ class LinkSession:
             status = exc.response.status_code
             if status in (401, 403):
                 raise _UpgradeRejected(status) from None
-            # A 5xx from the edge (a 502, say): it couldn't reach the VM. A
-            # suspended VM has no route until something wakes it.
-            if status >= 500:
+            # A 502, 503 or 504 from the edge: it couldn't reach the VM. A
+            # suspended VM has no route until something wakes it. Any other
+            # 5xx (a 500, say) is the edge's own trouble, which no wake fixes.
+            if status in (502, 503, 504):
                 raise _VmUnreachable(status) from None
             raise
 

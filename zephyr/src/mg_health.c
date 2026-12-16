@@ -36,6 +36,7 @@
 #include "mg_clock.h"
 #include "mg_reach_policy.h"
 #include "mg_safe_policy.h"
+#include "mg_setup_store.h"
 #include "mg_transport.h"
 #if defined(CONFIG_MG_DFU)
 #include "mg_ota.h"
@@ -806,13 +807,21 @@ void mg_health_forget_crash(void)
 
 void mg_health_persist(void)
 {
-	if (have_new_crash) {
+	/* A re-setup's erase of the last owner's settings still owed: nothing is
+	 * saved where that erase takes it, as settings and the clock aren't
+	 * (mg_settings.c, mg_clock.c), nor an earlier breadcrumb read back. Boot
+	 * finishes that erase next, which takes the RAM copy too. */
+	bool held = mg_setup_store_owner_due_before_load();
+
+	if (have_new_crash && held) {
+		LOG_WRN("crash breadcrumb not kept: the last owner's settings' erase is still owed");
+	} else if (have_new_crash) {
 		int err = settings_save_one(CRASH_KEY, last_crash, strlen(last_crash));
 
 		if (err) {
 			LOG_WRN("crash breadcrumb not kept (%d)", err);
 		}
-	} else {
+	} else if (!held) {
 		(void)settings_load_subtree_direct(CRASH_KEY, crash_load_cb, NULL);
 		if (last_crash[0]) {
 			LOG_INF("earlier crash: %s", last_crash);

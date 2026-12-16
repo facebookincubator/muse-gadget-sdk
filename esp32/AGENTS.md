@@ -59,6 +59,7 @@ before adding a feature to one.
 | Seeed SenseCAP Indicator | `esp32s3` | `devices/sdkconfig.sensecap-indicator` | `tools/board.sh sensecap-indicator` |
 | Seeed reTerminal E1001 | `esp32s3` | `devices/sdkconfig.reterminal-e1001` | `tools/board.sh reterminal-e1001` |
 | Seeed reTerminal E1002 | `esp32s3` | `devices/sdkconfig.reterminal-e1002` | `tools/board.sh reterminal-e1002` |
+| Seeed reTerminal E1002, daily wake (battery) | `esp32s3` | `devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily` | `tools/board.sh reterminal-e1002-daily` |
 | Seeed reTerminal E1003 | `esp32s3` | `devices/sdkconfig.reterminal-e1003` | `tools/board.sh reterminal-e1003` |
 | Seeed reTerminal Sticky (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.reterminal-sticky` | `tools/board.sh reterminal-sticky` |
 | Seeed reTerminal Sticky Link status (experimental) | `esp32s3` | `devices/sdkconfig.reterminal-sticky-link` | `tools/board.sh reterminal-sticky-link` |
@@ -818,7 +819,9 @@ the saved voice notes and the latest reply too, before the new one can be read
 `device.reset_vm` leave nothing of the last VM's session to resume after a nap.
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
-(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+(`owner_data_sweep_before_answer()`; a sweep that doesn't finish sends no
+`auth_ok`: the setup fails and unpairs, as a commit whose cleanup didn't),
+and a boot that finishes an owner change a
 power cut stopped with the gadget unpaired sweeps what was written back before
 the cut, the Wi-Fi copies included (`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
@@ -905,7 +908,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   whose calls should join as another kind of Muse client sets the kind and
   the caller's time zone once, before its first call, with
   `muse_vc_set_admission_kind()`; unset, as on every ESP32 board, the record
-  names neither.
+  names neither (the fields: `../protocols/DEVICE.md`, A voice call's
+  admission).
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
   XVF3800, adds `"screen": false` to the admission record. A build with a
@@ -932,14 +936,19 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   ESP32 the pending cleanup is in RAM only: if the gadget loses power or
   restarts first, the call stays until Muse's disconnect grace runs out. A
   platform with storage can keep it from the call's start until its end is
-  confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
-  start ends it the same way. The record holds one call: an earlier call
+  confirmed, and the next start ends it the same way: with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL` it defines `muse_voice_call_save`
+  and `_load` in any of its files (an image without them fails to link; off,
+  as on every board here, they're weak no-ops). A later call coming up
+  replaces the earlier call's record in one write. The record holds one call: an earlier call
   still to be ended keeps it until a later call is up (its admission
   replaced the earlier one at Muse), and keeps it if the later call goes
   before that, so a power loss before then leaves the later call to Muse's
   disconnect grace, never the earlier one.
   `muse_voice_call_quit()` ends an open
   call, and a start not placed yet, on the way out, and places no other;
+  from then on none of the call's mic is taken, and no append is sent but
+  one already going out as it's called;
   it's true only once every end-call is confirmed (one refused, given up
   after its tries, or an earlier call's that a later call never came up to
   replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
@@ -1000,8 +1009,19 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
   press once the note is with Muse, a recording, a call's tail) is kept and
-  starts once that's done. During a call, asked during a phone's live call
-  or 3 s after it, or in a build without live calls, it changes nothing.
+  starts once that's done. One asked for while Wi-Fi is down but can come
+  back (a nap on battery; not Wi-Fi off, no network saved or given up on)
+  waits for Muse to be in reach, "Connecting" on screen, Wi-Fi asked to rejoin
+  once and kept
+  at full power, with the mic shut, for at most 10 s from the ask; the lock,
+  the ask's input epoch, a phone's call and shutdown are checked again before
+  it starts (another ask meanwhile is the same call, and a release with no
+  turn is left over). A talk press meanwhile drops it (the press goes next),
+  and so does
+  the 10 s running out (with "No Wi-Fi" or "Can't reach Muse" as for a press,
+  nothing if Muse came back only after that). During a call, asked during a
+  phone's live call or 3 s after it, or in a build without live calls, it
+  changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up. A full-UI board whose own audio path cancels the echo
@@ -1014,7 +1034,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
-  (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
+  (`muse_vc_talk_frame`): for echo paths that keep a talker that clear. A
+  barge-in's flush lifts it at once, through what's still audible of the
+  reply. It can be set from any task.
 - On a hands-free call the device can barge in itself, where Muse's voice
   detection can't hear the caller over its reply (a wake word over it, say):
   `muse_voice_call_barge_in()` (any task) flushes as Muse's own barge-in
@@ -1025,8 +1047,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   be told from the next reply's (the older stream's audio names no response,
   and a reply cut off before it spoke has no audio to retire), so no reply
   audio or words come through until a new response starts or the caller's
-  own speech ends (a stop for an older item doesn't count); a reply first
-  heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
+  own speech ends (a stop for an older item doesn't count; a server hold of
+  the input doesn't end it, though that speech's own stop or turn after the
+  hold does); a reply first heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
   there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
@@ -1625,9 +1648,17 @@ its constants.
   failed setup's rollback, at once or at boot, erases both marks before it
   closes the journal (`config_reprovision_rollback()`; one it can't erase
   leaves the journal open): the owner who keeps the gadget keeps all of it.
-  A token update's journal says it is one (`rp_token`), so its rollback, at
-  once or at boot, leaves the marks an earlier owner change still owes. A
-  first setup's `auth_ok` waits for both marks too, unpairing the same way; a
+  So no re-setup begins beside marks an earlier owner change still owes (or
+  can't be read): it answers `error_storage` until boot has done that
+  cleanup (`config_reprovision_begin()`). A token update's journal says it is
+  one (`rp_token`), so its rollback, at once or at boot, leaves the marks an
+  earlier owner change still owes, and that boot does the cleanup they owe
+  (boot reads them after the journal's recovery, owed when it found none
+  open or put a token update back, never after it put a re-setup back:
+  `config_reprovision_marks_count()`); a boot that can't read the tag leaves
+  the journal open (a rollback in the run that opened it knows its kind). A first setup's
+  `auth_ok` waits for both marks too, and for its late part (the passcode
+  and face records, the passcode's save), unpairing the same way; a
   setup that ends unpaired ends the last setup's VM session and token proof
   at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a

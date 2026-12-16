@@ -404,7 +404,7 @@ test("the card loads every stored value without rounding, and draws device text 
     assert.match(input, new RegExp(`\\bmax="${SETTINGS[key].max}"`), key);
   }
   assert.match(html, /<input id="set-speaker" type="checkbox">/);
-  const script = page.slice(page.indexOf("// Device settings:"), page.indexOf("if (build?.commit)"));
+  const script = page.slice(page.indexOf("// Device settings:"));
   assert.ok(script.length > 1000);
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|console\./);
 });

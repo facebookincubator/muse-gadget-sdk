@@ -1005,6 +1005,12 @@ void muse_vc_talk_quiet(muse_vc_talk_t *t)
     t->over_hist = 0;
 }
 
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us)
+{
+    t->full = true;
+    t->full_since_us = t->last_over_us = now_us;
+}
+
 bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,
                              float *coupling_db)
 {
@@ -1627,6 +1633,19 @@ static bool ends_speech(const muse_vc_call_t *c, const muse_vc_event_t *ev)
         return !c->speaking_item[0];
     }
     return !c->speaking_item[0] || !strcmp(item, c->speaking_item);
+}
+
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item)
+{
+    char named[MUSE_VC_TURN_ID_MAX];
+    if (ev->kind != MUSE_VC_EV_SPEECH_STOPPED && ev->kind != MUSE_VC_EV_INPUT_SUPPRESSED &&
+        ev->kind != MUSE_VC_EV_TURN_STARTED) {
+        return false;
+    }
+    if (!item[0]) {
+        return ev->kind != MUSE_VC_EV_TURN_STARTED;
+    }
+    return take_id(ev->item_id, named, sizeof(named)) && !strcmp(named, item);
 }
 
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us)
