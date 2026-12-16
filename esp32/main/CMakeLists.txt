@@ -238,11 +238,6 @@ if(control_component)
         "PRODUCT_CONTROL_EXTENSION_IMPL=\"${control_impl}\"")
 endif()
 
-# One global TJpgDec per image, the ROM's, for everything built against
-# rom/tjpgd.h: checked from here, so a product's build is checked too, at
-# configure time and on the linked image (cmake/rom_tjpgd.cmake).
-include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
-
 # device.guide's Markdown, embedded as muse_device_guide_md (NUL-terminated).
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/device_guide.cmake")
 idf_build_get_property(gadget_project_dir PROJECT_DIR)
@@ -252,6 +247,11 @@ if(CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C)
     target_add_binary_data(${COMPONENT_LIB}
         "boards/olighker-esp32-aio-01-epd420-4c-muse/epd420_cjk.bin" BINARY)
 endif()
+
+# One global TJpgDec per image, the ROM's, for everything built against
+# rom/tjpgd.h: checked from here, so a product's build is checked too, at
+# configure time and on the linked image (cmake/rom_tjpgd.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
 
 # A peer must not be able to resize an established TCP connection below the
 # output already queued for it: lwIP asserts in its writer and the chip
