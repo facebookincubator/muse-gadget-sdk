@@ -124,7 +124,7 @@ class VideoCall:
         tasks = []
         error = None
         try:
-            await asyncio.wait_for(self._start(), min(self.ready_timeout, self.overall_timeout))
+            await asyncio.wait_for(self._while_owned(self._start()), min(self.ready_timeout, self.overall_timeout))
             self._activity = time.monotonic()
             tasks = [asyncio.create_task(self._input(source, realtime_input)),
                      asyncio.create_task(self._play()),
@@ -353,6 +353,21 @@ class VideoCall:
                 self.reason = "idle_timeout"
                 return
             await asyncio.sleep(WATCH_SECONDS)
+
+    async def _while_owned(self, coroutine) -> None:
+        """Run the call's start, ending it at once once its pairing is gone (removed on another connection, or
+        replaced): the media checks before the watchdog runs go on no longer."""
+        start = asyncio.ensure_future(coroutine)
+        try:
+            while not start.done():
+                if not self._owned():
+                    raise ConnectionError(PAIRING_GONE)
+                await asyncio.wait({start}, timeout=WATCH_SECONDS)
+            start.result()
+        finally:
+            if not start.done():
+                start.cancel()
+                await asyncio.gather(start, return_exceptions=True)
 
     async def _cleanup(self) -> None:
         _call_ending(self._on_ending)

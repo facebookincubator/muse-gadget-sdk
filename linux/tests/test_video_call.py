@@ -440,6 +440,62 @@ def test_video_call_ends_the_call_when_media_never_connects():
     assert session.requests[-1][1] == "/voice/end-call" and call.end_call_acknowledged
 
 
+def test_a_video_call_s_start_ends_once_its_pairing_is_gone():
+    # Unpaired while its media checks still go unanswered: the call's start ends at once, not at its ready timeout
+    # (the watchdog only runs once media connects).
+    opus_or_skip()
+
+    class OwnedSession(FakeSession):
+        owner = True
+
+        def owned(self):
+            return self.owner
+
+    async def scenario():
+        edge = FakeEdge(udp=True, tcp=False)
+        await edge.start()
+        session = OwnedSession(edge)
+        session.request_original = session.request
+        joined = asyncio.Event()
+
+        async def request(method, path, body=b"", **kwargs):
+            reply = await session.request_original(method, path, body, **kwargs)
+            if path == "/voice/calls/join":
+                edge.server_pwd = None  # the endpoint ignores every check
+                joined.set()
+            return reply
+
+        session.request = request
+        call = VideoCall(session, device_id="d", video_output=Units(), ready_timeout=5)
+
+        async def frames():
+            yield bytes(1920)
+
+        class Out:
+            def write(self, pcm):
+                pass
+
+            def flush(self):
+                pass
+
+        async def unpair():
+            await joined.wait()
+            await asyncio.sleep(0.2)
+            session.owner = False
+            return time.monotonic()
+
+        unpaired = asyncio.ensure_future(unpair())
+        try:
+            with pytest.raises(ConnectionError):
+                await call.run(frames(), Out())
+            ended = time.monotonic()
+        finally:
+            edge.close()
+        return ended - await unpaired
+
+    assert asyncio.run(scenario()) < 1.0
+
+
 def test_unacknowledged_end_call_is_an_error():
     async def scenario():
         edge = FakeEdge()
