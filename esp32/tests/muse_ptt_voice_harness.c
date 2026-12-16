@@ -299,7 +299,7 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90) && !late_replies++; }
+bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==49) && !late_replies++; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -335,7 +335,11 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else if (scenario>=87 && scenario<=90) {
+    else if (scenario==49) {   /* a waking tap (100 ms) on the talk key while a late reply plays */
+        static int tapped;
+        if (!tapped++) { post(MUSE_PTT_DOWN,true); up_at_us=clock_us+100000; }
+        else if (tapped > 20) hatch_end=MUSE_HATCH_EV_DONE;
+    } else if (scenario>=87 && scenario<=90) {
         /* a call asked for mid-reply (88: of an older input epoch; 90: a press right after it); the reply would end
          * a while later */
         static int after_call;
@@ -1419,6 +1423,17 @@ int main(int argc,char **argv) {
         assert(outcome == 1 && harness_handsfree_asks == (scenario != 48) && starts == 1 && !call_keypads);
         if (scenario == 46) assert(free_starts == 1 && !ptt_starts && !talk_edges && !ends && !older_frames && delivered);
         else assert(ptt_starts == 1 && !free_starts && older_frames);
+        return 0;
+    }
+    if (scenario==49) {
+        /* A waking tap that interrupts a late reply: its hold was never measured, so the hook isn't asked and
+         * no hands-free call opens the mic (the firmware would say yes); push-to-talk ends at the tap's release,
+         * as without the hook. */
+        harness_handsfree = true;
+        ring_script = true;
+        terminate_task = true; terminate_after = 60;
+        if (!setjmp(finish)) voice_task(NULL);
+        assert(!harness_handsfree_asks && !free_starts);
         return 0;
     }
 #endif

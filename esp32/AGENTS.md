@@ -914,7 +914,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
   the quiet and length limits below, for each call
   (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`), and whether a
-  push-to-talk press starts its call hands-free (`muse_voice_call_handsfree()`).
+  push-to-talk press starts its call hands-free (`muse_voice_call_handsfree()`,
+  with no default: the firmware defines it, or the link fails, so a definition
+  in an archive member nothing else references is always the one linked).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the

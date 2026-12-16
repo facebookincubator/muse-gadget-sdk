@@ -403,12 +403,6 @@ bool muse_voice_reply_holds_panel(void)
     return false;
 }
 bool muse_voice_ptt_call(void) { return muse_voice_in_call() && atomic_load(&s_ptt_call); }
-#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-__attribute__((weak)) bool muse_voice_call_handsfree(void)
-{
-    return false;
-}
-#endif
 bool muse_voice_ptt_enabled(void)
 {
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
@@ -647,9 +641,15 @@ static bool keep_call(const muse_input_event_t *ev)
  * threshold counts from there, not from when this task got to it (a dark
  * panel's resting codecs take a while to open). */
 static int64_t s_press_at_us;
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+static bool s_press_wake;   /* a press got_event() took woke the screen: its hold isn't measured there */
+#endif
 static void note_press(const muse_input_event_t *ev)
 {
     s_press_at_us = ev->at_us ? ev->at_us : esp_timer_get_time();
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    s_press_wake = ev->wake;
+#endif
 }
 
 static bool got_event(muse_ptt_t type)
@@ -2804,6 +2804,11 @@ static void voice_task(void *arg)
         /* This press came from the wake word glue. One that interrupted a
          * reply (pending_down) keeps that: it is a voice note, not a call. */
         bool synthetic = pending_down && s_press_synthetic;
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+        /* One that interrupted a reply and woke the screen: a tap's hold was never measured (that's the queue's
+         * waking check below), so it's never the hands-free hook's to open the mic for a whole call. */
+        bool unmeasured_wake = pending_down && s_press_wake;
+#endif
         if (!pending_down) {
             muse_input_event_t ev;
             claim_audio(false);
@@ -3126,9 +3131,11 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
                 /* The firmware's choice for this call, with the gates of a hands-free call asked for (MUSE_PTT_CALL
                  * above): a press decided now (one that waited behind a reply) never opens the mic for a whole call
-                 * on a gadget locked since, or during a phone's call; it's push-to-talk then, as without the hook
-                 * (and with no "Unlock to call" keypad, which call_locked() would ask for). */
-                if (!muse_passcode_locked() && !call_on_at(s_press_at_us) && muse_voice_call_handsfree()) {
+                 * on a gadget locked since, during a phone's call, or for a waking tap whose hold nobody measured
+                 * (unmeasured_wake); it's push-to-talk then, as without the hook (and with no "Unlock to call"
+                 * keypad, which call_locked() would ask for). */
+                if (!unmeasured_wake && !muse_passcode_locked() && !call_on_at(s_press_at_us)
+                    && muse_voice_call_handsfree()) {
                     run_call(false, 0);
                 } else
 #endif
