@@ -54,6 +54,7 @@ def slices(source):
         between(source, 'static void on_chat_ack(stream_t *s)', '/* ---- Turn: speech ---- */'),
         between(source, '/* Splits NDJSON; calls fn for each complete line. */', 'static bool on_http_error('),
         between(source, "#if CONFIG_MUSE_REALTIME_VOICE\n/* ---- A call's hold", '/* ---- Task ---- */'),
+        between(source, 'extern "C" bool muse_session_call_connect(void)', '\n}\n', keep_end=True),
         between(source, 'extern "C" bool muse_session_call_register(uint32_t gen)', '\n}\n', keep_end=True),
     ]
     return head, '\n'.join(body)
@@ -122,6 +123,24 @@ class CallRegisterSession(unittest.TestCase):
 
     def test_an_answer_that_fails_part_way_goes_nowhere_else_and_drops_the_connection(self):
         self.run_mode(9)
+
+    def test_a_hand_back_answered_before_the_call_is_placed_has_it_register_again(self):
+        self.run_mode(10)
+
+    def test_a_slow_connect_doesnt_shorten_the_wait_nor_a_replaced_one_repeat_the_register(self):
+        self.run_mode(11)
+
+    def test_an_unreachable_muse_is_tried_once(self):
+        self.run_mode(12)
+
+    def test_a_failed_register_send_registers_again_on_the_next_connection(self):
+        self.run_mode(13)
+
+    def test_a_failed_register_send_after_the_wait_drops_the_connection_before_the_call(self):
+        self.run_mode(14)
+
+    def test_nothing_more_is_read_on_a_stream_whose_send_failed_part_way(self):
+        self.run_mode(15)
 
 
 if __name__ == '__main__':

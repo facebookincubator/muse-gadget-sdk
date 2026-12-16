@@ -208,10 +208,27 @@ static void on_dictation_line(cJSON *) {}
 static void on_dictation_end(bool) {}
 static void tts_data(const uint8_t *, size_t) {}
 
-/* The connection (what ensure_connected() does here: a new fake session, its buffers). */
+static int s_connect_fails;      /* connection attempts that fail from now */
+static int64_t s_connect_us;     /* how long a new connection takes */
+static bool s_probe_replaces;    /* the next check of a quiet connection finds it gone and makes a new one */
+static int s_attempts;           /* connection attempts */
+static void disconnect(const char *why);
+static void drop_connection(const char *why);   /* (the task's: below) */
+
+/* The connection (what ensure_connected() does here: a new fake session, its buffers, after its probe). */
 static bool ensure_connected()
 {
+    if (s_connected && s_probe_replaces) {
+        s_probe_replaces = false;
+        disconnect("test: no answer to a ping");
+    }
     if (s_connected) return true;
+    s_attempts++;
+    s_now += s_connect_us;
+    if (s_connect_fails) {
+        s_connect_fails--;
+        return false;
+    }
     void *mem = malloc(sizeof(ClientSession));
     s_conn = conn_t{};
     s_conn.session = new (mem) ClientSession(++s_conn_serial);
@@ -277,7 +294,8 @@ static char *p_invoke(const char *json, size_t len)
     CHECK(m);
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(m, "id"));
     CHECK(id && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(m, "command")), "test.echo"));
-    int size = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(cJSON_GetObjectItem(m, "params"), "size"));
+    const cJSON *n = cJSON_GetObjectItem(cJSON_GetObjectItem(m, "params"), "size");
+    int size = cJSON_IsNumber(n) ? n->valueint : 0;
     P.invokes++;
     std::string text(size > 0 ? (size_t)size : 4, 'e');
     std::string out = std::string("{\"method\":\"link.result\",\"id\":\"") + id +
@@ -334,6 +352,8 @@ static void link_answers()
 static uint32_t s_gen;       /* the start waiting to be placed (0 none) */
 static int64_t s_started, s_placed_at;
 static bool s_placed;
+static int s_drops_at_place, s_registers_at_place;
+static bool s_reached;       /* placing it reached Muse: the call's own connect (begin_call()) succeeded */
 static std::deque<std::string> s_inbound;   /* control-stream bytes from Muse, delivered on the next pass */
 
 static void start_call(uint32_t gen)
@@ -412,6 +432,9 @@ static void pass(int64_t ms)
     if (s_gen && !s_placed && !muse_session_call_register(s_gen)) {
         s_placed = true;
         s_placed_at = now_us();
+        s_drops_at_place = s_drops;
+        s_registers_at_place = P.registers;
+        s_reached = muse_session_call_connect();   /* as begin_call() does first */
         log_line("call %u placed after %lld ms", s_gen, (long long)((s_placed_at - s_started) / 1000));
     }
     cr_handback_poll();
@@ -674,11 +697,117 @@ static void partial_send()
     lines_whole();
 }
 
+/* Link answers the last call's hand-back after this call's acceptance but before it's placed: the call registers
+ * again, and is placed only once that's answered too. */
+static void handback_before_placing()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 1);   /* Link asked, not answering yet */
+    start_call(2);
+    pass(10);
+    CHECK(P.registers == 2 && !s_placed);
+    muse_says(framed(accept_of(2)));
+    pass(10);   /* accepted ... */
+    link_answers();   /* ... then Link's own registration answered, before the call is placed */
+    pass(10);
+    CHECK(P.registers == 3 && !s_placed);
+    muse_says(framed(accept_of(3)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_registers_at_place == 3 && s_placed_at - s_started <= MUSE_CR_REGISTER_WAIT_US);
+}
+
+/* A connection that takes longer than the wait: the call still waits for the answer from its link.register, and a
+ * quiet connection that turns out gone sends one link.register, on the new one. */
+static void slow_connect()
+{
+    s_connect_us = 2 * MUSE_CR_REGISTER_WAIT_US;
+    start_call(1);
+    pass(10);
+    CHECK(P.registers == 1 && !s_placed);   /* waiting, though the connect took longer than the wait */
+    pass(MUSE_CR_REGISTER_WAIT_US / 2000);
+    CHECK(!s_placed);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_reached);
+    end_call();
+    P.link_answers = true;
+    run(1000);
+    P.link_answers = false;
+    s_connect_us = 0;
+    s_probe_replaces = true;
+    int conn = s_conn_serial;
+    start_call(2);
+    pass(10);
+    pass(10);
+    CHECK(s_conn_serial == conn + 1 && count(control(), "\"method\":\"link.register\"") == 1 && P.registers == 2);
+}
+
+/* Muse can't be reached: the call is placed without registering, and placing it doesn't try to connect again. */
+static void unreachable()
+{
+    s_connect_fails = 2;
+    start_call(1);
+    pass(10);
+    CHECK(s_placed && !s_reached && s_attempts == 1 && !P.registers);
+}
+
+/* The link.register's send fails part way: the connection is dropped and the call registers on the next one;
+ * when the next pass comes after the wait, the connection is still dropped before the call is placed. */
+static void register_send_fails(bool late)
+{
+    s_fail_flush = 2;   /* (the control stream's open, then the link.register) */
+    start_call(1);
+    pass(10);
+    CHECK(P.registers == 1 && !s_placed && s_conn_serial == 1);
+    pass(late ? 2 * MUSE_CR_REGISTER_WAIT_US / 1000 : 10);
+    CHECK(s_drops == 1);
+    if (late) {
+        CHECK(s_placed && s_drops_at_place == 1 && P.registers == 1 && s_reached);
+        return;
+    }
+    CHECK(!s_placed && s_conn_serial == 2 && count(control(), "\"method\":\"link.register\"") == 1);
+    muse_says(framed(accept_of(2)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_placed_at - s_started <= MUSE_CR_REGISTER_WAIT_US);
+}
+
+/* A later result whose send is refused part way (the connection still fine): the stream is no use, so a command
+ * that comes on it before it closes is never run, and the result goes nowhere else. */
+static void broken_stream()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+    Stream *c = control();
+    P.later.push_back("{\"method\":\"link.result\",\"id\":\"l1\",\"ok\":true,\"payload\":{\"text\":\"" +
+                      std::string(12000, 'l') + "\"}}");
+    s_refuse_chunk = 2;
+    pass(10);   /* (cr_poll() sends it: the second chunk refused) */
+    CHECK(P.later.empty() && !P.forwarded && !s_drops);
+    muse_says(framed("{\"type\":\"req\",\"id\":\"i1\",\"method\":\"link.invoke\",\"command\":\"test.echo\"}"));
+    pass(10);
+    CHECK(!P.invokes && c->reset && !control_slot() && !s_drops && s_connected);
+    lines_whole();
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
         hooks, slot_reuse, [] { late_accept(false); }, [] { late_accept(true); }, error_null, reconnect,
-        back_to_back, duplicates, refused_stream, partial_send,
+        back_to_back, duplicates, refused_stream, partial_send, handback_before_placing, slow_connect, unreachable,
+        [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;
