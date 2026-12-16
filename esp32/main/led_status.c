@@ -1803,10 +1803,11 @@ bool led_status_display_round(void) {
 #endif
 }
 
-void led_status_draw_done(void) {
+bool led_status_draw_done(void) {
 #if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_HOMEHUB_DISPLAY_COMMANDS
     muse_ui_image_done();
 #endif
+    return true;
 }
 
 #if CONFIG_HOMEHUB_DISPLAY

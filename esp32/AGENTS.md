@@ -1524,10 +1524,22 @@ its constants.
   `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
-  verified (`owner_wipe_retire()`); until then the next boot does the
-  cleanup again, every bond included, before Wi-Fi, BLE or SAFE mode let
-  anyone use the gadget. A failed setup erases the mark with
-  its rollback: the owner who keeps the gadget keeps all of it. The session that committed is used up (`s_consumed_session`):
+  verified (`commit_setup()`), and `auth_ok` waits for it and for the
+  clips' `mg_q_forget`: a commit whose cleanup doesn't finish answers
+  `error_storage` and unpairs, the last owner's things going as at any
+  unpair (the old setup is gone by then; the marks carry what's left of its
+  cleanup to the next boot; an unpair that can't be stored is queued with
+  the setup marker erased). A power cut before the cleanup
+  leaves the mark, and the next boot does the cleanup again, every bond
+  included, before Wi-Fi, BLE or SAFE mode let anyone use the gadget. A
+  failed setup's rollback, at once or at boot, erases both marks before it
+  closes the journal (`config_reprovision_rollback()`; one it can't erase
+  leaves the journal open): the owner who keeps the gadget keeps all of it.
+  A token update's journal says it is one (`rp_token`), so its rollback, at
+  once or at boot, leaves the marks an earlier owner change still owes. A
+  first setup's `auth_ok` waits for both marks too, unpairing the same way; a
+  setup that ends unpaired ends the last setup's VM session and token proof
+  at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up
@@ -3284,7 +3296,9 @@ For app authoring and the guide to send Muse, see
   `components/muse_restart/muse_crashrec.c`'s, after the crash record). Anything added to the report
   must stay within that document's "What it must never carry". It needs the
   stock panic handler, so it is unavailable with
-  `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
+  `CONFIG_ESP_PANIC_HANDLER_IRAM`. An enclosing project can name its own
+  implementation of `main/error_report.h` in `PRODUCT_ERROR_REPORT_COMPONENT`
+  (`docs/product-integration.md`). A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
 - The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
   take their lines from one ESP log hook, `components/log_tee`: it formats

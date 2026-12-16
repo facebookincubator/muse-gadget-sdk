@@ -333,10 +333,45 @@ test("a hatch token is never shown, only whether one is set", () => {
     assert.ok(!JSON.stringify(nested).includes(secret), JSON.stringify(token));
     assert.deepEqual(nested, [["Has a Muse credential", "Yes"]]);
   }
+  // A key spelled with the path's dots is that path too.
+  for (const status of [{ device: { "hatch.token": secret } }, { "device.hatch.token": secret }]) {
+    const dotted = statusRows(status);
+    assert.deepEqual(dotted, [["Has a Muse credential", "Yes"]], JSON.stringify(dotted));
+  }
   for (const [token, expected] of [[true, "Yes"], [false, "No"], ["", "No"], [null, "No"], [{}, "No"], [[], "No"]]) {
     const loopRows = statusRows({ device: { hatch: { token } } });
     assert.equal(Object.fromEntries(loopRows)["Has a Muse credential"], expected, JSON.stringify(token));
   }
+});
+
+test("any key named for a secret, at any depth, shows only whether one is set", () => {
+  const secret = "s3cr3t-" + "x".repeat(24);
+  const rows = statusRows({
+    board: "Gadget",
+    sdk_token: secret,
+    device: {
+      wifi: { ssid: "HomeNet", password: secret },
+      extras: [{ name: "a", api_key: secret }, { name: "b", client_secret: { value: secret } }],
+      device_key: secret,
+      token_type: "device", key: "volume", key_id: "k1",
+      access_token: "",
+    },
+  });
+  assert.ok(!JSON.stringify(rows).includes(secret), JSON.stringify(rows));
+  const shown = Object.fromEntries(rows);
+  for (const path of ["sdk_token", "device.wifi.password", "device.extras[0].api_key",
+    "device.extras[1].client_secret", "device.device_key"]) {
+    assert.equal(shown[path], "Yes", path);
+  }
+  assert.equal(shown["device.access_token"], "No");
+  // Names that aren't secrets, by the log's rule, stay readable.
+  assert.equal(shown["device.token_type"], "device");
+  assert.equal(shown["device.key"], "volume");
+  assert.equal(shown["device.key_id"], "k1");
+  assert.equal(shown["Wi-Fi network"], "HomeNet");
+  assert.equal(shown["device.extras[0].name"], "a");
+  // A gadget's own "__proto__" key is still a row of its own.
+  assert.deepEqual(statusRows(JSON.parse('{"__proto__": {"token": "t"}}')), [["__proto__.token", "Yes"]]);
 });
 
 test("the card loads every stored value without rounding, and draws device text as text", () => {

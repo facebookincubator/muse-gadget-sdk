@@ -100,6 +100,13 @@ void vm_api_set_sdk_token(const char *sdk_token);
 // Caller must vm_list_free() the array entries when done.
 int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max);
 
+// Ask the API to start a suspended VM (POST /vm/wake), as the Muse app does
+// before it connects. One attempt: the session reconnects either way, and the
+// next connect the edge can't route sends another. Returns 0 (200 also answers
+// for a VM already up), VM_API_ERR_AUTH on 401/403, or VM_API_ERR_FAILED. A
+// refusal says nothing about the device token: only fetch_vms decides that.
+int vm_api_wake_vm(const char *access_token, const char *vm_id);
+
 // Exchange a user/session token for a short-lived device token pair.
 // Returns 0 on success, VM_API_ERR_REVOKED on 401, VM_API_ERR_AUTH on 403, or
 // VM_API_ERR_FAILED.

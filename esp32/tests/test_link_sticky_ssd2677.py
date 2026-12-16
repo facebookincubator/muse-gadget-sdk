@@ -13,7 +13,8 @@
 # limitations under the License.
 
 """The Sticky Link status screen's SSD2677 refreshes, on a fake panel whose
-BUSY starts a moment after a refresh does and whose SPI bus can fail."""
+BUSY starts a moment after a refresh does (or never does) and whose SPI bus
+can fail."""
 
 from pathlib import Path
 import os

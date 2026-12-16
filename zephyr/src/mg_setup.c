@@ -239,11 +239,9 @@ static int forget_crash_before_setup(void)
 	return err;
 }
 
-void mg_setup_owner_resume(void)
+int mg_setup_owner_resume(void)
 {
-	if (mg_setup_store_owner_due()) {
-		(void)forget_owner_owed("owed from before");
-	}
+	return mg_setup_store_owner_due() ? forget_owner_owed("owed from before") : 0;
 }
 
 /* Forget: the clips' mark first, so they go even after a power loss; with
@@ -1226,7 +1224,19 @@ static void handle_provision(const struct mg_json_obj *o)
 	 * and before auth_ok: a sweep owed past auth_ok would take what the new
 	 * owner saves from then on with it. */
 	int owed = again ? forget_owner_owed("set up again") : 0;
+	/* Not done: no auth_ok, and nothing of this setup kept (a failed commit
+	 * leaves nothing behind, protocols/README.md): unpaired as Forget does,
+	 * their settings first (erase_setup()). If they still won't go, the set
+	 * stays with their erase owed, and nothing saves the settings or the
+	 * clock until boot finishes it. */
+	int kept = owed ? erase_setup() : 0;
 
+	if (kept && !mg_setup_store_complete()) {
+		/* The set's own erase failed part-way: what flash still holds, not
+		 * what that erase left in RAM. A set it couldn't delete stays the
+		 * set, its erase owed and writes held. */
+		(void)mg_setup_store_load();
+	}
 	forget_clips("set up again");
 	/* The old tokens, K and device key are gone: no proof made with them
 	 * stands, and no device session opened with them goes on. */
@@ -1235,10 +1245,22 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_vm_session_connection_reset();
 #endif
 	if (owed) {
-		/* No auth_ok, as for a storage failure: the erase stays owed, and
-		 * boot finishes it before anything starts (mg_setup_owner_resume());
-		 * a setup again before then tries it again. */
-		provision_failed("error_storage", gen);
+		bool unpaired = !mg_setup_store_complete();
+
+		LOG_ERR("set up again, but the last owner's settings weren't erased (%d): %s", owed,
+			unpaired ? "unpaired"
+			: mg_setup_store_owner_due() ? "the new setup stays until they are"
+						     : "the store can't be read: held as set up");
+		(void)send_status("error_storage", gen);
+		if (unpaired) {
+			/* As Forget: the session ends with it (a new setup takes a
+			 * new hello and press), and a fast window for that setup. */
+			reset_session();
+			mg_transport_adv_boost();
+		}
+		mg_ble_refresh_advertising();
+		mg_core_link_refresh();
+		disconnect_later(unpaired ? 300 : 500, unpaired ? 0 : gen);
 		return;
 	}
 	/* Durable: only now auth_ok. */

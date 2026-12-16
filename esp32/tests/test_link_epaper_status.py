@@ -125,6 +125,72 @@ int main(void) {
         result = subprocess.run([str(binary)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_an_image_refresh_reports_what_the_panel_did(self):
+        source = (ROOT / "main/epaper_status.c").read_text()
+        start = source.index("static bool draw_done(int gray_levels) {")
+        end = source.index("#if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179", start)
+        harness = self.out / "draw_done.c"
+        harness.write_text("""#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL (-1)
+#define ESP_ERR_INVALID_STATE 0x103
+#define portMAX_DELAY 0
+#define EPD_W 8
+#define EPD_H 8
+#define EPD_FRAME_BYTES 8
+#define FULL_REFRESH_EVERY 5
+#define xSemaphoreTake(lock, wait) ((void)(lock), (void)(wait))
+#define xSemaphoreGive(lock) ((void)(lock))
+#define dither_gray4_planes(a, b, c, w, h, e) ((void)(a), (void)(b), (void)(c), (void)(e))
+#define dither_gray4(a, b, w, h, e) ((void)(a), (void)(b), (void)(e))
+typedef struct {
+    esp_err_t (*update)(const uint8_t *frame, const uint8_t *prev, bool full);
+    esp_err_t (*update_gray4)(const uint8_t *frame);
+    esp_err_t (*update_gray4_planes)(const uint8_t *old_plane, const uint8_t *new_plane);
+    esp_err_t (*update_gray16)(const uint8_t *luma);
+} epd_panel_t;
+static int s_panel_lock, s_lock, s_refreshes, s_fast_refreshes;
+static esp_err_t s_result;
+static bool s_ready = true, s_image_mode, s_image_dirty;
+static uint8_t s_canvas[EPD_W * EPD_H * 2], s_frame[EPD_FRAME_BYTES], s_shown_frame[EPD_FRAME_BYTES];
+static uint8_t s_gray4_old[EPD_FRAME_BYTES], s_gray4_frame[EPD_FRAME_BYTES], *s_shown = s_shown_frame;
+static int16_t s_err[2 * EPD_W];
+static void epd_dither(void) {}
+static esp_err_t update(const uint8_t *frame, const uint8_t *prev, bool full) {
+    (void)frame; (void)prev; (void)full;
+    s_refreshes++;
+    return s_result;
+}
+static const epd_panel_t s_mono = {update, NULL, NULL, NULL}, *s_panel = &s_mono;
+""" + source[start:end] + """
+int main(void) {
+    (void)s_fast_refreshes;
+    /* Nothing staged since the last refresh (an empty image): nothing failed. */
+    assert(led_status_draw_done() && s_refreshes == 0);
+    s_image_mode = true;
+    assert(led_status_draw_done() && s_refreshes == 0);
+    /* A staged image the panel shows, then one it fails to. */
+    s_image_dirty = true;
+    assert(led_status_draw_done() && s_refreshes == 1 && !s_image_dirty);
+    s_image_dirty = true;
+    s_result = ESP_FAIL;
+    assert(!led_status_draw_done() && s_refreshes == 2);
+    return 0;
+}
+""")
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        binary = self.out / "draw_done"
+        compiled = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                   str(harness), "-o", str(binary)], capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_sticky_touch_maps_screen_edges(self):
         board = (ROOT / "components/muse/boards/board_reterminal_sticky.c").read_text()
         start = board.index("static uint16_t sticky_touch_y(")
