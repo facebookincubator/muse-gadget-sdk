@@ -36,9 +36,10 @@ while the service is connected for this pairing, a call (:func:`register`):
   stream or connection that ends first has the service register again at once. A call that ends without either
   (its process was killed) leaves the service's local connection closed, and the service registers again then. Only
   the call that registered last hands the device back: an older call ending meanwhile leaves it with the newer one.
-  When Muse may have given the call's connection the device after it was handed back (it accepted the call's
-  link.register only then, or never answered it), the call asks the service once its stream has closed to register
-  yet again, which it does unless a call registered after this one.
+  When Muse accepts the call's link.register only after it was handed back, the call's connection may hold the device
+  again: the call asks the service at once to register yet again (and closes its stream only once it has); when
+  Muse never answered it, the call asks the same once its stream has closed. The service does unless a call
+  registered after this one.
 * stops at once when Muse removes the device on that stream: nothing more of the call goes, the service runs and
   answers nothing more for that pairing, nothing is handed back, and the pairing is forgotten.
 
@@ -154,10 +155,11 @@ class CallRegistration:
         self._tasks: set[asyncio.Task] = set()
         self._hand_back_task: asyncio.Task | None = None
         self._hand_back_reply: asyncio.Future | None = None
-        self._hand_back_ask = 0           # which ask _hand_back_reply waits for and _reclaim_reply too
+        self._hand_back_ask = 0           # which ask _hand_back_reply waits for
         self._handed_back_holding = False  # close() handed the device back while the stream was open
-        self._accepted_late = False       # Muse accepted the call's link.register after its hand-back started
+        self._reclaim_task: asyncio.Task | None = None   # registering again after a late acceptance or none
         self._reclaim_reply: asyncio.Future | None = None
+        self._reclaim_ask = 0             # which ask _reclaim_reply waits for
 
     # -- Registering ----------------------------------------------------------
 
@@ -220,10 +222,13 @@ class CallRegistration:
                 log.warning("Muse refused the call's link.register; the call goes ahead without it")
             else:
                 self._accepted = True
-                # After the hand-back started, the call's connection may hold the device again: close() has the
-                # service register once more after the stream.
-                self._accepted_late = self._hand_back_task is not None
-                log.info("registered the call's connection with the Muse")
+                if self._hand_back_task is not None:
+                    # Muse took it after the device was handed back: the call's connection may hold it again, so
+                    # the service registers once more now, before the stream closes.
+                    log.info("Muse accepted the call's link.register after the hand-back; the service registers again")
+                    self._start_reclaim()
+                else:
+                    log.info("registered the call's connection with the Muse")
             self._resolve(self._answer, self._accepted)
         elif message.get("method") == "link.invoke":
             if not self._unpaired:
@@ -352,7 +357,7 @@ class CallRegistration:
                     self._resolve(self._claims.get(record.get("id")), record.get("ok") is True)
                 elif record.get("type") == "handed_back" and record.get("ask") == self._hand_back_ask:
                     self._resolve(self._hand_back_reply, record.get("ok") is True)
-                elif record.get("type") == "reclaimed" and record.get("ask") == self._hand_back_ask:
+                elif record.get("type") == "reclaimed" and record.get("ask") == self._reclaim_ask:
                     self._resolve(self._reclaim_reply, record.get("ok") is True)
         except Exception as exc:
             if not self._closed:
@@ -400,14 +405,19 @@ class CallRegistration:
         else:
             log.warning("the device's service didn't register again after the call")
 
+    def _start_reclaim(self) -> asyncio.Task:
+        if self._reclaim_task is None:
+            self._reclaim_task = asyncio.ensure_future(self._reclaim())
+        return self._reclaim_task
+
     async def _reclaim(self) -> None:
-        """Once the stream has closed, have the service register again: Muse may have given the call's connection
-        the device after it was handed back (the service doesn't if a call registered after this one)."""
+        """Have the service register again: Muse may have given the call's connection the device after it was handed
+        back (the service doesn't if a call registered after this one)."""
         if not self._channel_open:
             return
         self._reclaim_reply = asyncio.get_running_loop().create_future()
-        self._hand_back_ask += 1
-        self._write({"type": "reclaim", "ask": self._hand_back_ask})
+        self._reclaim_ask += 1
+        self._write({"type": "reclaim", "ask": self._reclaim_ask})
         await asyncio.wait({self._reclaim_reply}, timeout=HAND_BACK_TRIES * HAND_BACK_RETRY_S + CLOSE_S)
         if not (self._reclaim_reply.done() and self._reclaim_reply.result()):
             log.warning("the device's service didn't register again after the call's late registration")
@@ -430,12 +440,14 @@ class CallRegistration:
                 await self._hand_back_task
         finally:
             self._closed = True
+            if self._reclaim_task is not None:   # a late acceptance: the service registers again before the close
+                await asyncio.wait({self._reclaim_task}, timeout=HAND_BACK_TRIES * HAND_BACK_RETRY_S + CLOSE_S)
             await self._close_stream()
-            # Muse took the call's link.register only after the hand-back, or never said: the stream has closed now,
-            # so a registration from the service goes after anything Muse took on it.
-            if self._register_sent and not self._unpaired and self._accepted is not False and (
-                    self._accepted_late or (self._accepted is None and self._handed_back_holding)):
-                await self._reclaim()
+            # Muse never answered the call's link.register: it may still take it before the stream's close, so the
+            # service registers again after it.
+            if (self._register_sent and not self._unpaired and self._accepted is None and self._handed_back_holding
+                    and self._reclaim_task is None):
+                await self._start_reclaim()
             # Answers already on their way finish and report it, so the service sends none twice; the rest are the
             # service's once the channel closes.
             if self._answering:

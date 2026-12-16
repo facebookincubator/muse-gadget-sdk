@@ -303,11 +303,12 @@ def test_a_call_goes_ahead_when_its_registration_is_refused_or_unanswered(paired
         service.stop()
 
 
-def test_a_late_acceptance_after_the_hand_back_has_the_service_register_again(paired, monkeypatch):
+def test_a_late_acceptance_after_the_hand_back_has_the_service_register_again_before_the_close(paired, monkeypatch):
     # Muse answers the call's link.register only once the call has handed the device back (in its linger): the
-    # call's connection holds it again, so once the call's stream has closed the service registers once more.
+    # call's connection holds it again, so the service registers once more, before the call's stream closes (the
+    # device is never left unregistered).
     service = ServiceThread(paired.socket)
-    accepted = []
+    accepted, closed = [], []
 
     async def script(call):
         control, register = await call.take_control()
@@ -318,11 +319,35 @@ def test_a_late_acceptance_after_the_hand_back_has_the_service_register_again(pa
         await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
         accepted.append(time.monotonic())
         assert (await call.frame(control)).kind == "reset"
+        closed.append(time.monotonic())
 
     try:
         assert run_call(paired, monkeypatch, service, script) == 0
         again, _ = service.next_main(3, method="link.register")
-        assert again > accepted[0]
+        assert accepted[0] < again < closed[0]
+    finally:
+        service.stop()
+
+
+def test_a_call_whose_link_register_muse_never_answered_has_the_service_register_after_the_close(
+        paired, monkeypatch):
+    # Muse may still take an unanswered link.register before the stream's close: the service registers again after
+    # it, as well as at the hand-back.
+    service = ServiceThread(paired.socket)
+    closed = []
+
+    async def script(call):
+        control, register = await call.take_control()
+        media = await call.admit()   # placed unanswered, and never answered
+        await call.hang_up(media)
+        assert (await call.frame(control)).kind == "reset"
+        closed.append(time.monotonic())
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        handed_back, _ = service.next_main(3, method="link.register")
+        again, _ = service.next_main(3, method="link.register")
+        assert handed_back < closed[0] < again
     finally:
         service.stop()
 
