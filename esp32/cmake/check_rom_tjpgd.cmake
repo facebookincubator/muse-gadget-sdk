@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 # cmake -DNM=<nm> -DELF=<image.elf> -P check_rom_tjpgd.cmake: fails unless the image's jd_prepare and jd_decomp are
 # the ROM's (absolute symbols from its linker script) or absent (rom_tjpgd.cmake says why).
 execute_process(COMMAND "${NM}" "${ELF}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)

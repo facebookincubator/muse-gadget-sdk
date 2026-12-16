@@ -228,9 +228,10 @@ copy (`CONFIG_LV_USE_TJPGD`) stays off: its global `jd_prepare`/`jd_decomp`
 take another `JDEC` layout than the ROM's that the face, `display.draw_url`
 and the Watcher's camera decode with (`rom/tjpgd.h`), and on the ESP32, S3
 and C3 they replace the ROM's for every caller. `cmake/rom_tjpgd.cmake`
-refuses it beside any `rom/tjpgd.h` caller and checks each linked image
-where the ROM linker script only `PROVIDE`s the decoder (ESP32, S3, C3),
-from `main`'s CMake, so products are checked too. `muse_apps_tjpgd.c`
+refuses it beside any `rom/tjpgd.h` caller and checks each linked image on
+a chip with the ROM decoder (it catches another copy where the ROM linker
+script only `PROVIDE`s the decoder: ESP32, S3, C3), from `main`'s CMake, so
+products are checked too. `muse_apps_tjpgd.c`
 compiles LVGL's `tjpgd.c` outside `lvgl__lvgl` (an `#include`, which
 `cmake/lvgl_component.cmake` doesn't see): a fix the build applies to LVGL's
 TJpgDec must cover this copy too. Decoded images and canvases share a

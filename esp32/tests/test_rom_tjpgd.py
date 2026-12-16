@@ -349,8 +349,11 @@ class AppsJpeg(unittest.TestCase):
             r = subprocess.run([*cc, "-std=c11", "-c", f"-I{d}", f"-I{APPS}", str(APPS / "muse_apps_tjpgd.c"),
                                 "-o", str(obj)], text=True, capture_output=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            nm = subprocess.run(["nm", "-g", "--defined-only", str(obj)], text=True, capture_output=True).stdout
-        names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
+            nm = subprocess.run(["nm", "-g", str(obj)], text=True, capture_output=True)
+            self.assertEqual(nm.returncode, 0, nm.stderr)
+        # Defined globals only (not U); Mach-O names carry a leading underscore.
+        names = {line.split()[-1].removeprefix("_") if sys.platform == "darwin" else line.split()[-1]
+                 for line in nm.stdout.splitlines() if len(line.split()) == 3 and line.split()[1] != "U"}
         self.assertIn("muse_apps_jd_prepare", names)
         self.assertIn("muse_apps_jd_decomp", names)
         self.assertEqual({n for n in names if n.startswith("jd_")}, set())
