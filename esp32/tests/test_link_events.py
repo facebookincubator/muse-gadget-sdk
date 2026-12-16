@@ -37,10 +37,14 @@ class LinkEventsHarnessTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmpdir = Path(tmp.name)
-        self.binary = self.tmpdir / "link_events_harness"
+        self.cc = cc
+        self.binary = self.compile("link_events_harness")
+
+    def compile(self, name: str, *defines: str) -> Path:
+        binary = self.tmpdir / name
         compiled = subprocess.run(
             [
-                *cc, "-std=c11", "-D_GNU_SOURCE",
+                *self.cc, "-std=c11", "-D_GNU_SOURCE", *defines,
                 "-DLINK_FAKE_CUSTOM_HEAP_CAPS=1", "-DLINK_FAKE_CUSTOM_TIMER=1",
                 "-Wall", "-Wextra", "-Werror", "-g",
                 *sanitizer_flags(),
@@ -50,16 +54,17 @@ class LinkEventsHarnessTest(unittest.TestCase):
                 str(ROOT / "tests" / "link_events_harness.c"),
                 str(ROOT / "main" / "link_events.c"),
                 str(ROOT / "tests" / "link_fakes" / "cJSON.c"),
-                "-o", str(self.binary),
+                "-o", str(binary),
             ],
             text=True, capture_output=True,
         )
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        return binary
 
-    def run_harness(self, *args: str) -> None:
+    def run_harness(self, *args: str, binary: Path | None = None) -> None:
         env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:abort_on_error=1",
                "UBSAN_OPTIONS": "halt_on_error=1"}
-        ran = subprocess.run([str(self.binary), *args], text=True, capture_output=True,
+        ran = subprocess.run([str(binary or self.binary), *args], text=True, capture_output=True,
                              env=env)
         self.assertEqual(ran.returncode, 0, f"{args}: " + ran.stdout + ran.stderr)
 
@@ -84,6 +89,29 @@ class LinkEventsHarnessTest(unittest.TestCase):
                 nvs = str(self.tmpdir / f"cut{writes}.txt")
                 self.run_harness("cut", nvs, str(writes))
                 self.run_harness("cut_reload", nvs, str(writes))
+
+    def test_a_retry_after_a_failed_save_keeps_the_order(self) -> None:
+        # The first save fails at its third slot write; the retry, two events later, is cut after 0..16 writes.
+        for writes in (0, 1, 2, 13, 16):
+            with self.subTest(writes=writes):
+                nvs = str(self.tmpdir / f"retry{writes}.txt")
+                self.run_harness("retry", nvs, str(writes))
+                self.run_harness("retry_reload", nvs, str(writes))
+
+    def test_a_store_that_cant_be_read_is_left_alone(self) -> None:
+        for mode in ("restore_no_memory", "restore_open_fails"):
+            with self.subTest(mode=mode):
+                nvs = str(self.tmpdir / f"{mode}.txt")
+                self.run_harness("boot1", nvs)
+                self.run_harness(mode, nvs)
+
+    def test_a_restart_after_the_session_came_back_saves_nothing(self) -> None:
+        self.run_harness("shutdown_after_reconnect")
+
+    def test_the_wg1200_saves_to_its_own_partition(self) -> None:
+        # Its NVS is muse_nvs, beside WeatherXM's; the stock partition is unmounted after startup.
+        wg1200 = self.compile("link_events_harness_wg1200", "-DCONFIG_MUSE_BOARD_WXM_WG1200=1")
+        self.run_harness("boot1", str(self.tmpdir / "wg1200.txt"), binary=wg1200)
 
     def test_an_outage_between_ticks_restarts_the_day_online(self) -> None:
         self.run_harness("blip")

@@ -63,6 +63,13 @@ static SemaphoreHandle_t s_lock = NULL;
 // is guarded by s_store_lock, taken before s_lock when both are held.
 #define STORE_NAMESPACE "link_events"
 #define STORE_VERSION 1
+// The partition nvs_open() reaches, whose room the saves check: on the WG1200
+// its own beside WeatherXM's (wxm_boot_mgr.c sends every nvs_open there).
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+#define STORE_PARTITION "muse_nvs"
+#else
+#define STORE_PARTITION NULL
+#endif
 // NVS keeps one page free for itself. Leave another for credentials, which
 // must never fail to save because of diagnostics.
 #define STORE_SPARE_ENTRIES 126
@@ -90,6 +97,7 @@ static bool s_restored = false;
 static bool s_store_enabled = false;  // restored: until then nothing is saved
 static bool s_store_has_data = false;  // the namespace may hold something
 static bool s_erase_owed = false;      // a forget whose erase failed: nothing is saved until it's done
+static bool s_erase_failing = false;   // reported once: each tick tries again, quietly
 static uint32_t s_saved_seq = 0;       // events before this one are in NVS
 static uint32_t s_save_from_seq = 0;   // events before this one are never saved (the last owner's)
 static uint8_t s_store_next = 0;       // the slot to write next
@@ -183,25 +191,36 @@ static bool stored_event_load(const stored_event_t *rec, size_t len, link_event_
 }
 
 // Reads the saved events into `saved` (room for LINK_EVENTS_PERSIST_MAX),
-// oldest first by sequence number, and returns how many were readable. *next
-// is the slot after the newest, and *next_seq the number after its. Sets
-// *found when the namespace exists at all.
-static size_t load_saved(link_event_t *saved, uint8_t *next, uint32_t *next_seq, bool *found) {
+// oldest first by sequence number, into *n. *next is the slot after the
+// newest, and *next_seq the number after its. Sets *found when the namespace
+// exists at all. False: the store couldn't be read (no memory to read it
+// into, or an open or a slot read that failed), so where the next save goes
+// isn't known.
+static bool load_saved(link_event_t *saved, uint8_t *next, uint32_t *next_seq, bool *found, size_t *n_out) {
     *next = 0;
     *next_seq = 0;
     *found = false;
+    *n_out = 0;
     nvs_handle_t h;
-    if (nvs_open(STORE_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return 0;
+    esp_err_t err = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written
+    if (err != ESP_OK || !saved) {
+        if (err == ESP_OK) nvs_close(h);
+        return false;
+    }
     *found = true;
     uint32_t seqs[LINK_EVENTS_PERSIST_MAX];
     size_t n = 0;
-    for (unsigned slot = 0; saved && slot < LINK_EVENTS_PERSIST_MAX; slot++) {
+    bool readable = true;
+    for (unsigned slot = 0; slot < LINK_EVENTS_PERSIST_MAX; slot++) {
         char key[4];
         slot_key(key, slot);
         stored_event_t rec;
         size_t len = sizeof(rec);
         link_event_t ev;
-        if (nvs_get_blob(h, key, &rec, &len) != ESP_OK || !stored_event_load(&rec, len, &ev)) {
+        err = nvs_get_blob(h, key, &rec, &len);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) readable = false;
+        if (err != ESP_OK || !stored_event_load(&rec, len, &ev)) {
             continue;
         }
         if (!n || rec.seq >= *next_seq) {
@@ -218,7 +237,8 @@ static size_t load_saved(link_event_t *saved, uint8_t *next, uint32_t *next_seq,
         saved[i] = ev;
     }
     nvs_close(h);
-    return n;
+    *n_out = n;
+    return readable;
 }
 
 static void save_on_shutdown(void);
@@ -231,7 +251,8 @@ void link_events_restore(void) {
     uint8_t next;
     uint32_t next_seq;
     bool found;
-    size_t n_saved = load_saved(saved, &next, &next_seq, &found);
+    size_t n_saved;
+    bool readable = load_saved(saved, &next, &next_seq, &found, &n_saved);
 
     // A new ring: the saved events, then this boot's so far.
     link_event_t *ring = n_saved ? heap_caps_malloc(LINK_EVENTS_CAPACITY * sizeof(link_event_t),
@@ -264,15 +285,20 @@ void link_events_restore(void) {
     s_saved_seq = saved_seq;
     s_store_next = next;
     s_store_seq = next_seq;
-    s_store_has_data = found;
-    s_store_enabled = true;
+    s_store_has_data = found || !readable;
+    // A store it couldn't read gets nothing written this boot: a save would
+    // take the first slot and number, ahead of older events still there.
+    s_store_enabled = readable;
     xSemaphoreGive(s_store_lock);
+    if (!readable) {
+        ESP_LOGW(TAG, "the saved connectivity history couldn't be read: nothing is saved this boot");
+    }
 
     if (esp_register_shutdown_handler(save_on_shutdown) != ESP_OK) {
         ESP_LOGW(TAG, "no restart hook: a restart while offline loses up to a minute of events");
     }
     nvs_stats_t stats;
-    if (found && nvs_get_stats(NULL, &stats) == ESP_OK) {
+    if (found && nvs_get_stats(STORE_PARTITION, &stats) == ESP_OK) {
         ESP_LOGI(TAG, "restored %u events saved by an earlier boot (nvs %u/%u entries used)",
                  (unsigned)keep, (unsigned)stats.used_entries, (unsigned)stats.total_entries);
     }
@@ -293,9 +319,11 @@ static bool copy_event(uint32_t seq, link_event_t *out) {
 
 // Writes the unsaved events, newest LINK_EVENTS_PERSIST_MAX only, each in
 // the slot after the last one written and numbered one more. A power cut
-// partway leaves the slots written so far, still in order. On any failure it
-// leaves s_saved_seq alone, so the next save rewrites the same slots with the
-// same numbers. Caller holds s_store_lock.
+// partway leaves the slots written so far, still in order. NVS writes each
+// slot as it goes (its commit undoes nothing), so a failure counts the events
+// written before it as saved and moves past the slot it failed on: the next
+// save goes on from there, and never writes a number behind one already in a
+// slot. Caller holds s_store_lock.
 static void save_pending_locked(void) {
     if (!s_store_enabled || s_erase_owed) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -307,7 +335,7 @@ static void save_pending_locked(void) {
 
     nvs_stats_t stats;
     size_t needed = (size_t)(end - first) * STORE_ENTRIES_PER_EVENT;
-    if (nvs_get_stats(NULL, &stats) != ESP_OK
+    if (nvs_get_stats(STORE_PARTITION, &stats) != ESP_OK
         || stats.available_entries < STORE_SPARE_ENTRIES + needed) {
         return;
     }
@@ -320,6 +348,7 @@ static void save_pending_locked(void) {
     s_store_has_data = true;
     uint8_t next = s_store_next;
     uint32_t store_seq = s_store_seq;
+    uint32_t saved_through = first;   // the events before this one are written
     esp_err_t err = ESP_OK;
     for (uint32_t seq = first; err == ESP_OK && seq < end; seq++) {
         link_event_t ev;
@@ -344,14 +373,13 @@ static void save_pending_locked(void) {
         slot_key(key, next);
         err = nvs_set_blob(h, key, &rec, offsetof(stored_event_t, detail) + detail_len + 1);
         next = (uint8_t)((next + 1) % LINK_EVENTS_PERSIST_MAX);
+        if (err == ESP_OK) saved_through = seq + 1;
     }
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
-    if (err == ESP_OK) {
-        s_saved_seq = end;
-        s_store_next = next;
-        s_store_seq = store_seq;
-    }
+    s_store_next = next;
+    s_store_seq = store_seq;
+    s_saved_seq = err == ESP_OK ? end : saved_through;
 }
 
 // Erases the namespace, verified by its commit, and says so when it can't. One
@@ -372,9 +400,14 @@ static bool erase_namespace_locked(void) {
         }
     }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "the saved connectivity history wasn't erased (%s)", esp_err_to_name(err));
+        if (!s_erase_failing) {
+            ESP_LOGE(TAG, "the saved connectivity history wasn't erased (%s)", esp_err_to_name(err));
+        }
+        s_erase_failing = true;
         return false;
     }
+    if (s_erase_failing) ESP_LOGI(TAG, "the saved connectivity history is erased");
+    s_erase_failing = false;
     s_store_has_data = false;
     s_store_next = 0;
     return true;
@@ -426,7 +459,14 @@ static void save_on_shutdown(void) {
         return;
     }
     if (xSemaphoreTake(s_store_lock, pdMS_TO_TICKS(STORE_SHUTDOWN_WAIT_MS)) != pdTRUE) return;
-    if (s_offline_saving) save_pending_locked();
+    // A session that came up (or went down) since the last tick: whether the
+    // Link is still offline isn't known, so this restart saves nothing.
+    bool changed = true;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(STORE_SHUTDOWN_WAIT_MS)) == pdTRUE) {
+        changed = s_session_change_us > s_state_since_us;
+        xSemaphoreGive(s_lock);
+    }
+    if (s_offline_saving && !changed) save_pending_locked();
     xSemaphoreGive(s_store_lock);
 }
 

@@ -122,6 +122,7 @@ static size_t g_nvs_other_used = 120;  // credentials and the like
 static int g_nvs_commits;
 static int g_nvs_rw_opens;
 static bool g_nvs_erase_fails, g_nvs_commit_fails;
+static bool g_nvs_open_fails;  // a read-only open that fails (not "not found")
 // A power cut after this many more writes: later ones never reach flash
 // (-1: none).
 static int g_nvs_writes_left = -1;
@@ -151,6 +152,7 @@ static esp_err_t nvs_put(const char *key, const void *value, size_t len) {
 
 esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t mode, nvs_handle_t *out) {
     CHECK(strcmp(namespace_name, "link_events") == 0, "namespace %s", namespace_name);
+    if (mode == NVS_READONLY && g_nvs_open_fails) return ESP_FAIL;
     if (mode == NVS_READONLY && g_nvs_count == 0) return ESP_ERR_NVS_NOT_FOUND;
     if (mode == NVS_READWRITE) g_nvs_rw_opens++;
     *out = 7;
@@ -197,8 +199,17 @@ esp_err_t nvs_erase_all(nvs_handle_t h) {
     g_nvs_count = 0;
     return ESP_OK;
 }
+#ifndef ESP_ERR_NVS_NOT_INITIALIZED
+#define ESP_ERR_NVS_NOT_INITIALIZED 0x1101
+#endif
 esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats) {
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    // Its stock partition is unmounted after startup; every nvs_open() goes to muse_nvs (wxm_boot_mgr.c).
+    if (!part_name) return ESP_ERR_NVS_NOT_INITIALIZED;
+    CHECK(strcmp(part_name, "muse_nvs") == 0, "stats for %s", part_name);
+#else
     CHECK(part_name == NULL, "expected the default partition");
+#endif
     size_t used = g_nvs_other_used + g_nvs_count * 5;
     stats->used_entries = used;
     stats->total_entries = NVS_TOTAL_ENTRIES;
@@ -746,6 +757,93 @@ static void run_forget_failures(void) {
     g_nvs_commit_fails = false;
 }
 
+// The first offline save fails at its third slot write; two more events come,
+// then the retry is cut after `writes` slot writes.
+static void run_retry(const char *path, int writes) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    for (int i = 0; i < 16; i++) {
+        g_now_us = (i + 1) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    g_nvs_writes_left = 2;
+    tick_at(300 * SEC, false);
+    check_slot("e00", "n=0");
+    check_slot("e01", "n=1");
+    CHECK(!slot_detail("e02"), "the failed write reached flash");
+    g_nvs_writes_left = -1;
+    for (int i = 16; i < 18; i++) {
+        g_now_us = (i + 300) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
+    }
+    g_nvs_writes_left = writes;
+    tick_at(360 * SEC, false);
+    nvs_save(path);
+}
+
+// Whatever the failure and the cut left reads back oldest first, no event
+// twice.
+static void run_retry_reload(const char *path, int writes) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    cJSON *root = events_json();
+    cJSON *events = cJSON_GetObjectItem(root, "events");
+    CHECK(count(events) >= 2, "after a retry cut at %d: %d events", writes, count(events));
+    int last = -1;
+    for (int i = 0; i < count(events); i++) {
+        const char *n = strstr(at(events, i), "n=");
+        CHECK(n, "after a retry cut at %d, event %d: %s", writes, i, at(events, i));
+        int value = atoi(n + 2);
+        CHECK(value > last, "after a retry cut at %d, event %d (n=%d) comes after n=%d", writes, i, value, last);
+        last = value;
+    }
+    cJSON_Delete(root);
+}
+
+// A boot whose restore couldn't read the store (no memory to read it into, or
+// an open that failed) writes nothing over it, offline or at a restart.
+static void run_restore_unreadable(const char *path, bool no_memory) {
+    nvs_load(path);
+    CHECK(g_nvs_count > 0, "nothing saved to keep");
+    nvs_item_t before[NVS_MAX_KEYS];
+    size_t before_count = g_nvs_count;
+    memcpy(before, g_nvs, sizeof(before));
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    if (no_memory) g_fail_psram = true;
+    else g_nvs_open_fails = true;
+    link_events_restore();
+    g_fail_psram = false;
+    g_nvs_open_fails = false;
+    tick_at(1 * SEC, false);
+    g_now_us = 100 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "esp-idf reason=201 rssi=-80");
+    tick_at(400 * SEC, false);
+    tick_at(500 * SEC, false);
+    if (g_shutdown) g_shutdown();
+    CHECK(g_nvs_count == before_count && memcmp(before, g_nvs, sizeof(before)) == 0,
+          "wrote over a store it couldn't read (%s)", no_memory ? "no memory" : "open failed");
+}
+
+// A restart right after the session came back saves nothing: the Link may be
+// online again.
+static void run_shutdown_after_reconnect(void) {
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    g_now_us = 410 * SEC;
+    link_events_record(LINK_EVENT_SESSION_UP, "established");
+    g_now_us = 470 * SEC;
+    g_shutdown();
+    CHECK(!slot_detail("e01"), "saved at a restart after the session came back");
+}
+
 // Without PSRAM nothing is saved, but an earlier boot's copy is erased.
 static void run_forget_no_psram(const char *path) {
     nvs_load(path);
@@ -770,10 +868,15 @@ int main(int argc, char **argv) {
         if (strcmp(mode, "blip") == 0) run_blip();
         else if (strcmp(mode, "ram_only") == 0) run_ram_only();
         else if (strcmp(mode, "forget_failures") == 0) run_forget_failures();
+        else if (strcmp(mode, "shutdown_after_reconnect") == 0) run_shutdown_after_reconnect();
         else if (!path) CHECK(false, "%s needs an NVS file", mode);
         else if (strcmp(mode, "forget_no_psram") == 0) run_forget_no_psram(path);
         else if (strcmp(mode, "cut") == 0) run_cut(path, writes);
         else if (strcmp(mode, "cut_reload") == 0) run_cut_reload(path, writes);
+        else if (strcmp(mode, "retry") == 0) run_retry(path, writes);
+        else if (strcmp(mode, "retry_reload") == 0) run_retry_reload(path, writes);
+        else if (strcmp(mode, "restore_no_memory") == 0) run_restore_unreadable(path, true);
+        else if (strcmp(mode, "restore_open_fails") == 0) run_restore_unreadable(path, false);
         else if (strcmp(mode, "boot1") == 0) run_boot1(path);
         else if (strcmp(mode, "boot2") == 0) run_boot2(path);
         else if (strcmp(mode, "boot3") == 0) run_boot3(path);

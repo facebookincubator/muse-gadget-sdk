@@ -1368,7 +1368,10 @@ static bool owner_change_forget(const char *why, bool keep_phone, bool owned) {
     bool wiped = owned ? owner_data_forget(why, false)
                        : owner_data_forget_unowned(why) && owner_data_forget_late(false);
     bool bonds = forget_owner_live(keep_phone);
-    if (!bonds) ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds weren't erased", why);
+    if (!bonds) {
+        ESP_LOGE(TAG, "owner change not clean (%s): the earlier phones' bonds or the saved connectivity history "
+                      "weren't erased", why);
+    }
     if (!wiped) ESP_LOGE(TAG, "owner change not clean (%s): the owner data wipe wasn't recorded", why);
     return bonds && wiped;
 }
@@ -3260,7 +3263,9 @@ static void on_provision(const char *ssid, const char *password,
             setup_fail_for_session("storage", "error_storage", "", session_generation);
             goto done;
         }
-        if (!forget_owner_live(true)) ESP_LOGE(TAG, "the last owner's bonded phones weren't erased");
+        if (!forget_owner_live(true)) {
+            ESP_LOGE(TAG, "the last owner's bonded phones or saved connectivity history weren't erased");
+        }
     }
     // What this setup stores from here is staged until its commit: boot drops it, never taking saved tokens and
     // Wi-Fi without the marker for a pair from older firmware (setup_boot.h). What was set by hand on the unset gadget
@@ -3671,7 +3676,9 @@ static bool forget_owner_unpaired(const char *why) {
         return false;
     }
     if (!passcode_forget(why)) ESP_LOGE(TAG, "%s: the last owner's passcode or face wasn't erased", why);
-    if (!forget_owner_live(false)) ESP_LOGE(TAG, "%s: the last owner's bonded phones weren't erased", why);
+    if (!forget_owner_live(false)) {
+        ESP_LOGE(TAG, "%s: the last owner's bonded phones or saved connectivity history weren't erased", why);
+    }
     return true;
 }
 
@@ -3754,14 +3761,14 @@ static void boot_finish_late(bool setup_complete) {
     // A marker that can't be read counts as set up: a still-paired owner keeps their lock.
     if (setup_complete || config_setup_complete_or_unreadable() || !owner_data_late_owed()) return;
     ESP_LOGW(TAG, "an owner change's last part was cut short: finishing it");
+    // The connectivity history this boot restored first, out of RAM as well as NVS, whatever the sweep below does.
+    (void)link_events_forget_owner();
     // What a component wrote back between its forget and the cut goes too, as its restart would have taken it; not
     // all erased, the late part stays owed for the next boot to try both again.
     if (!owner_data_sweep_early()) {
         ESP_LOGE(TAG, "what was written back after the last owner's forget wasn't all erased: the next boot tries again");
         return;
     }
-    // The connectivity history among it, which this boot restored before the sweep: out of RAM too.
-    (void)link_events_forget_owner();
     if (!passcode_forget("an owner change cut short")) {
         ESP_LOGE(TAG, "the last owner's passcode, face or settings weren't all erased: the next boot tries again");
     }
@@ -4354,7 +4361,7 @@ static cJSON *queue_ws_control(ws_control_action_t action, char *url) {
             // kept), so the device comes back unpaired and ready to be set up, and report the bonds.
             free_ws_control_args(args);
             restart_after_setup_reset();
-            return command_error("storage_error", "failed to clear the bonded phones");
+            return command_error("storage_error", "failed to clear the bonded phones or connectivity history");
         }
     }
 

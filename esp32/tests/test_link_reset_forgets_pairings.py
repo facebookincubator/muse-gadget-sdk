@@ -74,9 +74,10 @@ class ResetsForgetPairings(unittest.TestCase):
         queue = _function_body(self.app, "static cJSON *queue_ws_control(")
         recorded = queue[queue.index("if (config_owner_reset_recorded()) {"):]
         self.assertLess(recorded.index("link_events_forget_owner();"), recorded.index("restart_after_setup_reset();"))
-        # A boot finishing an owner change a power cut stopped: what it restored before the sweep goes from RAM too.
+        # A boot finishing an owner change a power cut stopped: what it restored goes from RAM too, before a sweep
+        # that fails can return early.
         late = _function_body(self.app, "static void boot_finish_late(")
-        self.assertLess(late.index("owner_data_sweep_early()"), late.index("link_events_forget_owner();"))
+        self.assertLess(late.index("link_events_forget_owner();"), late.index("if (!owner_data_sweep_early())"))
         # Nothing else erases it: every path reaches it through forget_owner_live().
         self.assertNotIn("link_events_forget_persisted", self.app)
 
