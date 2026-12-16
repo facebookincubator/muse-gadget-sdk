@@ -306,6 +306,33 @@ class VoiceCallCore(unittest.TestCase):
             'proactive_greeting_enabled': False, 'screen': False})
         self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
+    def test_admission_kind_and_zone(self):
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        base = {'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+                'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False}
+
+        def run(*sets):
+            *oks, record = self.run_mode('admkind', call_id, 'gadget-00a1b2', *sets).splitlines()
+            return [ok == '1' for ok in oks], json.loads(record)
+
+        # Set: the record names the kind and the zone, beside the device id.
+        oks, record = run('room-audio', 'America/Los_Angeles')
+        self.assertEqual((oks, record), ([True], {**base, 'device': 'room-audio', 'timezone': 'America/Los_Angeles'}))
+        self.assertEqual(run('room-audio', '-')[1], {**base, 'device': 'room-audio'})
+        self.assertEqual(run('-', 'Etc/GMT+8')[1], {**base, 'timezone': 'Etc/GMT+8'})
+        # Unset again ("" or NULL): the record is the default one, no kind and no zone.
+        self.assertEqual(run('room-audio', 'UTC', '', '')[1], base)
+        self.assertEqual(run('room-audio', 'UTC', '-', '-')[1], base)
+        # Refused values change nothing: the earlier setting stays.
+        for kind, zone in (('Room-Audio', 'UTC'), ('room audio', 'UTC'), ('a"b', 'UTC'), ('k' * 32, 'UTC'),
+                           ('room-audio', 'Europe/Lon"don'), ('room-audio', 'z' * 64), ('room-audio', 'A\\b')):
+            oks, record = run('room-audio', 'UTC', kind, zone)
+            self.assertEqual((oks, record), ([True, False], {**base, 'device': 'room-audio', 'timezone': 'UTC'}),
+                             (kind, zone))
+        # The longest of each still fits the record.
+        oks, record = run('k' * 31, 'Z' * 63)
+        self.assertEqual((oks, record['device'], record['timezone']), ([True], 'k' * 31, 'Z' * 63))
+
     def test_end_call_body(self):
         wall = 1791527758123
         body = json.loads(self.run_mode('endcall', 'call-1', 'thread-1', wall, 61500))
@@ -319,6 +346,32 @@ class VoiceCallCore(unittest.TestCase):
         self.assertNotIn('thread_id', body)
         self.assertEqual(rfc3339(body['call_ended_at']) - rfc3339(body['call_started_at']),
                          datetime.timedelta(milliseconds=1))
+
+    def test_saved_call_record(self):
+        call_id, thread = '0f0e0d0c-0b0a-4908-8706-050403020100', '00000000-0000-4000-8000-000000000002'
+        rec = self.run_mode('saved', call_id, 1791527700000, thread)
+        self.assertEqual(json.loads(rec), {'call_id': call_id, 'started_ms': 1791527700000, 'thread_id': thread})
+        self.assertEqual(self.run_mode('saved', '', 1, ''), '!toolong\n')
+        got_id, body = self.run_mode('savedend', 1791527761500, data=rec.encode()).splitlines()
+        body = json.loads(body)
+        self.assertEqual((got_id, body['call_id'], body['thread_id']), (call_id, call_id, thread))
+        self.assertEqual(rfc3339(body['call_ended_at']) - rfc3339(body['call_started_at']),
+                         datetime.timedelta(milliseconds=61500))
+        # No thread yet: no field. A clock behind the start still ends after it.
+        _, body = self.run_mode('savedend', 5, data=self.run_mode('saved', 'c"1', 1791527700000, '').encode()).splitlines()
+        body = json.loads(body)
+        self.assertEqual(body['call_id'], 'c"1')
+        self.assertNotIn('thread_id', body)
+        self.assertGreater(rfc3339(body['call_ended_at']), rfc3339(body['call_started_at']))
+        for bad in [b'', b'{}', b'not json', b'{"call_id":"x"}', b'{"call_id":"x","started_ms":-1}',
+                    b'{"call_id":"x","started_ms":1.5}', b'{"call_id":"","started_ms":1}',
+                    b'{"call_id":"x\\u0001","started_ms":1}', b'{"call_id":7,"started_ms":1}',
+                    b'{"call_id":"x","started_ms":1,"thread_id":3}', b'{"call_id":"x","started_ms":1}{',
+                    b'{"call_id":"x","started_ms":9999999999999999999}',
+                    b'{"call_id":"x","started_ms":1000000000000000}']:
+            self.assertEqual(self.run_mode('savedend', 1, data=bad), '!bad \n', bad)
+        got_id, _ = self.run_mode('savedend', 1, data=b'{"call_id":"x","started_ms":999999999999999}').splitlines()
+        self.assertEqual(got_id, 'x')
 
     def test_time_helpers(self):
         rng = random.Random(9)
@@ -353,7 +406,15 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
-             'caption_not_utf8', 'hang_up_while_connecting']
+             'caption_not_utf8', 'hang_up_while_connecting', 'saved_lifecycle', 'quit_open_call', 'quit_unanswered',
+             'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
+             'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
+             'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore', 'hang_up_while_saving',
+             'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
+             'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
+             'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
+             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
+             'register_gate', 'register_hang_up']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -384,9 +445,9 @@ class VoiceCallSession(unittest.TestCase):
         ])
         return out / name
 
-    def run_case(self, name, binary=None):
+    def run_case(self, name, binary=None, env=None):
         result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True,
-                                text=True, env=ENV)
+                                text=True, env={**ENV, **(env or {})})
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -490,6 +551,45 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_newest_reply_takes_over_and_press_cancels(self):
         self.run_case('ptt_playing_while_waiting')
 
+    def test_hands_free_device_barge_in_cancels_and_drops_the_reply(self):
+        self.run_case('device_barge_in')
+
+    def test_device_barge_in_flushes_even_if_the_cancel_cannot_be_sent(self):
+        self.run_case('device_barge_in_send_fails')
+
+    def test_hang_up_while_the_record_is_saved_places_no_call(self):
+        self.run_case('hang_up_while_saving')
+
+    def test_device_barge_in_before_the_reply_speaks_keeps_all_of_it_quiet(self):
+        self.run_case('device_barge_in_before_audio')
+
+    def test_device_barge_in_fence_lifts_only_on_the_callers_own_stop(self):
+        self.run_case('device_barge_in_stale_stop')
+
+    def test_an_earlier_call_keeps_the_record_when_a_later_one_drops_before_it_is_up(self):
+        self.run_case('saved_earlier_kept_when_later_drops')
+
+    def test_quit_is_false_once_an_unconfirmed_end_call_is_given_up(self):
+        self.run_case('quit_after_cleanup_gives_up')
+
+    def test_quit_while_a_start_waits_tells_only_that_starts_end(self):
+        self.run_case('quit_while_a_start_waits')
+
+    def test_device_barge_in_fence_lifts_at_the_callers_turn(self):
+        self.run_case('device_barge_in_turn_then_stop')
+
+    def test_quit_never_waits_past_its_budget(self):
+        self.run_case('quit_budget')
+
+    def test_quit_is_false_when_muse_refuses_the_end_call(self):
+        self.run_case('quit_refused')
+
+    def test_device_barge_in_resyncs_the_downlink(self):
+        self.run_case('device_barge_in_resync')
+
+    def test_device_barge_in_cancels_the_open_response_after_a_late_done(self):
+        self.run_case('device_barge_in_late_done')
+
     def test_ptt_reply_captions_follow_the_gate(self):
         self.run_case('ptt_captions')
 
@@ -567,6 +667,14 @@ class VoiceCallSession(unittest.TestCase):
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
                     'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
 
+    def test_the_call_waits_for_the_devices_registration_on_its_connection(self):
+        ops = self.run_case('register_gate')
+        self.assertEqual([o['op'] for o in ops[:2]], ['register', 'media'])
+        self.assertEqual([o['op'] for o in ops].count('register'), 1)
+
+    def test_a_hang_up_while_registering_places_no_call(self):
+        self.run_case('register_hang_up')
+
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
         call_id = ops[0]['path'].split('=', 1)[1]
@@ -619,6 +727,65 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_refused_end_call_isnt_kept_when_the_connection_drops(self):
         self.run_case('cleanup_4xx_then_lost')
+
+    def test_a_call_is_kept_until_its_end_is_confirmed(self):
+        self.run_case('saved_lifecycle')
+
+    def test_quit_ends_the_open_call(self):
+        ops = self.run_case('quit_open_call')
+        self.check_end_call(ops, ops[0]['path'].split('=', 1)[1])
+        self.run_case('quit_unanswered')
+        self.run_case('quit_idle')
+
+    def test_quit_is_false_while_an_unconfirmed_call_is_kept(self):
+        self.run_case('quit_unconfirmed')
+
+    def test_quit_ends_a_start_not_taken_yet(self):
+        self.run_case('quit_pending_start')
+
+    def test_quit_during_a_blocked_connect_places_no_call(self):
+        self.run_case('quit_while_connecting')
+
+    def test_quit_while_the_record_is_saved_places_no_call(self):
+        self.run_case('quit_while_saving')
+
+    def test_an_earlier_unconfirmed_call_keeps_the_record_until_a_later_call_is_up(self):
+        self.run_case('saved_earlier_outlives_a_later_start')
+
+    def test_quit_right_after_a_restore_ends_the_kept_call(self):
+        saved = Path(self.tmp.name) / 'saved-quit.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.run_case('quit_after_restore', env=env)
+        self.assertFalse(saved.exists())
+
+    def test_a_crash_leaves_the_call_and_the_next_start_ends_it(self):
+        saved = Path(self.tmp.name) / 'saved.json'
+        saved.unlink(missing_ok=True)
+        env = {'MUSE_VC_SAVED': str(saved)}
+        call_id = self.run_case('saved_crash', env=env)[0]['call_id']
+        rec = json.loads(saved.read_text())
+        self.assertEqual((rec['call_id'], rec['thread_id']), (call_id, '00000000-0000-4000-8000-000000000002'))
+        self.assertEqual(set(rec), {'call_id', 'started_ms', 'thread_id'})
+        ops = self.run_case('saved_restart', env=env)
+        end, body = self.check_end_call([o for o in ops if o['op'] == 'end_call'][:1], call_id)
+        self.assertEqual(body['thread_id'], rec['thread_id'])
+        self.assertLess(ops.index(end), [o['op'] for o in ops].index('media'))
+        self.assertFalse(saved.exists())
+        # Never confirmed: bounded tries, then forgotten.
+        call_id = self.run_case('saved_crash', env=env)[0]['call_id']
+        self.run_case('saved_restart_bounded', env=env)
+        self.assertFalse(saved.exists())
+        # Nothing kept: nothing sent.
+        self.run_case('saved_nothing', env=env)
+
+    def test_a_saved_call_longer_than_its_room_is_forgotten(self):
+        saved = Path(self.tmp.name) / 'saved-overlong.json'
+        env = {'MUSE_VC_SAVED': str(saved)}
+        self.run_case('saved_crash', env=env)
+        self.assertTrue(saved.exists())
+        self.run_case('saved_overlong', env={**env, 'MUSE_VC_LOAD_EXTRA': '256'})
+        self.assertFalse(saved.exists())
 
     def test_send_failure(self):
         self.run_case('send_fails')

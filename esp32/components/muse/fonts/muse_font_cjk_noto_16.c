@@ -1,3 +1,11 @@
+/*
+ * Noto Sans SC Medium 2.004 from Noto Sans CJK
+ * (https://github.com/notofonts/noto-cjk), an unaltered subset converted for
+ * LVGL by tools/muse/gen_cjk_noto_font.sh.
+ * © 2014-2021 Adobe (http://www.adobe.com/).
+ * Licensed under the SIL Open Font License 1.1; see LICENSE-noto-cjk.txt.
+ */
+
 /*******************************************************************************
  * Size: 16 px
  * Bpp: 4

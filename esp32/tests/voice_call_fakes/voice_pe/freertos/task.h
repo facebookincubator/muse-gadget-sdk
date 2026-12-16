@@ -16,9 +16,15 @@
 /* What main/voice.c uses (implemented in voice_pe_call_harness.c). */
 #pragma once
 #include "freertos/FreeRTOS.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef void (*TaskFunction_t)(void *);
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, unsigned prio, TaskHandle_t *out);
 BaseType_t xTaskCreateWithCaps(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, unsigned prio,
                                TaskHandle_t *out, uint32_t caps);
 void vTaskDelay(TickType_t ticks);
 void vTaskSuspend(TaskHandle_t task);
+#ifdef __cplusplus
+}
+#endif

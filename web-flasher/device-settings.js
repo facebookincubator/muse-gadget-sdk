@@ -22,6 +22,7 @@
 // here first: never Wi-Fi, pairing or token commands (the SDK token goes
 // through sdk-token.js).
 
+import { SECRET_KEY_PATTERN } from "./flasher-core.js";
 import { LocalizedError, hasString, t } from "./i18n.js";
 
 // `code` says what went wrong; the message is "error.<code>" in i18n.js.
@@ -41,13 +42,22 @@ export const SETTINGS = Object.freeze({
   mic_gain: Object.freeze({ min: 0, max: 36 }),
 });
 
-// Returns the value as the console takes it, or throws.
-export function validateSetting(key, value) {
+// The lowest brightness the gadget takes: its own floor when its status
+// reports one (brightness_min, 1-100: CONFIG_MUSE_BRIGHTNESS_FLOOR), else 10.
+export function brightnessMin(status) {
+  const min = status?.device?.brightness_min;
+  return Number.isInteger(min) && min >= 1 && min <= SETTINGS.brightness.max ? min : SETTINGS.brightness.min;
+}
+
+// Returns the value as the console takes it, or throws. `status`: the
+// gadget's, for its own brightness floor.
+export function validateSetting(key, value, status = null) {
   const rule = Object.hasOwn(SETTINGS, key) ? SETTINGS[key] : null;
   if (!rule) throw new DeviceSettingsError("KEY");
+  const min = key === "brightness" ? brightnessMin(status) : rule.min;
   const ok = rule.boolean
     ? typeof value === "boolean"
-    : Number.isInteger(value) && value >= rule.min && value <= rule.max;
+    : Number.isInteger(value) && value >= min && value <= rule.max;
   if (!ok) throw new DeviceSettingsError("VALUE");
   return rule.boolean ? Number(value) : value;
 }
@@ -67,7 +77,7 @@ export function parseStatus(line) {
   }
   for (const key of Object.keys(SETTINGS)) {
     try {
-      validateSetting(key, status.device[key]);
+      validateSetting(key, status.device[key], status);
     } catch {
       throw new DeviceSettingsError("STATUS");
     }
@@ -95,17 +105,30 @@ const present = (v) => Boolean(v) && (typeof v !== "object" || Object.keys(v).le
 // "status.<path>" in i18n.js. The "hatch" key is the firmware's
 // compatibility name for the Muse connection.
 
+// A key named for a secret, at any depth, by the rule the log's masking uses
+// (redact.py's SECRET_KEY_PATTERN, the whole key, or any dot-separated part of
+// one, as the table's paths read): the Muse token ("hatch.token") and any other
+// a gadget reports, such as a device_key. Its value, nested ones included, is
+// never shown; token_type and key stay.
+const SECRET_KEY = new RegExp(`^(?:${SECRET_KEY_PATTERN})$`, "i");
+const isSecretKey = (key) => key.split(".").some((part) => SECRET_KEY.test(part));
+const SECRET = Symbol("secret");   // a masked value: no keys of its own, so one row
+
+function maskSecrets(value, depth = 0) {
+  if (value === null || typeof value !== "object" || depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value)) return value.map((child) => maskSecrets(child, depth + 1));
+  // fromEntries keeps a "__proto__" key as a key of its own.
+  return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+    [key, isSecretKey(key) ? { [SECRET]: present(child) } : maskSecrets(child, depth + 1)]));
+}
+
 // Rows for the status table, as plain strings (the page sets them as text).
-// The Muse token is a secret: the table only says whether there is one.
+// A secret shows only whether there is one.
 export function statusRows(status) {
-  const hatch = status?.device?.hatch;
-  if (hatch && typeof hatch === "object" && Object.hasOwn(hatch, "token")) {
-    status = { ...status, device: { ...status.device, hatch: { ...hatch, token: present(hatch.token) } } };
-  }
-  return flattenStatus(status).map(({ path, value }) => [
+  return flattenStatus(maskSecrets(status)).map(({ path, value }) => [
     hasString(`status.${path}`) ? t(`status.${path}`) : path,
-    path === "device.hatch.token"
-      ? t(value ? "settings.credentialSet" : "settings.credentialNotSet")
+    value !== null && typeof value === "object" && SECRET in value
+      ? t(value[SECRET] ? "settings.credentialSet" : "settings.credentialNotSet")
       : typeof value === "string" ? value : JSON.stringify(value),
   ]);
 }
@@ -129,6 +152,7 @@ export class DeviceSettingsSession {
     this.closing = false;
     this.opening = null;   // port.open() while it runs
     this.writing = Promise.resolve();   // the last write
+    this.status = null;   // the gadget's last status: its brightness floor
   }
 
   // Opens the port and reads the status. Opening can restart the gadget, so
@@ -243,12 +267,12 @@ export class DeviceSettingsSession {
   }
 
   query(timeout) {
-    return this.enqueue(() => this.request("status", parseStatus, timeout));
+    return this.enqueue(async () => (this.status = await this.request("status", parseStatus, timeout)));
   }
 
   // Changes one setting, then reads the status back to check it took.
   set(key, value) {
-    const wire = validateSetting(key, value);
+    const wire = validateSetting(key, value, this.status);
     return this.enqueue(async () => {
       const command = `${key}=${wire}`;
       const prefix = `cmd ${command} -> `;
@@ -262,7 +286,7 @@ export class DeviceSettingsSession {
         }
         return true;
       });
-      const status = await this.request("status", parseStatus);
+      const status = (this.status = await this.request("status", parseStatus));
       if (status.device[key] !== value) {
         throw new DeviceSettingsError("READBACK");
       }

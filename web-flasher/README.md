@@ -42,8 +42,10 @@ release's `package-lock.json`, and recheck `flasher-hooks.js` against the new
 dialog and the dialog module's name in `page.js`, which loads it with the page
 (so a page left open across a deploy or rollback never needs it from the site).
 `page.js` holds the board list from the button's `navigator.serial.requestPort()`
-until it has handled the dialog's `closed` event, or the port failed to open before
-any dialog: recheck that the new button still asks, opens and fires `closed` that way.
+until it has handled the dialog's `closed` event, or until that port's next `open()`
+(the button's, before any dialog) fails, and while Connect & install is off it answers
+`requestPort()` with no port: recheck that the new button still asks, opens and fires
+`closed` that way, and does nothing when it gets no port.
 
 The M5Stack AtomS3 + Atomic Voice Base profile is experimental. It uses the
 AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.
@@ -126,15 +128,35 @@ partition table). The manifest's parts are named by their content
 installer's downloads stops the install instead of mixing builds. The minimum
 is the one in the manifest the installer installs; Connect & install stays off until the selected board's manifest has
 loaded with it (a manifest that takes over 20 seconds fails like a missing
-one), and with no minimum nothing is erased or written. The board list, and
-Connect & install with it, are off from the moment Connect & install (or its Try
-Again) asks for a port until the installer's dialog has closed and the page is
-done with the port (the version read back and the token sent); the board list is
-also off while Send token or Check version holds a port. So one install runs at a
-time, and a port is installed, paced and checked as the board it was picked for.
-It doesn't
-check PSRAM: esptool only sees PSRAM inside the chip's package, and some boards
+one), and with no minimum nothing is erased or written. It doesn't check
+PSRAM: esptool only sees PSRAM inside the chip's package, and some boards
 have it beside the chip.
+
+The board list, and Connect & install with it, are off from the moment Connect &
+install (or its Try Again) asks for a port until the installer's dialog has closed
+and the page is done with the port (the version read back and the token sent).
+Send token, Check version and Device settings' Connect are off for that time too,
+and the board list is also off while Send token or Check version holds a port.
+ESP Web Tools loads its "No port selected" dialog, with its Try Again, on the
+first cancelled picker after the page loads, so that time it can come up late:
+its Try Again asks for a port only while Connect & install is on, and otherwise
+does nothing. So one install runs at a time, and a port is installed, paced and
+checked as the board it was picked for.
+
+Before an install starts, and again when the dialog closes, the version read the
+page started when the dialog connected gets 2 seconds to stop. The install
+starts only once that read has stopped, from one Install click at a time, and
+only if the dialog is still up and still on that screen (Back drops the click).
+A gadget that has stopped taking data can keep that read's write, and with it
+the port, past the 2 seconds: the page then installs nothing (it closes the
+dialog if the install was about to start), says to unplug the gadget and gives
+the controls back, but keeps that port out of every picker until a close of it
+succeeds or it's unplugged. Once the dialog has closed, its port gets about 4
+seconds to close (longer in a background tab whose timers the browser slows); if
+it doesn't after an install, the page skips the version read back and the token,
+and says to unplug the gadget and use Check version and Send token. These limits
+cover stopping the read and closing the port, not the read back and token send
+that follow.
 
 ## Device settings
 
@@ -151,14 +173,17 @@ go one at a time, and a failed one shows what the gadget has instead.
   firmware's ranges; never Wi-Fi, pairing or token commands. The SDK token goes
   only through the token step above.
 - The status shows whether the gadget has a Muse credential, never the
-  credential, plus its Wi-Fi network name and IP address. The page draws
-  what the gadget sends as text and keeps none of it.
+  credential, plus its Wi-Fi network name and IP address. A field named for a
+  secret by the rule the log's masking uses (`SECRET_KEY_PATTERN`: a token,
+  secret, password, passphrase or PSK, or a named key such as `device_key`),
+  at any depth, shows only whether it's set. The page draws what the gadget
+  sends as text and keeps none of it.
 - It picks the port and paces writes like the token step, from the selected
   board. Changing the board closes its port. While it holds a port, or is
   still closing one, Connect & install, Send token and Check version are off
   (their port pickers need the click itself, so the card can't close first),
-  and while the token goes out or a version read holds a port the card can't
-  connect.
+  and while the token goes out, a version read holds a port or an install is
+  under way (until the page is done with its port) the card can't connect.
 - The `ok` line is logged at INFO, every board's default. A build that logs
   less makes each save time out rather than report success.
 

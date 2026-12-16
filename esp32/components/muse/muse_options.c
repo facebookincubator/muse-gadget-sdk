@@ -131,8 +131,11 @@ bool muse_options_publish(const muse_options_t *q)
     if (same && s_question->count == q->count && !memcmp(s_question->labels, q->labels, sizeof(q->labels))) {
         /* Widgets can precede their question text. Refresh the displayed text
          * without creating a new question or reopening an answered picker. */
-        bool changed = q->question[0] && strcmp(s_question->question, q->question);
+        bool changed = (q->question[0] || q->question_emptied) && strcmp(s_question->question, q->question);
         if (changed) memcpy(s_question->question, q->question, sizeof(q->question));
+        if (q->question[0] || q->question_emptied) {
+            s_question->question_from_message = q->question_from_message;   /* the same words can come from a title now */
+        }
         if (q->state_version > s_question->state_version) s_question->state_version = q->state_version;
         if (q->selected >= 0 && q->state_version >= s_question->state_version) {
             s_question->selected = q->selected;
@@ -164,6 +167,18 @@ bool muse_options_publish(const muse_options_t *q)
     s_question->detail[0] = '\0';
     portEXIT_CRITICAL(&s_lock);
     return true;
+}
+
+void muse_options_message_emptied(const char *message_id)
+{
+    if (!message_id) return;
+    portENTER_CRITICAL(&s_lock);
+    if (s_question && s_question->question[0] && s_question->question_from_message &&
+        !strcmp(s_question->message_id, message_id)) {
+        s_question->question[0] = '\0';
+        s_question->revision = ++s_revision;
+    }
+    portEXIT_CRITICAL(&s_lock);
 }
 
 bool muse_options_request(uint32_t generation, int index)

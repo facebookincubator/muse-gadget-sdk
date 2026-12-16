@@ -43,6 +43,7 @@ static char s_sdk_token[64];
 #define FETCH_PATH "/fetch_vms"
 #define MINT_TOKEN_PATH "/device_token/mint"
 #define REFRESH_TOKEN_PATH "/device_token/refresh"
+#define WAKE_PATH "/vm/wake"
 
 #define MAX_RESPONSE_BYTES (32 * 1024)
 // Retry transient network/DNS failures. The first DNS query after WiFi gets
@@ -595,6 +596,34 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
     cJSON_Delete(root);
     ESP_LOGI(TAG, "%d VMs found", count);
     return count;
+}
+
+int vm_api_wake_vm(const char *access_token, const char *vm_id) {
+    if (!access_token || !*access_token || !vm_id || !*vm_id) return VM_API_ERR_FAILED;
+
+    char *auth_header = make_bearer(access_token);
+    if (!auth_header) return VM_API_ERR_FAILED;
+    // Only the id: the wake's optional attribution fields are the Muse app's.
+    char *body = NULL;
+    cJSON *root = cJSON_CreateObject();
+    if (root && cJSON_AddStringToObject(root, "vm_id", vm_id)) body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!body) {
+        ESP_LOGE(TAG, "wake body allocation failed");
+        free_auth_header(auth_header);
+        return VM_API_ERR_FAILED;
+    }
+    char url[320];
+    make_api_url(url, sizeof(url), WAKE_PATH);
+
+    resp_buf_t resp = {0};
+    int status = 0;
+    int rc = http_json(url, HTTP_METHOD_POST, auth_header, body, &resp, &status);
+    free(resp.buf);
+    free_auth_header(auth_header);
+    cJSON_free(body);
+    if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
+    return rc;
 }
 
 static int parse_token_pair(resp_buf_t *resp, vm_device_tokens_t *out) {

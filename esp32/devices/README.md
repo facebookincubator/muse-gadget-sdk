@@ -535,11 +535,17 @@ can't do this for you: it stops while the S3 is in download mode (M5PM1
 datasheet). Settings are one
 swipe left from Muse. Icon-only physical hints (microphone, speaker/mute and
 power) stay beside the rim on the face, reply and pairing views, but are hidden
-in settings so they don't cover controls. Speaker/mute follows the saved
-speaker setting; the microphone brightens while recording. The green PMIC
-power LED is off on battery and on with USB power, updated at boot and with
-the normal battery readings (including while the screen sleeps). This changes
-only M5PM1 `PWR_CFG` (`0x06`) bit 4, preserving charging and the power rails.
+in settings so they don't cover controls, and under a heard reply's lines.
+Settings > Display > Rotation sets the screen up for a watch turned 90°
+clockwise, upside down or 90° counterclockwise (the panel turns its own
+addressing, so video follows, but only an upright screen is timed against the
+panel's tearing-effect line). Touch, those hints and the keys' names in
+Settings turn with it, and the watch restarts to apply it. Speaker/mute
+follows the saved speaker setting; the microphone brightens while
+recording. The green PMIC power LED is off on battery and on with USB
+power, updated at boot and with the normal battery readings (including
+while the screen sleeps). This changes only M5PM1 `PWR_CFG` (`0x06`) bit 4,
+preserving charging and the power rails.
 M5's IO expander (M5IOE1) switches the panel and touch resets, audio power
 and the amp; its power chip (M5PM1) reads the battery, charger and red key's
 live state (register `0x48`, bit 0). Asleep on battery, the OLED's rail
@@ -583,7 +589,7 @@ interrupt wakes the chip from light sleep while the screen is off on battery
 amp and an ES7243E records the mic. The battery is read through a divider the
 expander switches in; the XIAO's charger reports nothing, so USB is only known
 when a host enumerates the chip's own USB port. There's no power latch: Power
-off sleeps until ENTER, and the slide switch cuts the battery. The RTC, IMU,
+off sleeps until ENTER or BACK is pressed, and the slide switch cuts the battery. The RTC, IMU,
 magnetometer and SD slot aren't used. The Chinese/Japanese caption font
 is opt-in (`CONFIG_MUSE_CJK_FONT=y` in an overlay; add
 `CONFIG_MUSE_CJK_FONT_NOTO=y` for the smaller Noto variant). The 2.05"'s CO5300 init and 16-column offset

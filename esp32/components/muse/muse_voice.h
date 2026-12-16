@@ -49,6 +49,10 @@ typedef enum {
 } muse_voice_view_t;
 muse_voice_view_t muse_voice_call_view(void);
 bool muse_voice_in_call(void);
+/* Full-duplex calls (muse_board_t.echo_cancelled): attenuate the uplink while Muse talks unless a talker stands clear
+ * of its echo residue (muse_vc_talk_frame). Off by default: the uplink goes at full level, the mic shut only while the
+ * canceller converges on a new reply. */
+void muse_voice_set_duplex_gate(bool on);
 /* A reply plays on the gadget now: a musegadgets client's stream_audio
  * reaching the speaker, or a Live call's subtitles band on screen
  * (it holds a lit panel until it ends; it never wakes a dark one). Any task. */

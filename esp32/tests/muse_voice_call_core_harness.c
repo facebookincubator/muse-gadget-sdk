@@ -282,6 +282,18 @@ static int mode_admission(const char *id, const char *dev, int greeting, int scr
     return 0;
 }
 
+/* admkind CALL_ID DEVICE_ID KIND ZONE [KIND ZONE ...]: each muse_vc_set_admission_kind ("-" NULL) prints 1 or 0,
+ * then the record (greeting off, a screen) */
+static int mode_admkind(int argc, char **argv)
+{
+    for (int i = 4; i + 1 < argc; i += 2) {
+        const char *k = strcmp(argv[i], "-") ? argv[i] : NULL;
+        const char *z = strcmp(argv[i + 1], "-") ? argv[i + 1] : NULL;
+        printf("%d\n", muse_vc_set_admission_kind(k, z));
+    }
+    return mode_admission(argv[2], argv[3], 0, 1);
+}
+
 static int mode_endcall(const char *id, const char *thread, long long wall_ms, long long elapsed_ms)
 {
     static const muse_vc_limits_t limits = { 1, 1, 1, 1, 1, 1 };
@@ -295,6 +307,30 @@ static int mode_endcall(const char *id, const char *thread, long long wall_ms, l
         return 0;
     }
     printf("%s\n", out);
+    return 0;
+}
+
+/* saved CALL_ID STARTED_MS THREAD: the record; savedend WALL_MS: stdin's record -> its id and end-call */
+static int mode_saved(const char *id, long long started_ms, const char *thread)
+{
+    char out[MUSE_VC_SAVED_MAX];
+    if (!muse_vc_saved_record(id, started_ms, thread, out, sizeof(out))) {
+        printf("!toolong\n");
+        return 0;
+    }
+    fputs(out, stdout);
+    return 0;
+}
+
+static int mode_savedend(long long wall_ms)
+{
+    char rec[MUSE_VC_SAVED_MAX * 2], id[MUSE_VC_CALL_ID_MAX], out[MUSE_VC_END_CALL_MAX];
+    size_t n = fread(rec, 1, sizeof(rec), stdin);
+    if (!muse_vc_saved_end_call(rec, n, wall_ms, id, out, sizeof(out))) {
+        printf("!bad %s\n", id);
+        return 0;
+    }
+    printf("%s\n%s\n", id, out);
     return 0;
 }
 
@@ -754,6 +790,97 @@ static void unit_gate(void)
     muse_vc_gate_init(&g, true, 300000);
     muse_vc_gate_playout(&g, loud, 320, 0, 1000000);
     assert(muse_vc_gate_mic_open(&g, 1));
+    /* Full duplex whose canceller converges per reply: shut for the first second of each reply that starts after
+     * quiet (from when it sounds), open while the rest plays; a gap under the tail is the same reply; a flush opens
+     * it at once. */
+    muse_vc_gate_init(&g, true, 300000);
+    muse_vc_gate_set_converge(&g, 1000000);
+    assert(muse_vc_gate_mic_open(&g, 0));
+    for (int i = 0; i < 150; i++) muse_vc_gate_playout(&g, loud, 320, 10000000 + i * 20000, 100000);   /* 3 s */
+    assert(!muse_vc_gate_mic_open(&g, 10000000 + 100000 + 999999));
+    assert(muse_vc_gate_mic_open(&g, 10000000 + 100000 + 1000000));
+    assert(muse_vc_gate_mic_open(&g, 12000000));   /* still playing: open (barge-in works) */
+    muse_vc_gate_playout(&g, loud, 320, 13200000, 100000);   /* 0.2 s gap: the same reply */
+    assert(muse_vc_gate_mic_open(&g, 13300000));
+    muse_vc_gate_playout(&g, loud, 320, 15000000, 100000);   /* a sentence's 1.5 s pause: the same reply too */
+    assert(muse_vc_gate_mic_open(&g, 15100000));
+    /* After quiet: a new reply. */
+    for (int i = 0; i < 20; i++) muse_vc_gate_playout(&g, loud, 320, 20000000 + i * 20000, 100000);
+    assert(!muse_vc_gate_mic_open(&g, 20500000));
+    muse_vc_gate_flush(&g, 20500000);
+    assert(muse_vc_gate_mic_open(&g, 20500000));
+    /* The call's first reply is a new one however soon it comes. */
+    muse_vc_gate_init(&g, true, 300000);
+    muse_vc_gate_set_converge(&g, 1000000);
+    for (int i = 0; i < 75; i++) muse_vc_gate_playout(&g, loud, 320, 400000 + i * 20000, 100000);   /* 1.5 s */
+    assert(!muse_vc_gate_mic_open(&g, 400000 + 100000 + 999999) && muse_vc_gate_mic_open(&g, 400000 + 100000 + 1000000));
+    /* Audible (the call shows SPEAKING) for what plays plus the tail, open mic or not. */
+    muse_vc_gate_playout(&g, loud, 320, 30000000, 100000);
+    assert(muse_vc_gate_audible(&g, 30000000) && muse_vc_gate_audible(&g, 30000000 + 100000 + 20000 + 300000 - 1));
+    assert(!muse_vc_gate_audible(&g, 30000000 + 100000 + 20000 + 300000));
+    /* A reply shorter than the hold: open once it has played, plus the tail, as half duplex. */
+    muse_vc_gate_init(&g, true, 300000);
+    muse_vc_gate_set_converge(&g, 1000000);
+    for (int i = 0; i < 10; i++) muse_vc_gate_playout(&g, loud, 320, 50000000 + i * 20000, 100000);   /* 0.2 s */
+    assert(!muse_vc_gate_mic_open(&g, 50000000 + 180000 + 100000 + 20000 + 300000 - 1));
+    assert(muse_vc_gate_mic_open(&g, 50000000 + 180000 + 100000 + 20000 + 300000));
+}
+
+/* A talker over Muse. Muse's speech: 120 ms syllables at -12 dBFS with 60 ms between them, a 400 ms pause every
+ * 2 s; its residue at the mic follows it 120 ms later at -48 dB of coupling (-60 rms on a syllable), the room at
+ * -73..-70 otherwise. The first second learns; the residue then never switches the uplink to full in 9 s. A talker at
+ * -50 rms switches it within ~200 ms and it stays in full, unbroken, through a quiet frame and Muse's syllables, until
+ * Muse stops (muse_vc_talk_quiet) or a second passes with nothing over; the stats count it. */
+static float talk_play_db(int f)
+{
+    int in2s = f % 100;   /* 20 ms frames */
+    if (in2s >= 80) return -100.0f;   /* the phrase's pause */
+    return (in2s % 9) < 6 ? -12.0f : -100.0f;
+}
+
+static float talk_residue(int f)
+{
+    float room = -73.0f + (float)((f * 7) % 4);
+    return f >= 6 && talk_play_db(f - 6) > -90.0f ? -60.0f + (float)((f * 3) % 3) : room;
+}
+
+static void unit_talk(void)
+{
+    muse_vc_talk_t t;
+    muse_vc_talk_reset(&t);
+    int64_t now = 0;
+    int f = 0;
+    for (; f < 500; f++, now += 20000) {   /* 10 s of reply */
+        assert(!muse_vc_talk_frame(&t, talk_residue(f), now, f < 50));
+        muse_vc_talk_play(&t, talk_play_db(f));
+    }
+    int fr, pa;
+    float mic, pred, over, coup;
+    assert(muse_vc_talk_stats_take(&t, &fr, &pa, &mic, &pred, &over, &coup) && fr == 450 && pa == 0);
+    assert(coup < -40.0f && coup > -55.0f);
+    int on_at = -1;
+    for (int k = 0; k < 20 && on_at < 0; k++, f++, now += 20000) {   /* a talker over it, mid-phrase */
+        if (muse_vc_talk_frame(&t, -50.0f, now, false)) on_at = k;
+        muse_vc_talk_play(&t, talk_play_db(f));
+    }
+    assert(on_at >= MUSE_VC_TALK_ON_FRAMES - 1 && on_at <= 12);
+    assert(muse_vc_talk_frame(&t, -70.0f, now, false));   /* a quiet frame between the talker's words: still in full */
+    now += 20000, f++;
+    for (int k = 0; k < 30; k++, f++, now += 20000) {   /* the talker goes on: unbroken */
+        assert(muse_vc_talk_frame(&t, k % 7 == 3 ? talk_residue(f) : -50.0f, now, false));
+        muse_vc_talk_play(&t, talk_play_db(f));
+    }
+    muse_vc_talk_quiet(&t);   /* Muse stopped (the barge-in) */
+    assert(!muse_vc_talk_frame(&t, talk_residue(f), now, false));
+    assert(muse_vc_talk_stats_take(&t, &fr, &pa, &mic, &pred, &over, &coup) && pa >= 30);
+    /* in full, a second with nothing over goes back to attenuated */
+    muse_vc_talk_reset(&t);
+    t.coupled = true, t.coupling_db = -48.0f, t.init = true, t.floor_db = -72.0f;
+    now = 0;
+    for (int k = 0; k < 10; k++, now += 20000) muse_vc_talk_frame(&t, -50.0f, now, false);
+    assert(muse_vc_talk_frame(&t, -72.0f, now, false));
+    now += 1000000;
+    assert(!muse_vc_talk_frame(&t, -72.0f, now, false));
 }
 
 static int lines_seen;
@@ -818,9 +945,13 @@ int main(int argc, char **argv)
     if (!strcmp(m, "down") && argc == 4) return mode_down((unsigned)atoi(argv[2]), argv[3]);
     if (!strcmp(m, "time")) return mode_time();
     if (!strcmp(m, "admission") && argc == 6) return mode_admission(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]));
+    if (!strcmp(m, "admkind") && argc >= 6 && argc % 2 == 0) return mode_admkind(argc, argv);
     if (!strcmp(m, "endcall") && argc == 6) return mode_endcall(argv[2], argv[3], atoll(argv[4]), atoll(argv[5]));
+    if (!strcmp(m, "saved") && argc == 5) return mode_saved(argv[2], atoll(argv[3]), argv[4]);
+    if (!strcmp(m, "savedend") && argc == 3) return mode_savedend(atoll(argv[2]));
     if (!strcmp(m, "unit")) {
         unit_lifecycle();
+        unit_talk();
         unit_gate();
         unit_lines();
         unit_misc();

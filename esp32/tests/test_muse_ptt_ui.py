@@ -88,6 +88,7 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
+                f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
                 f'#define CONFIG_CAPABILITIES_REGISTRY {int(board in (1, 2))}\n')   # 2: apps without Hatch
             ui = (MUSE / 'muse_ui.c').read_text()
@@ -385,6 +386,50 @@ class StopWatchPTT(unittest.TestCase):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
 
+    def test_call_now_starts_a_hands_free_call_on_any_board(self):
+        for scenario in (79, 80, 81):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
+    def test_a_call_asked_for_during_a_voice_note_reply_stops_it_and_starts(self):
+        for scenario in (87, 88, 89, 90):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
+    def test_a_call_asked_for_from_any_task_wakes_for_it(self):
+        self.run_case('input', 25)
+
+    def test_a_call_asked_for_waits_for_the_note_to_reach_muse(self):
+        self.run_case('voice', 92)
+
+    def test_a_call_asked_for_starts_while_the_voice_task_rests(self):
+        self.run_case('voice', 93)
+        self.run_case('voice', 93, board=0)
+
+    def test_a_muted_echo_cancelled_call_keeps_the_mic_open_through_a_reply(self):
+        self.run_case('voice', 96)
+
+    def test_a_call_asked_for_on_a_locked_gadget_asks_for_the_passcode(self):
+        self.run_case('voice', 95)
+
+    def test_a_hands_free_barge_in_takes_the_reply_off_the_screen(self):
+        self.run_case('voice', 94)
+
+    def test_a_call_asked_for_takes_the_speaker_from_a_client(self):
+        self.run_case('voice', 79, ble=1)
+
+    def test_a_call_asked_for_while_a_saved_note_is_due_starts(self):
+        self.run_case('voice', 85)
+        self.run_case('voice', 85, board=0)
+
+    def test_echo_cancelled_board_calls_full_duplex(self):
+        for scenario in (82, 83, 84):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
     def test_new_down_closes_old_tail_before_opening_new_press(self):
         self.run_case('voice', 28)
 
@@ -482,6 +527,11 @@ class StopWatchPTT(unittest.TestCase):
         # restore from NVS notifies nothing; the word's grammar and answers (muse_vol_word.h).
         for board, realtime in ((1, 1), (0, 1)):
             self.run_case('settings', 3, board=board, realtime=realtime)
+
+    def test_brightness_floor_is_10_unless_the_device_sets_its_own(self):
+        # The StopWatch build here has CONFIG_MUSE_BRIGHTNESS_FLOOR and sets 1; the others keep 10.
+        for board, realtime in ((1, 1), (0, 1), (1, 0)):
+            self.run_case('settings', 4, board=board, realtime=realtime)
 
     def test_legacy_aux_sleep_wake_double_and_long_press(self):
         for scenario in (1, 2, 3):

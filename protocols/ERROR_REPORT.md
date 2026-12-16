@@ -64,6 +64,8 @@ Printable ASCII is space to `~`. The whole message stays under 512 bytes.
 
 Losing power, a reset button, a restart the gadget asked for (an update,
 unpairing) and waking from deep sleep are not crashes, and send nothing.
+`link.register` still says how each run started (How every run started,
+below).
 
 ## What it must never carry
 
@@ -93,6 +95,34 @@ For anything more, Muse asks the owner first.
 - The ESP32 keeps its record in memory that survives a reset and nowhere
   else: nothing is written to flash, and losing power, a factory reset or an
   unpair discards it. Linux keeps it in `error_report.json` in the state directory.
+
+## How every run started
+
+An error report covers only the runs that ended badly, and only those whose
+report got out. So that Muse can tell runs apart, the ESP32 firmware also puts
+`boot` in the `params` of each `link.register`, reconnects included, with the
+same switch as the report (`CONFIG_HOMEHUB_ERROR_REPORT`):
+
+```json
+"boot": {"reset_reason": "power_on", "uptime_seconds": 37}
+```
+
+| Field | Value |
+|---|---|
+| `boot.reset_reason` | The reset that started this run: `power_on`, `external`, `software`, `deep_sleep`, `sdio`, `usb`, `jtag` or `unknown`, or one of the ESP32 crash reasons above. The bug report's `device.reset_reason` uses the same names. |
+| `boot.uptime_seconds` | How long this run has been up, in whole seconds. |
+
+A registration whose `uptime_seconds` is less than the time since the
+previous one most likely starts a new run. It is a heuristic: several resets
+between two registrations show as one, and the uptime is taken when the
+registration is built, so one held back before it goes out (while the device
+is short of memory to send) can look like a new run. A run that ended in a
+crash shows up here even when its error report never arrived, and a run that
+hung and lost power shows up as `power_on`. The same rules apply as for the
+report: neither field says anything about the person or the place. `boot`
+goes only when it fits the buffer the registration takes without it, so it
+never costs a registration memory or its 8 KB: otherwise that registration
+goes without it. Linux sends no `boot`. Muse ignores it if it doesn't know it.
 
 ## Compatibility
 
