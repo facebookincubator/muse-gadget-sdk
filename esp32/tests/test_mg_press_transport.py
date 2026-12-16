@@ -97,6 +97,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("unbegun_no_orphan_up", "unbegun press, no orphan up: its release finds no open button_down and "
                       "sends nothing")
 
+    def test_a_heard_press_released_with_data_off_still_sends_its_up(self) -> None:
+        self.run_case("up_while_data_off", "up while Data is off: a heard press's release goes on Control; its "
+                      "stop_mic and the next press follow")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

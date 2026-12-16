@@ -5581,6 +5581,11 @@ static bool gesture_out(mg_proto_t *p, uint8_t gesture)
 
 bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
 {
+    if (gesture == mg_gesture_button_up && p->wire_held && p->connected && !p->cfg.recovery_mode) {
+        /* The client heard this press's button_down: its button_up goes whatever else changed since (a subscription
+         * gone on a kept link), in order like any gesture, so the client never misses it. */
+        return gesture_out(p, gesture);
+    }
     if (!can_capture(p) || p->cfg.recovery_mode) {
         return false;
     }

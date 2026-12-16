@@ -358,6 +358,30 @@ static void unbegun_no_orphan_up(void)
 }
 
 
+static void up_while_data_off(void)
+{
+    static mg_proto_t p;
+    /* The client drops its Data subscription mid-turn and restores it before the turn ends: the release, which the
+     * client must hear (it heard the button_down), goes on Control at once; the turn's stop_mic then follows its audio,
+     * and the next press's button_down comes after both. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && !strcmp(heard_from(0), "DLU"));
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    mg_proto_live_end(&p, true);
+    drain(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));
+    assert(!strcmp(heard_from(0), "DLUASD"));
+    stop(&p);
+    puts("PASS up while Data is off: a heard press's release goes on Control; its stop_mic and the next press follow");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -387,16 +411,17 @@ static void proof_answer(void)
 static void data_blip(void)
 {
     static mg_proto_t p;
-    /* The client drops its Data subscription mid-turn on a kept link: the turn's audio can't go and its release is
-     * refused. Ending the turn drops what of it still waits and owes its up and stop, which go at once (Control is
-     * still on); its held audio never follows them after the resubscribe, its late release sends nothing, and the
-     * next press is heard. */
+    /* The client drops its Data subscription mid-turn on a kept link: the turn's audio can't go, and its release
+     * goes on Control (the client heard its button_down). Ending the turn drops what of it still waits and owes its
+     * stop, which goes at once; its held audio never follows after the resubscribe, a second release sends nothing,
+     * and the next press is heard. */
     init(&p);
     assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
     block_data = true;
     assert(mg_proto_send_data(&p, silence, 120));   /* held: Data is full */
     mg_proto_subscribe(&p, MG_CH_DATA, false);
-    assert(!mg_proto_send_data(&p, silence, 120) && !mg_proto_gesture(&p, mg_gesture_button_up));
+    assert(!mg_proto_send_data(&p, silence, 120));
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && nheard == 3 && heard[2] == 'U');   /* heard down: its up goes */
     mg_proto_live_end(&p, true);
     assert(nheard == 4 && !memcmp(heard, "DLUS", 4) && !mg_proto_capture_pending(&p));
     block_data = false;
@@ -507,6 +532,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "up_while_data_off", up_while_data_off },
         { "unbegun_no_orphan_up", unbegun_no_orphan_up },
         { "unbegun_released", unbegun_released },
         { "refused_guard", refused_guard },
