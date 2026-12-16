@@ -56,6 +56,7 @@ static const char *s_fail_erase;   // nvs_erase_key of this key fails
 static const char *s_fail_get;     // nvs_get_str of this key fails, s_fail_get_times more times
 static int s_fail_get_times;
 static bool s_fail_get_present;    // ...only while the key is there (an entry that can't be read, until erased)
+static int s_fail_get_skip;        // ...after this many reads of it succeed
 static int s_writes;
 // A power cut: the write that would be number s_cut_at never happens, and
 // control returns to the setjmp in cut_power_during().
@@ -102,6 +103,7 @@ static void reset(void) {
     s_fail_set = s_fail_erase = s_fail_get = NULL;
     s_fail_get_times = 0;
     s_fail_get_present = false;
+    s_fail_get_skip = 0;
     s_writes = 0;
     s_cut_at = 0;
 }
@@ -119,7 +121,9 @@ esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_ha
 void nvs_close(nvs_handle_t handle) { (void)handle; }
 
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length) {
-    if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_times > 0 && (!s_fail_get_present || find(key))) {
+    if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_skip > 0) {
+        s_fail_get_skip--;   // this read goes through
+    } else if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_times > 0 && (!s_fail_get_present || find(key))) {
         s_fail_get_times--;
         return ESP_FAIL;   // a read that failed
     }

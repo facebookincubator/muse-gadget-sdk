@@ -149,6 +149,9 @@ enum { JOURNAL_KIND_NONE, JOURNAL_KIND_RESETUP, JOURNAL_KIND_TOKEN };
 static int s_journal_kind;
 static bool s_rolled_back_token;   // the last rollback put back a token update's journal (its marks left)
 static bool s_marks_count;         // boot's recovery: config_reprovision_marks_count()
+// A reading of the marker that found no journal open (config_reprovision_state()), since none began: boot's recovery
+// takes it over a later read that fails, as nothing opens a journal in between.
+static bool s_seen_closed;
 // Bumped before and after every change to the journal's marker or its copies
 // (odd while one is under way): a device key binding read that overlaps one
 // reads again (read_committed_binding()), so it never takes a kept-aside
@@ -1198,6 +1201,7 @@ static bool erase_backups(void) {
 config_journal_t config_reprovision_state(void) {
     journal_state_t state = journal_state();
     if (state == JOURNAL_UNKNOWN) state = journal_state();   // a read that failed: again
+    if (state == JOURNAL_CLOSED) s_seen_closed = true;
     return state == JOURNAL_OPEN ? CONFIG_JOURNAL_OPEN
            : state == JOURNAL_CLOSED ? CONFIG_JOURNAL_CLOSED : CONFIG_JOURNAL_UNKNOWN;
 }
@@ -1214,6 +1218,7 @@ bool config_reprovision_open(void) {
 static bool reprovision_rollback(void);
 
 static bool reprovision_begin(bool token_update) {
+    s_seen_closed = false;   // from here a journal may be open
     // A marker that can't be read: whether there are copies to keep is
     // unknown, so nothing is written (a rollback would put back copies that
     // may not exist over the live setup).
@@ -1356,6 +1361,7 @@ static config_recover_t reprovision_recover(void) {
     // closed) restores nothing, nor for a closed one.
     journal_state_t state = journal_state();
     if (state == JOURNAL_UNKNOWN) state = journal_state();
+    if (state == JOURNAL_UNKNOWN && s_seen_closed) state = JOURNAL_CLOSED;   // read closed just before, none begun
     s_marks_count = false;
     if (state == JOURNAL_UNKNOWN) {
         ESP_LOGE(TAG, "the re-provisioning journal can't be read: left as it is");

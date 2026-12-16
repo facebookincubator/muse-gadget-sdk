@@ -3006,13 +3006,13 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     // with the new pair.
     forget_vm_session();
 #endif
+    mg_glue_setup_changed();   // also drops a token proof made with the old key: none writes after the sweep
     // An owner change's sweep of what was written back goes now, not at the restart: what the new owner's phone
     // writes once it has auth_ok stays (owner_data_sweep_before_answer()). Before anything shows the setup done.
     if (!sweep_before_answer(session_generation)) return false;
     setup_stage_set("done");
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
-    mg_glue_setup_changed();   // also drops a token proof made with the old key
     session_tokens_release();  // the old setup's device session has ended
     ble_server_send_pairing_status("auth_ok", session_generation);
     // Link setup advertising stops; musegadgets advertising goes on.
@@ -3369,12 +3369,12 @@ static void on_provision(const char *ssid, const char *password,
     // end, and each starts again on the committed one; on a build that
     // restarts next too, so none runs for the old setup until then.
     if (reprovisioning) forget_vm_session();
+    mg_glue_setup_changed();   // the old key's token proof goes before the sweep: none writes after it
     if (!sweep_before_answer(session_generation)) goto done;   // as token-only provisioning does, before "done"
     setup_stage_set("done");
     atomic_store(&s_setup_credentials_on_trial, false);   // committed: the pairing's now
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
-    mg_glue_setup_changed();
     session_tokens_release();  // the old setup's device session has ended
     ble_server_send_pairing_status("auth_ok", session_generation);
     stop_setup_ble("provision");
@@ -5807,15 +5807,17 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
     if (!pass[0] && saved_there && (secured || saved == WIFI_KNOWN_AUTH_UNKNOWN)) {
         wifi_known_list_t *list = malloc(sizeof(*list));
         int n = list ? wifi_known_load(list) : 0;
-        for (int i = 0; i < n && !kept[0]; i++) {
-            if (!strcmp(list->nets[i].ssid, ssid)) snprintf(kept, sizeof(kept), "%s", list->nets[i].password);
+        bool listed = false;   // the lookup found it: a load without it (a read that failed) can't say its password
+        for (int i = 0; i < n && !listed; i++) {
+            listed = !strcmp(list->nets[i].ssid, ssid);
+            if (listed) snprintf(kept, sizeof(kept), "%s", list->nets[i].password);
         }
         if (list) {
             wifi_known_wipe(list);
             free(list);
         }
-        if (!kept[0] && secured) {
-            ESP_LOGW(TAG, "a saved secured network's password can't be read: not saving it open");
+        if (!listed || (!kept[0] && secured)) {
+            ESP_LOGW(TAG, "a saved network's password can't be read: not saving it open");
             return;
         }
         if (kept[0]) pass = kept;

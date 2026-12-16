@@ -78,6 +78,7 @@ static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with
     return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_UNKNOWN;
 }
 static bool g_unknown_saved;   /* saved, with a kind this build can't name */
+static bool g_load_fails;      /* the list's read fails after the lookup found it (wifi_known_load: none) */
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
     *found = g_was != WIFI_KNOWN_AUTH_UNKNOWN || g_unknown_saved;
@@ -100,7 +101,7 @@ typedef struct { int count; wifi_known_net_t nets[8]; } wifi_known_list_t;
 static const char *g_was_pass = "saved-secret";
 static int wifi_known_load(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
-    if ((g_was == WIFI_KNOWN_AUTH_UNKNOWN && !g_unknown_saved) || g_lookup_fails) return 0;
+    if ((g_was == WIFI_KNOWN_AUTH_UNKNOWN && !g_unknown_saved) || g_lookup_fails || g_load_fails) return 0;
     snprintf(list->nets[0].ssid, sizeof(list->nets[0].ssid), "net");
     snprintf(list->nets[0].password, sizeof(list->nets[0].password), "%s", g_was_pass);
     list->nets[0].auth = g_unknown_saved ? WIFI_KNOWN_AUTH_UNKNOWN : g_was;
@@ -165,6 +166,9 @@ int main(void) {
     g_unknown_saved = true;
     EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
            "saved with an unnamed kind and a password: kept, not open");
+    g_load_fails = true;   /* its password's read fails: nothing saved over it */
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, password unread: not open");
+    g_load_fails = false;
     g_was_pass = "";
     EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OPEN && !g_saved_pass[0], "saved with an unnamed kind, no password");
     g_was_pass = "saved-secret";

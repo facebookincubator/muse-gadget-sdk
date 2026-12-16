@@ -98,6 +98,14 @@ int main(void) {
     owed_marks();
     boot();
     CHECK(replays == 1 && clip_forgets == 1, "committed: replays=%d clips=%d", replays, clip_forgets);
+    /* ...also when the journal's marker read closed once and then fails: nothing opened one in between. */
+    owed_marks();
+    s_fail_get = "rp_open";
+    s_fail_get_skip = 1;
+    s_fail_get_times = 1000;
+    boot();
+    s_fail_get = NULL;
+    CHECK(replays == 1 && clip_forgets == 1, "read closed, then unreadable: replays=%d clips=%d", replays, clip_forgets);
 
     /* A token update cut at each of its writes beside that owed cleanup: put back, and the cleanup done that boot
      * (its marks stay until it's verified: owner_wipe_retire()). */

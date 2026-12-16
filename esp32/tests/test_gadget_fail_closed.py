@@ -323,6 +323,14 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(rp.index('passcode_forget("an owner change cut short");'), rp.index("owner_wipe_retire();"))
         self.assertNotIn("config_erase_key(OWNER_WIPE_KEY)", rp)
         self.assertEqual(APP.count("owner_wipe_replay();"), 1)   # at the boot's decision, before any path splits
+        # Both gadget setups drop the old key's token proof before the last sweep, and answer only after it: nothing
+        # the old proof writes outlives that sweep.
+        token_only = fn(APP, "static bool provision_token_only_with_gate_held(")
+        provision = fn(APP, "static void on_provision(")
+        for body in (token_only, provision[provision.index("commit_setup_wifi(&wifi_before, vm_checked);"):]):
+            self.assertLess(body.index("mg_glue_setup_changed();"), body.index("sweep_before_answer(session_generation)"))
+            self.assertLess(body.index("sweep_before_answer(session_generation)"),
+                            body.index('ble_server_send_pairing_status("auth_ok", session_generation);'))
         # A re-setup waits for an owed cleanup (config_reprovision_begin()); the owner's reset never does: it neither
         # reads the marks nor opens the journal, and its restart's boot does that cleanup (test_owner_marks_at_boot.py).
         for head in ("static bool reset_setup_with_gate_held(", "static bool reset_setup_checked("):

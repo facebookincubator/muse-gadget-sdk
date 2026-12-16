@@ -450,7 +450,12 @@ static void restart_after_setup_reset(void) { restarts++; restart_events = neven
  * writes once it has it outlives the restart. */
 static int swept_before_answer = -1;   /* events out when it ran; -1: it didn't */
 static bool sweep_fails;   /* what the last owner's settings wrote back wasn't all erased */
-static bool owner_data_sweep_before_answer(void) { swept_before_answer = nevents; return !sweep_fails; }
+static bool changed_before_sweep;   /* the old key's token proof dropped (mg_glue_setup_changed) before the sweep */
+static bool owner_data_sweep_before_answer(void) {
+    swept_before_answer = nevents;
+    changed_before_sweep = setup_changes > 0;
+    return !sweep_fails;
+}
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #ifndef pdMS_TO_TICKS
@@ -750,6 +755,7 @@ int main(void) {
     assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
     assert(swept_before_answer == 0);   /* before auth_ok: the restart doesn't take what the new phone wrote since */
+    assert(changed_before_sweep);   /* and after the old key's proof went: nothing it writes outlives the sweep */
     /* What the last owner's settings wrote back since the wipe not all erased by that sweep: no auth_ok. The setup
      * fails unpaired, as a commit whose cleanup didn't finish does (the restart would sweep again and take what the
      * new phone wrote after its answer). */
