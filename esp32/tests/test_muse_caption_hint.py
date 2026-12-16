@@ -127,7 +127,7 @@ unsigned xEventGroupClearBits(EventGroupHandle_t g, unsigned b) {
     return was;
 }
 unsigned xEventGroupWaitBits(EventGroupHandle_t g, unsigned b, int c, int a, uint32_t t) {
-    (void)g; (void)c; (void)a; (void)t; return b;
+    (void)g; (void)b; (void)c; (void)a; (void)t; return bits;   /* never blocks: the bits as they are */
 }
 
 static uint32_t version;

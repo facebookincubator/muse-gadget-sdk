@@ -178,9 +178,9 @@ bool muse_link_hatch_vm(const char *want_vm, char *vm_id, size_t id_cap, char *v
                         char **vm_token, char *host, size_t host_cap, muse_device_auth_t *auth);
 /* A press handed to muse_link_confirm_press() began less than this long ago:
  * Home Link takes it as having begun no earlier. A board's poll_buttons
- * reports a talk press's fresh edge within it of its start (one it reports
- * only once a hold passes its threshold carries MUSE_BTN_TALK_HELD and
- * confirms nothing). */
+ * reports a talk key's fresh edge within it of its start. A press it reports
+ * only once a hold passes its threshold (MUSE_BTN_TALK_HELD) goes by where it
+ * went down instead: its down_seq against the prompt's. */
 #define MUSE_LINK_PRESS_SETTLE_MS 250
 /* A talk-key press, now; true: Link used it. On a Muse Gadget one press
  * confirms a first setup if it went down after the prompt showed (down_seq,
