@@ -788,9 +788,9 @@ int main(int argc,char **argv) {
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
     case 24: row_without_text_after_the_shown_row(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-    case 15: emptied_row_leaves_the_other_reviewed(); break;
     case 51: unshown_reply_emptied_leaves_the_review(); break;
     case 57: unshown_reply_and_its_row_are_reviewed_once(); break;
+    case 15: emptied_row_leaves_the_other_reviewed(); break;
 #endif
     default: return 2;
     }

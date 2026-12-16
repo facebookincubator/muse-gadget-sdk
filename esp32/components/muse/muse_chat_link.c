@@ -117,9 +117,7 @@ static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
 
 /* A list of n ids, the newest last. */
-#define ID_LIST(ids) (ids), sizeof(ids) / sizeof((ids)[0])
-
-static bool id_in(char (*ids)[80], unsigned n, const char *id)
+static bool ids_in(char (*ids)[80], unsigned n, const char *id)
 {
     for (unsigned i = 0; i < n; i++) {
         if (!strcmp(ids[i], id)) return true;
@@ -128,15 +126,15 @@ static bool id_in(char (*ids)[80], unsigned n, const char *id)
 }
 
 /* The newest of ids, the oldest dropped; already there, it stays where it is. */
-static void id_add(char (*ids)[80], unsigned n, const char *id)
+static void ids_add(char (*ids)[80], unsigned n, const char *id)
 {
-    if (id_in(ids, n, id)) return;
+    if (ids_in(ids, n, id)) return;
     memmove(ids[0], ids[1], sizeof(ids[0]) * (n - 1));
     strlcpy(ids[n - 1], id, sizeof(ids[0]));
 }
 
 /* Drops id, the older ones moving up after it: the slot it frees is the next to go. */
-static void id_remove(char (*ids)[80], unsigned n, const char *id)
+static void ids_remove(char (*ids)[80], unsigned n, const char *id)
 {
     for (unsigned i = n; i-- > 0;) {
         if (!strcmp(ids[i], id)) {
@@ -146,6 +144,10 @@ static void id_remove(char (*ids)[80], unsigned n, const char *id)
         }
     }
 }
+/* Each list by its own size. */
+#define id_in(ids, id) ids_in((ids), sizeof(ids) / sizeof((ids)[0]), (id))
+#define id_add(ids, id) ids_add((ids), sizeof(ids) / sizeof((ids)[0]), (id))
+#define id_remove(ids, id) ids_remove((ids), sizeof(ids) / sizeof((ids)[0]), (id))
 static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
 static bool s_early_evicted, s_skipped_big;
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
@@ -316,7 +318,7 @@ static bool each_member(scan_t *s, bool (*field)(scan_t *s, const char *key, voi
     do {
         char key[16];
         skip_ws(s);
-        if (!read_string(s, key, sizeof(key)) || !expect(s, ':')) {
+        if (s->p >= s->end || *s->p != '"' || !read_field(s, key, sizeof(key)) || !expect(s, ':')) {
             return false;   /* a key that isn't a string: not an object this reads */
         }
         skip_ws(s);
@@ -591,7 +593,7 @@ static void subscription_event(void)
     if (!strcmp(s_row.reply_to, s_row.msg)) {
         /* A piece naming its own message as its parent continues one already taken (streaming, or queued); otherwise
          * it's skipped, and the message's later events decide whose it is. */
-        if (strcmp(s_delta.msg, s_row.msg) && !id_in(ID_LIST(s_queued), s_row.msg)) return;
+        if (strcmp(s_delta.msg, s_row.msg) && !id_in(s_queued, s_row.msg)) return;
         s_row.reply_to[0] = '\0';
     }
     bool append = !strcmp(s_row.event, "delta.text_append");
@@ -603,7 +605,7 @@ static void subscription_event(void)
     if (!related(&s_row)) return;
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
      * streaming). */
-    if ((start || append) && (id_in(ID_LIST(s_gone), s_row.msg) || id_in(ID_LIST(s_queued), s_row.msg))) return;
+    if ((start || append) && (id_in(s_gone, s_row.msg) || id_in(s_queued, s_row.msg))) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));
@@ -617,14 +619,13 @@ static void subscription_event(void)
     }
     if (!done && !s_row.ready) return;
     /* Once its final went to the voice task, only the message's row changes it: a live done after is a stale copy. */
-    if (done && id_in(ID_LIST(s_queued), s_row.msg)) return;
+    if (done && id_in(s_queued, s_row.msg)) return;
     if (s_row.emptied && !user) {
-        id_add(ID_LIST(s_gone), s_row.msg);
+        id_add(s_gone, s_row.msg);
     } else if (full && s_row.text[0]) {
-        id_remove(ID_LIST(s_gone), s_row.msg);   /* given text again */
+        id_remove(s_gone, s_row.msg);   /* given text again */
     }
-    /* What streamed of it before it was emptied. */
-    if (done && id_in(ID_LIST(s_gone), s_row.msg)) s_row.text[0] = '\0';
+    if (done && id_in(s_gone, s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
     /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
     s_row.persisted = full && s_row.text[0];
     bool said = s_row.text[0];   /* text of its own, not what streamed standing in for it */
@@ -634,15 +635,15 @@ static void subscription_event(void)
             s_delta.text[0] = '\0';
             s_delta.emptied = true;
         }
-        if (!s_row.text[0] && !id_in(ID_LIST(s_gone), s_row.msg)) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
+        if (!s_row.text[0] && !id_in(s_gone, s_row.msg)) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
         if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
     }
     if (!related(&s_row)) return;
     if (!s_row.text[0]) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
-        if (!s_row.emptied || user || !id_in(ID_LIST(s_queued), s_row.msg)) return;
-        id_remove(ID_LIST(s_queued), s_row.msg);   /* taken back: not shown any more */
+        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
+        id_remove(s_queued, s_row.msg);   /* taken back: not shown any more */
         for (unsigned i = 0; i < s_pending_count; i++) {
             if (!strcmp(s_pending[i].msg, s_row.msg)) {
                 bool fresh = s_pending[i].fresh;
@@ -662,7 +663,7 @@ static void subscription_event(void)
         strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
         return;
     }
-    s_row.fresh = !user && !id_in(ID_LIST(s_queued), s_row.msg);
+    s_row.fresh = !user && !id_in(s_queued, s_row.msg);
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
     /* Coalesce the done event and persisted full message, including before ACK: a live done never replaces the
@@ -680,11 +681,11 @@ static void subscription_event(void)
      * or grow memory without bound. Remember eviction for a useful timeout. */
     if (s_pending_count == 2) {
         if (!s_note_id[0]) s_early_evicted = true;
-        if (s_pending[0].fresh) id_remove(ID_LIST(s_queued), s_pending[0].msg);   /* never shown */
+        if (s_pending[0].fresh) id_remove(s_queued, s_pending[0].msg);   /* never shown */
         s_pending[0] = s_pending[1];
         s_pending_count--;
     }
-    if (!user) id_add(ID_LIST(s_queued), s_row.msg);   /* after any eviction: one of those shown isn't pushed out */
+    if (!user) id_add(s_queued, s_row.msg);   /* after any eviction: one of those shown isn't pushed out */
     s_pending[s_pending_count++] = s_row;
 }
 
@@ -897,7 +898,7 @@ static void on_ack(void)
         if (related(&s_pending[i])) {
             s_pending[kept++] = s_pending[i];
         } else if (s_pending[i].fresh) {
-            id_remove(ID_LIST(s_queued), s_pending[i].msg);   /* never shown */
+            id_remove(s_queued, s_pending[i].msg);   /* never shown */
         }
     }
     s_pending_count = kept;
@@ -1034,7 +1035,7 @@ static void on_row(row_t *r)
         if (s_turn.seen_count == LINK_IDS) {
             /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown now. */
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            id_remove(ID_LIST(s_queued), s_turn.seen[0]);
+            id_remove(s_queued, s_turn.seen[0]);
             xSemaphoreGive(s_rx_lock);
             forget_seen(0);
         }
@@ -1058,9 +1059,9 @@ static void on_row(row_t *r)
         /* Its take-back counts while it's shown, whatever came and went while it waited (a ninth evicting it). */
         xSemaphoreTake(s_rx_lock, portMAX_DELAY);
         if (shown) {
-            id_add(ID_LIST(s_queued), r->msg);
+            id_add(s_queued, r->msg);
         } else {
-            id_remove(ID_LIST(s_queued), r->msg);
+            id_remove(s_queued, r->msg);
         }
         xSemaphoreGive(s_rx_lock);
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);

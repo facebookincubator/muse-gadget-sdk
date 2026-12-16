@@ -2156,13 +2156,10 @@ static int bind_msg(const char *id, cJSON *payload)
     }
     const char *parent = parent_id(payload);
     int i = find_msg(id);
-    if (parent && !strcmp(parent, id)) {
+    if (i < 0 && parent && !strcmp(parent, id)) {
         /* A piece naming its own message as its parent continues one already bound; otherwise it's skipped (not
          * rejected), and the message's later events decide whose it is. */
-        if (i < 0) {
-            return -1;
-        }
-        parent = nullptr;
+        return -1;
     }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
