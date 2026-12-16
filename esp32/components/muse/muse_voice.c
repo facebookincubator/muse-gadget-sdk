@@ -2940,13 +2940,15 @@ static const char *clip_stop(unsigned owner, muse_voice_clip_fence_t fence, uint
     if (press_waiting()) {
         return "talk press";
     }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (mg_voice_capture_requested()) {   /* before a reply, as the voice loop takes them */
+        return "client capture";
+    }
+#endif
     if (muse_hatch_reply_waiting()) {
         return CLIP_FOR_MUSE_REPLY;
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
-    if (mg_voice_capture_requested()) {
-        return "client capture";
-    }
     if (mg_voice_reply_waiting()) {
         return CLIP_FOR_CLIENT_REPLY;
     }
@@ -3167,12 +3169,18 @@ static void voice_task(void *arg)
             if (client_playing()) {
                 s_settle = SETTLE_CHUNKS;   /* the client's audio on the speaker isn't pre-roll */
             }
-            /* A press goes first (a waking one too: it may only wake Muse). */
+            /* A press goes first (a waking one too: it may only wake Muse), and a client's capture asked for
+             * meanwhile (a sound playing above) at the next pass, as the top of every pass has it. */
             muse_input_event_t next;
-#if CONFIG_MUSE_REALTIME_VOICE
-            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !s_call_kept && muse_hatch_incoming()) {
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            bool capture_first = mg_voice_capture_requested();
 #else
-            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && muse_hatch_incoming()) {
+            bool capture_first = false;
+#endif
+#if CONFIG_MUSE_REALTIME_VOICE
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first && !s_call_kept && muse_hatch_incoming()) {
+#else
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first && muse_hatch_incoming()) {
 #endif
                 /* Muse took long and has the answer now (#268): light the screen, say it. */
                 bool delivered;

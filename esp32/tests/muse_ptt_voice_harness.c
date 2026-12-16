@@ -917,6 +917,12 @@ static void request_during_playback(void) {
 }
 /* Muse's late reply arriving at the clip's third chunk (238): stopped for it, then on from the fourth. */
 static int resume_seq = -1;
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* 263: Muse's late reply and a client asking for the mic, in the same chunk. */
+static void reply_and_capture_at_third_write(void) {
+    if(writes==3) { reply_waiting=true; capture_requested=true; }
+}
+#endif
 static void muse_reply_at_third_write(void) {
     clip_write_check();
     if(writes==3) reply_waiting=true;
@@ -1137,7 +1143,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259) {
+    if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1363,6 +1369,20 @@ int main(int argc,char **argv) {
             call_input(&c);
             assert(c.held && !clip_queued() && !muse_voice_clip_pending());
             muse_voice_call_set_talking(false);
+#else
+            assert(0);
+#endif
+        } else if(scenario==263) {
+            /* A late reply and a client's capture in one chunk: the capture goes first, the clip for good. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            on_write=reply_and_capture_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            terminate_task=true; terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(writes==3 && !clip_queued() && !muse_voice_clip_pending());
+            assert(incoming_seq<0 && reply_waiting);   /* the reply waits for the capture */
+            capture_requested=false; reply_waiting=false;
 #else
             assert(0);
 #endif
