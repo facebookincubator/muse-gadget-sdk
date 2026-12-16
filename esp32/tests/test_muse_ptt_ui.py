@@ -273,6 +273,12 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 283, board=1, realtime=0)
         self.run_case('voice', 284, board=1, realtime=0)
 
+    def test_a_clips_settle_gives_way_to_a_failing_mic_and_a_clients_capture(self):
+        # A press's gate gives up on the clip's settle when the mic fails (285); a client's capture after the
+        # clip takes its tail, so the next press keeps all its own reads (286).
+        self.run_case('voice', 285, board=1, realtime=0)
+        self.run_case('voice', 286, board=1, realtime=0, ble=1)
+
     def test_a_phone_live_call_starting_drops_the_sound(self):
         # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
         # really starts (connecting or live), not when one is only asked for.

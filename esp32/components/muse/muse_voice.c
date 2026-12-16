@@ -418,7 +418,8 @@ static void clip_drop(const char *why)
     free(clip);
 }
 #define clip_drop_for_press() clip_drop("a talk press")
-#define clip_drop_for_capture() clip_drop("a client's capture")
+/* A client's capture reads the mic for as long as it runs: the clip's tail is its, not a later press's to settle. */
+#define clip_drop_for_capture() (clip_drop("a client's capture"), s_clip_settle = 0)
 #define clip_drop_for_call() clip_drop("a call")
 #else
 #define clip_queued() false
@@ -942,8 +943,10 @@ static bool hold_gate(bool buzz)
     s_clip_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
-    while (s_settle > 0) {
-        idle_capture(false);   /* now, even for a press whose hold is past already (the Watcher's wheel) */
+    /* Now, even for a press whose hold is past already (the Watcher's wheel); a read that fails doesn't count down,
+     * so at most this many tries. */
+    for (int i = 0; s_settle > 0 && i < SETTLE_CHUNKS; i++) {
+        idle_capture(false);
     }
     if (!press_held()) {
         s_pre_fill = 0;

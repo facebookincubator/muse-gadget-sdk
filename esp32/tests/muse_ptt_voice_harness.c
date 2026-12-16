@@ -1178,7 +1178,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=284)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=286)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1470,6 +1470,21 @@ int main(int argc,char **argv) {
             int at=frame;
             assert(hold_gate(false));
             assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));
+        } else if(scenario==285 || scenario==286) {
+            /* After a clip: 285, the mic fails from then on and a press comes: its gate still gives up on the clip's
+             * settle and goes on. 286, a client's capture runs (the voice loop drops the clip for it), then a press:
+             * the clip's tail was the capture's, and none of the press's own reads is settled. */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && !clip_queued());
+            pre_reset();
+            if(scenario==285) fail_until_frame=frame+100000;
+            else clip_drop_for_capture();
+            s_press_at_us=clock_us;
+            int at=frame;
+            assert(hold_gate(false));
+            if(scenario==285) { assert(frame-at<=SETTLE_CHUNKS+HOLD_MS/20+2); fail_until_frame=0; }
+            else assert(s_pre_fill==(size_t)(frame-at));
         } else if(scenario==283 || scenario==284) {
             /* After a clip: 283, a phone's reply plays for a while (each pass settling it afresh), then a press: none of
              * the press's own audio is taken for the clip's tail. 284: a press already past its hold when it comes
