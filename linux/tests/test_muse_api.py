@@ -133,6 +133,18 @@ def _headers(**fields):
     return message
 
 
+def test_a_zoneless_http_date_is_gmt_whatever_the_local_zone(monkeypatch):
+    # The obsolete asctime form names no zone: it's GMT (RFC 9110), not this machine's local time.
+    import time
+    monkeypatch.setenv("TZ", "Europe/Paris")
+    time.tzset()
+    try:
+        assert muse_api.retry_after_s("Thu Nov  5 09:50:00 2026", "Thu, 05 Nov 2026 09:40:00 GMT") == 600
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_a_503_wake_reports_its_retry_after(monkeypatch):
     def fake_open(req, timeout):
         raise muse_api.urllib.error.HTTPError(req.full_url, 503, "", _headers(Retry_After="120"), io.BytesIO(b""))

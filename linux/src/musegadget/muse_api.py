@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -248,6 +249,10 @@ def fetch_vms_with_status(
     return vms, status
 
 
+def _http_date_s(value: str) -> float:
+    """An HTTP-date as a Unix time. One without a zone (the obsolete asctime form) is GMT, as RFC 9110 has it."""
+    at = parsedate_to_datetime(value)
+    return (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at).timestamp()
 
 
 def retry_after_s(value: str | None, date: str | None = None, now: float | None = None) -> float | None:
@@ -264,13 +269,13 @@ def retry_after_s(value: str | None, date: str | None = None, now: float | None 
         digits = value.lstrip("0") or "0"   # never more than a few digits through int(): a huge one could raise
         return float(RETRY_AFTER_MAX_S if len(digits) > 6 else min(int(digits), RETRY_AFTER_MAX_S))
     try:
-        at = parsedate_to_datetime(value).timestamp()
+        at = _http_date_s(value)
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
     base = None
     if date:
         try:
-            base = parsedate_to_datetime(date).timestamp()
+            base = _http_date_s(date)
         except (TypeError, ValueError, IndexError, OverflowError):
             base = None
     if base is None:
@@ -291,7 +296,7 @@ def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> WakeAnswer
     """Ask the Muse API to start a suspended VM, as the Muse app does before it connects.
 
     Returns the HTTP status (``None`` when no response arrived; 200 also
-    answers for a VM that is already up) and, on a 429, its Retry-After. Never
+    answers for a VM that is already up) and, on a 429 or a 503, its Retry-After. Never
     raises. No answer says anything about the device token: only
     ``fetch_vms`` decides whether it still works.
     """

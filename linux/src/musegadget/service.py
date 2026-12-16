@@ -82,8 +82,6 @@ WAKE_LIMITED_MAX_S = 3600.0
 # Every wake wait runs up to a quarter longer, at random, as on the ESP32: devices that lost their VMs together don't
 # all wake them in step.
 _wake_jitter = random.random
-
-
 WAKE_HOLD_VMS = 64   # past this many VMs' wake holds, those that have ended make room (a pairing has few VMs)
 
 

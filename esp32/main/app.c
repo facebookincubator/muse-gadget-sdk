@@ -2706,8 +2706,6 @@ static int vm_wake_refused_with_gate_held(char **access, const char *vm_id, long
     return vm_api_wake_vm(*access, vm_id, retry_after_s);
 }
 
-// How long a limited wake (429) holds the next off: its Retry-After, at least the floor and at most
-// VM_WAKE_LIMITED_MAX_US; without one, twice the last such wait (the first: twice the floor).
 // The VM's hold, from now on kept: its own, an unused one, else one whose hold has ended (one with no backoff
 // running first). NULL while every one holds its VM off still: no wake until one ends.
 static vm_wake_hold_t *vm_wake_hold(unsigned vm, int64_t now) {
@@ -2722,6 +2720,8 @@ static vm_wake_hold_t *vm_wake_hold(unsigned vm, int64_t now) {
     return slot;
 }
 
+// How long a limited wake (429, or 503 with a Retry-After) holds its VM's next off: its Retry-After, at least the
+// floor and at most VM_WAKE_LIMITED_MAX_US; without one, twice the VM's last such wait (the first: twice the floor).
 static int64_t vm_wake_limited_wait_us(vm_wake_hold_t *hold, long retry_after_s) {
     if (retry_after_s >= 0) {
         int64_t us = (int64_t)retry_after_s * 1000000LL;

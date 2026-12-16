@@ -25,7 +25,7 @@
 // A device-token mint or refresh refused with a 401: the token service says
 // the credential will never work again (revoked, replaced or already used).
 #define VM_API_ERR_REVOKED -3
-// A wake the API limited (429) or has nothing to wake for (404): vm_api_wake_vm() only.
+// A wake the API limited (429, or 503 with a Retry-After) or has nothing to wake for (404): vm_api_wake_vm() only.
 #define VM_API_ERR_LIMITED -4
 #define VM_API_ERR_NOT_FOUND -5
 #define VM_API_DEFAULT_BASE_URL "https://api.muse.ai"
