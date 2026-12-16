@@ -1523,7 +1523,7 @@ static void message_given_text_after_another_is_the_caption() {
 }
 /* A message whose piece names only itself (skipped: the turn hasn't taken it), then its canonical row answering
  * another request: it isn't this turn's, so nothing of it is kept or spoken. */
-static void loose_message_named_as_another_requests_is_dropped() {
+static void self_named_piece_then_another_requests_row_keeps_nothing() {
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
     event("delta.text_append", "r0", "r0", "Old");
@@ -1765,7 +1765,7 @@ int main(int argc, char **argv) {
     case 101: prefix_alone_gives_no_picker(); break;
     case 102: late_row_for_a_textless_done_is_held(); break;
     case 104: message_given_text_after_another_is_the_caption(); break;
-    case 105: loose_message_named_as_another_requests_is_dropped(); break;
+    case 105: self_named_piece_then_another_requests_row_keeps_nothing(); break;
     case 106: piece_after_the_row_adds_nothing(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;

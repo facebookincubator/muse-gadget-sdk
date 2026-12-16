@@ -441,6 +441,16 @@ static void emptied_row_after_a_repeated_row(void) {
     final("b","note",""); pump(); assert(!strcmp(s_turn.text,"First Third"));
 }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* A reply none of which fit the caption, its live done and then its row: it's kept for review once. */
+static void unshown_reply_and_its_row_are_reviewed_once(void) {
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump();
+    sub("{\"type\":\"event\",\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"b\",\"reply_to_message_id\":\"note\","
+        "\"display_text\":\"Second\"}}\n");
+    pump(); final("b","note","Second"); pump();
+    assert(nkept==2 && !strcmp(kept[0],"a") && !strcmp(kept[1],"b"));
+}
 /* A reply none of which fit the caption is still kept for review: its emptied row takes it back from there too. */
 static void unshown_reply_emptied_leaves_the_review(void) {
     begin(); release(); note_ack();
@@ -651,6 +661,19 @@ static void take_backs_after_the_ninth(void) {
     final("A","note",""); pump();
     assert(!s_turn.text[0]);
 }
+/* Eight replies shown, then a ninth and a correction of the first before the voice task looks (the ninth evicts the
+ * first, the correction shows it again): the first's take-back still counts. */
+static void take_back_of_a_reply_shown_again_after_the_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("I","note","TI"); final("A","note","ONE"); pump();
+    assert(strstr(s_turn.text,"ONE"));
+    final("A","note",""); pump(); assert(!strstr(s_turn.text,"ONE"));
+}
 /* A shown reply corrected after reading passed it is read again, from the correction. */
 static void correction_behind_the_reading_is_read_again(void) {
     begin(); release(); note_ack();
@@ -748,6 +771,7 @@ int main(int argc,char **argv) {
     case 53: eight_take_backs_and_an_unshown_one(); break;
     case 54: self_named_piece_of_another_requests_reply(); break;
     case 55: take_backs_after_the_ninth(); break;
+    case 56: take_back_of_a_reply_shown_again_after_the_ninth(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -755,6 +779,7 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     case 15: emptied_row_leaves_the_other_reviewed(); break;
     case 51: unshown_reply_emptied_leaves_the_review(); break;
+    case 57: unshown_reply_and_its_row_are_reviewed_once(); break;
 #endif
     default: return 2;
     }
@@ -901,6 +926,12 @@ int main(int argc,char **argv) {
 
     def test_take_backs_after_a_ninth_reply_all_go(self):
         self.run_case(55)
+
+    def test_a_reply_shown_again_after_the_ninth_can_be_taken_back(self):
+        self.run_case(56)
+
+    def test_an_unshown_reply_and_its_row_are_reviewed_once(self):
+        self.run_case(57, watcher=True)
 
     def test_an_unshown_reply_emptied_leaves_the_review(self):
         self.run_case(51, watcher=True)

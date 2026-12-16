@@ -2771,7 +2771,7 @@ static void pending_arm(void)
     for (int i = 0; i < s_turn.nmsgs; i++) {
         const msg_t &m = s_turn.msgs[i];
         if (m.emptied || (!m.len && !m.given)) {
-            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text yet): a row may fill it */
+            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text): a row may fill it */
         } else {
             pending_remember_played(s_turn.msgs[i].id);
         }

@@ -601,7 +601,8 @@ static void subscription_event(void)
     bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (!related(&s_row)) return;
-    if ((start || append) && id_in(ID_LIST(s_gone), s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
+    /* Emptied on purpose: its pieces don't count. */
+    if ((start || append) && id_in(ID_LIST(s_gone), s_row.msg)) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));
@@ -621,7 +622,8 @@ static void subscription_event(void)
     } else if (full && s_row.text[0]) {
         id_remove(ID_LIST(s_gone), s_row.msg);   /* given text again */
     }
-    if (done && id_in(ID_LIST(s_gone), s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
+    /* What streamed of it before it was emptied. */
+    if (done && id_in(ID_LIST(s_gone), s_row.msg)) s_row.text[0] = '\0';
     /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
     s_row.persisted = full && s_row.text[0];
     bool said = s_row.text[0];   /* text of its own, not what streamed standing in for it */
@@ -1029,7 +1031,7 @@ static void on_row(row_t *r)
     }
     if (r->text[0]) {
         if (s_turn.seen_count == LINK_IDS) {
-            /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown any more. */
+            /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown now. */
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             id_remove(ID_LIST(s_queued), s_turn.seen[0]);
             xSemaphoreGive(s_rx_lock);
@@ -1039,21 +1041,27 @@ static void on_row(row_t *r)
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
         size_t from = strlen(s_turn.text);
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
-        if (strlen(s_turn.text) == from) {
+        bool shown = strlen(s_turn.text) != from;
+        if (!shown) {
             s_turn.text[at] = '\0';   /* none of it fit (the reply is full): not shown, so nothing to take back */
-#if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            id_remove(ID_LIST(s_queued), r->msg);   /* the review copy keeps it on the Watcher: its take-back counts */
-            xSemaphoreGive(s_rx_lock);
-#endif
         } else {
             s_turn.seen_from[s_turn.seen_count] = at;
             s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
             strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
         }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+        shown = true;   /* the review copy keeps it either way: its take-back counts */
+        muse_review_drop(r->msg);   /* a reply kept before (one that didn't fit, given again) is kept once */
         muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
+        /* Its take-back counts while it's shown, whatever came and went while it waited (a ninth evicting it). */
+        xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+        if (shown) {
+            id_add(ID_LIST(s_queued), r->msg);
+        } else {
+            id_remove(ID_LIST(s_queued), r->msg);
+        }
+        xSemaphoreGive(s_rx_lock);
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
         if (!s_turn.replied) {
             s_turn.t_show = esp_timer_get_time();
