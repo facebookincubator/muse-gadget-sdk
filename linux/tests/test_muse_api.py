@@ -133,6 +133,14 @@ def _headers(**fields):
     return message
 
 
+def test_a_503_wake_reports_its_retry_after(monkeypatch):
+    def fake_open(req, timeout):
+        raise muse_api.urllib.error.HTTPError(req.full_url, 503, "", _headers(Retry_After="120"), io.BytesIO(b""))
+
+    monkeypatch.setattr(muse_api, "_open", fake_open)
+    assert muse_api.wake_vm("a", "vm-1") == muse_api.WakeAnswer(503, 120)
+
+
 @pytest.mark.parametrize("headers, retry_after", [
     (_headers(Retry_After="120"), 120),
     (_headers(Retry_After="0"), 0),

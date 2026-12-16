@@ -1219,22 +1219,22 @@ static void test_wake_names_the_vm_with_the_device_token(void) {
 
 // One attempt whatever the answer: the session's next unreachable connect
 // sends another. A refusal comes back as an auth failure for the caller to
-// leave alone; a limit and a missing wake each as their own answer, a 429
-// (even with a short Retry-After) never waited out here.
+// leave alone; a limit (a 429, or a 503 that says when) and a missing wake each
+// as their own answer, never waited out here, even with a short Retry-After.
 static void test_wake_is_never_retried(void) {
-    static const struct { int status; int rc; } cases[] = {
-        {401, VM_API_ERR_AUTH}, {403, VM_API_ERR_AUTH}, {404, VM_API_ERR_NOT_FOUND},
-        {429, VM_API_ERR_LIMITED}, {500, VM_API_ERR_FAILED}, {503, VM_API_ERR_FAILED},
+    static const struct { int status; const char *retry_after; int rc; long want; } cases[] = {
+        {401, "1", VM_API_ERR_AUTH, -1}, {403, "1", VM_API_ERR_AUTH, -1}, {404, "1", VM_API_ERR_NOT_FOUND, -1},
+        {429, "1", VM_API_ERR_LIMITED, 1}, {429, NULL, VM_API_ERR_LIMITED, -1}, {500, "1", VM_API_ERR_FAILED, -1},
+        {503, "1", VM_API_ERR_LIMITED, 1}, {503, NULL, VM_API_ERR_FAILED, -1}, {502, "1", VM_API_ERR_FAILED, -1},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fake_reset();
         fake_queue_response(cases[i].status, "");
-        g_responses[g_response_count - 1].retry_after = "1";
+        g_responses[g_response_count - 1].retry_after = cases[i].retry_after;
         long retry_after_s = 7;
         int rc = vm_api_wake_vm("access", "vm-1", &retry_after_s);
         CHECK(rc == cases[i].rc, "wake HTTP %d rc=%d", cases[i].status, rc);
-        CHECK(retry_after_s == (cases[i].status == 429 ? 1 : -1), "wake HTTP %d retry_after=%ld",
-              cases[i].status, retry_after_s);
+        CHECK(retry_after_s == cases[i].want, "wake HTTP %d retry_after=%ld", cases[i].status, retry_after_s);
         CHECK(g_request_count == 1, "wake HTTP %d sent %d requests", cases[i].status, g_request_count);
         CHECK(g_delay_count == 0, "wake HTTP %d waited", cases[i].status);
     }
@@ -1284,6 +1284,25 @@ static void test_wake_answer_with_a_cut_short_body_still_counts(void) {
     fake_queue_error(ESP_FAIL, 500);
     CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_FAILED, "cut-short 500");
     CHECK(g_request_count == 1 && g_delay_count == 0, "a cut-short wake was retried");
+}
+
+// A wake follows a redirect only when it keeps the method and body (307, 308), within the origin, as the Linux
+// client does: a 301, 302 or 303 isn't followed.
+static void test_wake_follows_only_method_keeping_redirects(void) {
+    static const int kept[] = {307, 308}, changed[] = {301, 302, 303};
+    for (size_t i = 0; i < 2; i++) {
+        fake_reset();
+        fake_queue_redirect(kept[i], "https://api.muse.ai/vm/wake2");
+        fake_queue_response(200, "{}");
+        CHECK(vm_api_wake_vm("access", "vm-1", NULL) == 0 && g_request_count == 2, "%d not followed", kept[i]);
+    }
+    for (size_t i = 0; i < 3; i++) {
+        fake_reset();
+        fake_queue_redirect(changed[i], "https://api.muse.ai/vm/wake2");
+        fake_queue_response(200, "{}");
+        CHECK(vm_api_wake_vm("access", "vm-1", NULL) == VM_API_ERR_FAILED && g_request_count == 1, "%d followed",
+              changed[i]);
+    }
 }
 
 // A delta Retry-After is read whole, however long: 39 zeros then 3600 is an hour.
@@ -1587,6 +1606,7 @@ int main(void) {
     RUN_TEST(test_retry_after_s_forms);
     RUN_TEST(test_wake_answer_with_a_cut_short_body_still_counts);
     RUN_TEST(test_wake_long_delta_retry_after);
+    RUN_TEST(test_wake_follows_only_method_keeping_redirects);
     RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);

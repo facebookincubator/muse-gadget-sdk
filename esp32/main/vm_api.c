@@ -283,9 +283,11 @@ static char *str_dup(const cJSON *item) {
     return strdup(item->valuestring);
 }
 
-static int http_json(const char *url, esp_http_client_method_t method,
-                     const char *auth_header, const char *body,
-                     resp_buf_t *resp, int *status_out) {
+// keep_method: a redirect is followed only when it keeps the method and body (307, 308), as the Linux client follows
+// a wake's or a token refresh's.
+static int http_json_redirects(const char *url, esp_http_client_method_t method,
+                               const char *auth_header, const char *body,
+                               resp_buf_t *resp, int *status_out, bool keep_method) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
     *resp = (resp_buf_t){.retry_after_delta = -1};
     *status_out = 0;
@@ -362,7 +364,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // A 3xx whose body didn't all arrive is still a redirect: not followed;
         // nor one there's no time left in the budget to follow.
         if (err != ESP_OK || hops == MAX_REDIRECTS || budget_left_ms() < MIN_REQUEST_MS
-            || !redirect_within_origin(client)) {
+            || (keep_method && *status_out != 307 && *status_out != 308) || !redirect_within_origin(client)) {
             unfollowed = true;
             break;
         }
@@ -397,6 +399,12 @@ static int http_json(const char *url, esp_http_client_method_t method,
         return VM_API_ERR_FAILED;
     }
     return 0;
+}
+
+static int http_json(const char *url, esp_http_client_method_t method,
+                     const char *auth_header, const char *body,
+                     resp_buf_t *resp, int *status_out) {
+    return http_json_redirects(url, method, auth_header, body, resp, status_out, false);
 }
 
 static bool http_status_retryable(int status) {
@@ -648,7 +656,7 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
 
     resp_buf_t resp = {0};
     int status = 0;
-    int rc = http_json(url, HTTP_METHOD_POST, auth_header, body, &resp, &status);
+    int rc = http_json_redirects(url, HTTP_METHOD_POST, auth_header, body, &resp, &status, true);
     free(resp.buf);
     free_auth_header(auth_header);
     cJSON_free(body);
@@ -657,7 +665,9 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
     if (rc == VM_API_ERR_FAILED && !status) status = resp.heard_status;
     if (rc == VM_API_ERR_FAILED && status >= 200 && status < 300) rc = 0;
     if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
-    if (rc == VM_API_ERR_FAILED && status == 429) {
+    // A limit (429), or an outage that says when to come back (503 with a Retry-After): the next wake waits for it.
+    bool says_when = resp.retry_after_delta >= 0 || resp.retry_after[0];
+    if (rc == VM_API_ERR_FAILED && (status == 429 || (status == 503 && says_when))) {
         struct timeval tv;
         int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;
         if (retry_after_s) {

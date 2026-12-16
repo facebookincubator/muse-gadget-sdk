@@ -248,17 +248,25 @@ static void test_everything_else_is_success_or_plain_failure(void) {
 }
 
 static void test_the_edge_failing_to_reach_the_vm_is_unreachable(void) {
-    // A 5xx from the edge (a 502, say): a suspended VM has no route there
+    // A 502, 503 or 504 from the edge: a suspended VM has no route there
     // until something wakes it. Still a plain failure for the backoff, but the
-    // app wakes it.
+    // app wakes it. Any other 5xx is the edge's own trouble: a plain failure.
     const char *unreachable[] = {
-        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
         "HTTP/1.1 502 Bad Gateway\r\n\r\n",
         "HTTP/1.1 503 Service Unavailable\r\n\r\n",
-        "HTTP/1.1 599 Whatever\r\n\r\n",
+        "HTTP/1.1 504 Gateway Timeout\r\n\r\n",
     };
     for (size_t i = 0; i < sizeof(unreachable) / sizeof(unreachable[0]); i++) {
         assert(classify(unreachable[i]) == NOISE_UPGRADE_VM_UNREACHABLE);
+    }
+    const char *failed[] = {
+        "HTTP/1.1 500 Internal Server Error\r\n\r\n",
+        "HTTP/1.1 501 Not Implemented\r\n\r\n",
+        "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n",
+        "HTTP/1.1 599 Whatever\r\n\r\n",
+    };
+    for (size_t i = 0; i < sizeof(failed) / sizeof(failed[0]); i++) {
+        assert(classify(failed[i]) == NOISE_UPGRADE_FAILED);
     }
     assert(!noise_upgrade_status_is_vm_unreachable(499));
     assert(!noise_upgrade_status_is_vm_unreachable(600));

@@ -113,9 +113,11 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max);
 // before it connects. One attempt: the session reconnects either way, and the
 // next connect the edge can't route sends another. Returns 0 (200 also answers
 // for a VM already up), VM_API_ERR_AUTH on 401/403, VM_API_ERR_LIMITED on 429
-// (*retry_after_s: its Retry-After in seconds, vm_api_retry_after_s(), -1 for
-// none), VM_API_ERR_NOT_FOUND on 404, or VM_API_ERR_FAILED. None of these says
-// anything about the device token: only fetch_vms decides that.
+// or on a 503 with a Retry-After (*retry_after_s: its Retry-After in seconds,
+// vm_api_retry_after_s(), -1 for none), VM_API_ERR_NOT_FOUND on 404, or
+// VM_API_ERR_FAILED. A redirect is followed only on a 307 or 308, within the
+// origin. None of these says anything about the device token: only fetch_vms
+// decides that.
 int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_after_s);
 
 // Exchange a user/session token for a short-lived device token pair.

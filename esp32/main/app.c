@@ -2440,6 +2440,15 @@ static void note_bound_vm_connected_with_gate_held(void) {
     s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 }
 
+// The VM the session connects to, as a hash of its id (FNV-1a; 0: none yet): a VM wake's limits and holds are
+// that VM's (vm_wake_task()).
+static atomic_uint s_vm_wake_vm = ATOMIC_VAR_INIT(0);
+static void vm_wake_target(const char *vm_id) {
+    unsigned h = 2166136261u;
+    for (const unsigned char *c = (const unsigned char *)vm_id; *c; c++) h = (h ^ *c) * 16777619u;
+    atomic_store(&s_vm_wake_vm, h ? h : 1);
+}
+
 static bool connect_vm_target(const vm_info_t *target) {
     // vm_connect_params() owns the whole admission decision: it refuses an
     // entry that cannot supply both an id and its own token, and there is no
@@ -2474,6 +2483,7 @@ static bool connect_vm_target(const vm_info_t *target) {
         ESP_LOGE(TAG, "noise control start failed for %s", target->vm_url);
         return false;
     }
+    vm_wake_target(vm_id);
     ESP_LOGI(TAG, "connecting to VM %s", vm_id);
     // The data-plane tunnel is multiplexed on the control session (stream 2);
     // no separate connection to start here.
@@ -2629,25 +2639,33 @@ static void schedule_vm_auth_refresh(void) {
 //
 // A suspended VM has no route at the edge, so every connect to it fails until
 // something wakes it. The Muse app wakes it before connecting; a gadget that is
-// the VM's only client has to ask itself. At most one wake per
+// the VM's only client has to ask itself (on a 502, 503 or 504 from the edge:
+// noise_upgrade_status_is_vm_unreachable()). At most one wake per
 // VM_WAKE_INTERVAL_US, since the reconnects while the VM resumes fail too, and
 // per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one or has no wake
 // for it (404): asking every 30 s would change nothing. A wake the API limits
-// (429) waits its Retry-After, else twice the last such wait, from that floor
-// up to VM_WAKE_LIMITED_MAX_US: wakes every 30 s while the edge can't route
-// would use up the owner's whole wake budget.
+// (429, or 503 with a Retry-After) waits its Retry-After; a 429 without one
+// twice the last such wait, from that floor up to VM_WAKE_LIMITED_MAX_US:
+// wakes every 30 s while the edge can't route would use up the owner's whole
+// wake budget. Every wait runs up to a quarter longer at random (jittered_us()).
 #define VM_WAKE_INTERVAL_US         (30LL * 1000000LL)
 #define VM_WAKE_REFUSED_INTERVAL_US (10LL * 60 * 1000000LL)
 #define VM_WAKE_LIMITED_MAX_US      (60LL * 60 * 1000000LL)
+// The vm_api budget a wake holds the operation gate under, a refused one's fetch_vms and refresh included
+// (vm_api_budget_begin()): the gate's non-blocking takers (an unpair, an update, a rejoin) skip no longer.
+#define VM_WAKE_BUDGET_MS 10000
 
 // Claimed by on_vm_unreachable() and released by its task; the statics below
 // are touched only by whoever holds it. Not the auth lock: the session task must
-// not wait out a token refresh. RAM only: an owner change restarts the device,
-// so no limit or hold outlives the owner whose wake got it.
+// not wait out a token refresh. Their limits and holds are one pairing's
+// (s_setup_gen) and one VM's (s_vm_wake_vm, connect_vm_target()): another's
+// start afresh, and an answer that comes back after either changed holds
+// nothing off.
 static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
 static int64_t s_vm_wake_due_us;
 static bool s_vm_wake_refusal_logged, s_vm_wake_missing_logged;
 static int64_t s_vm_wake_backoff_us;   // the last limited wait without a Retry-After (0: none since an answer)
+static unsigned s_vm_wake_for_setup, s_vm_wake_for_vm;   // the pairing and VM the above are for
 
 // A refused wake may only mean the stored access token expired: it's refreshed
 // when a request is refused, and the session reconnects without fetch_vms.
@@ -2690,6 +2708,7 @@ static void vm_wake_task(void *arg) {
     bool have_operation_gate = false;
     if (s_operation_gate) have_operation_gate = operation_gate_take(0, "VM wake");
     if (!s_operation_gate || have_operation_gate) {
+        if (have_operation_gate) vm_api_budget_begin(VM_WAKE_BUDGET_MS);
         char vm_id[128];
         char *access = noise_ctrl_is_running() && noise_ctrl_copy_vm_id(vm_id, sizeof(vm_id))
                        ? load_token("access_token") : NULL;
@@ -2701,6 +2720,9 @@ static void vm_wake_task(void *arg) {
                 rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);
             }
             free(access);
+            if (atomic_load(&s_setup_gen) != s_vm_wake_for_setup || atomic_load(&s_vm_wake_vm) != s_vm_wake_for_vm) {
+                rc = VM_API_ERR_FAILED;   // another pairing's or VM's by now: its answer holds nothing off for them
+            }
             // None of these is a refused token (only fetch_vms says that): leave the pairing be.
             if (rc == VM_API_ERR_LIMITED) {
                 int64_t wait_us = vm_wake_limited_wait_us(retry_after_s);
@@ -2719,7 +2741,10 @@ static void vm_wake_task(void *arg) {
                 }
             }
         }
-        if (have_operation_gate) operation_gate_give();
+        if (have_operation_gate) {
+            vm_api_budget_end();
+            operation_gate_give();
+        }
     }
     atomic_store(&s_vm_wake_pending, false);
     stack_monitor_record(NULL);
@@ -2730,6 +2755,13 @@ static void vm_wake_task(void *arg) {
 static void on_vm_unreachable(void) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_vm_wake_pending, &idle, true)) return;
+    unsigned setup = atomic_load(&s_setup_gen), vm = atomic_load(&s_vm_wake_vm);
+    if (setup != s_vm_wake_for_setup || vm != s_vm_wake_for_vm) {   // another pairing or VM: none of this was theirs
+        s_vm_wake_for_setup = setup;
+        s_vm_wake_for_vm = vm;
+        s_vm_wake_due_us = s_vm_wake_backoff_us = 0;
+        s_vm_wake_refusal_logged = s_vm_wake_missing_logged = false;
+    }
     int64_t now = esp_timer_get_time();
     if (now < s_vm_wake_due_us) {
         atomic_store(&s_vm_wake_pending, false);

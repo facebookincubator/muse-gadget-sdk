@@ -363,6 +363,7 @@ static const char *s_expired_access;
 // POST /vm/wake (vm_api_wake_vm()): its answer for a token that isn't expired, and the tokens the wakes took.
 static int s_wake_rc, s_wakes;
 static long s_wake_retry_after_s = -1;   // a limited wake's Retry-After (-1: none)
+static bool s_wake_changes_pairing;      // the pairing changes while the wake is out (a setup, an unpair)
 static char s_wake_tokens[4][32];
 int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
     CHECK(!strcmp(vm_id, "vm-1"), "woke %s", vm_id);
@@ -370,6 +371,7 @@ int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
     *retry_after_s = -1;
     if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
     s_wakes++;
+    if (s_wake_changes_pairing) atomic_fetch_add(&s_setup_gen, 1);
     if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
     if (s_wake_rc == VM_API_ERR_LIMITED) *retry_after_s = s_wake_retry_after_s;
     return s_wake_rc;
@@ -471,6 +473,8 @@ static atomic_bool s_vm_wake_pending;
 static int64_t s_vm_wake_due_us;
 static bool s_vm_wake_refusal_logged, s_vm_wake_missing_logged;
 static int64_t s_vm_wake_backoff_us;
+static unsigned s_vm_wake_for_setup, s_vm_wake_for_vm;
+static atomic_uint s_vm_wake_vm;   // connect_vm_target()'s (a fake here)
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
 static bool s_ble_started = false;
@@ -810,6 +814,9 @@ static void paired_device(void) {
     s_vm_wake_due_us = 0;
     s_vm_wake_refusal_logged = s_vm_wake_missing_logged = false;
     s_vm_wake_backoff_us = 0;
+    s_wake_changes_pairing = false;
+    s_vm_wake_for_setup = atomic_load(&s_setup_gen);
+    s_vm_wake_for_vm = atomic_load(&s_vm_wake_vm);
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
@@ -3144,10 +3151,15 @@ static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void
     CHECK(s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US && s_vm_wake_refusal_logged
           && logged("refused to wake"), "fresh refused: not held off");
 
-    // A working token refused: a refusal, without a refresh or a second wake.
+    // A working token refused: a refusal, without a refresh or a second wake. The fetch_vms the refusal runs, like
+    // the whole wake, is under the wake's vm_api budget, ended with it: the operation gate's other takers skip no
+    // longer than that.
     paired_device();
     s_wake_rc = VM_API_ERR_AUTH;
+    s_fetch_budget_ms = 0;
     on_vm_unreachable();
+    CHECK(s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0, "refused: budget %u during, %u after",
+          (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
     CHECK(s_wakes == 1 && s_fetches == 1 && s_refreshes == 0,
           "working refused: %d wakes, %d fetches, %d refreshes", s_wakes, s_fetches, s_refreshes);
     CHECK(s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US && s_vm_wake_refusal_logged,
@@ -3227,6 +3239,40 @@ static void a_limited_or_missing_wake_backs_off(void) {
     s_now = s_vm_wake_due_us;
     on_vm_unreachable();
     CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 1, "404 logged again");
+
+    // A hold or a limit is one pairing's and one VM's: a new pairing (a setup, an unpair) or another VM wakes at once,
+    // and logs a 404 again.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_vm_wake_due_us == s_now + VM_WAKE_REFUSED_INTERVAL_US, "pairing: not held off");
+    atomic_fetch_add(&s_setup_gen, 1);
+    s_now += 1000000;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 2, "a new pairing held off by the last one's 404");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    s_now += 1000000;
+    on_vm_unreachable();   // held off by its own 404 still
+    CHECK(s_wakes == 2, "the new pairing's own hold");
+    atomic_store(&s_vm_wake_vm, atomic_load(&s_vm_wake_vm) + 1);
+    s_now += 1000000;
+    on_vm_unreachable();
+    CHECK(s_wakes == 3 && s_vm_wake_due_us == s_now + 3600 * 1000000LL, "another VM held off by the last one's hold");
+
+    // An answer that comes back once the pairing has changed holds nothing off for the new one.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    s_wake_changes_pairing = true;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US && !s_vm_wake_missing_logged,
+          "a late 404 held the new pairing off");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    s_now = s_vm_wake_due_us;
+    on_vm_unreachable();
+    CHECK(s_wakes == 2 && s_vm_wake_due_us == s_now + VM_WAKE_INTERVAL_US && s_vm_wake_backoff_us == 0,
+          "a late 429 held the new pairing off");
 
     // A limit after the token's own refusal and refresh: the limit's wait, not the refusal's hold.
     paired_device();

@@ -281,8 +281,8 @@ def retry_after_s(value: str | None, date: str | None = None, now: float | None 
 
 
 class WakeAnswer(NamedTuple):
-    """What ``wake_vm`` heard: the HTTP status (``None``: no response) and, on a 429, its Retry-After in
-    seconds (``retry_after_s``; ``None`` without one)."""
+    """What ``wake_vm`` heard: the HTTP status (``None``: no response) and, on a 429 or a 503, its Retry-After
+    in seconds (``retry_after_s``; ``None`` without one)."""
     status: int | None
     retry_after: float | None = None
 
@@ -308,10 +308,10 @@ def wake_vm(access_token: str, vm_id: str, root: str = api_root()) -> WakeAnswer
         with _open(req, WAKE_TIMEOUT_S) as resp:
             return WakeAnswer(resp.getcode())
     except urllib.error.HTTPError as exc:
-        if exc.code != 429:
+        if exc.code not in (429, 503):
             return WakeAnswer(exc.code)
         headers = exc.headers if exc.headers is not None else {}
-        return WakeAnswer(429, retry_after_s(headers.get("Retry-After"), headers.get("Date")))
+        return WakeAnswer(exc.code, retry_after_s(headers.get("Retry-After"), headers.get("Date")))
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         log.warning("VM wake failed: %s", exc)
         return WakeAnswer(None)
