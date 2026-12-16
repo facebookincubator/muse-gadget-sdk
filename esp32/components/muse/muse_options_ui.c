@@ -45,7 +45,7 @@ static void open_options(lv_event_t *e)
 static void outside_clicked(lv_event_t *e)
 {
     if (lv_event_get_target(e) != s_overlay) return;
-    s_expanded = false;
+    muse_options_dismiss(s_view->generation);
     muse_state_poke();
 }
 

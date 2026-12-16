@@ -27,10 +27,9 @@
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static muse_options_t *s_question;
 static uint32_t s_generation, s_revision;
-/* Questions since replaced, by a hash of their ids: a late copy of one must
- * not displace the newer question or come back as an answerable one. */
-static uint32_t s_answered[4];
-static unsigned s_answered_next;
+/* Recently replaced or dismissed questions, by a hash of their ids. */
+static uint32_t s_retired[4];
+static unsigned s_retired_next;
 
 static uint32_t question_key(const muse_options_t *q)
 {
@@ -83,13 +82,34 @@ bool muse_options_snapshot(muse_options_t *out)
     return out->status != MUSE_OPTIONS_EMPTY;
 }
 
+/* Caller holds s_lock. */
+static void clear_current(void)
+{
+    if (s_question) memset(s_question, 0, sizeof(*s_question));
+    ++s_generation; ++s_revision;
+    if (s_question) { s_question->generation = s_generation; s_question->revision = s_revision; }
+}
+
+static void remember_current(void)
+{
+    s_retired[s_retired_next++ % (sizeof(s_retired) / sizeof(s_retired[0]))] = question_key(s_question);
+}
+
 void muse_options_clear(void)
 {
     portENTER_CRITICAL(&s_lock);
-    if (s_question) memset(s_question, 0, sizeof(*s_question));
-    memset(s_answered, 0, sizeof(s_answered));
-    ++s_generation; ++s_revision;
-    if (s_question) { s_question->generation = s_generation; s_question->revision = s_revision; }
+    clear_current();
+    memset(s_retired, 0, sizeof(s_retired));
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void muse_options_dismiss(uint32_t generation)
+{
+    portENTER_CRITICAL(&s_lock);
+    if (s_question && s_question->generation == generation && s_question->status == MUSE_OPTIONS_READY) {
+        remember_current();
+        clear_current();
+    }
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -150,14 +170,14 @@ bool muse_options_publish(const muse_options_t *q)
         return true;
     }
     uint32_t key = question_key(q);
-    for (unsigned i = 0; i < sizeof(s_answered) / sizeof(s_answered[0]); ++i) {
-        if (s_answered[i] == key) {
+    for (unsigned i = 0; i < sizeof(s_retired) / sizeof(s_retired[0]); ++i) {
+        if (s_retired[i] == key) {
             portEXIT_CRITICAL(&s_lock);
             return true;   /* superseded already: keep the current question */
         }
     }
     if (s_question->status != MUSE_OPTIONS_EMPTY) {
-        s_answered[s_answered_next++ % (sizeof(s_answered) / sizeof(s_answered[0]))] = question_key(s_question);
+        remember_current();
     }
     *s_question = *q;
     s_question->generation = ++s_generation;

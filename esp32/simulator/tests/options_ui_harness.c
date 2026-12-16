@@ -113,13 +113,21 @@ int main(int argc, char **argv)
     lv_obj_t *panel=lv_obj_get_parent(lv_obj_get_parent(answer));
     assert_panel_inside(panel);
     /* Only the scrim dismisses; touches inside the question/list stay inside. */
+    tap(find(lv_layer_top(),q.question));
+    assert(muse_options_ui_open());
     touch(s_w/2,32,true); touch(s_w/2,32,false); frame();
     assert(lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
-    assert(!lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
-    assert(lv_obj_get_width(reopen)>60);
+    assert(lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
+    muse_options_t current;
+    assert(!muse_options_snapshot(&current));
     assert(!muse_options_pending());
-    tap(reopen);
+    /* A late copy stays dismissed; a new question with identical answers opens. */
+    assert(muse_options_publish(&q)); frame();
+    assert(!muse_options_ui_open() && lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
+    strcpy(q.message_id,"next-message");
+    assert(muse_options_publish(&q)); frame();
     assert(!lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
+    answer=find(lv_layer_top(),"Pasta"); assert(answer);
     /* The whole picker owns vertical scrolling, never the face's tile navigation. */
     touch(s_w/2,s_h/2,true); touch(s_w/2,s_h/2-60,true); touch(s_w/2,s_h/2-60,false);
     assert(!muse_options_pending() && lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face));

@@ -52,6 +52,7 @@ typedef struct {
 /* Snapshots and commands can cross tasks. No caller retains internal pointers. */
 bool muse_options_snapshot(muse_options_t *out);
 void muse_options_clear(void);
+void muse_options_dismiss(uint32_t generation);
 void muse_options_disconnected(void);
 bool muse_options_publish(const muse_options_t *question);
 /* The message's text was emptied on purpose: a question taken from it goes (a widget's own title stays). */
