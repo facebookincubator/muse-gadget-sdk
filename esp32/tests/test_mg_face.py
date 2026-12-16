@@ -2290,6 +2290,15 @@ static face_rec_t s_rec;
 static face_pick_t s_pick;
 static char s_node[FACE_NODE_MAX] = "n1", s_name[FACE_NAME_MAX];
 static face_size_t size_now(void) { return FACE_SIZE_LARGE; }
+/* Renders that succeed before one runs out of memory (-1: none does). */
+static int s_oom_after = -1;
+static bool render_oom(void)
+{
+    if (s_oom_after < 0) return false;
+    if (s_oom_after == 0) return true;
+    s_oom_after--;
+    return false;
+}
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* With the matte: face_render, face_plain_copy and face_plain_render from main/mg_face.c (below), the decode
  * and the Size and scrim faked. The calling screen's copy (the one panel-sized allocation), or the home's finish
@@ -2311,7 +2320,7 @@ static uint16_t *face_decode(const uint8_t *jpeg, size_t len, const char **why, 
 static uint16_t *face_finish(uint16_t *px, face_size_t size, const char **why)
 {
     (void)size;
-    if (s_finish_fails) {
+    if (s_finish_fails || render_oom()) {
         free(px);
         *why = "out of memory";
         return NULL;
@@ -2331,9 +2340,13 @@ static void *face_malloc(size_t n) { return malloc(n); }
 static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
                              int *scale)
 {
-    (void)jpeg; (void)len; (void)size; (void)why;
+    (void)jpeg; (void)len; (void)size;
     *iw = *ih = 233;
     *scale = 1;
+    if (render_oom()) {
+        *why = "out of memory";
+        return NULL;
+    }
     return malloc(4);
 }
 static void face_plain_render(const uint8_t *jpeg, size_t len) { (void)jpeg; (void)len; }
@@ -2358,7 +2371,8 @@ static bool s_unread;
 static void pick_save(face_pick_t pick) { (void)pick; }
 static int s_applies;   /* pictures handed to the screen (the pair: muse_ui takes both) */
 static bool s_showing;   /* ...the last of them a picture, not the pair cleared */
-static void face_apply(uint16_t *px) { s_applies++; s_showing = px != NULL; free(px); face_plain_drop(); }
+/* (muse_ui keeps both pictures shown when none comes while a record is stored: face_hand_over) */
+static void face_apply(uint16_t *px) { s_applies++; s_showing = px != NULL || (s_have && s_showing); free(px); face_plain_drop(); }
 static uint8_t *s_written;
 static size_t s_written_len;
 static int s_writes;
@@ -2559,10 +2573,22 @@ int main(int argc, char **argv)
         err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
         CHECK(err && strstr(err, "read again") && !strstr(err, "kept") && s_written && s_revokes == revokes + 1);
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        CHECK(!s_have && s_unread && !s_rec.jpeg_len && !s_rec.etag[0] && s_applies == applies + 1 && !s_showing);
+        CHECK(!s_have && s_unread && !s_rec.jpeg_len && !s_rec.etag[0] && s_applies == applies && s_showing);
 #else
-        CHECK(s_have && !s_unread && !strcmp(s_rec.etag, "\"r5\"") && s_applies == applies + 2 && s_showing);
+        CHECK(s_have && !s_unread && !strcmp(s_rec.etag, "\"r5\"") && s_applies == applies + 1 && s_showing);
 #endif
+        /* The same with the record's readback out of memory (without the matte, at once): the pictures shown stay
+         * shown, as main kept them on a failed store. */
+        s_write_fails = 3;
+        s_oom_after = 1;   /* the copy's own render works; its readback's runs out of memory */
+        s_etag = "\"r5b\"";
+        face_head_reset(&probe);
+        probe.status = 200;
+        face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+        face_head_header(&probe, "ETag", 4, "\"r5b\"", 5);
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+        CHECK(err && strstr(err, "read again") && s_showing && s_revokes == revokes + 2);
+        s_oom_after = -1;
         s_write_fails = 2;   /* a newer copy; the record read back (or left unread) counts as one stored before */
         s_etag = "\"r6\"";
         face_head_reset(&probe);
@@ -2572,7 +2598,7 @@ int main(int argc, char **argv)
         applies = s_applies;
         err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
         CHECK(err && strstr(err, "was lost") && !s_written && !s_have && !s_unread && !s_rec.jpeg_len && !s_rec.etag[0]);
-        CHECK(s_applies == applies + 1 && !s_showing && s_revokes == revokes + 2);
+        CHECK(s_applies == applies + 1 && !s_showing && s_revokes == revokes + 3);
         s_write_fails = 0;
     }
     printf("a failed store keeps, reads again or loses the old record ok\n");

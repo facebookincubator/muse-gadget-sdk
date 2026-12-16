@@ -970,9 +970,10 @@ static bool face_forgot(void)
  * that store at once or, with the matte, at its time). What it was goes too,
  * under pub_lock as a store's commit: its header and validator (else a probe
  * matching them would say "unchanged" and the file would never be read again),
- * its pixel key, both pictures and any redraw's wait. A Forget since this pass
- * began clears all of it itself. Stores run on this worker, so none came since
- * the record was read. */
+ * its pixel key, both pictures and any redraw's wait; not known yet (again),
+ * both pictures stay shown until its readback draws, and one that can't draw
+ * for memory leaves them. A Forget since this pass began clears all of it
+ * itself. Stores run on this worker, so none came since the record was read. */
 static void face_stored_gone(const char *damaged, bool again)
 {
     pub_take();
@@ -1002,7 +1003,9 @@ static void face_stored_gone(const char *damaged, bool again)
             face_redraw(true);   /* read at its time (face_work_once) */
         }
 #endif
-        face_apply(NULL);   /* nothing stored, or not known yet: hidden */
+        if (!again) {
+            face_apply(NULL);   /* nothing stored: hidden */
+        }
         if (again) {
             ESP_LOGW(TAG, "stored picture not known after a failed store: read again");
         } else if (!damaged) {
