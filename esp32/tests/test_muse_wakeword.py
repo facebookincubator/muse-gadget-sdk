@@ -393,11 +393,11 @@ class WakeWordFirmwareContract(unittest.TestCase):
                       if 'muse_wakeword_set_enabled(' in line]
         self.assertEqual(set(main_calls), {'muse_wakeword_set_enabled(false);'})
         glue = (ROOT / 'main/wake_word.c').read_text()
-        calls = [line.strip() for line in glue.splitlines() if 'muse_wakeword_set_enabled(' in line]
-        self.assertEqual(calls, ['void muse_wakeword_set_enabled(bool on) {',
-                                 'if (line[4] == \'.\') muse_wakeword_set_enabled(!strcmp(line, "wake.on"));'])
-        console = between(glue, 'bool wake_word_console(const char *line) {', '\n}')
-        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', console)
+        calls = [line.strip() for line in glue.splitlines() if 'set_enabled(' in line]
+        self.assertEqual(calls, ['static bool set_enabled(bool on) {',
+                                 'void muse_wakeword_set_enabled(bool on) {',
+                                 '(void)set_enabled(on);',
+                                 'if (line[4] == \'.\' && !set_enabled(!strcmp(line, "wake.on"))) {'])
 
     def test_serial_keys_and_off_by_default(self):
         input_c = (ROOT / 'components/muse/muse_input.c').read_text()

@@ -178,37 +178,49 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
     // A hands-free turn's mic is already on (kept from the listen).
     if (!wake_triggered && voice_board_mic_start() != ESP_OK) return 0;
     size_t samples = 0;
+    size_t limit = CAPTURE_MAX;
     int64_t stop_at = 0;
 #if VOICE_WAKE_WORD
     int64_t silent_since = 0;   // when the current quiet stretch started
+    bool button = false;        // the talk button went down during a hands-free note
     if (wake_triggered) {
-        // The speech that followed the wake, from up to 1 s before it.
+        limit = (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000;
+        // The speech that followed the wake, from up to 1 s before it; nothing
+        // if listening was turned off since (wifi_turn drops the note).
         const int16_t *pre;
         size_t n = wake_word_take_preroll(&pre);
-        size_t sent = muse_hatch_turn_audio_wait(pre, n, 500);
+        size_t sent = wake_word_turn_wanted() ? muse_hatch_turn_audio_wait(pre, n, 500) : 0;
         samples += sent;
         *held += sent;
     }
 #else
     (void)wake_triggered;
 #endif
-    while (samples < CAPTURE_MAX) {
+    while (samples < limit) {
         voice_evt_t evt;
-        if (!stop_at && xQueueReceive(s_events, &evt, 0) == pdTRUE && evt == EVT_RELEASE) {
-            stop_at = esp_timer_get_time() + RELEASE_TAIL_MS * 1000LL;
+        if (!stop_at && xQueueReceive(s_events, &evt, 0) == pdTRUE) {
+            if (evt == EVT_RELEASE) stop_at = esp_timer_get_time() + RELEASE_TAIL_MS * 1000LL;
+#if VOICE_WAKE_WORD
+            // A press during a hands-free note holds it: its release ends it,
+            // as on the full UI, not a pause in the speech.
+            else if (wake_triggered) button = true;
+#endif
         }
         if (stop_at && esp_timer_get_time() >= stop_at) break;
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
         // The mute switch wins: read after each chunk, before it's handed on (as in a call).
         if (!got || voice_board_muted()) break;
+#if VOICE_WAKE_WORD
+        // Turned off since the wake (even if on again): nothing more goes, and wifi_turn drops the note.
+        if (wake_triggered && !wake_word_turn_wanted()) break;
+#endif
         muse_hatch_turn_audio(chunk, got);
         samples += got;
         if (!stop_at) *held += got;
         led_status_set_level(peak / 12000.0f);
 #if VOICE_WAKE_WORD
-        if (wake_triggered) {
-            if (!wake_word_enabled()) break;   // turned off mid-note: wifi_turn drops it
+        if (wake_triggered && !button) {
             if (wake_word_voiced(chunk, got)) {
                 silent_since = 0;
             } else if (!silent_since) {
@@ -222,7 +234,7 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
     }
     voice_board_mic_stop();
     *released = stop_at != 0;
-    if (samples >= CAPTURE_MAX) ESP_LOGI(TAG, "capture limit reached");
+    if (samples >= limit) ESP_LOGI(TAG, "capture limit reached");
     return samples;
 }
 
@@ -561,7 +573,7 @@ static bool wake_speech_follows(void) {
     while (esp_timer_get_time() < until) {
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
-        if (!got || voice_board_muted() || !wake_word_enabled()) break;
+        if (!got || voice_board_muted() || !wake_word_turn_wanted()) break;
         wake_word_note_audio(chunk, got);
         led_status_set_level(peak / 12000.0f);
         if (wake_word_voiced(chunk, got)) {
@@ -597,7 +609,7 @@ static bool wifi_turn(void) {
     bool released;
     size_t samples = record(s_wake_triggered, &held, &released);
 #if VOICE_WAKE_WORD
-    if (s_wake_triggered && !wake_word_enabled()) {
+    if (s_wake_triggered && !wake_word_turn_wanted()) {
         muse_hatch_turn_cancel();
         ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
         led_status_set_voice(LED_VOICE_IDLE);
@@ -693,7 +705,7 @@ typedef enum { WAKE_WAIT_PRESS, WAKE_WAIT_WAKE, WAKE_WAIT_IDLE, WAKE_WAIT_ERROR 
 // it over with its own mic_start/stop. Returns IDLE when nothing came (the
 // caller waits again at once, so a press is never held up) and ERROR on a
 // mic failure, which the caller retries after a short delay. The ring shows
-// listening (led_status_set_wake_listening) only while the model hears the mic.
+// listening (wake_word_listening) only while the model hears the mic.
 static wake_wait_t wake_word_wait(void) {
     if (!wake_word_available() || !wake_word_enabled()) {
         wake_word_stop();   // listening is off: the model gives its RAM back
@@ -701,7 +713,10 @@ static wake_wait_t wake_word_wait(void) {
     }
     // Loaded only once it can listen, so never during pairing.
     static const char *s_held;   // why listening is on but not running, logged once per change
-    const char *held = !muse_hatch_ready() ? "not linked to Muse" : voice_board_muted() ? "muted" : NULL;
+    const char *held = !muse_hatch_ready()                     ? "not linked to Muse"
+                       : link_pairing_confirmation_required() ? "a pairing waits for its press"
+                       : voice_board_muted()                  ? "muted"
+                                                              : NULL;
     if (held != s_held) {
         s_held = held;
         if (held) ESP_LOGI(TAG, "wake word on, waiting: %s", held);
@@ -713,7 +728,8 @@ static wake_wait_t wake_word_wait(void) {
         ESP_LOGW(TAG, "wake word: microphone unavailable");
         return WAKE_WAIT_ERROR;
     }
-    led_status_set_wake_listening(true);
+    wake_word_arm();
+    wake_word_listening(true);
     static int16_t chunk[CAPTURE_CHUNK];
     wake_wait_t out = WAKE_WAIT_IDLE;
     int64_t next_poll = esp_timer_get_time() + WAKE_POLL_US;
@@ -738,12 +754,12 @@ static wake_wait_t wake_word_wait(void) {
         }
         if (esp_timer_get_time() >= next_poll) {
             next_poll += WAKE_POLL_US;
-            // Unmuted or unlinked mid-listen: stop listening and let the
-            // caller fall back to waiting for the button.
-            if (!muse_hatch_ready() || voice_board_muted()) break;
+            // Muted, unlinked or a pairing to confirm mid-listen: stop
+            // listening and let the caller fall back to waiting for the button.
+            if (!muse_hatch_ready() || voice_board_muted() || link_pairing_confirmation_required()) break;
         }
     }
-    led_status_set_wake_listening(false);
+    wake_word_listening(false);
     // A wake keeps the mic on and its pre-roll for the turn; anything else
     // ends the listen, and the next one starts clean.
     if (out != WAKE_WAIT_WAKE) {
@@ -812,8 +828,8 @@ void voice_init(void) {
     voice_hatch_refresh();
     muse_hatch_start();
 #if VOICE_WAKE_WORD
-    // Load the wake-word model before the voice task starts, so the task
-    // never feeds a half-initialised detector. On failure the device is
+    // The saved opt-in and the pre-roll before the voice task starts (the
+    // model loads once listening starts). On failure the device is
     // push-to-talk only; wake_word_init logs why.
     if (!wake_word_init()) ESP_LOGW(TAG, "wake word unavailable; push-to-talk only");
 #endif

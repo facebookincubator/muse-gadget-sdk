@@ -42,9 +42,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Create the runner and its pre-roll, and load the kept opt-in. Returns
-// false (and logs) when the runner can't be created: voice then stays
-// push-to-talk only.
+// Load the kept opt-in and make the pre-roll (the model loads only once
+// listening starts: wake_word_start). Returns false (and logs) when the
+// pre-roll can't be made: voice then stays push-to-talk only.
 bool wake_word_init(void);
 
 // Init succeeded and the model runs.
@@ -78,6 +78,15 @@ size_t wake_word_take_preroll(const int16_t **pcm);
 // After a turn or an interrupted listen: clear the pre-roll and the
 // model's streaming state, so nothing heard before carries over.
 void wake_word_reset(void);
+
+// Voice task. A listen starts (wake_word_arm), and while the model hears
+// the mic it says so (wake_word_listening: the ring's faint blue, and the
+// status's "listening"). A wake's note goes on only while the listen that
+// heard it is still wanted: listening on and not turned off since it began,
+// even if turned on again after.
+void wake_word_arm(void);
+bool wake_word_turn_wanted(void);
+void wake_word_listening(bool on);
 
 // The USB console's "wake", "wake.on" and "wake.off" (answered "@wake
 // {json}", as on the full UI) and "status" (answered "@status {json}" with

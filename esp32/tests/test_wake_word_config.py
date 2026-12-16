@@ -98,14 +98,18 @@ class WakeWordConfigTest(unittest.TestCase):
         reader = c_function(glue, "bool muse_settings_wakeword_on(void)")
         self.assertIn("nvs_open(MUSE_SETTINGS_NS, NVS_READONLY", reader)
         self.assertIn("nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 0", reader)
-        writer = c_function(glue, "void muse_settings_set_wakeword_on(bool on)")
+        writer = c_function(glue, "static bool store_wakeword(bool on)")
         self.assertIn("nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, 1) : nvs_erase_key(h, MUSE_SETTINGS_KEY_WAKEWORD)", writer)
+        self.assertIn("(void)store_wakeword(on);", c_function(glue, "void muse_settings_set_wakeword_on(bool on)"))
         full = code(read("components", "muse", "muse_settings.c"))
         self.assertIn("nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD", full)
         self.assertIn('#define MUSE_SETTINGS_NS "muse"', read("components", "muse", "muse_owner_keys.h"))
-        setter = c_function(glue, "void muse_wakeword_set_enabled(bool on)")
-        self.assertIn("if (on && !atomic_load(&s_ready)) return;", setter)
-        self.assertLess(setter.index("muse_settings_set_wakeword_on(on)"), setter.index("atomic_exchange(&s_enabled, on)"))
+        # On takes effect once saved, off at once (with the saving after it).
+        setter = c_function(glue, "static bool set_enabled(bool on)")
+        self.assertIn("if (on && !atomic_load(&s_ready)) return true;", setter)
+        self.assertLess(setter.index("store_wakeword(true)"), setter.index("atomic_exchange(&s_enabled, on)"))
+        self.assertLess(setter.index("atomic_exchange(&s_enabled, on)"), setter.index("store_wakeword(false)"))
+        self.assertIn("(void)set_enabled(on);", c_function(glue, "void muse_wakeword_set_enabled(bool on)"))
         self.assertNotIn("wake_word_on", glue)   # the old Link-only key
 
     def test_model_is_loaded_only_while_it_can_listen(self):
@@ -127,7 +131,7 @@ class WakeWordConfigTest(unittest.TestCase):
     def test_only_the_usb_console_turns_it_on(self):
         glue = code(read("main", "wake_word.c"))
         console = c_function(glue, "bool wake_word_console(const char *line)")
-        self.assertIn('muse_wakeword_set_enabled(!strcmp(line, "wake.on"))', console)
+        self.assertIn('set_enabled(!strcmp(line, "wake.on"))', console)
         self.assertIn('"@status {\\"board\\":\\"%s\\",\\"device\\":{\\"fw\\":\\"%s\\"},\\"wake_word\\":%s}\\n"', console)
         # Reached only from the USB console's own line reader, which BLE
         # writes never reach (sdk_token_console.h).
@@ -140,6 +144,7 @@ class WakeWordConfigTest(unittest.TestCase):
             self.assertNotIn("wake_word_toggle", code(read("main", name)), name)
             self.assertNotIn("wake_word_note_mute", code(read("main", name)), name)
         self.assertNotIn("muse_wakeword_set_enabled", code(read("main", "voice.c")))
+        self.assertEqual(len(re.findall(r"\bset_enabled\(", glue)), 3)   # its definition, the API and the console
         # Muse can only turn it off.
         app = code(read("main", "app.c"))
         disable = c_function(app, "static cJSON *wakeword_disable_command(void)")
@@ -158,27 +163,6 @@ class WakeWordConfigTest(unittest.TestCase):
         commit = c_function(app, "static bool commit_setup(void)")
         self.assertEqual(commit.count("setup_committed();"), 2)   # both kinds of setup
         self.assertNotIn("s_setup_gen", commit)
-
-    def test_a_wait_with_no_press_doesnt_hold_up_the_next(self):
-        # A 1 s wait with nothing in it came back as an error, and the voice
-        # task then slept 200 ms, holding up a push-to-talk press.
-        voice = code(read("main", "voice.c"))
-        wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
-        self.assertEqual(wait.count("? WAKE_WAIT_PRESS : WAKE_WAIT_IDLE"), 2)
-        self.assertNotIn(": WAKE_WAIT_ERROR", wait)
-        self.assertIn("if (!got) {\n            out = WAKE_WAIT_ERROR;", wait)
-        task = c_function(voice, "static void voice_task(void *arg)")
-        self.assertIn("if (w == WAKE_WAIT_IDLE) continue;", task)
-        self.assertLess(task.index("if (w == WAKE_WAIT_ERROR) {"), task.index("vTaskDelay(pdMS_TO_TICKS(200));"))
-
-    def test_the_ring_shows_listening_only_while_the_model_hears_the_mic(self):
-        voice = code(read("main", "voice.c"))
-        wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
-        on, off = wait.index("led_status_set_wake_listening(true);"), wait.index("led_status_set_wake_listening(false);")
-        self.assertLess(wait.index("voice_board_mic_start()"), on)
-        self.assertLess(on, wait.index("for (;;)"))
-        self.assertLess(wait.index("for (;;)"), off)
-        self.assertLess(off, wait.rindex("return out;"))
 
     def test_a_wake_without_speech_sends_nothing(self):
         voice = code(read("main", "voice.c"))
@@ -199,7 +183,7 @@ class WakeWordConfigTest(unittest.TestCase):
         wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")
         self.assertIn("!wake_word_enabled()", wait)
         record = c_function(voice, "static size_t record(bool wake_triggered, size_t *held, bool *released)")
-        self.assertIn("if (!wake_word_enabled()) break;", record)
+        self.assertIn("if (wake_triggered && !wake_word_turn_wanted()) break;", record)
         self.assertIn("CONFIG_MUSE_WAKEWORD_END_SILENCE_MS", record)
 
 

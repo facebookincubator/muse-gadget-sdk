@@ -1513,10 +1513,11 @@ static bool voice_render(void) {
     bool show_wake = esp_timer_get_time() < s_wake_until;
     xSemaphoreGive(s_mutex);
     if (show_wake) {
-        // Listening on: the whole ring blue. Off: one blue LED at the top.
+        // Listening on: the whole ring blue. Off: one blue LED at the top (a
+        // single LED goes dark).
         rgb_t px[RING_LEDS] = {0};
         for (int i = 0; i < RING_LEDS; i++) {
-            if (wake_on || i == 0) px[i] = COLOR_BLUE;
+            if (wake_on || (i == 0 && RING_LEDS > 1)) px[i] = COLOR_BLUE;
         }
         ring_show(px);
         led_wait(VOICE_FRAME_MS);

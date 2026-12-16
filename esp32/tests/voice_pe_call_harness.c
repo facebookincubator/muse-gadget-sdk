@@ -104,6 +104,8 @@ static bool s_read_muted;   /* the switch was on when the last capture finished 
 static int s_reads, s_mute_on_read = -1, s_mute_after_read = -1;
 static int s_release_on_read = -1;   /* the button is let go while this chunk is captured (the button task's call) */
 static int s_fail_on_read = -1;      /* this chunk's read fails (the I2S read times out) */
+static int s_quiet_from = -1;        /* from this chunk on, the room is silent */
+static void (*s_on_read)(int read);  /* another task's doing while this chunk is captured */
 static bool on_press(bool pressed);
 static char s_seq[512];               /* D down, U up, B begin, A audio, E end: what the client side saw, in order */
 static void seq(char c) { size_t n = strlen(s_seq); if (n + 1 < sizeof(s_seq)) { s_seq[n] = c; s_seq[n + 1] = 0; } }
@@ -125,7 +127,9 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
     if (s_reads == s_release_on_read) {
         on_press(false);
     }
-    for (size_t i = 0; i < frames; i++) pcm[i] = (int16_t)(i % 2 ? 3000 : -3000);
+    if (s_on_read) s_on_read(s_reads);
+    bool quiet = s_quiet_from >= 0 && s_reads >= s_quiet_from;
+    for (size_t i = 0; i < frames; i++) pcm[i] = quiet ? 0 : (int16_t)(i % 2 ? 3000 : -3000);
     *peak = 3000;
     s_read_muted = s_muted;
     return frames;
@@ -269,6 +273,208 @@ bool mg_voice_client_reports_state(void) { return true; }
 void mg_voice_face(const char *what) { (void)what; }
 #endif
 
+
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+/* "Hey Muse" on this path: main/wake_word.c (its own object) over these fakes, and voice.c's listen and
+ * hands-free note around it. */
+#include "esp_app_desc.h"
+#include "muse_wakeword_glue.h"
+#include "nvs.h"
+#include "ww_runner.h"
+
+/* NVS: the one key wake_word.c keeps ("muse"/"ww_on"), and a storage that can fail. */
+static int s_nvs_ww = -1;   /* -1: no entry */
+static bool s_nvs_fails;
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *out)
+{
+    (void)mode;
+    assert(!strcmp(name, "muse"));
+    *out = 1;
+    return s_nvs_fails ? ESP_FAIL : ESP_OK;
+}
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out)
+{
+    (void)h;
+    assert(!strcmp(key, "ww_on"));
+    if (s_nvs_ww < 0) return ESP_ERR_NVS_NOT_FOUND;
+    *out = (uint8_t)s_nvs_ww;
+    return ESP_OK;
+}
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value)
+{
+    (void)h;
+    assert(!strcmp(key, "ww_on"));
+    s_nvs_ww = value;
+    return ESP_OK;
+}
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
+{
+    (void)h;
+    assert(!strcmp(key, "ww_on"));
+    if (s_nvs_ww < 0) return ESP_ERR_NVS_NOT_FOUND;
+    s_nvs_ww = -1;
+    return ESP_OK;
+}
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+void nvs_close(nvs_handle_t h) { (void)h; }
+const char *esp_err_to_name(esp_err_t err) { (void)err; return "ESP_FAIL"; }
+const esp_app_desc_t *esp_app_get_description(void)
+{
+    static const esp_app_desc_t desc = {.version = "test"};
+    return &desc;
+}
+void *heap_caps_malloc(size_t size, uint32_t caps) { (void)caps; return malloc(size); }
+void heap_caps_free(void *p) { free(p); }
+size_t heap_caps_get_free_size(uint32_t caps) { (void)caps; return 0; }
+
+/* The model: hears "Hey Muse" at the s_wake_at-th chunk it's fed. */
+struct ww_runner { int fed; };
+static int s_wake_at = -1;
+ww_runner_t *ww_runner_create(const ww_config_t *cfg) { (void)cfg; return calloc(1, sizeof(ww_runner_t)); }
+void ww_runner_destroy(ww_runner_t *r) { free(r); }
+void ww_runner_reset(ww_runner_t *r) { (void)r; }
+bool ww_runner_ok(ww_runner_t *r) { return r != NULL; }
+ww_event_t ww_runner_feed(ww_runner_t *r, const int16_t *pcm, size_t frames)
+{
+    (void)pcm; (void)frames;
+    return ++r->fed == s_wake_at ? WW_EVENT_WAKE : WW_EVENT_NONE;
+}
+
+/* The ring, and the note's audio as Muse's session takes it. */
+static bool s_led_listening;
+void led_status_set_wake_listening(bool on) { s_led_listening = on; }
+void led_status_show_wake_word(bool on) { (void)on; }
+static size_t s_note_frames;   /* every frame handed to the turn, pre-roll included */
+size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms)
+{
+    (void)pcm; (void)wait_ms;
+    s_note_frames += frames;
+    return frames;
+}
+
+/* Listening on, through the USB console's own words, as the web flasher sends them. */
+static void listening_on(void)
+{
+    assert(wake_word_init());
+    assert(wake_word_console("wake.on"));
+    assert(wake_word_enabled() && s_nvs_ww == 1);
+}
+
+/* A wake heard on the 3rd chunk of a listen, and its turn run. */
+static void hands_free_turn(void)
+{
+    s_wake_at = 3;
+    assert(wake_word_wait() == WAKE_WAIT_WAKE);
+    s_wake_triggered = true;
+    while (run_turn()) s_wake_triggered = false;
+}
+
+/* Another task turns listening off, then on again, while this chunk is captured. */
+static int s_toggle_at = -1;
+static bool s_toggle_back_on;
+static void toggle_on_read(int read)
+{
+    if (read != s_toggle_at) return;
+    assert(wake_word_console("wake.off"));
+    if (s_toggle_back_on) assert(wake_word_console("wake.on"));
+}
+
+/* The talk button goes down at one chunk and up at another. */
+static int s_press_at = -1, s_lift_at = -1;
+static void button_on_read(int read)
+{
+    if (read == s_press_at) assert(on_press(true));
+    if (read == s_lift_at) on_press(false);
+}
+
+static bool s_seen_listening;
+static void ring_on_read(int read)
+{
+    if (s_led_listening) s_seen_listening = true;
+    if (read == 4) assert(wake_word_console("wake.off"));
+}
+
+static int wake_case(int which)
+{
+    atomic_store(&s_ready, true);
+    if (which == 27) {
+        /* Asked before boot has loaded the setting (the console comes up first): the saved one. */
+        s_nvs_ww = 1;
+        assert(wake_word_console("status"));
+        return 0;
+    }
+    if (which == 20) {
+        /* Listening off and no press: the wait comes back with nothing, for the voice task to wait again at
+         * once (a press after it isn't held up); a mic that fails is an error, for the short back-off. */
+        assert(wake_word_init());
+        assert(wake_word_wait() == WAKE_WAIT_IDLE);
+        assert(wake_word_console("wake.on"));
+        s_fail_on_read = s_reads + 1;
+        assert(wake_word_wait() == WAKE_WAIT_ERROR);
+        printf("ok no press: idle, a failed mic: error\n");
+        return 0;
+    }
+    listening_on();
+    if (which == 21 || which == 22) {
+        /* Turned off during a hands-free note (22: and on again at once): the chunk captured then and
+         * none after reach Muse, and the note is dropped, not sent. */
+        s_on_read = toggle_on_read;
+        s_toggle_back_on = which == 22;
+        s_toggle_at = 3 + 1 + 5;   /* the listen's 3, the 1 that starts the speech, then 5 into the note */
+        hands_free_turn();
+        assert(s_turn_cancels == 1 && !s_turn_ends);
+        assert(s_turn_audio == 4);   /* note chunks 1-4; the 5th was captured as it went off */
+        printf("ok turned off%s mid-note: %d chunks, dropped\n", which == 22 ? " and on" : "", s_turn_audio);
+        return 0;
+    }
+    if (which == 23) {
+        /* The talk button pressed during a hands-free note holds it through a pause: the note ends at
+         * the release (and its tail), not at the silence. */
+        s_on_read = button_on_read;
+        s_press_at = 3 + 1 + 3;   /* the note's 3rd chunk */
+        s_quiet_from = s_press_at + 1;   /* 0.8 s of silence follows, past the 0.7 s that ends a note */
+        s_lift_at = s_quiet_from + 40;
+        hands_free_turn();
+        assert(s_turn_ends == 1 && !s_turn_cancels);
+        assert(s_reads >= s_lift_at && s_reads <= s_lift_at + 14);   /* the release's 250 ms tail */
+        assert(!strstr(s_log, "capture limit reached"));
+        printf("ok held through %d silent chunks, ended at the release\n", s_lift_at - s_quiet_from);
+        return 0;
+    }
+    if (which == 24) {
+        /* Speech that never stops: the note ends at the hands-free limit (2 s in this build), not the
+         * button's 15 s. */
+        hands_free_turn();
+        assert(s_turn_ends == 1);
+        size_t frames = s_note_frames + (size_t)s_turn_audio * CAPTURE_CHUNK;
+        assert(frames <= (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000);
+        assert(strstr(s_log, "capture limit reached"));
+        printf("ok capped at %zu frames\n", frames);
+        return 0;
+    }
+    if (which == 25) {
+        /* The ring shows listening while the model hears the mic, and not once the listen has ended
+         * (here: turned off at the 4th chunk). */
+        s_on_read = ring_on_read;
+        assert(wake_word_wait() == WAKE_WAIT_IDLE);
+        assert(s_seen_listening && !s_led_listening);
+        printf("ok ring: listening shown, then cleared\n");
+        return 0;
+    }
+    if (which == 26) {
+        /* wake.off that can't be saved stops listening now and says it wasn't saved (the next boot would
+         * listen again); the status then reports off. */
+        s_nvs_fails = true;
+        assert(wake_word_console("wake.off"));
+        assert(!wake_word_enabled());
+        s_nvs_fails = false;
+        assert(wake_word_console("status"));
+        return 0;
+    }
+    return 2;
+}
+#endif
+
 static void reset(void)
 {
     s_muted = s_read_muted = false;
@@ -408,6 +614,10 @@ int main(int argc, char **argv)
         assert(!s_call_starts);
         printf("ok Wi-Fi turn cancelled by mute after %d chunks\n", s_turn_audio);
         return 0;
+#endif
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    } else if (which >= 20 && which <= 27) {
+        return wake_case(which);
 #endif
     } else {
         return 2;

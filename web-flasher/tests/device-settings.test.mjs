@@ -234,6 +234,15 @@ test("a wake word that didn't turn on isn't reported as saved", async (t) => {
   await assert.rejects(session.set("wake_word", true), { code: "REJECTED" });
 });
 
+test("a wake word change the board couldn't save isn't reported as saved", async (t) => {
+  const port = voiceBoard();
+  port.state.wake_word = true;
+  const { session } = await connect(port);
+  t.after(() => session.close());
+  port.onWrite = (c) => (c === ">status" ? port.status() : port.emit("@wake error: the setting couldn't be saved\r\n"));
+  await assert.rejects(session.set("wake_word", false), { code: "REJECTED" });
+});
+
 test("a board shows only the settings its status reports", () => {
   const voice = parseStatus(`@status ${JSON.stringify(voiceBoard().state)}`);
   assert.deepEqual(Object.keys(SETTINGS).filter((key) => settingValue(voice, key) !== undefined), ["wake_word"]);

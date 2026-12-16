@@ -53,7 +53,14 @@ static atomic_bool s_ready;    // the pre-roll is allocated and the model hasn't
 static muse_ww_ring_t s_preroll;
 static int16_t *s_snapshot;   // the pre-roll, linearised for the turn
 static atomic_bool s_enabled;
+static atomic_bool s_loaded;   // s_enabled holds the saved setting (wake_word_init ran)
+static atomic_bool s_listening;   // the model is hearing the mic now (wake_word_listening)
 static atomic_uint s_wakes;
+// Disable generation, as on the full UI: bumped by every disable. A listen
+// takes the value when it starts (wake_word_arm), and its wake's note goes on
+// only while it's unchanged, so off and on again still drops that note.
+static atomic_uint s_disables;
+static uint32_t s_arm_gen;   // voice task only
 
 static ww_sensitivity_t sensitivity(void) {
 #if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW
@@ -67,6 +74,7 @@ static ww_sensitivity_t sensitivity(void) {
 
 bool wake_word_init(void) {
     atomic_store(&s_enabled, muse_settings_wakeword_on());
+    atomic_store(&s_loaded, true);
     int16_t *storage = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     s_snapshot = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!storage || !s_snapshot) {
@@ -122,6 +130,19 @@ bool wake_word_enabled(void) {
     return atomic_load(&s_enabled);
 }
 
+void wake_word_arm(void) {
+    s_arm_gen = atomic_load(&s_disables);
+}
+
+bool wake_word_turn_wanted(void) {
+    return atomic_load(&s_enabled) && atomic_load(&s_disables) == s_arm_gen;
+}
+
+void wake_word_listening(bool on) {
+    atomic_store(&s_listening, on);
+    led_status_set_wake_listening(on);
+}
+
 bool wake_word_feed(const int16_t *pcm, size_t frames) {
     if (!s_runner || !pcm) return false;
     muse_ww_ring_push(&s_preroll, pcm, frames);
@@ -165,7 +186,7 @@ bool muse_settings_wakeword_on(void) {
     return on;
 }
 
-void muse_settings_set_wakeword_on(bool on) {
+static bool store_wakeword(bool on) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -175,20 +196,39 @@ void muse_settings_set_wakeword_on(bool on) {
         nvs_close(h);
     }
     if (err != ESP_OK) ESP_LOGW(TAG, "wake word setting could not be stored: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+void muse_settings_set_wakeword_on(bool on) {
+    (void)store_wakeword(on);
 }
 
 // ---- muse_wakeword_glue.h's opt-in API, for wake.on/wake.off, wakeword.disable and the owner reset ----
 
-void muse_wakeword_set_enabled(bool on) {
-    // As on the full UI: without a working detector nothing listens, and an
-    // "on" saved now would start listening at a later boot nobody asked for.
-    if (on && !atomic_load(&s_ready)) return;
-    muse_settings_set_wakeword_on(on);
+// False when the change couldn't be saved. Off always takes effect at once,
+// saved or not; on only once it's saved, and only with a working detector
+// (as on the full UI: an "on" saved without one would start listening at a
+// later boot nobody asked for).
+static bool set_enabled(bool on) {
+    if (on && !atomic_load(&s_ready)) return true;   // refused, not failed: the status says off
+    bool stored = true;
+    if (on) {
+        stored = store_wakeword(true);
+        if (!stored) return false;
+    } else {
+        atomic_fetch_add(&s_disables, 1);   // the note of a wake already heard goes too
+    }
     bool was = atomic_exchange(&s_enabled, on);
+    if (!on) stored = store_wakeword(false);
     if (was != on) {
         ESP_LOGI(TAG, "wake word listening %s", on ? "on" : "off");
         led_status_show_wake_word(on);
     }
+    return stored;
+}
+
+void muse_wakeword_set_enabled(bool on) {
+    (void)set_enabled(on);
 }
 
 bool muse_wakeword_enabled(void) {
@@ -204,7 +244,7 @@ void muse_wakeword_status(muse_wakeword_status_t *out) {
     bool on = atomic_load(&s_enabled);
     *out = (muse_wakeword_status_t){
         .enabled = on,
-        .listening = on && wake_word_available() && !voice_board_muted(),
+        .listening = on && atomic_load(&s_listening),
         .runner = muse_wakeword_runner_kind(),
         .wakes = atomic_load(&s_wakes),
     };
@@ -214,8 +254,13 @@ void muse_wakeword_status(muse_wakeword_status_t *out) {
 
 bool wake_word_console(const char *line) {
     if (!strcmp(line, "wake") || !strcmp(line, "wake.on") || !strcmp(line, "wake.off")) {
-        // The full UI's words and answer (muse_input.c).
-        if (line[4] == '.') muse_wakeword_set_enabled(!strcmp(line, "wake.on"));
+        // The full UI's words and answer (muse_input.c); a change that
+        // couldn't be saved says so instead.
+        if (line[4] == '.' && !set_enabled(!strcmp(line, "wake.on"))) {
+            printf("@wake error: the setting couldn't be saved\n");
+            fflush(stdout);
+            return true;
+        }
         muse_wakeword_status_t st;
         muse_wakeword_status(&st);
         printf("@wake {\"enabled\":%s,\"listening\":%s,\"runner\":\"%s\",\"wakes\":%u,\"cancels\":%u,"
@@ -228,9 +273,10 @@ bool wake_word_console(const char *line) {
     if (!strcmp(line, "status")) {
         // What the web flasher's Device settings reads: this board's one
         // setting there is the wake word.
+        // Before boot has loaded the setting, the saved one.
+        bool on = atomic_load(&s_loaded) ? atomic_load(&s_enabled) : muse_settings_wakeword_on();
         printf("@status {\"board\":\"%s\",\"device\":{\"fw\":\"%s\"},\"wake_word\":%s}\n",
-               CONFIG_MUSE_DEVICE_MODEL_NAME, esp_app_get_description()->version,
-               atomic_load(&s_enabled) ? "true" : "false");
+               CONFIG_MUSE_DEVICE_MODEL_NAME, esp_app_get_description()->version, on ? "true" : "false");
         fflush(stdout);
         return true;
     }
