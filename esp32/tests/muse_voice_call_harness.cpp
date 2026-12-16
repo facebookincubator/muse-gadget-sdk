@@ -243,6 +243,28 @@ void muse_session_call_wake(void)
 {
     s_wakes++;
 }
+
+/* The device's registration on the call's connection, for the cases that set s_registers: recorded once per start,
+ * and waited on for s_register_waits more asks. Else there's nothing to register (no platform). */
+static bool s_registers;
+static int s_register_waits;
+static uint32_t s_register_gen;
+
+bool muse_session_call_register(uint32_t gen)
+{
+    if (!s_registers) {
+        return false;
+    }
+    if (gen != s_register_gen) {
+        s_register_gen = gen;
+        s_ops.push_back({ "register", "", std::to_string(gen), 0, false });
+    }
+    if (s_register_waits > 0) {
+        s_register_waits--;
+        return true;
+    }
+    return false;
+}
 }
 
 /* ---- Helpers ---- */
@@ -483,6 +505,8 @@ static void reset_world(void)
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
     s_end_on_connect = false;
+    s_registers = false;
+    s_register_waits = 0;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -1033,6 +1057,49 @@ static void hang_up_while_connecting(void)
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
     assert(s_ops.empty() && !muse_voice_call_busy());
+}
+
+static void register_gate(void)
+{
+    /* The device registers on the call's connection before the call is placed, and the call waits for the answer. */
+    s_registers = true;
+    s_register_waits = 3;
+    muse_voice_call_start();
+    for (int i = 0; i < 3; i++) {
+        poll();
+        assert(media_id() == 0 && muse_voice_call_busy());   /* waiting: no call yet, and the session stays busy */
+    }
+    poll();
+    int64_t id = media_id();
+    assert(id && s_ops[0].op == "register" && s_ops[1].op == "media");
+    assert(count("register") == 1);
+    head(id, 200, "Fri, 09 Oct 2026 06:35:58 GMT");
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    print_ops("register_gate");
+}
+
+static void register_hang_up(void)
+{
+    /* A hang-up while the registration is answered: the call is never placed. */
+    s_registers = true;
+    s_register_waits = 100;
+    muse_voice_call_start();
+    poll(3);
+    muse_voice_call_end();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(media_id() == 0 && !muse_voice_call_busy());
+    for (const op_t &o : s_ops) {
+        assert(o.op == "register");
+    }
 }
 
 static void long_line(void)
@@ -3156,7 +3223,7 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, register_gate, register_hang_up };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

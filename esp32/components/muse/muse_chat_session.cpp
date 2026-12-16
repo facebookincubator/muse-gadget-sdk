@@ -46,7 +46,9 @@
  *
  * A realtime voice call (CONFIG_MUSE_REALTIME_VOICE, muse_voice_call.cpp)
  * runs on the same connection and task, on streams of its own (K_CALL,
- * K_END_CALL); this file only hands it their frames and polls it.
+ * K_END_CALL); this file only hands it their frames and polls it. Before a
+ * call starts, the device registers on this connection (K_CONTROL,
+ * muse_call_register.h), so that Muse takes it as the calling device.
  */
 
 #include <atomic>
@@ -86,6 +88,7 @@ extern "C" {
 #include "muse_options.h"
 #include "sdkconfig.h"
 #if CONFIG_MUSE_REALTIME_VOICE
+#include "muse_call_register.h"
 #include "muse_voice_call_priv.h"
 #endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
@@ -251,7 +254,7 @@ static int64_t s_auto_backoff_us = AUTO_RETRY_MIN_US;
 
 /* ---- Streams on the connection ---- */
 
-enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE };
+enum kind_t : uint8_t { K_NONE, K_SUB, K_DICT, K_CHAT, K_TTS, K_CALL, K_END_CALL, K_OPTION_STATE, K_CONTROL };
 
 struct stream_t {
     int64_t id;
@@ -1021,6 +1024,12 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
 
 /* ---- Connect / disconnect ---- */
 
+#if CONFIG_MUSE_REALTIME_VOICE
+static void cr_connection_gone(void);
+static bool cr_stream_end(stream_t *s, bool ok);
+static void cr_data(ConstByteSpan data);
+#endif
+
 static void disconnect(const char *why)
 {
     muse_options_disconnected();
@@ -1050,6 +1059,7 @@ static void disconnect(const char *why)
     s_connected = false;
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
 #if CONFIG_MUSE_REALTIME_VOICE
+    cr_connection_gone();
     muse_voice_call_disconnected();
 #endif
 }
@@ -3191,6 +3201,9 @@ static void stream_data(stream_t *s, ConstByteSpan data)
     case K_END_CALL:
         muse_voice_call_data(s->id, data.data(), data.size());
         break;
+    case K_CONTROL:
+        cr_data(data);
+        break;
 #endif
     default:
         break;
@@ -3243,6 +3256,8 @@ static bool stream_end(stream_t *s, bool ok)
         muse_voice_call_stream_end(id, ok, status);
         break;
     }
+    case K_CONTROL:
+        return cr_stream_end(s, ok);
 #endif
     default:
         break;
@@ -3371,6 +3386,333 @@ static bool poll_socket(int64_t by = 0)
     }
     return true;
 }
+
+#if CONFIG_MUSE_REALTIME_VOICE
+/* ---- A call's hold on the device's commands (muse_call_register.h) ---- */
+
+#define CR_CHUNK (8 * 1024)   /* a control message goes up in body chunks of at most this */
+
+static struct {
+    muse_cr_state_t st;
+    int64_t ctrl_id;               /* POST /api/gadget/control on this connection (K_CONTROL), 0 none */
+    char reg_id[MUSE_CR_ID_MAX];   /* the link.register in flight */
+    int64_t sent_us;
+    unsigned link_regs;            /* Link's own registrations when it was sent (one since took the node back) */
+    uint32_t gen;                  /* the call start it last registered for */
+    muse_cr_handback_t hb;         /* Link taking the node back (the call's end, or its stream or connection gone) */
+    int64_t linger_until;          /* handed back: the control stream closes then (0: not yet handed back) */
+    muse_cr_decoder_t dec;
+} s_cr;
+
+static bool cr_send(const char *json)
+{
+    size_t len = 0;
+    uint8_t *framed = muse_cr_frame(json, &len);
+    if (!framed) {
+        return false;
+    }
+    bool ok = true;
+    for (size_t off = 0; ok && off < len; off += CR_CHUNK) {
+        size_t n = len - off < CR_CHUNK ? len - off : CR_CHUNK;
+        BodyChunkView chunk{ ConstByteSpan(framed + off, n), false };
+        auto r = s_conn.session->StartOutboundBodyChunk(ServiceType::Gadget, s_cr.ctrl_id, chunk,
+                                                        ByteSpan(s_conn.svc, SCRATCH), ByteSpan(s_conn.env, SCRATCH));
+        ok = r.ok() && flush_outbound(&s_conn);
+    }
+    free(framed);
+    return ok;
+}
+
+static bool cr_send_answer(void *, const char *json)
+{
+    return cr_send(json);
+}
+
+/* The control stream is gone: its slot, its bytes and its state (Link taking the node back goes on: s_cr.hb). */
+static void cr_forget(void)
+{
+    close_stream(find_stream(s_cr.ctrl_id));
+    s_cr.ctrl_id = 0;
+    s_cr.st = MUSE_CR_NONE;
+    s_cr.reg_id[0] = '\0';
+    s_cr.linger_until = 0;
+    muse_cr_decoder_reset(&s_cr.dec);
+}
+
+/* The call is done with the control stream (Link holds the node again, or never let go of it). */
+static void cr_close(void)
+{
+    if (s_cr.ctrl_id && s_connected) {
+        int64_t id = s_cr.ctrl_id;
+        close_stream(find_stream(id));
+        ResetView rv{ ResetCode::Cancelled, StringView("call ended") };
+        auto r = s_conn.session->StartOutboundReset(ServiceType::Gadget, id, rv, ByteSpan(s_conn.svc, SCRATCH),
+                                                    ByteSpan(s_conn.env, SCRATCH));
+        if (r.ok()) {
+            flush_outbound(&s_conn);   /* (a failed send drops the connection on the next poll) */
+        }
+    }
+    cr_forget();
+}
+
+/* Asks Link's own session to take the node back (the call's end, or its stream or connection gone). false: Link is
+ * down (it registers when it reconnects), nothing to wait for. */
+static bool cr_hand_back(const char *why)
+{
+    if (muse_cr_handback_start(&s_cr.hb, muse_call_register_platform(), now_us()) == MUSE_CR_HB_DOWN) {
+        ESP_LOGI(TAG, "call: %s: Link is down; it takes the commands back when it registers", why);
+        return false;
+    }
+    ESP_LOGI(TAG, "call: %s: Link takes the commands back", why);
+    return true;
+}
+
+/* Sends Link's link.register on this connection (opening its control stream first). false: none sent, and the call
+ * goes on without. */
+static bool cr_register(bool again)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    char id[MUSE_CR_ID_MAX] = "";
+    char *json = p->message(s_vm.vm_id, id);
+    if (!json) {
+        return false;
+    }
+    bool ok = true;
+    if (!s_cr.ctrl_id) {
+        stream_t *slot = nullptr;
+        for (auto &st : s_streams) {
+            if (st.kind == K_NONE) {
+                slot = &st;
+                break;
+            }
+        }
+        ok = false;
+        int64_t sid = s_conn.next_id++;
+        if (slot) {
+            ApplicationRequestView req;
+            req.verb = StringView("POST");
+            req.path = StringView("/api/gadget/control");
+            req.end_body = false;
+            auto r = s_conn.session->StartOutboundApplicationRequest(ServiceType::Gadget, sid, req,
+                                                                     ByteSpan(s_conn.svc, SCRATCH),
+                                                                     ByteSpan(s_conn.env, SCRATCH));
+            ok = r.ok() && flush_outbound(&s_conn);
+        }
+        if (ok) {
+            *slot = stream_t{};
+            slot->id = sid;
+            slot->kind = K_CONTROL;
+            s_cr.ctrl_id = sid;
+        }
+    }
+    size_t len = strlen(json);
+    ok = ok && cr_send(json);
+    free(json);
+    if (!ok) {
+        ESP_LOGW(TAG, "call: couldn't send link.register: the call goes on, the commands stay with Link");
+        s_cr.st = MUSE_CR_REFUSED;
+        return false;
+    }
+    strlcpy(s_cr.reg_id, id, sizeof(s_cr.reg_id));
+    s_cr.st = MUSE_CR_SENT;
+    s_cr.sent_us = now_us();
+    s_cr.linger_until = 0;
+    s_cr.link_regs = p->link_registrations ? p->link_registrations() : 0;
+    ESP_LOGI(TAG, "call: sent link.register on the voice call's connection (%u bytes)%s", (unsigned)len,
+             again ? ", again" : "");
+    return true;
+}
+
+/* The call no longer holds the commands: Link's own session registers again, then the control stream closes (or at
+ * once, when nothing is held or Link can't). */
+static void cr_let_go(const char *why)
+{
+    if (!muse_cr_held(s_cr.st)) {
+        cr_close();
+        return;
+    }
+    s_cr.st = MUSE_CR_HANDING_BACK;
+    s_cr.linger_until = 0;
+    if (!cr_hand_back(why)) {
+        cr_close();
+    }
+}
+
+static void cr_message(void *, const char *json, size_t len)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    char code[48];
+    switch (muse_cr_classify(json, len, s_cr.reg_id, code, sizeof(code))) {
+    case MUSE_CR_MSG_ACCEPTED:
+    case MUSE_CR_MSG_REFUSED: {
+        bool accepted = muse_cr_classify(json, len, s_cr.reg_id, nullptr, 0) == MUSE_CR_MSG_ACCEPTED;
+        muse_cr_state_t was = s_cr.st;
+        s_cr.st = muse_cr_answered(was, accepted);
+        if (was == MUSE_CR_HANDING_BACK && accepted) {
+            /* Muse took this registration after Link's own again, maybe: Link registers once more, so it's the last */
+            ESP_LOGI(TAG, "call: link.register accepted after the call let go");
+            s_cr.linger_until = 0;
+            if (!cr_hand_back("a late registration")) {
+                cr_close();
+            }
+        } else if (s_cr.st == was) {
+            ESP_LOGI(TAG, "call: link.register %s after the call let go", accepted ? "accepted" : "refused");
+        } else if (accepted) {
+            ESP_LOGI(TAG, "call: registered on the voice call's connection%s: Muse's commands for the call come here",
+                     was == MUSE_CR_UNANSWERED ? " (late)" : "");
+        } else {
+            ESP_LOGW(TAG, "call: link.register refused (%s): the call goes on, the commands stay with Link",
+                     code[0] ? code : "no code");
+        }
+        break;
+    }
+    case MUSE_CR_MSG_INVOKE: {
+        char *result = p->invoke ? p->invoke(json, len) : nullptr;
+        if (result && muse_cr_answer(p, result, s_cr.ctrl_id != 0, cr_send_answer, nullptr) == MUSE_CR_ANSWER_NONE) {
+            ESP_LOGW(TAG, "call: couldn't send a command's result");
+        }
+        free(result);
+        break;
+    }
+    case MUSE_CR_MSG_UNPAIRED:
+        ESP_LOGW(TAG, "call: the Muse removed this device; Link handles it");
+        break;
+    default:
+        break;
+    }
+}
+
+static void cr_data(ConstByteSpan data)
+{
+    if (!muse_cr_feed(&s_cr.dec, data.data(), data.size(), cr_message, nullptr)) {
+        /* closing it drops the node from this connection: Link registers again */
+        bool held = muse_cr_held(s_cr.st) || s_cr.st == MUSE_CR_HANDING_BACK;
+        ESP_LOGW(TAG, "call: a control message too large: the call's control stream closes");
+        cr_close();
+        if (held) {
+            cr_hand_back("the control stream closed");
+        }
+    }
+}
+
+/* The VM ended (or refused) the control stream: it dropped the node from this connection with it. */
+static bool cr_stream_end(stream_t *s, bool ok)
+{
+    (void)s;
+    bool held = muse_cr_held(s_cr.st) || (s_cr.st == MUSE_CR_HANDING_BACK && !s_cr.linger_until);
+    bool waiting = s_cr.st == MUSE_CR_SENT;
+    cr_forget();
+    if (held) {
+        ESP_LOGW(TAG, "call: the call's control stream %s", ok ? "closed" : "failed");
+        cr_hand_back("the control stream went");
+    }
+    if (waiting) {
+        s_cr.st = MUSE_CR_REFUSED;   /* the call it waited for goes on */
+        ESP_LOGW(TAG, "call: link.register refused (control stream): the call goes on, the commands stay with Link");
+    }
+    return true;
+}
+
+/* (from disconnect()) The connection is gone, and the node with it if it held it: Link registers again at once. */
+static void cr_connection_gone(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    bool held = p && (muse_cr_held(s_cr.st) || (s_cr.st == MUSE_CR_HANDING_BACK && !s_cr.linger_until));
+    s_cr.ctrl_id = 0;   /* (its slot went with the others) */
+    s_cr.st = MUSE_CR_NONE;
+    s_cr.reg_id[0] = '\0';
+    s_cr.linger_until = 0;
+    muse_cr_decoder_reset(&s_cr.dec);
+    if (held) {
+        cr_hand_back("the connection went during the call");
+    }
+}
+
+/* Each pass, connected or not: Link taking the node back (its retries), and, once it has, the control stream's last
+ * moments. */
+static void cr_handback_poll(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p) {
+        return;
+    }
+    int64_t t = now_us();
+    if (s_cr.hb.active) {
+        int tries = s_cr.hb.tries;
+        switch (muse_cr_handback_poll(&s_cr.hb, p, t)) {
+        case MUSE_CR_HB_DONE:
+            if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.ctrl_id) {
+                /* a command Muse sent here before Link took the node back is still on its way: answered here */
+                ESP_LOGI(TAG, "call: Link owns the commands again; the call's control stream closes in %d ms",
+                         (int)(MUSE_CR_LINGER_US / 1000));
+                s_cr.linger_until = t + MUSE_CR_LINGER_US;
+            } else {
+                ESP_LOGI(TAG, "call: Link owns the commands again");
+                if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                    cr_close();
+                }
+            }
+            break;
+        case MUSE_CR_HB_DOWN:
+            ESP_LOGI(TAG, "call: Link went down; it takes the commands back when it registers");
+            if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                cr_close();
+            }
+            break;
+        case MUSE_CR_HB_GAVE_UP:
+            ESP_LOGW(TAG, "call: Link's link.register not answered in %d tries", MUSE_CR_HANDBACK_TRIES);
+            if (s_cr.st == MUSE_CR_HANDING_BACK) {
+                cr_close();
+            }
+            break;
+        case MUSE_CR_HB_WAITING:
+            if (s_cr.hb.tries != tries) {
+                ESP_LOGW(TAG, "call: Link's link.register not answered: asking again (%d of %d)", s_cr.hb.tries,
+                         MUSE_CR_HANDBACK_TRIES);
+            }
+            break;
+        }
+    }
+    if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.linger_until && t >= s_cr.linger_until) {
+        cr_close();
+    }
+}
+
+/* Each pass, connected: the wait's bound, Link taking the node back meanwhile, later results, the call's end. */
+static void cr_poll(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p || (!s_cr.ctrl_id && s_cr.st == MUSE_CR_NONE)) {
+        return;
+    }
+    int64_t t = now_us();
+    muse_cr_state_t st = muse_cr_poll(s_cr.st, s_cr.sent_us, t);
+    if (st != s_cr.st) {
+        s_cr.st = st;
+        ESP_LOGW(TAG, "call: link.register not answered in %d ms: the call goes on, the commands stay with Link",
+                 (int)(MUSE_CR_REGISTER_WAIT_US / 1000));
+    }
+    if (s_cr.st == MUSE_CR_HANDING_BACK) {
+        return;   /* (cr_handback_poll) */
+    }
+    if (!muse_voice_call_busy()) {
+        cr_let_go("the call ended");
+        return;
+    }
+    if (s_cr.st == MUSE_CR_OWNS && p->link_registrations && p->link_registrations() != s_cr.link_regs) {
+        ESP_LOGI(TAG, "call: Link registered again during the call: registering again on the call's connection");
+        cr_register(true);
+    }
+    for (char *later; s_cr.ctrl_id && p->later && (later = p->later());) {
+        muse_cr_answer_t went = muse_cr_answer(p, later, true, cr_send_answer, nullptr);
+        free(later);
+        if (went != MUSE_CR_ANSWER_CALL) {
+            ESP_LOGW(TAG, "call: couldn't send a later result%s", went == MUSE_CR_ANSWER_LINK ? ": Link sent it" : "");
+            break;
+        }
+    }
+}
+#endif
 
 /* ---- Task ---- */
 
@@ -3608,6 +3950,9 @@ static void hatch_task(void *arg)
          * turn or for waking (CMD_WAKE) instead of watching it. A call
          * wakes it too. */
         int wait_ms = call_busy() ? 2
+#if CONFIG_MUSE_REALTIME_VOICE
+                      : s_cr.hb.active || s_cr.linger_until ? 20   /* (Link taking a call's commands back) */
+#endif
                       : !s_connected ? (s_resting ? -1 : 200)
                       : s_turn.phase != P_IDLE ? 2
                       : s_resting ? 500 : 20;
@@ -3625,6 +3970,9 @@ static void hatch_task(void *arg)
         }
 #endif
         pending_expire(now_us());   /* connected or not */
+#if CONFIG_MUSE_REALTIME_VOICE
+        cr_handback_poll();   /* connected or not */
+#endif
         if (!s_connected) {
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
@@ -3651,6 +3999,12 @@ static void hatch_task(void *arg)
             drop_connection("receive failed");
             continue;
         }
+#if CONFIG_MUSE_REALTIME_VOICE
+        cr_poll();
+        if (!s_connected) {
+            continue;
+        }
+#endif
         bool sent = true;
         if (s_turn.phase == P_LISTEN) {
             sent = VOICE_NOTE ? record_note() : pump_mic();
@@ -3882,6 +4236,30 @@ extern "C" bool muse_session_call_connect(void)
 extern "C" void muse_session_call_wake(void)
 {
     post(CMD_WAKE, 0);
+}
+
+extern "C" bool muse_session_call_register(uint32_t gen)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p || !p->message || muse_settings_hatch_token_len()) {
+        return false;   /* (a Muse token of the person's own: not Link's account, so not its device) */
+    }
+    if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.linger_until) {
+        s_cr.st = MUSE_CR_NONE;   /* Link took the last call's commands back: this call registers on the same stream */
+        s_cr.linger_until = 0;
+    } else if (s_cr.st == MUSE_CR_HANDING_BACK || s_cr.hb.active) {
+        return true;   /* Link taking the last call's commands back first, so it can't take this one's (bounded) */
+    }
+    if (s_cr.gen != gen) {
+        s_cr.gen = gen;
+        if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
+            return !muse_cr_settled(s_cr.st, s_cr.sent_us, now_us());   /* (a call that replaced one: still held) */
+        }
+        if (!ensure_connected() || !cr_register(false)) {
+            return false;
+        }
+    }
+    return !muse_cr_settled(s_cr.st, s_cr.sent_us, now_us());
 }
 #endif
 

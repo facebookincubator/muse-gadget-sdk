@@ -1448,6 +1448,12 @@ bool muse_voice_call_poll(void)
                 return pump_mic(now_us());
             }
         }
+        /* The device registers on the call's connection first, so Muse takes it as the calling device; the call goes
+         * on whatever the answer (muse_call_register.h). */
+        if (muse_session_call_register(s_pending_gen)) {
+            publish();
+            return pump_mic(now_us());
+        }
         if (!begin_call(s_pending_gen)) {
             return false;
         }
