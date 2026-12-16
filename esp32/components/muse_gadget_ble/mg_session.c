@@ -1509,7 +1509,9 @@ static void on_state(mg_session_t *s, const uint8_t *p, size_t n)
  * one, fit MG_SESSION_MAX_CREDENTIALS: a pair that fits alone but not beside
  * the node id, device key and VM binding is refused, never stored (every
  * later hello would fail). 1 fits (or there's no stored credential to check
- * it against: the store decides), 0 too large, -1 out of memory.
+ * it against: the store decides), 0 too large, -1 out of memory or a stored
+ * credential that can't be read now (busy: the client tries again; never
+ * stored unchecked).
  */
 static int update_fits(mg_session_t *s, const char *access, const char *refresh, uint64_t expires)
 {
@@ -1522,6 +1524,8 @@ static int update_fits(mg_session_t *s, const char *access, const char *refresh,
         memcpy(c->refresh_token, refresh, strlen(refresh) + 1);
         c->access_expires_at = expires;
         fits = mg_session_creds_json(c, out, MG_SESSION_MAX_CREDENTIALS) ? 1 : 0;
+    } else if (out && c->unreadable) {
+        fits = -1;
     }
     if (out) {
         mg_token_proof_wipe(out, MG_SESSION_MAX_CREDENTIALS);

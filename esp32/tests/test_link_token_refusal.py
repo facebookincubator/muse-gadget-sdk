@@ -59,6 +59,8 @@ FUNCTIONS = (
     "static bool clear_setup_credentials(",
     "static bool setup_wipe_to_clean(",
     "static bool owner_data_forget_making_room(",
+    "static bool setup_unpair_keeping_network(",
+    "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
@@ -91,12 +93,18 @@ FUNCTIONS = (
     "static void finish_vm_auth_refresh_task(",
     "static void vm_auth_refresh_task(",
     "static void schedule_vm_auth_refresh(",
+    "static int vm_wake_refused_with_gate_held(",
+    "static void vm_wake_task(",
+    "static void on_vm_unreachable(",
     "static void finish_setup_reset_with_gate_held(",
     "static bool reset_setup_with_gate_held(",
     "static void queue_failed_reset(",
     "static bool forget_owner_unpaired(",
     "static bool boot_forget_owner(",
     "static unusable_setup_t unusable_setup_at_boot(",
+    "static config_setup_t boot_setup_reading(",
+    "static config_key_lookup_t boot_key(",
+    "static bool open_setup_window(const char *reason) {",
     "static const char *paired_node_id(",
     "static bool resume_owner_reset_at_boot(",
     "static uint64_t token_digest(",
@@ -132,7 +140,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
         app = (ROOT / "main/app.c").read_text()
 
         defines = "\n".join(m.group(0) for m in re.finditer(
-            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|WIFI_CONNECT_TIMEOUT_MS|"
+            r"^#define (?:TOKEN_BUF_BYTES|VM_AUTH_REFRESH_\w+|BOUND_VM_RETRY_\w+|MUSE_VM_RETRY_\w+|LIST_VMS_BUDGET_MS|VM_WAKE_\w+|WIFI_CONNECT_TIMEOUT_MS|"
             r"SETUP_RESTART_DELAY_MS|PAIR_THEN_RESTART|TOKEN_PERIODIC_REFRESH_INTERVAL_US)\b(?:.*\\\n)*.*$",
             app, re.MULTILINE))
         defines += "\n" + re.search(
@@ -144,11 +152,17 @@ class LinkTokenRefusalTest(unittest.TestCase):
         defines += "\n" + re.search(
             r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE
         ).group(0)
+        defines += "\n" + re.search(
+            r"^typedef enum \{[^}]*\} confirm_to_t;$", app, re.MULTILINE
+        ).group(0)
         paths = "".join(_function(app, prefix)
                         for prefix in sorted(FUNCTIONS, key=app.index))
         app_run = _function_body(app, "void app_run(")
-        boot = app_run[app_run.index("bool setup_complete = config_setup_complete();"):]
+        boot = app_run[app_run.index("bool setup_complete = boot_setup_reading() == CONFIG_SETUP_DONE;"):]
         boot = boot.split("bool skip_boot_scan", 1)[0]
+        # The boot's setup window while unset: what it opens and what it says (app_run()'s own branch).
+        window = app_run[app_run.index("    if (!setup_complete && !config_setup_held()) {"):]
+        window = window[:window.index("#if CONFIG_MUSE_BOOTGUARD && !CONFIG_MUSE_BOOTGUARD_BLE_REACHABLE")]
         # The heartbeat's deferred resets and Link's disconnected retry.
         heartbeat = app_run[app_run.index("while (1) {") + len("while (1) {"):]
         heartbeat = heartbeat.split("        // Runs on every heartbeat tick", 1)[0]
@@ -158,6 +172,7 @@ class LinkTokenRefusalTest(unittest.TestCase):
             (generated / "app_defines.inc").write_text(defines + "\n")
             (generated / "app_token_paths.inc").write_text(paths)
             (generated / "app_boot_setup.inc").write_text(boot)
+            (generated / "app_boot_window.inc").write_text(window)
             (generated / "app_heartbeat.inc").write_text(heartbeat)
             # gadget: a Muse Gadgets build's boot, whose setup needs the token proof's key too (app.c GADGET_PROOF).
             for name, muse, unpaired_wifi, proof in (("link", 0, 0, 0), ("muse", 1, 1, 0), ("gadget", 1, 1, 1)):

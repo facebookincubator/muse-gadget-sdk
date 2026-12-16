@@ -108,6 +108,7 @@ class Outcome(enum.Enum):
     CLOSED = "closed"               # connection ended; reconnect normally
     AUTH_REJECTED = "auth_rejected"  # edge refused the VM bearer; re-fetch VMs
     FORBIDDEN = "forbidden"         # authenticated but not allowed right now
+    UNREACHABLE = "unreachable"     # the edge couldn't reach the VM (asleep, say); wake it
     UNPAIRED = "unpaired"           # the Muse removed this device
     STOPPED = "stopped"
 
@@ -280,6 +281,9 @@ class LinkSession:
             except _UpgradeRejected as rejected:
                 log.warning("VM refused connection: HTTP %d", rejected.status)
                 return Outcome.AUTH_REJECTED if rejected.status == 401 else Outcome.FORBIDDEN
+            except _VmUnreachable as unreachable:
+                log.warning("could not reach the VM: HTTP %d", unreachable.status)
+                return Outcome.UNREACHABLE
             self._ws = ws
             self._transport = await asyncio.wait_for(self._handshake(ws), HANDSHAKE_TIMEOUT_S)
             self._running = True
@@ -365,6 +369,10 @@ class LinkSession:
             status = exc.response.status_code
             if status in (401, 403):
                 raise _UpgradeRejected(status) from None
+            # A 5xx from the edge (a 502, say): it couldn't reach the VM. A
+            # suspended VM has no route until something wakes it.
+            if status >= 500:
+                raise _VmUnreachable(status) from None
             raise
 
     async def _handshake(self, ws) -> NoiseTransport:
@@ -1200,6 +1208,12 @@ def _owned_connection(owned: Callable[[], bool]):
 
 
 class _UpgradeRejected(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.status = status
+
+
+class _VmUnreachable(Exception):
     def __init__(self, status: int) -> None:
         super().__init__(status)
         self.status = status

@@ -87,7 +87,8 @@ turns them on.
   it as it is.
 - The key icons sit along the top edge, M in the middle and R on the right;
   they don't move when the picture turns over.
-- Captions show Chinese, Japanese and Korean (`CONFIG_MUSE_CJK_FONT`).
+- Chinese, Japanese and Korean captions are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+  ([CJK captions](README.md#cjk-captions)).
 - LVGL draws through two 8-line strips in internal RAM (`DRAW_BUF_LINES`,
   10 KB). Larger strips leave Link and Muse's sessions too little internal RAM:
   with 32 lines Muse couldn't connect (`int=12K/4K` in the heartbeat).

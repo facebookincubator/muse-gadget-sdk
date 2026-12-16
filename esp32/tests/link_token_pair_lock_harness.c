@@ -393,6 +393,14 @@ int main(void) {
     CHECK(app_gadget_read_session_setup(node, sizeof(node), acc, sizeof(acc), ref, sizeof(ref), &exp_at, hex,
                                         sizeof(hex), &b) && !node[0] && !strcmp(acc, "a-phone"),
           "none stored: handed over with none (mg_glue.c decides)");
+    /* A held setup (its marker unreadable: config_hold_setup()) takes no pair from the device session: storing one
+     * would make the withheld pair readable before the next boot decides. */
+    config_hold_setup();
+    CHECK(!app_gadget_store_session_tokens("a-held", "r-held", 0), "a pair stored on a held setup");
+    CHECK(config_credentials_withheld(), "a held setup's tokens made readable");
+    CHECK(config_resume_owner_reset(), "the next boot");
+    CHECK(app_gadget_read_token_pair(acc, sizeof(acc), ref, sizeof(ref), &exp_at) && !strcmp(acc, "a-phone"),
+          "the stored pair changed on a held setup");
     printf("PASS token pair lock\n");
     return 0;
 }

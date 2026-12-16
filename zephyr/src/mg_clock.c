@@ -67,6 +67,12 @@ static void drop_stale_unproven(void)
 static void write_now(int16_t off, uint8_t flags)
 {
 	uint8_t b[3] = {(uint8_t)off, (uint8_t)((uint16_t)off >> 8), flags};
+
+	if (mg_setup_store_owner_due()) {
+		/* As the settings (mg_settings.c save()): the owed erase would take it. */
+		LOG_WRN("clock: offset not saved: the last owner's settings' erase is still owed");
+		return;
+	}
 	int err = settings_save_one(CLOCK_KEY, b, sizeof(b));
 
 	if (err) {
@@ -150,13 +156,18 @@ void mg_clock_reset(bool offset_too)
 	}
 }
 
-void mg_clock_load(void)
+void mg_clock_forget(void)
 {
 	mg_clock_reset(true);
 	clk_dirty = false;
 	unproven_pending = false;
 	clk.stored_off = 0;
 	clk.stored_flags = 0;
+}
+
+void mg_clock_load(void)
+{
+	mg_clock_forget();
 	(void)settings_load_subtree_direct(CLOCK_KEY, load_cb, NULL);
 	LOG_INF("clock: unsynced, UTC%+d min, %s", clk.off,
 		(clk.flags & mg_clock_flag_24_hour) ? "24 h" : "12 h");

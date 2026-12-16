@@ -475,27 +475,33 @@ static void queue_page_request(page_want_t want) {
 // read the same can stop it early, and the end of the turn corrects it by
 // scanning to the reading time or to where this scan stopped, whichever is
 // later (reading can be cut short). Keeps the page shown when it still
-// exists. Returns the page count.
+// exists. Returns the page count; s_cache_changed says whether the pages
+// differ from the ones cached before (more text, or the reply taken back).
+static bool s_cache_changed;
 static int cache_reply_pages(size_t until) {
     static char page[PAGE_BYTES], last[PAGE_BYTES];
     if (!muse_hatch_turn_caption(SIZE_MAX, last, sizeof(last))) return 0;
     muse_text_to_caption(last, sizeof(last));
     xSemaphoreTake(s_cache_lock, portMAX_DELAY);
-    int n = 0;
+    int n = 0, before = s_cache_pages;
+    bool changed = false;
     for (size_t at = 0, steps = 0; n < CACHE_PAGES && steps < 20000;
          at += VOICE_MIC_RATE / 10, steps++) {
         if (at > until) at = until;
         if (!muse_hatch_turn_caption(at, page, sizeof(page))) break;
         muse_text_to_caption(page, sizeof(page));
         if (!n || strcmp(page, s_cache + (size_t)(n - 1) * PAGE_BYTES)) {
+            changed |= n >= before || strcmp(page, s_cache + (size_t)n * PAGE_BYTES);
             memcpy(s_cache + (size_t)n++ * PAGE_BYTES, page, PAGE_BYTES);
         }
         if (at > s_scan_end) s_scan_end = at;
         if (until == SIZE_MAX ? !strcmp(page, last) : at == until) break;
     }
     if (n && n < CACHE_PAGES && strcmp(last, s_cache + (size_t)(n - 1) * PAGE_BYTES)) {
+        changed |= n >= before || strcmp(last, s_cache + (size_t)n * PAGE_BYTES);
         memcpy(s_cache + (size_t)n++ * PAGE_BYTES, last, PAGE_BYTES);
     }
+    s_cache_changed = changed || n != before;
     s_cache_pages = n;
     if (s_cache_shown >= n) s_cache_shown = 0;
     xSemaphoreGive(s_cache_lock);
@@ -529,7 +535,7 @@ static void page_follow_voice(led_voice_t state) {
     size_t until = atomic_load(&s_played);
     if (until < s_scan_end) until = s_scan_end;
     int pages = cache_reply_pages(last && until ? until : SIZE_MAX);
-    if (pages && pages != s_drawn_pages) {
+    if (pages && (pages != s_drawn_pages || s_cache_changed)) {
         s_drawn_pages = pages;
         queue_page_request(PAGE_SHOW);
     }

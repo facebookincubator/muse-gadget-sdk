@@ -87,6 +87,7 @@ class LinkWg1200CommandsTest(unittest.TestCase):
         add_meta_fn = extract_c_block(
             noise_src, "static void add_register_metadata_string("
         )
+        add_boot_fn = extract_c_block(noise_src, "static void add_register_boot(")
         build_register_fn = extract_c_block(
             noise_src, "static char *build_register_json("
         )
@@ -693,6 +694,10 @@ static bool led_status_display_info(int *w, int *h) {{
     return true;
 }}
 static int led_status_display_bits(void) {{ return 16; }}
+typedef int esp_reset_reason_t;   /* reset_reason.h needs esp_system.h, which this build has no fake for */
+__attribute__((unused)) static esp_reset_reason_t esp_reset_reason(void) {{ return 1; }}
+__attribute__((unused)) static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "power_on"; }}
+__attribute__((unused)) static int64_t esp_timer_get_time(void) {{ return 0; }}
 static bool ota_is_enabled(void) {{ return true; }}
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     (void)ip; (void)size; (void)prefix;
@@ -714,6 +719,7 @@ static bool muse_ui_notify_show(const char *title, const char *message, int dura
 {row_params_fn}
 {add_command_fn}
 {add_meta_fn}
+{add_boot_fn}
 {build_register_fn}
 {command_error_fn}
 {wg1200_notify_fn}

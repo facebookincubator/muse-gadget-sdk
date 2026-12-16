@@ -42,8 +42,10 @@
 //   onConnected(dialog) once it has opened the port (no Improv probe: the
 //   manifests set new_install_improv_wait_time 0), _startInstall(erase) and
 //   its "ASK_ERASE" state without the erase for a board that is never erased
-//   (getSelection().erase false), beforeInstall() awaited
-//   before the install takes the port, onState(state) for each install state,
+//   (getSelection().erase false), beforeInstall(dialog) awaited
+//   before the install takes the port (false: no install), onClosing(dialog)
+//   when the dialog starts to close, onDialogState(dialog, state) for each of
+//   its screens (its _state), onState(state) for each install state,
 //   transferLines() added under its progress during the install, and its
 //   "Installation complete!" replaced by "Checking the version" and the
 //   dialog closed, so the page reads the version back before it says Done.
@@ -146,7 +148,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
 }
 
 // Patches ESP Web Tools 10.4.0's install dialog (see the top of this file).
-function patchInstallDialog({ onConnected, beforeInstall, onState, transferLines, onFinished }, log, mayErase, onStart) {
+function patchInstallDialog({ onConnected, beforeInstall, onClosing, onDialogState, onState, transferLines, onFinished }, log, mayErase, onStart) {
   const registry = globalThis.customElements;
   if (!registry) return;
   registry.whenDefined("ewt-install-dialog").then(() => {
@@ -183,17 +185,26 @@ function patchInstallDialog({ onConnected, beforeInstall, onState, transferLines
         set(value) {
           if (value === "ASK_ERASE" && !mayErase()) return this._startInstall(false);
           stateDesc.set.call(this, value);
+          onDialogState?.(this, value);
         },
       });
     } else {
-      log("installer: no _state accessor; the dialog may still ask about an erase it won't do");
+      log("installer: no _state accessor; the dialog may still ask about an erase it won't do, and its Back doesn't cancel a pending Install");
     }
 
     if (!missing("_confirmInstall")) {
       const confirmInstall = proto._confirmInstall;
       proto._confirmInstall = async function (...args) {
-        await beforeInstall?.();
+        if ((await beforeInstall?.(this)) === false) return;
         return confirmInstall.apply(this, args);
+      };
+    }
+
+    if (!missing("_closeDialog")) {
+      const closeDialog = proto._closeDialog;
+      proto._closeDialog = function (...args) {
+        onClosing?.(this);
+        return closeDialog.apply(this, args);
       };
     }
 

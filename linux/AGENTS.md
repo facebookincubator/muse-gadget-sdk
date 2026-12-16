@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
-| `muse_api.py` | `fetch_vms` and device token refresh |
+| `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
@@ -226,6 +226,12 @@ never has a command's parameters, output or error message.
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
+- Never make `get_device_info` wait on the network: the app gives up after
+  about 3 s (#371), and `network.is_online()` can take longer than its
+  timeout. Its `network_ready`, and the network `wifi_scan` offers, come from
+  the latest answer of `pair._SystemNetwork`'s probe thread: setup opens with
+  the first answer, or as offline after 2 s, and it probes again every 10 s.
+  Provisioning checks live, on its own thread.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
 
@@ -237,10 +243,18 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
+- A 5xx from the edge on the upgrade (a 502, say) means it couldn't reach the
+  VM: a suspended VM has no route until something wakes it, and `fetch_vms`
+  doesn't. The session ends `Outcome.UNREACHABLE` and the service sends
+  `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
+  still the one the session ran with, at most once every 30 s, then reconnects
+  on its usual backoff. A refused wake (401, 403) is logged once, waits 10
+  minutes before the next and is never taken for a rejected token.
+- `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
-  refresh only on a 307 or 308. Any other redirect fails the request, which
+  refresh or a wake only on a 307 or 308. Any other redirect fails the request, which
   the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
   Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
@@ -304,6 +318,23 @@ never has a command's parameters, output or error message.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
+- Pace upload and playback against the clock, not by sleeping one frame after
+  each send or write: on a single-core board such as the Pi Zero W, the time
+  each pass takes adds up and playback runs slow. Paced upload
+  (`voice_call.next_slot`) keeps its schedule while a frame gets the send lock
+  within a quarter frame of its slot and its send ends before the next one, so
+  slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
+  it restarts, so it never bunches up. Playback to an output that declares its
+  room (`queue_bytes` and `queued_bytes`, as `LiveAudio` does) writes each
+  chunk as soon as it fits, so the output stays full and a late pass or a
+  device that pulls in bursts never runs it dry; one that hasn't made room
+  while playback waited the time its whole room takes to play, plus a frame,
+  gets the write anyway, which fails as it would have. Any other output keeps the spacing it had: one that returns a
+  count gets each chunk a chunk's time after the last, and one that plays at
+  once keeps a schedule up to 0.2 s behind. Live capture isn't paced: it goes
+  out as it arrives, so what `LiveAudio` buffered during a stall (at most
+  eight frames) goes back to back. Queued wake-word capture (`backlog_bytes`)
+  keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -411,6 +442,14 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
+  It uses the first Bluetooth LE adapter, in BlueZ's order, that turns on, and
+  only those with an advertising slot free while any has one. When none can
+  serve setup, it tries every adapter in that order, those known to be full
+  last (one just attached may not have published its LE manager yet). If none
+  turns on, it lists them again and tries any it hasn't that isn't known to be
+  full. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
+  raises `pair.BluetoothUnavailable` before `on_open`; the message says what
+  to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
@@ -479,7 +518,7 @@ listed here. Everything else is internal and can change.
                     guide=Path("guide.md").read_text())
   ```
 - `link_client.Outcome` says how a session ended: `CLOSED`, `AUTH_REJECTED`, `FORBIDDEN`,
-  `UNPAIRED` or `STOPPED`.
+  `UNREACHABLE`, `UNPAIRED` or `STOPPED`.
 
 ### LinkSession
 
@@ -626,17 +665,35 @@ run_command=...)` is one encrypted session with a Muse VM.
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
-  or playing, was discarded: a barge-in, the caller talking over the reply,
-  a continuation replacing it, or the call ending. `response_ids` names the
+  or playing, was discarded: a barge-in, the caller talking over the reply, a
+  continuation replacing it, or the call ending. `response_ids` names the
   responses that audio belonged to, in playback order. An output that queues
   audio says how much: `write(pcm)` returns the bytes still queued and
-  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
-  count. One that plays at once returns None. Any other `write()` return
-  value counts as None, any other `flush()` return value as nothing
-  discarded by the output, and without `on_event`
-  the return value is ignored. If `flush()` raises, the event still reports
-  the audio discarded from the call's own queue. If the callback also
-  raises, the output's error wins and the callback's error type is logged.
+  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral` count.
+  One that plays at once returns None. Any other `write()` return value counts
+  as None, any other `flush()` return value as nothing discarded by the
+  output. A `write()` count always paces playback and holds the half-duplex
+  mic gate until the queued audio has played; without `on_event`, it feeds no
+  events and `flush()`'s return value is ignored. If `flush()` raises, the
+  event still reports the audio discarded from the call's own queue. If the
+  callback also raises, the output's error wins and the callback's error type
+  is logged. An output that queues can also declare how much it can hold, as
+  an integer `queue_bytes` attribute of at least two frames, and what it holds
+  now, as a `queued_bytes` property defined on its class (an instance
+  attribute is ignored) returning a non-negative int: every byte written and
+  not yet played (`LiveAudio` has both). Playback then writes each chunk as
+  soon as it fits; if the output hasn't made room while playback waited the
+  time `queue_bytes` takes to play plus a frame, the write goes anyway and
+  fails as it would have. Only the waits playback asked for count, so a freeze
+  of the whole board is one wait and a loop that wakes late every time still
+  fails a dead device. Without both, or with less than two frames of room, or
+  when reading `queue_bytes` raises, it gets chunks a chunk's time apart, as
+  before; `queued_bytes` raising (a stopped device) ends the call as a failed
+  `write()` does. While a declared output still holds audible audio, the
+  half-duplex mic gate stays shut and the end-of-call drain waits, and that
+  audio counts as activity for the idle timeout until it has played, unless
+  the output takes none of it for as long as its room takes to play plus a
+  frame (it has stalled).
 
 ## Say Muse, never Hatch
 

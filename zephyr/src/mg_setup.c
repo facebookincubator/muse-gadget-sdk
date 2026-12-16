@@ -203,21 +203,45 @@ static int forget_owner_settings(void)
 }
 
 /* A re-setup's erase of what the last owner left beside the setup, owed in its commit record: done, the mark goes;
- * not all erased, it stays for the next boot. */
-static void forget_owner_owed(const char *why)
+ * not all erased (or the mark not cleared), it stays for the next boot. Non-zero: still owed. */
+static int forget_owner_owed(const char *why)
 {
-	if (forget_owner_settings()) {
-		LOG_WRN("the last owner's settings' erase owed (%s): at the next boot", why);
-		return;
+	int err = forget_owner_settings();
+
+	if (!err) {
+		err = mg_setup_store_owner_gone();
 	}
-	(void)mg_setup_store_owner_gone();
+	if (err) {
+		LOG_WRN("the last owner's settings' erase owed (%s): at the next boot", why);
+	}
+	return err;
 }
 
-void mg_setup_owner_resume(void)
+/* A first setup: a crash breadcrumb from before it (an unset run's, or one an unpair on older firmware left) is
+ * nobody's to report to the new owner's VM. It goes before the commit, its live copy too, as every owner change
+ * takes it (forget_owner_settings()). Non-zero: it may still be there, and nothing is stored. */
+static int forget_crash_before_setup(void)
 {
-	if (mg_setup_store_owner_due()) {
-		forget_owner_owed("owed from before");
+	ssize_t n = settings_get_val_len("mg/crash");
+	int err = n < 0 ? (int)n : 0;
+
+	if (n > 0) {
+		err = settings_delete("mg/crash");
+		n = err ? 0 : settings_get_val_len("mg/crash");
+		if (!err && n != 0) {
+			err = n < 0 ? (int)n : -EIO;
+		}
 	}
+	mg_app_crash_forget();
+	if (err) {
+		LOG_ERR("a crash breadcrumb from before the setup not erased (%d): nothing stored", err);
+	}
+	return err;
+}
+
+int mg_setup_owner_resume(void)
+{
+	return mg_setup_store_owner_due() ? forget_owner_owed("owed from before") : 0;
 }
 
 /* Forget: the clips' mark first, so they go even after a power loss; with
@@ -1182,7 +1206,8 @@ static void handle_provision(const struct mg_json_obj *o)
 	 * tokens, K and device key, and all its owner left beside them, one that
 	 * wasn't keeps nothing. */
 	/* K and the stored set take the offered node id (gadget-). */
-	if (mg_token_proof_derive_key(at->str, at->str_len, mg_identity_offer_node_id(), k) ||
+	if ((!again && forget_crash_before_setup()) ||
+	    mg_token_proof_derive_key(at->str, at->str_len, mg_identity_offer_node_id(), k) ||
 	    mg_setup_store_commit_device_key(at->str, at->str_len, rt->str, rt->str_len, k,
 					     have_dk ? &key : NULL)) {
 		mg_psa_wipe(k, sizeof(k));
@@ -1195,10 +1220,22 @@ static void handle_provision(const struct mg_json_obj *o)
 	mg_psa_wipe(dk, sizeof(dk));
 	mg_psa_wipe(kid, sizeof(kid));
 	/* Another owner: what the last one left beside the setup goes now the
-	 * new set is durable, its erase owed in the commit record until it has
-	 * (boot finishes it: mg_setup_owner_resume()). */
-	if (again) {
-		forget_owner_owed("set up again");
+	 * new set is durable, its erase owed in the commit record until it has,
+	 * and before auth_ok: a sweep owed past auth_ok would take what the new
+	 * owner saves from then on with it. */
+	int owed = again ? forget_owner_owed("set up again") : 0;
+	/* Not done: no auth_ok, and nothing of this setup kept (a failed commit
+	 * leaves nothing behind, protocols/README.md): unpaired as Forget does,
+	 * their settings first (erase_setup()). If they still won't go, the set
+	 * stays with their erase owed, and nothing saves the settings or the
+	 * clock until boot finishes it. */
+	int kept = owed ? erase_setup() : 0;
+
+	if (kept && !mg_setup_store_complete()) {
+		/* The set's own erase failed part-way: what flash still holds, not
+		 * what that erase left in RAM. A set it couldn't delete stays the
+		 * set, its erase owed and writes held. */
+		(void)mg_setup_store_load();
 	}
 	forget_clips("set up again");
 	/* The old tokens, K and device key are gone: no proof made with them
@@ -1207,6 +1244,25 @@ static void handle_provision(const struct mg_json_obj *o)
 #if defined(CONFIG_MG_VM_SESSION)
 	mg_vm_session_connection_reset();
 #endif
+	if (owed) {
+		bool unpaired = !mg_setup_store_complete();
+
+		LOG_ERR("set up again, but the last owner's settings weren't erased (%d): %s", owed,
+			unpaired ? "unpaired"
+			: mg_setup_store_owner_due() ? "the new setup stays until they are"
+						     : "the store can't be read: held as set up");
+		(void)send_status("error_storage", gen);
+		if (unpaired) {
+			/* As Forget: the session ends with it (a new setup takes a
+			 * new hello and press), and a fast window for that setup. */
+			reset_session();
+			mg_transport_adv_boost();
+		}
+		mg_ble_refresh_advertising();
+		mg_core_link_refresh();
+		disconnect_later(unpaired ? 300 : 500, unpaired ? 0 : gen);
+		return;
+	}
 	/* Durable: only now auth_ok. */
 	s.phase = PH_DONE;
 	mg_connparam_hold(MG_CONNPARAM_HOLD_SETUP, false); /* idle 5 s after */

@@ -474,6 +474,8 @@ static bool save_locked(wifi_known_list_t *list) {
     char stored[WIFI_KNOWN_PASS_MAX + 1] = {0};
     wifi_known_auth_t stored_auth;
     (void)read_first(stored_ssid, stored, sizeof(stored), &stored_auth);   // unread: unknown, which changes kind
+    // A password that can't be read reads empty: only one that isn't matches.
+    bool same_password = first->password[0] && strcmp(stored, first->password) == 0;
     wipe(stored, sizeof(stored));
     // The first network's proxy goes with the kind it was saved with. It goes
     // before anything else is written whenever it is dropped, the network
@@ -491,7 +493,12 @@ static bool save_locked(wifi_known_list_t *list) {
     // which reads as OWE, or unjoinable, without one); the new name reads as
     // unknown until its kind is there, then as that kind, joinable once its
     // password fits.
-    bool relabel = moved || stored_auth != first->auth;
+    // The same network with the same password, between two kinds that both
+    // take it (WPA2 heard as WPA3 alone once joined: app.c joined_kind()), has
+    // only its kind rewritten: a power cut leaves it joinable as one or the
+    // other, never without its password.
+    bool kind_only = !moved && secured(stored_auth) && secured(first->auth) && same_password;
+    bool relabel = (moved || stored_auth != first->auth) && !kind_only;
     bool kind_last = stored_auth == WIFI_KNOWN_AUTH_OWE || stored_auth == WIFI_KNOWN_AUTH_SAE;
     // Each write failing stops the ones after it.
     bool written = (!both || put(OTHERS_KEY, both, NULL))
@@ -625,6 +632,34 @@ static bool edit_forget(const wifi_known_list_t *cur,
 bool wifi_known_forget(const char *ssid) {
     if (!ssid || !ssid[0]) return true;
     return update(edit_forget, ssid);
+}
+
+static bool edit_keep_only(const wifi_known_list_t *cur,
+                           wifi_known_list_t *next, const void *arg) {
+    const char *ssid = arg;
+    for (int i = 0; i < cur->count; i++) {
+        if (strcmp(cur->nets[i].ssid, ssid) != 0) continue;
+        append(next, cur->nets[i].ssid, cur->nets[i].password,
+               cur->nets[i].auth, visibility_of(&cur->nets[i]));
+        if (next->count) next->nets[0].proxy = cur->nets[i].proxy;
+        break;
+    }
+    return false;   // the trial went first (wifi_known_keep_only())
+}
+
+bool wifi_known_keep_only(const char *ssid) {
+    if (!ssid || !ssid[0]) return false;
+    // Saved, in a list read whole (else nothing changes); then the trial,
+    // verified gone, so nothing saved before is left to go back to; then the
+    // list with it alone.
+    wifi_known_list_t *now = wifi_known_snapshot();
+    bool saved = now && find(now, ssid) >= 0;
+    wifi_known_drop(now);
+    if (!saved) return false;
+    lock();
+    bool ok = erase_trial_locked();
+    unlock();
+    return ok && update(edit_keep_only, ssid);
 }
 
 // Needs nothing read: it works on a list that can't be. (On the heap, as

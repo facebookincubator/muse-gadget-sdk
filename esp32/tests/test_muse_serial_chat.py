@@ -161,6 +161,17 @@ class ReplyTest(unittest.TestCase):
         self.assertEqual(r.text, "Hello\n\nBye")
         self.assertTrue(r.intact())
 
+    def test_a_final_after_message_done_replaces_the_message(self) -> None:
+        # The board's word for a message emptied (or given other text) after its message_done.
+        r = chat.Reply()
+        r.feed({"type": "text", "msg": 0, "text": "Dr"})
+        r.feed({"type": "final", "msg": 0, "text": "Draft"})
+        r.feed({"type": "message_done", "msg": 0, "bytes": 5})
+        r.feed({"type": "final", "msg": 0, "text": ""})
+        r.feed({"type": "message_done", "msg": 0, "bytes": 0})
+        self.assertEqual(r.messages, [""])
+        self.assertTrue(r.intact())
+
     def test_short_message_isnt_intact(self) -> None:
         r = chat.Reply()
         r.feed({"type": "text", "msg": 0, "text": "Hel"})

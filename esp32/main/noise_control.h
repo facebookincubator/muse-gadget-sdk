@@ -52,6 +52,12 @@ static inline bool noise_ctrl_heartbeat_due(
 
 typedef void (*noise_ctrl_status_cb)(const char *status);
 
+// Called on the session task when the edge couldn't reach the VM the session
+// was connecting to (NOISE_UPGRADE_VM_UNREACHABLE; noise_ctrl_copy_vm_id()
+// names it). Don't block: the session backs off and reconnects either way.
+typedef void (*noise_ctrl_vm_unreachable_cb)(void);
+void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb);
+
 typedef cJSON *(*noise_ctrl_command_cb)(const char *command, cJSON *params,
                                        const char *request_id,
                                        noise_ctrl_session_generation_t session_generation);
@@ -109,11 +115,9 @@ bool noise_ctrl_is_connected(void);
 // changes with every session (Wi-Fi or BLE); 0 when none is. A session closed and replaced between two calls reads
 // as another one.
 uint32_t noise_ctrl_session_live(void);
-#if CONFIG_MUSE_AVATAR_SYNC
 // Copy the VM bound to this session; never returns its token. May be unknown
 // before the first connection after boot.
 bool noise_ctrl_copy_vm_id(char *out, size_t capacity);
-#endif
 
 // From noise_ctrl_connect() until noise_ctrl_disconnect(), connected or not:
 // the session reconnects by itself meanwhile.

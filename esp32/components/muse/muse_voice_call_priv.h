@@ -61,6 +61,14 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
 
+/* ---- The platform's, optional ---- */
+
+/* Keeps one muse_vc_saved_record() across a restart (rec NULL: forget it);
+ * load returns its length, 0 if none. Weak no-ops: the ESP32 keeps it in RAM
+ * only (this task's stack is in PSRAM, which flash writes can't run on). */
+bool muse_voice_call_save(const char *rec);
+size_t muse_voice_call_load(char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

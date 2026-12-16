@@ -16,6 +16,7 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,151 @@ endmacro()
                 ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
                 self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
 
+    def test_error_report_component_replaces_the_built_in_source(self):
+        cases = [("", "ON", True, True), ("", "OFF", True, False),
+                 ("my_error_report", "ON", True, False), ("my_error_report", "OFF", True, False)]
+        cases += [(component, "ON", False, False)
+                  for component in ("main", "report;other", "../report", "report/name")]
+        for component, enabled, accepted, built_in in cases:
+            with self.subTest(component=component, enabled=enabled), tempfile.TemporaryDirectory() as name:
+                script = Path(name) / "check.cmake"
+                script.write_text('''
+cmake_policy(SET CMP0057 NEW)
+function(idf_build_get_property out property)
+    set(${out} "${${property}}" PARENT_SCOPE)
+endfunction()
+macro(idf_component_register)
+    cmake_parse_arguments(R "" "" "SRCS;REQUIRES;INCLUDE_DIRS;PRIV_INCLUDE_DIRS" ${ARGN})
+    list(FIND R_SRCS "error_report.c" report_index)
+    list(FIND R_SRCS "ota.c" ota_index)
+    if(report_index EQUAL -1)
+        set(built_in FALSE)
+    else()
+        set(built_in TRUE)
+        # The crash record links before ota.c's retained OTA boot request.
+        math(EXPR next "${report_index} + 1")
+        if(NOT next EQUAL ota_index)
+            message(FATAL_ERROR "error_report.c must come just before ota.c")
+        endif()
+    endif()
+    if(NOT built_in STREQUAL EXPECT_BUILT_IN)
+        message(FATAL_ERROR "built-in error_report.c: ${built_in}, expected ${EXPECT_BUILT_IN}")
+    endif()
+    if(PRODUCT_ERROR_REPORT_COMPONENT AND NOT "${PRODUCT_ERROR_REPORT_COMPONENT}" IN_LIST R_REQUIRES)
+        message(FATAL_ERROR "selected crash-report component must be a dependency")
+    endif()
+    return()
+endmacro()
+''' + f'set(PRODUCT_ERROR_REPORT_COMPONENT "{component}")\n'
+                     + f'set(CONFIG_HOMEHUB_ERROR_REPORT {enabled})\n'
+                     + f'set(EXPECT_BUILT_IN {"TRUE" if built_in else "FALSE"})\n'
+                     + f'include("{ROOT}/main/CMakeLists.txt")\n')
+                ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+                self.assertEqual(ran.returncode == 0, accepted, ran.stdout + ran.stderr)
+        # Either implementation's hook is pulled in from muse_restart's panic wrapper.
+        self.assertRegex((ROOT / "main/CMakeLists.txt").read_text(),
+                         r'\nif\(CONFIG_HOMEHUB_ERROR_REPORT\)\n(    #.*\n)*'
+                         r'    target_link_libraries\(\$\{COMPONENT_LIB\} INTERFACE "-Wl,-u,muse_crashrec_panic_hook"\)')
+        self.assertIn("PRODUCT_ERROR_REPORT_COMPONENT)", (ROOT / "cmake/project.cmake").read_text())
+
+    def test_the_crash_report_s_panic_hook_links_from_any_of_its_files(self):
+        # muse_restart's real panic wrapper, linked as the image links it: its
+        # library, then the crash report's (the archive order the map shows).
+        # With reporting on, the implementation's hook must be the one the
+        # wrapper calls, even alone in a file nothing else needs; without one
+        # the link fails. With reporting off the wrapper runs as before.
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        if not cc or shutil.which(cc[0]) is None or shutil.which("ar") is None:
+            self.skipTest("C compiler or ar unavailable")
+        fakes = {
+            "esp_attr.h": "#pragma once\n#define IRAM_ATTR\n#define DRAM_ATTR\n#define RTC_NOINIT_ATTR\n"
+                          "#define __NOINIT_ATTR\n",
+            "sdkconfig.h": "#pragma once\n#define CONFIG_FREERTOS_NUMBER_OF_CORES 2\n",
+            "esp_timer.h": "#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n",
+            "freertos/FreeRTOS.h": "#pragma once\n",
+            "freertos/task.h": "#pragma once\ntypedef void *TaskHandle_t;\n"
+                               "TaskHandle_t xTaskGetCurrentTaskHandleForCore(int core);\n"
+                               "const char *pcTaskGetName(TaskHandle_t task);\n",
+            "esp_private/cache_utils.h": "#pragma once\n#include <stdbool.h>\nbool spi_flash_cache_enabled(void);\n",
+            "esp_private/system_internal.h": "#pragma once\nint esp_reset_reason_get_hint(void);\n",
+            "esp_private/panic_internal.h": "#pragma once\n"
+                                            "typedef struct { int core; int exception; void *addr; } panic_info_t;\n",
+        }
+        harness = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include "esp_private/panic_internal.h"
+#include "freertos/task.h"
+int64_t esp_timer_get_time(void) { return 0; }
+TaskHandle_t xTaskGetCurrentTaskHandleForCore(int core) { (void)core; return NULL; }
+const char *pcTaskGetName(TaskHandle_t task) { (void)task; return ""; }
+_Bool spi_flash_cache_enabled(void) { return 1; }
+int esp_reset_reason_get_hint(void) { return 0; }
+void __real_esp_panic_handler(panic_info_t *info) { (void)info; puts("handler"); }
+void __wrap_esp_panic_handler(panic_info_t *info);
+#if REPORT
+void report_init(void);   /* what main calls at boot: it pulls in that file */
+#endif
+int main(void)
+{
+#if REPORT
+    report_init();
+#endif
+    panic_info_t info = {0, 1, NULL};
+    __wrap_esp_panic_handler(&info);
+    return 0;
+}
+'''
+        hook = ('#include <stdio.h>\n#include "esp_private/panic_internal.h"\n'
+                'void muse_crashrec_panic_hook(panic_info_t *info) { (void)info; puts("hook"); }\n')
+        init = "void report_init(void) {}\n"
+        # (reporting, the implementation's files, links, what the panic prints)
+        cases = [
+            (True, {"report.c": init, "hook.c": hook}, True, "hook\nhandler\n"),
+            (True, {"report.c": init + hook}, True, "hook\nhandler\n"),
+            (True, {"report.c": init}, False, None),
+            (False, {}, True, "handler\n"),
+        ]
+        for reporting, files, links, printed in cases:
+            with self.subTest(reporting=reporting, files=sorted(files), hook=any("hook" in t for t in files.values())), \
+                    tempfile.TemporaryDirectory() as name:
+                tmp = Path(name)
+                for path, text in fakes.items():
+                    (tmp / "include" / path).parent.mkdir(parents=True, exist_ok=True)
+                    (tmp / "include" / path).write_text(text)
+                flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Werror", *sanitizer_flags(),
+                         f"-DCONFIG_HOMEHUB_ERROR_REPORT={int(reporting)}", f"-DREPORT={int(reporting)}",
+                         "-I", str(tmp / "include"), "-I", str(ROOT / "components/muse_restart/include"),
+                         "-I", str(ROOT / "components/muse_restart")]
+
+                def library(lib, sources):
+                    objects = []
+                    for source in sources:
+                        obj = tmp / (Path(source).stem + ".o")
+                        built = subprocess.run([*cc, *flags, "-c", str(source), "-o", str(obj)],
+                                               capture_output=True, text=True)
+                        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                        objects.append(str(obj))
+                    archived = subprocess.run(["ar", "rcs", str(tmp / lib), *objects], capture_output=True, text=True)
+                    self.assertEqual(archived.returncode, 0, archived.stdout + archived.stderr)
+                    return str(tmp / lib)
+
+                libs = [library("librestart.a", [ROOT / "components/muse_restart/muse_crashrec.c",
+                                                  ROOT / "components/muse_restart/muse_crashrec_core.c"])]
+                for path, text in files.items():
+                    (tmp / path).write_text(text)
+                if files:
+                    libs.append(library("libreport.a", [tmp / path for path in files]))
+                (tmp / "harness.c").write_text(harness)
+                linked = subprocess.run([*cc, *flags, str(tmp / "harness.c"), *libs, "-o", str(tmp / "panic")],
+                                        capture_output=True, text=True)
+                self.assertEqual(linked.returncode == 0, links, linked.stdout + linked.stderr)
+                if not links:   # for the missing hook, not some other link error
+                    self.assertIn("muse_crashrec_panic_hook", linked.stdout + linked.stderr)
+                if links:
+                    ran = subprocess.run([str(tmp / "panic")], capture_output=True, text=True)
+                    self.assertEqual((ran.returncode, ran.stdout), (0, printed), ran.stderr)
+
     def test_control_hook_compile_definitions_are_main_private(self):
         source = (ROOT / "main/CMakeLists.txt").read_text()
         start = source.index("# Apply only to main")
@@ -94,7 +240,8 @@ endif()
         source = (ROOT / "main/noise_control.cpp").read_text()
         functions = "\n".join(function_source(source, signature) for signature in (
             "static void add_command(", "static void add_register_metadata_string(",
-            "static char *build_register_json(", "static void queue_result(",
+            "static void add_register_boot(", "static char *build_register_json(",
+            "static void queue_result(",
         ))
         invoke = function_source(source, "static void handle_invoke_request(")
         def include_block(macro):

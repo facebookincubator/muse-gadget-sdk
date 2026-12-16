@@ -155,8 +155,8 @@ static void question_text(void)
     cJSON_DeleteItemFromObject(root,"display_text");
     receive(root); muse_options_t initial=view();
     assert(!initial.question[0]);
-    /* A canonical row can arrive after the widget, with content nested in payload. */
-    cJSON_AddStringToObject(root,"display_text","");
+    /* A canonical row can arrive after the widget, with content nested in payload (and no display_text: an empty one
+     * is the message's text emptied on purpose). */
     cJSON_AddItemToObject(root,"payload",cJSON_Parse("{\"content\":\"What do you want for lunch?\\n\\n[[hatch_widget:meal-1]]\"}"));
     receive(root); muse_options_t updated=view();
     assert(!strcmp(updated.question,"What do you want for lunch?"));

@@ -317,6 +317,10 @@ typedef struct {
      * overflow cropped evenly (muse_video_fit's fill), rather than two times
      * upscaled and centered with black around it. */
     bool video_fill;
+    /* The mic is echo-cancelled against the speaker (the board's own audio path removes Muse's voice from it):
+     * hands-free calls keep the mic open while Muse talks (full duplex), so the caller can talk over a reply and
+     * Muse's voice detection barges in. NULL or false: half duplex, the mic shut while Muse is audible. */
+    bool (*echo_cancelled)(void);
 } muse_board_t;
 
 /* The running board, set by muse_app_run(). */
