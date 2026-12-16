@@ -917,8 +917,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   disconnect grace, never the earlier one.
   `muse_voice_call_quit()` ends an open
   call, and a start not placed yet, on the way out, and places no other;
-  from the moment it's called none of the call's mic is taken or sent, an
-  append already being assembled included;
+  from then on none of the call's mic is taken, and no append is sent but
+  one already going out as it's called;
   it's true only once every end-call is confirmed (one refused, given up
   after its tries, or an earlier call's that a later call never came up to
   replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
@@ -978,12 +978,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
   press once the note is with Muse, a recording, a call's tail) is kept and
-  starts once that's done. One asked for while Wi-Fi is down (a nap on
-  battery) waits for Muse to be in reach, Wi-Fi asked to rejoin once and kept
-  at full power, for at most 10 s from the ask (then it's dropped, with "No
-  Wi-Fi" or "Can't reach Muse" as for a press), with the mic shut; the lock,
+  starts once that's done. One asked for while Wi-Fi is down but can come
+  back (a nap on battery; not Wi-Fi off or no network saved) waits for Muse to
+  be in reach, "Connecting..." on screen, Wi-Fi asked to rejoin once and kept
+  at full power, with the mic shut, for at most 10 s from the ask; the lock,
   the ask's input epoch, a phone's call and shutdown are checked again before
-  it starts. During a call, asked during a
+  it starts. A talk press meanwhile drops it (the press goes next), and so does
+  the 10 s running out (with "No Wi-Fi" or "Can't reach Muse" as for a press,
+  nothing if Muse came back only after that). During a call, asked during a
   phone's live call or 3 s after it, or in a build without live calls, it
   changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.

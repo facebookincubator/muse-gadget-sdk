@@ -610,6 +610,19 @@ static bool s_call_kept;
  * then is dropped. */
 #define CALL_WIFI_WAIT_US (10 * 1000 * 1000)
 static bool s_call_wifi_asked;   /* a call is kept, waiting for Wi-Fi to rejoin and Muse to be in reach */
+/* Wi-Fi that can come back by itself (not switched off, a network saved): worth a call's wait. */
+static bool wifi_can_rejoin(void)
+{
+    muse_wifi_status_t st;
+    muse_wifi_status(&st);
+    return st.state != MUSE_WIFI_OFF && st.state != MUSE_WIFI_NO_NETWORK;
+}
+/* A talk press waiting behind a call kept for Wi-Fi: the press is what the user wants now. */
+static bool press_next(void)
+{
+    muse_input_event_t ev;
+    return xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_DOWN;
+}
 /* A call asked for, kept or next on the queue: the voice loop doesn't rest before it. */
 static bool call_waiting(void)
 {
@@ -2972,19 +2985,21 @@ static void voice_task(void *arg)
                     bool waited = s_call_wifi_asked;
                     bool late = esp_timer_get_time() - ev.at_us >= CALL_WIFI_WAIT_US;
                     bool wifi = muse_wifi_connected();   /* (before readiness: a rejoin in between is still kept) */
-                    if (waited && late) {
-                        /* waited its while: dropped (Muse back only now, after a busy spell, too: why not, then) */
+                    if (waited && (late || press_next())) {
+                        /* waited its while, or a talk press came meanwhile (it goes next): dropped (Muse back only
+                         * now, after a busy spell, too: why not, then) */
                         go_idle(muse_voice_call_ready() ? "" : not_ready_reason());
                     } else if (muse_voice_call_ready()) {
                         claim_audio(true);   /* the speaker is the call's: a client's playback stops (the loop releases it) */
                         run_call(false, 0);
-                    } else if ((waited || !wifi) && !late) {
+                    } else if ((waited || (!wifi && wifi_can_rejoin())) && !late) {
                         /* Wi-Fi napping (the screen woke for it; it rejoins on its own), or back with Muse not in
-                         * reach yet: kept, and checked again each pass (its epoch, the lock, a phone's call, shutdown)
-                         * until Muse is in reach; the mic stays shut meanwhile */
+                         * reach yet: kept, and checked again each pass (its epoch, the lock, a phone's call, shutdown,
+                         * a talk press) until Muse is in reach; the mic stays shut meanwhile */
                         if (!waited) {
                             s_call_wifi_asked = true;
                             muse_wifi_apply();
+                            muse_state_set_caption("Connecting...");
                         }
                         s_call_req = ev;
                         s_call_kept = true;

@@ -1211,6 +1211,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         s_barge_fenced = false;   /* a new reply: what comes next is the next reply */
         s_fence_item[0] = '\0';
     }
+    if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
+        s_fence_item[0] = '\0';   /* newer speech: an older item's late stop or turn ends nothing */
+    }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = (!s_ptt || muse_vc_reply_gate_captions(s_gate)) && !s_barge_fenced;
     switch (ev.kind) {

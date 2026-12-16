@@ -926,10 +926,10 @@ if MUSE_REALTIME_VOICE
             its files, and the voice session keeps a call whose end
             Muse hasn't confirmed through them, so the next start
             after a restart still ends it. An image without them fails
-            to link. They run on the voice session's task, whose stack is
-            in PSRAM: a store that writes flash hands the write to
-            another task. Off, as on every board here, the call is kept
-            in RAM only.
+            to link. They can run on the voice session's task, whose
+            stack is in PSRAM: a store that writes flash hands the write
+            to another task. Off, as on every board here, the call is
+            kept in RAM only.
 
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
         bool "Keep the mic open while Muse talks if echo is cancelled"

@@ -238,7 +238,12 @@ int muse_settings_volume(void) { return 20; }
 int muse_settings_mic_gain(void) { return 30; }
 int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 static bool wifi_only;   /* 223: Wi-Fi back, Muse (the session) not in reach yet */
+static bool wifi_off;    /* 225: switched off in settings */
 bool muse_wifi_connected(void) { return ready || wifi_only; }
+void muse_wifi_status(muse_wifi_status_t *s) {
+    memset(s,0,sizeof(*s));
+    s->state = ready||wifi_only ? MUSE_WIFI_CONNECTED : wifi_off ? MUSE_WIFI_OFF : MUSE_WIFI_CONNECTING;
+}
 static int wifi_applies;
 static bool kept_mid_wait;   /* 220: the call asked for still kept, a while into its wait */
 void muse_wifi_apply(void) { ++wifi_applies; }
@@ -473,6 +478,11 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==222 && frame==20) { clock_us+=11000000; ready=true; }   /* the voice task busy past the wait; then back */
     if(scenario==223 && frame==7) wifi_only=true;   /* Wi-Fi back... */
     if(scenario==223 && frame==15) ready=true;      /* ...and Muse in reach a little later */
+    if(scenario==224 && frame==5) push(MUSE_PTT_DOWN);   /* a talk press while the call waits */
+    if(scenario==224 && frame==8) push(MUSE_PTT_UP);
+#if CONFIG_MUSE_REALTIME_VOICE
+    if((scenario==224 || scenario==225) && frame==15) kept_mid_wait=s_call_kept;
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
 #endif
@@ -1508,6 +1518,18 @@ int main(int argc,char **argv) {
         terminate_task=true; terminate_after=40;
         if(!setjmp(finish)) voice_task(NULL);
         assert(starts==1 && !ptt_starts);
+        return 0;
+    }
+    if (scenario==224 || scenario==225) {
+        /* A call asked for while Wi-Fi is down. 224: a talk press while it waits: the call is dropped and the press
+         * goes next. 225: Wi-Fi switched off: nothing to wait for, dropped at once with "No Wi-Fi", as before. */
+        on_battery=true; ready=false; wifi_off=scenario==225;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=60;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(!starts && !kept_mid_wait && !s_call_kept && wifi_applies>=1);
+        if(scenario==225) assert(!strcmp(caption,"No Wi-Fi"));
         return 0;
     }
     if (scenario>=219 && scenario<=223 && scenario!=221) {
