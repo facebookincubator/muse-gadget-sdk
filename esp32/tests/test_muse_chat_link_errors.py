@@ -420,6 +420,19 @@ static void a_replaced_foreign_stream_finished_before_the_ack(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* A stream naming another client's row, replaced by ours before the ACK: its later pieces naming none stay its own. */
+static void a_replaced_stream_keeps_the_request_it_named(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","phone","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(6,"delta.message_start","b","note","");
+    note_ack();
+    numbered(7,"delta.text_append","a","a","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    pump();
+    assert(!s_turn.replied);
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -709,6 +722,7 @@ int main(int argc,char **argv) {
     case 35: a_late_emptied_row_after_a_newer_user_row(); break;
     case 36: two_foreign_starts_before_the_ack(); break;
     case 37: a_replaced_foreign_stream_finished_before_the_ack(); break;
+    case 38: a_replaced_stream_keeps_the_request_it_named(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -844,3 +858,6 @@ int main(int argc,char **argv) {
 
     def test_a_replaced_foreign_stream_finished_before_the_ack_stays_anothers(self):
         self.run_case(37)
+
+    def test_a_replaced_stream_keeps_the_request_it_named(self):
+        self.run_case(38)

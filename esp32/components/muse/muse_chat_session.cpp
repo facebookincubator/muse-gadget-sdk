@@ -1383,6 +1383,10 @@ static void turn_finish(void)
         s_option_sending = false;
     }
     turn_reset_streams();
+    for (int i = 0; i < s_turn.nheld; i++) {   /* a turn ended before its ack: what waited for it goes */
+        cJSON_Delete(s_turn.held[i]);
+    }
+    s_turn.nheld = 0;
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
@@ -2057,8 +2061,8 @@ static void take_ack(cJSON *obj)
     s_turn.acked = true;
     while (s_turn.nmsgs) {
         msg_t &m = s_turn.msgs[s_turn.nmsgs - 1];
-        if (!foreign_msg(m) || m.len || m.done || m.tts != TTS_NONE) {
-            break;
+        if (!foreign_msg(m) || m.len || m.tts != TTS_NONE) {
+            break;   /* (a finished row of another's with nothing in it goes too) */
         }
         muse_chat_reject(&s_turn.declined, m.id);   /* declined, so a row naming ours still binds */
         s_turn.nmsgs--;
@@ -2075,9 +2079,10 @@ static void take_ack(cJSON *obj)
         const char *id = msg_id(payload, line);
         int m = id ? find_msg(id) : -1;
         /* A finished row that came meanwhile has the whole of it, unless it had no text (emptied on purpose aside);
-         * one whose piece didn't fit is declined whole, so no half of it binds unfinished. */
+         * the pieces of one declined (another's, or one that didn't fit) go, while its row naming ours still binds. */
         bool whole = m >= 0 && s_turn.msgs[m].done && (s_turn.msgs[m].len || s_turn.msgs[m].emptied);
-        if (!whole && !(id && muse_chat_is_rejected(&s_turn.declined, id))) {
+        bool piece = strcmp(event, "message.assistant") != 0;
+        if (!whole && !(piece && id && muse_chat_is_rejected(&s_turn.declined, id))) {
             strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
             on_message(event, payload, line);
         }
@@ -2851,6 +2856,20 @@ static void on_event(cJSON *line)
 }
 
 /* A message event of the turn's reply, from the subscription or held (incoming_play). */
+/* Whether pieces of message id wait for the ack. */
+static bool held_has(const char *id)
+{
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        const char *held = msg_id(payload ? payload : line, line);
+        if (held && !strcmp(held, id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void on_message(const char *event, cJSON *payload, cJSON *line)
 {
     bool start = !strcmp(event, "delta.message_start");
@@ -2871,11 +2890,13 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         return;
     }
     /* After a user row and before the ack nobody knows whose that row is, and a reply's pieces would show at once:
-     * they wait for the ack (take_ack), or go if too many. A finished row stands on its own; one still streaming
-     * (display_text_ready false) is a piece like the rest. */
+     * they wait for the ack (take_ack), or go if too many. A finished row stands on its own, unless pieces of its
+     * message wait: then it waits behind them, so they replay into it in order; one still streaming
+     * (display_text_ready false) is a piece like the rest. A message bound already goes on as it was. */
     bool finished = full && !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
-    if (id && !finished && !s_turn.acked && s_turn.user_row[0] && s_turn.phase == P_WAIT_REPLY) {
-        int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
+    int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
+    if (id && (!finished || (held_has(id) && s_turn.nheld < max)) && find_msg(id) < 0 && !s_turn.acked &&
+        s_turn.user_row[0] && s_turn.phase == P_WAIT_REPLY) {
         cJSON *copy = s_turn.nheld < max ? cJSON_Duplicate(line, true) : nullptr;
         if (copy) {
             strlcpy(s_turn.held_after[s_turn.nheld], s_turn.user_row, sizeof(s_turn.held_after[0]));

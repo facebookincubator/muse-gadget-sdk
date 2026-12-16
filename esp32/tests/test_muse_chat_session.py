@@ -973,10 +973,33 @@ static void a_textless_finished_row_before_the_ack_after_held_text() {
     unacked();
     numbered("message.user", "note", "", 977, "content", "What time is it?");
     numbered("delta.message_start", "r", "note", 5, "text", "");
-    numbered("delta.text_append", "r", "note", 6, "text", "Noon");
+    numbered("delta.text_append", "r", "note", 6, "text", "No");
+    numbered("delta.text_append", "r", "note", 7, "text", "on");
     numbered("message.assistant", "r", "note", 978, "activity_code", "");
     ack_note();
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+    assert(s_turn.msgs[0].tts != TTS_NONE);   /* shown, at its pace */
+}
+/* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
+static void a_reply_bound_before_a_user_row_goes_on() {
+    unacked();
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("delta.text_append", "r", "note", 6, "text", "Hel");
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.text_append", "r", "note", 7, "text", "lo");
+    numbered("message.assistant", "r", "note", 978, "content", "Hello");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 5);
+}
+/* Another client's streamed reply and its finished row with no text, both before the ack: nothing of it shows. */
+static void another_clients_textless_finished_row_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("message.assistant", "r", "phone", 982, "activity_code", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
 }
 /* More of our reply's pieces before the ack than are held: none binds half-finished, and its finished row shows it. */
 static void more_pieces_before_the_ack_than_held() {
@@ -1933,6 +1956,8 @@ int main(int argc, char **argv) {
     case 115: a_held_reply_judged_by_the_row_it_followed(); break;
     case 116: a_textless_finished_row_before_the_ack_after_held_text(); break;
     case 117: more_pieces_before_the_ack_than_held(); break;
+    case 118: a_reply_bound_before_a_user_row_goes_on(); break;
+    case 119: another_clients_textless_finished_row_before_the_ack(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2260,6 +2285,12 @@ int main(int argc, char **argv) {
 
     def test_more_pieces_before_the_ack_than_held_bind_none_half_finished(self):
         self.run_case(117)
+
+    def test_a_reply_bound_before_a_user_row_goes_on_whole(self):
+        self.run_case(118)
+
+    def test_another_clients_textless_finished_row_before_the_ack_shows_nothing(self):
+        self.run_case(119)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)

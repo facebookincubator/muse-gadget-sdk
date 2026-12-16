@@ -259,9 +259,10 @@ static void test_an_emptied_row_takes_back_the_draft(void)
                "{\"event\":\"message.user\",\"payload\":{\"display_text\":\"What time is it?\",\"message_id\":\"u1\"},\"seq\":977,\"type\":\"event\"}\n"
                "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"m1\"},\"seq\":5,\"type\":\"event\"}\n"
                "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m1\",\"text\":\"Draft\"},\"seq\":6,\"type\":\"event\"}\n"
-               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"m1\"},\"seq\":978,\"type\":\"event\"}\n",
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"m1\"},\"seq\":978,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m1\",\"text\":\"Draft\"},\"seq\":7,\"type\":\"event\"}\n",
                0);
-    CHECK(!strcmp(text_of(s, 2), ""), "the emptied reply shows nothing: %s", text_of(s, 2));
+    CHECK(!strcmp(text_of(s, 2), ""), "the emptied reply shows nothing, a late done after it too: %s", text_of(s, 2));
     free(s);
     free(row);
 }

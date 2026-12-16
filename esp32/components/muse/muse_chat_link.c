@@ -148,10 +148,10 @@ static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 /* The last replies naming no request taken for another message's: so are their pieces. */
 static char s_declined[4][80];
 static unsigned s_declines;
-/* Streams naming no request that a newer one replaced before the ACK, with the user row each followed: judged
- * at the ACK too. */
+/* Streams a newer one replaced, with the request each named and the user row each followed: their later pieces keep
+ * them, and the ACK judges the ones naming no request too. */
 static struct {
-    char msg[80], after[80];
+    char msg[80], after[80], reply_to[80];
 } s_displaced[2];
 static unsigned s_displaces;
 
@@ -469,7 +469,10 @@ static void subscription_event(void)
         if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
         const char *after = streaming ? s_delta.after : s_user_row;
         for (int i = 0; !streaming && s_row.msg[0] && i < 2; i++) {
-            if (!strcmp(s_row.msg, s_displaced[i].msg)) after = s_displaced[i].after;   /* a stream a newer one replaced */
+            if (!strcmp(s_row.msg, s_displaced[i].msg)) {   /* a stream a newer one replaced */
+                after = s_displaced[i].after;
+                if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_displaced[i].reply_to, sizeof(s_row.reply_to));
+            }
         }
         strlcpy(s_row.after, after, sizeof(s_row.after));
     }
@@ -477,10 +480,11 @@ static void subscription_event(void)
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
-            if (!s_note_id[0] && s_delta.msg[0] && !s_delta.reply_to[0]) {
+            if (s_delta.msg[0]) {
                 unsigned d = s_displaces++ % 2;
                 strlcpy(s_displaced[d].msg, s_delta.msg, sizeof(s_displaced[d].msg));
                 strlcpy(s_displaced[d].after, s_delta.after, sizeof(s_displaced[d].after));
+                strlcpy(s_displaced[d].reply_to, s_delta.reply_to, sizeof(s_displaced[d].reply_to));
             }
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
@@ -763,9 +767,11 @@ static void on_ack(void)
     strlcpy(s_note_id, s_turn.note_id, sizeof(s_note_id));
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
     for (int i = 0; i < 2; i++) {   /* first: a finished row of one is judged by its decline too */
-        if (s_displaced[i].msg[0] && s_displaced[i].after[0] && !ours(s_displaced[i].after)) decline(s_displaced[i].msg);
+        if (s_displaced[i].msg[0] && !s_displaced[i].reply_to[0] && s_displaced[i].after[0] &&
+            !ours(s_displaced[i].after)) {
+            decline(s_displaced[i].msg);
+        }
     }
-    memset(s_displaced, 0, sizeof(s_displaced));
     unsigned kept = 0;
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (related(&s_pending[i])) s_pending[kept++] = s_pending[i];

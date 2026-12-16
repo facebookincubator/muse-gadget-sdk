@@ -607,6 +607,7 @@ typedef struct {
     char key[72];               /* the VM's message_id, or "" */
     int role;                   /* GADGET_ROLE_ */
     bool done, cut;
+    bool persisted;             /* its ready row came: a live done after it doesn't change its text */
     bool told_text;             /* a CHAT_TEXT is out that the app hasn't read the text since */
     bool dirty;                 /* clean is out of date */
     bool history;               /* from GET /chat/history */
@@ -743,7 +744,7 @@ static chat_msg_t *chat_add(chat_store_t *s, int pos, int role, const char *key,
     s->next_id = s->next_id >= 0x7FFFFFF0 ? 1 : s->next_id + 1;
     snprintf(m->key, sizeof(m->key), "%s", key);
     m->role = role;
-    m->done = m->cut = m->told_text = false;
+    m->done = m->cut = m->told_text = m->persisted = false;
     m->dirty = true;
     m->history = history;
     m->conn = s->conn;
@@ -903,9 +904,15 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         return;
     }
     bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
-    /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. */
-    bool emptied = final && ready && r->text_rank == 3 && !r->text_len;
-    bool changed = (r->text_len || emptied) && chat_set_text(m, r->text, r->text_len, r->text_cut);
+    /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. The row
+     * outranks a live done coming after it, which may carry what streamed. */
+    bool row = !done_ev && ready;
+    bool emptied = row && r->text_rank == 3 && !r->text_len;
+    bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&
+                   chat_set_text(m, r->text, r->text_len, r->text_cut);
+    if (row) {
+        m->persisted = true;
+    }
     if (ready && (!m->done || changed)) {
         m->done = true;
         tell(s, GADGET_CHAT_DONE, m->id);
