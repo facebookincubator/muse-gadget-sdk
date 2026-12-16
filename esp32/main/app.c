@@ -6234,6 +6234,10 @@ static void on_ble_session_status(const char *status) {
 #endif
 
 static void on_ws_control_status(const char *status) {
+    // A server unpair counts as running from here, before anything that can
+    // wait (the BLE status below), until its worker has tried it.
+    bool unpaired = strcmp(status, "ws_unpaired") == 0;
+    if (unpaired) note_reset_running(1);
     ble_server_send_status(status);
     ui_set_status(status);
     if (strcmp(status, "ws_connected") == 0) {
@@ -6265,7 +6269,6 @@ static void on_ws_control_status(const char *status) {
     } else if (strcmp(status, "ws_unpaired") == 0) {
         strcpy(s_ui_ws, "down");
         ESP_LOGW(TAG, "server sent node.unpaired — clearing credentials and restarting");
-        note_reset_running(1);
         if (xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL)
             != pdPASS) {
             // This callback runs on the Noise control task. Resetting inline

@@ -729,6 +729,7 @@ void led_status_show_animation(void) {
     s_image_dirty = false;
 #if CONFIG_HOMEHUB_DAILY_WAKE
     dw_draw_replaced(&s_draw);
+    s_shown_for_wake = 0;   // a refresh already done, not yet taken, no longer shows either
 #endif
     xSemaphoreGive(s_lock);
     if (was_image) {

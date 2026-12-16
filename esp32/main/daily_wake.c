@@ -480,7 +480,9 @@ static const char *sleep_blocker(void) {
 
 // Holds sleep_blocker()'s claims. Returns only if the sleep's timer can't be
 // set (the claims are then released and the board stays up).
-static void go_to_sleep(uint8_t why, int64_t sleep_s) {
+// `wall`, `known`: the schedule's clock, read before the caller took the
+// lock (schedule_clock() takes it too).
+static void go_to_sleep(uint8_t why, int64_t sleep_s, time_t wall, bool known) {
     if (esp_sleep_enable_timer_wakeup((uint64_t)sleep_s * 1000000ULL) != ESP_OK) {
         ESP_LOGE(TAG, "can't set the sleep timer (%llds): staying awake", (long long)sleep_s);
         image_fetch_release();
@@ -507,8 +509,6 @@ static void go_to_sleep(uint8_t why, int64_t sleep_s) {
     // The last draw, as dw_awake_clock_set() last dated it (earlier or later
     // than the retained clock said), is kept through the sleep.
     s_rtc_last_draw = s_awake.last_draw;
-    time_t wall = 0;
-    bool known = schedule_clock(&wall);
     s_rtc_sched_ok = known;
     s_rtc_sched_off = known ? (int64_t)wall - (int64_t)time(NULL) : 0;
     int mv = 0, pct = 0;
@@ -620,7 +620,7 @@ static void daily_wake_task(void *arg) {
                 int64_t s = dw_sleep_seconds(wall, true, CONFIG_HOMEHUB_DAILY_WAKE_START_MIN, 0, 0, MIN_SLEEP_S,
                                              NO_CLOCK_RETRY_S);
                 ESP_LOGI(TAG, "woke %llds before the window: back to sleep", (long long)s);
-                go_to_sleep(3, s);
+                go_to_sleep(3, s, wall, true);
             }
             UNLOCK();
             continue;
@@ -642,8 +642,10 @@ static void daily_wake_task(void *arg) {
             }
             continue;
         }
-        go_to_sleep((uint8_t)s_why, dw_sleep_seconds(wall, known, CONFIG_HOMEHUB_DAILY_WAKE_START_MIN, DRIFT_PCT,
-                                                     MIN_MARGIN_S, MIN_SLEEP_S, NO_CLOCK_RETRY_S));
+        go_to_sleep((uint8_t)s_why,
+                    dw_sleep_seconds(wall, known, CONFIG_HOMEHUB_DAILY_WAKE_START_MIN, DRIFT_PCT, MIN_MARGIN_S,
+                                     MIN_SLEEP_S, NO_CLOCK_RETRY_S),
+                    wall, known);
         UNLOCK();   // only if the sleep couldn't start
     }
 }

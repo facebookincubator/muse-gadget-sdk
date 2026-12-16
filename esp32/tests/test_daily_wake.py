@@ -85,13 +85,18 @@ class DailyWakeWiring(unittest.TestCase):
         # the waits, an early sleep, the sleep's length, nor the draw's time.
         self.assertIn("vm_api_on_date(", dw)
         self.assertIn("dw_schedule_clock(server_now(now)", self.body(dw, "static bool schedule_clock(time_t *out)"))
-        for name in ("static void daily_wake_task(void *arg)", "static void go_to_sleep(uint8_t why, int64_t sleep_s)",
-                     "void daily_wake_drawn(void)", "void daily_wake_image_gone(void)"):
+        for name in ("static void daily_wake_task(void *arg)", "void daily_wake_drawn(void)",
+                     "void daily_wake_image_gone(void)"):
             self.assertNotIn("clock_known(", self.body(dw, name), name)
             self.assertIn("schedule_clock(&wall)", self.body(dw, name), name)
+        # The sleep runs under the lock: it's handed the clock read before it,
+        # and takes nothing that takes the lock again (server_now() does).
+        sleep = self.body(dw, "static void go_to_sleep(uint8_t why, int64_t sleep_s, time_t wall, bool known)")
+        for call in ("clock_known(", "schedule_clock(", "server_now(", "LOCK()"):
+            self.assertNotIn(call, sleep, call)
+        self.assertIn("LOCK();", self.body(dw, "static time_t server_now(int64_t now)"))
         # A reset that came in after the sleep blocker looked keeps it up: read
         # again once Wi-Fi is down, before the sleep.
-        sleep = self.body(dw, "static void go_to_sleep(uint8_t why, int64_t sleep_s)")
         self.assertLess(sleep.index("esp_wifi_stop();"), sleep.index("if (app_reset_pending()) {"))
         self.assertLess(sleep.index("if (app_reset_pending()) {"), sleep.index("esp_deep_sleep_start();"))
         # A broken download's rows over the image open the window's wait again.
@@ -103,10 +108,11 @@ class DailyWakeWiring(unittest.TestCase):
         pending = self.body(app, "bool app_reset_pending(void)")
         for flag in ("s_boot_unpair_pending", "s_resets_running"):
             self.assertIn(flag, pending)
-        starts = [m.start() for m in re.finditer(r"xTaskCreate\(ws_unpaired_task", app)]
-        self.assertTrue(starts)
-        for at in starts:
-            self.assertEqual(app.rindex("note_reset_running(1);", 0, at), app.rindex(";", 0, at) - len("note_reset_running(1)"))
+        # A server unpair counts as running before anything on its way can wait.
+        status = self.body(app, "static void on_ws_control_status(const char *status)")
+        self.assertLess(status.index("if (unpaired) note_reset_running(1);"), status.index("ble_server_send_status(status);"))
+        ble = self.body(app, "static void on_ble_session_status(const char *status)")
+        self.assertLess(ble.index("note_reset_running(1);"), ble.index("xTaskCreate(ws_unpaired_task"))
         unpaired = self.body(app, "static void ws_unpaired_task(void *arg)")
         self.assertLess(unpaired.index("reset_setup_from_control("), unpaired.index("note_reset_running(-1)"))
         deferred = self.body(app, "static void run_deferred_resets(void)")
@@ -117,6 +123,7 @@ class DailyWakeWiring(unittest.TestCase):
         anim = self.body(epd, "void led_status_show_animation(void)")
         self.assertIn("daily_wake_image_gone()", anim)
         self.assertIn("dw_draw_replaced(", anim)
+        self.assertIn("s_shown_for_wake = 0;", anim)   # a finished refresh not yet taken counts no more
         self.assertIn("dw_draw_finish(", self.body(epd, "static bool draw_done(int gray_levels)"))
         # The draw's result is read after its refresh.
         self.assertLess(fetch.index("led_status_draw_done()"), fetch.index("led_status_take_shown()"))
