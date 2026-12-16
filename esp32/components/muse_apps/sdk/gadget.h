@@ -61,7 +61,7 @@
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF
@@ -508,12 +508,12 @@
 #define P_BG_GRAD_COLOR 102  /* rgb, style. The gradient's end colour. */
 #define P_BG_GRAD_DIR 103  /* grad_dir, style */
 #define P_BORDER_COLOR 104  /* rgb, style */
-#define P_BORDER_WIDTH 105  /* int, style */
+#define P_BORDER_WIDTH 105  /* int, style. Not negative. */
 #define P_BORDER_OPA 106  /* opa, style */
 #define P_BORDER_SIDE 107  /* border_side, style */
 #define P_OUTLINE_COLOR 108  /* rgb, style */
-#define P_OUTLINE_WIDTH 109  /* int, style */
-#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. */
+#define P_OUTLINE_WIDTH 109  /* int, style. Not negative. */
+#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. Not negative. */
 #define P_SHADOW_COLOR 111  /* rgb, style */
 #define P_SHADOW_WIDTH 112  /* int, style. Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. */
 #define P_SHADOW_OPA 113  /* opa, style */
@@ -521,13 +521,13 @@
 #define P_SHADOW_OFFSET_Y 115  /* int, style. -64 to 64. */
 #define P_SHADOW_SPREAD 116  /* int, style. 0 to 64. */
 #define P_RADIUS 117  /* int, style. Corner radius, 0 to 64; RADIUS_CIRCLE for round. */
-#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. */
-#define P_PAD_LEFT 119  /* int, style */
-#define P_PAD_RIGHT 120  /* int, style */
-#define P_PAD_TOP 121  /* int, style */
-#define P_PAD_BOTTOM 122  /* int, style */
-#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. */
-#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. */
+#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. Not negative. */
+#define P_PAD_LEFT 119  /* int, style. Not negative. */
+#define P_PAD_RIGHT 120  /* int, style. Not negative. */
+#define P_PAD_TOP 121  /* int, style. Not negative. */
+#define P_PAD_BOTTOM 122  /* int, style. Not negative. */
+#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. Not negative. */
+#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. Not negative. */
 #define P_TEXT_COLOR 125  /* rgb, style */
 #define P_TEXT_OPA 126  /* opa, style */
 #define P_TEXT_FONT 127  /* font, style */
@@ -536,13 +536,13 @@
 #define P_TEXT_LINE_SPACE 130  /* int, style. Not negative. */
 #define P_TEXT_DECOR 131  /* text_decor, style */
 #define P_LINE_COLOR 132  /* rgb, style */
-#define P_LINE_WIDTH 133  /* int, style */
+#define P_LINE_WIDTH 133  /* int, style. Not negative. */
 #define P_LINE_OPA 134  /* opa, style */
 #define P_LINE_ROUNDED 135  /* bool, style */
 #define P_LINE_DASH_WIDTH 136  /* int, style. 0 to 64. */
 #define P_LINE_DASH_GAP 137  /* int, style. 0 to 64. */
 #define P_ARC_COLOR 138  /* rgb, style */
-#define P_ARC_WIDTH 139  /* int, style */
+#define P_ARC_WIDTH 139  /* int, style. Not negative. */
 #define P_ARC_OPA 140  /* opa, style */
 #define P_ARC_ROUNDED 141  /* bool, style */
 #define P_IMAGE_OPA 142  /* opa, style */
@@ -557,7 +557,7 @@
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */

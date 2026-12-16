@@ -11,6 +11,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 /* The VM's Gadget API: the identity, and the prefix of every avatar file URL
  * it hands out. Both are requested on ServiceType::Gadget. */
 #define AVATAR_IDENTITY_PATH "/api/gadget/identity"
@@ -29,8 +30,43 @@ int avatar_identity_parse(const char *json, size_t len, avatar_identity_t *out);
  * parse adds (the VM's own URLs carry neither): the still's own URL, which the
  * animation pack binding hashes. */
 size_t avatar_identity_source_len(const char *path);
-/* True for an avatar file URL from the Gadget API that fits in cap bytes. */
-bool avatar_identity_url_ok(const char *url, size_t cap);
+/* True for an avatar file URL from the Gadget API that fits in cap bytes:
+ * the Gadget API names each avatar file by a URL under the prefix, and
+ * anything else in a reply is refused rather than requested. Inline, as
+ * avatar_identity_json_ok(): the avatar face (mg_face_core.c) uses both in
+ * builds without avatar sync. */
+static inline bool avatar_identity_url_ok(const char *url, size_t cap) {
+    static const char prefix[] = AVATAR_IDENTITY_FILE_PREFIX;
+    size_t n = url ? strlen(url) : 0;
+    if (n <= sizeof(prefix) - 1 || n >= cap || strncmp(url, prefix, sizeof(prefix) - 1)) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '\\' || c == '#') return false;
+    }
+    return true;
+}
+/* An identity reply's structural guards, before it is parsed: its size, no
+ * NUL (raw or \u0000), nesting at most 12 deep and at most 256 nodes, every
+ * string and bracket closed. */
+static inline bool avatar_identity_json_ok(const char *json, size_t len) {
+    if (!json || !len || len > 8192 || memchr(json, 0, len)) return false;
+    unsigned nodes = 0, depth = 0;
+    bool quoted = false, escape = false;
+    for (size_t i = 0; i < len; i++) {
+        char c = json[i];
+        if (quoted) {
+            if (escape) { escape = false; continue; }
+            if (c == '\\') {
+                if (i + 5 < len && !memcmp(json + i, "\\u0000", 6)) return false;
+                escape = true;
+            } else if (c == '"') quoted = false;
+        } else if (c == '"') quoted = true;
+        else if (c == '{' || c == '[') { if (++depth > 12 || ++nodes > 256) return false; }
+        else if (c == '}' || c == ']') { if (!depth) return false; depth--; }
+        else if ((c == ',' || c == ':') && ++nodes > 256) return false;
+    }
+    return !quoted && !depth;
+}
 struct cJSON;
 /* A {"light": URL, "dark": URL} object's light URL, else its dark one; only a
  * URL avatar_identity_url_ok accepts. NULL when neither is. */

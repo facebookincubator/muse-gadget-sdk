@@ -19,8 +19,8 @@ the seam a gadget needs (see "Building a gadget" in ``linux/AGENTS.md``):
 ``Service.run_command(name, params, timeout_ms)`` handles each command from
 Muse and, by default, calls the ``Executor``. ``GuardedService`` overrides
 only that one method — it runs the guard first, and lets the command
-through to the base implementation only on an ``allow``. Nothing in the
-core SDK changes.
+through to the base implementation only on an ``allow``.
+``service.run_service`` runs it as it runs the plain ``Service``.
 
 ``run_command`` runs in a worker thread and commands can run concurrently;
 the guard's ledger is locked accordingly (see ``ledger.py``).
@@ -43,13 +43,12 @@ or from your own code:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import dataclasses
+import functools
 import itertools
 import json
 import logging
 import os
-import signal
 import stat
 import subprocess
 import sys
@@ -57,7 +56,7 @@ from dataclasses import dataclass
 
 from musegadget import __version__, commands, config, identity as identity_mod, reaper
 from musegadget.executor import Account, Executor, error
-from musegadget.service import Service
+from musegadget.service import Service, run_service
 
 from command_guard import policy as policy_module
 from command_guard.guard import Guard, build_guard
@@ -94,6 +93,7 @@ class GuardedService(Service):
             raise ValueError(f"commands would run as {account.name}, but this service runs as "
                              f"uid {os.geteuid()} and can't switch to it: run it as root or as "
                              f"{account.name}")
+        self.guard.policy = _with_own_files(self.guard.policy, self.guard.ledger, account)
         # Layer 1 follows paths as this service's command account, unless
         # the caller gave the guard an evaluator of its own (and with it, the
         # responsibility for what that account can change).
@@ -127,6 +127,40 @@ class GuardedService(Service):
         except Exception as exc:  # noqa: BLE001 - never surface an exception to Muse
             log.exception("guarded run_command failed; failing closed")
             return error(f"guard: block: internal error ({type(exc).__name__})")
+
+
+def _with_own_files(policy, ledger, account: Account):
+    """``policy`` protecting the gadget's own files wherever they are
+    configured: its state (the pairing's tokens) and the guard's ledger,
+    never read or written; what it loads (the owner's drop-in commands, the
+    guard's policy, and the import roots of the guard and musegadget, where
+    a sitecustomize.py would run too), never written. A state directory
+    that holds the home can't be protected without the home: refused."""
+    state = _own_state_dir(policy, account)
+    secret = [state.rstrip("/") + "/"]
+    if ledger is not None:
+        secret.append(policy_module._absolute(ledger.path))
+    roots = (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+             os.path.dirname(os.path.dirname(os.path.abspath(sys.modules["musegadget"].__file__))))
+    code = [policy_module._absolute(str(config.commands_dir())).rstrip("/") + "/",
+            *(root.rstrip("/") + "/" for root in roots),
+            policy.path or policy_module.default_policy_path()]
+    return dataclasses.replace(
+        policy,
+        sensitive_paths=policy.sensitive_paths + [p for p in secret if p not in policy.sensitive_paths],
+        code_paths=policy.code_paths + [p for p in code if p not in policy.code_paths])
+
+
+def _own_state_dir(policy, account: Account) -> str:
+    """The client's state directory, refused when it holds the account's home."""
+    state = policy_module._absolute(str(config.state_dir()))
+    states = {os.path.normpath(state), os.path.realpath(state)}
+    homes = {os.path.normpath(policy.home), os.path.realpath(policy.home)}
+    if any(home == held or home.startswith(held.rstrip("/") + "/") for home in homes for held in states):
+        raise ValueError(f"the client's state directory {state} holds {account.name}'s home {policy.home}, so "
+                         f"the guard can't keep the pairing from its commands: point {config.STATE_DIR_ENV} at a "
+                         "directory of its own")
+    return state
 
 
 # The evaluator child: runs the policy code it is given on the request.
@@ -359,22 +393,9 @@ class AccountEvaluator:
 
 def run_guarded_service(identity, executor: Executor, guard: Guard | None,
                         sdk_token: str | None = None) -> None:
-    """Run a :class:`GuardedService` the way ``service.run_service`` runs a
-    plain one: install signal handlers, start the local socket, serve."""
-
-    async def _main() -> None:
-        service = GuardedService(identity=identity, executor=executor,
-                                 guard=guard, sdk_token=sdk_token)
-        loop = asyncio.get_running_loop()
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(signum, service.stop)
-        server = await service.serve_local(config.socket_path())
-        try:
-            await service.run()
-        finally:
-            server.close()
-
-    asyncio.run(_main())
+    """Run a :class:`GuardedService` through ``service.run_service``, as a
+    plain one runs."""
+    run_service(identity, executor, sdk_token, make_service=functools.partial(GuardedService, guard=guard))
 
 
 def _resolve_account(run_as: str | None) -> Account:
@@ -415,6 +436,10 @@ def main(argv: list | None = None) -> int:
         guard = build_guard(home=account.home)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Can't load the guard's policy: {exc}")
+    try:
+        _own_state_dir(guard.policy, account)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     problems = install_problems(account, guard.policy.path or None) if os.geteuid() == 0 else []
     if problems:
         raise SystemExit(_install_message(problems, account))

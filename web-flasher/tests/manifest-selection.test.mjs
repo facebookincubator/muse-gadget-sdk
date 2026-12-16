@@ -60,6 +60,31 @@ for (const latest of ["second", "first"]) {
   });
 }
 
+test("a selection that matches no board drops the last board's manifest, note and port option", async () => {
+  const select = { value: "first" };
+  let activeManifest;
+  const statuses = [];
+  const elements = {};
+  let notes = 0;
+  const { update, minimum } = makeSelection([{ board: "first", usb: ["303a:1001"] }], select,
+    { setAttribute: (_, value) => { activeManifest = value; }, removeAttribute: () => { activeManifest = undefined; } },
+    null, () => notes++, (id) => (elements[id] ??= {}),
+    async () => ({ json: async () => ({ min_flash_bytes: 4 * 1024 * 1024 }) }),
+    (_, text) => statuses.push(text), (key) => key,
+  );
+  assert.equal(await update(), true);
+  assert.equal(activeManifest, "firmware/first/manifest.json");
+  assert.equal(elements["all-ports-row"].hidden, false);
+  select.value = "";
+  notes = 0;
+  assert.equal(await update(), false);
+  assert.equal(activeManifest, undefined);
+  assert.equal(minimum(), null);
+  assert.equal(notes, 1, "the board note is redrawn (empty)");
+  assert.equal(elements["all-ports-row"].hidden, true);
+  assert.equal(statuses.at(-1), "install.noBoards");
+});
+
 test("ESP Web Tools gets a board's manifest only once the page has its minimum", async () => {
   const select = { value: "first" };
   let activeManifest = "firmware/earlier/manifest.json";

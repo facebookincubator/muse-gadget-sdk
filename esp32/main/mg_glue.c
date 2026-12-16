@@ -355,6 +355,9 @@ static bool session_credentials(mg_session_creds_t *c) {
                                        sizeof(c->refresh_token), &c->access_expires_at, hex,
                                        sizeof(hex), &binding)) {
         mg_token_proof_wipe(hex, sizeof(hex));
+        // Set up all the same (a part that can't be read, a re-setup holding it, tokens withheld): one is held,
+        // just not readable now, so nothing is checked against none (mg_session.c update_fits()).
+        c->unreadable = config_set_up_or_unreadable();
         return false;
     }
     if (!c->node_id[0] && !identity_unstored_id_usable()) {   // tokens issued for another id: none handed over

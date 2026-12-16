@@ -60,7 +60,7 @@ class ResetsForgetPairings(unittest.TestCase):
         # device.unpair clears the setup itself before answering: it calls the helper there.
         queue = _function_body(self.app, "static cJSON *queue_ws_control(")
         unpair = queue[queue.index("if (action == WS_CONTROL_UNPAIR) {"):]
-        self.assertLess(unpair.index("if (!clear_setup_credentials(SETUP_RESET_KEEP_WIFI)) {"),
+        self.assertLess(unpair.index("if (!clear_setup_credentials(SETUP_RESET_UNPAIR)) {"),
                         unpair.index("if (!forget_owner_live(false))"))
         self.assertLess(unpair.index("args->setup_credentials_cleared = true;"), unpair.index("if (!forget_owner_live(false))"))
 

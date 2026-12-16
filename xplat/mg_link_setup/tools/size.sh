@@ -17,7 +17,7 @@
 # point (GCC -fcallgraph-info=su) for the embedded targets:
 #   rv32imc            (RISCV_GCC, default: the xPack riscv-none-elf-gcc on PATH)
 #   Cortex-M4 thumb    (ARM_GCC, default: the Zephyr SDK's arm-zephyr-eabi-gcc)
-#   tools/size.sh [extra CFLAGS...]   e.g. -DMGLS_ENABLE_LOG=0
+#   tools/size.sh [extra CFLAGS...]   e.g. -DMGLS_ENABLE_LOG=0, -DMGLS_ENABLE_WIFI=1
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,7 +31,7 @@ ARM_GCC="${ARM_GCC:-$(ls -d "$HOME"/zephyr-sdk-*/gnu/arm-zephyr-eabi/bin/arm-zep
 SRCS=(src/mg_link_setup.c src/mgls_util.c src/mg_token_proof.c src/mgls_store.c
 	src/crypto/mgls_crypto_builtin.c src/crypto/mgls_uecc.c tools/size_main.c)
 ENTRIES=(mgls_poll mgls_rx mgls_press mgls_connected mgls_disconnected mgls_abort mgtp_rx
-	mglss_commit mglss_load)
+	mglss_commit mglss_load mgls_wifi_scan_result) # the last only in a build with MGLS_ENABLE_WIFI
 
 one() {
 	local name="$1" gcc="$2"

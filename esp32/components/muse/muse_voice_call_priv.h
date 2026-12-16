@@ -41,6 +41,10 @@ void muse_session_call_reset(int64_t id);
 bool muse_session_call_connect(void);
 /* Any task: wakes the session task to look at the call's commands. */
 void muse_session_call_wake(void);
+/* Registers the device on the call's connection for the start gen (muse_call_register.h), once per start; true while
+ * the call should wait for the answer (bounded), false once it may be placed (registered, refused, unanswered, or
+ * nothing to register). */
+bool muse_session_call_register(uint32_t gen);
 
 /* ---- muse_voice_call.cpp, for the session ---- */
 
@@ -60,6 +64,14 @@ void muse_voice_call_data(int64_t id, const uint8_t *data, size_t len);
 void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
+
+/* ---- The platform's, optional ---- */
+
+/* Keeps one muse_vc_saved_record() across a restart (rec NULL: forget it);
+ * load returns its length, 0 if none. Weak no-ops: the ESP32 keeps it in RAM
+ * only (this task's stack is in PSRAM, which flash writes can't run on). */
+bool muse_voice_call_save(const char *rec);
+size_t muse_voice_call_load(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

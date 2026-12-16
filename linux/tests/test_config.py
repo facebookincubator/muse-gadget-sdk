@@ -124,7 +124,7 @@ def test_a_pairing_saved_meanwhile_stays(tmp_path):
 def test_pairing_waits_for_an_unpair_under_way(tmp_path):
     _owned(tmp_path)
     # The lock orders them across processes: a save can't land inside the sweep, where it would be taken with it.
-    import subprocess, sys, textwrap
+    import select, subprocess, sys, textwrap
     (tmp_path / config.IDENTITY_FILE).write_text("{}")
     with config.owner_lock(tmp_path):
         child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
@@ -132,10 +132,13 @@ def test_pairing_waits_for_an_unpair_under_way(tmp_path):
             sys.path.insert(0, {str(config.__file__.rsplit("/musegadget/", 1)[0])!r})
             from pathlib import Path
             from musegadget import config
+            print("ready", flush=True)
             t = time.monotonic()
             with config.owner_lock(Path({str(tmp_path)!r})):
                 print(round(time.monotonic() - t, 1))
         """)], stdout=subprocess.PIPE, text=True)
+        # Hold the lock from when the child asks for it: starting Python can outlast the hold on a slow board.
+        assert select.select([child.stdout], [], [], 10)[0] and child.stdout.readline() == "ready\n"
         import time
         time.sleep(0.5)
     assert float(child.communicate(timeout=10)[0]) >= 0.4
@@ -280,3 +283,32 @@ def test_a_pairing_a_cut_left_mid_write_goes_from_a_directory_this_package_didnt
     assert not any(name.endswith(".tmp") for name in left), left
     assert (tmp_path / "project.json").exists()
 
+
+def test_writers_saving_one_file_at_once_each_land_whole(tmp_path):
+    # Two processes starting at once (the installer's service and its pairing) both save; each save is atomic.
+    import threading
+
+    errors, records = [], [{"writer": n, "pad": "x" * 4096} for n in range(4)]
+    start = threading.Barrier(len(records))
+
+    def writer(record):
+        try:
+            start.wait()
+            for _ in range(200):
+                config.save_json("shared.json", record, tmp_path)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=writer, args=(r,)) for r in records]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert config.load_json("shared.json", tmp_path) in records
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")) == []
+    config.save_json("n" * 245 + ".json", {"x": 1}, tmp_path)   # a copy's name fits whatever the file's
+    assert config.load_json("n" * 245 + ".json", tmp_path) == {"x": 1}
+    (tmp_path / "profiles").mkdir()
+    config.save_json("profiles/ui.json", {"y": 2}, tmp_path)   # and goes beside it
+    assert config.load_json("profiles/ui.json", tmp_path) == {"y": 2}
+    assert sorted(p.name for p in (tmp_path / "profiles").iterdir()) == ["ui.json"]

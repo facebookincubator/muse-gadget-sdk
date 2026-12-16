@@ -424,6 +424,13 @@ static void save(void)
 	uint8_t blob[1 + ARRAY_SIZE(persisted) * 3];
 	size_t n = 0;
 
+	if (mg_setup_store_owner_due()) {
+		/* The last owner's settings' erase is owed: saved now, that
+		 * erase would take them later. */
+		LOG_WRN("settings not saved: the last owner's settings' erase is still owed");
+		return;
+	}
+
 	blob[n++] = MG_SETTINGS_VERSION;
 	for (size_t i = 0; i < ARRAY_SIZE(persisted); i++) {
 		n += mg_settings_encode(&live, persisted[i], &blob[n], sizeof(blob) - n);

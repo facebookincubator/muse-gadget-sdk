@@ -258,6 +258,12 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
             return response.err;   // ESP-IDF keeps the previous status
         }
         client->status = response.status;
+        if (client->config.event_handler) {   // as ESP-IDF does once the status line is parsed
+            esp_http_client_event_t event = {
+                .event_id = HTTP_EVENT_ON_STATUS_CODE, .user_data = client->config.user_data, .client = client,
+            };
+            CHECK(client->config.event_handler(&event) == ESP_OK, "status handler failed");
+        }
 
         if (response.date && client->config.event_handler) {
             esp_http_client_event_t event = {
@@ -921,6 +927,29 @@ static void test_fetch_vms_retries_transient_failures_and_resets_response(void) 
     vm_list_free(vms, count);
 }
 
+// Each answer from the API is reported as its status comes in (the hook,
+// vm_api_on_answer()): one whose body is then cut short included, none for a
+// request that got no answer.
+static int g_answers;
+static void count_answer(void) { g_answers++; }
+static void test_answers_are_reported_as_their_status_comes_in(void) {
+    vm_info_t vms[VM_API_MAX_VMS] = {0};
+    vm_api_on_answer(count_answer);
+    g_answers = 0;
+    fake_queue_response(500, "{\"error\":\"server\"}");
+    fake_queue_error(ESP_FAIL, 400);   // its body cut short
+    fake_queue_response(200, "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}");
+    int count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count == 1 && g_answers == 3, "answers reported=%d", g_answers);
+    vm_list_free(vms, count);
+    fake_reset();
+    g_answers = 0;
+    for (int i = 0; i < 4; i++) fake_queue_connect_failure();   // every attempt
+    count = vm_api_fetch_vms("access", vms, VM_API_MAX_VMS);
+    CHECK(count < 0 && g_answers == 0, "no answer, none reported=%d", g_answers);
+    vm_api_on_answer(NULL);
+}
+
 static void test_fetch_vms_retries_temporary_http_errors(void) {
     vm_info_t vms[VM_API_MAX_VMS] = {0};
     fake_queue_response(408, "");
@@ -1172,6 +1201,51 @@ static void expect_fetch_failure_for_body(const char *body) {
     CHECK(g_request_count == 1, "bad fetch body should send one request");
 }
 
+static void test_wake_names_the_vm_with_the_device_token(void) {
+    fake_queue_response(200, "{}");
+
+    int rc = vm_api_wake_vm("access", "vm-1");
+
+    CHECK(rc == 0, "wake rc=%d", rc);
+    CHECK(g_request_count == 1, "wake request count=%d", g_request_count);
+    expect_url(&g_requests[0], "/vm/wake");
+    CHECK(g_requests[0].method == HTTP_METHOD_POST, "wake should POST");
+    CHECK(strcmp(g_requests[0].authorization, "Bearer access") == 0, "wake authorization mismatch");
+    CHECK(strcmp(g_requests[0].content_type, "application/json") == 0, "wake content type mismatch");
+    CHECK(strcmp(g_requests[0].body, "{\"vm_id\":\"vm-1\"}") == 0, "wake body: %s", g_requests[0].body);
+    CHECK(g_live_clients == 0, "wake leaked a client");
+}
+
+// One attempt whatever the answer: the session's next unreachable connect
+// sends another. A refusal comes back as an auth failure for the caller to
+// leave alone.
+static void test_wake_is_never_retried(void) {
+    static const struct { int status; int rc; } cases[] = {
+        {401, VM_API_ERR_AUTH}, {403, VM_API_ERR_AUTH}, {404, VM_API_ERR_FAILED},
+        {429, VM_API_ERR_FAILED}, {500, VM_API_ERR_FAILED},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        fake_queue_response(cases[i].status, "");
+        int rc = vm_api_wake_vm("access", "vm-1");
+        CHECK(rc == cases[i].rc, "wake HTTP %d rc=%d", cases[i].status, rc);
+        CHECK(g_request_count == 1, "wake HTTP %d sent %d requests", cases[i].status, g_request_count);
+        CHECK(g_delay_count == 0, "wake HTTP %d waited", cases[i].status);
+    }
+    fake_reset();
+    fake_queue_connect_failure();
+    CHECK(vm_api_wake_vm("access", "vm-1") == VM_API_ERR_FAILED, "wake without an answer");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "a failed wake was retried");
+}
+
+static void test_wake_bad_inputs_do_not_send_http(void) {
+    CHECK(vm_api_wake_vm(NULL, "vm-1") == VM_API_ERR_FAILED, "NULL token");
+    CHECK(vm_api_wake_vm("", "vm-1") == VM_API_ERR_FAILED, "empty token");
+    CHECK(vm_api_wake_vm("access", NULL) == VM_API_ERR_FAILED, "NULL vm id");
+    CHECK(vm_api_wake_vm("access", "") == VM_API_ERR_FAILED, "empty vm id");
+    CHECK(g_request_count == 0, "bad wake inputs sent HTTP");
+}
+
 static void test_fetch_vms_rejects_bad_json_shapes(void) {
     expect_fetch_failure_for_body("{\"not\":\"an array\"}");
     expect_fetch_failure_for_body("[{\"vm_ws_url\":\"wss://x\",\"vm_auth_token\":\"t\"}]");
@@ -1406,6 +1480,7 @@ static void test_find_helpers_handle_empty_inputs(void) {
 
 int main(void) {
     RUN_TEST(test_mint_success_uses_headers_and_escaped_body);
+    RUN_TEST(test_answers_are_reported_as_their_status_comes_in);
     RUN_TEST(test_mint_bad_inputs_do_not_send_http);
     RUN_TEST(test_oversized_authorization_does_not_send_http);
     RUN_TEST(test_authorization_limit_is_unchanged);
@@ -1436,6 +1511,9 @@ int main(void) {
     RUN_TEST(test_retry_waits_are_jittered);
     RUN_TEST(test_retry_after_is_honored);
     RUN_TEST(test_a_budget_bounds_requests_and_waits);
+    RUN_TEST(test_wake_names_the_vm_with_the_device_token);
+    RUN_TEST(test_wake_is_never_retried);
+    RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);
     RUN_TEST(test_each_entry_keeps_its_own_token);

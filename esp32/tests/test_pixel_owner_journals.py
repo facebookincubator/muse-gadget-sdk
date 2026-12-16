@@ -130,7 +130,7 @@ class PixelOwnerJournals(unittest.TestCase):
             p.write_text('#include "fakes.h"\n')
         for name in ('muse_avatar.h', 'muse_avatar_render.h', 'muse_pixel_avatar.h', 'muse_pixel_art.h'):
             (cls.stage / name).write_bytes((MUSE / name).read_bytes())
-        (cls.stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
+        (cls.stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_SYNC 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
         backend = (ROOT / 'main/pixel_avatar.c').read_text()
         backend = backend.replace('"/files/.muse-avatar-v1/pixel.dat"', '"' + str(cls.stage / 'pixel.dat') + '"')
         backend = backend.replace('"/files/.muse-avatar-v1/pixel.tmp"', '"' + str(cls.stage / 'pixel.tmp') + '"')

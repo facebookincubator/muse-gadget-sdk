@@ -108,6 +108,7 @@ class Outcome(enum.Enum):
     CLOSED = "closed"               # connection ended; reconnect normally
     AUTH_REJECTED = "auth_rejected"  # edge refused the VM bearer; re-fetch VMs
     FORBIDDEN = "forbidden"         # authenticated but not allowed right now
+    UNREACHABLE = "unreachable"     # the edge couldn't reach the VM (asleep, say); wake it
     UNPAIRED = "unpaired"           # the Muse removed this device
     STOPPED = "stopped"
 
@@ -280,6 +281,9 @@ class LinkSession:
             except _UpgradeRejected as rejected:
                 log.warning("VM refused connection: HTTP %d", rejected.status)
                 return Outcome.AUTH_REJECTED if rejected.status == 401 else Outcome.FORBIDDEN
+            except _VmUnreachable as unreachable:
+                log.warning("could not reach the VM: HTTP %d", unreachable.status)
+                return Outcome.UNREACHABLE
             self._ws = ws
             self._transport = await asyncio.wait_for(self._handshake(ws), HANDSHAKE_TIMEOUT_S)
             self._running = True
@@ -340,6 +344,8 @@ class LinkSession:
     # -- Connection setup -----------------------------------------------------
 
     async def _open(self):
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; its bearer isn't sent")
         connect = self._connect
         headers = {"Authorization": f"Bearer {self._token}"}
         if connect is not None:
@@ -357,14 +363,21 @@ class LinkSession:
                 ping_timeout=PING_INTERVAL_S,
                 max_size=128 * 1024,
                 ssl=tls.client_context(),
+                create_connection=_owned_connection(self.owned),
             )
         except InvalidStatus as exc:
             status = exc.response.status_code
             if status in (401, 403):
                 raise _UpgradeRejected(status) from None
+            # A 5xx from the edge (a 502, say): it couldn't reach the VM. A
+            # suspended VM has no route until something wakes it.
+            if status >= 500:
+                raise _VmUnreachable(status) from None
             raise
 
     async def _handshake(self, ws) -> NoiseTransport:
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; no handshake for it")
         initiator = NoiseXXInitiator()
         initiator.initialize()
         await ws.send(initiator.write_message1())
@@ -372,6 +385,8 @@ class LinkSession:
         if isinstance(msg2, str):
             raise ConnectionError("Noise handshake got a text frame")
         initiator.read_message2(bytes(msg2))
+        if not self.owned():
+            raise ConnectionError("this session's pairing is gone; no handshake for it")
         # The bearer already authenticated us at the upgrade; message 3
         # carries an empty payload.
         await ws.send(initiator.write_message3())
@@ -1174,7 +1189,31 @@ def _connect_within_origin():
     return Connect
 
 
+def _owned_connection(owned: Callable[[], bool]):
+    """websockets' client connection, asking ``owned`` once the network
+    connection is open, right before each upgrade request (a redirect's
+    too) carries the bearer."""
+    from websockets.asyncio.client import ClientConnection
+
+    if not callable(getattr(ClientConnection, "handshake", None)):
+        raise RuntimeError("this websockets has no upgrade step to check the pairing at")
+
+    class OwnedConnection(ClientConnection):
+        async def handshake(self, *args, **kwargs):
+            if not owned():
+                raise ConnectionError("this session's pairing is gone; its bearer isn't sent")
+            return await super().handshake(*args, **kwargs)
+
+    return OwnedConnection
+
+
 class _UpgradeRejected(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.status = status
+
+
+class _VmUnreachable(Exception):
     def __init__(self, status: int) -> None:
         super().__init__(status)
         self.status = status

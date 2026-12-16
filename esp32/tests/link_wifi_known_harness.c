@@ -266,7 +266,8 @@ static void test_empty_and_round_trip(void) {
     CHECK(fake_get("password") && strcmp(fake_get("password"), "home-pass") == 0,
           "password key");
     CHECK(!fake_get("wifi_others"), "one network needs no list");
-    CHECK(!fake_get("wifi_hidden"), "no hidden flag");
+    CHECK(fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0") && !s_list.nets[0].hidden_unknown,
+          "saved as not hidden");
 
     remember("Office", "office \"pass\" \\ 1", 0);
     remember("Cafe", "", 0);
@@ -405,7 +406,7 @@ static void test_hidden_flag(void) {
           "wifi_hidden key");
 
     remember("Seen", "ps", 0);
-    CHECK(!fake_get("wifi_hidden"), "flag follows the first network");
+    CHECK(fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0"), "flag follows the first network");
     CHECK(load() == 2 && !s_list.nets[0].hidden && s_list.nets[1].hidden,
           "flag kept in the list");
 
@@ -857,11 +858,16 @@ static void test_lookup(void) {
     CHECK(looked_up("Lab", &found) == WIFI_KNOWN_AUTH_SAE && found, "Lab");
     CHECK(looked_up("Cafe", &found) == WIFI_KNOWN_AUTH_OPEN && found, "Cafe");
     CHECK(looked_up("Gone", &found) == WIFI_KNOWN_AUTH_UNKNOWN && !found, "Gone");
-    // The others unreadable: what's found is known, but not that a name is absent.
+    // The others unreadable: not that a name is absent, nor the first's kind
+    // for sure (fail closed).
     s_unreadable = "wifi_others";
     wifi_known_auth_t auth;
-    CHECK(wifi_known_lookup("Cafe", &found, &auth) && found && auth == WIFI_KNOWN_AUTH_OPEN, "the first, read");
     CHECK(!wifi_known_lookup("Gone", &found, &auth), "absence can't be told");
+    CHECK(!wifi_known_lookup("Cafe", &found, &auth), "the first, with the list half read");
+    // The first's kind unreadable: it can't say; one among the others can.
+    s_unreadable = "wifi_auth";
+    CHECK(!wifi_known_lookup("Cafe", &found, &auth), "the first's kind unread: can't tell");
+    CHECK(wifi_known_lookup("Lab", &found, &auth) && found && auth == WIFI_KNOWN_AUTH_SAE, "another: known");
     s_unreadable = NULL;
 }
 
@@ -972,6 +978,55 @@ static void expect_networks_from_before(const char *what) {
     CHECK(s_list.nets[1].auth == WIFI_KNOWN_AUTH_PSK && !strcmp(s_list.nets[1].password, "home-pass")
           && s_list.nets[1].proxy.port == 1080 && !strcmp(s_list.nets[1].proxy.password, "secret"),
           "%s: Home as it was, its proxy too", what);
+}
+
+// A setup finishing the last owner's unpair (app.c setup_unpair_keeping_network()): every network but the one it
+// joined goes, with the trial that would bring them back; its own stays as saved. Nothing changes when it isn't saved
+// or the list can't all be read.
+static void test_keep_only(void) {
+    char name[WIFI_KNOWN_SSID_MAX + 1];
+    network_proxy_config_t theirs = {.type = NETWORK_PROXY_SOCKS5, .host = "proxy.example", .port = 1080};
+    network_proxy_config_t own = {.type = NETWORK_PROXY_HTTP, .host = "own.example", .port = 3128};
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    CHECK(wifi_known_set_proxy("Home", &theirs), "their proxy");
+    remember_as("Lab", "lab-pass", WIFI_KNOWN_AUTH_SAE, 1);
+    wifi_known_list_t *before = wifi_known_snapshot();
+    CHECK(before, "snapshot");
+    remember("Office", "office-pass", 1);   // the setup's own save, on trial
+    CHECK(wifi_known_set_proxy("Office", &own), "the setup's proxy");
+    CHECK(wifi_known_trial_begin(before, "Office"), "trial begins");
+    wifi_known_drop(before);
+    fake_put("wifi_channel", "11");
+
+    CHECK(!wifi_known_keep_only("Nope"), "a network not saved: nothing kept alone");
+    expect_order((const char *[]){"Office", "Lab", "Home"}, 3);
+    CHECK(trial_name(name), "and the trial stays");
+    s_unreadable = "wifi_others";
+    CHECK(!wifi_known_keep_only("Office"), "a list partly unreadable is left alone");
+    s_unreadable = NULL;
+    expect_order((const char *[]){"Office", "Lab", "Home"}, 3);
+
+    CHECK(wifi_known_keep_only("Office"), "keep only Office");
+    expect_order((const char *[]){"Office"}, 1);
+    CHECK(!strcmp(s_list.nets[0].password, "office-pass") && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK
+          && s_list.nets[0].hidden && s_list.nets[0].proxy.port == 3128
+          && !strcmp(s_list.nets[0].proxy.host, "own.example"), "Office as it was saved, its proxy too");
+    CHECK(fake_get("wifi_channel") && !strcmp(fake_get("wifi_channel"), "11"), "its channel stays with it");
+    CHECK(!fake_get("wifi_others"), "no other network left");
+    CHECK(!trial_name(name) && !fake_get("wifi_trial") && !fake_get("wifi_trial_f") && !fake_get("wifi_trial_o"),
+          "the trial and its copies of theirs are gone");
+    CHECK(wifi_known_trial_revert() && joinable("Office") && !joinable("Home") && !joinable("Lab"),
+          "a revert brings none of theirs back");
+
+    // Wherever it is in the list.
+    fake_reset();
+    remember("Home", "home-pass", 0);
+    remember("Lab", "lab-pass", 0);
+    remember("Cafe", "", 0);
+    CHECK(wifi_known_keep_only("Lab"), "keep only Lab");
+    expect_order((const char *[]){"Lab"}, 1);
+    CHECK(!strcmp(s_list.nets[0].password, "lab-pass"), "Lab keeps its password");
 }
 
 static void test_trial(void) {
@@ -1135,6 +1190,152 @@ static void test_trial(void) {
     CHECK(config_resume_owner_reset(), "reboot after the reset");
 }
 
+// Whether a network is hidden isn't known for one firmware before the list
+// set up (no "wifi_hidden"), or a setup saves so: it stays unknown, wherever
+// it moves, until a join says (wifi_known.h).
+static void test_hidden_unknown(void) {
+    fake_reset();
+    fake_put("ssid", "Old");
+    fake_put("password", "old-pass");
+    CHECK(load() == 1 && s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden, "set up before it was stored");
+    remember("Old", "old-pass", -1);   // a join that doesn't say
+    CHECK(load() == 1 && s_list.nets[0].hidden_unknown && !fake_get("wifi_hidden"), "a join's save keeps it unknown");
+    remember("New", "new-pass", 0);
+    CHECK(load() == 2 && !s_list.nets[0].hidden_unknown && s_list.nets[1].hidden_unknown,
+          "unknown among the others too");
+    remember("Old", "old-pass", -1);
+    CHECK(load() == 2 && s_list.nets[0].hidden_unknown && !fake_get("wifi_hidden"), "and back first");
+    remember("Old", "old-pass", 0);    // a scan showed it
+    CHECK(load() == 2 && !s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden
+          && fake_get("wifi_hidden") && !strcmp(fake_get("wifi_hidden"), "0"), "known not hidden once seen");
+    remember("Setup", "setup-pass", WIFI_KNOWN_HIDDEN_UNKNOWN);
+    CHECK(load() == 3 && s_list.nets[0].hidden_unknown && !s_list.nets[0].hidden && !fake_get("wifi_hidden"),
+          "a setup no scan showed it to: unknown");
+    remember("Setup", "setup-pass", 1);
+    CHECK(load() == 3 && s_list.nets[0].hidden && !s_list.nets[0].hidden_unknown, "said hidden: hidden");
+}
+
+// A power cut while the first network is saved again as WPA3, its password
+// unchanged (a WPA2 network a join heard as WPA3 alone: app.c joined_kind()),
+// never leaves it without that password: it stays joinable, as WPA2 or WPA3.
+static void test_power_cut_relabelling_a_network_keeps_its_password(void) {
+    for (int cut = 0; cut < 24; cut++) {
+        fake_reset();
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
+        remember_as("Cafe", "", WIFI_KNOWN_AUTH_OPEN, 0);
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);   // first again, Cafe among the others
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+        s_commit_budget = -1;   // power back: boot reads what reached the flash
+        CHECK(load() == 2 && !strcmp(s_list.nets[0].ssid, "Home") && !strcmp(s_list.nets[0].password, "home-pass")
+                  && (s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK || s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE),
+              "relabelled as WPA3, cut after %d writes: Home lost its password or kind", cut);
+        CHECK(joinable("Cafe"), "relabelled as WPA3, cut after %d writes: Cafe lost", cut);
+    }
+    fake_reset();
+    remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
+    remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+    CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE && !strcmp(s_list.nets[0].password, "home-pass"),
+          "relabelled as WPA3: not saved as WPA3");
+
+    // A password that can't be read matches nothing: putting back a WPA2
+    // record whose password was never written (a save cut short) over the
+    // WPA3 one keeps the ordered erase, so a cut never leaves the WPA3
+    // password saved as WPA2.
+    for (int cut = 0; cut < 24; cut++) {
+        fake_reset();
+        fake_put("ssid", "Home");
+        fake_put("wifi_auth", "psk:Home");
+        wifi_known_list_t *before = wifi_known_snapshot();
+        CHECK(before && before->count == 1, "a copy of the WPA2 record without its password");
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+        s_unreadable = "password";
+        s_commit_budget = cut;
+        (void)wifi_known_put_back(before);
+        s_commit_budget = -1;
+        s_unreadable = NULL;
+        load();
+        CHECK(!(s_list.count && !strcmp(s_list.nets[0].ssid, "Home") && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK
+                && !strcmp(s_list.nets[0].password, "home-pass")),
+              "put back over an unreadable password, cut after %d writes: the WPA3 password saved as WPA2", cut);
+    }
+}
+
+// A power cut while a hidden network becomes first never leaves it saved as
+// not hidden (it would never be asked for by name again): wherever it is, it
+// reads hidden, or as not known.
+static void test_power_cut_never_makes_a_hidden_network_visible(void) {
+    for (int cut = 0; cut < 16; cut++) {
+        fake_reset();
+        remember("Hid", "hid-pass", 1);
+        remember("Seen", "seen-pass", 0);   // first, saved not hidden ("0")
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Hid", "hid-pass", WIFI_KNOWN_AUTH_PSK, -1);   // a join moves it first
+        s_commit_budget = -1;
+        load();
+        for (int i = 0; i < s_list.count; i++) {
+            if (strcmp(s_list.nets[i].ssid, "Hid")) continue;
+            CHECK(s_list.nets[i].hidden || s_list.nets[i].hidden_unknown,
+                  "cut after %d writes: the hidden network reads as not hidden", cut);
+        }
+    }
+}
+
+// A revert owed outlasts everything but its own doing, a person's edit or a
+// forget; joins of the network on trial add up until another takes its name.
+static void test_trial_owed_and_joins(void) {
+    char name[WIFI_KNOWN_SSID_MAX + 1];
+    fake_reset();
+    CHECK(!wifi_known_trial_owe_revert() && !wifi_known_trial_revert_owed(), "no trial: nothing owed");
+    CHECK(wifi_known_trial_joins(1) == 0 && !fake_get("wifi_trial_n"), "no trial: no joins");
+    start_trial();
+    CHECK(!wifi_known_trial_revert_owed(), "a trial owes nothing of itself");
+    CHECK(wifi_known_trial_joins(0) == 0 && wifi_known_trial_joins(1) == 1 && wifi_known_trial_joins(2) == 3,
+          "joins add up");
+    // Counted to the trial of that name alone: a setup renaming it in between gets none.
+    CHECK(wifi_known_trial_count_joins("Cafe", 2) == 5 && wifi_known_trial_joins(0) == 5, "its own joins counted");
+    CHECK(wifi_known_trial_count_joins("Lab", 4) == -1 && wifi_known_trial_joins(0) == 5, "another network's: none");
+    CHECK(wifi_known_trial_count_joins("Cafe", 0) == 5, "none added: the count");
+    // A count that can't be read is never written over (from 0): not stored.
+    s_unreadable = "wifi_trial_n";
+    CHECK(wifi_known_trial_count_joins("Cafe", 1) == WIFI_KNOWN_TRIAL_UNSTORED, "unreadable count: not stored");
+    s_unreadable = NULL;
+    CHECK(wifi_known_trial_joins(0) == 5, "unreadable count: kept as it was");
+    // The trial's name that can't be read: it may be the one, so not stored (counted again next time).
+    s_unreadable = "wifi_trial";
+    CHECK(wifi_known_trial_count_joins("Cafe", 1) == WIFI_KNOWN_TRIAL_UNSTORED, "unreadable name: not stored");
+    s_unreadable = NULL;
+    CHECK(wifi_known_trial_joins(0) == 5, "unreadable name: count kept");
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_revert_owed(), "owed");
+    CHECK(wifi_known_trial_rename("Cafe2") && wifi_known_trial_revert_owed() && wifi_known_trial_joins(0) == 0,
+          "another name: still owed, joins start over");
+    CHECK(wifi_known_trial_rename("Cafe"), "named back");
+    // Not done (its copy can't be read now): still owed.
+    s_unreadable = "wifi_trial_f";
+    CHECK(!wifi_known_trial_revert(), "the revert doesn't hold");
+    s_unreadable = NULL;
+    CHECK(wifi_known_trial_revert_owed() && trial_name(name), "still owed");
+    CHECK(wifi_known_trial_revert() && !wifi_known_trial_revert_owed() && !trial_name(name)
+          && !fake_get("wifi_trial_r") && !fake_get("wifi_trial_n"), "done: nothing owed");
+    expect_order((const char *[]){"Lab", "Home"}, 2);
+    // A trial whose name can't be read now isn't over: not taken as reverted.
+    start_trial();
+    s_unreadable = "wifi_trial";
+    CHECK(!wifi_known_trial_revert(), "a trial whose name can't be read: not put back");
+    s_unreadable = NULL;
+    CHECK(trial_name(name), "still on trial");
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_end() && !wifi_known_trial_revert_owed(),
+          "an edit ends it");
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_forget("Home") && !wifi_known_trial_revert_owed(),
+          "a forget ends it");
+    start_trial();
+    CHECK(wifi_known_trial_owe_revert() && wifi_known_trial_joins(1) == 1, "owed, joined");
+    CHECK(config_clear_setup() && !fake_get("wifi_trial_r") && !fake_get("wifi_trial_n"), "a reset forgets both");
+    CHECK(config_resume_owner_reset(), "reboot after the reset");
+}
+
 int main(void) {
     wifi_known_init();
     test_power_cut_never_pairs_a_proxy_with_an_open_network();
@@ -1160,6 +1361,11 @@ int main(void) {
     test_one_failed_allocation_drops_no_network();
     test_put_back_needs_nothing_read();
     test_trial();
+    test_keep_only();
+    test_hidden_unknown();
+    test_power_cut_never_makes_a_hidden_network_visible();
+    test_power_cut_relabelling_a_network_keeps_its_password();
+    test_trial_owed_and_joins();
     puts("wifi_known: ok");
     return 0;
 }

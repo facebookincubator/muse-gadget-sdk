@@ -3382,6 +3382,25 @@ void muse_input_wake(const char *why)
     }
 }
 
+bool muse_input_call(void)
+{
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (muse_passcode_locked_at_press()) {
+        muse_input_wake("call while locked");
+        muse_passcode_request_keypad(MUSE_PASS_WHY_CALL);   /* "Unlock to call", as a call press */
+        return false;
+    }
+    muse_input_event_t ev = { .type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = esp_timer_get_time() };
+    if (!s_queue || xQueueSend(s_queue, &ev, 0) != pdTRUE) {
+        return false;
+    }
+    muse_input_wake("call");   /* a voice task resting on battery reads its queue once awake */
+    return true;
+#else
+    return false;   /* no live calls in this build */
+#endif
+}
+
 void muse_input_keep_lit(const char *why)
 {
     (void)why;

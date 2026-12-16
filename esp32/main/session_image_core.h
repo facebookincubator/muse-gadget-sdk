@@ -80,7 +80,7 @@ bool simg_parse(const cJSON *params, char *path, size_t path_cap, int *duration_
 /* The test's request to Muse, a JSON body for POST /chat/stream: plain
  * words naming this gadget, nothing about the command (Muse finds it from
  * link.register's description), and its node_id at the top level (the one
- * link.register sends). The length, or 0 if it doesn't fit. */
+ * link.register sends). The length, or 0 if it doesn't fit or names no node. */
 size_t simg_chat_body(char *out, size_t cap, const char *gadget_name, const char *node_id);
 
 /* The run, as events happen (now in microseconds on any clock). */

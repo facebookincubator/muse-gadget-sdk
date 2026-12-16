@@ -19,7 +19,8 @@
 Every function's frame comes from GCC (static sizes; a dynamic frame is
 flagged). Calls through pointers (the platform callbacks) and library calls
 (memcpy, ...) count 0 here: add the deepest platform callback yourself.
-Recursion would be reported as an error (there is none).
+Recursion would be reported as an error (there is none). An entry the build
+doesn't have (an option's, built without it) is left out.
 """
 
 import re
@@ -70,6 +71,8 @@ def main() -> int:
 
     dynamic = sorted(t for t, k in kind.items() if "dynamic" in k)
     for e in entries:
+        if e not in frame and e not in calls:
+            continue
         depth, path = worst(e, ())
         short = " > ".join(p.split(":")[-1] + f"({frame.get(p, 0)})" for p in path)
         print(f"  {e:20s} {depth:5d} B  {short}")

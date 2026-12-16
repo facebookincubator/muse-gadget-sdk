@@ -48,6 +48,11 @@ OWNED_MARK_FILE = ".musegadget-state"
 KEEP_FILES = (IDENTITY_FILE, SDK_TOKEN_FILE, ERROR_REPORT_FILE, OWNER_LOCK_FILE, OWNED_MARK_FILE, "guard-ledger.jsonl")
 # A new pairing, written beside the one it replaces until the earlier owner's files are gone (save_pairing()).
 _NEXT_PAIRING_FILE = ".pairing.next"
+# save_json()'s copy of a file before it takes the file's place: hidden, at most the name's first 32 characters,
+# then a random part, so it is short whatever the name. The pairing's files are written only under owner_lock(), so
+# theirs is NAME.tmp, which _drop_pairing_copies() finds without listing the directory.
+_COPY_NAME_CHARS = 32
+_LOCKED_FILES = (PAIRING_FILE, _NEXT_PAIRING_FILE)
 # "1": pairing and the saved pairing take any server host (server_hosts.py).
 # Off by default; turn it on only for development.
 CUSTOM_SERVER_HOSTS_ENV = "MUSEGADGET_CUSTOM_SERVER_HOSTS"
@@ -154,17 +159,34 @@ def save_json(name: str, data: dict, directory: Path | None = None) -> None:
     directory = directory or state_dir()
     _make_dir(directory)
     path = directory / name
-    tmp = _tmp_path(path)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    # A copy beside it, its own unless it is one of _LOCKED_FILES, so writers at once never share one; a cut in
+    # between leaves it there.
+    while True:
+        if name in _LOCKED_FILES:
+            tmp = _tmp_path(path)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+        else:
+            tmp = path.parent / f".{path.name[:_COPY_NAME_CHARS]}.{secrets.token_hex(8)}.tmp"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            fd = os.open(tmp, flags, 0o600)
+            break
+        except FileExistsError:
+            continue
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _tmp_path(path: Path) -> Path:
-    """Where save_json() writes a file before it takes the file's place: a cut in between leaves it there."""
+    """Where save_json() writes one of _LOCKED_FILES before it takes the file's place: a cut in between leaves it."""
     return path.with_suffix(path.suffix + ".tmp")
 
 

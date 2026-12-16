@@ -72,8 +72,8 @@
     {MUSE_LINK_NS, "owner_wipe"},      /* app.c: a re-setup's owner wipe mark */                                 \
     {MUSE_LINK_NS, "mg_q_forget"}      /* app.c: a setup's clip wipe mark */
 
-/* Kept by an unpair, erased by a reset that forgets Wi-Fi (Link's own Wi-Fi is config_store.c's: it erases it in the
- * same scopes). */
+/* Kept only by a setup's owner change (the network the setup brings) and a failed setup's clean-up; erased by every
+ * unpair and reset (Link's own Wi-Fi is config_store.c's: it erases it in the same scopes). */
 #define MUSE_KEEP_WIFI_KEYS                                                                                     \
     {"nvs.net80211", NULL},            /* ESP-IDF's Wi-Fi driver */                                              \
     {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID}, {MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_PASS}

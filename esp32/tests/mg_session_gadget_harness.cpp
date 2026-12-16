@@ -54,6 +54,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -110,12 +111,15 @@ typedef int BaseType_t;
 #define portMAX_DELAY (-1)
 typedef struct esp_tls esp_tls_t;
 
+// Fires once at the next take from a request queue (the session task draining it).
+static std::function<void()> s_on_receive;
 struct fake_queue {
     size_t item, cap;
     std::deque<std::vector<uint8_t>> items;
 };
 typedef fake_queue *QueueHandle_t;
 static QueueHandle_t xQueueCreate(unsigned length, unsigned item) { return new fake_queue{item, length, {}}; }
+__attribute__((unused)) static void vQueueDelete(QueueHandle_t q) { delete q; }
 static BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t) {
     if (q->items.size() >= q->cap) return pdFALSE;
     const uint8_t *p = static_cast<const uint8_t *>(item);
@@ -132,9 +136,71 @@ static BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t) {
     if (q->items.empty()) return pdFALSE;
     memcpy(item, q->items.front().data(), q->item);
     q->items.pop_front();
+    if (s_on_receive && q->item != sizeof(void *)) {   /* (a request queue's ops: once its slot is free) */
+        auto f = std::move(s_on_receive);
+        s_on_receive = nullptr;
+        f();
+    }
     return pdTRUE;
 }
 static unsigned uxQueueMessagesWaiting(QueueHandle_t q) { return (unsigned)q->items.size(); }
+// s_req_put_lock: one holder; another task's put while it's held waits for its release (the harness runs that
+// put at the release, as the scheduler would let it in then).
+typedef int *SemaphoreHandle_t;
+static int s_lock_obj, s_lock_held;
+static std::vector<std::function<void()>> s_lock_waiters;
+static bool s_mutex_fail;   // xSemaphoreCreateMutex finds no memory
+static bool s_lock_other;   // another task holds the lock (a take waits out its time and fails)
+static int64_t s_lock_busy_us;   // ...or holds it this much longer (us), then lets go: a take that waits that long gets it
+static int64_t s_lock_now;  // the fake clock's ticks for xSemaphoreTake's wait (esp_timer's below, in us)
+static int64_t *s_lock_clock = &s_lock_now;
+static std::function<void()> s_on_take;   // fires once at the next take (another task's work before it)
+static std::function<void()> s_on_give;   // fires once at the first give after which s_give_when() holds
+static std::function<bool()> s_give_when;
+static SemaphoreHandle_t xSemaphoreCreateMutex() { return s_mutex_fail ? nullptr : &s_lock_obj; }
+__attribute__((unused)) static void vSemaphoreDelete(SemaphoreHandle_t) {}
+static BaseType_t xSemaphoreTake(SemaphoreHandle_t m, TickType_t t) {
+    if (!m) abort();   // a lock that doesn't exist
+    if (s_on_take) {
+        auto f = std::move(s_on_take);
+        s_on_take = nullptr;
+        f();
+    }
+    if (s_lock_other) {
+        *s_lock_clock += (t < 0 ? 1000000 : (int64_t)t) * 1000;   // (portMAX_DELAY: a long wait, then fails)
+        return pdFALSE;
+    }
+    if (s_lock_busy_us > 0) {
+        int64_t wait_us = t < 0 ? INT64_MAX : (int64_t)t * 1000;
+        if (wait_us < s_lock_busy_us) {
+            *s_lock_clock += wait_us;
+            s_lock_busy_us -= wait_us;
+            return pdFALSE;
+        }
+        *s_lock_clock += s_lock_busy_us;
+        s_lock_busy_us = 0;
+    }
+    s_lock_held++;
+    return pdTRUE;
+}
+static BaseType_t xSemaphoreGive(SemaphoreHandle_t) {
+    if (--s_lock_held == 0 && !s_lock_waiters.empty()) {
+        auto w = std::move(s_lock_waiters);
+        s_lock_waiters.clear();
+        for (auto &f : w) f();
+    }
+    if (s_on_give && s_lock_held == 0 && (!s_give_when || s_give_when())) {
+        auto f = std::move(s_on_give);
+        s_on_give = nullptr;
+        s_give_when = nullptr;
+        f();
+    }
+    return pdTRUE;
+}
+// Another task's work, now or (while the lock is held) at its release.
+__attribute__((unused)) static void other_task(std::function<void()> f) {
+    if (s_lock_held) s_lock_waiters.push_back(std::move(f)); else f();
+}
 
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
@@ -156,6 +222,8 @@ static void xTaskNotifyGive(TaskHandle_t) { notifies++; }
 static uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) { return 0; }
 static void taskYIELD() {}
 static int64_t s_now = 1000000;
+__attribute__((unused)) static int s_lock_clock_set = (s_lock_clock = &s_now, 0);   // the lock's waits on this clock
+__attribute__((unused)) static TickType_t xTaskGetTickCount(void) { return (TickType_t)(s_now / 1000); }   // (a tick: 1 ms)
 static int64_t esp_timer_get_time() { return s_now; }
 
 static void vTaskDelay(TickType_t ticks) { s_now += (int64_t)ticks * 1000; }
@@ -1309,6 +1377,249 @@ static void test_extra() {
         client_send(vm_response(ie, 200, "{}", true));
         CHECK(e.status == 200 && e.end && e.body == "{}" && e.calls == 1);
         write(state_frame(mg_session_state_closed, 17));
+
+        // (f) A GET bound to its session (the avatar's look, noise_ctrl_req_open_bound_hdr): the phone ends the
+        // relay before its first reply byte with BLE up: it fails with that session, nothing is re-queued, no
+        // session is asked for because of it, and the reopen sends nothing of it. With no session it's refused.
+        static const char *const AVATAR = "/api/gadget/avatar";
+        // A session takes the avatar's look once its link.register is acknowledged, not at its open: before that
+        // it reads as none (mg_face_tick starts no look) and a bound request is refused.
+        write(state_frame(mg_session_state_open, 18));
+        client_send(vm_response(CTRL_STREAM_ID, 200, "", false));
+        settle();
+        req_log pre;
+        CHECK(link.active && req_session_live() == 0);   // noise_ctrl_session_live()
+        CHECK(noise_ctrl_req_open_bound_hdr(s_live_session.load(), true, "GET", AVATAR, nullptr, true, on_req, nullptr,
+                                            &pre) == 0);
+        acked = notes.size();
+        client_send(vm_control("{\"type\":\"res\",\"id\":\"reg-1\",\"result\":{\"status\":\"registered\"}}"));
+        settle();
+        uint32_t live18 = req_session_live();
+        CHECK(live18 != 0 && pre.calls == 0);
+        req_log f;
+        size_t m6 = notes.size();
+        int64_t iff = noise_ctrl_req_open_bound_hdr(live18, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &f);
+        CHECK(iff);
+        settle();
+        CHECK(sent_again(m6, iff, AVATAR) && f.calls == 0);
+        size_t m7 = notes.size();
+        write(state_frame(mg_session_state_closed, 18));
+        CHECK(!link.active && f.calls == 1 && f.status == -1 && f.end);
+        CHECK(!uxQueueMessagesWaiting(s_req_q) && s_req_wait_opens == 0 && !s_req_wait_since);
+        req_log g;
+        CHECK(noise_ctrl_req_open_bound_hdr(live18, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &g) == 0 &&
+              !g.calls);
+        s_now += 5 * 1000 * 1000;
+        settle();
+        CHECK(!has_open_request(m7, 1) && !uxQueueMessagesWaiting(s_req_q));
+        acked = reopen(19);
+        for (const auto &m : device_messages(m7)) CHECK(m.stream != iff);
+        CHECK(f.calls == 1 && g.calls == 0);
+        // A look checked on session 18 whose open comes after 19 replaced it: refused (never bound to 19).
+        req_log h;
+        uint32_t live19 = req_session_live();
+        CHECK(live19 != 0 && live19 != live18);
+        CHECK(noise_ctrl_req_open_bound_hdr(live18, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &h) == 0);
+        // A bound GET in flight is no task: the session's idle close comes as if it weren't there (the earlier
+        // rows' user-action hold ended first, so nothing else holds the session).
+        bool was_always = always_task;
+        always_task = false;
+        for (int t = 0; t < NOISE_TASK_KINDS; t++) noise_ctrl_task_hold((noise_task_t)t, 0);
+        settle();
+        req_log k;
+        int64_t ik = noise_ctrl_req_open_bound_hdr(live19, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &k);
+        CHECK(ik);
+        settle();
+        size_t m8 = notes.size();
+        s_now += (int64_t)(NOISE_CTRL_IDLE_CLOSE_MS + 1000) * 1000;
+        settle();
+        s_now += 1000 * 1000;
+        settle();
+        CHECK(has_open_request(m8, 0) && h.calls == 0);
+        write(state_frame(mg_session_state_closed, 19));
+        CHECK(k.calls == 1 && k.status == -1 && k.end);
+        always_task = was_always;
+        // A bound request and an unbound one both still queued when the relay closes (BLE up, no new session): the
+        // bound one ends at the close, with its error; the unbound one waits, in place, and goes on the next session.
+        acked = reopen(20);
+        uint32_t live20 = req_session_live();
+        req_log bq, uq;
+        int64_t ib2 = noise_ctrl_req_open_bound_hdr(live20, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &bq);
+        int64_t iu = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &uq);
+        CHECK(ib2 && iu && uxQueueMessagesWaiting(s_req_q) == 2);
+        write(state_frame(mg_session_state_closed, 20));
+        CHECK(bq.calls == 1 && bq.status == NOISE_CTRL_REQ_NO_SESSION && bq.end);
+        CHECK(uq.calls == 0 && uxQueueMessagesWaiting(s_req_q) == 1 && s_req_bound_queued.load() == 0 && !s_lock_held);
+        acked = reopen(21);
+        for (const auto &m : device_messages(acked)) CHECK(m.stream != ib2);
+        CHECK(sent_again(acked, iu, HIST) && uq.calls == 0);
+        client_send(vm_response(iu, 200, "ok", true));
+        CHECK(uq.status == 200 && uq.calls == 1);
+
+        // The relay closes while a bound request's put is under way, with an unbound one queued: the bound count
+        // moves with the put, under its lock, so the close sees the unbound one as owed work and arms its 10 s.
+        {
+            uint32_t live21b = req_session_live();
+            req_log ub, bb;
+            int64_t iu2 = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &ub);
+            CHECK(iu2 && s_req_wait_since.load() == 0);
+            s_on_take = [&] { other_task([&] { write(state_frame(mg_session_state_closed, 21)); }); };
+            int64_t ib3 = noise_ctrl_req_open_bound_hdr(live21b, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &bb);
+            CHECK(!s_on_take && s_req_wait_since.load() != 0 && ub.calls == 0);   // armed, still waiting
+            // ...and the bound one, its session closed between its check and its put: refused there (the put sees
+            // the session gone under the lock), never left queued with no callback.
+            CHECK(ib3 == 0 && bb.calls == 0 && s_req_bound_queued.load() == 0);
+            size_t m21 = reopen(22);
+            CHECK(sent_again(m21, iu2, HIST) && bb.calls == 0);
+            for (const auto &m : device_messages(m21)) CHECK(m.stream != ib3);
+            client_send(vm_response(iu2, 200, "ok", true));
+            CHECK(ub.status == 200);
+            write(state_frame(mg_session_state_closed, 22));
+            acked = reopen(21);
+        }
+
+        // An unasked relay close with the queue full (five unbound GETs and a bound face GET, none taken yet) and a
+        // GET in flight with no reply: the stale bound open fails first, so the in-flight GET's replay has its slot
+        // and goes again after the reopen (it isn't refused for a queue the bound open was filling).
+        {
+            uint32_t live = req_session_live();
+            req_log fl, bf, q[5];
+            int64_t ifl = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &fl);
+            settle();   // in flight, no reply
+            CHECK(ifl && uxQueueMessagesWaiting(s_req_q) == 0);
+            int64_t iq[5];
+            for (int i = 0; i < 5; i++) iq[i] = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &q[i]);
+            int64_t ibf = noise_ctrl_req_open_bound_hdr(live, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &bf);
+            CHECK(ibf && iq[4] && uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);
+            write(state_frame(mg_session_state_closed, 21));
+            CHECK(bf.calls == 1 && bf.status == NOISE_CTRL_REQ_NO_SESSION);
+            CHECK(fl.calls == 0 && uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);   // its replay took the freed slot
+            size_t m = reopen(21);
+            CHECK(sent_again(m, ifl, HIST) && fl.calls == 0);
+            // (the rest: answered as they go, so the queue and the streams are empty after)
+            for (int round = 0; round < 12 && (uxQueueMessagesWaiting(s_req_q) || fl.calls == 0); round++) {
+                for (const auto &d : device_messages(m)) {
+                    if (d.kind == ServiceFrameKind::Request) client_send(vm_response(d.stream, 200, "ok", true));
+                }
+                m = notes.size();
+                settle();
+            }
+            CHECK(fl.calls == 1 && fl.status == 200 && uxQueueMessagesWaiting(s_req_q) == 0);
+        }
+
+        // The idle check takes nothing out of the queue: a full queue (a bound GET, a POST and its body) and
+        // another task queuing more body meanwhile: every accepted byte is sent.
+        auto body_sent = [&](size_t from, int64_t id) {
+            std::string b;
+            for (const auto &m : device_messages(from)) {
+                if (m.stream == id && m.kind == ServiceFrameKind::BodyChunk) b += m.body;
+            }
+            return b;
+        };
+        uint32_t live21 = req_session_live();
+        req_log bg, po;
+        size_t m9 = notes.size();
+        int64_t ip = noise_ctrl_req_open("POST", "/chat/stream", hdrs, false, on_req, &po);
+        CHECK(ip && noise_ctrl_req_send(ip, "aaaa", 4, false, 0) && noise_ctrl_req_send(ip, "bbbb", 4, false, 0) &&
+              noise_ctrl_req_send(ip, "cccc", 4, false, 0) && noise_ctrl_req_send(ip, "dddd", 4, false, 0));
+        int64_t ig = noise_ctrl_req_open_bound_hdr(live21, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &bg);
+        CHECK(ig);
+        CHECK(uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);
+        bool more = false;
+        s_on_receive = [&] { other_task([&] { more = noise_ctrl_req_send(ip, "eeee", 4, true, 0); }); };
+        (void)ble_task_owed(link);   // the check (its verdict here, with a live session, isn't what's tested)
+        CHECK(s_on_receive != nullptr && uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);   // nothing taken
+        s_on_receive = nullptr;
+        settle();
+        more = noise_ctrl_req_send(ip, "eeee", 4, true, 0);
+        settle();
+        CHECK(more && po.calls == 0 && sent_again(m9, ip, "/chat/stream") && body_sent(m9, ip) == "aaaabbbbccccddddeeee");
+        client_send(vm_response(ig, 200, "", true));
+        client_send(vm_response(ip, 200, "ok", true));
+        CHECK(po.status == 200);
+
+        // The 10 s wait's end (no session): the requests that waited it fail; the newer POST and its body stay in
+        // place while another task queues more of that body as the pass runs (its put waits for the pass, so
+        // nothing put back is pushed out), and all of it goes on the next session.
+        write(state_frame(mg_session_state_closed, 21));
+        s_now += 1000 * 1000;
+        settle();
+        req_log ea, eb, pw;
+        int64_t ia2 = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &ea);
+        int64_t ib3 = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &eb);
+        s_now += 8 * 1000 * 1000;
+        int64_t iw = noise_ctrl_req_open("POST", "/chat/stream", hdrs, false, on_req, &pw);
+        CHECK(ia2 && ib3 && iw && noise_ctrl_req_send(iw, "1111", 4, false, 0) &&
+              noise_ctrl_req_send(iw, "2222", 4, false, 0) && noise_ctrl_req_send(iw, "3333", 4, false, 0));
+        CHECK(uxQueueMessagesWaiting(s_req_q) == REQ_QUEUE_LEN);
+        bool q4 = false, q5 = false, q6 = true;
+        s_on_receive = [&] {
+            other_task([&] {
+                q4 = noise_ctrl_req_send(iw, "4444", 4, false, 0);
+                q5 = noise_ctrl_req_send(iw, "5555", 4, true, 0);
+                q6 = noise_ctrl_req_send(iw, "6666", 4, false, 0);   // over the queue: refused, as a full queue is
+            });
+        };
+        s_now += 2500 * 1000;
+        settle();
+        CHECK(!s_on_receive && ea.status == NOISE_CTRL_REQ_NO_SESSION && eb.status == NOISE_CTRL_REQ_NO_SESSION);
+        CHECK(pw.calls == 0 && q4 && q5 && !q6);
+        size_t m10 = reopen(22);
+        CHECK(sent_again(m10, iw, "/chat/stream") && body_sent(m10, iw) == "111122223333" "44445555");
+        client_send(vm_response(iw, 200, "ok", true));
+        CHECK(pw.status == 200 && pw.calls == 1);
+        write(state_frame(mg_session_state_closed, 22));
+
+        // The 10 s wait's end, and another task's waiting open right as the pass is done with its lock: the next
+        // deadline is set with the queue it measures, under the put lock, so the new open always has its own 10 s
+        // (never a deadline cleared over it).
+        {
+            s_now += 1000 * 1000;
+            settle();
+            req_log w1, w2;
+            int64_t i1 = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &w1);
+            CHECK(i1 && s_req_wait_since.load() != 0);
+            s_now += (int64_t)(NOISE_CTRL_REQ_WAIT_OPEN_MS + 1000) * 1000;
+            int64_t i2 = 0;
+            s_give_when = [&] { return w1.calls == 1; };   // the pass has failed w1 (its callbacks run unlocked)
+            s_on_give = [&] { other_task([&] { i2 = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &w2); }); };
+            settle();
+            if (s_on_give) {   // no give after the pass's own: the other task's open comes after it
+                auto f = std::move(s_on_give);
+                s_on_give = nullptr;
+                s_give_when = nullptr;
+                f();
+            }
+            CHECK(w1.status == NOISE_CTRL_REQ_NO_SESSION && i2 && w2.calls == 0);
+            CHECK(s_req_wait_since.load() != 0);   // the new one's 10 s runs
+            s_now += (int64_t)(NOISE_CTRL_REQ_WAIT_OPEN_MS + 1000) * 1000;
+            settle();
+            CHECK(w2.status == NOISE_CTRL_REQ_NO_SESSION && s_req_wait_since.load() == 0);
+        }
+
+        // A waiting open put as the register ack comes: the ack clears the waiting count and the 10 s start under
+        // the put lock, so a put that saw no session before it is counted and cleared with it, never left as a
+        // deadline (and a count) on a ready session.
+        {
+            req_log wr;
+            s_on_take = [&] {   // at the waiting open's put: the session opens and its register ack lands first
+                other_task([&] {
+                    write(state_frame(mg_session_state_open, 23));
+                    client_send(vm_response(CTRL_STREAM_ID, 200, "", false));
+                    client_send(vm_control("{\"type\":\"res\",\"id\":\"reg-1\",\"result\":{\"status\":\"registered\"}}"));
+                    settle();
+                });
+            };
+            int64_t ir = noise_ctrl_req_open("GET", HIST, nullptr, true, on_req, &wr);
+            CHECK(ir && !s_on_take && s_req_ready.load());
+            CHECK(s_req_wait_since.load() == 0 && s_req_wait_opens.load() == 0);
+            size_t mr = notes.size();
+            settle();
+            CHECK(sent_again(mr, ir, HIST));
+            client_send(vm_response(ir, 200, "ok", true));
+            CHECK(wr.status == 200);
+            write(state_frame(mg_session_state_closed, 23));
+        }
     }
 
     // ...but never while one is open.
@@ -2198,6 +2509,16 @@ static int logged(size_t from, const char *what) {
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "vectors";
     s_command_cb = on_command;
+    if (!strcmp(mode, "noqueue")) {
+        // No memory for the request queue's lock: the device session doesn't start (its pass takes that lock at
+        // link.register's ack), so nothing takes a lock that doesn't exist (the fake aborts on a NULL one).
+        s_mutex_fail = true;
+        CHECK(!noise_ctrl_ble_start(SV_NODE_ID, "Reference Gadget"));
+        CHECK(tasks_created == 0 && !s_req_q && !s_req_put_lock);
+        s_mutex_fail = false;
+        if (!failures) printf("PASS gadget noqueue\n");
+        return failures ? 1 : 0;
+    }
     CHECK(noise_ctrl_ble_start(SV_NODE_ID, "Reference Gadget"));
     CHECK(tasks_created == 1);
     if (!strcmp(mode, "vectors")) {

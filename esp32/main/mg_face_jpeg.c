@@ -110,7 +110,7 @@ const char *mg_face_jpeg_decode(const uint8_t *jpeg, size_t len, uint16_t *out, 
     }
     face_jdev_t d = { .src = jpeg, .len = len, .out = out, .w = w, .h = h, .x0 = x0, .y0 = y0 };
     memset(out, 0, (size_t)w * h * sizeof(uint16_t));
-    JDEC jd;
+    JDEC jd = {0};   /* the ROM's jd_prepare reads fields a header without a frame never sets */
     const char *err = NULL;
     JRESULT rc = jd_prepare(&jd, face_in, pool, FACE_JPEG_POOL, &d);
     if (rc == JDR_OK && ((int)jd.width != fw || (int)jd.height != fh)) {

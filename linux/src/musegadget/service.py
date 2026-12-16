@@ -18,7 +18,9 @@ Each round fetches the leased VMs with the device token (which also yields a
 fresh per-VM bearer), connects to the default VM and serves commands until
 the connection ends. Failures back off exponentially. A session that stayed
 up for a while resets the backoff. The device token is rotated before it
-expires, and immediately if the API rejects it.
+expires, and immediately if the API rejects it. A VM the edge can't reach
+(suspended) is asked to wake, since nothing else wakes it while the device is
+its only client.
 """
 
 from __future__ import annotations
@@ -67,6 +69,11 @@ OWNER_POLL_S = 1.0
 # Device access tokens live about 4 hours; rotate at 3.
 TOKEN_REFRESH_AGE_S = 3 * 3600
 TOKEN_RETRY_S = 300
+# At most one VM wake this often: a VM takes a while to resume, and the
+# reconnects meanwhile find it unreachable too. Once the API has refused a
+# wake, asking every 30 s would change nothing.
+WAKE_INTERVAL_S = 30.0
+WAKE_REFUSED_INTERVAL_S = 600.0
 
 
 def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
@@ -123,6 +130,9 @@ class Service:
     guide: str | None = field(default_factory=device_guide.default_guide)
     _stop: asyncio.Event = field(default_factory=asyncio.Event)
     _last_refresh_attempt: float = float("-inf")
+    _next_wake: float = float("-inf")
+    _wake_task: asyncio.Task | None = None
+    _wake_refusal_logged: bool = False
     _sdk_token_change_warned: bool = False
     _current: LinkSession | None = None
     _owner: object = None   # config.pairing_owner() of the pairing _current runs with
@@ -147,6 +157,14 @@ class Service:
             log.error("invalid device description: %s", exc)
             raise
         tls.client_context()    # raises tls.TrustStoreError before any connection
+        try:
+            await self._keep_connected()
+        finally:
+            if self._wake_task is not None:
+                self._wake_task.cancel()
+                await asyncio.gather(self._wake_task, return_exceptions=True)
+
+    async def _keep_connected(self) -> None:
         backoff = Backoff()
         token_rejected = False
         while not self._stop.is_set():
@@ -175,10 +193,13 @@ class Service:
             vms, status = await asyncio.to_thread(
                 muse_api.fetch_vms_with_status, pairing["access_token"], api,
             )
+            if not config.pairing_is(config.pairing_owner(pairing)):
+                continue   # removed or replaced during the lookup: read the one there is now, whatever it answered
             if status == 401:
                 log.warning("device token rejected by the API; refreshing")
                 if await self._maybe_refresh(pairing, force=True) is None:
-                    await self._sleep(TOKEN_RETRY_S)
+                    if config.load_json(config.PAIRING_FILE) == pairing:   # else changed meanwhile: read it now
+                        await self._sleep(TOKEN_RETRY_S)
                 elif token_rejected:
                     # Allow one immediate retry with the first refreshed token.
                     # Repeated rejection must not spin through successful refreshes.
@@ -193,7 +214,7 @@ class Service:
                 continue
 
             outcome, lasted = await self._session(vm, pairing)
-            if self._owner_gone and not self._stop.is_set():
+            if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
                 continue   # the pairing was removed or replaced: read the one there is now
             if outcome is Outcome.STOPPED:
                 return
@@ -206,6 +227,8 @@ class Service:
                 backoff.reset()
             if outcome in (Outcome.AUTH_REJECTED, Outcome.FORBIDDEN):
                 backoff.floor = AUTH_BACKOFF_MIN_S
+            if outcome is Outcome.UNREACHABLE:
+                self._start_wake(vm, pairing, api)
             delay = (HEALTHY_RECONNECT_S if healthy and outcome is Outcome.CLOSED
                      else backoff.next_delay())
             log.info("reconnecting in %.0fs", delay)
@@ -323,6 +346,35 @@ class Service:
             return
         error_report.mark_sent()
         log.info("reported the previous crash to the Muse")
+
+    def _start_wake(self, vm: dict, pairing: dict, api: str) -> None:
+        """Ask the Muse API to wake the VM the edge couldn't reach, without waiting for the answer: the reconnect's
+        backoff runs meanwhile. At most once per WAKE_INTERVAL_S, or WAKE_REFUSED_INTERVAL_S after a refusal."""
+        now = time.monotonic()
+        if now < self._next_wake or (self._wake_task is not None and not self._wake_task.done()):
+            return
+        self._next_wake = now + WAKE_INTERVAL_S
+        self._wake_task = asyncio.ensure_future(self._wake(vm, pairing, api))
+
+    async def _wake(self, vm: dict, pairing: dict, api: str) -> None:
+        owner = config.pairing_owner(pairing)
+
+        def send() -> int | None:
+            # Never for a pairing removed or replaced since the session ended.
+            if not config.pairing_is(owner):
+                return None
+            return muse_api.wake_vm(pairing["access_token"], muse_api.vm_session_id(vm), api)
+
+        status = await asyncio.to_thread(send)
+        # A refusal leaves the device token alone: only fetch_vms decides that.
+        if status in (401, 403):
+            self._next_wake = time.monotonic() + WAKE_REFUSED_INTERVAL_S
+            if not self._wake_refusal_logged:
+                self._wake_refusal_logged = True
+                log.warning("the Muse API didn't let this device wake its Muse (HTTP %d); "
+                            "opening the Muse app wakes it", status)
+        elif status is not None:
+            log.info("asked the Muse API to wake the VM: HTTP %d", status)
 
     def _warn_if_sdk_token_changed(self, pairing: dict) -> None:
         """Muse records a device's SDK token only when it pairs, so a token set
@@ -836,9 +888,12 @@ async def _discard_line(reader, timeout_s: float = 10) -> None:
         pass
 
 
-def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None) -> None:
+def run_service(identity: Identity, executor: Executor, sdk_token: str | None = None,
+                make_service=Service) -> None:
+    """Serve until a signal stops it, with the local socket, orphans reaped as PID 1 and a crash noted for the next
+    run to report. ``make_service`` builds the service from these arguments (a Service subclass, say)."""
     async def main() -> None:
-        service = Service(identity=identity, executor=executor, sdk_token=sdk_token)
+        service = make_service(identity=identity, executor=executor, sdk_token=sdk_token)
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, service.stop)

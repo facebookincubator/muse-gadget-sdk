@@ -52,6 +52,8 @@ returning to the mesh firmware.
 - Use the touchscreen for settings. Outside a pairing request, WAKE
   controls screen sleep and wake. The physical slide switch controls
   power. RST restarts the board.
+- Chinese, Japanese and Korean captions are opt-in: add
+  `CONFIG_MUSE_CJK_FONT=y` ([CJK captions](README.md#cjk-captions)).
 
 ## Board wiring
 

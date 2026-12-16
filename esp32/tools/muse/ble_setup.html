@@ -132,6 +132,7 @@ const $ = id => document.getElementById(id);
 let link = null, attempt = 0, connecting = false, queue = Promise.resolve(), waiter = null, refreshFor = null;
 // A server or VM field the user has typed in: the status poll leaves it alone until Save or a new connection.
 const edited = { host: false, vm: false };
+let brightFloor = 10;   // this connection's gadget's lowest brightness
 
 function log(msg, cls) {
   const line = document.createElement('div');
@@ -233,6 +234,12 @@ function show(s) {
   setRange('volume', s.volume, v => `${v}%`);
   $('speaker').checked = s.speaker;
   setRange('mic', s.mic_gain, v => `${v} dB`);
+  // A gadget with its own lowest brightness (CONFIG_MUSE_BRIGHTNESS_FLOOR) reports it; a status too long to carry it
+  // leaves it out, so what this connection learned holds, and so does a brightness the gadget shows under it.
+  if (Number.isInteger(s.brightness_min) && s.brightness_min >= 1 && s.brightness_min <= 100) {
+    brightFloor = s.brightness_min;
+  }
+  $('bright').min = Number.isInteger(s.brightness) && s.brightness >= 1 ? Math.min(brightFloor, s.brightness) : brightFloor;
   setRange('bright', s.brightness, v => `${v}%`);
   $('sleep').value = String(s.sleep);
 }
@@ -240,6 +247,7 @@ function show(s) {
 // A new connection (or none) starts the secrets and the edits over: a token or password typed for one gadget never
 // goes to another, and the next gadget's own server and VM show.
 function forgetTyped() {
+  brightFloor = 10;
   $('token').value = '';
   $('pass').value = '';
   edited.host = edited.vm = false;

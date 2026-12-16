@@ -414,12 +414,14 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("ev = muse_app_view_buttons(ev & ~keep) | keep;", task)
 
     def test_a_degenerate_crowded_line_chart_is_not_drawn(self):
-        """LVGL allocates (w + 2 * extra) * 3 points for up to w + 1 columns."""
+        """LVGL allocates (w + 2 * extra) * 3 points, in 32 bits, for up to w + 1 columns, and divides a
+        press's x by the content width."""
         ui = read("components/muse_apps/muse_apps_ui.c")
         guard = function(ui, "static void chart_guard(")
-        self.assertIn("if (w < 1 || extra < 1) {", guard)
+        self.assertIn("if (w < 1 || extra < 1 || bytes > INT32_MAX) {", guard)
         self.assertIn("lv_event_stop_processing(e);", guard)
         self.assertIn("lv_obj_add_event_cb(o, chart_guard, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);", ui)
+        self.assertIn("lv_obj_add_event_cb(o, chart_guard, LV_EVENT_PRESSED | LV_EVENT_PREPROCESS, NULL);", ui)
 
     def test_unpairing_stops_any_running_app(self):
         """An app run from the VM (app.run {path}) has no installed id, and
@@ -566,8 +568,9 @@ class WasmAppsTest(unittest.TestCase):
         self.assertIn("[GADGET_P_TEXT_LINE_SPACE - 100] = {LV_STYLE_TEXT_LINE_SPACE, K_SPACE},", ui)
         self.assertIn("case K_SPACE: out->num = v < 0 ? 0 : v;", function(ui, "static int32_t style_value("))
         roller = function(ui, "static int32_t roller_set(")
-        self.assertLess(roller.index("lv_obj_get_style_text_letter_space(s->obj, LV_PART_MAIN) <= 0"),
-                        roller.index("lv_roller_set_options("))
+        self.assertLess(roller.index("!muse_apps_ui_roller_can_loop(s->obj)"), roller.index("lv_roller_set_options("))
+        self.assertIn("lv_obj_get_style_text_letter_space(roller, LV_PART_MAIN) > 0",
+                      function(ui, "bool muse_apps_ui_roller_can_loop("))
 
     def test_style_attachments_per_object_are_capped(self):
         """LVGL asserts (and so aborts) past 63 styles on one object: shared

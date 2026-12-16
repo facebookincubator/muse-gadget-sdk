@@ -46,7 +46,7 @@ menu "Muse"
 
     config MUSE_PIXEL_AVATAR
         bool "Data-only pixel-art personal avatars (experimental)"
-        depends on MUSE_AVATAR_SYNC
+        depends on MUSE_AVATAR_SYNC || MUSE_AVATAR_FACE
         default n
         help
             Adds a reusable local indexed-sprite renderer and USB asset-pack
@@ -55,6 +55,8 @@ menu "Muse"
             assumptions. No camera, live voice or public listener is enabled.
             A matching saved pixel pack restores offline independently of the
             cloud session. Requires a writable files volume for installation.
+            Without avatar sync, the avatar face's stored picture is the
+            pack's source and the Watch face's Pixel choice shows the pack.
 
     config MUSE_AVATAR_ANIMATIONS
         bool "Experimental phone-avatar clip playback"
@@ -87,7 +89,7 @@ menu "Muse"
     # The component manager resolves manifests before all managed Kconfigs.
     config MUSE_AVATAR_DEPS
         string
-        default "y" if MUSE_AVATAR_SYNC
+        default "y" if MUSE_AVATAR_SYNC || MUSE_PIXEL_AVATAR
         default "n"
 
     config MUSE_LATEST_REPLY
@@ -252,6 +254,18 @@ menu "Muse"
             bool "Seeed XIAO ESP32-S3 1.47 Touch Display (PDM mic, no speaker)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_205
+            bool "Seeed XIAO AMOLED Display, 2.05\" 368x448 module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_175
+            bool "Seeed XIAO AMOLED Display, 1.75\" 466x466 round module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_216
+            bool "Seeed XIAO AMOLED Display, 2.16\" 480x480 square module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_M5STACK_CORES3
             bool "M5Stack CoreS3 (ESP32-S3, 320x240 touch LCD, speaker and microphones)"
             depends on IDF_TARGET_ESP32S3
@@ -405,6 +419,9 @@ menu "Muse"
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
         default "seeed_wio_tracker_l2" if MUSE_BOARD_SEEED_WIO_TRACKER_L2
         default "seeed_xiao_s3_147" if MUSE_BOARD_SEEED_XIAO_S3_147
+        default "seeed_xiao_amoled_205" if MUSE_BOARD_SEEED_XIAO_AMOLED_205
+        default "seeed_xiao_amoled_175" if MUSE_BOARD_SEEED_XIAO_AMOLED_175
+        default "seeed_xiao_amoled_216" if MUSE_BOARD_SEEED_XIAO_AMOLED_216
         default "m5stack_cores3" if MUSE_BOARD_M5STACK_CORES3
         default "m5stack_cores3lite" if MUSE_BOARD_M5STACK_CORES3LITE
         default "m5stack_stackchan" if MUSE_BOARD_M5STACK_STACKCHAN
@@ -464,6 +481,15 @@ menu "Muse"
         int "Speaker volume until one is chosen in settings (percent)"
         range 0 100
         default 70
+
+    config MUSE_BRIGHTNESS_FLOOR
+        bool "The device sets its own lowest brightness"
+        default n
+        help
+            muse_settings_set_brightness_min() sets the lowest brightness a
+            person can choose (1-100), before muse_settings_init(): for a
+            screen whose percent follows a calibrated curve all the way down,
+            where 1% is still readable. Without it the lowest is 10%.
 
     config MUSE_POWER_TEST
         bool "Isolated board BSP power-characterization firmware"
@@ -550,20 +576,20 @@ menu "Muse"
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
             Call subtitles fall back to it too. Takes about 1.2 MB of
-            flash and no RAM. Without it those characters show as boxes,
+            flash. Without it those characters show as boxes,
             and the subtitles' capabilities say Latin-1 only, so a client
             sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
-        depends on MUSE_CJK_FONT
+        depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
         default n
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
             1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
             rarer characters and Korean show as boxes. Takes about 910 KB of
-            flash, against about 1.2 MB.
+            flash, against about 1.2 MB. E-paper boards draw Unifont only.
 
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
@@ -791,6 +817,16 @@ menu "Muse"
             muse_chat_session.cpp is where a TTS API of your own can speak
             them. Needs PSRAM. Without it, voice notes go over Home Link's own
             session to its paired VM and replies are shown as text.
+
+    config MUSE_DICTATION_FIELD
+        bool "Dictation into a text field"
+        depends on MUSE_HATCH
+        default n
+        help
+            muse_dictate_begin() starts a turn that only transcribes: speech
+            streams to Muse's dictation, the transcript so far is read with
+            muse_dictation_text(), and nothing goes to the chat. For a
+            keyboard's microphone key on a device with a text field.
 
     config MUSE_REPLY_NOTIFY
         bool "Flash the screen and ping when a reply arrives"

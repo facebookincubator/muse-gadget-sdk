@@ -15,7 +15,8 @@
 #
 # Host tests for the portable Muse Link setup core, with plain cc:
 #   tests/run.sh            everything (strict build, unit tests in four
-#                           builds, end-to-end with ASan/UBSan)
+#                           builds, end-to-end with ASan/UBSan, without and
+#                           with the Wi-Fi option)
 #   tests/run.sh unit|e2e
 # Needs python3; the end-to-end tests need `cryptography` (a venv is made at
 # the repository root's .venv if none is active). PSA tests run when
@@ -67,6 +68,10 @@ build() {
 	fi
 	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_LOG=0 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
 	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_SIMULATED_PRESS "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 -DMGLS_ENABLE_LOG=0 "${INC[@]}" -Os -c src/mg_link_setup.c -o "$B/strict.o"
+	"$CC" "${STRICT[@]}" -DMGLS_ENABLE_WIFI=1 -DMGLS_CUSTOM_SERVER_HOSTS=1 -DMGLS_RELEASE=0 "${INC[@]}" -Os \
+		-c src/mg_link_setup.c -o "$B/strict.o"
 	step "every exported symbol carries a prefix (no clash with a vendor's micro-ecc or crypto)"
 	local objs=()
 	for f in "${CORE[@]}" "${BUILTIN[@]}"; do
@@ -106,16 +111,21 @@ unit() {
 		fi
 	done
 	echo "  ok"
-	step "a short MGLS_ID_MAX: a derived id that can't fit is refused, nothing written past the buffer"
-	printf '%s\n' '#include <string.h>' '#include "mg_link_setup.h"' 'int main(void)' '{' \
-		'	static const uint8_t a[6] = {2, 0, 0, 0xab, 0xcd, 0xef};' '	mgls_config_t c;' \
-		'	char out[MGLS_ID_MAX + 1 + 8];' '	memset(&c, 0, sizeof(c));' '	c.bd_addr = a;' \
-		'	memset(out, 0x55, sizeof(out));' '	if (mgls_stored_node_id(&c, MGLS_CRED_GADGET_NODE, out) >= 0)' '		return 1;' \
-		'	for (size_t i = MGLS_ID_MAX + 1; i < sizeof(out); i++)' '		if (out[i] != 0x55)' '			return 2;' \
-		'	return 0;' '}' > "$B/small_id.c"
-	"$CC" -std=c99 "${SAN[@]}" -DMGLS_ID_MAX=12 "${INC[@]}" "$B/small_id.c" "${CORE[@]}" "${BUILTIN[@]}" -o "$B/small_id"
-	"$B/small_id"
+	step "an MGLS_ID_MAX too short for a derived identity, or longer than the device session reads, doesn't build"
+	for max in 28 64; do   # the shortest that holds every derived identity string, the longest the device session reads
+		"$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o"
+	done
+	for max in 27 65; do
+		if "$CC" -std=c99 -DMGLS_ID_MAX=$max "${INC[@]}" -c src/mg_link_setup.c -o "$B/id_max.o" 2>/dev/null; then
+			echo "mg_link_setup.c built with MGLS_ID_MAX=$max" >&2
+			exit 1
+		fi
+	done
 	echo "  ok"
+	step "unit tests at the shortest MGLS_ID_MAX (28): derived identities pair"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_ID_MAX=28 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \
+		-o "$B/test_unit_id28"
+	"$B/test_unit_id28"
 	step "unit tests: a test build (MGLS_RELEASE=0: the hooks' test defaults)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_RELEASE=0 "${INC[@]}" tests/test_unit.c "${CORE[@]}" "${BUILTIN[@]}" \
 		-o "$B/test_unit_test"
@@ -133,10 +143,15 @@ unit() {
 		exit 1
 	fi
 	echo "  ok"
-	step "the simulated press doesn't build into a release build (MGLS_RELEASE=1)"
+	step "the simulated press and any server's endpoints don't build into a release build (MGLS_RELEASE=1)"
 	if "$CC" -std=c99 -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_RELEASE=1 "${INC[@]}" -c src/mg_link_setup.c \
 		-o "$B/sim_release.o" 2>/dev/null; then
 		echo "MGLS_ENABLE_SIMULATED_PRESS built with MGLS_RELEASE=1" >&2
+		exit 1
+	fi
+	if "$CC" -std=c99 -DMGLS_ENABLE_WIFI=1 -DMGLS_CUSTOM_SERVER_HOSTS=1 "${INC[@]}" -c src/mg_link_setup.c \
+		-o "$B/sim_release.o" 2>/dev/null; then
+		echo "MGLS_CUSTOM_SERVER_HOSTS built into a release build" >&2
 		exit 1
 	fi
 	"$CC" -std=c99 -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_RELEASE=0 "${INC[@]}" -c src/mg_link_setup.c \
@@ -164,7 +179,14 @@ e2e() {
 	step "end-to-end: phone (Python, cryptography) vs the gadget (ASan + UBSan)"
 	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS "${INC[@]}" \
 		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim"
-	MGLS_SIM="$B/sim" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_ID_MAX=28 "${INC[@]}" \
+		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim_id28"
+	MGLS_SIM="$B/sim" MGLS_SIM_ID28="$B/sim_id28" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	step "end-to-end: the Wi-Fi option compiled in (wifi none: every test above; then the Wi-Fi step)"
+	"$CC" -std=c99 "${SAN[@]}" -DMGLS_TEST_HOOKS -DMGLS_ENABLE_SIMULATED_PRESS -DMGLS_ENABLE_WIFI=1 "${INC[@]}" \
+		tests/sim.c "${CORE[@]}" "${BUILTIN[@]}" -o "$B/sim_wifi"
+	MGLS_SIM="$B/sim_wifi" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e.py"
+	MGLS_SIM="$B/sim_wifi" MGLS_REPO="$REPO" "$py" "$HERE/test_e2e_wifi.py"
 	if pkg-config --exists mbedcrypto 2>/dev/null; then
 		step "end-to-end with the PSA backend"
 		# shellcheck disable=SC2046
