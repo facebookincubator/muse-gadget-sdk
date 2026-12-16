@@ -775,8 +775,8 @@ static void export_image(void *arg) {
     else {
         size_t rgb_size=(size_t)width*height*2;
         const uint8_t *bytes=(const uint8_t *)pixels,*available_alpha=NULL;
-#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE
-        available_alpha=muse_avatar_image_alpha(image);   /* (the avatar face's picture is exported opaque) */
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        available_alpha=muse_avatar_image_alpha(image);
 #endif
         const uint8_t *alpha=(uintptr_t)arg?available_alpha:NULL;
         size_t alpha_size=alpha?rgb_size/2:0,size=rgb_size+alpha_size;

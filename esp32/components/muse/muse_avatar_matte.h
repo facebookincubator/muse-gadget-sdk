@@ -16,9 +16,6 @@ typedef struct {
  * Callers own an N-byte mask and N-entry uint32 queue, normally in PSRAM.
  * Rejected/blank backgrounds produce an all-opaque mask. No allocation or I/O. */
 bool muse_avatar_white_candidate(const uint16_t *pixels,int width,int height);
-/* The same test on a width x height rectangle of a larger picture whose rows
- * are stride pixels apart (stride >= width): only the rectangle is read. */
-bool muse_avatar_white_candidate_strided(const uint16_t *pixels,int width,int height,int stride);
 bool muse_avatar_white_mask(const uint16_t *pixels,int width,int height,
                             uint8_t *alpha,uint32_t *queue,size_t queue_entries,
                             muse_avatar_matte_stats_t *stats);

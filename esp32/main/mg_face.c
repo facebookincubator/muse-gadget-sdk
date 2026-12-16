@@ -43,10 +43,6 @@
 #include "identity.h"
 #include "mg_face_core.h"
 #include "mg_face_jpeg.h"
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-#include "mg_face_matte.h"
-#include "mg_face_render_retry.h"
-#endif
 #include "muse_board.h"
 #include "muse_bootguard.h"
 #include "muse_home.h"
@@ -137,9 +133,6 @@ static char s_path[FACE_PATH_MAX] FACE_PSRAM_BSS;
 static bool s_loaded FACE_PSRAM_BSS;                /* the boot's stored picture was looked at */
 static bool s_unread FACE_PSRAM_BSS;                /* ...and couldn't be read then (not "none"): read again */
 static bool s_shown FACE_PSRAM_BSS;                 /* the picture is on the face */
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-static face_render_retry_t s_redraw FACE_PSRAM_BSS; /* the stored picture drawn again (face_redraw) */
-#endif
 static uint64_t s_gen FACE_PSRAM_BSS;               /* sessions seen (a reopen counts) */
 static uint32_t s_open_session FACE_PSRAM_BSS;      /* the session mg_face_tick saw open (noise_ctrl_session_live) */
 static uint32_t s_look_session FACE_PSRAM_BSS;      /* the session this pass's look runs on: it ends with it */
@@ -375,55 +368,6 @@ static esp_err_t rec_write(const uint8_t *blob, size_t len, bool *tried)
 
 /* ---- The face on screen ------------------------------------------------- */
 
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* The matte's buffers make a render that fails for memory likelier. Such a
- * render, or a stored record that couldn't be read now, keeps both pictures
- * shown and draws the stored one again later, from flash only
- * (mg_face_render_retry.h): failed, or cleared once a picture is shown,
- * hidden or forgotten. */
-static void face_redraw(bool failed)
-{
-    taskENTER_CRITICAL(&s_mux);
-    if (failed) {
-        face_render_retry_failed(&s_redraw, now_us());
-    } else {
-        face_render_retry_clear(&s_redraw);
-    }
-    int64_t wait = s_redraw.wait_us;
-    taskEXIT_CRITICAL(&s_mux);
-    if (failed) {
-        ESP_LOGW(TAG, "stored picture: drawn again in %u ms", (unsigned)(wait / 1000));
-    }
-}
-
-static bool face_redraw_due(int64_t now)
-{
-    taskENTER_CRITICAL(&s_mux);
-    bool due = face_render_retry_due(&s_redraw, now);
-    taskEXIT_CRITICAL(&s_mux);
-    return due;
-}
-
-/* Set, and not due yet: what it waits for isn't tried before then. */
-static bool face_redraw_waiting(int64_t now)
-{
-    taskENTER_CRITICAL(&s_mux);
-    bool waiting = s_redraw.at_us != 0 && !face_render_retry_due(&s_redraw, now);
-    taskEXIT_CRITICAL(&s_mux);
-    return waiting;
-}
-
-static bool face_busy_elsewhere(void);
-
-/* A stored picture owed to the screen at the next pass after a call or a
- * stream (its wait kept): a drawing that one put off. */
-static void face_redraw_owed(void)
-{
-    taskENTER_CRITICAL(&s_mux);
-    face_render_retry_now(&s_redraw, now_us());
-    taskEXIT_CRITICAL(&s_mux);
-}
-#endif
 
 /* The pictures handed to muse_ui and the Pick that decides them, one at a time:
  * a hand-off decided on the Pick (face_apply) is made wholly before a Pick's
@@ -496,9 +440,14 @@ static int face_ring_px(int w, int h)
     return g.ring > 0 ? g.ring : 0;
 }
 
-/* Decodes jpeg into a new panel buffer (PSRAM), as decoded (face_render);
- * with the matte, its white background matted over black. */
-static uint16_t *face_decode(const uint8_t *jpeg, size_t len, const char **why, int *iw, int *ih, int *scale)
+/* Decodes jpeg into a new panel buffer (PSRAM) at the face's Size with the
+ * scrim baked in: once per picture, Size change or boot, never per frame.
+ * Small: the decoded panel picture area-averaged to 0.70 in
+ * place, centered across, its ear row at the reference height, black around it
+ * (face_small_draw), and the scrim only under the bands that reach into it.
+ * NULL with *why on failure ("out of memory" is never the picture's fault). */
+static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw,
+                             int *ih, int *scale)
 {
     int w = muse_board->width, h = muse_board->height;
     uint16_t *px = FACE_MALLOC((size_t)w * h * sizeof(uint16_t));
@@ -511,25 +460,6 @@ static uint16_t *face_decode(const uint8_t *jpeg, size_t len, const char **why, 
         free(px);
         return NULL;
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    /* On the picture as decoded, before Small and the scrim (mg_face_matte.h). */
-    muse_avatar_matte_stats_t matte;
-    *why = mg_face_matte_render(px, w, h, *iw, *ih, *scale, &matte);
-    if (*why) {
-        free(px);
-        return NULL;
-    }
-    if (matte.applied) {
-        ESP_LOGI(TAG, "white matte: %u background pixels, %u soft edges", matte.removed, matte.softened);
-    }
-#endif
-    return px;
-}
-
-/* The decoded px at the face's Size with the scrim baked in (face_render). */
-static uint16_t *face_finish(uint16_t *px, face_size_t size, const char **why)
-{
-    int w = muse_board->width, h = muse_board->height;
     face_band_t bands[8];
     int n = face_bands(w, h, bands, 8);
     if (size == FACE_SIZE_SMALL) {
@@ -565,10 +495,6 @@ static uint16_t *face_finish(uint16_t *px, face_size_t size, const char **why)
 static uint16_t *s_plain FACE_PSRAM_BSS;
 static void face_plain_render(const uint8_t *jpeg, size_t len)
 {
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    (void)jpeg;
-    (void)len;   /* made by face_render, from the home's own decode and matte (face_plain_copy) */
-#else
     free(s_plain);
     int w = muse_board->width, h = muse_board->height, iw, ih, sc;
     s_plain = FACE_MALLOC((size_t)w * h * sizeof(uint16_t));
@@ -576,22 +502,7 @@ static void face_plain_render(const uint8_t *jpeg, size_t len)
         free(s_plain);
         s_plain = NULL;
     }
-#endif
 }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* The calling screen's picture: a copy of px as decoded and matted, before
- * Size and the scrim. False: no memory for it. */
-static bool face_plain_copy(const uint16_t *px)
-{
-    size_t bytes = (size_t)muse_board->width * muse_board->height * sizeof(uint16_t);
-    free(s_plain);
-    s_plain = FACE_MALLOC(bytes);
-    if (s_plain) {
-        memcpy(s_plain, px, bytes);
-    }
-    return s_plain != NULL;
-}
-#endif
 static void face_plain_apply(bool show)
 {
     if (show && s_plain) {
@@ -615,49 +526,12 @@ static void face_plain_render(const uint8_t *jpeg, size_t len)
     (void)jpeg;
     (void)len;
 }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-static bool face_plain_copy(const uint16_t *px)
-{
-    (void)px;
-    return true;
-}
-#endif
 static void face_plain_apply(bool show)
 {
     (void)show;
 }
 static void face_plain_drop(void) {}
 #endif
-
-/* Decodes jpeg into a new panel buffer (PSRAM) at the face's Size with the
- * scrim baked in: once per picture, Size change or boot, never per frame.
- * Small: the decoded panel picture area-averaged to 0.70 in
- * place, centered across, its ear row at the reference height, black around it
- * (face_small_draw), and the scrim only under the bands that reach into it.
- * NULL with *why on failure ("out of memory" is never the picture's fault).
- * With the matte, the calling screen's picture is made here too, from the same
- * decode and matte, and the two are made or dropped together. */
-static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw,
-                             int *ih, int *scale)
-{
-    uint16_t *px = face_decode(jpeg, len, why, iw, ih, scale);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (px && !face_plain_copy(px)) {
-        free(px);
-        px = NULL;
-        *why = "out of memory";
-    }
-#endif
-    if (px) {
-        px = face_finish(px, size, why);
-    }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (!px) {
-        face_plain_drop();
-    }
-#endif
-    return px;
-}
 
 /* A store's commit (its last forget check, the saved pick, the published key and the picture) and a Forget (its
  * count, the erase and the revocation) one at a time, and on pixel builds a key's check and its publish together:
@@ -913,19 +787,6 @@ static bool face_rec_is_mine(const face_rec_t *r, const uint8_t *owner_now)
 /* What shows now: the avatar face over the picture, or the default (face_apply). */
 static void face_hand_over(uint16_t *rendered)
 {
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    taskENTER_CRITICAL(&s_mux);
-    bool show = face_avatar_shown(s_pick, s_have);
-    bool unread = s_unread && !s_have;
-    taskEXIT_CRITICAL(&s_mux);
-    if (show && !rendered) {
-        face_plain_drop();
-        return;   /* not drawn: both pictures shown stay (never the calling screen's cleared alone) */
-    }
-    if (!unread) {
-        face_redraw(false);   /* drawn or hidden: nothing to draw again (an unread record keeps its time to be read) */
-    }
-#else
     taskENTER_CRITICAL(&s_mux);
     bool show = face_avatar_shown(s_pick, s_have);
     taskEXIT_CRITICAL(&s_mux);
@@ -933,7 +794,6 @@ static void face_hand_over(uint16_t *rendered)
         face_plain_drop();
         return;   /* not drawn: both pictures shown stay (never the calling screen's cleared alone) */
     }
-#endif
     face_plain_apply(show && rendered);
     if (show && rendered) {
         muse_ui_face_bg_set(rendered);   /* takes it */
@@ -970,15 +830,14 @@ static bool face_forgot(void)
  * a picture the decoder refuses; erased with the Muse's name, as the boot's
  * load does, and dropped even when the erase fails), or no longer known (again:
  * a store that failed once its write was tried may have left the old record,
- * the new one or neither; read again as a record the boot couldn't read is, by
- * that store at once or, with the matte, at its time). What it was goes too,
- * under pub_lock as a store's commit: its header and validator (else a probe
- * matching them would say "unchanged" and the file would never be read again),
- * its pixel key, both pictures and any redraw's wait; not known yet (again),
- * both pictures stay shown until its readback draws them or finds it gone, and
- * one that can't draw for memory leaves them. A Forget since this pass began
- * clears all of it itself. Stores run on this worker, so none came since the
- * record was read. */
+ * the new one or neither; read again by that store at once, as a record the
+ * boot couldn't read is). What it was goes too, under pub_lock as a store's
+ * commit: its header and validator (else a probe matching them would say
+ * "unchanged" and the file would never be read again), its pixel key and both
+ * pictures; not known yet (again), both pictures stay shown until its readback
+ * draws them or finds it gone, and one that can't draw for memory leaves them.
+ * A Forget since this pass began clears all of it itself. Stores run on this
+ * worker, so none came since the record was read. */
 static void face_stored_gone(const char *damaged, bool again)
 {
     pub_take();
@@ -1003,11 +862,6 @@ static void face_stored_gone(const char *damaged, bool again)
         memset(&s_rec, 0, sizeof(s_rec));
         taskEXIT_CRITICAL(&s_mux);
         face_pixel_identity_locked(NULL, false, true);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        if (again) {
-            face_redraw(true);   /* read at its time (face_work_once) */
-        }
-#endif
         if (!again) {
             face_apply(NULL);   /* nothing stored: hidden */
         }
@@ -1023,47 +877,16 @@ static void face_stored_gone(const char *damaged, bool again)
 /* Renders the stored picture again (a pick change, the boot). */
 static void face_show_stored(void)
 {
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (face_busy_elsewhere()) {
-        face_redraw_owed();   /* a call or a stream: drawn after it */
-        return;
-    }
-#endif
     size_t len;
     uint8_t *blob = rec_read(&len);
     face_rec_t hdr;
     const uint8_t *jpeg;
     face_rec_check_t c = blob ? face_rec_check(blob, len, s_node, &hdr, &jpeg) : FACE_REC_SHORT;
     if (c != FACE_REC_OK) {
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        /* Damaged, of a size no record has, gone, or stored but not read now: read again later. */
-        bool read = blob != NULL;
-        free(blob);
-        const char *bad = read ? face_rec_check_name(c) : rec_bad_size();
-        if (bad) {
-            face_stored_gone(bad, false);
-            return;
-        }
-        if (rec_absent()) {
-            face_stored_gone(NULL, false);
-        } else {
-            face_redraw(true);
-            face_apply(NULL);
-        }
-        return;
-#else
         free(blob);
         face_apply(NULL);
         return;
-#endif
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (face_busy_elsewhere()) {
-        free(blob);
-        face_redraw_owed();   /* a call or a stream began during the read: drawn after it */
-        return;
-    }
-#endif
     const char *why;
     int iw, ih, sc;
     uint16_t *px = face_render(jpeg, hdr.jpeg_len, size_now(), &why, &iw, &ih, &sc);
@@ -1072,12 +895,6 @@ static void face_show_stored(void)
     if (!px) {
         ESP_LOGW(TAG, "stored picture not drawn: %s", why);
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (!px && strcmp(why, "out of memory") != 0) {
-        face_stored_gone(why, false);   /* refused by the decoder: damaged, as the boot's load finds it */
-        return;
-    }
-#endif
     /* Shown under pub_lock, as the boot's load and a store are: a Forget since this pass began wins (nothing of the
      * record shows; its pass clears the rest). */
     pub_take();
@@ -1087,9 +904,6 @@ static void face_show_stored(void)
         face_plain_drop();
         return;
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    face_redraw(!px && !strcmp(why, "out of memory"));   /* not drawn for memory: drawn again later */
-#endif
     face_apply(px);
     pub_give();
 }
@@ -1114,15 +928,12 @@ static void face_boot_load(void)
     }
     if (!blob) {
         bool absent = rec_absent();
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
         if (bad && !absent) {
             /* Proven bad, though its erase failed: as with none stored, never read again as a record (written over
              * by the next store, erased again by the next boot's load), not a read to try again. */
             ESP_LOGW(TAG, "stored picture not erased now: dropped all the same");
             absent = true;
         }
-        face_redraw(!absent);   /* stored, not read now: read again at its time (face_work_once) */
-#endif
         taskENTER_CRITICAL(&s_mux);
         bool was_unread = s_unread;
         s_unread = !absent;   /* stored but not read now (the flash read or its buffer): read again later */
@@ -1140,26 +951,8 @@ static void face_boot_load(void)
     face_rec_t hdr;
     const uint8_t *jpeg;
     face_rec_check_t c = face_rec_check(blob, len, s_node, &hdr, &jpeg);
-    bool draw = true;
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    /* Hidden (Pixel picked): read and checked for its validator and pixel key, not drawn. Drawn: not during a call
-     * or a stream, which may have begun during the read; then it's read again after it. */
     taskENTER_CRITICAL(&s_mux);
-    draw = face_avatar_shown(s_pick, true);
-    taskEXIT_CRITICAL(&s_mux);
-    if (c == FACE_REC_OK && draw && face_busy_elsewhere()) {
-        free(blob);
-        taskENTER_CRITICAL(&s_mux);
-        s_unread = true;
-        taskEXIT_CRITICAL(&s_mux);
-        face_redraw_owed();
-        return;
-    }
-#endif
-    taskENTER_CRITICAL(&s_mux);
-#if !CONFIG_MUSE_AVATAR_WHITE_MATTE
     bool was_unread = s_unread;   /* a read again (a failed store's, or the boot's that failed) */
-#endif
     s_unread = false;
     taskEXIT_CRITICAL(&s_mux);
     const char *why = NULL;
@@ -1168,10 +961,8 @@ static void face_boot_load(void)
     uint8_t pixel_key[32];
     bool pixel_ok = false;
     if (c == FACE_REC_OK) {
-        if (draw) {
-            px = face_render(jpeg, hdr.jpeg_len, size_now(), &why, &iw, &ih, &sc);
-            face_plain_render(jpeg, hdr.jpeg_len);
-        }
+        px = face_render(jpeg, hdr.jpeg_len, size_now(), &why, &iw, &ih, &sc);
+        face_plain_render(jpeg, hdr.jpeg_len);
         pixel_ok = face_pixel_key(jpeg, hdr.jpeg_len, pixel_key);
         /* its pixel key only for the owner it was stored for (another's, or one from before: shown, not published) */
         uint8_t owner_now[32];
@@ -1188,12 +979,8 @@ static void face_boot_load(void)
         taskENTER_CRITICAL(&s_mux);
         s_name[0] = '\0';
         taskEXIT_CRITICAL(&s_mux);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        face_redraw(false);   /* erased: nothing left to read or draw again */
-#endif
         return;
     }
-#if !CONFIG_MUSE_AVATAR_WHITE_MATTE
     if (!px && was_unread) {
         /* A read again not drawn for memory: left unread, read again at the next look (what's shown stays), so a
          * record a failed store left isn't taken as drawn and its ETag never reads "up to date" before it is. */
@@ -1204,7 +991,6 @@ static void face_boot_load(void)
         ESP_LOGW(TAG, "stored picture not drawn for memory: read again at the next look");
         return;
     }
-#endif
     /* The commit, under pub_lock as a store's: a Forget during the read wins wholly (nothing of the record shows
      * or is published; its pass clears the rest), one after it erases what this shows. */
     pub_take();
@@ -1224,11 +1010,6 @@ static void face_boot_load(void)
              s_pick == FACE_PICK_AVATAR ? "avatar" : s_pick == FACE_PICK_PIXEL ? "pixel (picked)" : "pixel",
              face_size_name(size_now()));
     face_pixel_identity_locked(pixel_key, pixel_ok, false);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (!px && draw) {
-        face_redraw(true);   /* kept, not drawn for memory: drawn again later */
-    }
-#endif
     face_apply(px);
     pub_give();
 }
@@ -1239,11 +1020,6 @@ static bool face_record_unread(void)
     taskENTER_CRITICAL(&s_mux);
     bool again = s_unread && !s_have;
     taskEXIT_CRITICAL(&s_mux);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (again && (face_busy_elsewhere() || face_redraw_waiting(now_us()))) {
-        return true;   /* read again at its time, not during a call or a stream: until then it stays unread */
-    }
-#endif
     if (again) {
         face_boot_load();
         taskENTER_CRITICAL(&s_mux);
@@ -1531,7 +1307,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     if (!blen || (!same && rec_write(blob, blen, &tried) != ESP_OK)) {
         /* Refused, or failed before the write: the old record is kept. Once the write was tried (rec_write), an old
          * record found gone was lost; else which one NVS holds isn't known, so nothing of the old one is trusted
-         * and what's stored is read back (at once; with the matte, at its time). With none stored before there's
+         * and what's stored is read back at once. With none stored before there's
          * nothing to keep or lose (what's left is never taken up as a record: the next look stores the file again). */
         taskENTER_CRITICAL(&s_mux);
         bool had = s_have || s_unread;
@@ -1822,9 +1598,6 @@ static void face_look(bool forced, uint32_t set_seq)
 
 static void face_forget_now(void)
 {
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    face_redraw(false);
-#endif
     taskENTER_CRITICAL(&s_mux);
     s_have = false;
     s_unread = false;
@@ -1888,32 +1661,9 @@ static bool face_work_due(bool open, int64_t now)
      * before the boot's check, and a worker going round on them meanwhile would spin. */
     due = due || (!waits && (set || atomic_load(&s_pick_dirty) || atomic_load(&s_size_dirty) ||
                              atomic_load(&s_check_now)));
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    due = due || face_redraw_due(now);
-#endif
     return due;
 }
 
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* A Forget whose screen cleanup hasn't run yet (face_forget_now). */
-static bool face_forget_pending(void)
-{
-    taskENTER_CRITICAL(&s_mux);
-    bool pending = atomic_load(&s_forgets) != s_forgets_seen;
-    taskEXIT_CRITICAL(&s_mux);
-    return pending;
-}
-
-/* A call or a video stream is on and no Forget's cleanup waits: the rest of
- * the face's work (the boot's load, looks, Pick and Size renders, redraws)
- * waits for its end with nothing consumed, and a running worker ends. A
- * Forget's cleanup still runs on the worker under way; none is started for it
- * (face_kick_locked), so without one it runs after the call. */
-static bool face_media_waits(void)
-{
-    return face_busy_elsewhere() && !face_forget_pending();
-}
-#endif
 
 /* One pass over what's due (the worker's). */
 static void face_work_once(void)
@@ -1926,13 +1676,6 @@ static void face_work_once(void)
     if (forgot) {
         face_forget_now();
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    /* A call's or a stream's memory first: the rest waits with nothing consumed, here and before each phase below
-     * (one may begin during the last). A Forget newer than the one just cleared is the next pass's. */
-    if (face_busy_elsewhere()) {
-        return;
-    }
-#endif
     if (!s_loaded) {
         if (!muse_bootguard_is_healthy()) {
             return;   /* the boot's check waits for the healthy mark (recovery never depends on it) */
@@ -1951,33 +1694,10 @@ static void face_work_once(void)
         taskENTER_CRITICAL(&s_mux);
         bool again = s_unread && !s_have;
         taskEXIT_CRITICAL(&s_mux);
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        /* At its time only (face_redraw): the boot's read once more, or the stored picture drawn again, from flash,
-         * never a request to the VM. Not for a picture hidden meanwhile (a Pixel pick not yet seen here): the wait
-         * just ends. Nor when a Pick or a Size change waits below: that draws the same picture anyway. */
-        int64_t at = now_us();
-        if (face_redraw_waiting(at)) {
-            again = false;
-        } else if (!again && face_redraw_due(at)) {
-            taskENTER_CRITICAL(&s_mux);
-            bool show = face_avatar_shown(s_pick, s_have);
-            taskEXIT_CRITICAL(&s_mux);
-            if (!show) {
-                face_redraw(false);
-            } else if (!atomic_load(&s_pick_dirty) && !atomic_load(&s_size_dirty)) {
-                face_show_stored();
-            }
-        }
-#endif
         if (again) {
             face_boot_load();   /* the boot's read failed: once more on each pass until it reads */
         }
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (face_busy_elsewhere()) {
-        return;
-    }
-#endif
     if (atomic_exchange(&s_pick_dirty, false)) {
         taskENTER_CRITICAL(&s_mux);
         face_pick_t pick = s_pick;
@@ -1985,36 +1705,20 @@ static void face_work_once(void)
         taskEXIT_CRITICAL(&s_mux);
         pick_save(pick);
         if (pick != FACE_PICK_AVATAR) {
-            face_apply(NULL);   /* (mg_face_pick cleared both pictures) s_shown follows, and any redraw's wait ends */
+            s_shown = false;
         } else {
-            /* A Size change owed too: saved, and one drawing for both. With the matte, not once a call or a stream
-             * began during the save: the Size waits for its own step after it, and only that step draws (also when
-             * the call has ended since this check). */
-            bool with_size = have;
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-            with_size = with_size && !face_busy_elsewhere();
-#endif
-            if (with_size && atomic_exchange(&s_size_dirty, false)) {
+            /* A Size change owed too: saved, and one drawing for both. */
+            if (have && atomic_exchange(&s_size_dirty, false)) {
                 face_size_changed();
-            } else if (have && (with_size || !atomic_load(&s_size_dirty))) {
+            } else if (have) {
                 face_show_stored();
             }
             atomic_store(&s_check_now, true);   /* the selection's one look */
         }
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (face_busy_elsewhere()) {
-        return;
-    }
-#endif
     if (atomic_exchange(&s_size_dirty, false)) {
         face_size_changed();
     }
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-    if (face_busy_elsewhere()) {
-        return;   /* (a look under way when one begins still finishes) */
-    }
-#endif
     int64_t now = now_us();
     bool forced = atomic_exchange(&s_check_now, false);
     /* A face.set forces its look while the session it came on is the one open; with none open, it's answered
@@ -2084,9 +1788,6 @@ static void face_worker(void *arg)
         /* More came in meanwhile (a face.set during a look): go round again,
          * unless another kick has started a new worker. */
         bool more = atomic_load(&s_enabled) && face_work_due(noise_ctrl_session_live() != 0, now_us());
-#if CONFIG_MUSE_AVATAR_WHITE_MATTE
-        more = more && !face_media_waits();   /* during a call or a stream: ends, nothing consumed */
-#endif
         bool expect = false;
         if (!more || !atomic_compare_exchange_strong(&s_running, &expect, true)) {
             break;
