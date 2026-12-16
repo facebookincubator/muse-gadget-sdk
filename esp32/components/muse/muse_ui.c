@@ -443,12 +443,28 @@ static bool touch_confirms(void)
 
 static atomic_bool s_card_shown;   /* sync_card's last answer, for other tasks (muse_ui_card_shown) */
 
+static void drop_held_touch(void);
+/* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. And
+ * the setup prompt's showing then (muse_link_prompt_seq): a touch down before it armed never confirms it. */
+static bool s_ok_down;
+static uint32_t s_ok_seq;
+
 /* A card that asks for a press or a code is up: the pairing confirm, the update prompt, the re-setup prompt (all on
  * s_pair) or a passcode keypad. Nothing of a Live call's subtitles or its controls draws over one, so no caption
  * can lie over a Confirm (muse_subs_card, muse_call_card). LVGL's task: every frame, and as s_pair changes. */
 static void sync_card(void)
 {
-    bool card = (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)) || muse_passcode_ui_covering();
+    bool pair = s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN), keypad = muse_passcode_ui_covering();
+    bool card = pair || keypad;
+    /* Which card shows, and what its Confirm does: any change, one card for another too, ends a touch already down
+     * with no click, so its lift presses nothing on a card it didn't start on. */
+    static int shown;
+    int now_shown = (pair ? 1 | (int)s_pair_ok << 2 : 0) | (keypad ? 2 : 0);
+    if (now_shown != shown) {
+        shown = now_shown;
+        drop_held_touch();
+        s_ok_down = false;
+    }
     atomic_store(&s_card_shown, card);
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     muse_subs_card(card);
@@ -458,11 +474,12 @@ static void sync_card(void)
 #endif
 }
 
+void muse_ui_cards_changed(void)
+{
+    sync_card();
+}
+
 static atomic_bool s_ask_shown;   /* the update card asks and is on show (no video over it, the screen lit) */
-/* This touch went down on Confirm (its PRESSED), as a real touch where one is needed; a PRESS_LOST clears it. And
- * the setup prompt's showing then (muse_link_prompt_seq): a touch down before it armed never confirms it. */
-static bool s_ok_down;
-static uint32_t s_ok_seq;
 
 /* Confirm takes a tap, on either card: a press on the control and its release on it too (its hit area). A press
  * that slides off before it lifts, a swipe that starts on it, confirms nothing. */
@@ -531,6 +548,18 @@ static lv_obj_t *s_upd_bar;   /* the update's bar, made at the first update (non
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_mic_icon;
 static lv_obj_t *s_ptt_hint, *s_spk_hint, *s_pwr_hint;
+/* The rim hints' glyph size: the standard icon set's masks generated at 32 px
+ * (muse_icons_gen.h), in a 36 px black box as the old symbol labels had. */
+#define RIM_ICON_PX 32
+#define RIM_ICON_BOX 36
+#define RIM_CLEAR 4   /* px kept between a rim icon and what it mustn't cover */
+static muse_button_hint_t s_rim[3];   /* rim_controls: talk, speaker, power, where drawn (place_rim_hints) */
+static int s_rotation;                /* the Rotation row the screen runs (muse_ui_rotation) */
+
+int muse_ui_rotation(void)
+{
+    return s_rotation;
+}
 #if LV_USE_SNAPSHOT
 static volatile bool s_bench_demo;
 void muse_ui_bench_demo(bool enabled)
@@ -562,6 +591,8 @@ static lv_obj_t *s_speaker_icon;
 static lv_obj_t *s_aux_icon;
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
 static lv_obj_t *s_talk_hint_lbl, *s_end_hint_lbl;
+static bool s_call_hint_on;        /* a push-to-talk call has a hint to show (update_status) */
+static bool s_call_hint_fits[2];   /* talk's and End call's placed where they fit (place_call_hint) */
 #define CALL_HINT_OUT 26   /* px outwards from the rim icon's x: the 320 px avatar's sparkles reach ~125 */
 #endif
 static lv_obj_t *s_image;   /* display.draw_url, over the face */
@@ -1400,6 +1431,8 @@ static const char *live_caption_tail(const char *text, const answer_layout_t *la
     }
 }
 
+static void update_control_hints(muse_mode_t mode);
+
 /* Switches to answer layout `which`, or back to the usual one for -1. */
 static void set_answer(int which)
 {
@@ -1435,6 +1468,74 @@ static void set_answer(int which)
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
     move_muse(l ? l->px : s_canvas_px, l ? l->y : s_big_y);
+    update_control_hints(muse_state_mode(NULL));
+}
+
+/* Rim hint i's box on the screen; empty unless rim_controls placed it centred (place_rim_hints). */
+static lv_area_t rim_box(int i)
+{
+    const muse_button_hint_t *h = &s_rim[i];
+    lv_area_t a = { 1, 1, 0, 0 };
+    if (h->align == LV_ALIGN_CENTER) {
+        a.x1 = (s_w - RIM_ICON_BOX) / 2 + h->x;
+        a.y1 = (s_h - RIM_ICON_BOX) / 2 + h->y;
+        a.x2 = a.x1 + RIM_ICON_BOX - 1;
+        a.y2 = a.y1 + RIM_ICON_BOX - 1;
+    }
+    return a;
+}
+
+/* Whether a and b come closer than `gap` px apart (0: overlap). */
+static bool areas_near(const lv_area_t *a, const lv_area_t *b, int gap)
+{
+    return a->x1 <= a->x2 && b->x1 <= b->x2 && a->x1 <= b->x2 + gap && b->x1 <= a->x2 + gap &&
+           a->y1 <= b->y2 + gap && b->y1 <= a->y2 + gap;
+}
+
+/* How wide a line centred across rows y1-y2 can be, up to w, RIM_CLEAR from any rim icon on those rows. */
+static int rim_line_w(int w, int y1, int y2)
+{
+    for (int i = 0; i < 3; i++) {
+        lv_area_t a = rim_box(i);
+        if (a.x1 > a.x2 || a.y1 > y2 || a.y2 < y1) {
+            continue;
+        }
+        int half = a.x1 >= s_w / 2 ? a.x1 - RIM_CLEAR - s_w / 2 : s_w / 2 - 1 - RIM_CLEAR - a.x2;
+        w = 2 * half < w ? 2 * half : w;
+    }
+    return w > 0 ? w : 0;
+}
+
+/* Whether rim icon i comes within RIM_CLEAR of the home's Speaker or Call button, or Call's hold ring (both alike). */
+static bool rim_cuts_button(int i)
+{
+    lv_area_t a = rim_box(i);
+    int r = (s_hg.call_ring_d > s_hg.button_d ? s_hg.call_ring_d : s_hg.button_d) / 2 + RIM_CLEAR;
+    for (int side = -1; side <= 1; side += 2) {
+        int cx = s_w / 2 + side * s_hg.button_x, cy = s_h / 2 + s_hg.button_y;
+        int dx = cx < a.x1 ? a.x1 - cx : cx > a.x2 ? cx - a.x2 : 0;
+        int dy = cy < a.y1 ? a.y1 - cy : cy > a.y2 ? cy - a.y2 : 0;
+        if (dx * dx + dy * dy < r * r) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The rim hints beside their keys; on the home, one a turned screen puts in Speaker or Call moves off it along y. */
+static void place_rim_hints(void)
+{
+    if (!muse_board->rim_controls) {
+        return;
+    }
+    s_rim[0] = muse_board->talk_hint;
+    s_rim[1] = muse_board->speaker_hint;
+    s_rim[2] = muse_board->power_hint;
+    for (int i = 0; i < 3; i++) {
+        while (s_home && s_rim[i].align == LV_ALIGN_CENTER && rim_cuts_button(i)) {
+            s_rim[i].y += s_rim[i].y > s_hg.button_y ? 1 : -1;
+        }
+    }
 }
 
 /* Whether a reply `w` px wide fits across the screen `y` px from the centre. */
@@ -1459,6 +1560,20 @@ static int reply_bottom(int w, int ring_in)
     return bottom;
 }
 
+/* How far down a read page `w` px wide from `top` can reach: as reply_bottom, and clear of the rim icons. */
+static int read_bottom(int w, int top, int ring_in)
+{
+    int bottom = reply_bottom(w, ring_in);
+    for (int i = 0; i < 3; i++) {
+        lv_area_t a = rim_box(i);
+        lv_area_t page = { s_w / 2 - w / 2, s_h / 2 + top, s_w / 2 + w / 2 - 1, s_h / 2 + bottom - 1 };
+        if (areas_near(&a, &page, RIM_CLEAR)) {
+            bottom = a.y1 - RIM_CLEAR - s_h / 2;
+        }
+    }
+    return bottom;
+}
+
 static void set_reply_box(answer_layout_t *l, int cols, int lines, int top, int cw, int pitch)
 {
     l->cols = cols;
@@ -1468,13 +1583,217 @@ static void set_reply_box(answer_layout_t *l, int cols, int lines, int top, int 
     l->top = top;
 }
 
-/* The hint icons a layout's reply would cover go while it's up. */
-static void add_hides(answer_layout_t *l, int n)
+static lv_area_t reply_area(const answer_layout_t *l)
 {
     lv_area_t box = {
         .x1 = s_w / 2 - l->w / 2, .y1 = s_h / 2 + l->top,
         .x2 = s_w / 2 + l->w / 2 - 1, .y2 = s_h / 2 + l->top + l->h - 1,
     };
+    return box;
+}
+
+/* A reply page comes within RIM_CLEAR of a rim icon. */
+static bool reply_meets_rim(const answer_layout_t *l)
+{
+    lv_area_t page = reply_area(l);
+    for (int i = 0; i < 3; i++) {
+        lv_area_t a = rim_box(i);
+        if (areas_near(&a, &page, RIM_CLEAR)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Rim icon i is under the reply page showing: read pages keep clear of the rim icons, the heard band mostly can't. */
+static bool rim_under_reply(int i)
+{
+    if (s_answer < 0) {
+        return false;
+    }
+    lv_area_t page = reply_area(&s_answers[s_answer]), a = rim_box(i);
+    return areas_near(&a, &page, 0);
+}
+
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
+#define CALL_HINT_FONT (&lv_font_montserrat_14)
+
+/* A label's text as drawn: its widest line, from the capitals' top to the last line's bottom. */
+static lv_area_t text_area(lv_obj_t *l)
+{
+    lv_area_t c;
+    lv_obj_get_content_coords(l, &c);
+    const lv_font_t *f = lv_obj_get_style_text_font(l, 0);
+    lv_point_t sz;
+    lv_text_get_size(&sz, lv_label_get_text(l), f, lv_obj_get_style_text_letter_space(l, 0),
+                     lv_obj_get_style_text_line_space(l, 0), lv_area_get_width(&c), LV_TEXT_FLAG_NONE);
+    lv_font_glyph_dsc_t g;
+    int cap = lv_font_get_glyph_dsc(f, &g, 'H', 0) ? f->line_height - f->base_line - (g.ofs_y + g.box_h) : 0;
+    int w = sz.x < lv_area_get_width(&c) ? sz.x : lv_area_get_width(&c);
+    lv_text_align_t align = lv_obj_get_style_text_align(l, 0);
+    lv_area_t t = c;
+    t.x1 = align == LV_TEXT_ALIGN_CENTER ? c.x1 + (lv_area_get_width(&c) - w) / 2
+           : align == LV_TEXT_ALIGN_RIGHT ? c.x2 + 1 - w : c.x1;
+    t.x2 = t.x1 + w - 1;
+    t.y1 = c.y1 + cap;
+    t.y2 = c.y1 + sz.y - 1;
+    return t;
+}
+
+/* A label showing under o, but skip, whose text comes within RIM_CLEAR of a. */
+static bool label_near(lv_obj_t *o, lv_obj_t *skip, const lv_area_t *a)
+{
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (c == skip || lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
+            continue;
+        }
+        if (lv_obj_check_type(c, &lv_label_class) && lv_label_get_text(c)[0]) {
+            lv_area_t box;
+            lv_obj_get_coords(c, &box);
+            if (areas_near(&box, a, RIM_CLEAR) && lv_obj_is_visible(c)) {
+                box = text_area(c);
+                if (areas_near(&box, a, RIM_CLEAR)) {
+                    return true;
+                }
+            }
+        }
+        if (label_near(c, skip, a)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Where a call hint's text goes, its label centred on (x, y) from the screen's centre: its widest line, from the
+ * capitals' top to the last line's bottom. *inside: every line's letters (capitals' top to the baseline; none
+ * descends) inside the ring. *box_y1: the label's top, over its first line's ascenders. */
+static lv_area_t call_hint_area(const char *text, int x, int y, bool *inside, int *box_y1)
+{
+    const lv_font_t *f = CALL_HINT_FONT;
+    const int lh = lv_font_get_line_height(f), base = lh - f->base_line;
+    lv_font_glyph_dsc_t g;
+    const int cap = lv_font_get_glyph_dsc(f, &g, 'H', 0) ? base - (g.ofs_y + g.box_h) : 0;
+    int n = 1, widest = 0;
+    for (const char *p = text; *p; p++) {
+        n += *p == '\n';
+    }
+    const int top = (s_h - n * lh) / 2 + y - s_h / 2;
+    const char *line = text;
+    *inside = true;
+    for (int i = 0; i < n; i++) {
+        const char *end = strchr(line, '\n');
+        int len = end ? (int)(end - line) : (int)strlen(line);
+        char one[40];
+        snprintf(one, sizeof(one), "%.*s", len, line);
+        lv_point_t sz;
+        lv_text_get_size(&sz, one, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        int y1 = top + i * lh + cap, y2 = top + i * lh + base;
+        int fx = abs(x) + (sz.x + 1) / 2, fy = abs(y1) > abs(y2) ? abs(y1) : abs(y2);   /* its far corner */
+        *inside = *inside && fx * fx + fy * fy <= s_ring_in * s_ring_in;
+        widest = sz.x > widest ? sz.x : widest;
+        line = end ? end + 1 : line + len;
+    }
+    lv_area_t a;
+    a.x1 = (s_w - widest) / 2 + x;
+    a.x2 = a.x1 + widest - 1;
+    a.y1 = s_h / 2 + top + cap;
+    a.y2 = s_h / 2 + top + n * lh - 1;
+    *box_y1 = s_h / 2 + top;
+    return a;
+}
+
+/* A call hint's text centred on (x, y) has room: inside the ring; RIM_CLEAR from every rim icon, its own too, from
+ * every other label showing and, on the home, from Speaker and Call's hold ring; and under no reply page. */
+static bool call_hint_fits(lv_obj_t *self, const char *text, int x, int y)
+{
+    bool inside;
+    int box_y1;
+    lv_area_t a = call_hint_area(text, x, y, &inside, &box_y1);
+    if (!inside) {
+        return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        lv_area_t b = rim_box(i);
+        if (areas_near(&a, &b, RIM_CLEAR)) {
+            return false;
+        }
+    }
+    int r = (s_hg.call_ring_d > s_hg.button_d ? s_hg.call_ring_d : s_hg.button_d) / 2 + RIM_CLEAR;
+    for (int side = -1; s_home && side <= 1; side += 2) {
+        int cx = s_w / 2 + side * s_hg.button_x, cy = s_h / 2 + s_hg.button_y;
+        int dx = cx < a.x1 ? a.x1 - cx : cx > a.x2 ? cx - a.x2 : 0;
+        int dy = cy < box_y1 ? box_y1 - cy : cy > a.y2 ? cy - a.y2 : 0;   /* the whole label: ascenders too */
+        if (dx * dx + dy * dy < r * r) {
+            return false;
+        }
+    }
+    lv_area_t page = s_answer >= 0 ? reply_area(&s_answers[s_answer]) : (lv_area_t){ 1, 1, 0, 0 };
+    return !areas_near(&a, &page, 0) && !label_near(lv_screen_active(), self, &a) &&
+           !label_near(lv_layer_top(), self, &a);
+}
+
+static lv_point_t s_call_hint_at[2];   /* where each sits, as call_hint_fits takes it (place_call_hint) */
+
+/* The first place beside rim icon i where its hint fits: on the screen's centre side, pushed out towards the rim
+ * clear of the avatar's sparkles (CALL_HINT_OUT), then less and in past the icon for a wide line; the same on the
+ * rim side; then level with the icon on the centre side. False where none fits: it stays hidden. */
+static bool place_call_hint(int i)
+{
+    lv_obj_t *lbl = i ? s_end_hint_lbl : s_talk_hint_lbl;
+    const muse_button_hint_t *t = &s_rim[i];
+    const char *text = lv_label_get_text(lbl);
+    if (t->align != LV_ALIGN_CENTER || !text[0]) {
+        return false;
+    }
+    lv_point_t sz;
+    lv_text_get_size(&sz, text, CALL_HINT_FONT, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int out = t->x < 0 ? -1 : 1, centre = t->y < 0 ? 1 : -1;
+    static const int SHIFT[] = { CALL_HINT_OUT, CALL_HINT_OUT / 2, 0, -CALL_HINT_OUT / 2, -CALL_HINT_OUT };
+    static const int APART[] = { 36, 44 };   /* the icon's centre to the hint's */
+    lv_point_t spots[2 * 2 * 5 + 1];
+    int n = 0;
+    for (int side = 0; side < 2; side++) {
+        for (int k = 0; k < 2; k++) {
+            for (int s = 0; s < 5; s++) {
+                spots[n++] = (lv_point_t){ t->x + out * SHIFT[s], t->y + (side ? -centre : centre) * APART[k] };
+            }
+        }
+    }
+    spots[n++] = (lv_point_t){ t->x - out * (18 + RIM_CLEAR + (sz.x + 1) / 2 + 1), t->y };
+    for (int k = 0; k < n; k++) {
+        if (call_hint_fits(lbl, text, spots[k].x, spots[k].y)) {
+            s_call_hint_at[i] = spots[k];
+            lv_obj_align(lbl, LV_ALIGN_CENTER, spots[k].x, spots[k].y);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A call hint shows with its rim icon where it has room: where it is while that still fits (a label can come or
+ * grow), else the next place that does. Each frame of a push-to-talk call; nothing else outside one. */
+static void show_call_hints(void)
+{
+    if (!s_talk_hint_lbl) {
+        return;
+    }
+    lv_obj_t *const lbls[2] = { s_talk_hint_lbl, s_end_hint_lbl }, *const icons[2] = { s_ptt_hint, s_spk_hint };
+    for (int i = 0; i < 2; i++) {
+        bool show = s_call_hint_on && !lv_obj_has_flag(icons[i], LV_OBJ_FLAG_HIDDEN);
+        if (show && !(s_call_hint_fits[i] &&
+                      call_hint_fits(lbls[i], lv_label_get_text(lbls[i]), s_call_hint_at[i].x, s_call_hint_at[i].y))) {
+            show = s_call_hint_fits[i] = place_call_hint(i);
+        }
+        lv_obj_set_flag(lbls[i], LV_OBJ_FLAG_HIDDEN, !show);
+    }
+}
+#endif
+
+/* The hint icons a layout's reply would cover go while it's up. */
+static void add_hides(answer_layout_t *l, int n)
+{
+    lv_area_t box = reply_area(l);
     lv_obj_t *const hints[] = { s_mic_icon, s_aux_icon };
     for (size_t i = 0; i < 2; i++) {
         if (!hints[i]) {
@@ -1553,7 +1872,7 @@ static void layout_read(int size)
     max_cols = s_w / cw;   /* columns of its widest letter: the page fills the screen's width */
 #endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
-        int n = (reply_bottom(c * cw, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
+        int n = (read_bottom(c * cw, top, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
         /* A third of the caption spare for characters wider than a byte. */
         while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
             n--;
@@ -1563,7 +1882,7 @@ static void layout_read(int size)
         }
     }
     /* Centre the reading area between the avatar and the round bezel. */
-    int available = reply_bottom(l->w, ring_in) - top;
+    int available = read_bottom(l->w, top, ring_in) - top;
     l->top = top + (available - l->h) / 2;
     ESP_LOGI(TAG, "read pages at text size %d: %d x %d", size, l->cols, l->lines);
 }
@@ -1604,6 +1923,15 @@ static void build_answer(lv_obj_t *face, int ring_in)
             set_reply_box(l, c, 3, top, cw, pitch);
             break;
         }
+    }
+    /* Up to a column narrower than the caption width where that clears the rim icons (the StopWatch upside down);
+     * else an icon under it hides while it's up (update_control_hints). */
+    const answer_layout_t wide = *l;
+    for (int c = l->cols - 1; c >= CAPTION_W / cw - 1 && reply_meets_rim(l); c--) {
+        set_reply_box(l, c, 3, reply_bottom(c * cw, ring_in) - h, cw, pitch);
+    }
+    if (reply_meets_rim(l)) {
+        *l = wide;
     }
     if (l->top < art_bottom + 6) {
         l->y -= art_bottom + 6 - l->top;   /* no room under Muse: it moves up */
@@ -2153,9 +2481,12 @@ static void build_screen(void)
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
     lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 88 : s_small ? 24 + state_h : 60 + s_dy);
     if (muse_board->rim_controls) {
-        /* Safe chord below the round panel's top, not the full 466 px width. */
-        lv_obj_set_size(s_state_lbl, 280, lv_font_get_line_height(&lv_font_unscii_16));
-        lv_obj_set_size(s_name_lbl, 280, lv_font_get_line_height(&lv_font_unscii_16));
+        /* Safe chord below the round panel's top, not the full 466 px width, and clear of the rim icons on the rows
+         * each line's text takes (the state's Montserrat 20 runs below its box). */
+        int line_h = lv_font_get_line_height(&lv_font_unscii_16);
+        int text_h = lv_font_get_line_height(lv_obj_get_style_text_font(s_state_lbl, 0));
+        lv_obj_set_size(s_state_lbl, rim_line_w(280, 64, 64 + (text_h > line_h ? text_h : line_h) - 1), line_h);
+        lv_obj_set_size(s_name_lbl, rim_line_w(280, 88, 88 + line_h - 1), line_h);
         lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_long_mode(s_name_lbl, LV_LABEL_LONG_MODE_DOTS);
     }
@@ -2275,7 +2606,7 @@ static void build_screen(void)
         return;
     }
     /* Fixed height: a longer caption ends in dots rather than growing into the ring. */
-    lv_obj_set_size(s_caption_lbl, CAPTION_W, cap_h);
+    lv_obj_set_size(s_caption_lbl, rim_line_w(CAPTION_W, s_h / 2 + cap_top, s_h / 2 + cap_top + cap_h - 1), cap_h);
     lv_obj_set_style_text_line_space(s_caption_lbl, CAPTION_LINE_SPACE, 0);
     lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(s_caption_lbl, LV_ALIGN_CENTER, 0, cap_top + cap_h / 2);
@@ -2552,6 +2883,31 @@ static void on_any_release(lv_event_t *e)
 #endif
 }
 
+/* Every pointer that's down, the panel's or the mirror's, ends its press with no click when it lifts (LVGL holds a
+ * press on what it touched first, whatever came over it since). LVGL sends that lift no RELEASED, so the touch's
+ * own tracking ends here (on_any_release's), all but its contact time: a stuck panel stays stuck (ui_inactive_ms
+ * sees the lift). A fresh touch isn't affected. */
+static void drop_held_touch(void)
+{
+    bool any = false;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED) {
+            lv_indev_wait_release(i);
+            any = true;
+        }
+    }
+    if (any) {
+        s_swipe.down = false;
+        muse_home_touch_lost();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        muse_call_touch_lost();
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+        s_swipe_eligible = false;   /* no weather card from a swipe that never lifted */
+#endif
+    }
+}
+
 /* ---- a swipe that starts on a control is a swipe (muse_swipe.h) ---- */
 
 static bool s_swipe_told;   /* this touch's "a swipe" line went */
@@ -2619,6 +2975,13 @@ static void on_swipe_click(lv_event_t *e)
 static uint32_t ui_inactive_ms(void)
 {
     uint32_t idle = lv_display_get_inactive_time(NULL);
+    bool down = false;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        down |= lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED;
+    }
+    if (!down) {
+        s_press_us = 0;   /* a dropped touch lifted (LVGL sends that lift no RELEASED) */
+    }
     int64_t since = s_press_us;
     if (since) {
         int64_t held = (esp_timer_get_time() - since) / 1000;
@@ -2712,11 +3075,6 @@ static void wg1200_swipe_release(void)
 }
 #endif
 
-/* The rim hints' glyph size: the standard icon set's masks generated at 32 px
- * (muse_icons_gen.h), in a 36 px black box as the old symbol labels had. */
-#define RIM_ICON_PX 32
-#define RIM_ICON_BOX 36
-
 /* A standard icon beside a physical key, in the key's color. */
 static lv_obj_t *make_control_icon(lv_obj_t *scr, const muse_button_hint_t *pos, muse_icon_t glyph, uint32_t color)
 {
@@ -2744,9 +3102,13 @@ static void update_control_hints(muse_mode_t mode)
     /* Don't obscure settings rows/keyboards with floating physical icons. */
     bool settings = s_tv && lv_tileview_get_tile_active(s_tv) != s_face;   /* Settings or Status */
     settings = settings || muse_passcode_ui_locked_face() || muse_passcode_ui_covering();   /* locked: no key hints */
-    lv_obj_set_flag(s_ptt_hint, LV_OBJ_FLAG_HIDDEN, settings);
-    lv_obj_set_flag(s_spk_hint, LV_OBJ_FLAG_HIDDEN, settings);
-    lv_obj_set_flag(s_pwr_hint, LV_OBJ_FLAG_HIDDEN, settings);
+    lv_obj_t *const icons[3] = { s_ptt_hint, s_spk_hint, s_pwr_hint };
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_flag(icons[i], LV_OBJ_FLAG_HIDDEN, settings || rim_under_reply(i));
+    }
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
+    show_call_hints();
+#endif
     static int last_mode = -1;
     if ((int)mode != last_mode) {
         /* Each rim icon in its key's color: yellow talks and blue is the speaker, or
@@ -2860,20 +3222,16 @@ static void build_overlays(void)
         /* Dedicated ownership: legacy chrome/reply hides must never claim it. */
         /* The standard glyphs: mic by the talk key, the speaker by its
          * key (muted: volume_off), power by the power key. */
-        s_ptt_hint = make_control_icon(scr, &muse_board->talk_hint, MUSE_ICON_MIC, 0xffd060);
-        s_spk_hint = make_control_icon(scr, &muse_board->speaker_hint, MUSE_ICON_VOLUME_UP, 0x80bfff);
-        s_pwr_hint = make_control_icon(scr, &muse_board->power_hint, MUSE_ICON_POWER, 0xff8080);
+        s_ptt_hint = make_control_icon(scr, &s_rim[0], MUSE_ICON_MIC, 0xffd060);
+        s_spk_hint = make_control_icon(scr, &s_rim[1], MUSE_ICON_VOLUME_UP, 0x80bfff);
+        s_pwr_hint = make_control_icon(scr, &s_rim[2], MUSE_ICON_POWER, 0xff8080);
 #if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY && CONFIG_MUSE_REALTIME_VOICE
         /* During a push-to-talk call: what yellow does now, and that blue
-         * hangs up. Under each rim icon, pushed out towards the rim, clear of
-         * the avatar and its sparkles (CALL_HINT_OUT). */
-        const muse_button_hint_t *t = &muse_board->talk_hint, *k = &muse_board->speaker_hint;
+         * hangs up, each beside its rim icon (place_call_hint). */
         s_talk_hint_lbl = make_label(scr, &lv_font_montserrat_14, 0xffdc55);
         s_end_hint_lbl = make_label(scr, &lv_font_montserrat_14, 0x70baff);
         lv_obj_set_style_text_align(s_talk_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_align(s_end_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(s_talk_hint_lbl, t->align, t->x + (t->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), t->y + 36);
-        lv_obj_align(s_end_hint_lbl, k->align, k->x + (k->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), k->y + 36);
         lv_label_set_text(s_end_hint_lbl, "End call");
         lv_obj_add_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -3072,6 +3430,7 @@ static bool update_sleep(void)
         }
         lv_obj_set_style_bg_opa(s_cover, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_cover, LV_OBJ_FLAG_HIDDEN);
+        drop_held_touch();   /* nor does one held while it goes dark */
         s_dark = true;
         muse_link_prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
@@ -3293,7 +3652,8 @@ static void update_chrome(float now)
 #if LV_USE_SNAPSHOT
     if (!paired && s_bench_demo) shown = "MuseGadget-DEMO";
 #endif
-    if (name_cw > 0 && (int)strlen(shown) * name_cw > (muse_board->rim_controls ? 280 : s_w)) {
+    int name_w = muse_board->rim_controls ? lv_obj_get_style_width(s_name_lbl, 0) : s_w;
+    if (name_cw > 0 && (int)strlen(shown) * name_cw > name_w) {
         const char *tail = strrchr(shown, '-');
         if (tail && tail[1]) {
             shown = tail + 1;
@@ -3620,12 +3980,12 @@ static void update_status(muse_mode_t mode, float now)
     if (s_talk_hint_lbl) {
         /* Hidden over the settings rows, as the rim icons are, and once the
          * call is ending (an empty hint). */
-        bool show = hint && hint[0] && !(s_tv && lv_tileview_get_tile_active(s_tv) == s_settings);
-        lv_obj_set_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN, !show);
-        lv_obj_set_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN, !show);
-        if (show && strcmp(lv_label_get_text(s_talk_hint_lbl), hint)) {
+        s_call_hint_on = hint && hint[0] && !(s_tv && lv_tileview_get_tile_active(s_tv) == s_settings);
+        if (s_call_hint_on && strcmp(lv_label_get_text(s_talk_hint_lbl), hint)) {
             lv_label_set_text(s_talk_hint_lbl, hint);
+            s_call_hint_fits[0] = false;   /* placed again for its new lines (show_call_hints) */
         }
+        show_call_hints();
     }
 #endif
     /* Muse's own status in place of Ready while no turn (or call) runs, so a
@@ -4149,8 +4509,8 @@ static void frame_tick_body(void)
     }
 #endif
     update_chrome(now);
+    sync_card();   /* a keypad opened since: a touch held from before it presses nothing on it */
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
-    sync_card();   /* a keypad opened since */
     muse_call_tick();
     muse_subs_tick();   /* a Live call's subtitles without video */
 #endif
@@ -4374,6 +4734,11 @@ esp_err_t muse_ui_start(void)
 
     s_image_mutex = xSemaphoreCreateMutex();
     muse_board->display_lock(-1);
+    /* Under the lock: LVGL's task already reads touch. */
+    if (muse_board->set_rotation && muse_board->set_rotation(muse_settings_rotation())) {
+        s_rotation = muse_settings_rotation();
+    }
+    place_rim_hints();
     /* Until someone picks a Text size, replies keep the size they had before
      * there was one: Montserrat 14 on a small screen's full-screen page,
      * unscii-16 (doubled from 400 px) on a bigger screen's. Brazilian
@@ -4480,8 +4845,10 @@ bool muse_ui_text_size_applies(void)
 
 void muse_ui_preview_brightness(int pct)
 {
-    s_preview_brightness = pct;
-    apply_brightness(pct);
+    s_preview_brightness = pct < 0 ? -1 : pct;
+    if (pct >= 0) {
+        apply_brightness(pct);
+    }
 }
 
 bool muse_ui_image_size(int *w, int *h)

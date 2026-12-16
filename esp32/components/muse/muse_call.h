@@ -87,6 +87,9 @@ bool muse_call_controls_at(int x, int y);
 /* A card that asks for a press or a code is up or gone (LVGL's task, muse_ui.c): while it's up the call's
  * controls are hidden, over video too, and a touch is the card's, never the call's. */
 void muse_call_card(bool up);
+/* The UI ended every touch that's down with no lift (a card came up, the screen went dark): LVGL sends that lift no
+ * RELEASED, so the call's press ends here, with no tap or volume step after it. LVGL task. */
+void muse_call_touch_lost(void);
 /* A call ended less than ms ago (none on now). A client capture that
  * starts in that window belongs to the call (the app's codec switch back),
  * never a talk turn. */

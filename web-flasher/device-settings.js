@@ -55,13 +55,22 @@ export function settingValue(status, key) {
   return from && Object.hasOwn(from, key) ? from[key] : undefined;
 }
 
-// Returns the value as the console takes it, or throws.
-export function validateSetting(key, value) {
+// The lowest brightness the gadget takes: its own floor when its status
+// reports one (brightness_min, 1-100: CONFIG_MUSE_BRIGHTNESS_FLOOR), else 10.
+export function brightnessMin(status) {
+  const min = status?.device?.brightness_min;
+  return Number.isInteger(min) && min >= 1 && min <= SETTINGS.brightness.max ? min : SETTINGS.brightness.min;
+}
+
+// Returns the value as the console takes it, or throws. `status`: the
+// gadget's, for its own brightness floor.
+export function validateSetting(key, value, status = null) {
   const rule = Object.hasOwn(SETTINGS, key) ? SETTINGS[key] : null;
   if (!rule) throw new DeviceSettingsError("KEY");
+  const min = key === "brightness" ? brightnessMin(status) : rule.min;
   const ok = rule.boolean
     ? typeof value === "boolean"
-    : Number.isInteger(value) && value >= rule.min && value <= rule.max;
+    : Number.isInteger(value) && value >= min && value <= rule.max;
   if (!ok) throw new DeviceSettingsError("VALUE");
   return rule.boolean ? Number(value) : value;
 }
@@ -84,7 +93,7 @@ export function parseStatus(line) {
     const value = settingValue(status, key);
     if (value === undefined) continue;
     try {
-      validateSetting(key, value);
+      validateSetting(key, value, status);
     } catch {
       throw new DeviceSettingsError("STATUS");
     }
@@ -161,6 +170,7 @@ export class DeviceSettingsSession {
     this.closing = false;
     this.opening = null;   // port.open() while it runs
     this.writing = Promise.resolve();   // the last write
+    this.status = null;   // the gadget's last status: its brightness floor
   }
 
   // Opens the port and reads the status. Opening can restart the gadget, so
@@ -275,12 +285,12 @@ export class DeviceSettingsSession {
   }
 
   query(timeout) {
-    return this.enqueue(() => this.request("status", parseStatus, timeout));
+    return this.enqueue(async () => (this.status = await this.request("status", parseStatus, timeout)));
   }
 
   // Changes one setting, then reads the status back to check it took.
   set(key, value) {
-    const wire = validateSetting(key, value);
+    const wire = validateSetting(key, value, this.status);
     const rule = SETTINGS[key];
     return this.enqueue(async () => {
       if (rule.on) {
@@ -311,7 +321,7 @@ export class DeviceSettingsSession {
           return true;
         });
       }
-      const status = await this.request("status", parseStatus);
+      const status = (this.status = await this.request("status", parseStatus));
       if (settingValue(status, key) !== value) {
         throw new DeviceSettingsError("READBACK");
       }

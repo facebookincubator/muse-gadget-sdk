@@ -23,7 +23,7 @@ import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
 import { createTokenMemory } from "./token-memory.js";
 import { readGadgetVersion } from "./version-read.js";
-import { DeviceSettingsSession, SETTINGS, settingValue, statusRows } from "./device-settings.js";
+import { DeviceSettingsSession, SETTINGS, brightnessMin, settingValue, statusRows } from "./device-settings.js";
 import {
   LocalizedError, hasString, initLanguage, language, message, render, renderRich, setLanguage, t, translatePage,
 } from "./i18n.js";
@@ -837,6 +837,7 @@ const renderSettings = () => {
 const showSettings = (status) => {
   confirmed = status;
   if (status) {
+    field("brightness").min = brightnessMin(status);   // the gadget's own floor, if it has one
     for (const key of SETTING_KEYS) {
       // Only the settings this board reports: the rest are hidden and left
       // out of the form's checks.

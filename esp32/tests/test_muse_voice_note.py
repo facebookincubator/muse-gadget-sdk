@@ -434,7 +434,7 @@ typedef struct fake_stream *StreamBufferHandle_t;
         run = self.record(pcm, len(pcm), cancel_after=2)
         self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
         self.assertNotIn(True, run['ends'])
-        self.assertEqual(run['phase'], 'idle')
+        self.assertEqual(run['failed'], '-')   # the cancel's own command ends the turn, not the note
 
     def test_a_guard_that_says_no_sends_no_more_of_the_note(self):
         # A hands-free note's guard (listening still on) saying no once the second part

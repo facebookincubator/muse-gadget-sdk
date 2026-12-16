@@ -48,6 +48,7 @@ static struct {
     uint16_t sleep_s;
     bool sleep_charged;   /* Display > Sleep when charged: true = Always (the default), false = Never */
     uint8_t talk;       /* muse_talk_mode_t */
+    uint8_t rotation;   /* Display > Rotation: clockwise quarter turns */
     bool haptics;       /* the motor's buzz at the talk threshold */
     bool developer;     /* Developer mode: off by default */
     uint8_t text_size;
@@ -73,6 +74,12 @@ static struct {
 };
 
 static SemaphoreHandle_t s_lock;
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+static int s_brightness_min = 10;   /* muse_settings_set_brightness_min */
+#define BRIGHTNESS_MIN s_brightness_min
+#else
+#define BRIGHTNESS_MIN 10
+#endif
 /* StopWatch samples this at the next press, never during an active call. */
 static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_MOTION_GESTURES
@@ -221,6 +228,8 @@ esp_err_t muse_settings_init(void)
         s.sleep_charged = b != 0;
     }
     load_u8("talk", &s.talk);
+    load_u8("rotation", &s.rotation);
+    s.rotation &= 3;
     if (s.talk > MUSE_TALK_BUTTON) {
         s.talk = MUSE_TALK_BUTTON;
     }
@@ -259,7 +268,7 @@ esp_err_t muse_settings_init(void)
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
-    s.brightness = clampi(s.brightness, 10, 100);
+    s.brightness = clampi(s.brightness, BRIGHTNESS_MIN, 100);
     ESP_LOGI(TAG, "vol %d%s, mic %d dB, bright %d, sleep %ds, wifi %s (%s), ble %s, muse %s",
              s.volume, s.speaker_on ? "" : " (speaker off)", s.mic_gain, s.brightness, s.sleep_s, s.wifi_on ? "on" : "off",
              "network saved by Link", s.ble_on ? "on" : "off", s.token[0] ? "token set" : "no token");
@@ -342,6 +351,41 @@ int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_sleep_when_charged(void) { return s.sleep_charged; }
 muse_talk_mode_t muse_settings_talk_mode(void) { return (muse_talk_mode_t)s.talk; }
 bool muse_settings_haptics(void) { return s.haptics; }
+int muse_settings_rotation(void) { return s.rotation; }
+
+/* The turn this boot runs, back in NVS over a write that can't be shown to have landed. */
+static void rotation_put_back(void)
+{
+    nvs_set_u8(s_nvs, "rotation", s.rotation);
+    nvs_commit(s_nvs);
+}
+
+esp_err_t muse_settings_set_rotation(int quarter_turns)
+{
+    const uint8_t want = (uint8_t)(quarter_turns & 3);
+    esp_err_t err = nvs_set_u8(s_nvs, "rotation", want);
+    if (err == ESP_ERR_NVS_REMOVE_FAILED) {
+        err = ESP_OK;   /* written: only the old record stayed (as token_store) */
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err != ESP_OK) {
+        rotation_put_back();   /* undo a write that landed anyway; the read below decides */
+    }
+    uint8_t stored = 0;
+    esp_err_t read = nvs_get_u8(s_nvs, "rotation", &stored);
+    if (read == ESP_ERR_NVS_NOT_FOUND) {
+        stored = 0;   /* no key: muse_settings_init keeps upright */
+    } else if (read != ESP_OK) {
+        if (err == ESP_OK) {
+            rotation_put_back();   /* written but unconfirmed: "Not saved" mustn't turn the next boot */
+        }
+        return read;   /* the turn this boot runs stands */
+    }
+    s.rotation = stored & 3;
+    return s.rotation == want ? ESP_OK : err != ESP_OK ? err : ESP_FAIL;
+}
 
 void muse_settings_set_talk_mode(muse_talk_mode_t mode)
 {
@@ -581,9 +625,18 @@ void muse_settings_set_mic_gain(int db)
     notify(MUSE_SETTING_MIC_GAIN);
 }
 
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+void muse_settings_set_brightness_min(int pct)
+{
+    s_brightness_min = clampi(pct, 1, 100);
+}
+
+int muse_settings_brightness_min(void) { return s_brightness_min; }
+#endif
+
 void muse_settings_set_brightness(int pct)
 {
-    s.brightness = clampi(pct, 10, 100);
+    s.brightness = clampi(pct, BRIGHTNESS_MIN, 100);
     save_u8("bright", s.brightness);
     notify(MUSE_SETTING_BRIGHTNESS);
 }

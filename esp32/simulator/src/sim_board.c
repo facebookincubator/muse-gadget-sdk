@@ -120,6 +120,52 @@ static const muse_board_t s_sim_board = {
  */
 static muse_board_t s_board;
 
+/* As board_m5stack_stopwatch.c (tests/test_stopwatch_rotation.py keeps them the same). */
+static muse_button_hint_t turn_hint(muse_button_hint_t h, int q)
+{
+    if (h.align != LV_ALIGN_CENTER) {
+        return h;
+    }
+    const int16_t x = h.x, y = h.y;
+    switch (q) {
+    case 1: h.x = y;  h.y = -x; break;
+    case 2: h.x = -x; h.y = -y; break;
+    case 3: h.x = -y; h.y = x;  break;
+    default: break;
+    }
+    return h;
+}
+
+/* As the board's: yellow, blue and red where the turned watch has them. */
+static const char *const KEY_NAMES[4][3] = {
+    { "yellow top-left", "blue top-right", "red bottom-left" },
+    { "yellow top-right", "blue bottom-right", "red top-left" },
+    { "yellow bottom-right", "blue bottom-left", "red top-right" },
+    { "yellow bottom-left", "blue top-left", "red bottom-right" },
+};
+
+/* The StopWatch's Settings > Display > Rotation, as the board's set_rotation turns the rim hints and the keys' names:
+ * the picture turned back (ROTATIONS' geom) and the hints with it; yellow talks, as on the BLE builds. */
+static bool sim_set_rotation(int quarter_turns)
+{
+    static muse_button_hint_t upright[3];
+    static bool saved;
+    if (!saved) {
+        upright[0] = s_board.talk_hint;
+        upright[1] = s_board.speaker_hint;
+        upright[2] = s_board.power_hint;
+        saved = true;
+    }
+    const int geom = (4 - quarter_turns) & 3;
+    s_board.talk_hint = turn_hint(upright[0], geom);
+    s_board.speaker_hint = turn_hint(upright[1], geom);
+    s_board.power_hint = turn_hint(upright[2], geom);
+    s_board.talk_button = KEY_NAMES[quarter_turns & 3][0];
+    s_board.speaker_button = KEY_NAMES[quarter_turns & 3][1];
+    s_board.power_button = KEY_NAMES[quarter_turns & 3][2];
+    return true;
+}
+
 const muse_board_t *sim_board_get(void)
 {
     if (s_board.name) {
@@ -140,6 +186,7 @@ const muse_board_t *sim_board_get(void)
         s_board.talk_hint = (muse_button_hint_t){ LV_ALIGN_CENTER, -144, -110 };
         s_board.speaker_hint = (muse_button_hint_t){ LV_ALIGN_CENTER, 144, -110 };
         s_board.power_hint = (muse_button_hint_t){ LV_ALIGN_CENTER, -134, 134 };
+        s_board.set_rotation = sim_set_rotation;
     } else if (which && !strcmp(which, "w175")) {
         s_board.name = "Waveshare S3 1.75C Simulator";
         s_board.width = s_board.height = 466;

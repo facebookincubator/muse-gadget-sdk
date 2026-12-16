@@ -113,7 +113,7 @@ void muse_settings_set_token_observer(void (*cb)(bool stored));
 int muse_settings_volume(void);         /* 0..100 */
 bool muse_settings_speaker_on(void);    /* off: replies are shown, not played */
 int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
-int muse_settings_brightness(void);     /* 10..100 */
+int muse_settings_brightness(void);     /* muse_settings_brightness_min()..100 */
 int muse_settings_sleep_s(void);        /* 0 = never */
 #if CONFIG_MUSE_MOTION_GESTURES
 bool muse_settings_lift_wake(void);
@@ -183,8 +183,21 @@ bool muse_settings_volume_is_ram(void);
 int muse_settings_saved_speaker_volume(void);
 void muse_settings_set_mic_gain(int db);
 void muse_settings_set_brightness(int pct);
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* The lowest brightness a person can choose: what the device set (1..100, before muse_settings_init()), else 10. */
+int muse_settings_brightness_min(void);
+void muse_settings_set_brightness_min(int pct);
+#else
+/* The lowest brightness a person can choose (CONFIG_MUSE_BRIGHTNESS_FLOOR lets the device set its own). */
+static inline int muse_settings_brightness_min(void) { return 10; }
+#endif
 void muse_settings_set_sleep_s(int secs);
 void muse_settings_set_sleep_when_charged(bool always);
+/* Display > Rotation: how far the watch is turned clockwise, in quarters (0-3);
+ * the board applies it at boot (muse_board_t.set_rotation), so a change takes a restart. */
+int muse_settings_rotation(void);
+/* Not ESP_OK: the store doesn't hold it; muse_settings_rotation() reads back what it does hold. */
+esp_err_t muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
 /* The vibration motor's buzz at the talk threshold; a client's
