@@ -1405,7 +1405,8 @@ int main(int argc,char **argv) {
          * talk key held 400 ms, captured while held): 46 it says yes, and the call is hands-free: no holding to
          * talk, the press's release doesn't end it, and none of the pre-roll goes (each frame sent is the one
          * just read). 47 it says no: push-to-talk, as without it, the pre-roll first. 48 it would say yes, but the
-         * gadget is locked by the time the press is decided: not asked, push-to-talk as without it. */
+         * gadget is locked by the time the press is decided: not asked, push-to-talk as without it (no "Unlock to
+         * call" keypad either). */
         harness_handsfree = scenario != 47;
         pass_locked = scenario == 48;
         clock_us = 1000000;
@@ -1415,7 +1416,7 @@ int main(int argc,char **argv) {
         terminate_task = true; terminate_after = 80;
         int outcome = setjmp(finish);
         if (!outcome) voice_task(NULL);
-        assert(outcome == 1 && harness_handsfree_asks == (scenario != 48) && starts == 1);
+        assert(outcome == 1 && harness_handsfree_asks == (scenario != 48) && starts == 1 && !call_keypads);
         if (scenario == 46) assert(free_starts == 1 && !ptt_starts && !talk_edges && !ends && !older_frames && delivered);
         else assert(ptt_starts == 1 && !free_starts && older_frames);
         return 0;
