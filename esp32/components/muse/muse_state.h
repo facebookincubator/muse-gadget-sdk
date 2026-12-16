@@ -92,6 +92,13 @@ float muse_state_progress(void);
 #endif
 
 void muse_state_set_caption(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* The same, as a new write even of the text already shown, and returns its
+ * token (never 0): muse_state_replace_caption() takes it. */
+uint32_t muse_state_set_caption_owned(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Replaces the caption with text (translated as a caption is; "" clears it)
+ * only while the write token names is still the one shown, checked and
+ * replaced in one step under the caption's lock. Returns whether it did. */
+bool muse_state_replace_caption(uint32_t token, const char *text);
 /* Copies the caption if it changed since *version; returns true on change. */
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
 
