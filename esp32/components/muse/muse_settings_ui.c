@@ -310,6 +310,7 @@ static lv_obj_t *s_notes_sw;
 #endif
 static lv_obj_t *s_spk_mute;   /* the muted-speaker icon on the Speaker row while speaker_volume is 0 */
 static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
+static bool s_vol_live, s_gain_live;   /* a drag set it live and hasn't ended (saved or put back) */
 static lv_obj_t *s_text_val, *s_text_sl;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 static lv_obj_t *s_wake_sw;
@@ -964,6 +965,15 @@ static void drop(lv_obj_t *p)
 {
     if (p == s_sleep) {
         muse_ui_preview_brightness(-1);   /* a brightness drag the page goes from under ends its preview too */
+    }
+    if (p == s_sound && s_vol_live) {   /* ...and a volume or mic gain drag is put back */
+        muse_audio_set_volume(muse_settings_volume());
+    }
+    if (p == s_sound && s_gain_live) {
+        muse_audio_set_mic_gain(muse_audio_mic_gain());
+    }
+    if (p == s_sound) {
+        s_vol_live = s_gain_live = false;
     }
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
@@ -1910,7 +1920,7 @@ static bool drag_lost(lv_event_t *e, lv_obj_t *s, int saved)
 
 static void on_volume(lv_event_t *e)
 {
-    drag_lost(e, s_vol_sl, muse_settings_volume());
+    s_vol_live = !drag_lost(e, s_vol_sl, muse_settings_volume()) && lv_event_get_code(e) != LV_EVENT_RELEASED;
     int v = lv_slider_get_value(s_vol_sl);
     set_val(s_vol_val, "%d%%", v);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
@@ -1924,6 +1934,7 @@ static void on_volume(lv_event_t *e)
 static void on_gain(lv_event_t *e)
 {
     bool lost = drag_lost(e, s_gain_sl, muse_settings_mic_gain() / 3);
+    s_gain_live = !lost && lv_event_get_code(e) != LV_EVENT_RELEASED;
     int db = lv_slider_get_value(s_gain_sl) * 3;
     set_val(s_gain_val, "%d dB", db);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {

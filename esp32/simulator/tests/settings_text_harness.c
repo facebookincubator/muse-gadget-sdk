@@ -690,6 +690,15 @@ int main(int argc, char **argv)
         assert(live_gain == 6 && !strcmp(lv_label_get_text(s_gain_val), "6 dB"));
         lv_obj_send_event(s_gain_sl, LV_EVENT_PRESS_LOST, NULL);
         assert(lv_slider_get_value(s_gain_sl) == 10 && !strcmp(lv_label_get_text(s_gain_val), "30 dB") && live_gain == 30);
+        /* A drag the page goes away under (the passcode lock closes Settings) is put back too. */
+        lv_slider_set_value(s_vol_sl, 40, LV_ANIM_OFF);
+        lv_obj_send_event(s_vol_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_slider_set_value(s_gain_sl, 4, LV_ANIM_OFF);
+        lv_obj_send_event(s_gain_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(live_volume == 40 && live_gain == 12);
+        drop(s_sound);
+        assert(live_volume == 70 && live_gain == 30);
+        s_current = s_home;
         muse_settings_ui_open("display");
         assert(s_current == s_sleep && s_bright_sl && s_text_sl);
         lv_slider_set_value(s_bright_sl, 20, LV_ANIM_OFF);
