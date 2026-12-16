@@ -695,7 +695,7 @@ static void the_new_owners_writes_outlive_the_restart(void) {
     s_pre = NULL;
     assert(owner_data_forget("Link setup", false));
     put_u8("mg", "settings", 7);                 /* written back from the last owner's RAM */
-    owner_data_sweep_before_answer();
+    assert(owner_data_sweep_before_answer());
     assert(!find("mg", "settings"));
     owner_data_sweep_at_restart();
     put_u8("muse_clock", "offset", 9);           /* the new owner's phone, after auth_ok */
@@ -707,7 +707,7 @@ static void the_new_owners_writes_outlive_the_restart(void) {
     assert(owner_data_forget("Link setup", false));
     put_u8("mg", "settings", 7);
     s_erase_fails = true;
-    owner_data_sweep_before_answer();
+    assert(!owner_data_sweep_before_answer());   /* not all erased: no answer goes (app.c) */
     s_erase_fails = false;
     owner_data_sweep_at_restart();
     assert(s_pre && find("mg", "settings"));
