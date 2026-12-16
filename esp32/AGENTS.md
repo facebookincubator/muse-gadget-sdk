@@ -1737,7 +1737,7 @@ its constants.
   turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
   and button_down / button_up go at once when no capture control is queued;
   2 notification slots stay free while capturing (data_room; the stack's own
-  keep is 4 msys blocks). `test_ptt_ordering`: request_status bursts during talk
+  keep is 4 msys blocks after the capture's own 2, room for a credit and a reply). `test_ptt_ordering`: request_status bursts during talk
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an

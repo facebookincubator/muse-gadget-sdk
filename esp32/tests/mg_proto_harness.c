@@ -9282,7 +9282,8 @@ static int video_updates(void)
 /*
  * A UI stream's credit for a frame the decoder took while the stack had no room stays owed past the still window:
  * mg_proto_video_credit_waiting says so (mg_ble keeps ticking while it does, a still picture's stream too) and the
- * first tick with room sends it, with no new Data or touch. A tick with room clears it, owed or not.
+ * first update the stack takes carries it, with no new Data or touch; one it refuses leaves it owed. Once nothing is
+ * left uncredited, nothing is owed.
  */
 static void test_ui_credit_waits_for_room(void)
 {
@@ -9334,8 +9335,14 @@ static void test_ui_credit_waits_for_room(void)
     }
     CHECK(video_updates() == 0 && mg_proto_video_credit_waiting(&p));
 
-    /* Room again: the next tick sends it, with no new Data, and nothing is owed. */
+    /* Room again, but the stack refuses the update: still owed. */
     credit_room_ok = true;
+    notify_fails = true;
+    now += 5;
+    mg_proto_video_tick(&p);
+    notify_fails = false;
+    CHECK(video_updates() == 0 && mg_proto_video_credit_waiting(&p));
+    /* The next tick sends it, with no new Data, and nothing is owed. */
     now += 5;
     mg_proto_video_tick(&p);
     CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));

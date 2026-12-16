@@ -2613,7 +2613,10 @@ static bool op_notify(void *ctx, mg_ch_t ch, const uint8_t *data, size_t len)
  * it, and given back once everything has gone.
  */
 #define CAPQ_INTERNAL_KEEP (32 * 1024)
-/* Held audio leaves the stack this many msys blocks for control messages
+/* A notification holds this many msys blocks until the controller takes it: its data (ble_hs_mbuf_from_flat) and
+ * the ATT header ble_att_clt_tx_notify prepends. */
+#define MG_MSYS_PER_NOTIFY 2
+/* Held audio leaves the stack this many msys blocks after its own for control messages
  * (stop_mic, buffer_update, the session): audio waits in the hold buffer, not
  * in the stack's pool. */
 #define CAPQ_MSYS_KEEP 4
@@ -2673,20 +2676,20 @@ static void op_capq_free(void *ctx, void *buf)
 static bool op_data_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CAPQ_MSYS_KEEP;
+    return os_msys_num_free() >= CAPQ_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
 }
 
 /* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave the stack
- * this many msys blocks for Control replies (stop_mic, the proof's answer, request answers): each notification the
- * controller hasn't taken yet holds two (its data, and NimBLE's ATT header in ble_att_clt_tx_notify), and on a slow
- * link several can wait at once. A credit goes only with room for its own two besides. */
+ * this many msys blocks after their own for Control replies (stop_mic, the proof's answer, request answers): each
+ * notification the controller hasn't taken yet holds MG_MSYS_PER_NOTIFY, and on a slow link several can wait at once.
+ * Held audio leaves room for a credit and a reply, so credit still goes while held audio waits. */
 #define CREDIT_MSYS_KEEP 2
-#define CREDIT_MSYS_BLOCKS 2   /* one notification's */
+_Static_assert(CAPQ_MSYS_KEEP >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY, "held audio leaves a credit room");
 
 static bool op_credit_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CREDIT_MSYS_KEEP + CREDIT_MSYS_BLOCKS;
+    return os_msys_num_free() >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
 }
 
 /* Logs an end of utterance the outbox delivered since the last call, on

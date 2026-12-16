@@ -2845,7 +2845,7 @@ static void cmd_stream_audio(mg_proto_t *p, const uint8_t *a, size_t n)
 
 /* ---- video streaming ----------------------------------------------------- */
 
-static void video_send_update(mg_proto_t *p)
+static bool video_send_update(mg_proto_t *p)
 {
     uint8_t m[19] = { mg_command_stream_video, mg_stream_video_buffer_update };
     uint32_t avail = muse_vstream_available(p->cfg.vstream);
@@ -2866,7 +2866,9 @@ static void video_send_update(mg_proto_t *p)
         p->video.granted = true;
         p->video.update_shown = p->video.shown;
         p->video.update_seq = p->ctl_sent;
+        return true;
     }
+    return false;
 }
 
 static void video_send_stop(mg_proto_t *p)
@@ -3219,8 +3221,8 @@ void mg_proto_video_tick(mg_proto_t *p)
     if (!p->video.active || !p->connected) {
         return;
     }
-    p->video.credit_wait = !credit_room(p);
-    if (p->video.credit_wait) {
+    if (!credit_room(p)) {
+        p->video.credit_wait = true;
         return;
     }
     uint32_t since = now_ms(p) - p->video.update_ms;
@@ -3239,16 +3241,18 @@ void mg_proto_video_tick(mg_proto_t *p)
     bool news = avail != p->video.update_avail || got || shown;
     bool ui = p->video.content == mg_video_content_ui;
     if (!ui && since >= MG_VIDEO_KEEPALIVE_MS) {
-        video_send_update(p);   /* a camera stream: at least every 250 ms, news or not */
+        p->video.credit_wait = !video_send_update(p);   /* a camera stream: at least every 250 ms, news or not */
         return;
     }
+    /* News is owed a credit until an update carries it: one that isn't due yet, or that the stack refused. */
+    p->video.credit_wait = news;
     /* A UI stream: nothing on the link while the picture is still, only once there is news. */
     bool out = (int32_t)(p->ctl_done - p->video.update_seq) < 0 && since < 40;
     if (!news || out || since < 5) {
         return;
     }
     if (since >= MG_VIDEO_NEWS_MS || taken >= MG_VIDEO_CREDIT_STEP || got >= MG_VIDEO_CREDIT_STEP || (ui && shown)) {
-        video_send_update(p);
+        p->video.credit_wait = !video_send_update(p);
     }
 }
 

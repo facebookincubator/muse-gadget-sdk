@@ -248,31 +248,37 @@ int main(void) {
 
 
 class CreditFloorLeavesRoomForAReply(unittest.TestCase):
-    """mg_ble.c's credit floor (op_credit_room), compiled from the glue itself with the stack's free msys count
-    faked: a credit it lets go leaves room for a Control reply after it, and it lets one go whenever that holds.
-    NimBLE holds two msys blocks for each notification until the controller takes it: its data
-    (ble_hs_mbuf_from_flat) and the ATT header ble_att_clt_tx_notify prepends."""
+    """mg_ble.c's msys floors (op_data_room for held audio, op_credit_room for credits), compiled from the glue itself
+    with the stack's free msys count faked: a credit they let go leaves room for a Control reply after it, held audio
+    they let go leaves room for a credit and a reply (credit still goes while held audio waits), and a credit goes
+    whenever a reply still fits after it. NimBLE holds two msys blocks for each notification until the controller
+    takes it: its data (ble_hs_mbuf_from_flat) and the ATT header ble_att_clt_tx_notify prepends."""
 
     def test_room_for_a_reply_after_a_credit(self) -> None:
         ble = (MG / "mg_ble.c").read_text()
-        i = ble.index("static bool op_credit_room(void *ctx)\n{")
-        fn = ble[i:ble.index("\n}\n", i) + 3]
-        defs = "".join(l + "\n" for l in ble.splitlines() if l.startswith("#define CREDIT_MSYS_"))
+
+        def fn(head: str) -> str:
+            i = ble.index(head)
+            return ble[i:ble.index("\n}\n", i) + 3]
+        defs = "".join(l + "\n" for l in ble.splitlines()
+                       if l.startswith(("#define CREDIT_MSYS_", "#define CAPQ_MSYS_KEEP", "#define MG_MSYS_PER_NOTIFY")))
         drv = r"""
 #include <stdbool.h>
 #include <stdio.h>
 static int free_blocks;
 static int os_msys_num_free(void) { return free_blocks; }
 @DEFS@
-@FN@
+@DATA@
+@CREDIT@
 int main(void) {
     for (free_blocks = 0; free_blocks <= 16; free_blocks++) {
-        printf("%d:%d\n", free_blocks, op_credit_room(NULL) ? 1 : 0);
+        printf("%d:%d:%d\n", free_blocks, op_data_room(NULL) ? 1 : 0, op_credit_room(NULL) ? 1 : 0);
     }
     return 0;
 }
 """
-        src = drv.replace("@DEFS@", defs).replace("@FN@", fn)
+        src = (drv.replace("@DEFS@", defs).replace("@DATA@", fn("static bool op_data_room(void *ctx)\n{"))
+               .replace("@CREDIT@", fn("static bool op_credit_room(void *ctx)\n{")))
         with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
             Path(t, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))
@@ -282,10 +288,16 @@ int main(void) {
             r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         per_notification = 2
-        for line in r.stdout.split():
-            free, room = (int(x) for x in line.split(":"))
+        credit_at = {}
+        rows = [tuple(int(x) for x in line.split(":")) for line in r.stdout.split()]
+        for free, _, credit in rows:
+            credit_at[free] = bool(credit)
+        for free, data, credit in rows:
             fits = free - per_notification >= per_notification   # the credit, then a Control reply
-            self.assertEqual(bool(room), fits, f"{free} msys blocks free: credit {'sent' if room else 'held'}")
+            self.assertEqual(bool(credit), fits, f"{free} msys blocks free: credit {'sent' if credit else 'held'}")
+            if data:   # held audio's notification, then a credit must still go
+                self.assertTrue(credit_at.get(free - per_notification, False),
+                                f"{free} msys blocks free: held audio sent, leaving no room for a credit")
 
 
 class OfflineClipsAfterAForget(unittest.TestCase):

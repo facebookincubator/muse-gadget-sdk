@@ -375,8 +375,9 @@ gestures were sent once, lost if the stack was full. Now:
   and the worker's 5 ms rounds (5 ms while anything is held, and the link
   counts as busy with push-to-talk capture until it's empty), whole frames,
   as many as fit a notification. Held audio leaves the stack 4 msys blocks
-  (`CAPQ_MSYS_KEEP`), and credits 2 after their own two (`CREDIT_MSYS_KEEP`;
-  a notification holds its data and NimBLE's ATT header), so a control
+  after its own (`CAPQ_MSYS_KEEP`), room for a credit and a Control reply, and
+  credits 2 after theirs (`CREDIT_MSYS_KEEP`; a notification holds 2,
+  `MG_MSYS_PER_NOTIFY`: its data and NimBLE's ATT header), so a control
   message finds one. Nothing in it
   blocks the voice task.
 - Control messages wait in place between the audio and are never dropped,
@@ -1144,7 +1145,8 @@ the frame format, decoding and drawing are the Wi-Fi path's;
   no per-connection-event limit), none that would leave the stack fewer than
   2 msys blocks (`CREDIT_MSYS_KEEP`), at least every 250 ms for camera
   video, nothing while a UI stream is still (one whose credit found no room
-  keeps the worker's 5 ms rounds until it goes, `mg_proto_video_credit_waiting`);
+  keeps the worker's 5 ms rounds until an update carries it, a refused one too,
+  `mg_proto_video_credit_waiting`);
   request_buffer_update is answered at once. `test_mg_ble`: a client keeping
   3 KB in flight until the decoder takes it, a 15 ms link, 0-30 ms of jitter,
   25 fps at 300 kb/s for 60 s, keeps the rate with no stall over 40 ms (the
