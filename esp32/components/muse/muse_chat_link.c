@@ -78,6 +78,8 @@ typedef struct {
 typedef struct {
     char type[16];
     bool ready;         /* display_text_ready */
+    bool emptied;       /* an empty display_text: its public view emptied on purpose */
+    bool persisted;     /* the message's row (upserted by id), not a live done event standing in for one */
     uint64_t seq;
     char event[24];
     char msg[80];
@@ -102,7 +104,38 @@ static QueueHandle_t s_events;
  * completed messages until the voice task drains them, including before ACK. */
 static row_t s_row, s_delta, s_pending[2];
 static unsigned s_pending_count;
-static uint64_t s_last_seq;
+/* Receive side, under s_rx_lock: the latest messages whose finals went to the voice task (it shows the last two of
+ * them, for an emptied row after), and the latest emptied on purpose and not given text since (their pieces don't
+ * count). */
+#define LINK_IDS 8
+static char s_queued[LINK_IDS][80], s_gone[LINK_IDS][80];
+/* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
+static char s_retract[LINK_IDS][80];
+static unsigned s_retract_count;
+
+static bool id_in(char (*ids)[80], const char *id)
+{
+    for (unsigned i = 0; i < LINK_IDS; i++) {
+        if (!strcmp(ids[i], id)) return true;
+    }
+    return false;
+}
+
+/* The newest of ids, the oldest dropped; already there, it stays where it is. */
+static void id_add(char (*ids)[80], const char *id)
+{
+    if (id_in(ids, id)) return;
+    memmove(ids[0], ids[1], sizeof(ids[0]) * (LINK_IDS - 1));
+    strlcpy(ids[LINK_IDS - 1], id, sizeof(ids[0]));
+}
+
+static void id_remove(char (*ids)[80], const char *id)
+{
+    for (unsigned i = 0; i < LINK_IDS; i++) {
+        if (!strcmp(ids[i], id)) ids[i][0] = '\0';
+    }
+}
+static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
 static bool s_early_evicted, s_skipped_big;
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
@@ -114,6 +147,7 @@ static struct {
     size_t stage_len;
     char *chunk;
     char note_id[80], parent_id[80], seen[2][80];
+    size_t seen_from[2], seen_to[2];    /* each seen message's span in text, with the separator before it */
     unsigned seen_count;
     int64_t t_end, t_reply, t_show;
     bool heard, replied;
@@ -323,6 +357,7 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
             unsigned rank = !strcmp(key, "display_text") ? 3 : !strcmp(key, "content") ? 2 : 1;
             ok = string && rank >= text_rank ? read_field(s, r->text, sizeof(r->text)) : skip_value(s);
             if (string && rank > text_rank) text_rank = rank;
+            if (ok && string && rank == 3) r->emptied = !r->text[0];
         } else {
             ok = skip_value(s);
         }
@@ -376,8 +411,10 @@ static void text_append(char *out, size_t cap, const char *text)
 /* Called with the receive lock held; never waits on the voice task. */
 static void subscription_event(void)
 {
-    if (s_row.seq && s_row.seq <= s_last_seq) return;
-    if (s_row.seq) s_last_seq = s_row.seq;
+    uint64_t *last = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "message.user") ? &s_last_row_seq
+                                                                                                     : &s_last_seq;
+    if (s_row.seq && s_row.seq <= *last) return;
+    if (s_row.seq) *last = s_row.seq;
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
@@ -385,28 +422,69 @@ static void subscription_event(void)
     bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (!related(&s_row)) return;
+    if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
-        if (append) {
+        if (append && !s_delta.emptied) {   /* not after its row emptied it */
             text_append(s_delta.text, sizeof(s_delta.text), s_row.text);
         }
         return;
     }
     if (!done && !s_row.ready) return;
+    if (s_row.emptied && !user) {
+        id_add(s_gone, s_row.msg);
+    } else if (full && s_row.text[0]) {
+        id_remove(s_gone, s_row.msg);   /* given text again */
+    }
+    if (done && id_in(s_gone, s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
+    /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
+    s_row.persisted = full && s_row.text[0];
     if (!strcmp(s_row.msg, s_delta.msg)) {
-        if (!s_row.text[0]) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
+        /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
+        if (s_row.emptied) {
+            s_delta.text[0] = '\0';
+            s_delta.emptied = true;
+        }
+        if (!s_row.text[0] && !id_in(s_gone, s_row.msg)) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
         if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
     }
-    if (!related(&s_row) || !s_row.text[0]) return;
+    if (!related(&s_row)) return;
+    if (!s_row.text[0]) {
+        /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
+         * still waiting, and the voice task takes back whatever it showed of it. */
+        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
+        for (unsigned i = 0; i < s_pending_count; i++) {
+            if (!strcmp(s_pending[i].msg, s_row.msg)) {
+                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+                s_pending_count--;
+                break;
+            }
+        }
+        for (unsigned i = 0; i < s_retract_count; i++) {
+            if (!strcmp(s_retract[i], s_row.msg)) return;
+        }
+        if (s_retract_count == LINK_IDS) {
+            memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
+            s_retract_count--;
+        }
+        strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        return;
+    } else if (!user) {
+        id_add(s_queued, s_row.msg);
+    }
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
-    /* Coalesce the done event and persisted full message, including before ACK. */
+    /* Coalesce the done event and persisted full message, including before ACK: a live done never replaces the
+     * message's row. */
     for (unsigned i = 0; i < s_pending_count; i++) {
-        if (!strcmp(s_pending[i].msg, s_row.msg)) { s_pending[i] = s_row; return; }
+        if (!strcmp(s_pending[i].msg, s_row.msg)) {
+            if (s_row.persisted || !s_pending[i].persisted) s_pending[i] = s_row;
+            return;
+        }
     }
     /* Keep the two newest finals if the voice task has not drained the queue.
      * Before ACK they are provisional: unrelated traffic must not fail a turn
@@ -477,11 +555,14 @@ static void rx_clear(rx_t *rx)
         rx->body = NULL;
         s_skipped_big = false;
         s_pending_count = 0;
-        s_last_seq = 0;
+        s_last_seq = s_last_row_seq = 0;
         s_early_evicted = false;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
+        memset(s_queued, 0, sizeof(s_queued));
+        memset(s_gone, 0, sizeof(s_gone));
+        s_retract_count = 0;
     }
 }
 
@@ -631,6 +712,33 @@ static void on_ack(void)
     emit(MUSE_HATCH_EV_SENT, NULL);
 }
 
+/* A shown message emptied on purpose by its row: its text leaves the reply (and the review copy), and the caption
+ * shows what's left, or nothing. Only the last two messages shown are known apart. */
+static void retract(const char *msg)
+{
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    muse_review_drop(msg);
+#endif
+    for (unsigned k = 0; k < s_turn.seen_count; k++) {
+        if (strcmp(msg, s_turn.seen[k])) continue;
+        size_t len = strlen(s_turn.text), from = s_turn.seen_from[k], to = s_turn.seen_to[k];
+        if (from > to || to > len) return;
+        if (!from && to < len && s_turn.text[to] == ' ') to++;   /* first: the next one's separator goes instead */
+        memmove(s_turn.text + from, s_turn.text + to, len - to + 1);
+        for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
+            s_turn.seen_from[j - 1] = s_turn.seen_from[j] - (to - from);
+            s_turn.seen_to[j - 1] = s_turn.seen_to[j] - (to - from);
+            if (!from && j == k + 1) s_turn.seen_from[j - 1] = 0;
+            memcpy(s_turn.seen[j - 1], s_turn.seen[j], sizeof(s_turn.seen[0]));
+        }
+        s_turn.seen_count--;
+        ESP_LOGI(TAG, "reply %s emptied by its row: %u chars taken back", msg, (unsigned)(to - from));
+        s_turn.shown[0] = '\0';
+        if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
+        return;
+    }
+}
+
 /* Handles a completed subscription row on the voice task. */
 static void on_row(row_t *r)
 {
@@ -660,19 +768,34 @@ static void on_row(row_t *r)
     if (!r->ready) {
         return;
     }
+    if (r->emptied && !r->text[0]) {
+        retract(r->msg);
+        return;
+    }
     for (unsigned i = 0; i < s_turn.seen_count; i++) {
-        if (!strcmp(r->msg, s_turn.seen[i])) return;
+        if (strcmp(r->msg, s_turn.seen[i])) continue;
+        size_t from = s_turn.seen_from[i] + (s_turn.seen_from[i] ? 1 : 0), to = s_turn.seen_to[i];
+        if (!r->text[0] || !r->persisted ||
+            (from <= to && to - from == strlen(r->text) && !strncmp(s_turn.text + from, r->text, to - from))) {
+            return;   /* the same text again, or a live done's stand-in after what was shown */
+        }
+        retract(r->msg);   /* other text for it (rows are upserted by id): in place of what was shown */
+        break;
     }
     if (r->text[0]) {
         if (s_turn.seen_count == 2) {
             memcpy(s_turn.seen[0], s_turn.seen[1], sizeof(s_turn.seen[0]));
+            s_turn.seen_from[0] = s_turn.seen_from[1];
+            s_turn.seen_to[0] = s_turn.seen_to[1];
             s_turn.seen_count = 1;
         }
-        strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
+        s_turn.seen_from[s_turn.seen_count] = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
+        s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
+        strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-        muse_review_store(s_turn.review, r->text);
+        muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
         if (!s_turn.replied) {
@@ -707,6 +830,7 @@ static size_t read_at(int64_t now)
 static bool scroll(int64_t now)
 {
     size_t len = strlen(s_turn.text);
+    if (!len) return true;   /* its only reply emptied */
     size_t at = read_at(now);
     char line[EV_TEXT];
     if (muse_hatch_caption_at(s_turn.text, at < len ? at : len - 1, line, sizeof(line))
@@ -726,7 +850,6 @@ static void pump(void)
     }
     if (s_turn.phase == T_IDLE) return;
     /* Preserve early events until the POST ACK supplies the note IDs. */
-    static row_t pending; /* voice task only; avoid a large stack frame */
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     int status = s_rx[RX_SUB].status;
     bool closed = s_rx[RX_SUB].done;
@@ -738,16 +861,20 @@ static void pump(void)
         return;
     }
     if (s_turn.phase == T_REPLY) {
+        /* Take-backs and finals taken together, take-backs first: a final for the same message after one is its
+         * text again (an emptied row drops a waiting final of its message, so the one left came after it). */
+        static char retract_ids[LINK_IDS][80];   /* voice task only */
+        static row_t finals[2];   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            bool have = s_pending_count > 0;
-            if (have) {
-                pending = s_pending[0];
-                if (--s_pending_count) s_pending[0] = s_pending[1];
-            }
+            unsigned retracts = s_retract_count, count = s_pending_count;
+            memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
+            memcpy(finals, s_pending, sizeof(finals[0]) * count);
+            s_retract_count = s_pending_count = 0;
             xSemaphoreGive(s_rx_lock);
-            if (!have) break;
-            on_row(&pending);
+            if (!retracts && !count) break;
+            for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
+            for (unsigned i = 0; i < count; i++) on_row(&finals[i]);
         }
         if (closed && !s_turn.replied) {
             subscription_error(status);
@@ -924,6 +1051,10 @@ bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
     (void)played;   /* no speech: the reply's page follows the reading pace */
     size_t len = strlen(s_turn.text);
+    if (s_turn.phase == T_REPLY && s_turn.replied && !len && cap) {
+        out[0] = '\0';   /* what it showed was taken back: nothing, should the emptied event not get through */
+        return true;
+    }
     if (s_turn.phase != T_REPLY || !s_turn.replied || !len) {
         return false;
     }

@@ -1042,7 +1042,19 @@ request. With no turn running, that row is held until the voice task is idle
 screen. Reply text may be in `display_text`, `content`, or canonical
 `transcript.messages[].content[]` text blocks; from a transcript, only the
 message's own assistant text is used, without commentary. This applies to
-replies during a turn and late replies.
+replies during a turn and late replies. An empty `display_text` or transcript
+(the message's own entry with no reply text, or `""`) is Muse emptying the
+message's public view on purpose (it reads unmarked commentary back with an
+empty `display_text`): its text goes from the caption, the speech not yet
+started, the console reader (a `final` after its `message_done` replaces the
+message), a picker's question and the review page, also when a later row of
+the message says so, and no other field stands in for it. A held late reply
+it empties never plays; replies to an emptied message are still the
+request's. Rows are upserted by message id: a later row giving it text again
+finishes it with that text (a live done event after the row doesn't). A row
+with `display_text_ready: false` says nothing yet. Only an absent `display_text` falls through: to the transcript,
+then `content`. The Home Link chat (`muse_chat_link.c`) follows the same rule
+for `display_text`, taking back either of the last two replies it showed.
 Messages the turn already played aren't announced again, and rows that
 arrive together play in one turn. The request is forgotten once its reply
 plays, 10 s after Muse stops saying it's working, or 30 minutes after it was
