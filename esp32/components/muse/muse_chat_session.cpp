@@ -3601,9 +3601,13 @@ static void dictate_begin(uint32_t gen)
 }
 
 /* What carries a listening turn's mic audio: a voice note, or the dictation stream, which a dictation into a field
- * always uses. */
+ * always uses. None once a cancel or another turn's start has been asked for (s_gen moved on): the mic's buffer then
+ * holds the next turn's audio, which never goes to this turn's request. */
 static bool listen_pump(void)
 {
+    if (s_turn.gen != s_gen.load()) {
+        return true;
+    }
     return VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
 }
 #endif

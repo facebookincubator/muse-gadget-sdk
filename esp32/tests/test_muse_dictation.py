@@ -244,9 +244,14 @@ int main(int argc, char **argv) {
         assert(opened == 1 && !strcmp(opened_path, "/api/voice/dictation?sample_rate_hz=24000"));
         assert(s_turn.dictate && s_turn.phase == P_LISTEN && s_turn.dict_id == 7 && s_turn.gen == 5);
         transcript_is("", false);
+        s_gen.store(5);
         assert(listen_pump() && pumps == 1 && notes == 0);
         s_turn.dictate = false;
         assert(listen_pump() && (VOICE_NOTE ? notes == 1 && pumps == 1 : pumps == 2));
+        s_turn.dictate = true;
+        s_gen.store(6);   /* a cancel, or the next turn's start, asked for: the mic's audio is the next turn's */
+        int before = pumps + notes;
+        assert(listen_pump() && pumps + notes == before);
         started_ok = false;   /* a turn that can't start opens nothing */
         dictate_begin(6);
         assert(opened == 1 && !disconnects);
