@@ -136,6 +136,9 @@ class PressTransport(unittest.TestCase):
         self.run_case("release_control_off", "release with Control off: its up waits without the worker's rounds and "
                       "goes once Control is back")
 
+    def test_a_heard_release_goes_without_the_proof(self) -> None:
+        self.run_case("release_unproven", "release unproven: a heard gesture-only press's up goes without the proof")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

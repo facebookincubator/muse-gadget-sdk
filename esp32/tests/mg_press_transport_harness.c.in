@@ -520,8 +520,7 @@ static void four_levels(void)
 {
     static mg_proto_t p;
     /* The first press's button_down and label go, then the stack refuses everything: its close and three more whole
-     * presses wait, the last close in the slots kept for it, so four stop_mics wait at once. Each keeps its own
-     * capture level, the last one sent included. */
+     * presses wait, so four stop_mics wait at once. Each keeps its own capture level, the last one sent included. */
     init(&p);
     g_p = &p;
     for (int i = 1; i <= 4; i++) {
@@ -532,7 +531,7 @@ static void four_levels(void)
         mg_proto_capture_level(&p, &lv);
         mg_proto_live_end(&p, true);
     }
-    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS && p.capq.ctl_lost == 0);
+    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS - 1 && p.capq.ctl_lost == 0);   /* the first up waits among the replies */
     blocked = false;
     drain(&p);
     assert(!strcmp(heard_from(0), "DLUSDLUSDLUSDLUS") && p.capq.end_level.rms_db == -40.0f);
@@ -616,13 +615,35 @@ static void release_control_off(void)
     g_p = &p;
     assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
     mg_proto_subscribe(&p, MG_CH_CONTROL, false);
-    assert(mg_proto_gesture(&p, mg_gesture_button_up) && p.capq.nctl == 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && !p.capq.nctl && (p.owe_up || p.ends_owed));
     assert(!mg_proto_capture_pump(&p));
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
     mg_proto_capture_pump(&p);
     assert(!strcmp(heard_from(0), "DU") && !p.capq.nctl);
     stop(&p);
     puts("PASS release with Control off: its up waits without the worker's rounds and goes once Control is back");
+}
+
+static void release_unproven(void)
+{
+    static mg_proto_t p;
+    /* On a subscribed link whose proof hasn't matched, with push-to-talk off, a press goes elsewhere (no capture here):
+     * its button_down goes at once (gestures don't wait for the proof). The client drops Control, the user releases
+     * and Control comes back: the up goes, though the proof still hasn't matched, and a later press's button_down after
+     * it. */
+    init(&p);
+    g_p = &p;
+    p.proof.state = MG_PROOF_IDLE;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    drain(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));
+    assert(!strcmp(heard_from(0), "DUD") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS release unproven: a heard gesture-only press's up goes without the proof");
 }
 
 static void proof_answer(void)
@@ -776,6 +797,7 @@ int main(int argc, char **argv)
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
         { "release_control_off", release_control_off },
+        { "release_unproven", release_unproven },
         { "held_take_challenge_during", held_take_challenge_during },
         { "held_take_after_match", held_take_after_match },
         { "held_take_no_foreign_deadline", held_take_no_foreign_deadline },

@@ -5605,7 +5605,17 @@ bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
          * setup, a given-up close, a capture that never began; or a new link never heard it) sends nothing. An open
          * press's release goes whatever else changed since (a subscription gone on a kept link), in order like any
          * gesture, so the client gets exactly one up for each down it gets. */
-        return p->connected && !p->cfg.recovery_mode && press_open(p) && gesture_out(p, gesture);
+        if (!p->connected || p->cfg.recovery_mode || !press_open(p)) {
+            return false;
+        }
+        if (!p->capq.nctl) {
+            /* Nothing of a capture waits to govern its order, and the client holds its button_down: its up goes as
+             * the ends the device sends itself do (at once, else among the replies), never held in the capture's
+             * outbox behind a proof or a subscription that a gesture-only press doesn't wait for. */
+            send_end(p, true);
+            return true;
+        }
+        return gesture_out(p, gesture);
     }
     if (!can_capture(p) || p->cfg.recovery_mode) {
         return false;
