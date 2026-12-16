@@ -24,6 +24,8 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "muse_wakeword.h"
 #include "muse_wakeword_glue.h"
 #include "sdkconfig.h"
@@ -60,7 +62,11 @@ static atomic_uint s_wakes;
 // takes the value when it starts (wake_word_arm), and its wake's note goes on
 // only while it's unchanged, so off and on again still drops that note.
 static atomic_uint s_disables;
-static uint32_t s_arm_gen;   // voice task only
+// One change of the setting at a time (made by wake_word_init).
+static SemaphoreHandle_t s_set_lock;
+static StaticSemaphore_t s_set_lock_buf;
+
+static atomic_uint s_arm_gen;   // set by the voice task; Muse's session reads it (muse_hatch_turn_guard)
 
 static ww_sensitivity_t sensitivity(void) {
 #if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW
@@ -73,6 +79,7 @@ static ww_sensitivity_t sensitivity(void) {
 }
 
 bool wake_word_init(void) {
+    if (!s_set_lock) s_set_lock = xSemaphoreCreateMutexStatic(&s_set_lock_buf);
     atomic_store(&s_enabled, muse_settings_wakeword_on());
     atomic_store(&s_loaded, true);
     int16_t *storage = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
@@ -131,11 +138,11 @@ bool wake_word_enabled(void) {
 }
 
 void wake_word_arm(void) {
-    s_arm_gen = atomic_load(&s_disables);
+    atomic_store(&s_arm_gen, atomic_load(&s_disables));
 }
 
 bool wake_word_turn_wanted(void) {
-    return atomic_load(&s_enabled) && atomic_load(&s_disables) == s_arm_gen;
+    return atomic_load(&s_enabled) && atomic_load(&s_disables) == atomic_load(&s_arm_gen);
 }
 
 void wake_word_listening(bool on) {
@@ -209,7 +216,7 @@ void muse_settings_set_wakeword_on(bool on) {
 // saved or not; on only once it's saved, and only with a working detector
 // (as on the full UI: an "on" saved without one would start listening at a
 // later boot nobody asked for).
-static bool set_enabled(bool on) {
+static bool set_enabled_locked(bool on) {
     if (on && !atomic_load(&s_ready)) return true;   // refused, not failed: the status says off
     bool stored = true;
     if (on) {
@@ -225,6 +232,15 @@ static bool set_enabled(bool on) {
         led_status_show_wake_word(on);
     }
     return stored;
+}
+
+// One change at a time (the USB console, Muse's wakeword.disable, an owner
+// reset): what's saved and what's live never end up apart.
+static bool set_enabled(bool on) {
+    if (s_set_lock) xSemaphoreTake(s_set_lock, portMAX_DELAY);
+    bool ok = set_enabled_locked(on);
+    if (s_set_lock) xSemaphoreGive(s_set_lock);
+    return ok;
 }
 
 void muse_wakeword_set_enabled(bool on) {

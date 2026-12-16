@@ -1041,8 +1041,11 @@ int main(int argc,char **argv) {
         assert(notes==1 && turn_guard && turn_guard());
         turn_wanted=false;
         assert(!turn_guard());
-        s_press_synthetic=false;   /* a finger took it over */
-        assert(turn_guard());
+        /* A finger takes it over (got_event's takeover). */
+        muse_input_event_t up={.type=MUSE_PTT_DOWN,.synthetic=false,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&up,0);
+        (void)got_event(MUSE_PTT_UP);
+        assert(!s_press_synthetic && turn_guard());
         free(s_pre); return 0;
     }
     if(scenario==203) {

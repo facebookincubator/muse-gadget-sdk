@@ -105,7 +105,11 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD", full)
         self.assertIn('#define MUSE_SETTINGS_NS "muse"', read("components", "muse", "muse_owner_keys.h"))
         # On takes effect once saved, off at once (with the saving after it).
-        setter = c_function(glue, "static bool set_enabled(bool on)")
+        # One change at a time, so what's saved and what's live never end up apart.
+        locked = c_function(glue, "static bool set_enabled(bool on)")
+        self.assertLess(locked.index("xSemaphoreTake(s_set_lock"), locked.index("set_enabled_locked(on)"))
+        self.assertLess(locked.index("set_enabled_locked(on)"), locked.index("xSemaphoreGive(s_set_lock)"))
+        setter = c_function(glue, "static bool set_enabled_locked(bool on)")
         self.assertIn("if (on && !atomic_load(&s_ready)) return true;", setter)
         self.assertLess(setter.index("store_wakeword(true)"), setter.index("atomic_exchange(&s_enabled, on)"))
         self.assertLess(setter.index("atomic_exchange(&s_enabled, on)"), setter.index("store_wakeword(false)"))

@@ -23,6 +23,14 @@
 #include "frontend.h"
 #include "frontend_util.h"
 
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+/* Its allocations come to a few KB: with this much free, in a block this
+ * big, its small unchecked one can't fail. */
+#define WW_FRONTEND_HEAP_MIN (32 * 1024)
+#define WW_FRONTEND_BLOCK_MIN (8 * 1024)
+#endif
+
 struct ww_frontend {
     struct FrontendState state;
 };
@@ -47,6 +55,15 @@ ww_frontend_t *ww_frontend_create(void)
     config.log_scale.enable_log = 1;
     config.log_scale.scale_shift = 6;
 
+#ifdef ESP_PLATFORM
+    /* FrontendPopulateState() doesn't check one of its allocations (the
+     * filterbank's work buffer) and would write through NULL if that one
+     * alone failed: it starts only with ample room for all of them. */
+    if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < WW_FRONTEND_HEAP_MIN
+        || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < WW_FRONTEND_BLOCK_MIN) {
+        return NULL;
+    }
+#endif
     ww_frontend_t *frontend = calloc(1, sizeof(*frontend));
     if (frontend == NULL) {
         return NULL;

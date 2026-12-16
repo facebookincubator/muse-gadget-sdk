@@ -618,8 +618,10 @@ $("save-log").addEventListener("click", () => {
 // Device settings: reads ">status" and changes the settings
 // device-settings.js allows that the gadget reports, each confirmed by the
 // gadget and read back.
-const SETTING_KEYS = Object.keys(SETTINGS);
 const field = (key) => $(`set-${key}`);
+// The settings this page has a control for: an older index.html (cached) has
+// no Wake word row.
+const SETTING_KEYS = Object.keys(SETTINGS).filter((key) => field(key));
 let settings = null;   // the open DeviceSettingsSession
 let confirmed = null;  // the gadget's last status
 let settingsBusy = false;
@@ -697,7 +699,7 @@ const showSettings = (status) => {
       // out of the form's checks.
       const shown = reported(key);
       field(key).disabled = !shown;
-      $(`control-${key}`).hidden = $(`label-${key}`).hidden = !shown;
+      for (const el of [$(`control-${key}`), $(`label-${key}`)]) if (el) el.hidden = !shown;   // an older page has neither
       if (!shown) continue;
       if (SETTINGS[key].boolean) field(key).checked = settingValue(status, key);
       else field(key).value = settingValue(status, key);

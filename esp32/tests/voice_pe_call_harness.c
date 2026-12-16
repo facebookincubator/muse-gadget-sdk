@@ -78,6 +78,14 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait)
     return pdTRUE;
 }
 
+BaseType_t xQueuePeek(QueueHandle_t q, void *item, TickType_t wait)
+{
+    (void)wait;
+    if (!q->n) return pdFALSE;
+    memcpy(item, &q->items[0], sizeof(int));
+    return pdTRUE;
+}
+
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, unsigned prio, TaskHandle_t *out)
 {
     (void)fn; (void)name; (void)stack; (void)arg; (void)prio; (void)out;
@@ -208,7 +216,8 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 }
 size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms) { (void)pcm; (void)frames; (void)wait_ms; return 0; }
 
-bool muse_voice_call_ready(void) { return true; }
+static bool s_calls_off;   /* a board where a tap starts no call (case 30) */
+bool muse_voice_call_ready(void) { return !s_calls_off; }
 static int s_call_starts;
 void muse_voice_call_start(void) { s_call_starts++; }
 void muse_voice_call_end(void) { s_end_calls++; }
@@ -459,16 +468,21 @@ static int wake_case(int which)
         return 0;
     }
     if (which == 29) {
-        /* The talk button pressed while the wake waits for speech: the note starts then and is held until its
-         * release, not dropped as "no speech" with the press left over as a tap. */
+        /* The talk button pressed while the wake waits for speech: the wake gives way and sends nothing; the
+         * press, left queued, is a turn of its own, here a held note with none of the wake's audio. */
         s_on_read = button_on_read;
         s_quiet_from = 4;   /* nothing said after "Hey Muse" */
         s_press_at = 5;
         s_lift_at = s_press_at + 40;
         hands_free_turn();
-        assert(s_turn_ends == 1 && !s_turn_cancels && !s_call_starts);
+        assert(!s_turn_ends && !s_note_frames);
+        assert(wake_word_wait() == WAKE_WAIT_PRESS);
+        s_wake_triggered = false;
+        while (run_turn()) {
+        }
+        assert(s_turn_ends == 1 && !s_note_frames && !s_call_starts);
         assert(s_reads >= s_lift_at && s_reads <= s_lift_at + 14);
-        printf("ok a press in the wait holds the note: %d chunks\n", s_turn_audio);
+        printf("ok a press in the wait is its own turn: %d chunks\n", s_turn_audio);
         return 0;
     }
     if (which == 28) {
@@ -483,17 +497,23 @@ static int wake_case(int which)
         return 0;
     }
     if (which == 30) {
-        /* A tap (100 ms) while the wake waits for speech, after a wake with 400 ms of pre-roll: that doesn't
-         * count toward the hold, so the tap is too short to be a note, and a wake's turn never starts a call. */
+        /* A tap (100 ms) while the wake waits for speech, after a wake with 400 ms of pre-roll: nothing of the
+         * wake's audio goes, and the tap is a tap (here, with no calls, too short), never a note. */
         s_on_read = button_on_read;
+        s_calls_off = true;
         s_wake_chunk = 20;
         s_quiet_from = 1;
         s_press_at = 22;
         s_lift_at = s_press_at + 5;
         hands_free_turn();
-        assert(!s_turn_ends && s_turn_cancels == 1 && !s_call_starts);
+        assert(!s_turn_ends && !s_note_frames);
+        assert(wake_word_wait() == WAKE_WAIT_PRESS);
+        s_wake_triggered = false;
+        while (run_turn()) {
+        }
+        assert(!s_turn_ends && !s_note_frames && !s_call_starts);
         assert(strstr(s_log, "press too short"));
-        printf("ok a tap in the wait sends nothing\n");
+        printf("ok a tap in the wait sends no audio\n");
         return 0;
     }
     if (which == 24) {

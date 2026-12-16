@@ -720,9 +720,9 @@ class VoicePeCallLoop(unittest.TestCase):
         self.run_case(22, self.wake_binary)
         self.run_case(28, self.wake_binary)   # after its end was queued: the note's guard says no
 
-    def test_a_press_while_the_wake_waits_for_speech_holds_the_note(self):
+    def test_a_press_while_the_wake_waits_for_speech_is_a_turn_of_its_own(self):
         self.run_case(29, self.wake_binary)
-        self.run_case(30, self.wake_binary)   # a tap there is still a tap: nothing sent
+        self.run_case(30, self.wake_binary)   # a tap there is still a tap: none of the wake's audio
 
     def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
         self.run_case(23, self.wake_binary)

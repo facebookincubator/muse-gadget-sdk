@@ -111,9 +111,6 @@ static atomic_bool s_vol_ram;
 // it. It travels here rather than as a parameter so run_turn() keeps its
 // no-argument signature (the host harness calls run_turn()).
 static bool s_wake_triggered;
-// The talk button went down while a hands-free turn waited for speech
-// (wake_speech_follows): the note is held until its release.
-static bool s_wake_held;
 
 static int load_volume(void) {
     char buf[8];
@@ -187,16 +184,13 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
     int64_t silent_since = 0;   // when the current quiet stretch started
     bool button = false;        // the talk button went down during a hands-free note
     if (wake_triggered) {
-        button = s_wake_held;
         // The speech that followed the wake, from up to 1 s before it; nothing
         // if listening was turned off since (wifi_turn drops the note).
         const int16_t *pre;
         size_t n = wake_word_take_preroll(&pre);
         size_t sent = wake_word_turn_wanted() ? muse_hatch_turn_audio_wait(pre, n, 500) : 0;
         samples += sent;
-        // Held by the button (pressed in the wait): the hold is the press's
-        // own, so a tap is still a tap.
-        if (!button) *held += sent;
+        *held += sent;
         // The hands-free limit is for the speech after that, within the note's.
         size_t speech = (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000;
         limit = samples + speech < CAPTURE_MAX ? samples + speech : CAPTURE_MAX;
@@ -578,17 +572,13 @@ static bool wake_speech_follows(void) {
     // The mic is still on from the listen that heard the wake.
     static int16_t chunk[CAPTURE_CHUNK];
     bool speech = false;
-    s_wake_held = false;
     int64_t until = esp_timer_get_time() + CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS * 1000LL;
     while (esp_timer_get_time() < until) {
-        // The talk button pressed meanwhile: the note starts now, and its
-        // release ends it (record()), as a held turn's does.
+        // The talk button pressed meanwhile: the wake gives way, and the
+        // press, left queued, is a turn of its own (a hold's note, a tap's
+        // call), with nothing of the wake's audio.
         voice_evt_t evt;
-        if (xQueueReceive(s_events, &evt, 0) == pdTRUE && evt == EVT_PRESS) {
-            s_wake_held = true;
-            speech = true;
-            break;
-        }
+        if (xQueuePeek(s_events, &evt, 0) == pdTRUE && evt == EVT_PRESS) break;
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
         if (!got || voice_board_muted() || !wake_word_turn_wanted()) break;

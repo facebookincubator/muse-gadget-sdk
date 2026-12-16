@@ -358,11 +358,18 @@ static inline bool hands_free_off(void)
 #endif
 }
 
-/* Muse's session asks it before each part of a hands-free note (go_live). */
+/* The hands-free note going up (go_live), for Muse's session, which asks
+ * wake_note_wanted() before each part on its own task: whether it's still the
+ * wake's (a finger hasn't taken it over), and its press's disable generation. */
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+static atomic_bool s_guard_wake_owned;
+static atomic_uint s_guard_disables;
+
 static bool wake_note_wanted(void)
 {
-    return !hands_free_off();
+    return !atomic_load(&s_guard_wake_owned) || muse_wakeword_turn_wanted(atomic_load(&s_guard_disables));
 }
+#endif
 static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
@@ -616,6 +623,7 @@ static bool got_event(muse_ptt_t type)
              * the button's, ended by the finger's release, and a synthetic
              * release (endpointing that raced the press) no longer counts. */
             s_press_synthetic = false;
+            atomic_store(&s_guard_wake_owned, false);   /* its upload no longer asks about listening */
         }
         if (ev.type == type && edge_counts(&ev, type)) {
 #else
@@ -874,7 +882,13 @@ static void go_live(void)
     /* A hands-free note goes up only while listening is on (or a finger has
      * taken it over): turned off, the session sends no more of it, even once
      * its end is queued. */
-    if (s_press_synthetic) muse_hatch_turn_guard(wake_note_wanted);
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    if (s_press_synthetic) {
+        atomic_store(&s_guard_disables, s_press_disables);
+        atomic_store(&s_guard_wake_owned, true);
+        muse_hatch_turn_guard(wake_note_wanted);
+    }
+#endif
     s_live = s_tried = true;
     s_sent = 0;
     feed_live();
