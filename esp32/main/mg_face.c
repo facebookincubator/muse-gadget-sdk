@@ -132,6 +132,7 @@ static char s_node[FACE_NODE_MAX] FACE_PSRAM_BSS;
 static char s_path[FACE_PATH_MAX] FACE_PSRAM_BSS;
 static bool s_loaded FACE_PSRAM_BSS;                /* the boot's stored picture was looked at */
 static bool s_unread FACE_PSRAM_BSS;                /* ...and couldn't be read then (not "none"): read again */
+static bool s_store_unknown FACE_PSRAM_BSS;         /* ...left by a failed store, its pictures kept until it's read */
 static bool s_shown FACE_PSRAM_BSS;                 /* the picture is on the face */
 static uint64_t s_gen FACE_PSRAM_BSS;               /* sessions seen (a reopen counts) */
 static uint32_t s_open_session FACE_PSRAM_BSS;      /* the session mg_face_tick saw open (noise_ctrl_session_live) */
@@ -858,6 +859,7 @@ static void face_stored_gone(const char *damaged, bool again)
         }
         s_have = false;
         s_unread = again;
+        s_store_unknown = again;
         s_from_avatar = false;
         memset(&s_rec, 0, sizeof(s_rec));
         taskEXIT_CRITICAL(&s_mux);
@@ -935,10 +937,11 @@ static void face_boot_load(void)
             absent = true;
         }
         taskENTER_CRITICAL(&s_mux);
-        bool was_unread = s_unread;
+        bool kept = s_store_unknown && absent;
         s_unread = !absent;   /* stored but not read now (the flash read or its buffer): read again later */
+        s_store_unknown = s_store_unknown && !absent;
         taskEXIT_CRITICAL(&s_mux);
-        if (absent && was_unread) {
+        if (kept) {
             face_apply(NULL);   /* not known since a failed store (its pictures kept), now gone: they go */
         }
         if (absent) {
@@ -952,8 +955,9 @@ static void face_boot_load(void)
     const uint8_t *jpeg;
     face_rec_check_t c = face_rec_check(blob, len, s_node, &hdr, &jpeg);
     taskENTER_CRITICAL(&s_mux);
-    bool was_unread = s_unread;   /* a read again (a failed store's, or the boot's that failed) */
+    bool kept = s_store_unknown;   /* a failed store's readback: the pictures shown are the old record's */
     s_unread = false;
+    s_store_unknown = false;
     taskEXIT_CRITICAL(&s_mux);
     const char *why = NULL;
     uint16_t *px = NULL;
@@ -979,13 +983,17 @@ static void face_boot_load(void)
         taskENTER_CRITICAL(&s_mux);
         s_name[0] = '\0';
         taskEXIT_CRITICAL(&s_mux);
+        if (kept) {
+            face_apply(NULL);   /* the old record's pictures, kept for this readback, go with it */
+        }
         return;
     }
-    if (!px && was_unread) {
-        /* A read again not drawn for memory: left unread, read again at the next look (what's shown stays), so a
-         * record a failed store left isn't taken as drawn and its ETag never reads "up to date" before it is. */
+    if (!px && kept) {
+        /* A failed store's readback not drawn for memory: left unread, read again at the next look (what's shown
+         * stays), so a record it left isn't taken as drawn and its ETag never reads "up to date" before it is. */
         taskENTER_CRITICAL(&s_mux);
         s_unread = true;
+        s_store_unknown = true;
         taskEXIT_CRITICAL(&s_mux);
         face_plain_drop();
         ESP_LOGW(TAG, "stored picture not drawn for memory: read again at the next look");
@@ -1336,6 +1344,7 @@ static const char *fetch_store(const face_head_t *probe, const char *path, bool 
     taskENTER_CRITICAL(&s_mux);
     s_have = true;
     s_unread = false;
+    s_store_unknown = false;
     s_rec = hdr;
     s_from_avatar = gadget;
     face_pick_t before = s_pick;
@@ -1601,6 +1610,7 @@ static void face_forget_now(void)
     taskENTER_CRITICAL(&s_mux);
     s_have = false;
     s_unread = false;
+    s_store_unknown = false;
     s_from_avatar = false;
     memset(&s_rec, 0, sizeof(s_rec));
     s_name[0] = '\0';

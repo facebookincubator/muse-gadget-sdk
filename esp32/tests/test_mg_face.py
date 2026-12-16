@@ -1213,7 +1213,7 @@ static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored) { (
 static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
 static void pub_take(void) {}
 static void pub_give(void) {}
-static bool s_unread;
+static bool s_unread, s_store_unknown;
 static void rec_erase(const char *why) { (void)why; }
 static void face_apply(uint16_t *px) { free(px); }
 
@@ -1717,7 +1717,7 @@ static bool face_pixel_key(const uint8_t *jpeg, size_t len, uint8_t key[32]) { (
 static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stored) { (void)key; (void)ok; (void)stored; }
 static void pub_take(void) {}
 static void pub_give(void) {}
-static bool s_unread;
+static bool s_unread, s_store_unknown;
 static void pick_save(face_pick_t pick) { (void)pick; }
 static void face_apply(uint16_t *px) { free(px); }
 static uint8_t *s_written;
@@ -1869,7 +1869,7 @@ static size_t noise_ctrl_req_max_body(void) { return 8192; }
 static atomic_uint s_forgets;
 static unsigned s_forgets_seen;
 static atomic_bool s_size_dirty;
-static bool s_have, s_from_avatar, s_unread, s_shown;
+static bool s_have, s_from_avatar, s_unread, s_store_unknown, s_shown;
 static face_rec_t s_rec;
 static face_pick_t s_pick;
 static face_size_t s_size;
@@ -2307,7 +2307,7 @@ static void face_pixel_identity_locked(const uint8_t key[32], bool ok, bool stor
 static void face_pixel_identity(const uint8_t key[32], bool ok, bool stored) { face_pixel_identity_locked(key, ok, stored); }
 static void pub_take(void) {}
 static void pub_give(void) {}
-static bool s_unread;
+static bool s_unread, s_store_unknown;
 static void pick_save(face_pick_t pick) { (void)pick; }
 static int s_applies;   /* pictures handed to the screen (the pair: muse_ui takes both) */
 static bool s_showing;   /* ...the last of them a picture, not the pair cleared */
@@ -2331,6 +2331,7 @@ typedef int esp_err_t;
 /* 1: refused, nothing written; 2: in place, failing after its erase took the old; 3: the new record written, the old
  * version's removal failed (NVS's REMOVE_FAILED) */
 static int s_write_fails;
+static bool s_write_corrupts;   /* the record written reads back damaged (its last byte flipped) */
 static esp_err_t rec_write(const uint8_t *blob, size_t len, bool *tried)
 {
     s_writes++;
@@ -2346,6 +2347,7 @@ static esp_err_t rec_write(const uint8_t *blob, size_t len, bool *tried)
     s_written = malloc(len);
     memcpy(s_written, blob, len);
     s_written_len = len;
+    if (s_write_corrupts) s_written[len - 1] ^= 0xFF;
     return s_write_fails == 3 ? ESP_ERR_NVS_REMOVE_FAILED : ESP_OK;
 }
 static int s_absent_errs;   /* presence checks that fail (an NVS error: not "absent") */
@@ -2533,6 +2535,26 @@ int main(int argc, char **argv)
         err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
         CHECK(err && strstr(err, "read again") && !s_written && !s_have && !s_absent_errs);
         CHECK(!s_unread && !s_have && !s_showing);
+        /* Stored and shown again, then a failed store whose readback finds the record it left damaged: erased, and
+         * the old pictures kept for that readback go with it. */
+        s_write_fails = 0;
+        s_etag = "\"r9\"";
+        face_head_reset(&probe);
+        probe.status = 200;
+        face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+        face_head_header(&probe, "ETag", 4, "\"r9\"", 4);
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+        CHECK(!err && s_have && s_showing);
+        s_write_fails = 3;
+        s_write_corrupts = true;
+        s_etag = "\"r10\"";
+        face_head_reset(&probe);
+        probe.status = 200;
+        face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+        face_head_header(&probe, "ETag", 4, "\"r10\"", 5);
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+        s_write_corrupts = false;
+        CHECK(err && strstr(err, "read again") && !s_have && !s_unread && !s_store_unknown && !s_showing);
         s_write_fails = 0;
     }
     printf("a failed store keeps, reads again or loses the old record ok\n");
@@ -2598,7 +2620,7 @@ static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t
     *n = s_flash_len;
     return ESP_OK;
 }
-static bool s_have, s_loaded, s_unread;   /* the boot's load hasn't run: the healthy mark isn't set yet */
+static bool s_have, s_loaded, s_unread, s_store_unknown;   /* the boot's load hasn't run: the healthy mark isn't set yet */
 /* The boot's load (face_boot_load) and a pixel export (mg_face_pixel_picture): drawn by fakes. */
 #define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
 #define ESP_LOGW(tag, ...) do { (void)tag; printf("W "); printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -3259,7 +3281,7 @@ static int64_t s_now = 1000000;
 static int64_t now_us(void) { return s_now; }
 static struct { int width, height; } s_board = { 4, 4 }, *muse_board = &s_board;
 
-static bool s_loaded, s_have, s_unread, s_shown, s_from_avatar;
+static bool s_loaded, s_have, s_unread, s_store_unknown, s_shown, s_from_avatar;
 static face_pick_t s_pick = FACE_PICK_AVATAR;
 static bool s_pick_made;
 static face_size_t s_size = FACE_SIZE_LARGE;
@@ -3588,6 +3610,19 @@ int main(int argc, char **argv)
         s_now += LATER;
         face_work_once();
         CHECK(s_reads == reads && s_erases == 1 && !s_home && !s_call);
+    } else if (!strcmp(c, "boot_read_memory")) {
+        /* The boot's read fails now; read again, the record checks but can't be drawn for memory: taken as stored
+         * (its header and validator kept, as before: a look finds it unchanged and downloads nothing), not read again,
+         * nothing shown. */
+        s_read_fails = true;
+        face_work_once();
+        CHECK(s_unread && !s_have);
+        s_read_fails = false;
+        s_decode_oom = true;
+        CHECK(!face_record_unread());
+        s_decode_oom = false;
+        CHECK(s_have && !s_unread && s_rec.jpeg_len && !strcmp(s_rec.etag, "\"e1\"") && !s_home && !s_call);
+        CHECK(s_erases == 0 && !face_work_due(false, s_now));
     } else if (!strcmp(c, "boot_damaged")) {
         /* The boot's read fails now; read again (as a look does first), the record reads but is damaged: erased once,
          * and nothing left to do (no second pass taking its key back again or calling it gone). */
@@ -3645,6 +3680,9 @@ class FaceLifecycleTest(unittest.TestCase):
 
     def test_a_record_found_damaged_or_oversized_at_boot_takes_its_state_with_it(self) -> None:
         self.cases("boot_oversized_kept", "boot_damaged")
+
+    def test_a_record_read_again_that_cant_be_drawn_for_memory_is_kept_as_stored(self) -> None:
+        self.lifecycle("boot_read_memory")
 
 
 # The show lock: show_lock, show_take, show_give, face_hand_over, face_apply, mg_face_pick, mg_face_start and
