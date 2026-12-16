@@ -25,6 +25,6 @@ foreach(line IN LISTS found)
     if(NOT line MATCHES " [AU] jd_(prepare|decomp)$")
         message(FATAL_ERROR
             "check_rom_tjpgd: ${ELF} defines its own TJpgDec (${line}), which replaces the ROM's that the face, "
-            "display.draw_url and apps call through rom/tjpgd.h (cmake/rom_tjpgd.cmake)")
+            "display.draw_url and the Watcher's camera call through rom/tjpgd.h (cmake/rom_tjpgd.cmake)")
     endif()
 endforeach()

@@ -187,8 +187,9 @@ if(CONFIG_MUSE_GATT_DBHASH)
     list(APPEND GADGET_SRCS "gatt_dbhash.c" "gatt_dbhash_core.c")
 endif()
 
-# One TJpgDec per image, the ROM's, for everything built against rom/tjpgd.h:
-# checked here so a product's build checks it too (cmake/rom_tjpgd.cmake).
+# One global TJpgDec per image, the ROM's, for everything built against
+# rom/tjpgd.h: checked from here, so a product's build is checked too, at
+# configure time and on the linked image (cmake/rom_tjpgd.cmake).
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
 
 # image_fetch.c: the P4 has no JPEG decoder in ROM, so it uses the peripheral.

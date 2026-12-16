@@ -11,9 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""One TJpgDec per image, the ROM's (cmake/rom_tjpgd.cmake). The face, display.draw_url, the Watcher's camera and
-apps decode through rom/tjpgd.h; a second TJpgDec linked in (LVGL's, CONFIG_LV_USE_TJPGD) replaces the ROM's
-jd_prepare/jd_decomp for all of them with another JDEC layout, and the first face picture crashes the gadget."""
+"""One global TJpgDec per image, the ROM's (cmake/rom_tjpgd.cmake). The face, display.draw_url and the Watcher's camera
+decode through rom/tjpgd.h; a second TJpgDec linked in (LVGL's, CONFIG_LV_USE_TJPGD) replaces the ROM's
+jd_prepare/jd_decomp for all of them with another JDEC layout, and the first face picture crashes the gadget. Apps decode
+with their own copy of LVGL's under private names (components/muse_apps/muse_apps_tjpgd.c)."""
 from __future__ import annotations
 
 import os
@@ -79,6 +80,36 @@ class ConfigureGuard(unittest.TestCase):
         # main/CMakeLists.txt, not only the app's project file: a product builds main through cmake/project.cmake.
         self.assertIn('include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")',
                       (ROOT / "main/CMakeLists.txt").read_text())
+
+
+class LinkCheckWiring(unittest.TestCase):
+    """A component including rom_tjpgd.cmake (as main does) gets the image checked once project() has made it."""
+
+    def build(self, symbols: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory(prefix="tjpgd-") as name:
+            d = Path(name)
+            nm = d / "nm"
+            nm.write_text("#!/bin/sh\ncat <<'X'\n" + symbols + "X\n")
+            nm.chmod(0o755)
+            (d / "main").mkdir()
+            (d / "main/CMakeLists.txt").write_text(f'include("{CMAKE / "rom_tjpgd.cmake"}")\n')
+            (d / "image.c").write_text("int main(void) { return 0; }\n")
+            (d / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.19)\nproject(image C)\n"
+                f'set(CONFIG_ESP_ROM_HAS_JPEG_DECODE y)\nset(CMAKE_NM "{nm}")\n'
+                "add_subdirectory(main)\nadd_executable(image.elf image.c)\n")
+            r = subprocess.run([cmake(), "-S", str(d), "-B", str(d / "build")], text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return subprocess.run([cmake(), "--build", str(d / "build")], text=True, capture_output=True)
+
+    def test_an_image_linking_another_tjpgd_fails_its_build(self) -> None:
+        r = self.build("4215b974 T jd_prepare\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("defines its own TJpgDec", r.stdout + r.stderr)
+
+    def test_an_image_on_the_rom_decoder_builds(self) -> None:
+        r = self.build("40000858 A jd_prepare\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class LinkCheck(unittest.TestCase):
