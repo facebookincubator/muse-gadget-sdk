@@ -3124,7 +3124,7 @@ static void video_start(mg_proto_t *p, const uint8_t *a, size_t n)
         return;
     }
     mark(p, MG_LCT_TS_START);
-    video_send_update(p);
+    p->video.credit_wait = !video_send_update(p);   /* the first grant, owed until it goes */
 }
 
 static void cmd_stream_video(mg_proto_t *p, const uint8_t *a, size_t n)
@@ -3258,7 +3258,7 @@ void mg_proto_video_tick(mg_proto_t *p)
 
 bool mg_proto_video_credit_waiting(const mg_proto_t *p)
 {
-    return p->video.active && p->connected && p->video.credit_wait;
+    return p->video.active && p->connected && p->sub[MG_CH_CONTROL] && p->video.credit_wait;
 }
 
 void mg_proto_video_shown(mg_proto_t *p, uint16_t number, uint32_t at_ms)

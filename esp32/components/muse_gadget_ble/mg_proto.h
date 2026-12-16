@@ -1275,9 +1275,9 @@ uint8_t mg_proto_video_content(const mg_proto_t *p);
 #define MG_VIDEO_NEWS_MS 20
 #define MG_VIDEO_KEEPALIVE_MS 250
 void mg_proto_video_tick(mg_proto_t *p);
-/* The last mg_proto_video_tick left news uncredited (no room for a credit, ops.credit_room; one the stack refused;
- * or one not due yet): keep calling it, a still UI stream's too, until an update carries it, or the credit owed for
- * what the decoder took never goes. */
+/* The last mg_proto_video_tick, or the stream's start, left news uncredited (no room for a credit, ops.credit_room;
+ * one the stack refused; or one not due yet) while Control is subscribed: keep calling it, a still UI stream's too,
+ * until an update carries it, or the credit owed for what the decoder took never goes. */
 bool mg_proto_video_credit_waiting(const mg_proto_t *p);
 
 /* ---- live call (mg_command_live_call) ---- */

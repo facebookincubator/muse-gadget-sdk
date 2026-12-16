@@ -9282,8 +9282,9 @@ static int video_updates(void)
 /*
  * A UI stream's credit for a frame the decoder took while the stack had no room stays owed past the still window:
  * mg_proto_video_credit_waiting says so (mg_ble keeps ticking while it does, a still picture's stream too) and the
- * first update the stack takes carries it, with no new Data or touch; one it refuses leaves it owed. Once nothing is
- * left uncredited, nothing is owed.
+ * first update the stack takes carries it, with no new Data or touch; one it refuses leaves it owed, the stream's
+ * first too. While Control isn't subscribed it holds nothing (no update can go); once nothing is left uncredited,
+ * nothing is owed.
  */
 static void test_ui_credit_waits_for_room(void)
 {
@@ -9311,9 +9312,15 @@ static void test_ui_credit_waits_for_room(void)
     mg_proto_subscribe(&p, MG_CH_DATA, true);
     now = 20000;
     credit_room_ok = true;
+    notify_fails = true;   /* the stack refuses the stream's first update */
     write_hex(&p, MG_CH_CONTROL, "84 02 04 01 18 02 d201 03 d201 08 01");   /* a UI stream */
+    notify_fails = false;
     CHECK(mg_proto_video_active(&p) && mg_proto_video_content(&p) == mg_video_content_ui);
-    CHECK(!mg_proto_video_credit_waiting(&p));
+    CHECK(mg_proto_video_credit_waiting(&p));
+    clear_notes();
+    now += 10;
+    mg_proto_video_tick(&p);   /* the first grant goes at the next tick */
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
 
     /* The picture's last frame comes, and its credit goes. */
     au[3] = 1;
@@ -9342,6 +9349,14 @@ static void test_ui_credit_waits_for_room(void)
     mg_proto_video_tick(&p);
     notify_fails = false;
     CHECK(video_updates() == 0 && mg_proto_video_credit_waiting(&p));
+    /* Control unsubscribed: still owed, but it holds nothing; subscribed again, it does. */
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    CHECK(!mg_proto_video_credit_waiting(&p));
+    now += 5;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 0 && !mg_proto_video_credit_waiting(&p));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    CHECK(mg_proto_video_credit_waiting(&p));
     /* The next tick sends it, with no new Data, and nothing is owed. */
     now += 5;
     mg_proto_video_tick(&p);
