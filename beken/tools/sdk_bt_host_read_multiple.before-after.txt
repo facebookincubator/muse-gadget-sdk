@@ -1,5 +1,5 @@
 Before/after disassembly of the three sites sdk_bt_host_read_multiple.patch changes in
-libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 553117dd... after; sdk_pins.sh pins the
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 79ff7fec... after; sdk_pins.sh pins the
 post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
 build verifies over the libs directory).
 
@@ -35,7 +35,18 @@ build verifies over the libs directory).
             22: e001 b.n 28            (return r4)
             c6: d1a8 bne.n 1a          d2: d1a2 bne.n 1a
 
-3. appl_service.c.obj, .text.appl_check_attr_dev_authorization: called BEFORE the dispatch
+3. gatt_db_internal.c.obj, two sections grown by an appended island each (appending moves no
+   existing code and the members' relocations are section-relative):
+   - .text.gatt_get_type_val (0xa8 -> 0xb8): the value memcmp took the REQUEST's length
+     (gatt_db_internal.c:358) and matched on prefix, a byte-granular oracle reading far past short
+     stored values. +0x76 (cbz r2, match) becomes b.n +0xa8; the island at +0xa8 keeps the
+     zero-length match, requires requested length == stored length ([sl,#12]) before the memcmp
+     (+0x78), and walks on (+0x7e) when lengths differ.
+   - .text.gatt_get_type_id (0x60 -> 0x6c): the type-UUID memcmp took the request's raw length
+     (:245). +0x3c (cmp r2,#0; beq match) becomes b.n +0x60 (+ nop); the island accepts only
+     lengths 2 and 16 (the PDU's UUID formats) and answers "no such type" otherwise.
+
+4. appl_service.c.obj, .text.appl_check_attr_dev_authorization: called BEFORE the dispatch
    (appl_gatt_server.c:1822 vs :1835); walks or looks up attacker-supplied 16-bit handles in the
    attribute table bounded only by 254, against the 120 attributes this firmware registers
    (out-of-bounds reads, an ATT-error-code oracle, and an 8-bit counter that never terminates on a
@@ -48,5 +59,6 @@ build verifies over the libs directory).
             2: 4770  bx lr
             (every following byte of the function is unreachable vendor code, unchanged)
 
-Every other byte of the three members is unchanged (cmp -l: four bytes in each appl member,
-sixteen positions across the island and two branches in gatt_db_api.c.obj).
+Every other byte of the four members is unchanged (cmp -l: four bytes in each appl member, sixteen
+positions in gatt_db_api.c.obj, and in gatt_db_internal.c.obj the two retargets plus the appended
+islands and the shifted ELF bookkeeping).

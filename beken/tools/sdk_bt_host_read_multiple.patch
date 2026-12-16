@@ -24,12 +24,19 @@
 #     marker unchanged when no next handle lies in the range (:451-458), so a search whose last
 #     type-matching attribute's value mismatches refetches that attribute forever: the Bluetooth
 #     host stops responding. Any readable attribute works (type found by Read By Type first).
+#   - The same search's value compare (gatt_get_type_val, gatt_db_internal.c:358) and type lookup
+#     (gatt_get_type_id, :245) take the request's own lengths: the value memcmp reads the request's
+#     length from the stored value (a byte-granular prefix oracle reaching far past short stored
+#     values), matches on prefix instead of exact length, and the type lookup compares a UUID of any
+#     requested length against the packed pool.
 #   - The authorization walk (appl_check_attr_dev_authorization, appl_service.c:995-1009) runs
 #     BEFORE the opcode dispatch and indexes the attribute table by attacker-supplied handles
 #     bounded only by 254 against the 120 attributes this firmware registers: out-of-bounds reads
 #     and an ATT-error-code oracle, plus an 8-bit counter against a 16-bit length that never
 #     terminates on a 512-byte handle list.
-# Four changes, all function-local bytes (no relocations touch them):
+# Six changes; the first four touch function-local bytes only, the last two also grow their
+# functions' sections by an appended island (relocation offsets are section-relative, so the members'
+# relocations are unchanged; the ELF section table is rewritten for the shifted data):
 #   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: dispatch-table halfword for opcode 0x0E,
 #      0x01e2 -> 0x002c, the existing unsupported-opcode answer (ATT Error, Request Not Supported).
 #      The protocol never uses Read Multiple.
@@ -42,7 +49,16 @@
 #      "no such attribute", the code the search's other exhausted paths already use. The decision
 #      lives in the bytes of the function's own NULL-argument diagnostic log (relocation-free);
 #      that path keeps its 0x6b11 return and skips only the log line (+0x18: b.n +0x24).
-#   4. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
+#   4. gatt_db_internal.c.obj, .text.gatt_get_type_val: the value compare branches to a 16-byte
+#      island that requires the requested length to equal the stored value's length (attribute entry
+#      +12) before the memcmp (a zero requested length still matches, as before); mismatched lengths
+#      walk on to the next attribute. Find By Type Value's value match is exact, and the compare
+#      never reads past the stored value.
+#   5. gatt_db_internal.c.obj, .text.gatt_get_type_id: a 12-byte island requires the requested type
+#      UUID's length to be 2 or 16 (the PDU formats) before any pool compare, else the lookup answers
+#      "no such type". A 16-byte compare against a 2-byte entry near the pool's end can still read a
+#      few bytes past the pool: a corrected archive remains the real fix.
+#   6. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
 #      movs r0,#0; bx lr (f8b5 bdf8... -> 0020 7047): ATT-layer authorization reports nothing to
 #      enforce, which is this firmware's actual state - its table registers plain read/write
 #      permissions only (BK_GATT_PERM_READ/WRITE; the SDK's authorization bit is "not used now"),
@@ -53,33 +69,67 @@
 # bytes. A git binary delta, applied by fetch_sdk.sh like the source patches; the modified archive
 # itself is never committed or redistributed.
 diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
-index e871d497..b059dc7d 100755
+index e871d497..92b9ce7d 100755
 --- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 +++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 @@ -1 +1 @@
 -26d15ace2a4ddc9e175e0a8fd6c557cd
-+762573fbe2a5e35abdcae124bb2eeb75
++0b9f0ac5c4c5fdaecef2312be461774f
 diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
-index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..5b9cd350148c948377aef0678b23759dbd9c8465 100644
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..59dacf71347eff1a9dda363502abd901976e3246 100644
 GIT binary patch
-delta 725
-zcmaLUJ5Lm07{&2f7%svt2#78!`1;BU>Y_WdGYqQ&q5=Xcpz9q`?ufU=D~iY^d9w`#
-zjlocuKuBQi$rOAE`36+hR9Ff8w}8r+C%-4BIn~*inbtQj<Iggjh+|o%>6nvJNsp2#
-zN~S8QE19Nbx{?`6W-7T)$t)$amGrJi-_U%?Zp$`=Fm1<(2qP2{BKa#V%l$d;+f36n
-z5o?SuF8SQWrJRYe!2df!*mjj=%??-SWo|5x>(9v#YC-L<C#V@I$&|eKTsRl|k%xQ~
-z-~bA75QpGL5f0-Bj-nVPI0k{^kT`)-1aJ~%D90(B#u)@rfwMS=5Db_I!-9=UIH*Dd
-z=WziSQH>hZ;u7j`8CP%>^=LpNuAvFdXu);dz)iHG4ehvv+wNRA`nzjy5y$-JB0s)G
-zy9>PfdPjZruZGP+%d<Y~O+*)b%WKA9>i6wGTiaUsLVPt5#U0$mJ>16wJj5e(;4wP!
-z1W(b0ZuFoRedxyk2Js9-c#ao%iC1`y7>4l%Z}ATA@c|z(f=~F2QGCG|zG55`m~>YY
-HQ!AZ2@`@g%
+delta 5154
+zcmc)NZA?>F7zgm@)>}mdsel6%Tu~5)McdL+QG8cqii%!Pbbu658G;n-picCHFTpIB
+z)VCaC*fJTJFkLb;Ovy9?!l#90HF1d_+=Q`BjhaA0)Fr6<R}g`<*s4gH-|0F3^YXOk
+zrXSj2F6YaSmGfr5aVlN3PNUJx(JC)ayA&usA))!*Njz0fE)lUIsnGC$H64`n9*FOw
+zNdFoes+*}FvH!rO{>GI7^jh~?X`>y<s#@wHzU<g}|Lqnf+p)>Gh~62|#ltpVD5gH$
+zb+p+<DRVQaKe7Lye?Qefiv~FOfKqLmTKc5<$Ixs2YNE73wtQ=(UgFD+!}s*m9O_dg
+zqjVSP!)4@{IMihC+?FoV4}*+v>L^3BH7?qE)SVovt)i_i5C<>L%r?*fUtFQgp>$SL
+z=9?2~+xc|I{)wS&PS}2;g<h+@g0}zLF^D)g=%5`@2A5<>I%r6<j!>2(qN9m7%^MVy
+z<pR;!#o1L|<gA@*lF3QptA&@prk%ZVJmP6M<o?(}1L64(3<i#O-9JfhD=(&+Ua;Jy
+zynYNn6B$HX<D~p16Xmz(yi=m10}D*SWV5^Q<Zu$5I^4J}g`81nyg@HqY@tGX{tTeP
+zUPV!VQBjm=YhE$!sV0}Sb&%<8h)!<aTX&lJ+^wL!P%P<sb0^JI45F=Z#{P&FdK+S_
+zmFy7hg+pc~fl6}Ok!~unOLR2xe)3ZBYyg#xAaNv%9|&6{5}FYtj%0Dv-Y`7h{-9Y=
+zW>#<@fl<JN6h^}saD%Zh4#tDK#jNn?HcsvNd#qM#RdTsnt5ZeGRZ68?Zfm178q0TQ
+zJswGUk{ec(Rh{#&RGphpvM*%lJ#x8LJ4d5o`4N1m#Sr4@H^ECm3VO;ZNF}lLY_GC2
+zk)9xfiQom^-~*H31Mmeu@Q2AT1p*)trox9Hhai{+(;*l_U<QOj7<>fbFcTCI0kdE>
+zC_x2khy)F2AqsRb2clsv%!3%14+~%+EP}<b1eU@wSPrqU0^;CfSP82j9#+E|SPKcT
+z4%S=FL<*Cmdv8{w)7gC*ctUEeR{i2;xdscDE0jriSu54E@;pI4K3rmb7%sEkztdUI
+z&gTh565m!9Y!H;5;biT6@{`hi$r)?go%VW*U=UPlE{7ei6xNQdBO)(yr*$m9TJCG<
+zsuavqxC(aos!+srv8PvsnOK=WgZE~J6CN^V^-1GdLcI_yy(uB8W8B5O>D)5*WxWu}
+zOa%pgtfWRO<1*PpTku1yk!LLh1wJg{_yQSsh|O;hLb<!F^LVx|Gb{^}aaHUnBB_Qa
+zs$yK6&WHWdAb4`M>~~vy6S1C647C;aTIj}P)1uv2YmJs?%0?lWyTy_kv8s7AQ3wmN
+zeZ=D1v)x!lqu?gJhj2<yc%@O0N%=8EL9Ekg@?n2B3ZBvsj32Yk$G+ao{hA=-;#uG|
+zoE6|rw47ZJ$5|=1SkH11<04MkX1PG3^qxblvFmwu^P1o;J+z7_fwkQ>d9!Y8k?OIi
+zj_IH6@L?fMsB{DKN~UVXe0-B2llV_%X-&cmDZiR1j+NT-3go!N@0(C#jgn|(&v$-+
+zSb7@cIHp(N6UF42WYTzSGqa#JY>R2ewpP~J?H20crzW!Ex+3s6BiY2;qXYOTqFQ!r
+z>C)-aTiDai7GIb*$?`|DP-*S^)$7!DfAwFTO3d(f=UY>j&$q@tnxsJy_nO2?kLv5H
+ztWl?*KYsR{!Ya!y*Cav`Y=DiB44Ysxd;%$u3Tdzf(m@XyuoW_48*GOikOiMYHtd8P
+r$c0^y2L{N80@w{k_zVi62u!dCK8L+f4Eta|h)@EhmdiB<E~WhkXb*8V
 
-delta 639
-zcmW;I$xc&Y06^gmx8l%J1kr*66h)x6`qx_!MHvJwg*rfs6D?Rr6sRDAf-;%>>Ba>c
-zb4gd$kdQ81Hh0mu;{|vH7Q_XMCM;xw^*~O(7dW}4Z%PhJ4lU?W9E(B<qZB47%u*;)
-zSfn^0MS&Ctr8p$TVJVJCVa*6zB&Au`Tu%L0%C>D$b~3+r5-Y1VePy+9VOHB(3pthg
-zMxRd`_b4^`Shd|zSiE6$8+PF}xea?oO^KvxM-h&q7$rD{QXIz#I8cUioWv=d#u-$g
-z5>8a%EY6`C=TU=N)WL-daKnR(xC8+&E<=S6^=QBqG~z0*p$XS<1I=hbE81`q?dZTQ
-z+=d^W2%rny2;vUz;vVj!2fYaCNj1C~+drtMzJ~`(tZH{hT<tPes(~MV&6*DXwEbE4
-z4w;wpfB)qTwHt|SI*dL%z(YL3V?04WB8XxDgLsM<p5ZxO;3Zz+HHPp8Z!wG!j3SPA
-k7{fT;V*(#Ai79-<Cro1opYa8=n8Q34u&8I#Uo!*$0pFb#I{*Lx
+delta 4911
+zcmc)NVN6q36bJD0YOCO^7Qq23vnWcDqAdlc&P|=Ds7!IMDl)*LpjA<d)`AngMVG*q
+ze!w_)nejtGGa=hD$TVe9CrCeRiOVoyktIteIv19Gm}Dl?1a<$%5DROuRgpHod+s~u
+zynFi6^g|uT9P&F=4tZ4sPfw6XH0sVqv0q4Zzc|Jd777T%4eM>j|Eq7O^)CT?8ACj0
+zY^bXv56tr-p#8>GL{IgHn>KopsjsI0u*VxO@uz0W^kS1WhF%yJ;9*%`n5bXRDar~^
+z_JTC>#5^xN_c@X2G{Dg|%8|4-^vjJ@(^LJJO}T??{w$OFu*Vyp(Ug-x{Z8K{Q-Jc~
+z?vih8sA6Aja|h)OgDs~|(H15x0ov-gLq46Wq^$v9gPZer8fk!!oRmM5ZU^N*J4OYc
+zr~3B0nhN}|?RWz{)h#=1yWc(t8=PpT?J359m}TuWq&bCT_J#Q>JZrvLMdko7f17un
+z=^%gYTC<S+#GW)>_<(lxDOBocIPCtqod&}9KQJ-yde5Jw^t_4|I;fZHDiwLKeE%C+
+zn6&t*xHX%KZ)Lnt%-4Z?OM^(V&sI8|m|urm*DWT0*sM*|tFeJ>-rOXz^(jgDj!IIP
+zv^-IIz(E1&Y^T!a!Th}WU{e|O>$1~9D3f(OyN|6@225J~aX6uYo(Efgj=W&rl0)X~
+zQDGFY${S?&iuo$MoP0T}Au1n1Y$S&t(Zn#qGJ@Dh4#(^b!}Ih<tF#qWS^;D*3gn=G
+z(J%&rAQ;BND=^MgrB(J=`8fCNXxEoD%D)xzd*?6Rt2lF3={j?Ey#0{$mszbyPM(*P
+z#PuKAHLl{B6T-(&yeVku0qA8~lHNJ8ij#&3pn?#X2%!)Lli*bdhX{y-$uI?`LKM6P
+z(?AW;Fdb$<49tXC5DOZJgV_)dT1bF7Fc);7heR+y5+p+kybkkVJ}iJYU?IE-Z^0s1
+z3`^i`SPH4I43@(RNQ0HI3RXipyaQ`sEo8ttc-M8(AWojo)1A|%%aRj$MqyN(OV}+|
+z$mBHpuQu)|64kt^NVLha8oACQ>Rc8qiGqpO)QW3`I#+kC_|+7_&TGCEON0&{d0C7{
+zv3Qm|lv|D~RYDNoaaoKNuJW3n<HEV>VX{il@NcA)m3JZpr!62-6OoqZ?T?=(IJv$V
+zMKj+dg{!<=3YENG3K9I86sq}sDO}{yEn=)ftstu8ohfl){L_hxCJ4>ESW4H8CYs5k
+zFPX#mp<m~Y36^1m^!kCfNaZe+qj@ww<|kJ~l@QEBuHZ-=pDzXCc?gPSlZc$WB_5CB
+zl$tttqg1`kmsBdk`5h@`=0dB~8Aa68dm3NdigXiSC#4@C9nTwM6`{NeX<1h~uWc1)
+zDKr|Qu{`8<K`6f=wI}j!sl7}`l*aS4n5T1#DsD;&lJiuz7$dlOcTZ5PvPVzUCMQb3
+za~ODwvwW&Nh3FhVwsh$Xq1n~x7B95*{t#RjPZ&+1;|!})_ZU_QYQswB3a+U))+)QM
+z>CL06AN}+25ovB#T(396de{IPArm%17Q6@9kOR4}8BCA|TVN~XLji1q?O=u-uoHGc
+sA?$`dPy`kzhP|*4tgs(!Py(fJ0N#g#PzHzKFfgz~x$AoUk@LC#0?JwbjQ{`u
 
