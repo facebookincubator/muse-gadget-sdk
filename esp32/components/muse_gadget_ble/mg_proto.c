@@ -945,6 +945,11 @@ int mg_proto_format_utterance(const mg_proto_t *p, char *out, size_t cap)
     return n;
 }
 
+static bool ctl_gesture(const mg_capq_ctl_t *c, uint8_t gesture)
+{
+    return c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == gesture;
+}
+
 /* What the client has heard of a press, from the capture controls that went:
  * a button_down without its button_up (wire_held), or without its utterance's
  * stop_mic (wire_open). An end the device sends itself sends only those. With
@@ -1078,6 +1083,15 @@ static bool capture_pump(mg_proto_t *p, bool worker)
     output_stale(p);   /* held output past its staleness bound goes, unsent, before anything releases it */
     if (q->held_turn && held_turn_ready(p)) {
         held_turn_release(p);   /* proven and ready: the held live turn goes live */
+    }
+    /* Gestures don't wait for the proof (mg_proto_gesture sends them at once): one at the head of the outbox with no
+     * audio before it (one queued behind owed ends, say) goes now too, in order, whatever the proof. */
+    while (!out_ok(p) && q->nctl && (int32_t)(q->ctl[0].at - q->rseq) <= 0 && !q->ctl[0].held &&
+           (ctl_gesture(&q->ctl[0], mg_gesture_button_down) || ctl_gesture(&q->ctl[0], mg_gesture_button_up)) &&
+           !ends_owed(p) && send_control_now(p, q->ctl[0].msg, q->ctl[0].len)) {
+        wire_note(p, q->ctl[0].msg, q->ctl[0].len, q->ctl[0].ptt);
+        q->nctl--;
+        memmove(&q->ctl[0], &q->ctl[1], q->nctl * sizeof(q->ctl[0]));
     }
     bool hold = !out_ok(p);
     while (!hold) {
@@ -5562,11 +5576,6 @@ size_t mg_proto_data_payload(const mg_proto_t *p)
 static bool can_capture(const mg_proto_t *p)
 {
     return mg_proto_ready(p) || (p->connected && p->capq.held_turn);
-}
-
-static bool ctl_gesture(const mg_capq_ctl_t *c, uint8_t gesture)
-{
-    return c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == gesture;
 }
 
 /* One gesture out: at once when nothing of a capture's control waits (mgcommands.h): ahead of held audio and queued

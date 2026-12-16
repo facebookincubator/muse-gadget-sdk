@@ -678,6 +678,28 @@ static void unbegun_disarms(void)
     puts("PASS unbegun press disarms: nothing left waiting leaves no staleness bound for the next capture");
 }
 
+static void unproven_down_behind_owed_up(void)
+{
+    static mg_proto_t p;
+    /* On an unproven link with push-to-talk off, a gesture-only press's up waits among the replies (Control was off
+     * at its release). Control comes back and the next press's button_down comes before that up has gone: it waits
+     * behind the up, then goes too, though the proof still hasn't matched. */
+    init(&p);
+    g_p = &p;
+    p.proof.state = MG_PROOF_IDLE;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    mg_proto_subscribe(&p, MG_CH_CONTROL, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_subscribe(&p, MG_CH_CONTROL, true);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down));   /* before the up has gone */
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DUD") && !p.capq.nctl);
+    stop(&p);
+    puts("PASS unproven down behind an owed up: it goes after the up without the proof");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -828,6 +850,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "unproven_down_behind_owed_up", unproven_down_behind_owed_up },
         { "release_control_off", release_control_off },
         { "release_unproven", release_unproven },
         { "unbegun_disarms", unbegun_disarms },
