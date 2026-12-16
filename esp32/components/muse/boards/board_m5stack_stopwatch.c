@@ -97,6 +97,7 @@ static const char *TAG = "board";
 
 #define LCD_RES 466
 #define LCD_GAP_X 6                /* the 466 columns in the controller's 480 */
+#define LCD_MEM 480                /* the controller's column RAM; the row gaps were found by eye */
 #define LCD_HOST SPI2_HOST
 #define LCD_CS GPIO_NUM_39
 #define LCD_SCLK GPIO_NUM_40
@@ -249,6 +250,11 @@ static const char *TAG = "board";
 #define IOE_SPK IOE_PIN(10)
 #define IOE_OUTPUTS (IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B | IOE_MOTOR | IOE_SPK)
 #define SPK_PA_PIN 10              /* es8311's pa_pin, routed to the expander by s_ioe_gpio */
+#if !CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
+#define SPK_PA_GPIO GPIO_NUM_14     /* the amp plays only with this and IO10 both high, as M5's factory
+                                    * hal_ioe.cpp (ioe_speaker_enable) drives them; the TriviaPOD's
+                                    * speaker plays on IO10 alone and its GPIO14 is unmapped */
+#endif
 #define MOTOR_PWM_HZ 5000          /* as M5's factory firmware sets it */
 #define MOTOR_DUTY (0x0FFF * 85 / 100)   /* 12 bits: the factory's strength 80 (25-100 %) */
 #define MOTOR_PWM_ON 0x8000
@@ -519,7 +525,21 @@ static int ioe_gpio_setup(int16_t gpio, audio_gpio_dir_t dir, audio_gpio_mode_t 
 static int ioe_gpio_set(int16_t gpio, bool high)
 {
     (void)gpio;
-    return ioe_set(IOE_SPK, high) == ESP_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
+#ifdef SPK_PA_GPIO
+    if (!high) {
+        gpio_set_level(SPK_PA_GPIO, 0);
+    }
+#endif
+    if (ioe_set(IOE_SPK, high) != ESP_OK) {
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#ifdef SPK_PA_GPIO
+    if (high && gpio_set_level(SPK_PA_GPIO, 1) != ESP_OK) {   /* only once the expander's enable took */
+        ioe_set(IOE_SPK, false);
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#endif
+    return ESP_CODEC_DEV_OK;
 }
 
 static bool ioe_gpio_get(int16_t gpio)
@@ -656,6 +676,29 @@ static const capability_t s_motor = {
  * accelX, accelZ) swaps the chip's x and y into display axes with y pointing
  * down, which its fluid demo (app_fluidbox) uses unchanged: so screen x is
  * chip y, screen up is chip -x, and z (out of the screen) is chip z. */
+static const uint8_t IMU_AXIS[3] = { 1, 0, 2 };
+static const int8_t IMU_SIGN[3] = { 1, -1, 1 };
+
+/* A turned screen turns the frame apps read: [turn][screen x, y] is the
+ * unturned axis (0 x, 1 y) and its sign. */
+static void imu_follow_turn(int geom)
+{
+    static const int8_t TURNS[4][2][2] = {
+        { { 0, 1 }, { 1, 1 } },
+        { { 1, -1 }, { 0, 1 } },
+        { { 0, -1 }, { 1, -1 } },
+        { { 1, 1 }, { 0, -1 } },
+    };
+    uint8_t axis[3] = { 0, 0, IMU_AXIS[2] };
+    int8_t sign[3] = { 1, 1, IMU_SIGN[2] };
+    for (int i = 0; i < 2; i++) {
+        const int j = TURNS[geom][i][0];
+        axis[i] = IMU_AXIS[j];
+        sign[i] = (int8_t)(TURNS[geom][i][1] * IMU_SIGN[j]);
+    }
+    bmi270_device_set_frame(axis, sign);
+}
+
 static void register_devices(void)
 {
     const esp_timer_create_args_t args = { .callback = motor_tick, .name = "vibration" };
@@ -667,8 +710,8 @@ static void register_devices(void)
     const bmi270_device_cfg_t imu = {
         .bus = s_i2c,
         .addr = IMU_ADDR,
-        .axis = { 1, 0, 2 },
-        .sign = { 1, -1, 1 },
+        .axis = { IMU_AXIS[0], IMU_AXIS[1], IMU_AXIS[2] },
+        .sign = { IMU_SIGN[0], IMU_SIGN[1], IMU_SIGN[2] },
     };
     bmi270_device_register(&imu);   /* logs and carries on without one */
 }
@@ -814,6 +857,13 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(ioe_update(IOE_OUT, IOE_OUTPUTS, IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B), TAG,
                         "ioe levels");
     ESP_RETURN_ON_ERROR(ioe_update(IOE_MODE, IOE_OUTPUTS, IOE_OUTPUTS), TAG, "ioe outputs");
+#ifdef SPK_PA_GPIO
+    /* The amp's S3-side enable starts off too (factory hal_ioe.cpp: GPIO14 output, low). */
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(SPK_PA_GPIO), TAG, "amp gpio reset");
+    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(SPK_PA_GPIO, GPIO_FLOATING), TAG, "amp gpio no pull");
+    ESP_RETURN_ON_ERROR(gpio_set_level(SPK_PA_GPIO, 0), TAG, "amp gpio off");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(SPK_PA_GPIO, GPIO_MODE_OUTPUT), TAG, "amp gpio output");
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
     ESP_RETURN_ON_ERROR(ioe_set(IOE_TP_RST | IOE_LCD_RST, false), TAG, "panel reset");
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -900,6 +950,11 @@ static void round_area(lv_event_t *e)
     a->y2 |= 1;
 }
 
+static int s_geom;                      /* the picture's turn on the panel, clockwise quarters */
+static muse_board_t s_board;
+static muse_button_hint_t s_hints[3];   /* talk, speaker, power, as mounted */
+static bool s_hints_saved;
+
 /* LVGL polls this from its own task. The CST820 reports one point. */
 static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
@@ -911,9 +966,143 @@ static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
     }
     int x = (b[1] & 0x0F) << 8 | b[2];
     int y = (b[3] & 0x0F) << 8 | b[4];
-    data->point.x = x < LCD_RES ? x : LCD_RES - 1;
-    data->point.y = y < LCD_RES ? y : LCD_RES - 1;
+    x = x < LCD_RES ? x : LCD_RES - 1;
+    y = y < LCD_RES ? y : LCD_RES - 1;
+    const int m = LCD_RES - 1;
+    switch (s_geom) {
+    case 1: data->point.x = y;     data->point.y = m - x; break;
+    case 2: data->point.x = m - x; data->point.y = m - y; break;
+    case 3: data->point.x = m - y; data->point.y = x;     break;
+    default: data->point.x = x;    data->point.y = y;     break;
+    }
     data->state = LV_INDEV_STATE_PRESSED;
+}
+
+/* The CO5300 turns its own addressing (MADCTL), so LVGL, video and the face
+ * all follow. geom is the turn in panel coordinates (touch and rim hints);
+ * the offsets were found by eye on a StopWatch. */
+static const struct {
+    bool swap, mirror_x, mirror_y;
+    int gap_x, gap_y, geom;
+} ROTATIONS[4] = {
+    { false, false, false, LCD_GAP_X, 0, 0 },
+    { true, false, true, 0, LCD_MEM - LCD_RES - LCD_GAP_X, 3 },
+    { false, true, true, LCD_MEM - LCD_RES - LCD_GAP_X, 0, 2 },
+    { true, true, false, 0, LCD_GAP_X, 1 },
+};
+
+typedef struct {
+    int q;                /* the Rotation row */
+    esp_err_t err;        /* the first panel write that failed */
+    esp_err_t back_err;   /* ...and the first that failed setting it upright again */
+} turn_job_t;
+
+static void apply_rotation(void *arg)
+{
+    turn_job_t *j = arg;
+    const int q = j->q;
+    j->err = esp_lcd_panel_swap_xy(s_panel, ROTATIONS[q].swap);
+    if (j->err == ESP_OK) {
+        j->err = esp_lcd_panel_mirror(s_panel, ROTATIONS[q].mirror_x, ROTATIONS[q].mirror_y);
+    }
+    if (j->err == ESP_OK) {
+        j->err = esp_lcd_panel_set_gap(s_panel, ROTATIONS[q].gap_x, ROTATIONS[q].gap_y);
+    }
+    if (j->err == ESP_OK) {
+        muse_lcd_bands_set_gap(ROTATIONS[q].gap_x, ROTATIONS[q].gap_y);
+    } else {
+        /* Upright again where some writes got through, so the picture matches touch and the hints: all three tried. */
+        esp_err_t e[3] = {
+            esp_lcd_panel_swap_xy(s_panel, ROTATIONS[0].swap),
+            esp_lcd_panel_mirror(s_panel, ROTATIONS[0].mirror_x, ROTATIONS[0].mirror_y),
+            esp_lcd_panel_set_gap(s_panel, ROTATIONS[0].gap_x, ROTATIONS[0].gap_y),
+        };
+        j->back_err = e[0] != ESP_OK ? e[0] : e[1] != ESP_OK ? e[1] : e[2];
+    }
+}
+
+static muse_button_hint_t turn_hint(muse_button_hint_t h, int q)
+{
+    if (h.align != LV_ALIGN_CENTER) {
+        return h;
+    }
+    const int16_t x = h.x, y = h.y;
+    switch (q) {
+    case 1: h.x = y;  h.y = -x; break;
+    case 2: h.x = -x; h.y = -y; break;
+    case 3: h.x = -y; h.y = x;  break;
+    default: break;
+    }
+    return h;
+}
+
+/* Each key by its colour and where the watch, turned as the Rotation row says, has it: yellow, blue, red. */
+static const char *const KEY_NAMES[4][3] = {
+    { "yellow top-left", "blue top-right", "red bottom-left" },
+    { "yellow top-right", "blue bottom-right", "red top-left" },
+    { "yellow bottom-right", "blue bottom-left", "red top-right" },
+    { "yellow bottom-left", "blue top-left", "red bottom-right" },
+};
+
+static void turn_keys(int quarter_turns, int geom)
+{
+    if (!s_hints_saved) {
+        s_hints[0] = s_board.talk_hint;
+        s_hints[1] = s_board.speaker_hint;
+        s_hints[2] = s_board.power_hint;
+        s_hints_saved = true;
+    }
+    s_board.talk_hint = turn_hint(s_hints[0], geom);
+    s_board.speaker_hint = turn_hint(s_hints[1], geom);
+    s_board.power_hint = turn_hint(s_hints[2], geom);
+    s_board.talk_button = KEY_NAMES[quarter_turns][YELLOW_TALKS ? 0 : 1];
+    s_board.speaker_button = KEY_NAMES[quarter_turns][YELLOW_TALKS ? 1 : 0];
+    s_board.power_button = KEY_NAMES[quarter_turns][2];
+}
+
+/* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on another board:
+ * the scan starts ~0.24 ms before TE's falling edge, 300 us used with margin). Not on a turned screen: MADCTL turns
+ * only the writes, and the panel still scans its own rows top to bottom while the bands are timed by the picture's. */
+static void te_start(int quarter_turns)
+{
+#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH   /* (the TriviaPOD's pin map isn't published) */
+    if (quarter_turns) {
+        return;
+    }
+    muse_lcd_bands_set_te_phase(300, "the 1.75-inch 466x466 CO5300");
+    muse_lcd_bands_set_te(LCD_TE);
+#else
+    (void)quarter_turns;
+#endif
+}
+
+/* Touch, the hints, the keys' names and the IMU's frame turn only once every panel write has gone through. */
+static bool set_rotation(int quarter_turns)
+{
+    if (quarter_turns < 0 || quarter_turns > 3 || !s_panel) {
+        return false;
+    }
+    turn_job_t job = { .q = quarter_turns, .err = ESP_FAIL };   /* a job the bands never ran turned nothing */
+    muse_lcd_bands_run(apply_rotation, &job);
+    if (job.err != ESP_OK) {
+        ESP_LOGW(TAG, "screen not turned %d degrees: %s", quarter_turns * 90, esp_err_to_name(job.err));
+        if (job.back_err != ESP_OK) {
+            ESP_LOGE(TAG, "screen not set upright again either, the picture may be partly turned: %s",
+                     esp_err_to_name(job.back_err));
+        }
+        te_start(0);
+        return false;
+    }
+    s_geom = ROTATIONS[quarter_turns].geom;
+    turn_keys(quarter_turns, s_geom);
+#if CONFIG_CAPABILITIES_REGISTRY
+    imu_follow_turn(s_geom);
+#endif
+    te_start(quarter_turns);
+    if (quarter_turns) {
+        ESP_LOGI(TAG, "screen turned %d degrees", quarter_turns * 90);
+    }
+    return true;
 }
 
 /* As on the Waveshare 1.75C, the bands go out through fixed internal buffers. */
@@ -973,13 +1162,6 @@ static lv_display_t *display_start(lv_indev_t **touch)
         return NULL;
     }
     lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL);
-#if CONFIG_MUSE_BOARD_M5STACK_STOPWATCH   /* (the TriviaPOD's pin map isn't published) */
-    /* Each band timed against the panel's scan (the 466x466 CO5300's phase, measured on the same glass on another
-     * board: the scan starts ~0.24 ms before TE's falling edge, 300 us used with margin). */
-    muse_lcd_bands_set_te_phase(300, "the 1.75-inch 466x466 CO5300");
-    muse_lcd_bands_set_te(LCD_TE);
-#endif
-
     tp_reset();
     *touch = lv_indev_create();
     if (!*touch) {
@@ -1461,7 +1643,13 @@ static void safe_display_off(void)
     ioe_set(IOE_MOTOR, false);
 }
 
-static const muse_board_t s_board = {
+#if CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
+#define ROTATES 0   /* the gaps and rim hints were measured on a StopWatch only */
+#else
+#define ROTATES 1
+#endif
+
+static muse_board_t s_board = {
 #if CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
     .name = "M5Stack TriviaPOD",
 #else
@@ -1506,6 +1694,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
+    .set_rotation = ROTATES ? set_rotation : NULL,
     .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,
     .display_pause = display_pause,

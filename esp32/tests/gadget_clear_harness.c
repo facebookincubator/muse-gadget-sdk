@@ -111,6 +111,7 @@ static void muse_settings_forget_owner(void) {}
 static void muse_account_forget(void) {}
 static void muse_clock_forget_owner(void) {}
 static void mg_glue_owner_forget(void) {}
+static bool link_events_forget_owner(void) { return true; }   /* its own test: test_link_events.py */
 static void ui_set_status(const char *status) { (void)status; }
 static void led_status_set_state(led_state_t state) { (void)state; }
 static void ble_server_send_status(const char *status) { (void)status; }

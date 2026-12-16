@@ -66,7 +66,10 @@ bool app_resetup_open(void);
 // Muse (muse_glue.c) drives setup through these; all are safe from any task.
 
 // Remembers a Wi-Fi network first among the saved ones (hidden: it doesn't
-// broadcast its name), or with an empty ssid forgets them all.
+// broadcast its name), or with an empty ssid forgets them all. No password
+// for one saved as secured keeps its saved password and kind: it's never
+// saved open (forgetting it first does that); one saved with a kind this
+// build can't name is left as it is.
 void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden);
 // Forgets one saved network; the next takes its place if it was first.
 bool app_wifi_forget(const char *ssid);

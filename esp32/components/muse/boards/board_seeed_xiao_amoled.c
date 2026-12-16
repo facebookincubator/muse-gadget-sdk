@@ -355,11 +355,12 @@ static void on_exp_int(void *arg)
 static RTC_DATA_ATTR uint16_t s_slept_in;
 static RTC_DATA_ATTR bool s_slept_in_read;
 
-/* Deep sleep until an expander input changes; init() sleeps again unless a key did it. */
+/* Deep sleep until an expander input changes; init() sleeps again unless a key did it. A read that fails is tried
+ * once more; still unread, init() can't tell a key from the rest, so a wake turns it on. */
 static void sleep_until_key(void)
 {
     uint16_t in;
-    s_slept_in_read = exp_read(&in) == ESP_OK;   /* also lets INT go */
+    s_slept_in_read = exp_read(&in) == ESP_OK || exp_read(&in) == ESP_OK;   /* also lets INT go */
     if (s_slept_in_read) {
         s_slept_in = in;
     }
@@ -396,10 +397,12 @@ static esp_err_t init(void)
      * already (every input as it slept), turns it on; an input that changed
      * and stays so (SD detect) sleeps again. Any input changed and changed
      * back before this read (an SD card in and straight out) looks like a
-     * key that was let go: it turns it on too. */
+     * key that was let go: it turns it on too. So does any wake when the
+     * inputs as it slept weren't read (one stray SD card wake beats a key
+     * tap that does nothing). */
     if (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT0)) {
         const bool key_down = ~in & EXP_KEYS;
-        const uint16_t moved = s_slept_in_read ? (in ^ s_slept_in) & EXP_INPUTS : EXP_INPUTS;
+        const uint16_t moved = s_slept_in_read ? (in ^ s_slept_in) & EXP_INPUTS : 0;
         if (!key_down && moved) {
             ESP_LOGI(TAG, "woken by expander inputs 0x%04x, not a key: sleeping again", moved);
             sleep_until_key();

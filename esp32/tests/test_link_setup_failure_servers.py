@@ -147,7 +147,11 @@ static bool forget_owner_live(bool keep_phone) { assert(wiped && !keep_phone); o
 /* A re-setup that ended with no owner restarts before a new one (owner_data_restart_owed()). */
 static int restarts;
 static bool owner_data_restart_owed(void) { return owner_wipes > 0; }
-static void restart_after_setup_reset(void) { restarts++; }
+/* The connectivity history saved while offline (its own test: test_link_events.py), and how often it was
+ * forgotten by the time of the last restart. */
+static int history_forgets, history_forgets_at_restart;
+static bool link_events_forget_owner(void) { history_forgets++; return true; }
+static void restart_after_setup_reset(void) { restarts++; history_forgets_at_restart = history_forgets; }
 static bool s_unpair_took_part;   /* a fallback unpair whose record is stored, then failed */
 static bool config_owner_reset_recorded(void) { return s_unpair_took_part; }
 
@@ -190,6 +194,7 @@ static void new_setup_live(void) {
     owes = vm_forgets = setup_changes = unmarks = 0;
     s_unpair_took_part = wipe_fails = false;
     owner_wipes = passcode_forgets = owner_links = restarts = s_queued = 0;
+    history_forgets = history_forgets_at_restart = 0;
     join_failure = "wrong_password";
     sent_status = sent_reason = "";
 }
@@ -247,6 +252,7 @@ int main(void) {
         rollback_fails = wipe_fails = s_unpair_took_part = true;
         setup_fail_for_session(stages[i], "auth_failed", reasons[i], 1);
         assert(restarts == 1 && !strcmp(sent_status, "error_storage"));
+        assert(history_forgets_at_restart == 1);   /* nor saved again by that restart */
         new_setup_live();
         journal_open = true;
         rollback_fails = wipe_fails = true;

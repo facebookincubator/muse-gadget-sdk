@@ -56,6 +56,10 @@ void muse_options_disconnected(void);
 bool muse_options_publish(const muse_options_t *question);
 /* The message's text was emptied on purpose: a question taken from it goes (a widget's own title stays). */
 void muse_options_message_emptied(const char *message_id);
+/* Whether two ids name the same message: an id and its canonical rows' "assistant-msg-<id>" do. */
+bool muse_options_same_message(const char *a, const char *b);
+/* Whether the picker shown is the message's (either form of its id). */
+bool muse_options_asks(const char *message_id);
 bool muse_options_request(uint32_t generation, int index);
 bool muse_options_pending(void);
 bool muse_options_waiting(void);

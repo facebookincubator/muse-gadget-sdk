@@ -257,7 +257,7 @@ int main(void) {
 #define STILL "\"image\":{\"light\":\"" AV "variant=base&media=image&appearance=light\"}"
     const char *good="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\",\"dark\":\"" AV "variant=idle&media=video&appearance=dark\"},\"working\":{\"dark\":\"" AV "variant=working&media=video&appearance=dark\"},\"secret\":\"ignored\"}}}}";
     assert(avatar_clip_refs_parse(good,strlen(good),&refs));
-    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
+    assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=dark"));   /* dark first */
     assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],AV "variant=working&media=video&appearance=dark"));
     /* Renditions are for stills: clips stay as given, the identity asks for the still's WebP copy, and
      * the pack binding hashes the still's own URL (avatar_identity_source_len), as avatar sync's does. */

@@ -285,7 +285,14 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
                                                     "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
         recover = '(void)recover_cut_resetup(&rolled_back);'
-        self.assertLess(run.index("bool owner_wipe = wipe_mark != CONFIG_KEY_NOT_FOUND;"), run.index(recover))
+        # The marks are read after the recovery, and owed when that recovery says they count: it found no journal open
+        # or put a token update back (which leaves an earlier owner change's), never after it put a re-setup back. Its
+        # own answer, not the journal read again (their behaviour: test_owner_marks_at_boot.py).
+        closed = "bool marks_count = config_reprovision_marks_count();"
+        self.assertLess(run.index(recover), run.index(closed))
+        self.assertLess(run.index(closed), run.index("config_key_lookup(OWNER_WIPE_KEY)"))
+        boot_marks = run[run.index(recover):run.index('    muse_boot_mark("mg_glue");')]
+        self.assertNotIn("config_reprovision_state()", boot_marks)
         # The journal read once (a failed read again), one it can't read counts as open.
         rc = fn(APP, "static bool recover_cut_resetup(bool *rolled_back) {")
         self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
@@ -294,12 +301,13 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(rc.index("wifi_known_trial_owe_revert()"), rc.index("config_reprovision_recover()"))
         self.assertLess(rc.rindex("put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)"),
                         rc.rindex("config_reprovision_recover()"))
-        self.assertIn("if (owner_wipe && !rolled_back) {", run)
+        self.assertIn("config_key_lookup_t wipe_mark = marks_count ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;", run)
         # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
         # left by a setup that never committed, with recovery pending, never erases the current owner's.
-        self.assertIn('if (!rolled_back && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND', run)
+        self.assertIn('config_key_lookup_t clips_mark = marks_count ? config_key_lookup("mg_q_forget") : CONFIG_KEY_NOT_FOUND;',
+                      run)
         # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
-        due = run[run.index("if (owner_wipe && !rolled_back) {"):]
+        due = run[run.index("if (wipe_mark != CONFIG_KEY_NOT_FOUND) {"):]
         self.assertLess(due.index("s_owner_wipe_due = true;"), due.index("owner_wipe_replay();"))
         # A mark read that failed is read again before it counts as owed.
         self.assertIn("if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);", run)
@@ -316,6 +324,20 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(rp.index('passcode_forget("an owner change cut short");'), rp.index("owner_wipe_retire();"))
         self.assertNotIn("config_erase_key(OWNER_WIPE_KEY)", rp)
         self.assertEqual(APP.count("owner_wipe_replay();"), 1)   # at the boot's decision, before any path splits
+        # Both gadget setups drop the old key's token proof before the last sweep, and answer only after it: nothing
+        # the old proof writes outlives that sweep.
+        token_only = fn(APP, "static bool provision_token_only_with_gate_held(")
+        provision = fn(APP, "static void on_provision(")
+        for body in (token_only, provision[provision.index("commit_setup_wifi(&wifi_before, vm_checked);"):]):
+            self.assertLess(body.index("mg_glue_setup_changed();"), body.index("sweep_before_answer(session_generation)"))
+            self.assertLess(body.index("sweep_before_answer(session_generation)"),
+                            body.index('ble_server_send_pairing_status("auth_ok", session_generation);'))
+        # A re-setup waits for an owed cleanup (config_reprovision_begin()); the owner's reset never does: it neither
+        # reads the marks nor opens the journal, and its restart's boot does that cleanup (test_owner_marks_at_boot.py).
+        for head in ("static bool reset_setup_with_gate_held(", "static bool reset_setup_checked("):
+            reset = fn(APP, head)
+            for key in ("OWNER_WIPE_KEY", '"mg_q_forget"', "config_reprovision_begin"):
+                self.assertNotIn(key, reset, f"{head} {key}")
 
 
 if __name__ == "__main__":

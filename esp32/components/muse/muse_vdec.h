@@ -112,6 +112,12 @@ typedef enum {
  * unit without one, as a bottom band may come), each read as tinyh264 reads
  * it, without touching au. */
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
+/* The most an H.264 decoder opened for max_w x max_h and limited to max_refs
+ * references allocates, counted as muse_vdec_sps_needs counts a set: the coded
+ * picture muse_vdec_open allows (cropping padding and its floor included),
+ * max(max_refs, 1) + 1 pictures. For admission before a sequence parameter
+ * set is in hand; a set in hand gives the tighter muse_vdec_sps_needs. */
+size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs);
 /* What an H.264 decoder holds and may come to hold, each counted as
  * muse_vdec_sps_needs counts a set. */
 typedef struct {

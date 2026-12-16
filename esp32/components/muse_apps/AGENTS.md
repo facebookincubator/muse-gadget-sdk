@@ -311,9 +311,10 @@ via USB. `--vm PATH` runs a VM app; `--install PATH`/`--install-file APP`
 install, with `--id`, `--name`, `--icon`, `--color` overrides. `--run ID`,
 `--remove ID`, `--list`, `--launcher` and `--key` drive the remaining app
 controls. `--files`, `--file-put PATH`, `--file-upload FILE` (USB up to
-256 KB), `--file-remove NAME` drive files. `--put PATH APP` writes to the
-VM with gadget credentials (`POST /fs/upload`), only in an app's folder
-(`workspace/gadgets/apps/<name>/`). `--stop`, `--status`, `--logs`, `--api`
+256 KB), `--file-remove NAME` drive files. `--put PATH FILE` writes an app,
+or any file it reads (a sound, an image), to the VM with gadget credentials
+(`POST /fs/upload`), only in an app's folder (`workspace/gadgets/apps/<name>/`):
+an app goes in as `app.wasm`, another file under its own name. `--stop`, `--status`, `--logs`, `--api`
 (`--out api.capabilities.json` for `build.py --capabilities`), `--lvgl-api`
 (`--out lvgl.capabilities.json`, beside a standalone `build.py`) and `--event TYPE,A,B` support
 bench checks. `include/muse_apps.h` lists console lines, including

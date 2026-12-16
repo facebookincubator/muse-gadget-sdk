@@ -212,7 +212,10 @@ static bool s_have_binding=true,loaded,working;static unsigned attempts,cache_wa
 static int64_t clock_us,next_cache;
 static bool busy(void) {return working;}
 static int64_t esp_timer_get_time(void) {return clock_us;}
-static bool cache_load(void) {attempts++;return attempts>failures;}
+static unsigned yields,yields_ended,loads;
+static void motion_yield_begin(void) {assert(yields==yields_ended);yields++;}   /* the clip worker steps aside */
+static void motion_yield_end(void) {yields_ended++;assert(yields_ended==yields);}
+static bool cache_load(void) {assert(yields==yields_ended+1);loads++;attempts++;return attempts>failures;}
 static void step(void) {
 '''+block+r'''
 }
@@ -225,8 +228,98 @@ int main(void) {
  loaded=false;attempts=0;failures=1000;next_cache=clock_us=0;cache_wait=1;
  for(int i=0;i<20;i++){step();assert(!loaded && cache_wait<=60 && next_cache-clock_us<=60000000);clock_us=next_cache;}
  unsigned before=attempts;working=true;step();assert(attempts==before);working=false;s_have_binding=false;step();assert(attempts==before);
+ assert(yields==loads && yields_ended==loads);   /* each load, and only a load, with the worker stepped aside */
 }
 '''
+        self.compile_run(code)
+
+    def test_a_matte_retry_stops_a_playing_clip_only_when_that_makes_its_room(self):
+        """A still waiting for its matte retries every minute: a clip playing steps aside only when its memory
+        makes the difference, never for a retry that can't fit either way."""
+        source=(ROOT/'main/avatar_sync.c').read_text()
+        helper=function(source,'static bool matte_yield(')
+        block=function(source,'if(s_have_binding && s_image && s_image->matte_pending')
+        code=r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#define CONFIG_MUSE_AVATAR_ANIMATIONS 1
+#define AVATAR_RESERVE (1024u*1024u)
+#define AVATAR_WORKSPACE (16u*1024u)
+typedef struct {struct {struct {int width,height;} data;} view;bool matte_pending;} image_t;
+static image_t still={{{466,466}},true},*s_image=&still;
+static bool s_have_binding=true,frees,yielded;static unsigned yields,retries,generation;
+static size_t asked;static int64_t clock_us,next_matte;static unsigned matte_retry=1;
+static bool muse_avatar_motion_frees(size_t need) {asked=need;return frees;}
+static void motion_yield_begin(void) {assert(!yielded);yielded=true;yields++;}
+static void motion_yield_end(void) {assert(yielded);yielded=false;}
+static bool muse_state_asleep(void) {return false;}
+static bool busy(void) {return false;}
+static int64_t esp_timer_get_time(void) {return clock_us;}
+static bool retry_matte(unsigned g) {(void)g;assert(yielded==frees);retries++;return false;}
+""" + helper + r"""
+static void step(void) {
+""" + block + r"""
+}
+int main(void) {
+ step();assert(retries==1 && !yields && asked==(size_t)466*466*5+sizeof(image_t)+AVATAR_RESERVE+AVATAR_WORKSPACE);
+ clock_us=next_matte;frees=true;step();assert(retries==2 && yields==1 && !yielded);
+}
+"""
+        self.compile_run(code)
+
+    def test_a_yielding_clips_kept_frame_goes_only_when_an_attempt_needs_its_room(self):
+        """Sync's allocations keep a 1 MiB reserve. A clip that stepped aside for them keeps its last frame on
+        screen: it goes before a decode or matte budget (whose peak isn't known up front), and before a request
+        only when it is what the request lacks."""
+        source=(ROOT/'main/avatar_sync.c').read_text()
+        budget=source[source.index('#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n#define AVATAR_PEAK'):
+                      source.index('#if CONFIG_SPIRAM_FETCH_INSTRUCTIONS')]
+        alloc=function(source,'static void *request_alloc(size_t n) {')
+        code=r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#define CONFIG_MUSE_AVATAR_ANIMATIONS 1
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+#define AVATAR_WEBP_RESERVE_BYTES (1024u*1024u)
+#define KIB 1024u
+static size_t free_bytes,frame_bytes;static unsigned drops;static bool yielded;
+static size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return free_bytes;}
+static void *heap_caps_malloc(size_t n,unsigned caps) {
+    (void)caps;if(n>free_bytes)return NULL;size_t *h=malloc(n+sizeof(size_t));assert(h);*h=n;free_bytes-=n;return h+1;
+}
+static void heap_caps_free(void *p) {if(p) {size_t *h=(size_t *)p-1;free_bytes+=*h;free(h);}}
+static size_t avatar_webp_live_bytes(void) {return 0;}
+static void avatar_webp_set_budget(size_t bytes) {(void)bytes;}
+/* The clip worker's side: only while it has stepped aside does it let its frame go. */
+static bool muse_avatar_motion_drop_frame(void) {
+    if(!yielded || !frame_bytes) return false;
+    free_bytes+=frame_bytes;frame_bytes=0;drops++;return true;
+}
+""" + budget + alloc + r"""
+int main(void) {
+    /* Yielded, 40 KiB short of a 96 KiB still's room: the 72 KiB frame goes, the attempt fits. */
+    yielded=true;frame_bytes=72*KIB;free_bytes=1024*KIB+(96+16-40)*KIB;
+    assert(allocation_budget((96+16)*KIB) && drops==1 && !frame_bytes);
+    /* Nothing left to drop: refused, as before. */
+    free_bytes=1024*KIB;assert(!allocation_budget(16*KIB) && drops==1);
+    /* Playing (no yield): the frame stays and the request is refused. */
+    yielded=false;frame_bytes=72*KIB;free_bytes=1024*KIB+4*KIB;
+    assert(!request_alloc(8*KIB) && drops==1 && frame_bytes);
+    /* Yielded: it goes, and the 8 KiB identity request fits above the reserve. */
+    yielded=true;void *p=request_alloc(8*KIB);assert(p && drops==2 && free_bytes>=1024*KIB);heap_caps_free(p);
+    /* Room enough already for a request: the frame stays... */
+    frame_bytes=72*KIB;free_bytes=2048*KIB;p=request_alloc(8*KIB);assert(p && drops==2 && frame_bytes);heap_caps_free(p);
+    /* ...but not for a decode, whose peak the budget only bounds: 72 KiB more for it. */
+    assert(allocation_budget(16*KIB) && drops==3 && !frame_bytes);
+    yielded=false;frame_bytes=72*KIB;assert(allocation_budget(16*KIB) && drops==3 && frame_bytes);   /* playing: it stays */
+}
+"""
         self.compile_run(code)
 
 

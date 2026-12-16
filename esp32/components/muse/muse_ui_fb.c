@@ -43,8 +43,9 @@
  * as a zero-length copy that still writes 3 bytes past the bytes it reports, so every output buffer gets this much
  * spare beyond what tinfl is told it may fill. */
 #define TINFL_OUT_SPARE 8
-/* PSRAM kept free past the frame-buffer set: the reserve the avatar
- * paths keep for the rest of the system (pixel_avatar.c's RESERVE). */
+/* PSRAM kept free past the frame-buffer set: the reserve the still avatar
+ * paths keep for the rest of the system (pixel_avatar.c's RESERVE; the clip
+ * path's floor is half this). */
 #define UI_FB_RESERVE (1024 * 1024)
 
 static const char *TAG = "muse_ui_fb";

@@ -12,11 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+from pathlib import Path
 import time
 
 import pytest
 
 from musegadget.muse_turn import AgentStatus, MuseTurn, ReplayScope, Reply, TaskFinished, transcript_text
+
+# protocols/test-vectors/reply-text-v1.json: the ESP32 full and Home Link chats replay the same cases.
+REPLY_TEXT_VECTORS = json.loads((Path(__file__).resolve().parents[2] / "protocols" / "test-vectors"
+                                 / "reply-text-v1.json").read_text())["cases"]
 
 
 def event(name, message_id=None, *, parent=None, session="chat", **payload):
@@ -261,7 +267,7 @@ def test_a_transcript_only_reply_named_by_its_canonical_id_reads_its_row():
 
 
 def test_a_transcript_reply_never_reads_another_messages_text():
-    # Its own row holds only commentary: what streamed stays, never the other row's text.
+    # Its own row holds only commentary: its public view is empty, never the other row's text in its place.
     transcript = {"messages": [
         {"id": "assistant-msg-r0", "role": "assistant", "content": [{"type": "text", "text": "Prior answer"}]},
         {"id": "assistant-msg-r1", "role": "assistant", "content": [
@@ -270,7 +276,28 @@ def test_a_transcript_reply_never_reads_another_messages_text():
     turn = shared_turn()
     turn.feed(event("delta.text_append", "r1", parent="u1", text="Streamed"))
     assert turn.feed(event("delta.message_done", "r1", parent="u1", transcript=transcript)) == [
-        Reply("r1", "Streamed", "Streamed", done=True, bound=True)]
+        Reply("r1", "", "Streamed", done=True, bound=True)]
+
+
+def test_a_reply_whose_pieces_name_only_itself_and_whose_row_answers_another_request_is_never_taken():
+    # Its piece names only itself (skipped: nothing took the message yet); its canonical row answers another request.
+    turn = shared_turn()
+    turn.feed(event("delta.text_append", "r0", parent="r0", text="Old"))
+    turn.feed({"type": "event", "event": "message.assistant",
+               "payload": {"session_id": "chat", "id": "assistant-msg-r0", "reply_to_message_id": "u0",
+                           "display_text": "Old"}})
+    turn.feed(event("delta.message_done", "r0", display_text="Old"))
+    assert dict(turn.replies) == {}
+
+
+@pytest.mark.parametrize("case", REPLY_TEXT_VECTORS, ids=[case["name"] for case in REPLY_TEXT_VECTORS])
+def test_replies_show_the_shared_reply_text_vectors(case):
+    turn = MuseTurn("chat")
+    turn.acknowledge({"result": {"message_id": "note"}})
+    for item in case["events"]:
+        turn.feed({"type": "event", **item})
+    assert [reply.text for reply in turn.replies.values()] == case["replies"]
+    assert all(reply.done for reply in turn.replies.values())
 
 
 def test_a_transcript_reply_leaves_commentary_out():

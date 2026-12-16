@@ -14,6 +14,7 @@
 
 """Whole production voice/input/settings C against deterministic, hardware-free fakes."""
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -88,6 +89,7 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
+                f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
             ui = (MUSE / 'muse_ui.c').read_text()
 
@@ -381,6 +383,15 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 85)
         self.run_case('voice', 85, board=0)
 
+    def test_a_call_asked_for_while_wifi_naps_waits_for_it_bounded(self):
+        for scenario in (219, 220, 222, 223, 224, 225, 226, 227, 228, 229):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+
+    def test_a_barge_in_flush_lifts_the_talker_gate_at_once(self):
+        self.run_case('voice', 221)
+        self.run_case('voice', 221, board=0)
+
     def test_echo_cancelled_board_calls_full_duplex(self):
         for scenario in (82, 83, 84):
             with self.subTest(scenario=scenario):
@@ -484,6 +495,11 @@ class StopWatchPTT(unittest.TestCase):
         # restore from NVS notifies nothing; the word's grammar and answers (muse_vol_word.h).
         for board, realtime in ((1, 1), (0, 1)):
             self.run_case('settings', 3, board=board, realtime=realtime)
+
+    def test_brightness_floor_is_10_unless_the_device_sets_its_own(self):
+        # The StopWatch build here has CONFIG_MUSE_BRIGHTNESS_FLOOR and sets 1; the others keep 10.
+        for board, realtime in ((1, 1), (0, 1), (1, 0)):
+            self.run_case('settings', 4, board=board, realtime=realtime)
 
     def test_legacy_aux_sleep_wake_double_and_long_press(self):
         for scenario in (1, 2, 3):
@@ -633,6 +649,16 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+
+class DuplexGateSetting(unittest.TestCase):
+    def test_the_talker_gate_setting_is_shared_atomically(self):
+        # muse_voice_set_duplex_gate() is called from any task while the voice task reads it in a call.
+        src = (MUSE / 'muse_voice.c').read_text()
+        self.assertRegex(src, r'static atomic_bool s_duplex_gate;')
+        for use in re.findall(r'[^\n]*\bs_duplex_gate\b[^\n]*', src):
+            if 'static atomic_bool s_duplex_gate' not in use:
+                self.assertRegex(use, r'atomic_(load|store)\(&s_duplex_gate', use)
 
 
 if __name__ == '__main__':

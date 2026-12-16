@@ -22,6 +22,9 @@
 #endif
 #include "noise_control.h"
 #include "sdkconfig.h"
+#if CONFIG_HOMEHUB_DAILY_WAKE
+#include "daily_wake.h"
+#endif
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
 
@@ -910,6 +913,23 @@ static void fetch_task(void *arg) {
             }
 #endif
         }
+#if CONFIG_HOMEHUB_DAILY_WAKE
+        // Only a whole image the panel really shows ends the daily wake's
+        // wait: rows from a download that broke off don't (Muse retries). A
+        // failed refresh is reported above; one the status screen took over
+        // is reported here, so Muse retries that too.
+        int shown = led_status_take_shown(!fail);   // marks a whole image's draw itself (daily_wake_drawn)
+        if (shown > 0 && fail) {
+            // A download that broke off, its rows now on the panel over the
+            // last image: that image is gone, so the wake waits for another.
+            daily_wake_image_gone();
+        } else if (shown == 0 && !fail && result.height > 0) {
+            // Rows were drawn but the image didn't stay: the status screen
+            // took the panel during the download or the refresh.
+            result.code = "display_failed";
+            fail = "image replaced before it showed";
+        }
+#endif
         if (fail && f->timed_out) fail = "download timed out";
         if (fail) {
             result.message = fail;
@@ -942,6 +962,12 @@ static void fetch_task(void *arg) {
              result.width, result.height, result.scale, (unsigned)result.bytes, result.ms,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
     log_memory("image download end");
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    // A draw can outlast its command's minute: restart the daily wake's
+    // after-command minute before the slot opens to its sleep, so the board
+    // stays up to send the result.
+    daily_wake_command();
+#endif
     f->done(&result, f->user);
     free(f->url);
     free(f);

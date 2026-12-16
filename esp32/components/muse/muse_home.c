@@ -173,6 +173,7 @@ void muse_home_geom(int w, int h, bool round, int corner_px, muse_home_geom_t *g
     g->muse_px = 64 * cell;
     g->hold_d = pr(216.0 / 466.0 * s);
     g->button_d = clampi((int)ceil(92 * k), 44, 1000);
+    g->call_ring_d = g->button_d + 2 * clampi((int)lroundf(4 * (float)k * 466 / 360), 3, 6) + 4;
     g->dot_d = clampi(pr(8 * k), 4, 100);
     g->dot_pitch = clampi(pr(20 * k), 10, 100);
     g->dot_cy = h - pr(31.5 * k);
@@ -603,6 +604,18 @@ bool muse_home_holding(void)
     return s_press.talking;
 }
 
+/* A press on the hold region that isn't a turn yet ends now, as a swipe would end it: LVGL sends the region nothing
+ * more until the lift, and the voice task would take the press, held, for a turn. A turn already going ends at the
+ * lift as before. */
+void muse_home_touch_lost(void)
+{
+    if (s_press.down && !s_press.cancelled && !s_press.talking) {
+        s_press.cancelled = true;
+        muse_input_touch_talk(false);
+        ESP_LOGI(TAG, "hold region: the touch was dropped before the hold, no talk");
+    }
+}
+
 /* ---- Speaker: tap = volume slider, long press = mute --------------- */
 
 static void show_speaker(void)
@@ -855,6 +868,26 @@ static lv_obj_t *button_disc(lv_obj_t *p, int x, int y, int d, uint32_t color)
 
 static void bench_build(const muse_home_geom_t *g, int lock_top);
 
+/* How wide a line centred across rows y1-y2 can be, up to w, 4 px beside any rim hint's 36 px box on those rows
+ * (muse_ui.c draws them; a turned screen can bring one up to the time's band). */
+static int rim_clear_w(int w, int y1, int y2)
+{
+    const muse_button_hint_t *const hints[] = { &muse_board->talk_hint, &muse_board->speaker_hint,
+                                                &muse_board->power_hint };
+    for (size_t i = 0; muse_board->rim_controls && i < 3; i++) {
+        if (hints[i]->align != LV_ALIGN_CENTER) {
+            continue;
+        }
+        int x1 = (s_w - 36) / 2 + hints[i]->x, top = (s_h - 36) / 2 + hints[i]->y;
+        if (top > y2 || top + 35 < y1) {
+            continue;
+        }
+        int half = x1 >= s_w / 2 ? x1 - 4 - s_w / 2 : s_w / 2 - 1 - 4 - (x1 + 35);
+        w = 2 * half < w ? 2 * half : w;
+    }
+    return w > 0 ? w : 0;
+}
+
 void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
 {
     s_g = *g;
@@ -906,10 +939,27 @@ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
     lv_obj_set_style_text_font(s_state, type->small, 0);
     lv_obj_set_style_text_color(s_state, lv_color_hex(COLOR_DIM), 0);
     lv_label_set_text(s_state, "");
-    lv_obj_align(s_state, LV_ALIGN_TOP_MID, 0, g->state_top - muse_type_ink_top(type->small, 'H'));
+    int state_y = g->state_top - muse_type_ink_top(type->small, 'H');
+    lv_obj_align(s_state, LV_ALIGN_TOP_MID, 0, state_y);
+    int state_w = rim_clear_w(s_w, state_y, state_y + lv_font_get_line_height(type->small) - 1);
     int name_top = g->name_top;
-    if (muse_board->rim_controls) {
-        name_top = s_h / 2 + muse_board->talk_hint.y + 18 + 4;   /* the 36 px hint box's bottom, 4 px clear */
+    if (state_w < s_w) {   /* a turned StopWatch's rim hints on its line: it wraps between them */
+        lv_obj_set_width(s_state, state_w);
+        lv_obj_set_style_text_align(s_state, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(s_state, LV_LABEL_LONG_MODE_WRAP);
+        /* ...and the name starts 4 px below its last line, whichever it says (muse_home_tick) */
+        static const char *const SAYS[] = { "Open Muse app", "SDK token needed" };
+        for (size_t i = 0; i < sizeof(SAYS) / sizeof(SAYS[0]); i++) {
+            lv_point_t sz;
+            lv_text_get_size(&sz, SAYS[i], type->small, 0, 0, state_w, LV_TEXT_FLAG_NONE);
+            name_top = state_y + sz.y + 4 > name_top ? state_y + sz.y + 4 : name_top;
+        }
+    }
+    int hint_y = muse_board->talk_hint.y < muse_board->speaker_hint.y ? muse_board->talk_hint.y
+                                                                      : muse_board->speaker_hint.y;
+    if (muse_board->rim_controls && hint_y < 0) {   /* a turned screen can put both hints low */
+        int below = s_h / 2 + hint_y + 18 + 4;   /* the 36 px hint box's bottom, 4 px clear */
+        name_top = below > name_top ? below : name_top;
     }
     s_name = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_name, type->date, 0);
@@ -950,9 +1000,9 @@ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
     if (muse_call_supported()) {
         s_call = button_disc(s_root, g->button_x, g->button_y, g->button_d, COLOR_CALL);
         s_call_icon = muse_icon_create(s_call, MUSE_ICON_CALL, muse_icon_button_glyph(g->button_d), 0xffffff);
-        int rw = clampi((int)lroundf(4 * k * 466 / 360), 3, 6);
+        int rw = (g->call_ring_d - g->button_d - 4) / 2;
         s_call_ring = lv_arc_create(s_root);
-        lv_obj_set_size(s_call_ring, g->button_d + 2 * rw + 4, g->button_d + 2 * rw + 4);
+        lv_obj_set_size(s_call_ring, g->call_ring_d, g->call_ring_d);
         lv_obj_align(s_call_ring, LV_ALIGN_CENTER, g->button_x, g->button_y);
         lv_arc_set_rotation(s_call_ring, 270);
         lv_arc_set_bg_angles(s_call_ring, 0, 360);
