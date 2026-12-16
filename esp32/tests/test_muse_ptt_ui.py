@@ -193,6 +193,12 @@ class StopWatchPTT(unittest.TestCase):
     def test_muses_late_reply_goes_before_an_apps_next_sound_buffer(self):
         self.run_case('voice', 251, board=1, realtime=0)
 
+    def test_an_apps_sound_the_speaker_refuses_is_told_as_not_played(self):
+        self.run_case('voice', 253, board=1, realtime=0)
+
+    def test_an_apps_tone_ends_when_the_app_stops(self):
+        self.run_case('voice', 254, board=1, realtime=0)
+
     def test_an_apps_sound_waits_for_a_clients_reply_and_never_ends_it(self):
         self.run_case('voice', 252, board=1, realtime=0, ble=1)
 

@@ -196,7 +196,8 @@ void muse_state_nudge(void) { nudges++; }
 void muse_state_make_happy(void) {}
 bool muse_state_asleep(void) { return sleep_state; }
 static int wakes;
-void xTaskNotifyGive(TaskHandle_t t) { (void)t; }   /* muse_input_wake nudging the input task */
+static int input_nudges;
+void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++input_nudges; }   /* muse_input_wake nudging the input task */
 void muse_state_set_asleep(bool v) { if (sleep_state && !v) ++wakes; sleep_state=v; }
 static bool own_turn;
 void muse_state_set_own_turn(bool v) { own_turn=v; }
@@ -540,7 +541,9 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     return fail_read?ESP_FAIL:ESP_OK;
 }
 static void (*on_write)(void);   /* after each write, as the speaker takes it */
+static bool speaker_fails;   /* 253: the codec refuses every write */
 esp_err_t muse_audio_write(const int16_t *p,size_t n) {
+    if(speaker_fails) { ++writes; return ESP_FAIL; }
     assert(n && (!muse_voice_ptt_call() || !held || !p[0]));
     if(scenario!=22) clock_us+=20000;
     if(scenario==13 && ended_event && tail_reads==1 && p[0]) push(MUSE_PTT_DOWN);
@@ -669,7 +672,9 @@ int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
 bool muse_settings_speaker_on(void) { return true; }
 static int app_dones, app_lit_writes, app_first_write_frame = -1;
 static bool app_played;
-static void app_done(void *ctx, bool played) { (void)ctx; ++app_dones; app_played = played; }
+static int app_left = -1;
+static void stop_tone_at_second_write(void) { if(writes==2) muse_voice_stop_tone(); }
+static void app_done(void *ctx, bool played, int left) { (void)ctx; ++app_dones; app_played = played; app_left = left; }
 /* Each of the sound's writes (the only ones here): the screen lit and held lit (250). */
 static void app_lit_check(void) {
     if (!sleep_state && muse_voice_reply_holds_panel()) ++app_lit_writes;
@@ -688,7 +693,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if(scenario>=250 && scenario<=252) {
+    if(scenario>=250 && scenario<=254) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -697,13 +702,15 @@ int main(int argc,char **argv) {
             /* Sound that starts on a dark screen wakes it, as a late reply does, and holds it lit until it
              * ends; then the usual timeout runs. */
             sleep_state=true;
+            s_input=(TaskHandle_t)0x1;   /* the input task, waiting on its buttons with the display paused */
             assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
             on_write=app_lit_check;
             terminate_task=true; terminate_after=frame+20;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
             assert(app_dones==1 && app_played && wakes==1 && app_lit_writes>=2);
-            assert(!muse_voice_reply_holds_panel());
+            assert(!muse_voice_reply_holds_panel() && input_nudges==1);   /* told at once: the display resumes */
+            s_input=NULL;
         } else if(scenario==251) {
             /* Muse's late reply waiting goes before the app's next buffer, which plays after it; no new one is
              * taken meanwhile. */
@@ -717,6 +724,25 @@ int main(int argc,char **argv) {
             late_reply=false;
             play_sound();
             assert(app_dones==2 && app_played && s_sounds==0);
+        } else if(scenario==253) {
+            /* A sound the speaker doesn't take is told as not played, the next with it. */
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            speaker_fails=true;
+            play_sound();
+            speaker_fails=false;
+            assert(app_dones==2 && !app_played && app_left==0 && s_sounds==0);
+        } else if(scenario==254) {
+            /* A tone ends when its app stops (muse_voice_stop_tone), not when its time is up. */
+            assert(muse_voice_request_tone(440,2000,50));
+            on_write=stop_tone_at_second_write;
+            play_tone();
+            on_write=NULL;
+            assert(writes<=3 && !s_tone);   /* 2 s would be 100 writes */
+            assert(muse_voice_request_tone(440,40,50));   /* the next app's plays whole */
+            writes=0;
+            play_tone();
+            assert(writes>=2);
         } else {
             /* A client's reply starting after the app's sound was taken: the sound waits for it to end, never
              * claiming the speaker from it (which would end it). */

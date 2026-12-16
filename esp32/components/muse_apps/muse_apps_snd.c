@@ -48,10 +48,10 @@ static struct {
 static atomic_uint s_done_in, s_done_out;
 
 /* The voice task is through with a copy (muse_voice.h): one at a time. */
-static void sound_done(void *ctx, bool played)
+static void sound_done(void *ctx, bool played, int left)
 {
     muse_apps_free(ctx);
-    int left = atomic_fetch_sub(&s_queued, 1) - 1;
+    atomic_fetch_sub(&s_queued, 1);
     if (atomic_load(&s_quiet)) {
         return;
     }
@@ -114,6 +114,7 @@ void muse_apps_snd_stop(void)
 {
     atomic_store(&s_quiet, true);
     muse_voice_stop_sound();
+    muse_voice_stop_tone();   /* a tone (dev_act on the speaker) goes with its app too */
     atomic_store(&s_done_out, atomic_load(&s_done_in));   /* events the app won't have now */
     atomic_store(&s_slots, 0);
     atomic_store(&s_quiet, false);

@@ -15,9 +15,10 @@ VOICE_FAKE = r'''#pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef void (*muse_voice_sound_done_t)(void *ctx, bool played);
+typedef void (*muse_voice_sound_done_t)(void *ctx, bool played, int left);
 bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx);
 void muse_voice_stop_sound(void);
+void muse_voice_stop_tone(void);
 '''
 
 HARNESS = r'''
@@ -71,15 +72,19 @@ static void finish(bool played)
     slot_t s = slots[0];
     slots[0] = slots[1];
     n_slots--;
-    s.done(s.ctx, played);
+    s.done(s.ctx, played, n_slots);
 }
+static int finish_then_take;   /* the voice task finishes the one playing as Muse takes the speaker */
 bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
 {
+    if (finish_then_take) { finish_then_take = 0; finish(true); taken = 1; }
     if (taken || n_slots == 2) return false;
     slots[n_slots++] = (slot_t){pcm, frames, done, ctx};
     return true;
 }
 void muse_voice_stop_sound(void) { while (n_slots) finish(false); }
+static int tone_stops;
+void muse_voice_stop_tone(void) { ++tone_stops; }
 
 static const capability_field_t hz[] = {{"hz", "Hz", 100, 8000}};
 static const capability_action_t tone[] = {{"tone", "", hz, 1, false}};
@@ -145,7 +150,7 @@ int main(int argc, char **argv)
         assert(gadget_snd_play(NULL, pcm, 640) == 1 && gadget_snd_play(NULL, pcm, 320) == 2);
         muse_apps_snd_stop();
         drain();
-        assert(n_slots == 0 && used == 0 && posts == 0);
+        assert(n_slots == 0 && used == 0 && posts == 0 && tone_stops == 1);
         assert(gadget_snd_play(NULL, pcm, 640) == 1);   /* the next app starts afresh */
         finish(true);
         drain();
@@ -161,6 +166,12 @@ int main(int argc, char **argv)
         assert(muse_apps_snd_take(&a, &b) && a == 0 && b == 0);
         assert(!muse_apps_snd_take(&a, &b) && wakes == 2 && used == 0);
         assert(gadget_snd_play(NULL, pcm, 320) == 1);
+    } else if (test == 9) {   /* a buffer refused as the one playing ends isn't counted in that one's event */
+        assert(gadget_snd_play(NULL, pcm, 640) == 1);
+        finish_then_take = 1;
+        assert(gadget_snd_play(NULL, pcm, 320) == GADGET_ERR_BUSY);
+        drain();
+        assert(posts == 1 && ev_a[0] == 0 && ev_b[0] == 1);
     }
     return 0;
 }
@@ -176,7 +187,7 @@ class SoundCalls(unittest.TestCase):
                 (Path(tmp) / "fakes" / name).write_text(text)
             compile_and_run(self, tmp, "snd_calls",
                             [APPS / "muse_apps_snd.c", DEV / "capabilities_registry.c", ("harness.c", HARNESS)],
-                            [Path(tmp) / "fakes", APPS, DEV / "include"], 9)
+                            [Path(tmp) / "fakes", APPS, DEV / "include"], 10)
 
     def test_limit_matches_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}

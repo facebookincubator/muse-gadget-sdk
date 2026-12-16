@@ -368,6 +368,7 @@ static volatile bool s_mp3test;
 static portMUX_TYPE s_tone_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct { uint16_t hz, ms; uint8_t volume; } s_tone_next;
 static volatile bool s_tone;
+static volatile bool s_tone_cut;   /* its app stopped (muse_voice_stop_tone) */
 /* An app's samples (muse_voice_play_sound): [0] playing, [1] next, under
  * s_sound_mutex, which also serializes their done() calls. */
 typedef struct {
@@ -2658,13 +2659,13 @@ static bool muse_first(void)
     return muse_hatch_reply_waiting();
 }
 
-/* An app's sound wakes a dark screen, as a late reply does, so what plays is
- * in sight (the app's own view), and holds it lit until it ends
+/* An app's sound wakes a dark screen as a phone's volume change does, so what
+ * plays is in sight (the app's own view), and holds it lit until it ends
  * (muse_voice_reply_holds_panel). */
 static void app_playing(bool on)
 {
-    if (on && muse_state_asleep()) {
-        muse_state_set_asleep(false);
+    if (on) {
+        muse_input_wake("an app's sound");
     }
     s_app_playing = on;
 }
@@ -2693,10 +2694,11 @@ static void play_tone(void)
         amp = app_sound_muted() ? 0 : PEAK * s_tone_next.volume / 100.0f / 1.3f;
         int total = MUSE_AUDIO_RATE * s_tone_next.ms / 1000;
         s_tone = false;
+        s_tone_cut = false;
         taskEXIT_CRITICAL(&s_tone_lock);
         total = total < 2 * FADE ? 2 * FADE : total;
         float from = level;
-        for (int done = 0; done < total && !s_tone && xQueuePeek(s_queue, &next, 0) != pdTRUE;) {
+        for (int done = 0; done < total && !s_tone && !s_tone_cut && xQueuePeek(s_queue, &next, 0) != pdTRUE;) {
             int n = total - done < MUSE_AUDIO_CHUNK ? total - done : MUSE_AUDIO_CHUNK;
             for (int i = 0; i < n; i++, done++) {
                 float up = from + (1.0f - from) * done / FADE, down = (float)(total - 1 - done) / FADE;
@@ -2726,7 +2728,7 @@ static void play_tone(void)
 static void drop_sounds(void)
 {
     for (int i = 0; i < s_sounds; i++) {
-        s_sound[i].done(s_sound[i].ctx, false);
+        s_sound[i].done(s_sound[i].ctx, false, s_sounds - 1 - i);
     }
     s_sounds = 0;
 }
@@ -2748,6 +2750,7 @@ static void play_sound(void)
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
         bool yield = muse_first();
         size_t n = 0;
+        sound_t ended = { 0 };   /* its last chunk in buf: told once that's written */
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
         if (press) {
             drop_sounds();
@@ -2760,18 +2763,30 @@ static void play_sound(void)
             }
             s->at += n;
             if (s->at == s->frames) {
-                sound_t played = *s;
+                ended = *s;
                 s_sound[0] = s_sound[1];
                 s_sounds--;
-                played.done(played.ctx, true);
             }
         }
         xSemaphoreGive(s_sound_mutex);
         if (!n) {
             break;
         }
-        muse_audio_write(buf, n);
+        bool written = muse_audio_write(buf, n) == ESP_OK;
         last = buf[n - 1];
+        if (ended.done || !written) {
+            xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
+            if (ended.done) {
+                ended.done(ended.ctx, written, s_sounds);
+            }
+            if (!written) {
+                drop_sounds();   /* the speaker isn't taking them */
+            }
+            xSemaphoreGive(s_sound_mutex);
+        }
+        if (!written) {
+            break;
+        }
     }
     for (int i = 0; i < FADE; i++) {
         buf[i] = (int16_t)(last * (FADE - 1 - i) / FADE);
@@ -3186,9 +3201,6 @@ void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
 esp_err_t muse_voice_start(QueueHandle_t queue)
 {
     s_queue = queue;
-#if CONFIG_CAPABILITIES_REGISTRY
-    s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
-#endif
     s_pre = heap_caps_malloc(PRE_CAP_CHUNKS * sizeof(pre_chunk_t), MUSE_BIG_CAPS);
     if (!s_pre || muse_audio_init(muse_settings_volume(), muse_settings_mic_gain()) != ESP_OK) {
         muse_state_set_mode(MUSE_MODE_ERROR);
@@ -3206,6 +3218,9 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
         muse_state_set_caption("Audio didn't start");
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_CAPABILITIES_REGISTRY
+    s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);   /* apps' sounds: only with a task to play them */
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     /* The wake word rides the voice pipeline (its tap is this task's reads,
      * its presses go to the same queue), and needs the seed buffer. */
@@ -3242,7 +3257,7 @@ static bool speaker_taken(void)
 {
     muse_mode_t mode = muse_state_mode(NULL);
     return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING ||
-           muse_voice_wifi_busy() || client_playing() || muse_first();
+           muse_voice_wifi_busy() || call_pending() || call_on() || client_playing() || muse_first();
 }
 
 bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
@@ -3275,7 +3290,7 @@ void muse_voice_stop_sound(void)
 
 bool muse_voice_request_tone(int hz, int ms, int volume)
 {
-    if (speaker_taken()) {
+    if (!s_sound_mutex || speaker_taken()) {   /* no mutex: the voice task didn't start */
         return false;
     }
     taskENTER_CRITICAL(&s_tone_lock);
@@ -3286,6 +3301,14 @@ bool muse_voice_request_tone(int hz, int ms, int volume)
     taskEXIT_CRITICAL(&s_tone_lock);
     muse_state_nudge();
     return true;
+}
+
+void muse_voice_stop_tone(void)
+{
+    taskENTER_CRITICAL(&s_tone_lock);
+    s_tone = false;
+    s_tone_cut = true;
+    taskEXIT_CRITICAL(&s_tone_lock);
 }
 #endif
 
