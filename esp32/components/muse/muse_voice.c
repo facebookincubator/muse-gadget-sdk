@@ -404,7 +404,8 @@ static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good
 #define CAPTION_SOUND "Playing a sound from Muse (%u s)"
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
-/* A talk press or a mute stops a sound for good: one waiting to go on after a reply too, not only one playing. */
+/* A talk press, a mute or a call starting stops a sound for good: one waiting to go on after a reply too, not
+ * only one playing. */
 static void clip_drop(const char *why)
 {
     taskENTER_CRITICAL(&s_clip_mux);
@@ -419,10 +420,12 @@ static void clip_drop(const char *why)
 }
 #define clip_drop_for_press() clip_drop("a talk press")
 #define clip_drop_for_capture() clip_drop("a client's capture")
+#define clip_drop_for_call() clip_drop("a call")
 #else
 #define clip_queued() false
 #define clip_drop_for_press() ((void)0)
 #define clip_drop_for_capture() ((void)0)
+#define clip_drop_for_call() ((void)0)
 #endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
@@ -2296,6 +2299,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (!atomic_load(&s_shutdown)) go_idle("Input lost, press again");
         return;
     }
+    /* A sound asked for before this call is stale by its end, and its PSRAM goes now. Here, not when a call is
+     * asked for or kept: one that's locked, stale or out of reach never starts, and leaves the sound alone. */
+    clip_drop_for_call();
     muse_wakeword_set_ptt_turn(true);   /* a call pauses the runner like a recorded turn */
     muse_state_set_level(0);
     muse_state_set_progress(0);
