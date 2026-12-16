@@ -1122,8 +1122,8 @@
         ]
       ],
       "ret": ["result", "How many are queued now, the one playing and these included: 1 or 2."],
-      "errors": ["ARG", "UNSUPPORTED", "LIMIT", "BUSY", "NO_MEMORY"],
-      "doc": "Plays samples, straight after any still playing. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included, and one that has finished until its EV_SOUND: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says when each has played."
+      "errors": ["ARG", "DENIED", "UNSUPPORTED", "LIMIT", "BUSY", "NO_MEMORY"],
+      "doc": "Plays samples, straight after any still playing. ERR_DENIED unless the manifest names the speaker device (requires or uses), as dev_find. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included, and one that has finished until its EV_SOUND: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says when each has played."
     },
     {
       "name": "snd_stop",

@@ -494,7 +494,9 @@ while the person has muted it.
   think or speak, or have a reply waiting to play, which goes before the next
   queued buffer; after `muse_talk_key(1)` a talk press cuts a sound short.
 - For a beep, the `speaker` device's `tone` action is enough.
-- Put `"speaker"` in `requires` for an app that's nothing without sound.
+- Name `"speaker"` in the manifest: in `requires` for an app that's nothing
+  without sound, else in `uses`. Without it `snd_play` answers `ERR_DENIED`,
+  as `dev_find("speaker")` does.
 
 Make a sound on your VM as a `.raw` file in the app's folder (16-bit
 little-endian, mono, 16 kHz). From any recording, if `ffmpeg` is there:
@@ -2031,14 +2033,15 @@ GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
  */
 
 /*
- * Plays samples, straight after any still playing. The gadget copies them, so
- * the buffer is free again at once. Two at a time, the one playing included,
- * and one that has finished until its EV_SOUND: queue the next while one plays
- * and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse
- * listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says
- * when each has played. samples: 16-bit mono samples at 16 kHz (int16_t);
- * samples_len is in bytes, up to 64 KB (2 s). Returns how many are queued now,
- * the one playing and these included: 1 or 2.
+ * Plays samples, straight after any still playing. ERR_DENIED unless the
+ * manifest names the speaker device (requires or uses), as dev_find. The
+ * gadget copies them, so the buffer is free again at once. Two at a time, the
+ * one playing included, and one that has finished until its EV_SOUND: queue
+ * the next while one plays and there's no gap between them; a third is
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply
+ * waiting to play. EV_SOUND says when each has played. samples: 16-bit mono
+ * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+ * Returns how many are queued now, the one playing and these included: 1 or 2.
  */
 GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
 

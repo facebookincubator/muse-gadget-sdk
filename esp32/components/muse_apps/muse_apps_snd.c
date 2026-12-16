@@ -76,6 +76,9 @@ bool muse_apps_snd_take(int *left, int *played)
 int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t samples_len)
 {
     (void)env;
+    if (!muse_apps_device_allowed("speaker")) {
+        return GADGET_ERR_DENIED;   /* the manifest names no speaker, as for dev_find */
+    }
     if (!capabilities_registry_find("speaker")) {
         return GADGET_ERR_UNSUPPORTED;
     }

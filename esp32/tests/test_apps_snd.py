@@ -47,6 +47,11 @@ void muse_apps_free(void *p)
     free(b);
 }
 static int queue_full, wakes;
+static int undeclared;   /* 11: the app's manifest names no speaker */
+bool muse_apps_device_allowed(const char *name)
+{
+    return !undeclared && !strcmp(name, "speaker");
+}
 bool muse_apps_post(int type, int a, int b)
 {
     if (queue_full) return false;
@@ -177,6 +182,10 @@ int main(int argc, char **argv)
         assert(gadget_snd_play(NULL, pcm, 640) == 1);
         finish_first = 1;
         assert(gadget_snd_play(NULL, pcm, 320) == 1);
+    } else if (test == 11) {   /* an app whose manifest names no speaker (or that has none): refused, as dev_find is */
+        undeclared = 1;
+        assert(gadget_snd_play(NULL, pcm, 640) == GADGET_ERR_DENIED);
+        assert(used == 0 && n_slots == 0);
     }
     return 0;
 }
@@ -192,7 +201,7 @@ class SoundCalls(unittest.TestCase):
                 (Path(tmp) / "fakes" / name).write_text(text)
             compile_and_run(self, tmp, "snd_calls",
                             [APPS / "muse_apps_snd.c", DEV / "capabilities_registry.c", ("harness.c", HARNESS)],
-                            [Path(tmp) / "fakes", APPS, DEV / "include"], 11)
+                            [Path(tmp) / "fakes", APPS, DEV / "include"], 12)
 
     def test_limit_matches_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}

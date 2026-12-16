@@ -1065,11 +1065,11 @@ Samples on the gadget's speaker, on gadgets that have one (device.guide lists th
 int32_t snd_play(const void *samples, int32_t samples_len);
 ```
 
-Plays samples, straight after any still playing. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included, and one that has finished until its EV_SOUND: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says when each has played.
+Plays samples, straight after any still playing. ERR_DENIED unless the manifest names the speaker device (requires or uses), as dev_find. The gadget copies them, so the buffer is free again at once. Two at a time, the one playing included, and one that has finished until its EV_SOUND: queue the next while one plays and there's no gap between them; a third is ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply waiting to play. EV_SOUND says when each has played.
 
 - `samples`: 16-bit mono samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
 - Returns: How many are queued now, the one playing and these included: 1 or 2.
-- Errors: `ERR_ARG`, `ERR_UNSUPPORTED`, `ERR_LIMIT`, `ERR_BUSY`, `ERR_NO_MEMORY`
+- Errors: `ERR_ARG`, `ERR_DENIED`, `ERR_UNSUPPORTED`, `ERR_LIMIT`, `ERR_BUSY`, `ERR_NO_MEMORY`
 - WAMR signature: `(*~)i`
 
 #### `snd_stop`
