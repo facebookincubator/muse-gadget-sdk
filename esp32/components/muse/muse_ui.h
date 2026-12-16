@@ -70,8 +70,8 @@ bool muse_ui_run_in_lvgl(void (*fn)(const char *arg), const char *arg);
 
 /* Slide back to the face (e.g. when a talk starts). */
 void muse_ui_show_face(void);
-/* The passcode keypad came up (its own module, LVGL's task): a touch already down then presses nothing on it, and
- * one that goes down after does (the frame's own check would come a frame late). */
+/* The passcode keypad came up or went (its own module, LVGL's task): a touch already down then presses nothing on
+ * what's shown now, and one that goes down after does (the frame's own check would come a frame late). */
 void muse_ui_cards_changed(void);
 /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
 void muse_ui_set_swipe_enabled(bool enabled);

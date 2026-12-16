@@ -225,6 +225,16 @@ static void keypad_touch(void)
     chrome();
     assert(s_press_us && s_swipe.down);   /* still the keypad's touch */
     touch(s_w / 2, s_h / 2, false);
+    /* The keypad goes (its flow ends) and a finger goes down before the next frame: the frame doesn't end it. */
+    frame_tick(NULL);
+    muse_passcode_ui_screen_off();
+    assert(!muse_passcode_ui_covering());
+    touch(s_w / 2, s_h / 2, true);
+    touch(s_w / 2, s_h / 2, true);
+    assert(s_press_us && s_swipe.down);
+    frame_tick(NULL);
+    assert(s_press_us && s_swipe.down);   /* the face's touch */
+    touch(s_w / 2, s_h / 2, false);
     puts("PASS keypad touch");
 }
 

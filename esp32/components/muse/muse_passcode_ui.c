@@ -353,7 +353,7 @@ static void ensure_timer(void)
     }
 }
 
-static void close_screen(void)
+static void teardown_screen(void)
 {
     if (s_screen) {
         if (s_dots_box) lv_anim_delete(s_dots_box, NULL);
@@ -379,6 +379,14 @@ static void close_screen(void)
 #endif
 }
 
+/* The keypad, wait or forgot screen goes: the cards are checked at once, so a touch that goes down after it isn't
+ * taken for one held from before. */
+static void close_screen(void)
+{
+    teardown_screen();
+    muse_ui_cards_changed();
+}
+
 static void finish(bool changed)
 {
     void (*done)(bool) = s_done;
@@ -391,7 +399,7 @@ static void finish(bool changed)
 
 static lv_obj_t *new_screen(void)
 {
-    close_screen();
+    teardown_screen();   /* the next screen's mode checks the cards */
     lv_obj_t *p = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(p);
     lv_obj_set_size(p, s_g.w, s_g.h);
