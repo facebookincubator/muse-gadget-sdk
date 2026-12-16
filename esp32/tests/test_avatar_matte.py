@@ -200,6 +200,51 @@ class AvatarMatte(unittest.TestCase):
                          [MUSE/'muse_avatar_matte.c',MUSE/'muse_pixel_art.c'],
                          '#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
 
+    def test_s3_18_refresh_rechecks_internal_ram_after_parking_a_clip(self):
+        source=(ROOT/'main/avatar_sync.c').read_text()
+        body='\n'.join(function(source, name) for name in
+                       ('static bool busy_with_reserve(', 'static bool busy(', 'static bool begin_refresh('))
+        code=r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#define CONFIG_MUSE_BOARD_WAVESHARE_S3_18 1
+#define CONFIG_MUSE_AVATAR_ANIMATIONS 1
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_8BIT 2
+typedef enum { MUSE_MODE_IDLE, MUSE_MODE_LISTENING, MUSE_MODE_SPEAKING, MUSE_MODE_THINKING } muse_mode_t;
+static size_t ram, released;
+static bool call, dma=true, asleep, held;
+static unsigned pauses;
+static muse_mode_t muse_state_mode(void *p) {(void)p;return MUSE_MODE_IDLE;}
+static bool muse_voice_in_call(void) {return call;}
+static bool image_fetch_busy(void) {return false;}
+static bool muse_state_asleep(void) {return asleep;}
+static bool noise_tx_has_dma_headroom(void *p) {(void)p;return dma;}
+static bool noise_tx_has_contiguous_dma_headroom(void) {return true;}
+static size_t heap_caps_get_free_size(unsigned caps) {assert(caps==3);return ram;}
+static int64_t esp_timer_get_time(void) {return 1000;}
+static void motion_yield_begin(void) {assert(!held);held=true;pauses++;ram+=released;}
+static void motion_yield_end(void) {assert(held);held=false;ram-=released;}
+""" + body + r"""
+int main(void) {
+    int64_t next=0;
+    ram=47*1024;released=7*1024;
+    assert(busy() && begin_refresh(&next) && held && !busy());
+    motion_yield_end();
+    call=true;assert(!begin_refresh(&next));call=false;
+    dma=false;assert(!begin_refresh(&next));dma=true;
+    ram=40*1024-1;assert(!begin_refresh(&next) && pauses==1);
+    ram=40*1024;
+    assert(!begin_refresh(&next) && !held && next==30001000 && pauses==2);
+    released=8*1024;assert(begin_refresh(&next) && held && !busy());
+    motion_yield_end();
+    asleep=true;assert(!begin_refresh(&next) && !held);
+}
+"""
+        self.compile_run(code)
+
     def test_actual_cache_load_backoff_is_not_marked_done_after_failure(self):
         source=(ROOT/'main/avatar_sync.c').read_text()
         start='if (s_have_binding && !loaded && !busy() && esp_timer_get_time()>=next_cache)'
