@@ -152,6 +152,37 @@ holding the gate, and the next boot runs the update before the control session,
 BLE or the tunnel take memory; one that does not install is reported to the next
 request (`main/ota.h`).
 
+## Product crash-report component
+
+A product can supply its own implementation of `main/error_report.h` (the
+`link.error_report` crash summary) in place of the SDK's `main/error_report.c`.
+Set this before including `esp32/cmake/project.cmake`, as above:
+
+```cmake
+set(PRODUCT_ERROR_REPORT_COMPONENT my_error_report)
+```
+
+It must be one external component name (not `main`). `main` then requires that
+component and does not compile `error_report.c`. The component defines every
+function in the header and `muse_crashrec_panic_hook()`, which
+`components/muse_restart`'s panic wrapper calls after its own crash record; it
+adds no `--wrap=esp_panic_handler` of its own. The hook can sit in any of the
+component's files: with `CONFIG_HOMEHUB_ERROR_REPORT` on there is no default
+for it, so an image without one fails to link. The component reads the header
+through a private include directory and must not require `main`.
+`CONFIG_HOMEHUB_ERROR_REPORT` still gates the calls in `main`, so the component
+compiles its sources only when that option is on. The message must follow
+`../protocols/ERROR_REPORT.md`, including "What it must never carry".
+
+The retained record then links from the component's library, not from just
+before `ota.c` in `main`'s, so its address can differ from an SDK build's. A
+product switching implementations checks the record's address in the map file:
+an image that an OTA or rollback moves to reads the record where the last one
+wrote it.
+
+Left unset, which is the default, the SDK's implementation is used and nothing
+changes.
+
 ## Registration family
 
 The SDK registers `device_family` `"gadget"` in `link.register`. A product
@@ -232,7 +263,11 @@ leaves the name unknown. Extra `noise_ctrl_req_*` requests target
 ## Focused host checks
 
 `test_product_hooks.py` checks complete control-component selection, the
-single shared updater source, and public/product registration and dispatch.
+single shared updater source, public/product registration and dispatch, and
+that a crash-report component replaces the built-in source.
+`test_link_error_report.py` runs the crash-report harness against the source
+named in `LinkErrorReportHarnessTest.IMPLEMENTATION`; a product subclasses it
+to hold its own component to the same contract.
 `test_ble_ota.py` exercises queued/stale requests,
 operation-gate contention and lifetime, synchronous failures, delayed results,
 and success-through-reboot. `test_setup_ota_round.py` preserves the Wi-Fi-only

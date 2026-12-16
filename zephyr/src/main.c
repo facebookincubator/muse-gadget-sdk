@@ -87,7 +87,7 @@ int mg_app_battery_mv(void)
 void mg_app_owner_forget(void)
 {
 	mg_settings_reset();
-	mg_clock_load();
+	mg_clock_forget();
 	mg_health_forget_crash();
 }
 
@@ -305,7 +305,11 @@ int main(void)
 	(void)mg_settings_load();
 	mg_clock_load();
 	(void)mg_setup_store_load();
-	mg_setup_owner_resume(); /* a re-setup's erase of the last owner's settings, owed from before */
+	/* A re-setup's erase of the last owner's settings, owed from before. */
+	if (mg_setup_owner_resume()) {
+		LOG_ERR("the last owner's settings' erase still owed: "
+			"settings and clock not saved until it's done");
+	}
 
 	/* A bench-mode image's scripted SAFE / setup-reset request, taken as
 	 * the boot hold would be (board hooks don't apply: the request is the
