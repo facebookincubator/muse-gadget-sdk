@@ -1201,6 +1201,51 @@ static void expect_fetch_failure_for_body(const char *body) {
     CHECK(g_request_count == 1, "bad fetch body should send one request");
 }
 
+static void test_wake_names_the_vm_with_the_device_token(void) {
+    fake_queue_response(200, "{}");
+
+    int rc = vm_api_wake_vm("access", "vm-1");
+
+    CHECK(rc == 0, "wake rc=%d", rc);
+    CHECK(g_request_count == 1, "wake request count=%d", g_request_count);
+    expect_url(&g_requests[0], "/vm/wake");
+    CHECK(g_requests[0].method == HTTP_METHOD_POST, "wake should POST");
+    CHECK(strcmp(g_requests[0].authorization, "Bearer access") == 0, "wake authorization mismatch");
+    CHECK(strcmp(g_requests[0].content_type, "application/json") == 0, "wake content type mismatch");
+    CHECK(strcmp(g_requests[0].body, "{\"vm_id\":\"vm-1\"}") == 0, "wake body: %s", g_requests[0].body);
+    CHECK(g_live_clients == 0, "wake leaked a client");
+}
+
+// One attempt whatever the answer: the session's next unreachable connect
+// sends another. A refusal comes back as an auth failure for the caller to
+// leave alone.
+static void test_wake_is_never_retried(void) {
+    static const struct { int status; int rc; } cases[] = {
+        {401, VM_API_ERR_AUTH}, {403, VM_API_ERR_AUTH}, {404, VM_API_ERR_FAILED},
+        {429, VM_API_ERR_FAILED}, {500, VM_API_ERR_FAILED},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_reset();
+        fake_queue_response(cases[i].status, "");
+        int rc = vm_api_wake_vm("access", "vm-1");
+        CHECK(rc == cases[i].rc, "wake HTTP %d rc=%d", cases[i].status, rc);
+        CHECK(g_request_count == 1, "wake HTTP %d sent %d requests", cases[i].status, g_request_count);
+        CHECK(g_delay_count == 0, "wake HTTP %d waited", cases[i].status);
+    }
+    fake_reset();
+    fake_queue_connect_failure();
+    CHECK(vm_api_wake_vm("access", "vm-1") == VM_API_ERR_FAILED, "wake without an answer");
+    CHECK(g_request_count == 1 && g_delay_count == 0, "a failed wake was retried");
+}
+
+static void test_wake_bad_inputs_do_not_send_http(void) {
+    CHECK(vm_api_wake_vm(NULL, "vm-1") == VM_API_ERR_FAILED, "NULL token");
+    CHECK(vm_api_wake_vm("", "vm-1") == VM_API_ERR_FAILED, "empty token");
+    CHECK(vm_api_wake_vm("access", NULL) == VM_API_ERR_FAILED, "NULL vm id");
+    CHECK(vm_api_wake_vm("access", "") == VM_API_ERR_FAILED, "empty vm id");
+    CHECK(g_request_count == 0, "bad wake inputs sent HTTP");
+}
+
 static void test_fetch_vms_rejects_bad_json_shapes(void) {
     expect_fetch_failure_for_body("{\"not\":\"an array\"}");
     expect_fetch_failure_for_body("[{\"vm_ws_url\":\"wss://x\",\"vm_auth_token\":\"t\"}]");
@@ -1466,6 +1511,9 @@ int main(void) {
     RUN_TEST(test_retry_waits_are_jittered);
     RUN_TEST(test_retry_after_is_honored);
     RUN_TEST(test_a_budget_bounds_requests_and_waits);
+    RUN_TEST(test_wake_names_the_vm_with_the_device_token);
+    RUN_TEST(test_wake_is_never_retried);
+    RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);
     RUN_TEST(test_each_entry_keeps_its_own_token);

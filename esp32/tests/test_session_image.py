@@ -247,6 +247,7 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
     src = (MAIN / "noise_control.cpp").read_text()
     pieces = [function(src, s) for s in ("static cJSON *string_param(", "static void add_command(",
                                          "static void add_register_metadata_string(",
+                                         "static void add_register_boot(",
                                          "static char *build_register_json(")]
     rows = src[src.index("#if CONFIG_HOMEHUB_DISPLAY_COMMANDS && !CONFIG_MUSE_SESSION_IMAGE\n// The optional `row`"):]
     rows = rows[:rows.index("}\n#endif\n") + 9]
@@ -254,14 +255,18 @@ def register_json(test: unittest.TestCase, defines: list[str]) -> dict:
         h = Path(name) / "register.c"
         h.write_text(r"""
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "register_family.h"
+#include "reset_reason.h"
 #include "session_image_core.h"
 #define nullptr NULL
+esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_PANIC; }
+__attribute__((unused)) static int64_t esp_timer_get_time(void) { return 42500000; }   /* 42.5 s up */
 #ifndef CONFIG_MUSE_DEVICE_MODEL_NAME   /* every overlay sets one (Kconfig, protocols/DEVICE.md) */
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"
 #endif
@@ -336,6 +341,15 @@ class RegisterTest(unittest.TestCase):
             self.assertEqual((params["device_family"], params["model_id"]), (family, "muse-gadget-m5stack-stopwatch"))
         params = register_json(self, self.WIFI)["params"]
         self.assertEqual((params["device_family"], params["model_id"]), ("gadget", "muse-gadget"))
+
+    def test_registers_how_this_run_started(self) -> None:
+        # boot: the reset that started this run, by the bug report's names, and whole seconds up
+        # (protocols/ERROR_REPORT.md, How every run started); the harness boots from a panic 42.5 s ago.
+        # Only with crash reporting on (CONFIG_HOMEHUB_ERROR_REPORT, as every supported profile has it).
+        for build in (self.BLE_ONLY, self.WIFI):
+            self.assertEqual(register_json(self, build + ["CONFIG_HOMEHUB_ERROR_REPORT=1"])["params"]["boot"],
+                             {"reset_reason": "panic", "uptime_seconds": 42})
+            self.assertNotIn("boot", register_json(self, build)["params"])
 
     def test_ble_only_without_the_test_keeps_draw_file_alone(self) -> None:
         commands = register_json(self, self.BLE_ONLY_NO_TEST)["params"]["commands_v2"]
