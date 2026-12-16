@@ -791,8 +791,11 @@ Voice PE doesn't offer it yet.
   regardless): at most one per connection event, 12 B each. (On the Watcher,
   an app pausing at queued 100 ms underran 270 times in 70 s on the
   100 ms cadence.) Writes the client sent past the depth are kept, just not
-  credited again until the depth falls. A stream that starts before the
-  link is active has that cadence too, chat
+  credited again until the depth falls; with the ring empty the credit
+  admits at least the largest frame the stream may send (256 B for SBC),
+  and a buffer_update never lowers received + available below the last
+  one's within a stream, so nothing sent within a grant is dropped. A
+  stream that starts before the link is active has that cadence too, chat
   and push-to-talk replies alike, until active is granted: a pending
   notification keeps the peripheral listening at every connection event
   despite its slave latency, so a reply on a ready link (latency 5) arrives

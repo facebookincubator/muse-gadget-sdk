@@ -55,7 +55,7 @@ void lv_mem_remove_pool(lv_mem_pool_t pool)
 #if CONFIG_SPIRAM
 /* Main SRAM kept free when a block falls back to it: Wi-Fi and the DMA
  * bounce buffers live there (the note at the top of this file). The same
- * floor the H.264 hot allocator keeps (H264BSD_HOT_FLOOR). Counted as they
+ * floor the H.264 hot allocator keeps (MUSE_VDEC_HOT_FLOOR). Counted as they
  * see it: DMA-capable and malloc()'s, so not the DMA reserve (main.c), RTC/LP
  * RAM or the P4's scratchpad. A block falls back to malloc()'s heaps. Without
  * PSRAM (or when it didn't start: CONFIG_SPIRAM_IGNORE_NOTFOUND) main SRAM is

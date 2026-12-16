@@ -178,12 +178,12 @@ typedef struct {
     uint32_t gen;
     volatile bool ok, got;
     volatile bool no_mem;              /* no decoder, or its decode failed for memory */
-    volatile size_t held, most;        /* its decoder's memory (muse_vdec_memory), for muse_video_admit */
-    volatile bool active;              /* its decoder has parameter sets active (none: its next slice may allocate) */
+    muse_vdec_mem_t mem;               /* its decoder's memory and sets (muse_vdec_memory), for muse_video_admit:
+                                        * written before s_band_done, so read after it */
     volatile uint32_t us;              /* its decode time */
     volatile int h;                    /* its picture's rows */
 } band_job_t;
-static band_job_t s_band;
+static band_job_t s_band = { .mem = { .idle = true } };   /* no decoder yet: its first access unit opens one */
 /* Playout pacing (pace_due()): waits and late frames, for the stats. */
 static uint32_t s_pace_waits_us, s_pace_late, s_late_in, s_slot_wait_us;
 /* Two bands: each band's decode time, for the stats (which core is the long pole). */
@@ -2890,8 +2890,7 @@ static void band_task(void *arg)
         if (!j->sl) {   /* close */
             muse_vdec_close(dec);
             dec = NULL;
-            j->held = j->most = 0;
-            j->active = false;
+            j->mem = (muse_vdec_mem_t){ .idle = true };   /* none: the next job opens one */
             xSemaphoreGive(s_band_done);
             continue;
         }
@@ -2899,8 +2898,9 @@ static void band_task(void *arg)
             muse_vdec_close(dec);
             gen = j->gen;
             /* The decode task admitted the whole stream, both bands, before
-             * this job (muse_video_admit.h). */
-            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+             * this job (muse_video_admit.h); nothing the decoder takes
+             * passes the reserve (muse_vdec_open_reserve). */
+            dec = muse_vdec_open_reserve(s_params.codec, s_params.width, s_params.height, VIDEO_RESERVE);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
@@ -2917,10 +2917,7 @@ static void band_task(void *arg)
             j->ok = rc != MUSE_VDEC_ERROR;
             j->no_mem = !j->ok && muse_vdec_no_memory(dec);
             j->h = j->got ? pic.h : 0;
-            muse_vdec_mem_t m = muse_vdec_memory(dec);
-            j->held = m.held;
-            j->most = m.most;
-            j->active = !m.idle;
+            j->mem = muse_vdec_memory(dec);
             if (j->got) {
                 j->sl->p1 = pic;
                 j->sl->pic1 = pic.y;
@@ -3102,7 +3099,7 @@ static void decode_task(void *arg)
             }
             s_dec_holds = false;
             gen = s_gen;
-            dec = muse_vdec_open(s_params.codec, s_params.width, s_params.height);
+            dec = muse_vdec_open_reserve(s_params.codec, s_params.width, s_params.height, VIDEO_RESERVE);
             if (dec) {
                 muse_vdec_limit_refs(dec, VIDEO_MAX_REFS);
             }
@@ -3261,7 +3258,7 @@ static void decode_task(void *arg)
          * (both slots ours). The bottom band's decoder is the band task's: its
          * state comes with its last job. */
         bool reset = muse_vdec_may_realloc(dec, bands == 2 ? s_au + 4 : s_au, len0) ||
-                       (bands == 2 && (!s_band.active || muse_vdec_may_realloc(dec, s_au + 4 + len0,
+                       (bands == 2 && (s_band.mem.idle || muse_vdec_may_realloc(dec, s_au + 4 + len0,
                                                                               (uint32_t)n - 4 - len0)));
         if (reset) {
             xSemaphoreTake(s_slots, portMAX_DELAY);
@@ -3273,7 +3270,7 @@ static void decode_task(void *arg)
         if (reset && s_params.codec == MUSE_VIDEO_CODEC_H264) {
             muse_vadmit_info_t ai;
             size_t free_now = heap_caps_get_free_size(BIG_CAPS);
-            muse_vdec_mem_t mem[2] = { muse_vdec_memory(dec), { s_band.held, s_band.most, !s_band.active } };
+            muse_vdec_mem_t mem[2] = { muse_vdec_memory(dec), s_band.mem };
             bool first = !mem[0].held && !mem[1].held;
             muse_vadmit_t v = muse_video_admit(bands == 2 ? s_au + 4 : s_au, len0, bands == 2 ? s_au + 4 + len0 : NULL,
                                                bands == 2 ? (uint32_t)n - 4 - len0 : 0, VIDEO_MAX_REFS, mem,
@@ -3284,7 +3281,10 @@ static void decode_task(void *arg)
             }
             if ((v == MUSE_VADMIT_REFS || v == MUSE_VADMIT_MEMORY) && gen == s_gen) {
                 bool mem = v == MUSE_VADMIT_MEMORY;
-                if (mem) {
+                if (mem && !ai.grow) {
+                    ESP_LOGE(TAG, "stream refused: its sequence parameter sets don't parse within the %u B reserve, "
+                             "PSRAM %u B free", (unsigned)VIDEO_RESERVE, (unsigned)free_now);
+                } else if (mem) {
                     ESP_LOGE(TAG, "stream refused: its decoders need %u B more (+%u B reserve), PSRAM %u B free",
                              (unsigned)ai.grow, (unsigned)VIDEO_RESERVE, (unsigned)free_now);
                 } else {
@@ -3293,7 +3293,9 @@ static void decode_task(void *arg)
                 if (s_call) {
                     s_call_fail = mem ? "Video unavailable: low memory" : "Video unavailable: unsupported stream";
                 }
-                s_vl.refused = mem ? "no memory for the stream's pictures" : "more reference frames than supported";
+                s_vl.refused = !mem ? "more reference frames than supported"
+                               : ai.grow ? "no memory for the stream's pictures"
+                                         : "no memory to read the stream's parameter sets";
                 if (s_tp && s_tp->stop) {
                     s_tp->stop();
                 }
@@ -3305,7 +3307,7 @@ static void decode_task(void *arg)
                 static int64_t told;
                 if (now - told > 2000000) {
                     told = now;
-                    ESP_LOGW(TAG, "frame %u dropped: a sequence parameter set the check can't read (too long, damaged, or no memory)",
+                    ESP_LOGW(TAG, "frame %u dropped: a sequence parameter set the check can't read (too long or damaged)",
                              fr.number);
                 }
                 muse_vgate_result(&gate, false, false, key, now, &ask);

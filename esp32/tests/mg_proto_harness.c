@@ -9001,6 +9001,118 @@ static void test_credit_overrun(void)
     }
 }
 
+/* A buffer_update never takes back what the last one allowed: a live SBC stream (100 ms) with no bitrate named is
+ * granted at the maximum bitrate until its first frame, then at its frames' 60 kb/s; a client that sent within the
+ * first grant had all of it in flight, and none of it is dropped as past the credit when the next update comes. */
+static void test_grant_never_shrinks(void)
+{
+    static mg_play_t pl;
+    mg_play_init(&pl, 16384);
+    pl.out_us = 30000;
+    mg_proto_config_t cfg = { .play = &pl };
+    mg_proto_ops_t ops = base_ops();
+    ops.play_kick = f_kick;
+    static mg_proto_t p;
+    proof_have_key = false;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    call_ready(&p);
+    static uint8_t sbc[16 * 1024];
+    size_t n = sbc_frames(sbc, sizeof(sbc));
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 01 06 6400");   /* SBC, live depth 100 ms */
+    CHECK(nnotes >= 1 && notes[nnotes - 1].len == 12 && notes[nnotes - 1].d[1] == 0x05);
+    const uint8_t *u = notes[nnotes - 1].d;
+    uint32_t grant = (uint32_t)u[2] | (uint32_t)u[3] << 8 | (uint32_t)u[4] << 16 | (uint32_t)u[5] << 24;
+    size_t sent = 0;
+    mg_proto_write(&p, MG_CH_DATA, sbc, 60);   /* the first frame arrives; the rest of the grant is on its way */
+    sent += 60;
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    u = notes[nnotes - 1].d;
+    uint32_t avail = (uint32_t)u[2] | (uint32_t)u[3] << 8 | (uint32_t)u[4] << 16 | (uint32_t)u[5] << 24;
+    uint32_t rx = (uint32_t)u[6] | (uint32_t)u[7] << 8 | (uint32_t)u[8] << 16 | (uint32_t)u[9] << 24;
+    for (; sent + 60 <= grant && sent + 60 <= n; sent += 60) {
+        mg_proto_write(&p, MG_CH_DATA, sbc + sent, 60);
+    }
+    uint32_t w = 0, b = 0;
+    mg_proto_credit_overruns(&p, &w, &b);
+    printf("grant never shrinks: %u B granted before the first frame, then received %u + available %u; %zu B sent "
+           "within the first grant, %u B dropped\n", grant, rx, avail, sent, b);
+    CHECK(grant > 600 && rx == 60 && rx + avail >= grant && w == 0 && b == 0 && pl.len == sent);
+    /* 4 GiB into a stream received wraps, and received + available with it: a write within the grant is
+     * still taken. */
+    mg_play_flush(&pl);
+    pl.st.bytes_received = 0xffffffc0u;
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1d 04");
+    u = notes[nnotes - 1].d;
+    avail = (uint32_t)u[2] | (uint32_t)u[3] << 8 | (uint32_t)u[4] << 16 | (uint32_t)u[5] << 24;
+    mg_proto_write(&p, MG_CH_DATA, sbc, 60);
+    mg_proto_credit_overruns(&p, &w, &b);
+    printf("grant at 4 GiB: received 0xffffffc0 + available wraps; a 60 B frame within it %s\n",
+           b ? "dropped" : "taken");
+    CHECK(avail >= 60 && w == 0 && b == 0 && pl.len == 60);
+    mg_proto_disconnect(&p);
+}
+
+/* The last buffer_update on Control: received + available, or 0 for none. */
+static uint32_t last_total(void)
+{
+    for (int i = nnotes - 1; i >= 0; i--) {
+        const uint8_t *u = notes[i].d;
+        if (notes[i].ch == MG_CH_CONTROL && notes[i].len == 12 && u[0] == 0x1d && u[1] == 0x05) {
+            uint32_t avail = (uint32_t)u[2] | (uint32_t)u[3] << 8 | (uint32_t)u[4] << 16 | (uint32_t)u[5] << 24;
+            uint32_t rx = (uint32_t)u[6] | (uint32_t)u[7] << 8 | (uint32_t)u[8] << 16 | (uint32_t)u[9] << 24;
+            return rx + avail;
+        }
+    }
+    return 0;
+}
+
+/* A live stream's credit can come back to the same available bytes after what was sent within it played (the
+ * empty ring's floor): the total the client may send moved all the same, and the next tick says so rather than
+ * leaving the client waiting for the 250 ms keepalive. */
+static void test_moved_grant_is_announced(void)
+{
+    static mg_play_t pl;
+    mg_play_init(&pl, 16384);
+    mg_proto_config_t cfg = { .play = &pl };
+    mg_proto_ops_t ops = base_ops();
+    ops.play_kick = f_kick;
+    static mg_proto_t p;
+    proof_have_key = false;
+    mg_proto_init(&p, &cfg, &ops, NULL);
+    call_ready(&p);
+    static uint8_t sbc[16 * 1024];
+    size_t n = sbc_frames(sbc, sizeof(sbc));
+    uint8_t out[MG_PLAY_MAX_POP];
+    now = 20000;
+    clear_notes();
+    write_hex(&p, MG_CH_CONTROL, "1d 02 02 01 01 06 4600");   /* SBC, live depth 70 ms */
+    pl.out_us = 160000;   /* the output holds past the depth: the credit is the empty ring's floor alone */
+    uint32_t total = last_total(), totals[3];
+    size_t sent = 0, before[3];
+    for (int round = 0; round < 3; round++) {   /* all each total allows, played, then the next tick */
+        before[round] = sent;
+        for (; sent + 60 <= total && sent + 60 <= n; sent += 60) {
+            mg_proto_write(&p, MG_CH_DATA, sbc + sent, 60);
+        }
+        for (int i = 0; i < 400 && pl.len; i++) {
+            mg_play_pop(&pl, out, sizeof(out), MG_PLAY_CHUNK_US);
+            mg_play_set_pending(&pl, 0);
+        }
+        now += 50;
+        clear_notes();
+        mg_proto_stream_tick(&p);
+        totals[round] = total = nnotes ? last_total() : total;
+    }
+    printf("moved grant announced: available %u B (the empty ring's floor), %zu B sent within it and played, "
+           "available %u B again; next tick %s\n", totals[1] - (uint32_t)before[2], sent - before[2],
+           totals[1] - (uint32_t)before[2], totals[2] > totals[1] ? "raises the total" : "says nothing");
+    CHECK(totals[2] > totals[1] && sent - before[2] > 0);
+    mg_proto_disconnect(&p);
+}
+
 /* On a set-up gadget's release build haptic_play (and its patterns) answers proof_required until this connection's
  * proof matched; haptic_stop always runs. Bench and automation builds take play unproven. */
 static void test_haptic_needs_proof(void)
@@ -9327,6 +9439,8 @@ int main(int argc, char **argv)
     test_video_audio_interleave();
     test_framed();
     test_credit_overrun();
+    test_grant_never_shrinks();
+    test_moved_grant_is_announced();
     test_device_end_hold();
     test_video_playout();
     test_video_bands();

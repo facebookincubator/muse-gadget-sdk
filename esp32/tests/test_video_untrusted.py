@@ -391,7 +391,7 @@ class UntrustedVideoTest(unittest.TestCase):
         self.assertIn("kw > d->max_w || kh > d->max_h", vdec)
         self.assertIn("h264bsdSetMaxSize(d->h264,", vdec)
         video = (MUSE / "muse_video.c").read_text()
-        self.assertEqual(video.count("muse_vdec_open(s_params.codec, s_params.width, s_params.height)"), 2)
+        self.assertEqual(video.count("muse_vdec_open_reserve(s_params.codec, s_params.width, s_params.height,"), 2)
         # Pictures handed to the show task are never freed under it.
         self.assertIn("bool reset = muse_vdec_may_realloc(", video)
         self.assertIn("need > pp->h || a->vis_w > pp->w", video)

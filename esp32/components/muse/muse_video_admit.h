@@ -27,7 +27,11 @@
  * reserve to spare, so the first keyframe admits the stream, and a set
  * asking for more is counted when it may be used, against what's free then,
  * whichever band it's in. A set that can't be read is never decoded: its
- * cost is unknown. VP8 isn't checked: its frame buffers are libvpx's.
+ * cost is unknown. Everything else the decoders take (the decoders
+ * themselves, the parameter sets they store, each parse, kept copy and its
+ * restoring) is never allocated past the reserve (muse_vdec_open_reserve):
+ * what doesn't fit fails there. VP8 isn't checked: its frame buffers are
+ * libvpx's.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -39,7 +43,8 @@ typedef enum {
     MUSE_VADMIT_NONE,    /* nothing in it may take more memory */
     MUSE_VADMIT_OK,
     MUSE_VADMIT_REFS,    /* more reference frames than max_refs */
-    MUSE_VADMIT_MEMORY,  /* what it may take beyond what the decoders hold, and the reserve, don't fit in free_bytes */
+    MUSE_VADMIT_MEMORY,  /* what it may take beyond what the decoders hold, and the reserve, don't fit in free_bytes
+                          * (or its sets can't be read within the reserve: grow 0) */
     MUSE_VADMIT_UNREAD,  /* a set it can't read: dropped before the decoders see it */
 } muse_vadmit_t;
 
@@ -56,9 +61,12 @@ static inline muse_vadmit_t muse_video_admit(const uint8_t *au0, uint32_t len0, 
                                              size_t reserve, muse_vadmit_info_t *info)
 {
     muse_vdec_needs_t n[2];
-    muse_vdec_sps_t has[2] = { muse_vdec_sps_needs(au0, len0, &n[0]),
-                               au1 ? muse_vdec_sps_needs(au1, len1, &n[1]) : MUSE_VDEC_SPS_NONE };
+    muse_vdec_sps_t has[2] = { muse_vdec_sps_needs(au0, len0, reserve, &n[0]),
+                               au1 ? muse_vdec_sps_needs(au1, len1, reserve, &n[1]) : MUSE_VDEC_SPS_NONE };
     *info = (muse_vadmit_info_t){ 0, 0, 0 };
+    if (has[0] == MUSE_VDEC_SPS_NO_MEMORY || has[1] == MUSE_VDEC_SPS_NO_MEMORY) {
+        return MUSE_VADMIT_MEMORY;
+    }
     if (has[0] == MUSE_VDEC_SPS_UNREAD || has[1] == MUSE_VDEC_SPS_UNREAD) {
         return MUSE_VADMIT_UNREAD;
     }

@@ -37,6 +37,9 @@ static void *big_alloc(size_t n)
 #define LC3_FRAME_US 10000
 #define LC3_MIN_BYTES 20
 #define LC3_MAX_BYTES 400
+/* The largest mono SBC frame: 16 blocks of 8 subbands at bitpool 124, the most libsbc takes there (sbc.c,
+ * check_frame): 4 + (32 + 16 x 124) / 8 bytes. */
+#define SBC_MAX_FRAME_BYTES 256
 /* Opus: CBR packets of start_streaming's frame size, each with its TOC (mg_opus.h): a TOC and some CELT. */
 #define OPUS_MIN_BYTES 2
 #define OPUS_MAX_BYTES 400
@@ -254,6 +257,7 @@ bool mg_play_start(mg_play_t *p, const mg_play_params_t *params)
     p->params = *params;
     p->head = p->len = p->buffered_us = p->pending_us = 0;
     p->in_bytes = p->in_us = 0;
+    p->recent_bytes = p->recent_us = 0;
     p->state = MG_PLAY_PREBUFFER;
     p->generation++;
     p->stream++;
@@ -314,6 +318,10 @@ uint32_t mg_play_available(const mg_play_t *p)
     return p->state == MG_PLAY_PREBUFFER || p->state == MG_PLAY_PLAYING ? p->size - p->len : 0;
 }
 
+/* The span of audio the credit's recent rate covers (mg_play_t.recent_bytes): a few SBC frames, two Opus packets
+ * of the longest. */
+#define MG_PLAY_RATE_WINDOW_US 40000
+
 /* The stream's bytes in `us` of its audio, rounded down once, for the call's credit. */
 static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
 {
@@ -325,10 +333,13 @@ static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
         return us * pp->rate * 2 / 1000000u;
     default: {
         /* SBC and Opus: at the bitrate start_streaming named or the rate the stream's frames have carried (an Opus
-         * packet lasts what its TOC says, 2.5 to 20 ms), whichever is more. A credit short of the next frame can
-         * stall the stream; one past it only lets the client run a little ahead. */
+         * packet lasts what its TOC says, 2.5 to 20 ms), over the whole stream or its latest frames (a rise shows
+         * within MG_PLAY_RATE_WINDOW_US), whichever is more. A credit short of the next frame can stall the stream,
+         * and one at a rate below the stream's starves it; one past it only lets the client run a little ahead. */
         uint64_t named = (uint64_t)pp->bitrate_kbps * 125 * us / 1000000u;
         uint64_t seen = p->in_us ? us * p->in_bytes / p->in_us : 0;
+        uint64_t recent = p->recent_us ? us * p->recent_bytes / p->recent_us : 0;
+        seen = recent > seen ? recent : seen;
         if (pp->bitrate_kbps || p->in_us) {
             return named > seen ? named : seen;
         }
@@ -343,6 +354,19 @@ static uint64_t stream_bytes(const mg_play_t *p, uint64_t us)
     }
 }
 
+/* The largest frame the stream may send next: LC3's and Opus's are all start_streaming's size, SBC's vary. */
+static uint32_t largest_frame(const mg_play_t *p)
+{
+    switch (p->params.codec) {
+    case mg_data_type_audio_sbc:
+        return SBC_MAX_FRAME_BYTES;
+    case mg_data_type_audio_pcm:
+        return 2;
+    default:
+        return p->params.frame_bytes;
+    }
+}
+
 uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
 {
     uint32_t room = mg_play_available(p);
@@ -354,15 +378,19 @@ uint32_t mg_play_credit(const mg_play_t *p, uint32_t flight_us)
      * While an anchor holds the reply's start, no more than the depth itself (mgcommands.h). */
     flight_us = flight_us < MG_PLAY_LIVE_FLIGHT_MAX_US ? flight_us : MG_PLAY_LIVE_FLIGHT_MAX_US;
     uint64_t window = (uint64_t)p->live_us + (p->anchor_holding ? 0 : flight_us + p->live_allow_us);
-    if (queued >= window) {
-        return 0;
-    }
-    uint64_t bytes = stream_bytes(p, window - queued);
+    uint64_t bytes = queued < window ? stream_bytes(p, window - queued) : 0;
     if ((p->params.codec == mg_data_type_audio_lc3 || p->params.codec == mg_data_type_audio_opus) &&
         p->params.frame_bytes) {
         bytes -= bytes % p->params.frame_bytes;   /* whole frames */
     } else if (p->params.codec == mg_data_type_audio_pcm) {
         bytes &= ~(uint64_t)1;
+    }
+    /* With the ring empty, room for the largest frame the stream may send next: the client writes whole frames
+     * (mgcommands.h), and a credit at the stream's past rate (SBC without a bitrate) can stay under a larger
+     * frame for good. At most that many bytes past the depth (more ms of small frames: the client's live pacing
+     * still bounds what it sends). */
+    if (!p->len && bytes < largest_frame(p)) {
+        bytes = largest_frame(p);
     }
     return bytes < room ? (uint32_t)bytes : room;
 }
@@ -407,6 +435,12 @@ bool mg_play_write(mg_play_t *p, const uint8_t *data, size_t len)
     p->buffered_us += (uint32_t)us;
     p->in_bytes += len;
     p->in_us += (uint32_t)us;
+    p->recent_bytes += (uint32_t)len;
+    p->recent_us += (uint32_t)us;
+    while (p->recent_us >= 2 * MG_PLAY_RATE_WINDOW_US) {
+        p->recent_bytes /= 2;
+        p->recent_us /= 2;
+    }
     p->st.frames_in += frames;
     p->write_clock_us = p->st.clock_us;
     p->wr_total += (uint32_t)len;

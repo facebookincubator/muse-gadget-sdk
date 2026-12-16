@@ -59,6 +59,14 @@ class MgPlayTest(unittest.TestCase):
                 self.assertIn("live SBC 16 B then 80 B frames, 80 kb/s named: credit 310 B for the 80 B frame; ", out)
                 self.assertRegex(out, r"live SBC 16 B then 80 B frames, no bitrate named: credit \d+ B for the 80 B "
                                       r"frame, held 24 ms playing after 100 ms without data; \d+ B once what's held played")
+                # With its ring empty a live SBC stream with no bitrate named admits its largest frame: after
+                # 16 B frames a 200 B and a 256 B one (the largest mono frame) still go through.
+                self.assertIn("live SBC 16 B frames then 200 B and 256 B ones, no bitrate named: credit 256 B with the "
+                              "ring empty; 200 B frame played, 256 B frame taken", out)
+                # And keeps up with them: after a minute of 16 B frames, 200 B ones fed live all play with no
+                # underrun (at the whole stream's rate one fitted per 10 ms update, 8 ms of audio).
+                self.assertIn("live SBC, no bitrate named, 60 s of 16 B frames then 200 B ones: 7750 of 7750 played, "
+                              "0 underruns before the change, 0 after", out)
                 # The clock follows the audio taken: an underrun 1.2 s into a reply is past its first second.
                 self.assertIn("clock SBC 8 ms: 1200 ms played, underrun at 1200 ms on the clock (0 early), next start 30 ms",
                               out)

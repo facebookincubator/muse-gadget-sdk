@@ -158,15 +158,12 @@
 #define H264BSD_CLP(clp, v) ((void)(clp), (u8)rv_xpulp_clipu8(v))
 #endif
 
-/* Muse gadget port: where the decoder's memory comes from. On ESP-IDF boards
- * with PSRAM every block goes to PSRAM (behind the data cache). Through plain
- * malloc the small ones would go to internal RAM (CONFIG_SPIRAM_MALLOC_
- * ALWAYSINTERNAL) and, once main SRAM runs low, to LP RAM, which the heap
- * also hands out (CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP) and which is
- * several times slower: on the ESP32-S31 a 480 px stream with three such
- * blocks in LP RAM took 170 ms a frame instead of 30. Falls back to main
- * SRAM (MALLOC_CAP_DMA, which LP RAM lacks). Elsewhere plain malloc. Blocks
- * are freed with free() either way.
+/* Muse gadget port: where the decoder's memory comes from. The ESP32
+ * firmware builds it with TINYH264_CUSTOM_ALLOC (its component's
+ * CMakeLists.txt), and esp32/components/muse/muse_vdec.c is the allocator:
+ * PSRAM first, main SRAM while a floor stays free there, never the slow LP
+ * RAM, and never past a video stream's PSRAM reserve. Elsewhere plain malloc.
+ * Blocks are freed with the port's tinyh264_free, or free().
  *
  * OPT: with TINYH264_CUSTOM_ALLOC every block comes from the port's own
  * allocator instead: tinyh264_alloc, tinyh264_alloc_hot (the blocks read for
@@ -175,7 +172,8 @@
  * are (the decoder keeps pointers and 32-bit fields in them; it aligns its
  * pictures itself). A fixed arena, say: the decoder then never touches a
  * system heap, and h264bsdSetLimits bounds what it allocates for a
- * sequence (h264bsd_decoder.h). */
+ * sequence (h264bsd_decoder.h). NULL is an answer the decoder handles
+ * (MEMORY_ALLOCATION_ERROR). */
 #if TINYH264_CUSTOM_ALLOC
 #include <stddef.h>
 void *tinyh264_alloc(size_t n);
@@ -185,47 +183,8 @@ void tinyh264_free(void *p);
 #define h264bsdMallocHot(n) tinyh264_alloc_hot(n)
 #define h264bsdRelease(p) tinyh264_free(p)
 #else
-#if defined(ESP_PLATFORM)
-#include "sdkconfig.h"
-#endif
-#if defined(ESP_PLATFORM) && CONFIG_SPIRAM
-#include "esp_heap_caps.h"
-#define H264BSD_HOT_FLOOR (32 * 1024)   /* main SRAM kept free for everything else (BLE, tasks) */
-
-static inline void *h264bsdMalloc(size_t n)
-{
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p) {
-        return p;
-    }
-    /* Main SRAM only while the hot blocks' floor stays free past this
-     * block too: a mid-size block parked here eats the room
-     * h264bsdMallocHot is careful to keep, and a picture-sized one was
-     * never going to fit anyway. NULL is an answer the decoder handles
-     * (MEMORY_ALLOCATION_ERROR). */
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) >= n + H264BSD_HOT_FLOOR) {
-        return heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
-    }
-    return NULL;
-}
-/* The two small blocks used for every macroblock (the macroblock layer and
- * the slice group map): main SRAM when it has room, which is a little faster
- * than PSRAM, else PSRAM; never LP RAM. */
-static inline void *h264bsdMallocHot(size_t n)
-{
-    /* Main SRAM only while it stays well stocked: on the S3, with BLE, the UI
-     * and video, a few KB here is the difference between headroom and a
-     * failed BLE or task allocation. */
-    void *p = NULL;
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) >= n + H264BSD_HOT_FLOOR) {   /* main SRAM, as below */
-        p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
-    }
-    return p ? p : heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-}
-#else
 #define h264bsdMalloc(n) malloc(n)
 #define h264bsdMallocHot(n) malloc(n)
-#endif
 #define h264bsdRelease(p) free(p)
 #endif /* TINYH264_CUSTOM_ALLOC */
 

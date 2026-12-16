@@ -2616,8 +2616,9 @@ MG_ENUM(uint8_t, mg_stream_audio_command_t) {
   // plays never pauses it and is only measured (the A/V offset on the
   // video stats overlay). A flush, or the video stream stopping or restarting,
   // drops a pending anchor and the audio plays at once. It never skips
-  // audio. While it holds, the device grants no more credit than its live
-  // depth, so the rest waits on the client. The Muse apps send one with
+  // audio. While it holds, the device grants no more new credit than its live
+  // depth (what an earlier buffer_update allowed still stands), so the rest
+  // waits on the client. The Muse apps send one with
   // each reply's first audio write when the device lists the capability
   // and video runs; without one the device keeps its own A/V delay (its
   // measured video latency plus a per-board allowance for the phone's
@@ -2670,8 +2671,11 @@ MG_ENUM(uint8_t, mg_stream_audio_parameter_t) {
   // queued plus what it sees in flight, grows that in-flight allowance after
   // an underrun (about 20 ms each, to at most 40 ms more) and shrinks it
   // slowly while clean. So a client fed live reads queued ms near the asked
-  // depth (not depth minus what is in flight). Absent: the device grants its
-  // whole buffer, as for a client that bursts or paces at 1x.
+  // depth (not depth minus what is in flight). With nothing buffered it grants
+  // at least one frame of the largest size the codec allows (SBC frames vary),
+  // and within a stream no buffer_update lowers received + available below the
+  // previous one's. Absent: the device grants its whole buffer, as for a client
+  // that bursts or paces at 1x.
   mg_stream_audio_parameter_live_depth_ms = 6,
 };
 
