@@ -40,8 +40,8 @@ AVDK_PATCHES=(sdk_usb_ep0.patch sdk_camera_close.patch sdk_wifi_sae_only.patch s
 AVDK_PATCHED=(
 	"sdk_usb_ep0.patch ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c 732ae65e89fd69b02647d561db532785b019cdf8fcdd752a90ecb564ee82408c"
 	"sdk_camera_close.patch ap/components/bk_dvp/src/bk_dvp.c 6ab8942a7b1b63c45d1307f5416d720a62e701b82c55cf20da6ac981498178b5"
-	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a 79ff7fecebba648e17751d4dde016b5a65066d3416e5520fea5aec7f84938e9a"
-	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt 1f58632b8e1be3e052de57909ae0f44f64e5b112e68dda213b795986580f1726"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a 9ca94b99ab68ddbb315e1bbc91f0a76e46b3029261ab6fc8d04993f2b9a82499"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt e326f131394af8506b75800f7970e6c10c17e6be44a1f49e96fdcd00b98efa45"
 	"sdk_wifi_sae_only.patch cp/components/bk_wifi/src/wifi_v2.c 834f8e13419680870c760c0fc7386bc12134784083d31c0f45b0ebe76ee69fea"
 	"sdk_wifi_sae_only.patch cp/components/wpa_supplicant-2.10/wpa_supplicant/config_none.c b0a1b305cca929d5705ead2fcd51183b8ed667b92c8343e3950754c1ac1de233"
 	"sdk_lwip_icmp_quote.patch ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c 59fb595245b88267eb10abaeaadd2c9b15263c6c70ee34161fe19e62134c70b3"

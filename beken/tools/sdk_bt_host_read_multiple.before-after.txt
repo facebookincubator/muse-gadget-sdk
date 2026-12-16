@@ -1,5 +1,5 @@
 Before/after disassembly of the three sites sdk_bt_host_read_multiple.patch changes in
-libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 79ff7fec... after; sdk_pins.sh pins the
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 9ca94b99... after; sdk_pins.sh pins the
 post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
 build verifies over the libs directory).
 
@@ -40,7 +40,7 @@ build verifies over the libs directory).
    - .text.gatt_get_type_val (0xa8 -> 0xb8): the value memcmp took the REQUEST's length
      (gatt_db_internal.c:358) and matched on prefix, a byte-granular oracle reading far past short
      stored values. +0x76 (cbz r2, match) becomes b.n +0xa8; the island at +0xa8 keeps the
-     zero-length match, requires requested length == stored length ([sl,#12]) before the memcmp
+     zero-length match, requires requested length == stored length (the entry's length halfword, [sl,#2]) before the memcmp
      (+0x78), and walks on (+0x7e) when lengths differ.
    - .text.gatt_get_type_id (0x60 -> 0x6c): the type-UUID memcmp took the request's raw length
      (:245). +0x3c (cmp r2,#0; beq match) becomes b.n +0x60 (+ nop); the island accepts only

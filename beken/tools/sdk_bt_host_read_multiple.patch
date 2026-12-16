@@ -50,8 +50,8 @@
 #      lives in the bytes of the function's own NULL-argument diagnostic log (relocation-free);
 #      that path keeps its 0x6b11 return and skips only the log line (+0x18: b.n +0x24).
 #   4. gatt_db_internal.c.obj, .text.gatt_get_type_val: the value compare branches to a 16-byte
-#      island that requires the requested length to equal the stored value's length (attribute entry
-#      +12) before the memcmp (a zero requested length still matches, as before); mismatched lengths
+#      island that requires the requested length to equal the stored value's length (the entry's
+#      length halfword at +2) before the memcmp (a zero requested length still matches, as before); mismatched lengths
 #      walk on to the next attribute. Find By Type Value's value match is exact, and the compare
 #      never reads past the stored value.
 #   5. gatt_db_internal.c.obj, .text.gatt_get_type_id: a 12-byte island requires the requested type
@@ -69,43 +69,43 @@
 # bytes. A git binary delta, applied by fetch_sdk.sh like the source patches; the modified archive
 # itself is never committed or redistributed.
 diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
-index e871d497..92b9ce7d 100755
+index e871d497..1ca9a0ea 100755
 --- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 +++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 @@ -1 +1 @@
 -26d15ace2a4ddc9e175e0a8fd6c557cd
-+0b9f0ac5c4c5fdaecef2312be461774f
++a191ce22fc2d5b291dd8d9608dbf7c34
 diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
-index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..59dacf71347eff1a9dda363502abd901976e3246 100644
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..937e9b94147d94e6634e1aca1e32570076c6364c 100644
 GIT binary patch
-delta 5154
-zcmc)NZA?>F7zgm@)>}mdsel6%Tu~5)McdL+QG8cqii%!Pbbu658G;n-picCHFTpIB
-z)VCaC*fJTJFkLb;Ovy9?!l#90HF1d_+=Q`BjhaA0)Fr6<R}g`<*s4gH-|0F3^YXOk
-zrXSj2F6YaSmGfr5aVlN3PNUJx(JC)ayA&usA))!*Njz0fE)lUIsnGC$H64`n9*FOw
-zNdFoes+*}FvH!rO{>GI7^jh~?X`>y<s#@wHzU<g}|Lqnf+p)>Gh~62|#ltpVD5gH$
-zb+p+<DRVQaKe7Lye?Qefiv~FOfKqLmTKc5<$Ixs2YNE73wtQ=(UgFD+!}s*m9O_dg
-zqjVSP!)4@{IMihC+?FoV4}*+v>L^3BH7?qE)SVovt)i_i5C<>L%r?*fUtFQgp>$SL
-z=9?2~+xc|I{)wS&PS}2;g<h+@g0}zLF^D)g=%5`@2A5<>I%r6<j!>2(qN9m7%^MVy
-z<pR;!#o1L|<gA@*lF3QptA&@prk%ZVJmP6M<o?(}1L64(3<i#O-9JfhD=(&+Ua;Jy
-zynYNn6B$HX<D~p16Xmz(yi=m10}D*SWV5^Q<Zu$5I^4J}g`81nyg@HqY@tGX{tTeP
-zUPV!VQBjm=YhE$!sV0}Sb&%<8h)!<aTX&lJ+^wL!P%P<sb0^JI45F=Z#{P&FdK+S_
-zmFy7hg+pc~fl6}Ok!~unOLR2xe)3ZBYyg#xAaNv%9|&6{5}FYtj%0Dv-Y`7h{-9Y=
-zW>#<@fl<JN6h^}saD%Zh4#tDK#jNn?HcsvNd#qM#RdTsnt5ZeGRZ68?Zfm178q0TQ
-zJswGUk{ec(Rh{#&RGphpvM*%lJ#x8LJ4d5o`4N1m#Sr4@H^ECm3VO;ZNF}lLY_GC2
-zk)9xfiQom^-~*H31Mmeu@Q2AT1p*)trox9Hhai{+(;*l_U<QOj7<>fbFcTCI0kdE>
-zC_x2khy)F2AqsRb2clsv%!3%14+~%+EP}<b1eU@wSPrqU0^;CfSP82j9#+E|SPKcT
-z4%S=FL<*Cmdv8{w)7gC*ctUEeR{i2;xdscDE0jriSu54E@;pI4K3rmb7%sEkztdUI
-z&gTh565m!9Y!H;5;biT6@{`hi$r)?go%VW*U=UPlE{7ei6xNQdBO)(yr*$m9TJCG<
-zsuavqxC(aos!+srv8PvsnOK=WgZE~J6CN^V^-1GdLcI_yy(uB8W8B5O>D)5*WxWu}
-zOa%pgtfWRO<1*PpTku1yk!LLh1wJg{_yQSsh|O;hLb<!F^LVx|Gb{^}aaHUnBB_Qa
-zs$yK6&WHWdAb4`M>~~vy6S1C647C;aTIj}P)1uv2YmJs?%0?lWyTy_kv8s7AQ3wmN
-zeZ=D1v)x!lqu?gJhj2<yc%@O0N%=8EL9Ekg@?n2B3ZBvsj32Yk$G+ao{hA=-;#uG|
-zoE6|rw47ZJ$5|=1SkH11<04MkX1PG3^qxblvFmwu^P1o;J+z7_fwkQ>d9!Y8k?OIi
-zj_IH6@L?fMsB{DKN~UVXe0-B2llV_%X-&cmDZiR1j+NT-3go!N@0(C#jgn|(&v$-+
-zSb7@cIHp(N6UF42WYTzSGqa#JY>R2ewpP~J?H20crzW!Ex+3s6BiY2;qXYOTqFQ!r
-z>C)-aTiDai7GIb*$?`|DP-*S^)$7!DfAwFTO3d(f=UY>j&$q@tnxsJy_nO2?kLv5H
-ztWl?*KYsR{!Ya!y*Cav`Y=DiB44Ysxd;%$u3Tdzf(m@XyuoW_48*GOikOiMYHtd8P
-r$c0^y2L{N80@w{k_zVi62u!dCK8L+f4Eta|h)@EhmdiB<E~WhkXb*8V
+delta 5156
+zcmc)NYfO_@7zgm@t#1`wkqS6K!4(BzShOv@h~m5>Q&jW?MF&U`l_5yM4(dc-@Dj{|
+zNxkJ5!<Na&gv}*0!<0;;AbeU_Ruh-_!A%&uXw(D}qAo$*zk&#?#a2br{7%pLpUcyp
+z7e2JpTFF-)spPGJ<J5*&gI23I==JBOo(~ZplF;({B%i1xkBHciQf&Iax=u=Y1H?B`
+zWMGYTwJkJ&IB?)mfBo`cdZF8GwBCtSbv^YGpLLwP|9XQ`o!DSrK(CGH;b9xkmQuf-
+z2HNPMv^m){kT`HKu%8~3Lxb$UOX&{Ht^G2B;^>8bu~5bko4z(vAMsho<$Gp&9`&n{
+zQ>KTEQF3xk9B#62Zc{fIM?ltB4U{E18V_wgEF+idYiP3v#G#9`b4@hJXBR1ZI9;`r
+z{qjWG@@=MTf5*`lH*7uDN-xw=MO**v96}r#bka7x$s;+EP8!zCLzLr+=xX9+^F}4*
+zctCV_ac)gFxoi8XRC1H}eBp&JX?veM??f62`9E~hV0iw6gTdn+caGDmDu}D4r);;V
+zU;xukL?+SExT&z&LWLc9ua)TPz#>Z+IqWPxK9WSY4mYn!BX<;=uhCQITB+EXKZ2>a
+zPl^6dD$$FM<~hr*TJlJHCs|&F=;r3#4JWDJtt#3LrIPNKcic*)AUYa%?2T@vS0TpR
+z$qCU}IBZrHq9TtS>Y*~HL{}4UCNCFH2UGc5B)-k!`yv;Jgyt<0-)3>tUN<t|e!o>&
+zVO4S<fl<JN6h^}s@Pe^04&DKo&8qb7F;D6Jd92as)Cz@0XHdr~)GC!i;b`?*t?irB
+z-uI<EDNM^MYR-7uYR-%=+Y>(g9)&`uo2}Kd!e~CiW(xNS9Pg_nB|YMlq?R~(j#tI0
+z7$1<s1n>nv@P~=;E(Aaz1i>Vj48afrQ{X*NKqyRwX%GhCFdZTw65fX>m;p+NhM6!6
+zRG<b8#DErbpa%oYhFF*bb0H4q!3QuO7QjMS1dCw_EQNSj1_|&XEQb}42rFR~tcE05
+z18Z%kVuVSteK)H&sA8Nw4P+XfPV@9;xkek8FH}f)c^h43l?8%ACW*Rdmq*>Pcm0Fp
+zY=KZL320+sCP5{qs4n}D4<)Koi`wlSn6)J%)o^+2V70J%Yy%Pbl8n}{!dgXut-D&V
+zPUfoE!An93*UcVX5@uj!;dI`QnT~nOncY8wXGxcZFzIy(Q3K=76-?unu+J|G5zJCl
+z6v)czbaF16-E#!r$D4W9T2$oEl8$~L=MJ!WjY0%>i*+5%4Pd4vk#eqv9Y!S8@<cU^
+zOECDepBn`quAcqoh_53yvI!B6;=c2}n0#ui7i+82@l4eugmE`mN)uMKj3x?ap^lGO
+zdUKW+t7;Owq_+`H?hP+C334evhA5PEnJxb8uO`7q8jkS;*7YF3kIAkGaxRgDT)|nv
+zend;z)hL{m=7^0fA2BZCgkzQqA<FDM)E>W<XV<R?GU<U8L`kgurp1r-V2jj<MGegO
+zc$+^9Z$_nSm{&1%8|D+61-T?>3d?8~rc3#iL<y|ikyjzdC4Se88mm-9%X`1`UBuFp
+z7$-2J5}zopz#^9>Vw;tPwqsjd3%0eft{$%l??4Ta9oH3&#~H&W+#DUu>xt^wk;RLr
+zNpE0J2U~b{?nK+~Ekd=u|Nq{garT#H`{G1$mY<AoOIte69)EwL7DZ%r$<^MqSJgSA
+zPCj|?_z6W;S6rw|h7?!_>me03z()88(jXl&U=w755wc)2WWyHN3fmwDK89S_4tbCd
+pJD>nePzXh^6U^`l6hjGEU>AG}yP*{Jz+Moc49aa6>h_(__zz66aWen_
 
 delta 4911
 zcmc)NVN6q36bJD0YOCO^7Qq23vnWcDqAdlc&P|=Ds7!IMDl)*LpjA<d)`AngMVG*q
