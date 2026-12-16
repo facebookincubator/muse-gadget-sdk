@@ -44,8 +44,19 @@
 #if LV_USE_LODEPNG
 #include "src/libs/lodepng/lodepng.h"
 #endif
-#if LV_USE_TJPGD
+/* JPEG: the ROM's TJpgDec where the chip has one, which the face and display.draw_url call too. LVGL's copy only on
+ * a chip without it: its jd_prepare/jd_decomp would replace the ROM's for every caller, with another JDEC layout
+ * (cmake/rom_tjpgd.cmake refuses the pair). */
+#if CONFIG_ESP_ROM_HAS_JPEG_DECODE
+#include "rom/tjpgd.h"
+#define APPS_JPEG 1
+#define APPS_JPEG_ROM 1
+#elif LV_USE_TJPGD
 #include "src/libs/tjpgd/tjpgd.h"
+#define APPS_JPEG 1
+#define APPS_JPEG_ROM 0
+#else
+#define APPS_JPEG 0
 #endif
 /* An image's cached decode and header, keyed by its descriptor: dropped
  * before the descriptor's memory goes (both caches are off on these boards). */
@@ -1640,7 +1651,7 @@ static int32_t decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, 
 }
 #endif
 
-#if LV_USE_TJPGD
+#if APPS_JPEG
 typedef struct {
     const uint8_t *data;
     size_t len, at;
@@ -1648,11 +1659,21 @@ typedef struct {
     uint32_t w;
 } jpeg_io_t;
 
-static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
+#if APPS_JPEG_ROM
+typedef UINT jpeg_len_t;   /* the ROM's TJpgDec: R, G, B out */
+typedef UINT jpeg_done_t;
+#define JPEG_RGB565(p) rgb565((p)[0], (p)[1], (p)[2])
+#else
+typedef size_t jpeg_len_t;   /* LVGL's TJpgDec: B, G, R out */
+typedef int jpeg_done_t;
+#define JPEG_RGB565(p) rgb565((p)[2], (p)[1], (p)[0])
+#endif
+
+static jpeg_len_t jpeg_in(JDEC *jd, uint8_t *buf, jpeg_len_t n)
 {
     jpeg_io_t *io = jd->device;
     size_t left = io->len - io->at;
-    n = n < left ? n : left;
+    n = n < left ? n : (jpeg_len_t)left;
     if (buf) {
         memcpy(buf, io->data + io->at, n);
     }
@@ -1660,14 +1681,14 @@ static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
     return n;
 }
 
-static int jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
+static jpeg_done_t jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
 {
     jpeg_io_t *io = jd->device;
-    const uint8_t *p = bitmap;   /* B, G, R: LVGL's TJpgDec */
+    const uint8_t *p = bitmap;
     for (unsigned y = r->top; y <= r->bottom; y++) {
         uint16_t *row = io->px + (size_t)y * io->w;
         for (unsigned x = r->left; x <= r->right; x++, p += 3) {
-            row[x] = rgb565(p[2], p[1], p[0]);
+            row[x] = JPEG_RGB565(p);
         }
     }
     return 1;
@@ -1680,7 +1701,7 @@ static int32_t decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels,
         return GADGET_ERR_NO_MEMORY;
     }
     jpeg_io_t io = {.data = data, .len = len};
-    JDEC jd;
+    JDEC jd = {0};   /* the ROM's jd_prepare reads fields a stream without a frame never sets */
     int32_t result = GADGET_ERR_ARG;
     image_t *img = NULL;
     if (jd_prepare(&jd, jpeg_in, pool, JPEG_POOL, &io) == JDR_OK && jd.width && jd.height) {
@@ -1714,7 +1735,7 @@ static int32_t decode(const uint8_t *data, size_t len, uint32_t max_pixels, imag
         return decode_png(data, len, max_pixels, out);
     }
 #endif
-#if LV_USE_TJPGD
+#if APPS_JPEG
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
         return decode_jpeg(data, len, max_pixels, out);
     }

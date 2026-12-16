@@ -36,13 +36,15 @@ CONFIG_WAMR_ENABLE_SHARED_MEMORY=n
 # where the board's own type is off).
 CONFIG_LV_FONT_MONTSERRAT_48=y
 
-# Images for ui_image_set and ui_image_load: LVGL's PNG (lodepng) and JPEG
-# (TJpgDec) decoders, which the apps module calls once per image to decode it
-# into PSRAM (LVGL's image cache is off on these boards).
+# Images for ui_image_set and ui_image_load: LVGL's PNG decoder (lodepng),
+# which the apps module calls once per image to decode it into PSRAM (LVGL's
+# image cache is off on these boards). JPEG goes through the ROM's TJpgDec,
+# as the face's and display.draw_url's do. LVGL's own TJpgDec stays off here:
+# its jd_prepare and jd_decomp would replace the ROM's for every caller, with
+# another JDEC layout (cmake/rom_tjpgd.cmake refuses the pair). A chip
+# without the ROM's decoder gets LVGL's instead (components/muse_apps/Kconfig).
 CONFIG_LV_USE_LODEPNG=y
-CONFIG_LV_USE_TJPGD=y
-# LVGL's JPEG decoder makes RGB888 images, which sdkconfig.muse leaves out
-# of the renderer.
+# RGB888 images, which sdkconfig.muse leaves out of the renderer.
 CONFIG_LV_DRAW_SW_SUPPORT_RGB888=y
 
 # The installed apps' filesystem keeps its buffers in PSRAM: internal RAM is

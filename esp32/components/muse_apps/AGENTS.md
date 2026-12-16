@@ -221,8 +221,13 @@ remove. Secondary steps down; primary opens on release. A primary long
 press asks to remove if secondary exists to cancel; holding on to 2 s
 closes instead. Keyboards use arrows, Enter and Esc.
 
-The apps overlay enables LVGL PNG/JPEG decoders (`CONFIG_LV_USE_LODEPNG`,
-`CONFIG_LV_USE_TJPGD`; no progressive JPEG). Decoded images and canvases
+The apps overlay enables LVGL's PNG decoder (`CONFIG_LV_USE_LODEPNG`). JPEG
+goes through the ROM's TJpgDec (no progressive JPEG), as the face's and
+`display.draw_url`'s do; only a chip without it selects LVGL's
+(`CONFIG_LV_USE_TJPGD`). Never turn LVGL's on beside the ROM's: its
+`jd_prepare`/`jd_decomp` replace the ROM's for every caller, with another
+`JDEC` layout. `cmake/rom_tjpgd.cmake` refuses the pair and checks each
+linked image. Decoded images and canvases
 share a pixel limit equal to the screen's pixel count. `ui_image_load`
 fetches on its own PSRAM-stack thread. Fonts and decoders add about 320 KB
 of flash compared with no-apps firmware.
