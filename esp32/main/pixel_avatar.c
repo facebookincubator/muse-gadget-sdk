@@ -292,7 +292,11 @@ static void say_no_pack(const char *why) {
  * either way. */
 static bool clip_aside(size_t need) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
-    if(muse_avatar_motion_frees(need)) {muse_avatar_motion_yield(true);return true;}
+    if(muse_avatar_motion_frees(need)) {
+        muse_avatar_motion_yield(true);
+        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<need)muse_avatar_motion_drop_frame();   /* its kept frame too */
+        return true;
+    }
 #else
     (void)need;
 #endif

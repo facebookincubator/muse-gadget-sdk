@@ -151,9 +151,11 @@ void vTaskDelay(TickType_t ticks) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(YIELDS)atomic_fetch_add(&s_yields,1); /* sync asking, from its own task */
         if(scenario==16) {
-            /* Playing: what it holds is the pack, scratch and decoder, and stopping it frees that, no more. */
+            /* Playing: what it holds is the pack, scratch and decoder, and stopping it frees that and the frame
+             * it keeps on screen, no more. */
             size_t free_now=heap_caps_get_free_size(0),held=atomic_load(&s_held);
             assert(held==atomic_load(&s_loaded)+MUSE_AVATAR_FRAME_MAX+fake_dec_bytes(240,240));
+            assert(s_frame);held+=sizeof(frame_t)+240*240*2;
             assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+1));
             assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
             selected=MUSE_AVATAR_BUILTIN;
@@ -177,7 +179,8 @@ void vTaskDelay(TickType_t ticks) {
     if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
 }
-static void *worker_main(void *arg) {(void)arg;void (*fn)(void *)=queued;queued=NULL;fn(NULL);return NULL;}
+static atomic_bool worker_go;   /* 14: the worker runs once its thread is known */
+static void *worker_main(void *arg) {(void)arg;while(!atomic_load(&worker_go))nap();void (*fn)(void *)=queued;queued=NULL;fn(NULL);return NULL;}
 static void start_worker(void) {
     muse_pose_t pose={.mode=mode,.happy=1};muse_avatar_motion_tick(&pose);
     assert(queued);void (*fn)(void *)=queued;queued=NULL;fn(NULL);
@@ -199,6 +202,22 @@ int main(int argc,char **argv) {
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
+    if(scenario==18) {
+        /* A frame kept with the clip stopped (counted heap): it's room a yield can give, so a caller short of
+         * that much asks for it, gets it, and one short of more doesn't ask. */
+        heap_total=1100*1024;
+        muse_pic_t pic={y_plane,uv_plane,uv_plane,240,120,240,240,0,NULL,0,0};
+        portENTER_CRITICAL(&s_guard);unsigned epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
+        publish(make_frame(&pic,240,240,0,epoch));
+        size_t free_now=heap_caps_get_free_size(0),frame=sizeof(frame_t)+240*240*2;
+        assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+frame));
+        assert(!muse_avatar_motion_frees(free_now+frame+1));
+        assert(!muse_avatar_motion_drop_frame());   /* not without a yield */
+        assert(muse_avatar_motion_yield(true) && muse_avatar_motion_drop_frame());
+        assert(!s_frame && !allocations && heap_caps_get_free_size(0)==free_now+frame);
+        assert(muse_avatar_motion_yield(false));
+        puts("PASS a kept frame is room a yield gives");return 0;
+    }
     if(scenario==17) {
         /* A frame kept for the pack in place; a new pack (or none) means it can't be shown again, so it goes at
          * once rather than holding room the new pack's clips need. */
@@ -214,8 +233,7 @@ int main(int argc,char **argv) {
         /* The upload begins on its own task while the clip plays: it stops the clip, stages, and the clip stays
          * stopped while installing. */
         muse_pose_t pose={.mode=mode,.happy=1};muse_avatar_motion_tick(&pose);assert(queued);
-        worker_thread=pthread_self();
-        pthread_t t;assert(!pthread_create(&t,NULL,worker_main,NULL));worker_thread=t;
+        pthread_t t;assert(!pthread_create(&t,NULL,worker_main,NULL));worker_thread=t;atomic_store(&worker_go,true);
         while(atomic_load(&s_frames)<3)nap();
         assert(heap_caps_get_free_size(0)<700*1024+RESERVE);   /* playing: no room yet */
         assert(muse_avatar_motion_install_begin(700*1024));
@@ -358,6 +376,7 @@ def stage_motion(stage):
         shutil.copyfile(MUSE / name, stage / name)
     (stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS_PACK ""\n')
     source = (MUSE / 'muse_avatar_motion.c').read_text().replace('"/files/.muse-avatar-v1/motion.dat"', '"' + str(stage / 'pack.dat') + '"')
+    source = source.replace('"/files/.muse-avatar-v1/motion.tmp"', '"' + str(stage / 'pack.tmp') + '"')
     (stage / 'motion.c').write_text(source)
 
 class AvatarMotionRuntime(unittest.TestCase):
@@ -372,7 +391,7 @@ class AvatarMotionRuntime(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in range(18):
+            for scenario in range(19):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

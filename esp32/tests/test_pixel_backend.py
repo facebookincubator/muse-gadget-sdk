@@ -86,6 +86,7 @@ muse_mode_t muse_state_mode(float *t);
 bool muse_voice_in_call(void);
 bool muse_avatar_motion_frees(size_t need);
 bool muse_avatar_motion_yield(bool yield);
+bool muse_avatar_motion_drop_frame(void);
 void muse_state_set_asleep(bool on);
 void muse_state_poke(void);
 #define MBEDTLS_MD_SHA256 1
@@ -217,6 +218,7 @@ bool muse_avatar_motion_yield(bool yield) {
     if(yield) {atomic_fetch_add(&motion_asides,1);atomic_fetch_add(&motion_held,1);} else assert(atomic_fetch_sub(&motion_held,1)>0);
     return true;
 }
+bool muse_avatar_motion_drop_frame(void) {assert(atomic_load(&motion_held)>0);return false;}
 int64_t esp_timer_get_time(void) {return atomic_load(&clock_us);}
 static atomic_int slow_delays;   /* a delay also takes this many us of real time (a wait another thread can end) */
 void vTaskDelay(unsigned n) {

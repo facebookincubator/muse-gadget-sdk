@@ -141,8 +141,12 @@ bool muse_avatar_motion_drop_frame(void) {
     return had;
 }
 bool muse_avatar_motion_frees(size_t need) {
-    size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    return atomic_load(&s_running) && free<need && free+atomic_load(&s_held)>=need;
+    size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),frame=0;
+    portENTER_CRITICAL(&s_guard);
+    if(s_frame)frame=sizeof(frame_t)+(size_t)s_frame->view.data.width*s_frame->view.data.height*2;
+    portEXIT_CRITICAL(&s_guard);
+    size_t held=atomic_load(&s_running)?atomic_load(&s_held):0;
+    return free<need && free+held+frame>=need;
 }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
@@ -397,7 +401,10 @@ bool muse_avatar_motion_install_begin(size_t size) {
     /* A clip playing holds the room the upload stages in: stop it first (it
      * stays stopped while installing). */
     bool yielded=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size+RESERVE;
-    if(yielded)muse_avatar_motion_yield(true);
+    if(yielded) {
+        muse_avatar_motion_yield(true);
+        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size+RESERVE)muse_avatar_motion_drop_frame();   /* and its kept frame */
+    }
     upload_lock();upload_release();
     bool ok=size>=64 && size<=MUSE_AVATAR_PACK_MAX && !voice_busy() &&
         keys(s_upload_source,s_upload_binding,&s_upload_epoch) && muse_avatar_files_mount() &&
