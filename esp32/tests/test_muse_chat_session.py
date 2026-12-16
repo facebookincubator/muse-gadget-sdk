@@ -980,6 +980,16 @@ static void a_textless_finished_row_before_the_ack_after_held_text() {
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
     assert(s_turn.msgs[0].tts != TTS_NONE);   /* shown, at its pace */
 }
+/* Before the ack: our reply's pieces, its row with a draft, then its row emptied: the replay ends emptied. */
+static void a_held_reply_emptied_before_the_ack() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("message.assistant", "r", "note", 0, "display_text", "Draft");
+    numbered("message.assistant", "r", "note", 0, "display_text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].emptied && !s_turn.msgs[0].len);
+}
 /* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
 static void a_reply_bound_before_a_user_row_goes_on() {
     unacked();
@@ -1958,6 +1968,7 @@ int main(int argc, char **argv) {
     case 117: more_pieces_before_the_ack_than_held(); break;
     case 118: a_reply_bound_before_a_user_row_goes_on(); break;
     case 119: another_clients_textless_finished_row_before_the_ack(); break;
+    case 120: a_held_reply_emptied_before_the_ack(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2291,6 +2302,9 @@ int main(int argc, char **argv) {
 
     def test_another_clients_textless_finished_row_before_the_ack_shows_nothing(self):
         self.run_case(119)
+
+    def test_a_held_reply_emptied_before_the_ack_ends_emptied(self):
+        self.run_case(120)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)

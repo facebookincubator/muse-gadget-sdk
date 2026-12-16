@@ -2081,8 +2081,8 @@ static void take_ack(cJSON *obj)
         /* A finished row that came meanwhile has the whole of it, unless it had no text (emptied on purpose aside);
          * the pieces of one declined (another's, or one that didn't fit) go, while its row naming ours still binds. */
         bool whole = m >= 0 && s_turn.msgs[m].done && (s_turn.msgs[m].len || s_turn.msgs[m].emptied);
-        bool piece = strcmp(event, "message.assistant") != 0;
-        if (!whole && !(piece && id && muse_chat_is_rejected(&s_turn.declined, id))) {
+        bool piece = strcmp(event, "message.assistant") != 0;   /* a row is an upsert: it always replays */
+        if (!(piece && whole) && !(piece && id && muse_chat_is_rejected(&s_turn.declined, id))) {
             strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
             on_message(event, payload, line);
         }

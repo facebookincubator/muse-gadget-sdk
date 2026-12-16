@@ -263,6 +263,13 @@ static void test_an_emptied_row_takes_back_the_draft(void)
                "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m1\",\"text\":\"Draft\"},\"seq\":7,\"type\":\"event\"}\n",
                0);
     CHECK(!strcmp(text_of(s, 2), ""), "the emptied reply shows nothing, a late done after it too: %s", text_of(s, 2));
+    /* Joined mid-stream: the emptied row comes first, with nothing of its reply kept, then its late done. */
+    told_reset();
+    feed_lines(s, row,
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"m9\"},\"seq\":990,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m9\",\"text\":\"Draft\"},\"seq\":8,\"type\":\"event\"}\n",
+               0);
+    CHECK(told_is(NULL, 0), "nothing told of the emptied reply");
     free(s);
     free(row);
 }

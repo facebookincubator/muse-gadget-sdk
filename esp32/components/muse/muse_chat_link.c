@@ -163,6 +163,21 @@ static bool declined(const char *msg)
     return false;
 }
 
+/* The last replies taken for the note: a later row of one naming no request is still ours (its withdrawal too). */
+static char s_owned[2][80];
+static unsigned s_owns;
+
+static bool owned(const char *msg)
+{
+    return msg[0] && (!strcmp(msg, s_owned[0]) || !strcmp(msg, s_owned[1]));
+}
+
+static bool own(const char *msg)
+{
+    if (msg[0] && !owned(msg)) strlcpy(s_owned[s_owns++ % 2], msg, sizeof(s_owned[0]));
+    return true;
+}
+
 static void decline(const char *msg)
 {
     strlcpy(s_declined[s_declines++ % 4], msg, sizeof(s_declined[0]));
@@ -420,6 +435,7 @@ static bool related(const row_t *row)
     if (muse_chat_is_rejected(&s_rejected, row->msg)) return false;
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
+        if (owned(row->msg)) return true;
         /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
         if (declined(row->msg)) return false;
         if (row->after[0] && !ours(row->after)) {
@@ -430,7 +446,7 @@ static bool related(const row_t *row)
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
     }
-    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return true;
+    if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return own(row->msg);
     muse_chat_reject(&s_rejected, row->msg);
     return false;
 }
@@ -622,6 +638,7 @@ static void rx_clear(rx_t *rx)
         s_user_row[0] = 0;
         s_note_id[0] = s_parent_id[0] = 0;
         memset(s_declined, 0, sizeof(s_declined));
+        memset(s_owned, 0, sizeof(s_owned));
         memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
