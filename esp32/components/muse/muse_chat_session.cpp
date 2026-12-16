@@ -334,6 +334,7 @@ struct turn_t {
     muse_chat_rejected_t declined;   /* replies naming no request taken for another message's: so are their pieces */
     /* Reply events after a user row before the ack, held until it says whose that row is (take_ack). */
     struct cJSON *held[16];
+    char held_after[16][80];   /* the user row each followed */
     int nheld;
     msg_t msgs[MAX_MSGS];
     int nmsgs;
@@ -1973,7 +1974,7 @@ static const char *parent_id(cJSON *payload)
 /* The user row `id` is another message's. Known once the ack names ours. */
 static bool foreign_row(const char *id)
 {
-    return id[0] && s_turn.acked && !is_user_id(id);
+    return id[0] && s_turn.acked && s_turn.user_ids[0][0] && !is_user_id(id);
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
@@ -2040,6 +2041,7 @@ static bool foreign_msg(const msg_t &m)
 }
 
 static void on_message(const char *event, cJSON *payload, cJSON *line);
+static const char *msg_id(cJSON *payload, cJSON *event);
 
 /* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
  * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
@@ -2063,12 +2065,22 @@ static void take_ack(cJSON *obj)
     }
     int n = s_turn.nheld;
     s_turn.nheld = 0;
-    for (int i = 0; i < n; i++) {   /* in order, judged now */
+    char newest[sizeof(s_turn.user_row)];
+    strlcpy(newest, s_turn.user_row, sizeof(newest));
+    for (int i = 0; i < n; i++) {   /* in order, each judged by the user row it followed */
         cJSON *line = s_turn.held[i];
         cJSON *payload = cJSON_GetObjectItem(line, "payload");
-        on_message(cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "", payload ? payload : line, line);
+        payload = payload ? payload : line;
+        const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
+        const char *id = msg_id(payload, line);
+        int m = id ? find_msg(id) : -1;
+        if (m < 0 || !s_turn.msgs[m].done) {   /* a finished row that came meanwhile has the whole of it */
+            strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
+            on_message(event, payload, line);
+        }
         cJSON_Delete(line);
     }
+    strlcpy(s_turn.user_row, newest, sizeof(s_turn.user_row));
 }
 
 /* The first n bytes of s without a UTF-8 character cut short at their end. */
@@ -2863,6 +2875,7 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
         int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
         cJSON *copy = s_turn.nheld < max ? cJSON_Duplicate(line, true) : nullptr;
         if (copy) {
+            strlcpy(s_turn.held_after[s_turn.nheld], s_turn.user_row, sizeof(s_turn.held_after[0]));
             s_turn.held[s_turn.nheld++] = copy;
         } else {
             muse_chat_reject(&s_turn.declined, id);   /* its finished row naming ours still binds */

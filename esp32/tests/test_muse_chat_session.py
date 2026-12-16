@@ -958,6 +958,26 @@ static void another_clients_row_while_recording() {
     numbered("delta.message_done", "r", "", 7, "text", "");
     assert(s_turn.nmsgs == 0);
 }
+/* Our reply's finished row comes before the ack, after pieces that were held: its text once. */
+static void a_finished_row_before_the_ack_after_held_text() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 978, "content", "Noon");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+}
+/* Before the ack: another client's row, its reply, then our row. The held reply is judged by the row it followed. */
+static void a_held_reply_judged_by_the_row_it_followed() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("message.user", "note", "", 982, "content", "What time is it?");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+}
 /* Another client's reply streaming before the ack shows nothing, then or after. */
 static void another_clients_text_before_the_ack() {
     unacked();
@@ -1887,6 +1907,8 @@ int main(int argc, char **argv) {
     case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
     case 109: a_declined_reply_stays_declined_after_our_row(); break;
     case 110: another_clients_text_before_the_ack(); break;
+    case 114: a_finished_row_before_the_ack_after_held_text(); break;
+    case 115: a_held_reply_judged_by_the_row_it_followed(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2202,6 +2224,12 @@ int main(int argc, char **argv) {
 
     def test_another_clients_text_before_the_ack_never_shows(self):
         self.run_case(110)
+
+    def test_a_finished_row_before_the_ack_after_held_text_shows_it_once(self):
+        self.run_case(114)
+
+    def test_a_held_reply_is_judged_by_the_row_it_followed(self):
+        self.run_case(115)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)
