@@ -919,13 +919,32 @@ static void unwritten_send()
     CHECK(P.invokes == 1 && P.forwarded == 1 && s_drops == 1 && !s_connected);
 }
 
+/* A call that ends with its link.register unanswered: Link takes the node back, and when the stream closes after
+ * the linger, Link is asked once more (Muse may still take the call's registration after Link's). */
+static void unanswered_at_close()
+{
+    start_call(1);
+    pass(10);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 1);
+    link_answers();
+    pass(10);
+    CHECK(!control()->reset);
+    run(MUSE_CR_LINGER_US / 1000 + 20);
+    CHECK(control()->reset && P.asks == 2);
+    link_answers();
+    run(3000);
+    CHECK(P.asks == 2);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
         hooks, slot_reuse, [] { late_accept(false); }, [] { late_accept(true); }, error_null, reconnect,
         back_to_back, duplicates, refused_stream, partial_send, handback_before_placing, slow_connect, unreachable,
         [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
-        later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send,
+        later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send, unanswered_at_close,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;

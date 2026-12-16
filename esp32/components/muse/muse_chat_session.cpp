@@ -3758,7 +3758,11 @@ static void cr_handback_poll(void)
         }
     }
     if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.linger_until && t >= s_cr.linger_until) {
+        bool pending = s_cr.reg_id[0];   /* a link.register here still unanswered: Muse may take it after Link's */
         cr_close();
+        if (pending) {
+            cr_hand_back("the call's control stream closed with its link.register unanswered");
+        }
     }
 }
 

@@ -160,6 +160,9 @@ class CallRegisterSession(unittest.TestCase):
     def test_an_answer_whose_send_failed_before_writing_goes_through_link(self):
         self.run_mode(21)
 
+    def test_a_stream_closed_with_its_register_unanswered_asks_link_once_more(self):
+        self.run_mode(22)
+
 
 if __name__ == '__main__':
     unittest.main()
