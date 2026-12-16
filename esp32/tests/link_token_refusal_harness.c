@@ -3158,8 +3158,9 @@ static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void
     CHECK(s_refreshes == 1 && !strcmp(value_of("access_token"), "access-2"), "expired: the token wasn't refreshed");
     // The first wake goes under no budget, so however slowly its refusal comes, the check after it (fetch_vms, a
     // refresh, the second wake) has the whole budget, ended with it.
-    CHECK(s_wake_budgets_ms[0] == 0 && s_wake_budgets_ms[1] == VM_WAKE_BUDGET_MS && s_fetch_budget_ms == VM_WAKE_BUDGET_MS
-          && s_budget_ms == 0, "expired: budgets %u, %u, fetch %u, after %u", (unsigned)s_wake_budgets_ms[0],
+    CHECK(s_wake_budgets_ms[0] == 0 && s_wake_budgets_ms[1] == VM_WAKE_BUDGET_MS
+          && s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0,
+          "expired: budgets %u, %u, fetch %u, after %u", (unsigned)s_wake_budgets_ms[0],
           (unsigned)s_wake_budgets_ms[1], (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
     CHECK(wake_due() == s_now + VM_WAKE_INTERVAL_US && !cur_hold()->refusal_logged
           && !logged("refused to wake"), "expired: held off as a refusal");
