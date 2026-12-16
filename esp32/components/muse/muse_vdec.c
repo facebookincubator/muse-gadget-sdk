@@ -16,6 +16,7 @@
 #include "muse_vdec.h"
 
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -230,8 +231,10 @@ static size_t sps_bytes(const seqParamSet_t *sps)
 
 size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs)
 {
-    if (max_w <= 0 || max_h <= 0 || max_w > 100000 || max_h > 100000) {
-        return 0;
+    /* Fail closed, and keep dec_bytes inside a 32-bit size_t: at 4096 a side
+     * it stays under 64 MB. No stream this SDK opens comes close. */
+    if (max_w <= 0 || max_h <= 0 || max_w > 4096 || max_h > 4096) {
+        return SIZE_MAX;
     }
     /* The coded size muse_vdec_open allows, as there. */
     size_t mw = (size_t)(max_w + 15) / 16, mh = (size_t)(max_h + 15) / 16;

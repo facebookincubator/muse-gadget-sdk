@@ -21,6 +21,7 @@
 #include "freertos/timers.h"
 #include "freertos/idf_additions.h"
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,6 +182,7 @@ static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch
         if(muse_vdec_sps_needs(data,size,&needs)==MUSE_VDEC_SPS_READ) dec=needs.bytes;
     }
     if(!dec) dec=muse_vdec_max_bytes(pack->width,pack->height,1);
+    if(dec>SIZE_MAX/2) return SIZE_MAX; /* muse_vdec_max_bytes fails closed */
     portENTER_CRITICAL(&s_guard);
     bool frame_held=s_frame && s_frame->view.data.width==pack->width && s_frame->view.data.height==pack->height;
     portEXIT_CRITICAL(&s_guard);
@@ -240,7 +242,8 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
-            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(&pack,want,scratch!=NULL) ||
+            size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL)>free_psram-RESERVE ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) {
                 /* Keep the pack and wait briefly for room instead of
                  * exiting at once: exit reloads the pack from flash, and the
