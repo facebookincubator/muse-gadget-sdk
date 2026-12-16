@@ -700,6 +700,37 @@ static void unproven_down_behind_owed_up(void)
 }
 
 
+static void gesture_drain_disarms(void)
+{
+    static mg_proto_t p;
+    /* With the stack refusing everything, a gesture-only press's button_down and button_up wait; the client proves
+     * itself again, which gives them a staleness bound. The stack takes them again and they go (gestures don't wait
+     * for the proof): nothing is left waiting, so no bound is left, and after the new proof matches the next capture
+     * runs past the old bound untouched. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    p.ptt_enabled = false;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_gesture(&p, mg_gesture_button_up));
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DU") && !p.capq.nctl);
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches */
+    p.ptt_enabled = true;
+    mg_proto_capture_pump(&p);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DUDL"));
+    stop(&p);
+    puts("PASS gesture drain disarms: gestures gone before the proof leave no staleness bound");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -850,6 +881,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "gesture_drain_disarms", gesture_drain_disarms },
         { "unproven_down_behind_owed_up", unproven_down_behind_owed_up },
         { "release_control_off", release_control_off },
         { "release_unproven", release_unproven },

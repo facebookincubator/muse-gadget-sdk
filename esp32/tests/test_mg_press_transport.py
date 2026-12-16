@@ -147,6 +147,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("unproven_down_behind_owed_up", "unproven down behind an owed up: it goes after the up without "
                       "the proof")
 
+    def test_gestures_gone_before_the_proof_leave_no_staleness_bound(self) -> None:
+        self.run_case("gesture_drain_disarms", "gesture drain disarms: gestures gone before the proof leave no staleness "
+                      "bound")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

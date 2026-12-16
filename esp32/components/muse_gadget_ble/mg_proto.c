@@ -1174,6 +1174,9 @@ static bool capture_pump(mg_proto_t *p, bool worker)
         q->utt_held_max = held;
     }
     capq_release(p, false);
+    if (!p->live && !q->held_turn && !mg_proto_capture_pending(p)) {
+        q->stale_armed = false;   /* nothing left waiting (it went, gestures before the proof too): no bound left */
+    }
     /* A held live turn waiting for its client isn't the worker's 5 ms rounds (it looks every 20 ms). Nor are the
      * replies, owed ends and reports waiting for Control while the client isn't subscribed to it (none of them can
      * go: its subscription kicks the worker, mg_ble.c; a waiting proof answer returned above). A pending capture
