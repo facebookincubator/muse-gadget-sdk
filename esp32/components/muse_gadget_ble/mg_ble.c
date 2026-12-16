@@ -3854,9 +3854,17 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
  * address, which the store reads as "any bond", or under the identity of a bond already here with other keys are
  * refused, and that phone pairs without a bond. Either would replace another phone's keys in RAM only
  * (ble_store_nvs.c persists by count), and a later delete would then erase the wrong phone's NVS record. A bond is
- * replaced only once session_repeat_pairing deleted it; a rewrite with the same keys (a signed write's counter) goes
- * on. */
+ * replaced only once session_repeat_pairing deleted it; a rewrite with the same keys (a signed write's counter, the
+ * bond's order) goes on. */
 static ble_store_write_fn *s_store_write;
+
+static bool same_keys(const struct ble_store_value_sec *a, const struct ble_store_value_sec *b)
+{
+    return a->key_size == b->key_size && a->ediv == b->ediv && a->rand_num == b->rand_num &&
+           a->ltk_present == b->ltk_present && a->irk_present == b->irk_present && a->csrk_present == b->csrk_present &&
+           a->authenticated == b->authenticated && a->sc == b->sc && memcmp(a->ltk, b->ltk, sizeof(a->ltk)) == 0 &&
+           memcmp(a->irk, b->irk, sizeof(a->irk)) == 0 && memcmp(a->csrk, b->csrk, sizeof(a->csrk)) == 0;
+}
 
 static int session_store_write(int obj_type, const union ble_store_value *val)
 {
@@ -3865,12 +3873,22 @@ static int session_store_write(int obj_type, const union ble_store_value *val)
         union ble_store_key key = { .sec = { .peer_addr = val->sec.peer_addr } };
         union ble_store_value cur;
         bool other_keys = ble_hs_cfg.store_read_cb && ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0 &&
-                          memcmp(cur.sec.ltk, val->sec.ltk, sizeof(cur.sec.ltk)) != 0;
+                          !same_keys(&cur.sec, &val->sec);
         if (ble_addr_cmp(&key.sec.peer_addr, BLE_ADDR_ANY) == 0 || other_keys) {
             return BLE_HS_EINVAL;
         }
     }
     return s_store_write(obj_type, val);
+}
+
+/* Over whatever write callback the store has now: the host's start (ble_hs_pvcy_set_default_irk, before the first
+ * connection) runs ble_store_config_init again, which puts the store's own back. */
+static void session_store_guard(void)
+{
+    if (ble_hs_cfg.store_write_cb && ble_hs_cfg.store_write_cb != session_store_write) {
+        s_store_write = ble_hs_cfg.store_write_cb;
+        ble_hs_cfg.store_write_cb = session_store_write;
+    }
 }
 
 /* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE
@@ -3915,10 +3933,7 @@ void mg_ble_configure_host(void)
     if (!ble_hs_cfg.store_read_cb) {
         ble_store_config_init();
     }
-    if (ble_hs_cfg.store_write_cb && ble_hs_cfg.store_write_cb != session_store_write) {
-        s_store_write = ble_hs_cfg.store_write_cb;
-        ble_hs_cfg.store_write_cb = session_store_write;   /* no bond replaced but by a repeat pairing */
-    }
+    session_store_guard();   /* no bond replaced but by a repeat pairing */
 #endif
 }
 
@@ -4385,6 +4400,9 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
         return BLE_GAP_REPEAT_PAIRING_RETRY;   /* mg_hogp dropped the old bond */
     }
 #elif CONFIG_MUSE_GADGET_BLE_SESSION
+    if (ev->type == BLE_GAP_EVENT_CONNECT) {
+        session_store_guard();   /* on the host task, before this link can pair */
+    }
     if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
         return session_repeat_pairing(&ev->repeat_pairing);
     }

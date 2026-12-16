@@ -579,7 +579,21 @@ static inline int ble_addr_cmp(const ble_addr_t *a, const ble_addr_t *b)
     return type_diff != 0 ? type_diff : memcmp(a->val, b->val, sizeof(a->val));
 }
 struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
-struct ble_store_value_sec { ble_addr_t peer_addr; uint8_t ltk[16]; int key; };   /* ltk[0] = key */
+struct ble_store_value_sec {
+    ble_addr_t peer_addr;
+    uint8_t key_size;
+    uint16_t ediv;
+    uint64_t rand_num;
+    uint8_t ltk[16];
+    uint8_t ltk_present : 1;
+    uint8_t irk[16];
+    uint8_t irk_present : 1;
+    uint8_t csrk[16];
+    uint8_t csrk_present : 1;
+    unsigned authenticated : 1;
+    uint8_t sc : 1;
+    int key;   /* ltk[0] */
+};
 union ble_store_key { struct ble_store_key_sec sec; };
 union ble_store_value { struct ble_store_value_sec sec; };
 struct ble_store_status_event {
@@ -735,7 +749,7 @@ static int config_write(int type, const union ble_store_value *val)
 static int store_write(int type, char peer, int v)
 {
     for (int tries = 0; tries < 64; tries++) {
-        union ble_store_value val = { .sec = { peer_addr(peer), { (uint8_t)v }, v } };
+        union ble_store_value val = { .sec = { .peer_addr = peer_addr(peer), .ltk = { (uint8_t)v }, .ltk_present = 1, .key = v } };
         int rc = type == BLE_STORE_OBJ_TYPE_CCCD ? store_write_cb(type, peer, v) : ble_hs_cfg.store_write_cb(type, &val);
         if (rc != BLE_HS_ESTORE_CAP) {
             return rc;
@@ -808,9 +822,10 @@ int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_stor
     if (i < 0) {
         return BLE_HS_ENOENT;
     }
+    memset(v, 0, sizeof(*v));
     v->peer_addr = key->peer_addr;
-    memset(v->ltk, 0, sizeof(v->ltk));
     v->ltk[0] = (uint8_t)bonds[i].key;
+    v->ltk_present = 1;
     v->key = bonds[i].key;
     return 0;
 }
@@ -908,6 +923,7 @@ static const char *keys(void)
 int main(void)
 {
     mg_ble_configure_host();
+    ble_store_config_init();   /* the host's start (ble_hs_pvcy_set_default_irk) puts the store's own callbacks back */
     printf("host bonding=%d policy=%d\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_status_cb != NULL);
     connect('A', true);
     pair(true, 1);
