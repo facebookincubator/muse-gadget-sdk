@@ -601,8 +601,9 @@ static void subscription_event(void)
     bool user = !strcmp(s_row.event, "message.user");
     if ((!append && !start && !done && !full && !user) || !s_row.msg[0]) return;
     if (!related(&s_row)) return;
-    /* Emptied on purpose: its pieces don't count. */
-    if ((start || append) && id_in(ID_LIST(s_gone), s_row.msg)) return;
+    /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
+     * streaming). */
+    if ((start || append) && (id_in(ID_LIST(s_gone), s_row.msg) || id_in(ID_LIST(s_queued), s_row.msg))) return;
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
             memset(&s_delta, 0, sizeof(s_delta));

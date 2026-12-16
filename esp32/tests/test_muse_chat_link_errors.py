@@ -674,6 +674,16 @@ static void take_back_of_a_reply_shown_again_after_the_ninth(void) {
     assert(strstr(s_turn.text,"ONE"));
     final("A","note",""); pump(); assert(!strstr(s_turn.text,"ONE"));
 }
+/* A late piece of a reply already shown, while the next streams: the next one's text is kept. */
+static void late_piece_of_a_shown_reply_keeps_the_next(void) {
+    begin(); release(); note_ack();
+    final("a","note","First"); pump();
+    delta("message_start","b","note","");
+    delta("text_append","b","","Second");
+    delta("text_append","a","a"," again");
+    delta("message_done","b","","");
+    assert_replied("First Second");
+}
 /* A shown reply corrected after reading passed it is read again, from the correction. */
 static void correction_behind_the_reading_is_read_again(void) {
     begin(); release(); note_ack();
@@ -772,6 +782,7 @@ int main(int argc,char **argv) {
     case 54: self_named_piece_of_another_requests_reply(); break;
     case 55: take_backs_after_the_ninth(); break;
     case 56: take_back_of_a_reply_shown_again_after_the_ninth(); break;
+    case 58: late_piece_of_a_shown_reply_keeps_the_next(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -929,6 +940,9 @@ int main(int argc,char **argv) {
 
     def test_a_reply_shown_again_after_the_ninth_can_be_taken_back(self):
         self.run_case(56)
+
+    def test_a_late_piece_of_a_shown_reply_keeps_the_next_ones_text(self):
+        self.run_case(58)
 
     def test_an_unshown_reply_and_its_row_are_reviewed_once(self):
         self.run_case(57, watcher=True)

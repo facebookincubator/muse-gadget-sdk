@@ -1124,8 +1124,9 @@ the message says so, and no other field stands in for it. A held late reply
 it empties never plays; replies to an emptied message are still the
 request's. Rows are upserted by message id: a later row giving it text again,
 or its first text when its done event carried none, finishes it with that
-text. Once a message is done, a live done event changes nothing of it, nor of
-a picker taken from it: only its row empties or restores it. A row with
+text. Once a message is done, a live done event or a late piece changes
+nothing of it, nor of a picker taken from it: only its row empties or
+restores it. A row with
 `display_text_ready: false` says nothing yet. Only an absent `display_text`
 falls through: to the transcript, then `content`, only when the transcript
 has no row for the message (an empty `content` says nothing). Of two rows of
