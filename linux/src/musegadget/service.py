@@ -84,7 +84,7 @@ WAKE_LIMITED_MAX_S = 3600.0
 _wake_jitter = random.random
 
 
-WAKE_HOLD_VMS = 16   # the VMs whose wake holds are kept at once (a pairing has few)
+WAKE_HOLD_VMS = 64   # past this many VMs' wake holds, those that have ended make room (a pairing has few VMs)
 
 
 def _jittered(seconds: float) -> float:
@@ -390,16 +390,19 @@ class Service:
         self._wake_task = asyncio.ensure_future(self._wake(vm, pairing, api, owner))
 
     def _wake_hold(self, vm_id: str) -> _WakeHold:
+        """The VM's hold, kept from now on. A hold that hasn't ended is never dropped for room."""
         hold = self._wake_holds.get(vm_id)
         if hold is None:
-            if len(self._wake_holds) >= WAKE_HOLD_VMS:   # the one whose hold ended first makes room
-                del self._wake_holds[min(self._wake_holds, key=lambda k: self._wake_holds[k].until)]
+            if len(self._wake_holds) >= WAKE_HOLD_VMS:
+                now = time.monotonic()
+                self._wake_holds = {k: h for k, h in self._wake_holds.items() if h.until > now}
             hold = self._wake_holds[vm_id] = _WakeHold()
         return hold
 
     def _wake_due(self, vm_id: str) -> float:
         """When the next wake of this VM may go (time.monotonic())."""
-        return max(self._next_wake, self._wake_hold(vm_id).until)
+        hold = self._wake_holds.get(vm_id)
+        return max(self._next_wake, hold.until if hold is not None else float("-inf"))
 
     async def _wake(self, vm: dict, pairing: dict, api: str, owner: object = None) -> None:
         if owner is None:

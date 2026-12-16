@@ -277,8 +277,9 @@ static bool wifi_mgr_is_connected(void) { return true; }
 static bool s_noise_running;
 static bool noise_ctrl_is_running(void) { return s_noise_running; }
 /* The VM the session was connecting to (noise_ctrl_copy_vm_id()). */
+static char s_session_vm[16] = "vm-1";
 static bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
-    snprintf(out, capacity, "vm-1");
+    snprintf(out, capacity, "%s", s_session_vm);
     return true;
 }
 // muse_keep_vm_session()'s and the bound VM retry's: no session to resume, none up.
@@ -366,7 +367,7 @@ static long s_wake_retry_after_s = -1;   // a limited wake's Retry-After (-1: no
 static bool s_wake_changes_pairing;      // the pairing changes while the wake is out (a setup, an unpair)
 static char s_wake_tokens[4][32];
 int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
-    CHECK(!strcmp(vm_id, "vm-1"), "woke %s", vm_id);
+    CHECK(!strcmp(vm_id, s_session_vm), "woke %s, not the session's %s", vm_id, s_session_vm);
     CHECK(retry_after_s != NULL, "no room for a Retry-After");
     *retry_after_s = -1;
     if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
@@ -471,6 +472,7 @@ static bool commit_pending_image_on_this_stack(const char *reason) {
 }
 static atomic_bool s_vm_wake_pending;
 typedef struct {   /* app.c's */
+    bool used;
     unsigned vm;
     int64_t due_us;
     int64_t backoff_us;
@@ -478,7 +480,7 @@ typedef struct {   /* app.c's */
 } vm_wake_hold_t;
 static int64_t s_vm_wake_due_us;
 static vm_wake_hold_t s_vm_wake_holds[VM_WAKE_VMS];
-static unsigned s_vm_wake_for_setup, s_vm_wake_target;
+static unsigned s_vm_wake_for_setup;
 static atomic_uint s_vm_wake_vm;   // connect_vm_target()'s (a fake here)
 static int64_t s_bound_vm_retry_at_us = 0;
 static int64_t s_bound_vm_retry_interval_us = BOUND_VM_RETRY_MIN_INTERVAL_US;
@@ -820,6 +822,8 @@ static void paired_device(void) {
     memset(s_vm_wake_holds, 0, sizeof(s_vm_wake_holds));
     s_wake_changes_pairing = false;
     s_vm_wake_for_setup = atomic_load(&s_setup_gen);
+    snprintf(s_session_vm, sizeof(s_session_vm), "vm-1");
+    atomic_store(&s_vm_wake_vm, vm_wake_hash("vm-1"));
     s_link_session_retry_wait_us = VM_AUTH_REFRESH_RETRY_INTERVAL_US;
     atomic_store(&s_link_refresh_ended_s, 0);
     s_random = 0;
@@ -3127,7 +3131,12 @@ static void a_setup_finishes_a_deferred_unpair(void) {
 #endif
 
 // The current VM's wake hold, and when its next wake may go (the floor or its hold, the later).
-static vm_wake_hold_t *cur_hold(void) { return vm_wake_hold(atomic_load(&s_vm_wake_vm)); }
+static vm_wake_hold_t *cur_hold(void) { return vm_wake_hold(atomic_load(&s_vm_wake_vm), s_now); }
+// The session moves to another VM (connect_vm_target()).
+static void session_on(const char *vm_id) {
+    snprintf(s_session_vm, sizeof(s_session_vm), "%s", vm_id);
+    atomic_store(&s_vm_wake_vm, vm_wake_hash(vm_id));
+}
 static int64_t wake_due(void) {
     int64_t held = cur_hold()->due_us;
     return held > s_vm_wake_due_us ? held : s_vm_wake_due_us;
@@ -3261,26 +3270,84 @@ static void a_limited_or_missing_wake_backs_off(void) {
     s_now += 1000000;
     on_vm_unreachable();
     CHECK(s_wakes == 2 && times_logged("has no wake for the VM") == 2, "a new pairing held off by the last one's 404");
-    unsigned first = atomic_load(&s_vm_wake_vm);
     int64_t first_held = wake_due();
     s_wake_rc = VM_API_ERR_LIMITED;
     s_wake_retry_after_s = 3600;
-    atomic_store(&s_vm_wake_vm, first + 1);
+    session_on("vm-2");
     s_now += 1000000;
     on_vm_unreachable();   // the floor, whichever VM
     CHECK(s_wakes == 2 && wake_due() == s_now - 1000000 + VM_WAKE_INTERVAL_US, "another VM inside the floor");
     s_now = wake_due();
     on_vm_unreachable();
     CHECK(s_wakes == 3 && wake_due() == s_now + 3600 * 1000000LL, "another VM held off by the first one's hold");
-    atomic_store(&s_vm_wake_vm, first);
+    session_on("vm-1");
     s_now += VM_WAKE_INTERVAL_US;
     s_wake_rc = 0;
     on_vm_unreachable();
     CHECK(s_wakes == 3 && wake_due() == first_held, "back on the first VM: its hold went");
-    atomic_store(&s_vm_wake_vm, first + 1);
+    session_on("vm-2");
     s_now += VM_WAKE_INTERVAL_US;
     on_vm_unreachable();
     CHECK(s_wakes == 3, "back on the second VM: its limit went");
+
+    // A VM's backoff stays while the session is on another: 429, no answer, the other VM, then 429 again waits
+    // twice the first 429's wait.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    on_vm_unreachable();
+    s_wake_rc = VM_API_ERR_FAILED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    session_on("vm-2");
+    s_wake_rc = 0;
+    s_now = wake_due();
+    on_vm_unreachable();
+    session_on("vm-1");
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_now = wake_due();
+    on_vm_unreachable();
+    CHECK(s_wakes == 4 && wake_due() == s_now + 4 * VM_WAKE_INTERVAL_US,
+          "the backoff went with the switch: due in %lld s", (long long)((wake_due() - s_now) / 1000000));
+
+    // A hold is kept for every VM a pairing lists; past them, a VM's wake waits for one to end, never taking a hold
+    // that hasn't.
+    paired_device();
+    s_wake_rc = VM_API_ERR_NOT_FOUND;
+    char id[16];
+    for (int i = 0; i < VM_WAKE_VMS; i++) {
+        snprintf(id, sizeof(id), "vm-%d", i + 1);
+        session_on(id);
+        s_now += VM_WAKE_INTERVAL_US;
+        on_vm_unreachable();
+    }
+    CHECK(s_wakes == VM_WAKE_VMS, "%d VMs: %d wakes", VM_WAKE_VMS, s_wakes);
+    session_on("vm-extra");
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS, "a VM past the table took a hold that hadn't ended");
+    session_on("vm-1");
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS, "vm-1's hold was dropped");
+    s_now += VM_WAKE_REFUSED_INTERVAL_US;   // every hold has ended
+    session_on("vm-extra");
+    on_vm_unreachable();
+    CHECK(s_wakes == VM_WAKE_VMS + 1, "no room once the holds ended");
+
+    // The wake goes to the session's VM under the gate, and checks its hold there: a session that moved to a VM still
+    // held off sends nothing, and the answer is never charged to the VM it left.
+    paired_device();
+    s_wake_rc = VM_API_ERR_LIMITED;
+    s_wake_retry_after_s = 3600;
+    session_on("vm-2");
+    on_vm_unreachable();
+    CHECK(s_wakes == 1, "vm-2's wake");
+    session_on("vm-1");
+    snprintf(s_session_vm, sizeof(s_session_vm), "vm-2");   // the session moves back once the wake is on its way
+    s_now += VM_WAKE_INTERVAL_US;
+    on_vm_unreachable();
+    CHECK(s_wakes == 1 && !atomic_load(&s_vm_wake_pending), "a wake went to vm-2 inside its limit");
+    CHECK(cur_hold()->due_us == 0, "vm-1 charged with an answer it never got");
 
     // An answer that comes back once the pairing has changed holds nothing off for the new one.
     paired_device();

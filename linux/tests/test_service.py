@@ -1371,6 +1371,15 @@ def test_wake_holds_are_each_vms_and_a_late_refusal_holds_nothing_off(paired_dev
         assert await wake("vm-2", WakeAnswer(404)) == 600 and woken == ["vm-1", "vm-2"]   # vm-1's hold isn't vm-2's
         clock[0] += 31
         assert await wake("vm-1", WakeAnswer(200)) == 3600 - 62 and woken == ["vm-1", "vm-2"]   # vm-1's, still
+        # However many VMs the service moves through, a hold that hasn't ended stays.
+        for n in range(3, 3 + service_module.WAKE_HOLD_VMS + 4):
+            clock[0] += 31
+            assert await wake(f"vm-{n}", WakeAnswer(429, 3600.0)) == 3600
+        clock[0] += 31
+        assert await wake("vm-1", WakeAnswer(200)) > 0 and "vm-1" in service._wake_holds
+        assert woken.count("vm-1") == 1
+        clock[0] += 3600   # every hold has ended: the next VM's makes room
+        assert await wake("vm-new", WakeAnswer(404)) == 600 and len(service._wake_holds) == 1
         clock[0] += 700
         replaced = {**pairing, "refresh_token": "r2", "pairing_id": "owner-b"}
         assert await wake("vm-2", WakeAnswer(401), lambda: config.save_json(config.PAIRING_FILE, replaced)) == 30
