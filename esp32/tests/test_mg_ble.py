@@ -1039,6 +1039,15 @@ nvs full: paired; A1 B2 C3*; spins 0
         # another bond's identity replace no bond (the phone pairs without one), while a bond's rewrite with its own
         # keys goes on; a full NVS gives up at once.
         self.assertEqual(r.stdout, self.EXPECTED)
+        # NimBLE's own repeat-pairing deletion (it deletes the bond without asking the session) doesn't build.
+        with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
+            Path(d, "d.c").write_text(src)
+            r = subprocess.run([*cc, "-std=c11", "-fsyntax-only", "-Wno-unused-function",
+                                "-DCONFIG_MUSE_GADGET_BLE_SESSION=1", "-DCONFIG_MUSE_GADGET_BLE_HID=0",
+                                "-DCONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION=1", str(Path(d, "d.c"))],
+                               capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, "builds with NimBLE's own repeat-pairing deletion")
+        self.assertIn("CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION off", r.stderr)
 
 
 class MgBleTest(unittest.TestCase):

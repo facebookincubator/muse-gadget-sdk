@@ -3812,6 +3812,11 @@ void mg_ble_ota_log(void)
  * mg_hogp.c's forget-the-oldest policy (ble_store_util_status_rr) would let a phone in range push the owner's bond
  * out (three new addresses clear every bond), or unpair one phone for another's subscription.
  */
+#if CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION
+/* With it NimBLE deletes a bonded phone's bond at its repeat pairing itself and never asks session_repeat_pairing,
+ * so any phone on a bonded phone's address could clear that bond before the token proof. */
+#error "turn CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION off: the device session decides repeat pairing"
+#endif
 
 /* The connection's peer has a bond here, by its identity address. A peer on the all-zero public address has none:
  * the store reads that address (BLE_ADDR_ANY) as "any bond". */
