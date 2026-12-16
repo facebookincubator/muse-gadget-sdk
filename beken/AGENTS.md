@@ -72,8 +72,9 @@ packages (`tools/requirements.txt`, hash-pinned with what they pull in,
 installed with `--require-hashes`; `package_ota.py` signs update files with
 its `cryptography`). Four patches change the SDK: `fetch_sdk.sh` applies
 `tools/sdk_usb_ep0.patch` (the USB device port's control endpoint copied a
-request's data past its buffer and non-EP0 zero-length writes omitted the TX
-interrupt enable; the patch fixes both),
+request's data past its buffer, non-EP0 zero-length writes omitted the TX
+interrupt enable, and a refused control request's status stage was
+acknowledged over its stall; the patch fixes all three),
 `tools/sdk_camera_close.patch` (the camera driver's work thread wrote into
 its handle after waking the close that frees it) and
 `tools/sdk_wifi_sae_only.patch` (the CP's station holds a config of

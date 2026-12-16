@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Two fixes fetch_sdk.sh applies to the USB device port in Beken's SDK (bk_avdk_smp at the pin in sdk_pins.sh),
+# Three fixes fetch_sdk.sh applies to the USB device port in Beken's SDK (bk_avdk_smp at the pin in sdk_pins.sh),
 # for upstream:
 #   1. usbd_ep_start_write() returned from its data_len == 0 branch for a non-EP0 endpoint without setting its bit
 #      in MUSB_INTRTXE (which USBD_IRQHandler clears at the end of every IN transfer), so a zero-length packet's
@@ -23,11 +23,15 @@
 #      over the core's endpoint callbacks that follow it. With this the data stage takes at most the length the
 #      request armed, ends once that length is in (a wLength that's a multiple of 64 no longer waits for a short
 #      packet), and stalls a packet that would go past it.
+#   3. When a control OUT request's data stage completed, handle_ep0() acknowledged the status stage even when
+#      the request handler had refused the request and stalled EP0 (usbd_ep_set_stall sets
+#      USB_EP0_STATE_STALL and writes the stall with its own RXRDY acknowledge). The acknowledge overwrote the
+#      pending stall, so the host saw success for a refused request. Now a stalled EP0 is left standing.
 # The patched file is CherryUSB's MUSB port as Beken ships it (Apache-2.0, under its own copyright header); the
 # context lines below are from it.
 
 diff --git a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
-index 6c7dd454..2e967572 100755
+index 6c7dd454..0b725723 100755
 --- a/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
 +++ b/ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c
 @@ -516,6 +516,8 @@ int usbd_ep_start_write(const uint8_t ep, const uint8_t *data, uint32_t data_len
@@ -39,7 +43,7 @@ index 6c7dd454..2e967572 100755
              HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET) = USB_TXCSRL1_TXRDY;
          }
          musb_set_active_ep(old_ep_idx);
-@@ -646,11 +648,18 @@ static void handle_ep0(void)
+@@ -646,12 +648,25 @@ static void handle_ep0(void)
              if (ep0_status & USB_CSRL0_RXRDY) {
                  read_count = HWREGH(USB_BASE + MUSB_IND_RXCOUNT_OFFSET);
  
@@ -57,5 +61,12 @@ index 6c7dd454..2e967572 100755
 -                if (read_count < g_musb_udc.out_ep[0].ep_mps) {
 +                if ((read_count < g_musb_udc.out_ep[0].ep_mps) || (g_musb_udc.out_ep[0].xfer_len == 0)) {
                      usbd_event_ep_out_complete_handler(0x00, g_musb_udc.out_ep[0].actual_xfer_len);
++                    if (usb_ep0_state == USB_EP0_STATE_STALL) {
++                        /* The request handler refused the request and stalled EP0 (that write also
++                         * acknowledged RXRDY): leave the stall standing instead of acknowledging the
++                         * status stage over it. */
++                        break;
++                    }
                      HWREGB(USB_BASE + MUSB_IND_TXCSRL_OFFSET) = (USB_CSRL0_RXRDYC | USB_CSRL0_DATAEND);
                      usb_ep0_state = USB_EP0_STATE_IN_STATUS;
+                 } else {

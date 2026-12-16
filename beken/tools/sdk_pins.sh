@@ -23,15 +23,15 @@ TC_FILE=$TC_NAME-linux-x64.tar.gz
 TC_URL=https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v$TC_VER/$TC_FILE
 TC_SHA256=559dcf1c2dfddac513110fe23da0ef254032c09967eaa901f075515d51818719
 # The patches fetch_sdk.sh applies to the SDK, and each file they change: "patch file SHA-256 once patched" (what
-# build.sh builds). sdk_usb_ep0.patch bounds the USB device port's control endpoint and enables the TX interrupt on
-# non-EP0 zero-length writes; sdk_camera_close.patch keeps the
+# build.sh builds). sdk_usb_ep0.patch bounds the USB device port's control endpoint, enables the TX interrupt on
+# non-EP0 zero-length writes and keeps a refused control request's stall standing; sdk_camera_close.patch keeps the
 # DVP camera's work thread off its handle once it has woken the close that frees it; sdk_wifi_sae_only.patch holds a
 # station config's network to its security: SAE alone with protected management frames required for
 # WIFI_SECURITY_WPA3_SAE, WPA2-Personal or better (never WPA, WEP or open) for a WPA2 or WPA2/WPA3 value;
 # sdk_lwip_icmp_quote.patch bounds lwIP's ICMP error quote to the bytes the packet has.
 AVDK_PATCHES=(sdk_usb_ep0.patch sdk_camera_close.patch sdk_wifi_sae_only.patch sdk_lwip_icmp_quote.patch)
 AVDK_PATCHED=(
-	"sdk_usb_ep0.patch ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c c1675806269b353aac8aa00eafcd164cf3029cb8c63fe2c994035efabecfa5ac"
+	"sdk_usb_ep0.patch ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c 732ae65e89fd69b02647d561db532785b019cdf8fcdd752a90ecb564ee82408c"
 	"sdk_camera_close.patch ap/components/bk_dvp/src/bk_dvp.c 6ab8942a7b1b63c45d1307f5416d720a62e701b82c55cf20da6ac981498178b5"
 	"sdk_wifi_sae_only.patch cp/components/bk_wifi/src/wifi_v2.c 834f8e13419680870c760c0fc7386bc12134784083d31c0f45b0ebe76ee69fea"
 	"sdk_wifi_sae_only.patch cp/components/wpa_supplicant-2.10/wpa_supplicant/config_none.c b0a1b305cca929d5705ead2fcd51183b8ed667b92c8343e3950754c1ac1de233"

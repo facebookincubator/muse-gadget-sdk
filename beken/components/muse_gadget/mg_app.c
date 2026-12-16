@@ -48,6 +48,7 @@
 
 void mg_bk_console_init(void);
 void aitoy_ui_start(void);      /* mg_bk_board.c */
+uint32_t bk_misc_get_cp_reset_reason(void);   /* reset_reason.c (no header; the reference project declares it too) */
 void aitoy_keys_start(void);    /* mg_bk_board.c */
 void aitoy_audio_start(void);   /* the audio component */
 void aitoy_camera_start(void);  /* the camera component */
@@ -128,12 +129,14 @@ static void safe_key_sleep(void *ctx, uint32_t ms)
 	rtos_delay_milliseconds(ms);
 }
 
-/* S3 (KEY3, GPIO 8) held 2 s on a cold start or reset enters SAFE mode; never on a deep-sleep wake.
+/* S3 (KEY3, GPIO 8) held 2 s on a cold start or reset enters SAFE mode; never on a deep-sleep wake. A
+ * deep-sleep wake puts its reason in the CP's reset-reason field, while the AP's own field reads a plain
+ * start (Beken's reference AI Toy reads the CP field for its wake check), so both fields are checked.
  * Leaves GPIO 8 as input with internal pull-up (matching usr_gpio_cfg.h); aitoy_keys_init() unmaps
  * and reconfigures it on normal boots. */
 static bool check_safe_key(uint32_t why)
 {
-	if (mg_bk_deep_sleep_wake(why)) {
+	if (mg_bk_deep_sleep_wake(why) || mg_bk_deep_sleep_wake(bk_misc_get_cp_reset_reason())) {
 		return false;
 	}
 	gpio_dev_unmap(SAFE_KEY_GPIO);
