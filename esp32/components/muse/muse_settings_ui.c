@@ -962,6 +962,9 @@ static void forget_controls(lv_obj_t *p);
 
 static void drop(lv_obj_t *p)
 {
+    if (p == s_sleep) {
+        muse_ui_preview_brightness(-1);   /* a brightness drag the page goes from under ends its preview too */
+    }
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,

@@ -130,7 +130,7 @@ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen)
 }
 bool muse_wifi_scanning(void) { SWEEP_ONLY(); return false; }
 void muse_state_set_asleep(bool v) { (void)v; abort(); }
-void muse_ui_preview_brightness(int v) { if (!sliding) abort(); previewed = v; }
+void muse_ui_preview_brightness(int v) { if (!sliding && v >= 0) abort(); previewed = v; }   /* < 0: ends one */
 void muse_ui_show_face(void) { abort(); }
 bool muse_ui_text_size_applies(void) { return true; }
 void muse_voice_request_chirp(void) { abort(); }
@@ -703,6 +703,12 @@ int main(int argc, char **argv)
         assert(!strcmp(lv_label_get_text(s_text_val), "Large"));
         lv_obj_send_event(s_text_sl, LV_EVENT_PRESS_LOST, NULL);
         assert(lv_slider_get_value(s_text_sl) == MUSE_TEXT_SMALL && !strcmp(lv_label_get_text(s_text_val), "Small"));
+        /* A drag the page goes away under (the passcode lock closes Settings) ends its preview too. */
+        lv_slider_set_value(s_bright_sl, 20, LV_ANIM_OFF);
+        lv_obj_send_event(s_bright_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(previewed == 20);
+        drop(s_sleep);
+        assert(previewed == -1);
     } else if (!strcmp(scenario, "volume")) {
         test_board.epaper = true;   /* no microphone meter services */
         s_vol_sl = lv_slider_create(s_tile);
