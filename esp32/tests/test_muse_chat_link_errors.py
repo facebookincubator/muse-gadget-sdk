@@ -460,6 +460,16 @@ static void a_finished_provisional_reply_named_anothers_later(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* Before the ACK: another client's reply row with no text yet, then its done naming no request: still another's. */
+static void a_foreign_row_then_its_parentless_done_before_the_ack(void) {
+    begin(); release();
+    numbered(976,"message.user","note","","What time is it?");
+    sub("{\"type\":\"event\",\"seq\":978,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"m\",\"reply_to_message_id\":\"phone\",\"display_text_ready\":true}}\n");
+    numbered(8,"delta.message_done","m","m","Phone answer");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -753,6 +763,7 @@ int main(int argc,char **argv) {
     case 39: a_shown_reply_emptied_after_another_clients_row(); break;
     case 40: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
     case 41: a_finished_provisional_reply_named_anothers_later(); break;
+    case 42: a_foreign_row_then_its_parentless_done_before_the_ack(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -900,3 +911,6 @@ int main(int argc,char **argv) {
 
     def test_a_finished_provisional_reply_named_anothers_later_isnt_shown(self):
         self.run_case(41)
+
+    def test_a_foreign_row_then_its_parentless_done_before_the_ack_isnt_shown(self):
+        self.run_case(42)

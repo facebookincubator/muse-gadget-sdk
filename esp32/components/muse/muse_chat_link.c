@@ -148,6 +148,11 @@ static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 /* The last replies naming no request taken for another message's: so are their pieces. */
 static char s_declined[4][80];
 static unsigned s_declines;
+/* The last reply rows that named a request: a later event of the same message naming none names it too. */
+static struct {
+    char msg[80], reply_to[80];
+} s_named[2];
+static unsigned s_nameds;
 /* Streams a newer one replaced, with the request each named and the user row each followed: their later pieces keep
  * them, and the ACK judges the ones naming no request too. */
 static struct {
@@ -505,6 +510,18 @@ static void subscription_event(void)
         if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = 0;
         bool streaming = !strcmp(s_row.msg, s_delta.msg);
         if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
+        for (int i = 0; !s_row.reply_to[0] && i < 2; i++) {   /* the request its row named, a textless one too */
+            if (!strcmp(s_row.msg, s_named[i].msg)) strlcpy(s_row.reply_to, s_named[i].reply_to, sizeof(s_row.reply_to));
+        }
+        if (!strcmp(s_row.event, "message.assistant") && s_row.reply_to[0]) {
+            bool known = false;
+            for (int i = 0; i < 2; i++) known |= !strcmp(s_row.msg, s_named[i].msg);
+            if (!known) {
+                unsigned n = s_nameds++ % 2;
+                strlcpy(s_named[n].msg, s_row.msg, sizeof(s_named[n].msg));
+                strlcpy(s_named[n].reply_to, s_row.reply_to, sizeof(s_named[n].reply_to));
+            }
+        }
         const char *after = streaming ? s_delta.after : s_user_row;
         for (int i = 0; !streaming && s_row.msg[0] && i < 2; i++) {
             if (!strcmp(s_row.msg, s_displaced[i].msg)) {   /* a stream a newer one replaced */
@@ -650,6 +667,7 @@ static void rx_clear(rx_t *rx)
         s_note_id[0] = s_parent_id[0] = 0;
         memset(s_declined, 0, sizeof(s_declined));
         memset(s_owned, 0, sizeof(s_owned));
+        memset(s_named, 0, sizeof(s_named));
         memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
