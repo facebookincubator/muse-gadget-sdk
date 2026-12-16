@@ -1,5 +1,5 @@
 {
-  "description": "The text each reply of one request shows after a sequence of Muse chat events (each line is {\"type\": \"event\", \"event\": ..., \"payload\": ...}, answering the acknowledged user message \"note\"). A message's public text is display_text when it is a string; else its transcript: a transcript string, or the message's own row's non-commentary text blocks (the last own row, should it have two); content only when the transcript has no row for the message, and an empty content says nothing. An empty display_text or transcript (an own row with no reply text) empties the reply on purpose. Once a reply is done, only its row (message.assistant, upserted by id) changes it: a live done event after that changes nothing, nor does a row not ready yet (display_text_ready false). A message id and its canonical transcript form \"assistant-msg-<id>\" name the same message; the prefix alone names none. replies lists each message's text in the order first seen, an emptied one as \"\"; every reply is done. A client showing one caption shows the non-empty texts in that order. The Linux client (linux/tests/test_muse_turn.py, linux/tests/test_terminal_chat.py) and the ESP32 full chat (esp32/tests/test_muse_chat_session.py) and Home Link chat (esp32/tests/test_muse_chat_link_errors.py) replay it.",
+  "description": "The text each reply of one request shows after a sequence of Muse chat events (each line is {\"type\": \"event\", \"event\": ..., \"payload\": ...}, answering the acknowledged user message \"note\"). A message's public text is display_text when it is a string; else its transcript: a transcript string, or the message's own row's non-commentary text blocks (the last own row, should it have two); content only when the transcript has no row for the message, and an empty content says nothing. An empty display_text or transcript (an own row with no reply text) empties the reply on purpose. Once a reply is done, only its row (message.assistant, upserted by id) changes it, a done reply with no text included: a live done event after that changes nothing, nor does a row not ready yet (display_text_ready false). Pieces naming their own message as their parent count as having none. A message id and its canonical transcript form \"assistant-msg-<id>\" name the same message; the prefix alone names none. replies lists each message's text in the order first seen, an emptied one as \"\"; every reply is done. A client showing one caption shows the non-empty texts in that order. The Linux client (linux/tests/test_muse_turn.py, linux/tests/test_terminal_chat.py) and the ESP32 full chat (esp32/tests/test_muse_chat_session.py) and Home Link chat (esp32/tests/test_muse_chat_link_errors.py) replay it.",
   "cases": [
     {
       "name": "an own row holding only commentary empties a streamed reply; content never stands in",
@@ -85,6 +85,25 @@
         {"event": "delta.message_done", "payload": {"id": "assistant-msg-r1", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Hello"}]}]}}}
       ],
       "replies": ["Hello"]
+    },
+    {
+      "name": "a row gives its text to a reply whose done carried none",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1"}},
+        {"event": "message.assistant", "payload": {"id": "assistant-msg-r1", "reply_to_message_id": "note", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
+    },
+    {
+      "name": "a reply whose pieces name itself as their parent",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "Fo"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "ur."}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
     },
     {
       "name": "an event and its row both named by the canonical id read the row's text",

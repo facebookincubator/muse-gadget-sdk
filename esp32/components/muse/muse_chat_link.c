@@ -81,6 +81,7 @@ typedef struct {
     bool ready;         /* display_text_ready */
     bool emptied;       /* an empty display_text: its public view emptied on purpose */
     bool persisted;     /* the message's row (upserted by id), not a live done event standing in for one */
+    bool fresh;         /* a final whose message wasn't queued before (s_queued): dropped unshown, it leaves it */
     uint64_t seq;
     char event[24];
     char msg[80];
@@ -105,9 +106,9 @@ static QueueHandle_t s_events;
  * completed messages until the voice task drains them, including before ACK. */
 static row_t s_row, s_delta, s_pending[2];
 static unsigned s_pending_count;
-/* Receive side, under s_rx_lock: the latest messages whose finals went to the voice task (it shows the last two of
- * them, for an emptied row after), and the latest emptied on purpose and not given text since (their pieces don't
- * count). */
+/* Receive side, under s_rx_lock: the latest messages whose text went to the voice task and wasn't taken back since
+ * (it shows the same latest LINK_IDS, so an emptied row of any it shows is passed on), and the latest emptied on
+ * purpose and not given text since (their pieces don't count). */
 #define LINK_IDS 8
 static char s_queued[LINK_IDS][80], s_gone[LINK_IDS][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
@@ -130,10 +131,15 @@ static void id_add(char (*ids)[80], const char *id)
     strlcpy(ids[LINK_IDS - 1], id, sizeof(ids[0]));
 }
 
+/* Drops id, the older ones moving up after it: the slot it frees is the next to go. */
 static void id_remove(char (*ids)[80], const char *id)
 {
-    for (unsigned i = 0; i < LINK_IDS; i++) {
-        if (!strcmp(ids[i], id)) ids[i][0] = '\0';
+    for (unsigned i = LINK_IDS; i-- > 0;) {
+        if (!strcmp(ids[i], id)) {
+            memmove(ids[1], ids[0], sizeof(ids[0]) * i);
+            ids[0][0] = '\0';
+            return;
+        }
     }
 }
 static uint64_t s_last_seq, s_last_row_seq;   /* live events, persisted rows: each its own sequence */
@@ -306,8 +312,8 @@ static bool each_member(scan_t *s, bool (*field)(scan_t *s, const char *key, voi
     do {
         char key[16];
         skip_ws(s);
-        if (!read_field(s, key, sizeof(key)) || !expect(s, ':')) {
-            return false;
+        if (!read_string(s, key, sizeof(key)) || !expect(s, ':')) {
+            return false;   /* a key that isn't a string: not an object this reads */
         }
         skip_ws(s);
         if (!field(s, key, ctx)) {
@@ -368,7 +374,6 @@ static bool read_blocks(scan_t s, char *out, size_t cap)
 typedef struct {
     char role[16], id[80];
     scan_t content;
-    bool own;           /* names the message (the field() context sets it once role and id are read) */
 } trow_t;
 
 static bool trow_field(scan_t *s, const char *key, void *ctx)
@@ -579,6 +584,7 @@ static void subscription_event(void)
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
     if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
+    if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = '\0';   /* pieces naming their own message: no parent */
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
@@ -638,8 +644,10 @@ static void subscription_event(void)
             s_retract_count--;
         }
         strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        id_remove(s_queued, s_row.msg);   /* taken back: not shown any more */
         return;
     } else if (!user) {
+        s_row.fresh = !id_in(s_queued, s_row.msg);
         id_add(s_queued, s_row.msg);
     }
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
@@ -648,6 +656,7 @@ static void subscription_event(void)
      * message's row. */
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (!strcmp(s_pending[i].msg, s_row.msg)) {
+            s_row.fresh |= s_pending[i].fresh;
             if (s_row.persisted || !s_pending[i].persisted) s_pending[i] = s_row;
             return;
         }
@@ -657,6 +666,7 @@ static void subscription_event(void)
      * or grow memory without bound. Remember eviction for a useful timeout. */
     if (s_pending_count == 2) {
         if (!s_note_id[0]) s_early_evicted = true;
+        if (s_pending[0].fresh) id_remove(s_queued, s_pending[0].msg);   /* never shown */
         s_pending[0] = s_pending[1];
         s_pending_count--;
     }
@@ -869,7 +879,11 @@ static void on_ack(void)
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
     unsigned kept = 0;
     for (unsigned i = 0; i < s_pending_count; i++) {
-        if (related(&s_pending[i])) s_pending[kept++] = s_pending[i];
+        if (related(&s_pending[i])) {
+            s_pending[kept++] = s_pending[i];
+        } else if (s_pending[i].fresh) {
+            id_remove(s_queued, s_pending[i].msg);   /* never shown */
+        }
     }
     s_pending_count = kept;
     if (!related(&s_delta)) memset(&s_delta, 0, sizeof(s_delta));
@@ -878,12 +892,27 @@ static void on_ack(void)
     emit(MUSE_HATCH_EV_SENT, NULL);
 }
 
+static size_t read_at(int64_t now);
+
+/* The reply's text from `from` to `to` became `add` bytes: reading carries on at the same text when what changed was
+ * behind it, and goes back to read a correction it had passed (READ_CHARS_PER_S, from the start of what changed). */
+static void text_moved(size_t from, size_t to, size_t add)
+{
+    if (!s_turn.replied) return;
+    int64_t now = esp_timer_get_time();
+    size_t at = read_at(now);
+    if (at <= from) return;
+    size_t next = add || at < to ? from : at - (to - from);
+    s_turn.t_show = now - ((int64_t)next * 1000000 + READ_CHARS_PER_S - 1) / READ_CHARS_PER_S;
+}
+
 /* Shown message k's text leaves the reply, with its separator, and the message is forgotten. */
 static void forget_seen(unsigned k)
 {
     size_t len = strlen(s_turn.text), from = s_turn.seen_from[k], to = s_turn.seen_to[k];
     if (from > to || to > len) from = to = len;   /* no span it can find: nothing of the reply goes */
     if (!from && to < len && s_turn.text[to] == ' ') to++;   /* first: the next one's separator goes instead */
+    text_moved(from, to, 0);
     memmove(s_turn.text + from, s_turn.text + to, len - to + 1);
     size_t cut = to - from;
     for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
@@ -907,6 +936,7 @@ static void replace_seen(unsigned k, const char *text)
         add = room;
         while (add && ((unsigned char)text[add] & 0xc0) == 0x80) add--;
     }
+    text_moved(from, to, add);
     memmove(s_turn.text + from + add, s_turn.text + to, len - to + 1);
     memcpy(s_turn.text + from, text, add);
     for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
@@ -995,6 +1025,9 @@ static void on_row(row_t *r)
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
         if (strlen(s_turn.text) == from) {
             s_turn.text[at] = '\0';   /* none of it fit (the reply is full): not shown, so nothing to take back */
+            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+            id_remove(s_queued, r->msg);
+            xSemaphoreGive(s_rx_lock);
         } else {
             s_turn.seen_from[s_turn.seen_count] = at;
             s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);

@@ -183,6 +183,16 @@ bool muse_options_publish(const muse_options_t *q)
     return true;
 }
 
+bool muse_options_asks(const char *message_id)
+{
+    if (!message_id) return false;
+    portENTER_CRITICAL(&s_lock);
+    bool asks = s_question && s_question->status != MUSE_OPTIONS_EMPTY &&
+                muse_options_same_message(s_question->message_id, message_id);
+    portEXIT_CRITICAL(&s_lock);
+    return asks;
+}
+
 void muse_options_message_emptied(const char *message_id)
 {
     if (!message_id) return;

@@ -528,7 +528,10 @@ static void reply_text_vector(void) {
     begin(); release(); note_ack();
     static char line[16384];
     while (fgets(line,sizeof(line),stdin)) { sub(line); pump(); }
-    printf("REPLY %s\n",s_turn.text);
+    cJSON *text=cJSON_CreateString(s_turn.text);
+    char *json=cJSON_PrintUnformatted(text);
+    printf("REPLY %s\n",json);   /* one line whatever the reply holds */
+    cJSON_free(json); cJSON_Delete(text);
 }
 /* A shown reply's row with other text (rows are upserted by id) shows it in the reply where the first text was. */
 static void corrected_row_keeps_its_place(void) {
@@ -554,6 +557,46 @@ static void reply_holds_only_text_it_can_take_back(void) {
     final("a","note",""); pump(); final("c","note","two"); pump(); final("b","note","one"); pump();
     assert(!strcmp(s_turn.text,"two one"));
     final("c","note",""); pump(); assert(!strcmp(s_turn.text,"one"));
+}
+/* Any of the latest eight replies shown can be taken back, also after an earlier take-back made room for another. */
+static void each_of_eight_shown_replies_can_be_taken_back(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("H","note",""); pump(); final("I","note","TI"); pump();
+    assert(!strcmp(s_turn.text,"TA TB TC TD TE TF TG TI"));
+    final("A","note",""); pump(); assert(!strcmp(s_turn.text,"TB TC TD TE TF TG TI"));
+}
+/* A shown reply corrected after reading passed it is read again, from the correction. */
+static void correction_behind_the_reading_is_read_again(void) {
+    begin(); release(); note_ack();
+    static char second[601]; memset(second,'b',600); second[600]='\0';
+    final("a","note","One"); pump(); final("b","note",second); pump();
+    now+=30000000; pump(); assert(read_at(now)>4);
+    final("a","note","ONE"); pump();
+    assert(!strncmp(s_turn.text,"ONE ",4) && read_at(now)==0);
+}
+/* A reply taken back before what's being read leaves reading on the same text. */
+static void take_back_before_the_reading_keeps_its_place(void) {
+    begin(); release(); note_ack();
+    static char second[601]; memset(second,'b',600); second[600]='\0';
+    final("a","note","One"); pump(); final("b","note",second); pump();
+    now+=30000000; pump();
+    size_t at=read_at(now);
+    final("a","note",""); pump();
+    assert(read_at(now)==at-4);
+}
+/* A reply whose pieces name itself as their parent, then its canonical row answering the note: it shows. */
+static void self_parented_pieces_and_canonical_row(void) {
+    begin(); release(); note_ack();
+    delta("message_start","r1","","");
+    delta("text_append","r1","r1","Fo");
+    sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-r1\","
+        "\"reply_to_message_id\":\"note\",\"display_text\":\"Four.\"}}\n");
+    assert_replied("Four.");
 }
 /* A transcript reply longer than the caption keeps whole characters at its end. */
 static void transcript_reply_cut_on_a_whole_character(void) {
@@ -614,6 +657,10 @@ int main(int argc,char **argv) {
     case 42: reply_holds_only_text_it_can_take_back(); break;
     case 43: transcript_reply_cut_on_a_whole_character(); break;
     case 44: long_id_canonical_row_empties_its_reply(); break;
+    case 45: each_of_eight_shown_replies_can_be_taken_back(); break;
+    case 46: correction_behind_the_reading_is_read_again(); break;
+    case 47: take_back_before_the_reading_keeps_its_place(); break;
+    case 48: self_parented_pieces_and_canonical_row(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -723,7 +770,7 @@ int main(int argc,char **argv) {
                 result = subprocess.run([str(self.binary), '40'], stdin=events, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 line = [text for text in result.stdout.splitlines() if text.startswith('REPLY ')][-1]
-                self.assertEqual(line[len('REPLY '):], ' '.join(text for text in case['replies'] if text))
+                self.assertEqual(json.loads(line[len('REPLY '):]), ' '.join(text for text in case['replies'] if text))
 
     def test_a_corrected_row_shows_its_text_in_place(self):
         self.run_case(41)
@@ -736,6 +783,18 @@ int main(int argc,char **argv) {
 
     def test_a_long_ids_canonical_row_empties_its_reply(self):
         self.run_case(44)
+
+    def test_each_of_eight_shown_replies_can_be_taken_back(self):
+        self.run_case(45)
+
+    def test_a_correction_behind_the_reading_is_read_again(self):
+        self.run_case(46)
+
+    def test_a_take_back_before_the_reading_keeps_its_place(self):
+        self.run_case(47)
+
+    def test_self_parented_pieces_and_a_canonical_row_show_the_reply(self):
+        self.run_case(48)
 
     def test_a_live_done_after_the_shown_row_keeps_the_rows_text(self):
         self.run_case(21)

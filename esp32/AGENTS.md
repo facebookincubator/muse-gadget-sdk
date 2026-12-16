@@ -1122,19 +1122,26 @@ started, the console reader (a `final` after its `message_done` replaces the
 message), a picker's question and the review page, also when a later row of
 the message says so, and no other field stands in for it. A held late reply
 it empties never plays; replies to an emptied message are still the
-request's. Rows are upserted by message id: a later row giving it text again
-finishes it with that text. Once a message is done, a live done event changes
-nothing of it: only its row empties or restores it. A row
-with `display_text_ready: false` says nothing yet. Only an absent `display_text` falls through: to the transcript,
-then `content`, only when the transcript has no row for the message (an empty `content` says nothing). A message's
-id and its canonical rows' `assistant-msg-<id>` name one message, for finding, finishing, emptying and review
-(`muse_chat_message_key()`) and for a picker's question; the prefix alone names none. A picker's answer still names
-the message as its row did. Of two rows of the message in one transcript, the last counts.
-The Home Link chat (`muse_chat_link.c`) follows the same rules, transcript included, as does the Linux client:
-`../protocols/test-vectors/reply-text-v1.json` holds the cases all three replay. Home Link takes back any of the
-latest eight replies it showed (a ninth takes the oldest's text off the caption with it) and shows a row's other
-text where the reply's first text was. Latest Reply (`muse_latest_reply.c`) reloads a reply it shows when a row
-empties it, however many turns came since.
+request's. Rows are upserted by message id: a later row giving it text again,
+or its first text when its done event carried none, finishes it with that
+text. Once a message is done, a live done event changes nothing of it, nor of
+a picker taken from it: only its row empties or restores it. A row with
+`display_text_ready: false` says nothing yet. Only an absent `display_text`
+falls through: to the transcript, then `content`, only when the transcript
+has no row for the message (an empty `content` says nothing). Of two rows of
+the message in one transcript, the last counts. A message's id and its
+canonical rows' `assistant-msg-<id>` name one message, for finding,
+finishing, emptying, review and a picker's question
+(`muse_chat_message_key()`); the prefix alone names none, and a picker's
+answer still names the message as its row did. Pieces that name their own
+message as their parent count as having none. The Home Link chat
+(`muse_chat_link.c`) follows the same rules, transcript included, as does the
+Linux client: `../protocols/test-vectors/reply-text-v1.json` holds the cases
+all three replay. Home Link takes back any of the latest eight replies it
+showed (a ninth takes the oldest's text off the caption with it), shows a
+row's other text where the reply's first text was, and goes back to read a
+correction it had read past. Latest Reply (`muse_latest_reply.c`) reloads a
+reply it shows when a row empties it, however many turns came since.
 Messages the turn already played aren't announced again, and rows that
 arrive together play in one turn. The request is forgotten once its reply
 plays, 10 s after Muse stops saying it's working, or 30 minutes after it was

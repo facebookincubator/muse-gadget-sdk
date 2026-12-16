@@ -2382,9 +2382,10 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (m.done) {
         if (emptied && row) {
             empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
-        } else if (m.emptied && row && final_text && final_text[0]) {
-            /* Given text again (rows are upserted by id): it finishes with it, as if it had come whole. */
-            ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
+        } else if ((m.emptied || (!m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text && final_text[0]) {
+            /* Given text again, or its first (its done event carried none): rows are upserted by id, so it finishes
+             * with it, as if it had come whole. */
+            ESP_LOGI(TAG, "message %s given text by a later row", m.id);
             m.done = m.emptied = false;
             m.console_bytes = 0;
             if (m.tts == TTS_FINISHED) {
@@ -2876,6 +2877,8 @@ static void on_event(cJSON *line)
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
         bool row = !strcmp(event, "message.assistant");
+        /* A live done after the message is done is a stale copy: only its row changes the picker it shows. */
+        bool stale = !row && i >= 0 && s_turn.msgs[i].done && muse_options_asks(id);
         bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
         /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
         char *owned = nullptr;
@@ -2897,7 +2900,8 @@ static void on_event(cJSON *line)
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
-        if (muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
+        /* A picker needs a message it names (never the canonical prefix alone). */
+        if (id && !stale && muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {

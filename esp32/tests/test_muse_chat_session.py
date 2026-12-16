@@ -1450,6 +1450,32 @@ static void canonical_row_keeps_a_pickers_answer() {
     cJSON_Delete(line);
     assert(muse_options_snapshot(&q) && q.generation == generation && q.status == MUSE_OPTIONS_QUEUED && q.selected == 1);
 }
+/* A live done repeating the picker's widget after its message is done (an empty transcript string) leaves the
+ * question shown. */
+static void stale_done_repeating_the_widget_keeps_the_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Pick one?");
+    row("message.assistant", "pick", R"("display_text":"Pick one?",)" CHOICES);
+    row("delta.message_done", "pick", R"("transcript":"",)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row named by the canonical prefix alone names no message: its widget gives no picker. */
+static void prefix_alone_gives_no_picker() {
+    muse_options_clear();
+    begin();
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"assistant-msg-",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    muse_options_t q;
+    assert(!muse_options_snapshot(&q));
+}
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
     detach();
@@ -1651,6 +1677,8 @@ int main(int argc, char **argv) {
     case 96: reply_text_vector(); break;
     case 97: canonical_row_clears_a_picker_question(); break;
     case 99: canonical_row_keeps_a_pickers_answer(); break;
+    case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
+    case 101: prefix_alone_gives_no_picker(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -2197,6 +2225,12 @@ int main(int argc, char **argv) {
 
     def test_a_canonical_row_repeating_the_pickers_widget_keeps_its_answer(self):
         self.run_case(99)
+
+    def test_a_stale_done_repeating_the_pickers_widget_keeps_its_question(self):
+        self.run_case(100)
+
+    def test_the_canonical_prefix_alone_gives_no_picker(self):
+        self.run_case(101)
 
     def test_latest_reply_reloads_a_shown_reply_emptied_after_two_newer_turns(self):
         result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)
