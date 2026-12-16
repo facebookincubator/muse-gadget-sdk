@@ -73,10 +73,14 @@ bool mg_bk_safe_mode(void)
 static void guard_tick(void *arg)
 {
 	(void)arg;
+	/* The heartbeat is sampled before the clock: the worker writes it concurrently (SMP), and a beat taken
+	 * after the clock would read newer than `now`, wrapping the unsigned difference into a huge "stall".
+	 * The signed compare guards the same race the other way round. */
+	uint32_t beat = mg_bk_worker_beat_ms();
 	uint32_t now = mg_now_ms();
-	if (s_ble_on && now - mg_bk_worker_beat_ms() > PROGRESS_LIMIT_MS) {
-		BK_LOGE(TAG, "progress watchdog: the mg worker stalled %u ms: reset\r\n",
-			(unsigned)(now - mg_bk_worker_beat_ms()));
+	int32_t stalled_ms = (int32_t)(now - beat);
+	if (s_ble_on && stalled_ms > (int32_t)PROGRESS_LIMIT_MS) {
+		BK_LOGE(TAG, "progress watchdog: the mg worker stalled %d ms: reset\r\n", (int)stalled_ms);
 		rtos_delay_milliseconds(50);
 		bk_reboot_ex(RESET_SOURCE_WATCHDOG);   /* counts as a failed boot */
 	}
@@ -161,7 +165,9 @@ void mg_app_start(void)
 		BK_LOGE(TAG, "no memory for mg_lock\r\n");
 	}
 	mg_bk_store_init();
-	if (!failure_reset(why)) {
+	/* Both reset-reason fields: a CP-side failure (its watchdog, a crash on the CP) leaves the AP's own
+	 * field reading a plain start, exactly as a deep-sleep wake does for check_safe_key above. */
+	if (!failure_reset(why) && !failure_reset(bk_misc_get_cp_reset_reason())) {
 		mg_bk_store_boot_ok();
 	}
 	int failed = key_safe ? mg_bk_store_boot_count() : mg_bk_store_boot_mark();
