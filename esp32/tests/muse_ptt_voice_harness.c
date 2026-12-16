@@ -478,10 +478,15 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==222 && frame==20) { clock_us+=11000000; ready=true; }   /* the voice task busy past the wait; then back */
     if(scenario==223 && frame==7) wifi_only=true;   /* Wi-Fi back... */
     if(scenario==223 && frame==15) ready=true;      /* ...and Muse in reach a little later */
-    if(scenario==224 && frame==5) push(MUSE_PTT_DOWN);   /* a talk press while the call waits */
-    if(scenario==224 && frame==8) push(MUSE_PTT_UP);
+    if((scenario==224 || scenario==226) && frame==5) {   /* a talk press while the call waits (226: behind another ask) */
+        if(scenario==226) { muse_input_event_t c={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us}; xQueueSend(&queue,&c,0); }
+        push(MUSE_PTT_DOWN);
+    }
+    if((scenario==224 || scenario==226) && frame==8) push(MUSE_PTT_UP);
+    if(scenario==226 && frame==10) ready=true;   /* Muse back: the call must not start in the press's place */
+    if(scenario==227 && frame==10) pass_locked=true;   /* locked while the call waits */
 #if CONFIG_MUSE_REALTIME_VOICE
-    if((scenario==224 || scenario==225) && frame==15) kept_mid_wait=s_call_kept;
+    if((scenario==224 || scenario==225 || scenario==226 || scenario==227) && frame==15) kept_mid_wait=s_call_kept;
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
@@ -1520,16 +1525,26 @@ int main(int argc,char **argv) {
         assert(starts==1 && !ptt_starts);
         return 0;
     }
-    if (scenario==224 || scenario==225) {
+    if (scenario>=224 && scenario<=227 && scenario!=225) {
         /* A call asked for while Wi-Fi is down. 224: a talk press while it waits: the call is dropped and the press
-         * goes next. 225: Wi-Fi switched off: nothing to wait for, dropped at once with "No Wi-Fi", as before. */
-        on_battery=true; ready=false; wifi_off=scenario==225;
+         * goes next. 226: the same behind a second ask for the call, Muse back after: no call in the press's place.
+         * 227: locked while it waits: dropped, "Connecting" gone. */
+        on_battery=true; ready=false;
         muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
         xQueueSend(&queue,&e,0);
         terminate_task=true; terminate_after=60;
         if(!setjmp(finish)) voice_task(NULL);
-        assert(!starts && !kept_mid_wait && !s_call_kept && wifi_applies>=1);
-        if(scenario==225) assert(!strcmp(caption,"No Wi-Fi"));
+        assert(!starts && !kept_mid_wait && !s_call_kept && wifi_applies>=1 && strncmp(caption,"Connecting",10));
+        return 0;
+    }
+    if (scenario==225) {
+        /* Wi-Fi switched off: nothing to wait for, dropped at once with "No Wi-Fi", as before. */
+        on_battery=true; ready=false; wifi_off=true;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=60;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(!starts && !kept_mid_wait && !s_call_kept && wifi_applies==1 && !strcmp(caption,"No Wi-Fi"));
         return 0;
     }
     if (scenario>=219 && scenario<=223 && scenario!=221) {

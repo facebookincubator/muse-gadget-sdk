@@ -610,17 +610,21 @@ static bool s_call_kept;
  * then is dropped. */
 #define CALL_WIFI_WAIT_US (10 * 1000 * 1000)
 static bool s_call_wifi_asked;   /* a call is kept, waiting for Wi-Fi to rejoin and Muse to be in reach */
-/* Wi-Fi that can come back by itself (not switched off, a network saved): worth a call's wait. */
+/* Wi-Fi that can come back by itself (not switched off, a network saved, not given up on): worth a call's wait. */
 static bool wifi_can_rejoin(void)
 {
     muse_wifi_status_t st;
     muse_wifi_status(&st);
-    return st.state != MUSE_WIFI_OFF && st.state != MUSE_WIFI_NO_NETWORK;
+    return st.state != MUSE_WIFI_OFF && st.state != MUSE_WIFI_NO_NETWORK && st.state != MUSE_WIFI_FAILED;
 }
-/* A talk press waiting behind a call kept for Wi-Fi: the press is what the user wants now. */
+/* A talk press waiting behind a call kept for Wi-Fi: the press is what the user wants now. Further asks for a call
+ * meanwhile are the same call: taken off the queue. */
 static bool press_next(void)
 {
     muse_input_event_t ev;
+    while (xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_CALL) {
+        xQueueReceive(s_queue, &ev, 0);
+    }
     return xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_DOWN;
 }
 /* A call asked for, kept or next on the queue: the voice loop doesn't rest before it. */
@@ -2999,7 +3003,7 @@ static void voice_task(void *arg)
                         if (!waited) {
                             s_call_wifi_asked = true;
                             muse_wifi_apply();
-                            muse_state_set_caption("Connecting...");
+                            muse_state_set_caption("%s", CAPTION_CONNECTING);
                         }
                         s_call_req = ev;
                         s_call_kept = true;
@@ -3009,6 +3013,8 @@ static void voice_task(void *arg)
                         go_idle(not_ready_reason());
                     }
                     pre_reset();
+                } else if (s_call_wifi_asked) {
+                    go_idle("");   /* dropped while it waited (locked, a phone's call, a stale epoch): not connecting */
                 }
                 s_call_wifi_asked = false;   /* started, or dropped */
                 continue;
