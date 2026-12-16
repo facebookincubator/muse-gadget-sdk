@@ -172,6 +172,12 @@ class CallRegisterSession(unittest.TestCase):
     def test_a_call_starting_as_a_hand_back_try_falls_due_doesnt_ask_link_again(self):
         self.run_mode(25)
 
+    def test_an_earlier_unanswered_register_still_counts_after_a_later_refusal(self):
+        self.run_mode(26)
+
+    def test_a_call_replacing_one_on_a_stale_connection_registers_on_the_new_one(self):
+        self.run_mode(27)
+
 
 if __name__ == '__main__':
     unittest.main()

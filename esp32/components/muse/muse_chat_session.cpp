@@ -885,7 +885,7 @@ static noise_device_key_auth_result_t device_handshake(conn_t *c, noise_device_k
     return result;
 }
 
-/* wrote (may be NULL): set once any of it may have gone on the socket. */
+/* wrote (may be NULL): set once a whole frame of it has gone on the socket (a frame cut short delivers nothing). */
 static bool flush_outbound(conn_t *c, bool *wrote = nullptr)
 {
     while (c->session->HasOutboundWebSocketPayload()) {
@@ -895,12 +895,12 @@ static bool flush_outbound(conn_t *c, bool *wrote = nullptr)
             ESP_LOGE(TAG, "send prepare failed: %s", r.status().str());
             return false;
         }
-        if (wrote) {
-            *wrote = true;
-        }
         if (!ws_send_binary(c->tls, c->ws, r.size())) {
             ESP_LOGE(TAG, "send failed (%u bytes)", (unsigned)r.size());
             return false;
+        }
+        if (wrote) {
+            *wrote = true;
         }
     }
     c->last_use_us = now_us();
@@ -3726,7 +3726,7 @@ static void cr_handback_poll(void)
         case MUSE_CR_HB_DONE:
             if (s_cr.st == MUSE_CR_HANDING_BACK) {
                 s_cr.may_hold = false;   /* Link's registration is the newest */
-                s_cr.regs = 0;
+                s_cr.regs = s_cr.reg_id[0] ? 1 : 0;   /* (bar one here still unanswered: cr_holds) */
                 if (s_cr.ctrl_id) {
                     /* a command Muse sent here before Link took the node back is still on its way: answered here */
                     ESP_LOGI(TAG, "call: Link owns the commands again; the call's control stream closes in %d ms",
@@ -4362,9 +4362,10 @@ extern "C" bool muse_session_call_register(uint32_t gen)
         s_cr.gen = gen;
         s_cr.asked = false;
         s_cr.wait_from = 0;
-        if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
-            /* A call that replaced one: the device is still registered here, or the answer is on its way (this call
-             * waits for it, from now) */
+        if ((s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) && ensure_connected() &&
+            (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT)) {
+            /* A call that replaced one, on a connection that still answers (checked now, so placing the call doesn't
+             * replace it): the device is still registered here, or the answer is on its way (waited for from now) */
             s_cr.asked = true;
             s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
         }

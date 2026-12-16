@@ -974,6 +974,50 @@ static void takeover_at_retry()
     CHECK(P.asks == 1 && P.registers == 2 && control_slot());
 }
 
+/* A call ends with its link.register unanswered, Link takes the node back, and a new call registers on the same
+ * stream during the linger: Muse takes the first registration late and refuses the second. At the new call's end,
+ * Link is asked again (the first may still hold the node). */
+static void overlapping_registrations()
+{
+    start_call(1);
+    pass(10);
+    end_call();
+    pass(10);
+    link_answers();
+    pass(10);
+    CHECK(P.asks == 1 && control_slot());   /* lingering */
+    start_call(2);
+    pass(10);
+    CHECK(P.registers == 2);
+    muse_says(framed(accept_of(1)) + framed("{\"type\":\"res\",\"id\":\"reg-2\",\"error\":{\"code\":\"busy\"}}"));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 2);
+}
+
+/* A call replaces a registered one on a connection gone quiet: the check that finds it gone happens before the
+ * call is placed, so the call registers on the new connection. */
+static void replaced_on_stale_connection()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_conn_serial == 1);
+    s_probe_replaces = true;
+    start_call(2);
+    pass(10);
+    CHECK(!s_placed && s_conn_serial == 2 && P.registers == 2 && count(control(), "\"method\":\"link.register\"") == 1);
+    muse_says(framed(accept_of(2)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_reached && s_conn_serial == 2);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
@@ -982,6 +1026,7 @@ int main(int argc, char **argv)
         [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
         later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send, unanswered_at_close,
         [] { unanswered_then_gone(true); }, [] { unanswered_then_gone(false); }, takeover_at_retry,
+        overlapping_registrations, replaced_on_stale_connection,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;
