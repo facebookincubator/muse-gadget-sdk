@@ -570,6 +570,19 @@ static void each_of_eight_shown_replies_can_be_taken_back(void) {
     assert(!strcmp(s_turn.text,"TA TB TC TD TE TF TG TI"));
     final("A","note",""); pump(); assert(!strcmp(s_turn.text,"TB TC TD TE TF TG TI"));
 }
+/* Eight replies shown, a ninth's final and its take-back before the voice task looks: the first can still be taken
+ * back. */
+static void take_back_after_an_unshown_ninth(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 0; i < LINK_IDS; i++) {
+        snprintf(id,sizeof(id),"%c",'A'+i); snprintf(text,sizeof(text),"T%c",'A'+i);
+        final(id,"note",text); pump();
+    }
+    final("I","note","TI"); final("I","note",""); pump();
+    assert(!strcmp(s_turn.text,"TA TB TC TD TE TF TG TH"));
+    final("A","note",""); pump(); assert(!strcmp(s_turn.text,"TB TC TD TE TF TG TH"));
+}
 /* A shown reply corrected after reading passed it is read again, from the correction. */
 static void correction_behind_the_reading_is_read_again(void) {
     begin(); release(); note_ack();
@@ -661,6 +674,7 @@ int main(int argc,char **argv) {
     case 46: correction_behind_the_reading_is_read_again(); break;
     case 47: take_back_before_the_reading_keeps_its_place(); break;
     case 48: self_parented_pieces_and_canonical_row(); break;
+    case 49: take_back_after_an_unshown_ninth(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -795,6 +809,9 @@ int main(int argc,char **argv) {
 
     def test_self_parented_pieces_and_a_canonical_row_show_the_reply(self):
         self.run_case(48)
+
+    def test_a_take_back_after_an_unshown_ninth_reply(self):
+        self.run_case(49)
 
     def test_a_live_done_after_the_shown_row_keeps_the_rows_text(self):
         self.run_case(21)

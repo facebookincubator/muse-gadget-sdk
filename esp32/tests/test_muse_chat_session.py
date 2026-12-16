@@ -1476,6 +1476,24 @@ static void prefix_alone_gives_no_picker() {
     muse_options_t q;
     assert(!muse_options_snapshot(&q));
 }
+/* A busy turn that ended after a textless done: that message's row with text, named by the canonical id, is held to
+ * play (nothing of it played). */
+static void late_row_for_a_textless_done_is_held() {
+    pending_clear();
+    begin();
+    status("working");
+    event("delta.message_start", "r1", "note");
+    event("delta.message_done", "r1");
+    clock_us += BUSY_HOLD_US + SETTLE_US + 1;
+    check_turn();
+    assert(s_turn.phase == P_IDLE && s_pending.active);
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r1",)"
+                              R"("reply_to_message_id":"note","display_text":"Four."}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
     detach();
@@ -1593,6 +1611,17 @@ static void shown_reply_emptied_after_two_newer_turns_reloads_a_copy() {
     muse_review_snapshot(nullptr, 0, &after);
     assert(!strcmp(shown, "Draft answer") && after.withdrawn != before.withdrawn);
 }
+/* A typed turn's final with text, then its row with the same text: the reply is kept for review once. */
+static void typed_final_and_its_row_are_reviewed_once() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin(true);
+    row("delta.message_done", "a", R"("display_text":"Four.")");
+    row("message.assistant", "a", R"("display_text":"Four.")");
+    assert(!strcmp(reviewed(), "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* ...also when a reply came after it while the copy was full (that one was never kept). */
 static void dropped_cut_short_reply_leaves_room_after_a_lost_one() {
     assert(muse_review_init() == 0);
@@ -1679,6 +1708,7 @@ int main(int argc, char **argv) {
     case 99: canonical_row_keeps_a_pickers_answer(); break;
     case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
     case 101: prefix_alone_gives_no_picker(); break;
+    case 102: late_row_for_a_textless_done_is_held(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -1690,6 +1720,7 @@ int main(int argc, char **argv) {
     case 88: replaced_reply_emptied_reloads_a_copy(); break;
     case 95: dropped_cut_short_reply_leaves_room_after_a_lost_one(); break;
     case 98: shown_reply_emptied_after_two_newer_turns_reloads_a_copy(); break;
+    case 103: typed_final_and_its_row_are_reviewed_once(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -2231,6 +2262,13 @@ int main(int argc, char **argv) {
 
     def test_the_canonical_prefix_alone_gives_no_picker(self):
         self.run_case(101)
+
+    def test_a_late_row_for_a_textless_done_is_held_to_play(self):
+        self.run_case(102)
+
+    def test_a_typed_final_and_its_row_are_reviewed_once(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '103'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_latest_reply_reloads_a_shown_reply_emptied_after_two_newer_turns(self):
         result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)

@@ -613,6 +613,7 @@ run_command=...)` is one encrypted session with a Muse VM.
 - `replies` maps each answer's message ID to its latest `Reply`. A message's
   id and the `assistant-msg-<id>` its canonical transcript rows name it by
   are one message, kept under the id first seen; the prefix alone names none.
+  Pieces that name their own message as their parent count as naming none.
   `abandon_reply(message_id)` stops waiting for one reply, named either way.
 - `acknowledge(response, follow_up=True)` binds one more user message to the
   request. Call `expect_follow_up()` before you send it. Until that

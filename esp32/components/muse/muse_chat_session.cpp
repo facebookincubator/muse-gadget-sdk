@@ -288,6 +288,7 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
+    bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -2153,6 +2154,9 @@ static int bind_msg(const char *id, cJSON *payload)
         return -1;   /* its row, after its turn played it */
     }
     const char *parent = parent_id(payload);
+    if (parent && !strcmp(parent, id)) {
+        parent = nullptr;   /* pieces naming their own message as their parent: as if they named none */
+    }
     /* Once the ack names our message, replies to anything else are someone else's
      * (a late turn's request includes the messages its earlier turns played). */
     if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
@@ -2382,11 +2386,12 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (m.done) {
         if (emptied && row) {
             empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
-        } else if ((m.emptied || (!m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text && final_text[0]) {
+        } else if ((m.emptied || (!m.given && !m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text &&
+                   final_text[0]) {
             /* Given text again, or its first (its done event carried none): rows are upserted by id, so it finishes
              * with it, as if it had come whole. */
             ESP_LOGI(TAG, "message %s given text by a later row", m.id);
-            m.done = m.emptied = false;
+            m.done = m.emptied = m.given = false;
             m.console_bytes = 0;
             if (m.tts == TTS_FINISHED) {
                 m.tts = TTS_NONE;   /* shown again, at its own pace */
@@ -2411,6 +2416,7 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
     }
+    m.given = m.given || (final_text && final_text[0]);
     if (m.marker_prefix) {
         append_visible(m, widget_open, m.marker_prefix);
         m.marker_prefix = 0;
@@ -2753,8 +2759,9 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (s_turn.msgs[i].emptied) {
-            id_remember(s_pending.emptied, &s_pending.nemptied, s_turn.msgs[i].id);   /* never played: a row may fill it */
+        const msg_t &m = s_turn.msgs[i];
+        if (m.emptied || (!m.len && !m.given)) {
+            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text yet): a row may fill it */
         } else {
             pending_remember_played(s_turn.msgs[i].id);
         }

@@ -490,6 +490,8 @@ class MuseTurn:
         if identity is None or payload.get("role") == "user":
             return []
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
+        if _bare_message_id(parent) == identity:
+            parent = None   # pieces naming their own message as their parent: as if they named none
         key = self._reply_keys.get(identity, message_id)
         reply = self._replies.get(key)
         parent_key = self._reply_key(parent)

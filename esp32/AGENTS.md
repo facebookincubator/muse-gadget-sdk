@@ -1140,8 +1140,11 @@ Linux client: `../protocols/test-vectors/reply-text-v1.json` holds the cases
 all three replay. Home Link takes back any of the latest eight replies it
 showed (a ninth takes the oldest's text off the caption with it), shows a
 row's other text where the reply's first text was, and goes back to read a
-correction it had read past. Latest Reply (`muse_latest_reply.c`) reloads a
-reply it shows when a row empties it, however many turns came since.
+correction it had read past. Where they still differ: in a spoken turn the
+full chat keeps the text it streamed over a final with other text, and a row
+with other text for a message it finished with text (a typed turn's reader
+gets the final). Latest Reply (`muse_latest_reply.c`) reloads a reply it
+shows when a row empties it, however many turns came since.
 Messages the turn already played aren't announced again, and rows that
 arrive together play in one turn. The request is forgotten once its reply
 plays, 10 s after Muse stops saying it's working, or 30 minutes after it was

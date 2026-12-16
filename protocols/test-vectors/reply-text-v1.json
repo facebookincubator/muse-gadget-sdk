@@ -106,6 +106,14 @@
       "replies": ["Four."]
     },
     {
+      "name": "a first piece naming its own message as its parent, then the message's canonical row",
+      "events": [
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "Four."}},
+        {"event": "message.assistant", "payload": {"id": "assistant-msg-r1", "reply_to_message_id": "note", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
+    },
+    {
       "name": "an event and its row both named by the canonical id read the row's text",
       "events": [
         {"event": "delta.message_done", "payload": {"reply_to_message_id": "note", "id": "assistant-msg-r1", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Public answer"}]}]}}}
