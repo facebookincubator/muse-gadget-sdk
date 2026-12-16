@@ -13,7 +13,8 @@
 # limitations under the License.
 
 """Hint captions: production muse_state.c against host fakes, and which captions are hints. Also the
-caption a power-off owns, and the USB hold the Stack-Chan's screen goes by, which live in the same state."""
+caption a writer owns (muse_state_set_caption_owned), the screen's awake bit, and the USB hold the Stack-Chan's
+screen goes by, which live in the same state."""
 import os
 from pathlib import Path
 import shlex
