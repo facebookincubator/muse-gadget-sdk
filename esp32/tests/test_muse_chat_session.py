@@ -1035,6 +1035,30 @@ static void a_typed_reply_after_a_rejected_one_keeps_its_own_index() {
     numbered("message.assistant", "r2", "note", 979, "content", "Noon");
     assert(s_turn.nmsgs == 2 && !strcmp(s_turn.msgs[1].id, "r2") && s_turn.msgs[1].done);   /* index 1, not 0 again */
 }
+/* A typed turn: another client's finished row with no text before the ack, then ours: each keeps its own index on the
+ * console, the other's never given to ours. */
+static void a_foreign_textless_row_before_the_ack_keeps_its_index() {
+    unacked();
+    s_turn.text = true;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("message.assistant", "r", "phone", 982, "activity_code", "");
+    ack_note();
+    numbered("message.assistant", "r2", "note", 983, "content", "Noon");
+    assert(s_turn.nmsgs == 2 && !strcmp(s_turn.msgs[1].id, "r2") && s_turn.msgs[1].done);   /* index 1, not 0 again */
+}
+/* A reply rejected as another's after it was taken for ours: a message naming it as its request isn't ours either. */
+static void a_reply_to_a_rejected_reply_isnt_ours() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    numbered("delta.message_start", "c", "r", 6, "text", "");
+    numbered("delta.text_append", "c", "r", 7, "text", "More for the phone");
+    numbered("message.assistant", "c", "r", 979, "content", "More for the phone");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].foreign);
+}
 /* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
 static void a_reply_bound_before_a_user_row_goes_on() {
     unacked();
@@ -2017,6 +2041,8 @@ int main(int argc, char **argv) {
     case 121: a_provisional_reply_named_anothers_later(); break;
     case 122: a_provisional_reply_paced_then_named_anothers(); break;
     case 123: a_typed_reply_after_a_rejected_one_keeps_its_own_index(); break;
+    case 124: a_foreign_textless_row_before_the_ack_keeps_its_index(); break;
+    case 125: a_reply_to_a_rejected_reply_isnt_ours(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2362,6 +2388,12 @@ int main(int argc, char **argv) {
 
     def test_a_typed_reply_after_a_rejected_one_keeps_its_own_index(self):
         self.run_case(123)
+
+    def test_a_foreign_textless_row_before_the_ack_keeps_its_console_index(self):
+        self.run_case(124)
+
+    def test_a_reply_to_a_rejected_reply_isnt_ours(self):
+        self.run_case(125)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)

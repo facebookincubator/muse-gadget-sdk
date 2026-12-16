@@ -1900,7 +1900,19 @@ static void on_dictation_end(bool ok)
 
 /* ---- Turn: reply ---- */
 
+/* Message id, if it is this turn's: another's slot, kept only for its index, never matches (as a parent either). */
 static int find_msg(const char *id)
+{
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (!strcmp(s_turn.msgs[i].id, id)) {
+            return s_turn.msgs[i].foreign ? -1 : i;
+        }
+    }
+    return -1;
+}
+
+/* Message id's slot, another's kept for its index (foreign) too. */
+static int find_slot(const char *id)
 {
     for (int i = 0; i < s_turn.nmsgs; i++) {
         if (!strcmp(s_turn.msgs[i].id, id)) {
@@ -2019,6 +2031,16 @@ static int bind_msg(const char *id, cJSON *payload)
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
     }
+    int f = find_slot(id);
+    if (f >= 0) {
+        /* Another's by the ack, its slot kept: a later event naming our message makes it ours after all (declined, not
+         * rejected), and nothing else binds to it. */
+        if (!parent || !parent[0] || another_request(parent)) {
+            return -1;
+        }
+        s_turn.msgs[f].foreign = false;
+        return f;
+    }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
@@ -2078,13 +2100,13 @@ static void take_ack(cJSON *obj)
         }
     }
     s_turn.acked = true;
-    while (s_turn.nmsgs) {
-        msg_t &m = s_turn.msgs[s_turn.nmsgs - 1];
-        if (!foreign_msg(m) || m.len || m.tts != TTS_NONE) {
-            break;   /* (a finished row of another's with nothing in it goes too) */
+    for (int i = 0; i < s_turn.nmsgs; i++) {   /* in order: a reply to one that is another's is another's too */
+        msg_t &m = s_turn.msgs[i];
+        if (m.foreign || !foreign_msg(m) || m.len || m.tts != TTS_NONE) {
+            continue;   /* (a finished row of another's with nothing in it goes too) */
         }
         muse_chat_reject(&s_turn.declined, m.id);   /* declined, so a row naming ours still binds */
-        s_turn.nmsgs--;
+        m.foreign = true;   /* its slot stays: a typed turn's console reader keeps every index it was given */
     }
     int n = s_turn.nheld;
     s_turn.nheld = 0;
@@ -3235,6 +3257,9 @@ static void check_turn(void)
     }
     bool complete = ours > 0;
     for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].foreign) {
+            continue;
+        }
         if (!s_turn.msgs[i].done || s_turn.msgs[i].tts == TTS_QUEUED || s_turn.msgs[i].tts == TTS_ACTIVE) {
             complete = false;
             break;

@@ -271,6 +271,14 @@ static void test_an_emptied_row_takes_back_the_draft(void)
                "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m9\",\"text\":\"Draft\"},\"seq\":9,\"type\":\"event\"}\n",
                0);
     CHECK(told_is(NULL, 0), "nothing told of the emptied reply");
+    /* A ready row with no text at all isn't a withdrawal: the live done after it with the text still counts. */
+    feed_lines(s, row,
+               "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"m7\"},\"seq\":20,\"type\":\"event\"}\n"
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text_ready\":true,\"message_id\":\"m7\"},\"seq\":991,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m7\",\"text\":\"Noon\"},\"seq\":21,\"type\":\"event\"}\n",
+               0);
+    chat_msg_t *m7 = chat_by_key(s, "m7");
+    CHECK(m7 && !strcmp(chat_text_of(m7, &(size_t){0}), "Noon"), "a textless row then its done: %s", m7 ? chat_text_of(m7, &(size_t){0}) : "(none)");
     free(s);
     free(row);
 }

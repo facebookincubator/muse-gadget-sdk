@@ -923,8 +923,8 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
      * outranks a live done coming after it, which may carry what streamed. */
     bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&
                    chat_set_text(m, r->text, r->text_len, r->text_cut);
-    if (row) {
-        m->persisted = true;
+    if (row && (r->text_len || emptied)) {
+        m->persisted = true;   /* a row with text, or emptied on purpose: one with none at all leaves it as it was */
     }
     if (ready && (!m->done || changed)) {
         m->done = true;
