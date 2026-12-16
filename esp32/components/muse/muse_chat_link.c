@@ -146,12 +146,26 @@ static char s_user_row[80];
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
 /* The last replies naming no request taken for another message's: so are their pieces. */
-static char s_declined[2][80];
+static char s_declined[4][80];
 static unsigned s_declines;
+/* Streams naming no request that a newer one replaced before the ACK, with the user row each followed: judged
+ * at the ACK too. */
+static struct {
+    char msg[80], after[80];
+} s_displaced[2];
+static unsigned s_displaces;
 
 static bool declined(const char *msg)
 {
-    return !strcmp(msg, s_declined[0]) || !strcmp(msg, s_declined[1]);
+    for (int i = 0; i < 4; i++) {
+        if (!strcmp(msg, s_declined[i])) return true;
+    }
+    return false;
+}
+
+static void decline(const char *msg)
+{
+    strlcpy(s_declined[s_declines++ % 4], msg, sizeof(s_declined[0]));
 }
 
 /* Voice task only. */
@@ -409,7 +423,7 @@ static bool related(const row_t *row)
         /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
         if (declined(row->msg)) return false;
         if (row->after[0] && !ours(row->after)) {
-            strlcpy(s_declined[s_declines++ % 2], row->msg, sizeof(s_declined[0]));
+            decline(row->msg);
             return false;
         }
         /* After overflow, parentless events must match a correlated delta. */
@@ -459,6 +473,11 @@ static void subscription_event(void)
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
+            if (!s_note_id[0] && s_delta.msg[0] && !s_delta.reply_to[0]) {
+                unsigned d = s_displaces++ % 2;
+                strlcpy(s_displaced[d].msg, s_delta.msg, sizeof(s_displaced[d].msg));
+                strlcpy(s_displaced[d].after, s_delta.after, sizeof(s_displaced[d].after));
+            }
             memset(&s_delta, 0, sizeof(s_delta));
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
             strlcpy(s_delta.after, s_row.after, sizeof(s_delta.after));
@@ -593,7 +612,9 @@ static void rx_clear(rx_t *rx)
         s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
         s_user_row[0] = 0;
-        s_note_id[0] = s_parent_id[0] = s_declined[0][0] = s_declined[1][0] = 0;
+        s_note_id[0] = s_parent_id[0] = 0;
+        memset(s_declined, 0, sizeof(s_declined));
+        memset(s_displaced, 0, sizeof(s_displaced));
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));
@@ -743,6 +764,10 @@ static void on_ack(void)
     }
     s_pending_count = kept;
     if (!related(&s_delta)) memset(&s_delta, 0, sizeof(s_delta));
+    for (int i = 0; i < 2; i++) {
+        if (s_displaced[i].msg[0] && s_displaced[i].after[0] && !ours(s_displaced[i].after)) decline(s_displaced[i].msg);
+    }
+    memset(s_displaced, 0, sizeof(s_displaced));
     xSemaphoreGive(s_rx_lock);
     s_turn.phase = T_REPLY;
     emit(MUSE_HATCH_EV_SENT, NULL);
