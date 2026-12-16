@@ -343,6 +343,50 @@ class StopWatchPTT(unittest.TestCase):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
 
+    def test_call_now_starts_a_hands_free_call_on_any_board(self):
+        for scenario in (79, 80, 81):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
+    def test_a_call_asked_for_during_a_voice_note_reply_stops_it_and_starts(self):
+        for scenario in (87, 88, 89, 90):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
+    def test_a_call_asked_for_from_any_task_wakes_for_it(self):
+        self.run_case('input', 25)
+
+    def test_a_call_asked_for_waits_for_the_note_to_reach_muse(self):
+        self.run_case('voice', 92)
+
+    def test_a_call_asked_for_starts_while_the_voice_task_rests(self):
+        self.run_case('voice', 93)
+        self.run_case('voice', 93, board=0)
+
+    def test_a_muted_echo_cancelled_call_keeps_the_mic_open_through_a_reply(self):
+        self.run_case('voice', 96)
+
+    def test_a_call_asked_for_on_a_locked_gadget_asks_for_the_passcode(self):
+        self.run_case('voice', 95)
+
+    def test_a_hands_free_barge_in_takes_the_reply_off_the_screen(self):
+        self.run_case('voice', 94)
+
+    def test_a_call_asked_for_takes_the_speaker_from_a_client(self):
+        self.run_case('voice', 79, ble=1)
+
+    def test_a_call_asked_for_while_a_saved_note_is_due_starts(self):
+        self.run_case('voice', 85)
+        self.run_case('voice', 85, board=0)
+
+    def test_echo_cancelled_board_calls_full_duplex(self):
+        for scenario in (82, 83, 84):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+                self.run_case('voice', scenario, board=0)
+
     def test_new_down_closes_old_tail_before_opening_new_press(self):
         self.run_case('voice', 28)
 

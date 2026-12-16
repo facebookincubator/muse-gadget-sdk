@@ -3881,7 +3881,10 @@ extern "C" bool muse_session_call_connect(void)
 
 extern "C" void muse_session_call_wake(void)
 {
-    post(CMD_WAKE, 0);
+    if (s_cmds) {
+        cmd_t cmd{ CMD_WAKE, 0, nullptr };
+        xQueueSend(s_cmds, &cmd, 0);   /* never waits: a full queue wakes the session anyway */
+    }
 }
 #endif
 

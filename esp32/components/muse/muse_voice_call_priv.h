@@ -61,8 +61,13 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
 
-/* ---- The firmware's, optional ---- */
+/* ---- The platform's, optional ---- */
 
+/* Keeps one muse_vc_saved_record() across a restart (rec NULL: forget it);
+ * load returns its length, 0 if none. Weak no-ops: the ESP32 keeps it in RAM
+ * only (this task's stack is in PSRAM, which flash writes can't run on). */
+bool muse_voice_call_save(const char *rec);
+size_t muse_voice_call_load(char *out, size_t cap);
 /* With MUSE_REALTIME_VOICE_CALL_HOOKS, asked at each call's admission: whether Muse greets first, and that call's quiet
  * and length limits in seconds (0: the setting; kept within the settings' ranges, 15-1800 and 60-7200). Weak
  * defaults: MUSE_REALTIME_VOICE_GREETING, _IDLE_S, _MAX_S. They run on this task (its stack in PSRAM: no flash reads
