@@ -75,7 +75,11 @@ static int talk_presses;
 void muse_voice_talk_pressed(void) { ++talk_presses; }   /* the barge-in pause at touch-down */
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 bool muse_ui_has_hold_region(void) { return false; }
-void muse_voice_shutdown(int ms) { assert(ms==3000); ++shutdown; call=false; }
+static int ups_at_shutdown = -1;   /* MUSE_PTT_UPs posted by the time the shutdown began (its waits follow) */
+void muse_voice_shutdown(int ms) {
+    assert(ms==3000); ++shutdown; call=false;
+    ups_at_shutdown=0; for(int i=0;i<queue.n;i++) ups_at_shutdown+=queue.items[i].type==MUSE_PTT_UP;
+}
 static int cancels;
 void muse_voice_cancel_shutdown(void) { assert(shutdown > cancels); ++cancels; }   /* undoes a shutdown */
 bool muse_wifi_connected(void) { return true; }
@@ -583,6 +587,19 @@ int main(int argc,char **argv) {
         muse_board=&board; shutdown=powered_off=cancels=runs_ended=0;
         muse_input_request_low_battery_off(0); power_requests();
         assert(powered_off==1 && !runs_ended);
+    } else if(scenario==43) {
+        /* A talk press held (a voice note recording) when a low-battery power-off goes ahead: its release is
+         * posted before the shutdown waits out the calls and the goodbye, so the note records nothing past it;
+         * called off after the goodbye, the press stays ended. A person's power-off does the same. */
+        muse_board=&low_board; mode=MUSE_MODE_LISTENING;
+        talk_button(MUSE_BTN_TALK_PRESS); assert(s_talk_down && queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN);
+        fresh[0]=pw(false,4,false); fresh[1]=pw(true,4,false); fresh_failed[0]=fresh_failed[1]=false;
+        fresh_n=shutdown=cancels=0; low_off_asked(); shut_down(true);
+        assert(shutdown==1 && cancels==1 && ups_at_shutdown==1 && !s_talk_down);
+        assert(queue.n==2 && queue.items[1].type==MUSE_PTT_UP);
+        queue.n=0; talk_button(MUSE_BTN_TALK_PRESS); assert(s_talk_down && queue.n==1);
+        shutdown=cancels=powered_off=0; power_off();
+        assert(powered_off==1 && ups_at_shutdown==1 && !s_talk_down && queue.items[1].type==MUSE_PTT_UP);
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
         return 2;

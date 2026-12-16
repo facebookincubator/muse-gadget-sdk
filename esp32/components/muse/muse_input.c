@@ -448,6 +448,8 @@ static void low_battery_off_returned(void)
     }
 }
 
+static void talk_button(unsigned ev);
+
 /* low_battery: muse_input_request_low_battery_off()'s, through the board's
  * power_off_low_battery, only while the battery is still low before the
  * goodbye and after it. */
@@ -472,6 +474,12 @@ static void shut_down(bool low_battery)
         return;
     }
     ESP_LOGI(TAG, "shutting down");
+    if (s_talk_down) {
+        /* A talk press held now ends here, before this task waits out the calls and the goodbye (its release
+         * couldn't be read meanwhile): a note never records past it, whether the power-off then goes on or is
+         * called off. A new press after it needs a new press (low_battery_off_returned). */
+        talk_button(MUSE_BTN_TALK_RELEASE);
+    }
     muse_voice_shutdown(3000);   /* bounded best effort; never drop power before requesting end-call */
     muse_state_set_asleep(false);
     update_power();
