@@ -230,7 +230,7 @@ static size_t sps_bytes(const seqParamSet_t *sps)
 
 size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs)
 {
-    if (max_w <= 0 || max_h <= 0) {
+    if (max_w <= 0 || max_h <= 0 || max_w > 100000 || max_h > 100000) {
         return 0;
     }
     /* The coded size muse_vdec_open allows, as there. */

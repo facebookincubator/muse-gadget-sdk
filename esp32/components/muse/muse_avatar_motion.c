@@ -227,6 +227,7 @@ static void run(void *arg) {
         bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
                     mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
+            admission_since=0;
             if(!paused_since)paused_since=now;
             /* Freeze in place during a short trip to Settings. Retain the
              * decoder cursor, and do not expose the different still image. */
@@ -303,7 +304,9 @@ static void run(void *arg) {
     }
     /* Long hidden/voice/sleep pauses release decoding resources but retain one
      * bounded RGB frame to bridge the next decoder warm-up. */
-    bool retained=current(epoch);
+    /* A worker started in the tick/yield race exits yielded with epoch still
+     * 0: the published frame is the current binding's, so keep it. */
+    bool retained=current(epoch) || (yielded && !epoch && muse_avatar_personal_allowed());
     if(!retained)publish(NULL);
     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);
     atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && (idle_stop || yielded)?0:esp_timer_get_time()+(admission_failed?30000000:1000000));atomic_store(&s_running,false);
