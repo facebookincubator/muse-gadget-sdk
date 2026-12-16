@@ -26,6 +26,7 @@ import math
 import struct
 from collections import deque
 
+from musegadget.call_register import REGISTER_WAIT_S
 from musegadget.muse_api import FETCH_TIMEOUT_S
 from musegadget.voice_call import FRAME_BYTES, READY_TIMEOUT_S, SAMPLE_RATE, TRANSPORT_READY_TIMEOUT_S
 
@@ -33,7 +34,8 @@ PREROLL_SECONDS = 1
 PREROLL_BYTES = SAMPLE_RATE * 2 * PREROLL_SECONDS
 # Capture queued from the wake until the call reads it: the pre-roll plus
 # a start that takes every stage's full limit, and a little slack.
-STARTUP_SECONDS = PREROLL_SECONDS + FETCH_TIMEOUT_S + TRANSPORT_READY_TIMEOUT_S + READY_TIMEOUT_S + 5
+STARTUP_SECONDS = (PREROLL_SECONDS + FETCH_TIMEOUT_S + TRANSPORT_READY_TIMEOUT_S + math.ceil(REGISTER_WAIT_S)
+                   + READY_TIMEOUT_S + 5)
 MAX_BUFFER_BYTES = SAMPLE_RATE * 2 * STARTUP_SECONDS
 
 

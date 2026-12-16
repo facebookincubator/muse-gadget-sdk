@@ -121,6 +121,20 @@ def test_a_pairing_saved_meanwhile_stays(tmp_path):
     assert config.load_json(config.PAIRING_FILE, tmp_path) is None
 
 
+def test_an_unpair_for_an_owner_survives_a_token_rotation_but_not_a_new_pairing(tmp_path):
+    # Muse removed the device during a voice call: its owner goes even if the service rotated the tokens meanwhile.
+    _owned(tmp_path)
+    config.save_pairing({"access_token": "a", "refresh_token": "r"}, tmp_path)
+    first = config.load_json(config.PAIRING_FILE, tmp_path)
+    owner = config.pairing_owner(first)
+    config.save_json(config.PAIRING_FILE, {**first, "access_token": "b", "refresh_token": "s"}, tmp_path)
+    assert config.forget_owner(tmp_path, owner=owner)
+    assert config.load_json(config.PAIRING_FILE, tmp_path) is None
+    config.save_pairing({"access_token": "c", "refresh_token": "t"}, tmp_path)   # paired again
+    assert not config.forget_owner(tmp_path, owner=owner)
+    assert config.load_json(config.PAIRING_FILE, tmp_path)
+
+
 def test_pairing_waits_for_an_unpair_under_way(tmp_path):
     _owned(tmp_path)
     # The lock orders them across processes: a save can't land inside the sweep, where it would be taken with it.

@@ -51,7 +51,7 @@ from urllib.parse import quote
 from musegadget import device_guide, tls
 from musegadget.muse_api import MAX_REDIRECTS, same_origin, user_agent
 from musegadget.noise import Header, NoiseTransport, NoiseXXInitiator
-from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, StreamingRequest
+from musegadget.streaming import MAX_BUFFER_BYTES, MAX_BUFFER_CHUNKS, MAX_SEND_BYTES, StreamingRequest
 
 log = logging.getLogger(__name__)
 
@@ -259,6 +259,7 @@ class LinkSession:
         self.registered = asyncio.Event()
         self.chat_subscribed = asyncio.Event()
         self._registration_changed = asyncio.Event()
+        self._reregisters: dict[str, asyncio.Future] = {}   # reregister()'s waits, by request id
         self._registration_error: Exception | None = None
         self._closed = False
         self._used = False
@@ -324,8 +325,8 @@ class LinkSession:
     async def wait_transport_ready(self, timeout: float = HANDSHAKE_TIMEOUT_S) -> None:
         """Wait for the authenticated upgrade, Noise handshake and receive loop.
 
-        With register_device=False no control stream or link.register is sent;
-        this preserves another connection's registration for the same device.
+        With register_device=False the session itself opens no control stream and
+        sends no link.register (a voice call registers through ``call_register``).
         """
         await asyncio.wait_for(self._transport_ready.wait(), timeout)
         if self._closed or not hasattr(self, "_transport"):
@@ -340,6 +341,40 @@ class LinkSession:
             raise self._registration_error
         if self._closed or self.registered_at is None:
             raise ConnectionError("session ended before registration")
+
+    @property
+    def device(self) -> DeviceDescription:
+        """What this session registers (or, with register_device=False, names for attribution)."""
+        return self._device
+
+    async def reregister(self, timeout: float, *, check: Callable[[], bool] | None = None) -> bool:
+        """Send link.register again on the control stream and wait up to ``timeout`` s for Muse's answer.
+
+        Muse keeps the newest registration of a device, so this takes the device back from a connection that
+        registered after this one (a voice call's, see ``call_register``). True once Muse accepts it; False when the
+        session isn't registered, ``check`` (asked under the send lock right before it goes) says it mustn't go, or
+        the answer doesn't come in time. A refusal ends the session, as any refused registration does.
+        """
+        if not self._register_device or not self._running or self.registered_at is None:
+            return False
+        request_id = str(uuid.uuid4())
+        answer = asyncio.get_running_loop().create_future()
+        self._reregisters[request_id] = answer
+        try:
+            message = encode_message(self._device.register_message(request_id))
+
+            def still_wanted():
+                if check is not None and not check():
+                    raise _NotWanted
+            await self._send_complete(lambda: self._transport.encrypt_body_chunk(
+                self._stream_id, message, service=CONTROL_SERVICE), check=still_wanted)
+            self._register_id = request_id
+            log.info("sent link.register again as %s", self._device.node_id)
+            return await asyncio.wait_for(asyncio.shield(answer), timeout)
+        except Exception:   # unanswered in time, or the send failed (which ends the session)
+            return False
+        finally:
+            self._reregisters.pop(request_id, None)
 
     # -- Connection setup -----------------------------------------------------
 
@@ -732,17 +767,20 @@ class LinkSession:
 
     async def stream_request(self, method: str, path: str, *, headers=None,
                              max_buffer_bytes: int = MAX_BUFFER_BYTES,
-                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS) -> StreamingRequest:
+                             max_buffer_chunks: int = MAX_BUFFER_CHUNKS,
+                             service: str = "daemon", max_send_bytes: int = MAX_SEND_BYTES,
+                             read_through_reset: bool = False) -> StreamingRequest:
         if max_buffer_bytes < 1 or max_buffer_chunks < 1:
             raise ValueError("stream limits must be positive")
         stream = None
 
         def encrypt():
             nonlocal stream
-            encrypted = self._transport.start_stream_request(method, path, headers=headers)
+            encrypted = self._transport.start_stream_request(method, path, service=service, headers=headers)
             stream = StreamingRequest(self, encrypted.stream_id,
                                       max_buffer_bytes=max_buffer_bytes,
-                                      max_buffer_chunks=max_buffer_chunks)
+                                      max_buffer_chunks=max_buffer_chunks, service=service,
+                                      max_send_bytes=max_send_bytes, read_through_reset=read_through_reset)
             self._requests[encrypted.stream_id] = stream
             return encrypted
 
@@ -763,10 +801,10 @@ class LinkSession:
             self._stream_id, encode_message(message), service=CONTROL_SERVICE,
         ))
 
-    async def _send_complete(self, encrypt):
+    async def _send_complete(self, encrypt, *, check=None):
         # Chat/TTS cancellation finishes the current batch, then resets only its
         # stream. Duplex voice sends instead fail the connection if interrupted.
-        sender = asyncio.ensure_future(self._send_encrypted(encrypt))
+        sender = asyncio.ensure_future(self._send_encrypted(encrypt, check=check))
         self._tasks.add(sender)
         sender.add_done_callback(self._tasks.discard)
         cancelled = False
@@ -876,15 +914,22 @@ class LinkSession:
                 return Outcome.CLOSED
 
     def _handle(self, message: dict) -> Outcome | None:
-        if message.get("id") == self._register_id and message.get("method") is None:
-            if message.get("error") or message.get("ok") is False:
+        request_id = message.get("id")
+        if (message.get("method") is None and isinstance(request_id, str)
+                and (request_id == self._register_id or request_id in self._reregisters)):
+            refused = bool(message.get("error") or message.get("ok") is False)
+            answer = self._reregisters.pop(request_id, None)
+            if answer is not None and not answer.done():
+                answer.set_result(not refused)
+            if refused:
                 self._registration_error = ConnectionError("link registration rejected")
                 self._registration_changed.set()
                 log.error("link.register rejected")
                 return Outcome.FORBIDDEN
             else:
                 first = self.registered_at is None
-                self.registered_at = time.monotonic()
+                if first:   # when the session first registered: Service judges its health from it
+                    self.registered_at = time.monotonic()
                 self.registered.set()
                 log.info("registered with the Muse")
                 if first:
@@ -904,67 +949,77 @@ class LinkSession:
         return None
 
     async def _invoke(self, message: dict) -> None:
-        invoke_id = message.get("id")
-        command = message.get("command") or ""
-        params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        timeout_ms = message.get("timeout_ms") or None
-        if not invoke_id:
-            return
-        if not isinstance(command, str):
-            await self.send({"method": "link.result", "id": invoke_id,
-                             "ok": False, "error": "command must be a string"})
-            return
-        shown = printable(command)
-        log.info("invoke %s", shown)
-        if command == device_guide.COMMAND and self._device.guide is not None:
-            result = {"ok": True, "payload": device_guide.payload(self._device.guide)}
-            log.info("%s %s in 0 ms", shown, describe_result(result))
-            await self.send({"method": "link.result", "id": invoke_id, **result})
-            return
-        await self._invokes.acquire()
-        started = time.monotonic()
-        guard = self._owner_guard
+        reply = await answer_invoke(message, run_command=self._run_command, guide=self._device.guide,
+                                    slots=self._invokes, guard=self._owner_guard)
+        if reply is not None:
+            await self.send(reply)
 
-        def run_owned():
-            # When it starts, not when it was queued (a busy pool holds it): never for a pairing that's gone.
-            if guard is not None and not guard():
-                return _NOT_RUN
-            return self._run_command(command, params, timeout_ms)
-        try:
-            worker = asyncio.get_running_loop().run_in_executor(None, run_owned)
-        except BaseException:
-            self._invokes.release()
-            raise
 
-        def finished(future: asyncio.Future) -> None:
-            self._invokes.release()
-            # Observe failures even when the disconnected session no longer waits.
-            if not future.cancelled():
-                future.exception()
+async def answer_invoke(message: dict, *, run_command: Callable[[str, dict, int | None], dict],
+                        guide: str | None, slots: asyncio.Semaphore,
+                        guard: Callable[[], bool] | None = None) -> dict | None:
+    """Run one ``link.invoke`` and return the ``link.result`` that answers it.
 
-        worker.add_done_callback(finished)
-        try:
-            # Cancelling this session cannot stop a running command thread. Keep its
-            # slot until it really finishes, including across service reconnects.
-            result = await asyncio.shield(worker)
-            if result is _NOT_RUN:
-                log.info("%s not run: this session's pairing is gone", shown)
-                return
-            summary = describe_result(result)
-            # Validate JSON before leaving the callback boundary. Sending
-            # remains outside so a broken transport is never retried as a
-            # command error.
-            encode_message({"method": "link.result", "id": invoke_id, **result})
-        except Exception as exc:
-            # Callback failures belong to this invocation. Log only the
-            # exception type: its text can contain parameters or credentials.
-            # Cancellation and other BaseExceptions still propagate, and
-            # transport failures remain outside this boundary.
-            result = {"ok": False, "error": "command failed"}
-            summary = f"failed ({printable(type(exc).__name__)})"
-        log.info("%s %s in %d ms", shown, summary,
-                 (time.monotonic() - started) * 1000)
-        await self.send({"method": "link.result", "id": invoke_id, **result})
+    None when there is nothing to answer: no id, or the command didn't run because ``guard`` said its pairing was
+    gone when it would have started. ``run_command`` runs in a worker thread while it holds one of ``slots``;
+    ``guide`` answers ``device.guide``.
+    """
+    invoke_id = message.get("id")
+    command = message.get("command") or ""
+    params = message.get("params") if isinstance(message.get("params"), dict) else {}
+    timeout_ms = message.get("timeout_ms") or None
+    if not invoke_id:
+        return None
+    if not isinstance(command, str):
+        return {"method": "link.result", "id": invoke_id, "ok": False, "error": "command must be a string"}
+    shown = printable(command)
+    log.info("invoke %s", shown)
+    if command == device_guide.COMMAND and guide is not None:
+        result = {"ok": True, "payload": device_guide.payload(guide)}
+        log.info("%s %s in 0 ms", shown, describe_result(result))
+        return {"method": "link.result", "id": invoke_id, **result}
+    await slots.acquire()
+    started = time.monotonic()
+
+    def run_owned():
+        # When it starts, not when it was queued (a busy pool holds it): never for a pairing that's gone.
+        if guard is not None and not guard():
+            return _NOT_RUN
+        return run_command(command, params, timeout_ms)
+    try:
+        worker = asyncio.get_running_loop().run_in_executor(None, run_owned)
+    except BaseException:
+        slots.release()
+        raise
+
+    def finished(future: asyncio.Future) -> None:
+        slots.release()
+        # Observe failures even when the disconnected session no longer waits.
+        if not future.cancelled():
+            future.exception()
+
+    worker.add_done_callback(finished)
+    try:
+        # Cancelling this session cannot stop a running command thread. Keep its
+        # slot until it really finishes, including across service reconnects.
+        result = await asyncio.shield(worker)
+        if result is _NOT_RUN:
+            log.info("%s not run: this session's pairing is gone", shown)
+            return None
+        summary = describe_result(result)
+        # Validate JSON before leaving the callback boundary. Sending
+        # remains outside so a broken transport is never retried as a
+        # command error.
+        encode_message({"method": "link.result", "id": invoke_id, **result})
+    except Exception as exc:
+        # Callback failures belong to this invocation. Log only the
+        # exception type: its text can contain parameters or credentials.
+        # Cancellation and other BaseExceptions still propagate, and
+        # transport failures remain outside this boundary.
+        result = {"ok": False, "error": "command failed"}
+        summary = f"failed ({printable(type(exc).__name__)})"
+    log.info("%s %s in %d ms", shown, summary, (time.monotonic() - started) * 1000)
+    return {"method": "link.result", "id": invoke_id, **result}
 
 
 def printable(text: str) -> str:
@@ -1206,6 +1261,10 @@ def _owned_connection(owned: Callable[[], bool]):
             return await super().handshake(*args, **kwargs)
 
     return OwnedConnection
+
+
+class _NotWanted(Exception):
+    """A send its caller no longer wants, refused under the send lock before anything was encrypted."""
 
 
 class _UpgradeRejected(Exception):

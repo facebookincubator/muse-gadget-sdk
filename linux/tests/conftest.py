@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from musegadget import tls
+from musegadget import config, tls
 
 
 @pytest.fixture(autouse=True)
@@ -34,3 +34,9 @@ def _no_proxy_from_the_environment(monkeypatch):
     for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
                  "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_service_of_the_machine(tmp_path, monkeypatch):
+    # A voice call asks the local service for the device's commands: never the one this machine may run.
+    monkeypatch.setenv(config.SOCKET_ENV, str(tmp_path / "no-service.sock"))

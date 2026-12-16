@@ -42,6 +42,7 @@ pairing and control protocols, so the same app pairs either.
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
 | `streaming.py` | Bounded duplex request bodies, response chunks and NDJSON parsing |
 | `voice_call.py`, `voice_audio.py`, `voice_gate.py` | MCU realtime voice lifecycle, WAV input/output and optional live audio, reply-audio fencing after an interruption |
+| `call_register.py` | Registers the device on a voice call's own connection with the service's commands, and hands it back |
 | `video_call.py`, `voice_video.py`, `rtc/` | Video calls: JOIN over Noise, SRTP media (ICE-lite over UDP/TCP, Opus, H.264), H.264 outputs |
 | `wakeword.py`, `wakeword_input.py`, `wakeword_check.py` | Optional Hey Muse detector (the native library from `wakeword/`), wake-word admission in front of a voice call, local check |
 | `service.py` | `musegadget run`: reconnect loop, token rotation, local socket |
@@ -180,7 +181,8 @@ made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. 
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
-until the service has read it.
+until the service has read it. `{"op": "call"}` is `voice-call`'s channel
+(see "Realtime voice"), refused to any other account than the service's.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -315,8 +317,34 @@ never has a command's parameters, output or error message.
   which goes straight to its endpoint, asks the session (`LinkSession.owned()`)
   before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
-  the control stream or `link.register`, preserving the normal run service's live
-  transport. Reuse the persistent identity for attribution only.
+  registering the device itself.
+- Muse takes the device registered on a call's own connection as the calling
+  device: it lists that device's commands once, when it admits the call, and
+  sends them there. It keeps only the newest registration of a device, tells
+  the connection it took the device from nothing, and drops the device with
+  the stream or connection that holds it. So before admission a voice or video
+  call registers on its own connection (`call_register.register()`): it asks
+  the running service over the local socket (`{"op": "call"}`, only for the
+  service's own account, and only when the service is connected to the call's
+  VM for the same pairing and node) for its exact `link.register`, opens
+  `/api/gadget/control`, sends it and waits at most 1.5 s in all, then places
+  the call whatever the answer (refused or unanswered: logged). The service
+  runs the commands that come there (its account, drop-ins, `Service` subclass
+  and command slots); the call answers on its stream once the service has
+  handed the answer over. An answer none of which went there goes on the
+  service's session; one handed over goes nowhere else. At the end, before the
+  connection closes, the service registers again (`LinkSession.reregister()`,
+  asked 3 times 1 s apart while unanswered), then the call closes its stream
+  0.5 s later. A stream or connection that ends first has the service register
+  again at once, and so does a call whose channel closes without handing back
+  (killed); only the call that registered last (and wasn't refused) does
+  either. `link.unpaired` on the call's stream ends the call at once (nothing
+  more goes) and forgets the pairing as the service would; the service runs
+  and answers nothing more for that pairing, even while it can't be removed
+  from disk. Without a service connected for the pairing nothing could run the
+  commands: the call registers nothing and has nothing to hand back. Tests
+  point `MUSEGADGET_SOCKET` away from the machine's own service
+  (`tests/conftest.py`).
 - Each voice invocation admits a fresh call. Omit the realtime `session_id`
   query (it is for an already-admitted call); optional `thread_id` belongs in
   the admission record. Do not imply that this client implements resumption.
@@ -550,7 +578,8 @@ run_command=...)` is one encrypted session with a Muse VM.
   anything is encrypted, and in the worker thread right before a command
   Muse sent starts; when it returns false the send raises `ConnectionError`
   and nothing goes, and the command doesn't run. `Service` and `voice-call`
-  pass `config.pairing_is()` for the pairing they started with, so nothing
+  pass `config.pairing_is()` for the pairing they started with (both also
+  stop once Muse removes the device on a voice call's connection), so nothing
   reaches the Muse of a pairing that was removed or replaced, and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
