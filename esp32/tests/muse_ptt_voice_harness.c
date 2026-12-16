@@ -682,6 +682,13 @@ static int app_left = -1;
 static void stop_tone_at_second_write(void) { if(writes==2) muse_voice_stop_tone(); }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void phone_thinks_at_first_write(void) { if(writes==1) muse_voice_assistant_state(mg_assistant_state_thinking); }
+/* 264: the phone thinks during a tone, as the app asks for the next (one taken just before). */
+static void phone_thinks_at_a_glide(void) {
+    if(writes!=1) return;
+    muse_voice_assistant_state(mg_assistant_state_thinking);
+    assert(!muse_voice_request_tone(660,40,50));   /* refused now */
+    s_tone_next.hz=660; s_tone_next.ms=2000; s_tone=true;   /* the one accepted a moment before */
+}
 #endif
 static bool stop_told;
 static void stop_during_last_write(void) { muse_voice_stop_sound(); stop_told = app_dones==1 && !app_played; }
@@ -707,7 +714,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -783,6 +790,18 @@ int main(int argc,char **argv) {
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
             assert(!claims_over_client && app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
+#else
+            assert(0);
+#endif
+        } else if(scenario==264) {
+            /* A phone's turn coming during a tone: the app's next tone isn't taken, so the speaker frees. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_request_tone(440,40,50));
+            on_write=phone_thinks_at_a_glide;
+            play_tone();
+            on_write=NULL;
+            assert(s_tone && writes<=4);   /* the 2 s one would be 100 writes */
+            s_tone=false;
 #else
             assert(0);
 #endif

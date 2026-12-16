@@ -2687,6 +2687,13 @@ static bool muse_first(void)
     return muse_hatch_reply_waiting();
 }
 
+/* What an app's sound gives way to, at its next buffer or before a newer tone: Muse busy or its own work waiting,
+ * a phone's turn coming, a call. */
+static bool app_sound_yields(void)
+{
+    return muse_first() || muse_busy() || phone_turn_coming() || call_pending() || call_on();
+}
+
 /* An app's sound wakes a dark screen as a phone's volume change does, so what
  * plays is in sight (the app's own view), and holds it lit until it ends
  * (muse_voice_reply_holds_panel). */
@@ -2716,7 +2723,7 @@ static void play_tone(void)
     muse_input_event_t next;
     app_playing(true);
     muse_wakeword_set_playback(true);
-    while (s_tone && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
+    while (s_tone && !app_sound_yields() && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
         taskENTER_CRITICAL(&s_tone_lock);
         if (!s_tone) {   /* stopped since */
             taskEXIT_CRITICAL(&s_tone_lock);
@@ -2788,7 +2795,7 @@ static void play_sound(void)
     muse_wakeword_set_playback(true);
     for (;;) {
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
-        bool yield = muse_first() || muse_busy() || phone_turn_coming();
+        bool yield = app_sound_yields();
         size_t n = 0;
         bool ending = false;   /* a buffer's last chunk in buf: it's told once that's written */
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
@@ -2912,8 +2919,7 @@ static void voice_task(void *arg)
             /* An app's sound waits while Muse is busy or its own work waits,
              * and for a client's reply to end: it claims the speaker only
              * while none plays (a claim ends a client's stream). */
-            bool app_sound = app_sound_waiting() && !muse_busy() && !phone_turn_coming() && !muse_first() &&
-                             !client_playing();
+            bool app_sound = app_sound_waiting() && !app_sound_yields() && !client_playing();
 #else
             bool app_sound = false;
 #endif
@@ -3300,7 +3306,7 @@ void muse_voice_request_chirp(void)
 /* Muse has the speaker, or is about to: no app sound now. */
 static bool speaker_taken(void)
 {
-    return muse_busy() || muse_voice_wifi_busy() || call_pending() || call_on() || client_playing() || muse_first();
+    return muse_voice_wifi_busy() || client_playing() || app_sound_yields();
 }
 
 int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
