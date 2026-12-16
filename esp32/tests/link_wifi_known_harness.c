@@ -1215,6 +1215,52 @@ static void test_hidden_unknown(void) {
     CHECK(load() == 3 && s_list.nets[0].hidden && !s_list.nets[0].hidden_unknown, "said hidden: hidden");
 }
 
+// A power cut while the first network is saved again as WPA3, its password
+// unchanged (a WPA2 network a join heard as WPA3 alone: app.c joined_kind()),
+// never leaves it without that password: it stays joinable, as WPA2 or WPA3.
+static void test_power_cut_relabelling_a_network_keeps_its_password(void) {
+    for (int cut = 0; cut < 24; cut++) {
+        fake_reset();
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
+        remember_as("Cafe", "", WIFI_KNOWN_AUTH_OPEN, 0);
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);   // first again, Cafe among the others
+        s_commit_budget = cut;
+        (void)wifi_known_remember("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+        s_commit_budget = -1;   // power back: boot reads what reached the flash
+        CHECK(load() == 2 && !strcmp(s_list.nets[0].ssid, "Home") && !strcmp(s_list.nets[0].password, "home-pass")
+                  && (s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK || s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE),
+              "relabelled as WPA3, cut after %d writes: Home lost its password or kind", cut);
+        CHECK(joinable("Cafe"), "relabelled as WPA3, cut after %d writes: Cafe lost", cut);
+    }
+    fake_reset();
+    remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_PSK, 0);
+    remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+    CHECK(load() == 1 && s_list.nets[0].auth == WIFI_KNOWN_AUTH_SAE && !strcmp(s_list.nets[0].password, "home-pass"),
+          "relabelled as WPA3: not saved as WPA3");
+
+    // A password that can't be read matches nothing: putting back a WPA2
+    // record whose password was never written (a save cut short) over the
+    // WPA3 one keeps the ordered erase, so a cut never leaves the WPA3
+    // password saved as WPA2.
+    for (int cut = 0; cut < 24; cut++) {
+        fake_reset();
+        fake_put("ssid", "Home");
+        fake_put("wifi_auth", "psk:Home");
+        wifi_known_list_t *before = wifi_known_snapshot();
+        CHECK(before && before->count == 1, "a copy of the WPA2 record without its password");
+        remember_as("Home", "home-pass", WIFI_KNOWN_AUTH_SAE, 0);
+        s_unreadable = "password";
+        s_commit_budget = cut;
+        (void)wifi_known_put_back(before);
+        s_commit_budget = -1;
+        s_unreadable = NULL;
+        load();
+        CHECK(!(s_list.count && !strcmp(s_list.nets[0].ssid, "Home") && s_list.nets[0].auth == WIFI_KNOWN_AUTH_PSK
+                && !strcmp(s_list.nets[0].password, "home-pass")),
+              "put back over an unreadable password, cut after %d writes: the WPA3 password saved as WPA2", cut);
+    }
+}
+
 // A power cut while a hidden network becomes first never leaves it saved as
 // not hidden (it would never be asked for by name again): wherever it is, it
 // reads hidden, or as not known.
@@ -1318,6 +1364,7 @@ int main(void) {
     test_keep_only();
     test_hidden_unknown();
     test_power_cut_never_makes_a_hidden_network_visible();
+    test_power_cut_relabelling_a_network_keeps_its_password();
     test_trial_owed_and_joins();
     puts("wifi_known: ok");
     return 0;

@@ -173,8 +173,11 @@ go one at a time, and a failed one shows what the gadget has instead.
   firmware's ranges; never Wi-Fi, pairing or token commands. The SDK token goes
   only through the token step above.
 - The status shows whether the gadget has a Muse credential, never the
-  credential, plus its Wi-Fi network name and IP address. The page draws
-  what the gadget sends as text and keeps none of it.
+  credential, plus its Wi-Fi network name and IP address. A field named for a
+  secret by the rule the log's masking uses (`SECRET_KEY_PATTERN`: a token,
+  secret, password, passphrase or PSK, or a named key such as `device_key`),
+  at any depth, shows only whether it's set. The page draws what the gadget
+  sends as text and keeps none of it.
 - It picks the port and paces writes like the token step, from the selected
   board. Changing the board closes its port. While it holds a port, or is
   still closing one, Connect & install, Send token and Check version are off

@@ -512,6 +512,99 @@ static void test_token_update(void) {
     printf("token update: %d writes, a cut at each (%d before the commit point, %d after)\n", total, olds, news);
 }
 
+// A re-setup's commit marks the owner change before its commit point (app.c commit_setup(): the clips' mark first,
+// the owner change's last); a power cut there leaves the journal open beside them.
+static void resetup_marked(void) {
+    old_setup();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_set_str("mg_q_forget", "1"), "clips' mark");
+    overwrite();
+    CHECK(config_set_str("owner_wipe", "1"), "owner change's mark");
+}
+
+static bool owner_change_marked(void) { return get("owner_wipe") || get("mg_q_forget"); }
+
+// A boot that finds the journal closed takes the marks beside it for a committed owner change and wipes the owner
+// (app.c app_run()). Rolled back, a re-setup never leaves them there: not after a power cut at any write of its
+// rollback at boot, nor after a rollback that couldn't erase one.
+static void test_a_rolled_back_resetup_leaves_no_owner_change(void) {
+    resetup_marked();
+    int before = s_writes;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED, "recovered");
+    int total = s_writes - before;
+    CHECK(!owner_change_marked(), "the marks left beside the old setup");
+    check_old("recovered");
+    for (int cut = 1; cut <= total; cut++) {
+        char when[64];
+        snprintf(when, sizeof(when), "rollback cut at write %d of %d", cut, total);
+        resetup_marked();
+        s_cut_at = s_writes + cut;
+        if (setjmp(s_cut) == 0) {
+            (void)config_reprovision_recover();
+            CHECK(false, "%s: no power cut", when);
+        }
+        s_cut_at = 0;
+        CHECK(config_reprovision_open() || !owner_change_marked(), "%s: journal closed beside a mark", when);
+        (void)config_reprovision_recover();   // the next boot
+        CHECK(!owner_change_marked(), "%s, then a boot: a mark left", when);
+        check_old(when);
+    }
+    static const char *const marks[] = {"owner_wipe", "mg_q_forget"};
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+        resetup_marked();
+        s_fail_erase = marks[i];
+        CHECK(!config_reprovision_rollback(), "%s not erased: reported put back", marks[i]);
+        CHECK(config_reprovision_open() && get(marks[i]), "%s not erased: the journal closed beside it", marks[i]);
+        s_fail_erase = NULL;
+        CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && !owner_change_marked(),
+              "%s not erased, then a boot: not put back whole", marks[i]);
+        check_old(marks[i]);
+        // A read that fails on an absent mark: nothing failed to go, so the old setup is back and the journal closed.
+        resetup_marked();
+        s_fail_get = marks[i];
+        s_fail_get_times = 2;
+        CHECK(config_reprovision_rollback() && !config_reprovision_open(), "%s unreadable: not put back", marks[i]);
+        s_fail_get = NULL;
+        CHECK(!owner_change_marked(), "%s unreadable: a mark left", marks[i]);
+        check_old(marks[i]);
+    }
+    printf("rolled-back re-setup: %d writes, a cut at each, no owner change left\n", total);
+}
+
+// A token update shares the journal: one beside an earlier owner change's owed marks goes through, and leaves them,
+// at once or after a power cut at any of its writes and the next boot's recovery, so that cleanup is still done.
+static void owed_marks(void) {
+    old_setup_with_expiry();
+    put("owner_wipe", "1");
+    put("mg_q_forget", "1");
+}
+
+static void test_a_token_update_leaves_an_owed_owner_change(void) {
+    owed_marks();
+    int before = s_writes;
+    CHECK(config_set_token_pair("new-access", "new-refresh", 1793860000), "beside owed marks: the update failed");
+    int total = s_writes - before;
+    CHECK(get("owner_wipe") && get("mg_q_forget"), "the update erased an owed mark");
+    CHECK(holds_new_pair(), "beside owed marks: the new pair and its expiry");
+    for (int cut = 1; cut <= total; cut++) {
+        char when[64];
+        snprintf(when, sizeof(when), "token update cut at write %d of %d", cut, total);
+        owed_marks();
+        s_cut_at = s_writes + cut;
+        if (setjmp(s_cut) == 0) {
+            (void)config_set_token_pair("new-access", "new-refresh", 1793860000);
+            CHECK(false, "%s: no power cut", when);
+        }
+        s_cut_at = 0;
+        s_fail_get = "rp_token";   // and a read of its tag that fails once: read again
+        s_fail_get_times = 1;
+        (void)config_reprovision_recover();   // the next boot
+        s_fail_get = NULL;
+        CHECK(get("owner_wipe") && get("mg_q_forget"), "%s, then a boot: an owed mark dropped", when);
+    }
+    printf("token update beside owed marks: %d writes, a cut at each, the marks kept\n", total);
+}
+
 int main(void) {
     test_begin_keeps_the_old_setup_aside();
     test_rollback_restores_exactly();
@@ -522,6 +615,8 @@ int main(void) {
     test_resets_erase_the_journal_first();
     test_an_unread_marker_is_never_a_rollback();
     test_token_update();
+    test_a_rolled_back_resetup_leaves_no_owner_change();
+    test_a_token_update_leaves_an_owed_owner_change();
     printf("PASS reprovision journal\n");
     return 0;
 }

@@ -446,8 +446,8 @@ bool epd420_finish_image(bool decoded) {
     return ok;
 }
 
-void led_status_draw_done(void) {
-    epd420_finish_image(true);
+bool led_status_draw_done(void) {
+    return epd420_finish_image(true);
 }
 
 void led_status_show_animation(void) {
