@@ -235,7 +235,7 @@ def _call_ending(on_ending: Optional[Callable[[], None]]) -> None:
     if on_ending is not None:
         try:
             on_ending()
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:   # the end-call and the cleanup still run
             log.warning("could not say the call is ending (%s)", type(exc).__name__)
 
 

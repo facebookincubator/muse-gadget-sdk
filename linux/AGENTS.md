@@ -695,7 +695,7 @@ run_command=...)` is one encrypted session with a Muse VM.
 - `VoiceCall(..., on_ending=callback)` (and `VideoCall`) calls `callback()`
   once, when the call starts to end (a voice call that Muse stops: before the
   last of its reply plays), before its end-call request; an exception it
-  raises is logged.
+  raises, a cancellation included, is logged, and the call still ends.
 - If `barge_in()`'s flush fails, it still sends `response.cancel` for the open
   response, and `run()` raises the failure after cleanup. Once `run()` has
   started shutting down, `barge_in()` raises the failure itself. If `run()` is

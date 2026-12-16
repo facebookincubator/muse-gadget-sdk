@@ -496,6 +496,48 @@ def test_a_video_call_s_start_ends_once_its_pairing_is_gone():
     assert asyncio.run(scenario()) < 1.0
 
 
+def test_an_on_ending_that_raises_cancellation_still_ends_the_call():
+    opus_or_skip()
+
+    def cancelled():
+        raise asyncio.CancelledError
+
+    async def scenario():
+        edge = FakeEdge(udp=True, tcp=False)
+        await edge.start()
+        session = FakeSession(edge)
+        session.request_original = session.request
+
+        async def request(method, path, body=b"", **kwargs):
+            reply = await session.request_original(method, path, body, **kwargs)
+            if path == "/voice/calls/join":
+                edge.server_pwd = None  # the endpoint ignores every check
+            return reply
+
+        session.request = request
+        call = VideoCall(session, device_id="d", video_output=Units(), ready_timeout=0.5, on_ending=cancelled)
+
+        async def frames():
+            yield bytes(1920)
+
+        class Out:
+            def write(self, pcm):
+                pass
+
+            def flush(self):
+                pass
+
+        try:
+            with pytest.raises((ConnectionError, asyncio.TimeoutError)):
+                await call.run(frames(), Out())
+        finally:
+            edge.close()
+        return session, call
+
+    session, call = asyncio.run(scenario())
+    assert session.requests[-1][1] == "/voice/end-call" and call.end_call_acknowledged
+
+
 def test_unacknowledged_end_call_is_an_error():
     async def scenario():
         edge = FakeEdge()
