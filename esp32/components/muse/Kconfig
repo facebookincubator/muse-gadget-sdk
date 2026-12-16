@@ -937,7 +937,7 @@ if MUSE_REALTIME_VOICE
         default n
 
     config MUSE_REALTIME_VOICE_CALL_HOOKS
-        bool "The firmware decides each call's greeting and limits"
+        bool "The firmware decides each call's greeting, limits and hands-free start"
         default n
         help
             Each call asks the firmware's muse_voice_call_greeting(),

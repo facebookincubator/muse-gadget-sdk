@@ -87,7 +87,7 @@ void muse_f2_print_result(void) {}
 struct test_queue { muse_input_event_t items[64]; int n; } queue;
 static int ptt_starts;   /* push-to-talk calls among starts */
 static int scenario, frame, starts, ends, allocations, notes, writes, delivered, tail_reads;
-static int ptt_starts, free_starts, older_frames;   /* calls started push-to-talk / hands-free; audio from before */
+static int free_starts, older_frames;   /* calls started hands-free; audio from before the press */
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
 /* The firmware's muse_voice_call_handsfree() (muse_ptt_handsfree_hook.c): its answer, and how often it was asked. */
 bool harness_handsfree;
@@ -384,7 +384,7 @@ bool muse_voice_call_audio(const int16_t *p,size_t n) {
     if(frame<128) mic_p0[frame]=p[0];
     if (p[0] != 100+frame) ++older_frames;
     if (scenario==84) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
-    else if ((scenario<41 || scenario>43) && scenario!=47)   /* 41-43, 47: the pre-roll's earlier frames */
+    else if ((scenario<41 || scenario>43) && scenario!=47 && scenario!=48)   /* 41-43, 47-48: the pre-roll's earlier frames */
         assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));
     if (muse_voice_ptt_call()) assert(held&&!need_end&&!hold_status);
     if(fail_accept) return false;
@@ -1400,12 +1400,14 @@ int main(int argc,char **argv) {
         return 0;
     }
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-    if (scenario>=46 && scenario<=47) {
+    if (scenario>=46 && scenario<=48) {
         /* The firmware's muse_voice_call_handsfree() at a press that starts a call, as in 41 (a dark panel's
          * talk key held 400 ms, captured while held): 46 it says yes, and the call is hands-free: no holding to
          * talk, the press's release doesn't end it, and none of the pre-roll goes (each frame sent is the one
-         * just read). 47 it says no: push-to-talk, as without it, the pre-roll first. */
-        harness_handsfree = scenario == 46;
+         * just read). 47 it says no: push-to-talk, as without it, the pre-roll first. 48 it would say yes, but the
+         * gadget is locked by the time the press is decided: not asked, push-to-talk as without it. */
+        harness_handsfree = scenario != 47;
+        pass_locked = scenario == 48;
         clock_us = 1000000;
         first_read_us = 200000;
         up_at_us = clock_us + 400000;
@@ -1413,7 +1415,7 @@ int main(int argc,char **argv) {
         terminate_task = true; terminate_after = 80;
         int outcome = setjmp(finish);
         if (!outcome) voice_task(NULL);
-        assert(outcome == 1 && harness_handsfree_asks == 1 && starts == 1);
+        assert(outcome == 1 && harness_handsfree_asks == (scenario != 48) && starts == 1);
         if (scenario == 46) assert(free_starts == 1 && !ptt_starts && !talk_edges && !ends && !older_frames && delivered);
         else assert(ptt_starts == 1 && !free_starts && older_frames);
         return 0;

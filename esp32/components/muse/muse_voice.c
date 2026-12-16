@@ -3124,7 +3124,10 @@ static void voice_task(void *arg)
             pending_down = false;
             if (muse_voice_call_ready()) {
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-                if (muse_voice_call_handsfree()) run_call(false, 0);   /* the firmware's choice for this call */
+                /* The firmware's choice for this call, with the gates of a hands-free call asked for (MUSE_PTT_CALL
+                 * above): a press decided now (one that waited behind a reply) never opens the mic for a whole call
+                 * on a gadget locked since, or during a phone's call; it's push-to-talk then, as without the hook. */
+                if (!call_locked() && !call_on_at(s_press_at_us) && muse_voice_call_handsfree()) run_call(false, 0);
                 else
 #endif
                 run_call(true, wake ? s_pre_fill : 0);
