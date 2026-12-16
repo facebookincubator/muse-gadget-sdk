@@ -107,6 +107,19 @@ def check_turn_dot(binary: Path, tmp: Path) -> None:
         assert lit(shot(f"home_{face}", f"face={face}\n"), *box) == 0, f"home: Muse shows {face}, no dot"
 
 
+def check_options_after_dismiss(binary: Path, tmp: Path) -> None:
+    """A question dismissed by a tap outside its picker doesn't hide the next options= entry: each is a question of
+    its own, as Muse sends them."""
+    first = "face=idle\nspeaker=false\noptions=Pasta|Salad\nadvance=400\ntap=206,20\nadvance=400\n"
+    dismissed = tmp / "options-dismissed.txt"
+    dismissed.write_text(first + "advance=400\n")   # the same time, with no new question
+    again = tmp / "options-again.txt"
+    again.write_text(first + "options=Tea|Coffee\nadvance=400\n")
+    plain, _ = render(binary, dismissed, tmp / "options-dismissed.ppm")
+    asked, _ = render(binary, again, tmp / "options-again.ppm")
+    assert plain != asked, "the next options= entry after a dismissed question drew no picker"
+
+
 def check_wg1200_board(binary: Path, tmp: Path) -> None:
     """MUSE_SIM_BOARD=wg1200 renders the WeatherXM WG1200's 480 x 480 square
     panel: the home is drawn, and the same twice."""
@@ -153,6 +166,7 @@ def main() -> None:
 
         check_turn_dot(binary, tmp_path)
         check_wg1200_board(binary, tmp_path)
+        check_options_after_dismiss(binary, tmp_path)
 
         # Showing shutdown must not lock subsequent preview state selections.
         after_off = tmp_path / "after-off.txt"
