@@ -73,9 +73,9 @@ void muse_voice_call_disconnected(void);
 bool muse_voice_call_save(const char *rec);
 size_t muse_voice_call_load(char *out, size_t cap);
 /* With MUSE_REALTIME_VOICE_CALL_HOOKS, asked at each call's admission: whether Muse greets first, and that call's quiet
- * and length limits in seconds (0: the setting; kept within the settings' ranges, 15-1800 and 60-7200). Weak
- * defaults: MUSE_REALTIME_VOICE_GREETING, _IDLE_S, _MAX_S. They run on this task (its stack in PSRAM: no flash reads
- * or writes) and must answer at once. */
+ * and length limits in seconds (0: the setting; kept within the settings' ranges, 15-1800 and 60-7200). The firmware
+ * defines all three, in any of its files: there are no defaults, so an image without them fails to link. They run on
+ * this task (its stack in PSRAM: no flash reads or writes) and must answer at once. */
 bool muse_voice_call_greeting(void);
 int muse_voice_call_idle_s(void);
 int muse_voice_call_max_s(void);

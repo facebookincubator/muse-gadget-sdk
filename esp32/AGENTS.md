@@ -913,7 +913,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
   With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
   the quiet and length limits below, for each call
-  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`).
+  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`): it defines all
+  three, in any of its files, and an image without them fails to link (no
+  defaults).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the

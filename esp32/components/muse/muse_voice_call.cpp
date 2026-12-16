@@ -551,22 +551,9 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
     return 0;
 }
 
-#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-extern "C" __attribute__((weak)) bool muse_voice_call_greeting(void)
-{
-    return GREETING;
-}
-
-extern "C" __attribute__((weak)) int muse_voice_call_idle_s(void)
-{
-    return CONFIG_MUSE_REALTIME_VOICE_IDLE_S;
-}
-
-extern "C" __attribute__((weak)) int muse_voice_call_max_s(void)
-{
-    return CONFIG_MUSE_REALTIME_VOICE_MAX_S;
-}
-#endif
+/* The per-call hooks (CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS) have no defaults here: the firmware defines all three, in
+ * any of its files (a default would satisfy the link, and hooks in a file nothing else needs would be left out). Off,
+ * every call takes the settings and nothing asks for them. */
 
 /* Keeps the current call's record: its id from the start, its thread once known. */
 static void saved_put(void)

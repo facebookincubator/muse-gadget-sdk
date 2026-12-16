@@ -164,6 +164,7 @@ const char *muse_voice_call_device_id(void)
 
 /* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
  * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
+#ifndef MUSE_VC_CALL_HOOKS_ELSEWHERE   /* (test_muse_voice_call links a firmware's from an archive of their own instead) */
 bool muse_voice_call_greeting(void)
 {
     const char *g = getenv("HARNESS_GREETING");
@@ -181,6 +182,7 @@ int muse_voice_call_max_s(void)
     const char *g = getenv("HARNESS_MAX_S");
     return g ? atoi(g) : 0;
 }
+#endif
 
 /* ---- The session ---- */
 
