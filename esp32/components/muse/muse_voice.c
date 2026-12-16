@@ -1152,6 +1152,7 @@ static void go_idle(const char *caption);
  */
 static bool hatch_reply(bool *delivered, const char *opening, bool note)
 {
+    (void)note;   /* (read only with live calls) */
     muse_wakeword_set_playback(true);   /* never trigger on Muse's own voice */
     atomic_store(&s_reply_waiting, false);
     muse_state_set_progress(0);   /* the recording's progress must not carry into the reply (#334) */
