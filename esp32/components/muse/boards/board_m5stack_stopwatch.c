@@ -1056,7 +1056,7 @@ static bool set_rotation(int quarter_turns)
     if (quarter_turns < 0 || quarter_turns > 3 || !s_panel) {
         return false;
     }
-    turn_job_t job = { .q = quarter_turns };
+    turn_job_t job = { .q = quarter_turns, .err = ESP_FAIL };   /* a job the bands never ran turned nothing */
     muse_lcd_bands_run(apply_rotation, &job);
     if (job.err != ESP_OK) {
         ESP_LOGW(TAG, "screen not turned %d degrees: %s", quarter_turns * 90, esp_err_to_name(job.err));

@@ -189,6 +189,7 @@ TURN_HARNESS = r'''
 typedef int lv_align_t;
 typedef int esp_err_t;
 #define ESP_OK 0
+#define ESP_FAIL -1
 #define LV_ALIGN_CENTER 9
 #define CONFIG_CAPABILITIES_REGISTRY 1
 #define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH 1
@@ -239,7 +240,8 @@ static esp_err_t esp_lcd_panel_set_gap(esp_lcd_panel_handle_t p, int x, int y)
     if (!r) s_gx = x, s_gy = y;
     return r;
 }
-static void muse_lcd_bands_run(void (*fn)(void *), void *arg) { fn(arg); }
+static int s_skip;   /* the bands' wire never went idle: they skip the job */
+static void muse_lcd_bands_run(void (*fn)(void *), void *arg) { if (!s_skip) fn(arg); }
 static void muse_lcd_bands_set_gap(int x, int y) { s_band_gx = x; s_band_gy = y; }
 static void muse_lcd_bands_set_te_phase(int lead, const char *glass) { (void)lead; (void)glass; }
 static void muse_lcd_bands_set_te(int gpio) { (void)gpio; s_te++; }
@@ -258,8 +260,8 @@ static int s_geom;
 @FUNCTIONS@
 int main(int argc, char **argv)
 {
-    (void)argc;
     s_fail = atoi(argv[2]);
+    s_skip = argc > 3 && atoi(argv[3]);
     bool turned = set_rotation(atoi(argv[1]));
     printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %s|%s\n", turned, s_geom, s_board.talk_hint.x, s_board.talk_hint.y,
            s_frames, s_te, s_swap, s_mx, s_my, s_gx, s_gy, s_band_gx, s_band_gy, s_board.talk_button, s_log);
@@ -297,12 +299,13 @@ class SetRotationTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def turn(self, q, *failing):
+    def turn(self, q, *failing, skipped=False):
         mask = sum(1 << n for n in failing)
-        out = subprocess.run([str(self.exe), str(q), str(mask)], capture_output=True, text=True, check=True).stdout
+        out = subprocess.run([str(self.exe), str(q), str(mask), str(int(skipped))], capture_output=True, text=True,
+                             check=True).stdout
         numbers, log = out.rstrip("\n").split("|", 1)
         turned, *values, name = numbers.split(" ", 13)
-        self.assertEqual(int(turned), not failing)
+        self.assertEqual(int(turned), not failing and not skipped)
         return [int(v) for v in values], name, log
 
     def test_every_write_through_turns_everything(self):
@@ -331,6 +334,13 @@ class SetRotationTest(unittest.TestCase):
             self.assertEqual((swap, (mx, my), (gx, gy)), want, back)
             self.assertEqual(log, "screen not turned 90 degrees: ESP_FAIL; screen not set upright again either, the "
                                   "picture may be partly turned: ESP_FAIL", back)
+
+    def test_a_turn_the_bands_skipped_turns_nothing(self):
+        values, name, log = self.turn(1, skipped=True)   # no panel write ran
+        geom, x, y, frames, te, swap, mx, my, gx, gy, bgx, bgy = values
+        self.assertEqual((geom, x, y, frames, te, name), (0, -144, -110, 0, 1, "yellow top-left"))
+        self.assertEqual((swap, mx, my, gx, gy, bgx, bgy), (-1, -1, -1, -1, -1, -1, -1))
+        self.assertEqual(log, "screen not turned 90 degrees: ESP_FAIL")
 
     def test_upright_times_bands_and_logs_no_turn(self):
         values, name, log = self.turn(0)
