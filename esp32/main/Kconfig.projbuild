@@ -201,9 +201,10 @@ menu "ESP32 Device SDK"
             version that was running, how many abnormal resets happened in a
             row and, for a panic once the firmware is up, the uptime, fault
             address and cause. It carries no logs, network names, addresses or
-            device identifiers. The record lives in retained RAM, where an
-            unsent report waits across restarts (a factory reset drops it);
-            nothing is written to flash. Supported profiles
+            device identifiers. It also adds how each run started (the reset
+            reason and uptime) to every link.register. The record lives in
+            retained RAM, where an unsent report waits across restarts (a
+            factory reset drops it); nothing is written to flash. Supported profiles
             enable this explicitly; the Kconfig fallback remains off for
             custom builds that bypass the supported sdkconfig defaults.
 

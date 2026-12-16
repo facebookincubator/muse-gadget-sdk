@@ -30,6 +30,8 @@ extern "C" {
 #define CONFIG_MUSE_DEVICE_MODEL_ID "test-model"
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Test Model"
 #include "register_family.h"
+#include "reset_reason.h"
+esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_POWERON; }
 using noise_ctrl_session_generation_t = uint32_t;
 struct pending_result {
     noise_ctrl_session_generation_t session_generation;
