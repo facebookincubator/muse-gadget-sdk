@@ -146,6 +146,7 @@ static bool s_early_evicted, s_skipped_big;
 static char s_user_row[80], s_user_row_chat[40], s_note_chat[40];
 static char s_note_id[80], s_parent_id[80]; /* ACK IDs shared under s_rx_lock */
 static muse_chat_rejected_t s_rejected;   /* under s_rx_lock */
+static char s_declined[80];   /* the last reply naming no request taken for another message's: so are its pieces */
 
 /* Voice task only. */
 static struct {
@@ -408,7 +409,11 @@ static bool related(const row_t *row)
     if (!s_note_id[0]) return true;
     if (!row->reply_to[0]) {
         /* After another message's row: maybe its answer. Not rejected: a row naming the note still is ours. */
-        if (row->after[0] && !ours(row->after) && !elsewhere(row->after_chat)) return false;
+        if (!strcmp(row->msg, s_declined)) return false;
+        if (row->after[0] && !ours(row->after) && !elsewhere(row->after_chat)) {
+            strlcpy(s_declined, row->msg, sizeof(s_declined));
+            return false;
+        }
         /* After overflow, parentless events must match a correlated delta. */
         return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
@@ -594,7 +599,7 @@ static void rx_clear(rx_t *rx)
         s_last_seq = s_last_user_seq = s_last_reply_seq = 0;
         s_early_evicted = false;
         s_user_row[0] = s_user_row_chat[0] = s_note_chat[0] = 0;
-        s_note_id[0] = s_parent_id[0] = 0;
+        s_note_id[0] = s_parent_id[0] = s_declined[0] = 0;
         memset(&s_rejected, 0, sizeof(s_rejected));
         memset(&s_delta, 0, sizeof(s_delta));
         memset(s_queued, 0, sizeof(s_queued));

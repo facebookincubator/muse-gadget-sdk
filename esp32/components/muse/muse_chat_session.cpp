@@ -331,6 +331,7 @@ struct turn_t {
     char partial[512];
     char user_ids[2][80];
     muse_chat_rejected_t rejected;
+    char declined[80];   /* the last reply naming no request taken for another message's: so are its pieces */
     msg_t msgs[MAX_MSGS];
     int nmsgs;
     bool agent_busy;
@@ -2004,7 +2005,11 @@ static int bind_msg(const char *id, cJSON *payload)
     if (parentless && s_turn.rejected.overflow) {
         return -1;
     }
+    if (parentless && !strcmp(id, s_turn.declined)) {
+        return -1;
+    }
     if (parentless && foreign_row(s_turn.user_row, s_turn.user_row_chat)) {
+        strlcpy(s_turn.declined, id, sizeof(s_turn.declined));
         return -1;   /* not rejected: a later event naming our message still makes it ours */
     }
     if (s_turn.nmsgs == MAX_MSGS) {
@@ -2052,7 +2057,7 @@ static void take_ack(cJSON *obj)
         if (!foreign_msg(m) || m.len || m.done || m.tts != TTS_NONE) {
             break;
         }
-        muse_chat_reject(&s_turn.rejected, m.id);
+        strlcpy(s_turn.declined, m.id, sizeof(s_turn.declined));   /* declined, so a row naming ours still binds */
         s_turn.nmsgs--;
     }
 }

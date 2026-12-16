@@ -882,6 +882,28 @@ static void self_named_pieces_after_another_clients_row() {
     numbered("message.assistant", "r", "note", 980, "content", "Noon");
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
+/* A reply that started before the ack after another client's row goes at the ack, but its finished row naming
+ * our message after the ack still makes it ours. */
+static void a_start_dropped_at_the_ack_named_ours_after_it() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* A reply declined after another client's row stays declined when our row comes next. */
+static void a_declined_reply_stays_declined_after_our_row() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.user", "note", "", 982, "content", "What time is it?");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
 /* Our reply started before the ack after another client's row, and its finished row named our message: kept. */
 static void a_start_named_ours_before_the_ack() {
     unacked();
@@ -1840,6 +1862,8 @@ int main(int argc, char **argv) {
     case 105: a_side_chats_newer_row_leaves_ours(); break;
     case 106: self_named_pieces_after_another_clients_row(); break;
     case 107: a_start_named_ours_before_the_ack(); break;
+    case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
+    case 109: a_declined_reply_stays_declined_after_our_row(); break;
     case 103: a_side_chats_row_leaves_our_reply(); break;
     case 31: {
         muse_options_clear();
@@ -2147,6 +2171,12 @@ int main(int argc, char **argv) {
 
     def test_a_start_named_ours_before_the_ack_is_kept(self):
         self.run_case(107)
+
+    def test_a_start_dropped_at_the_ack_named_ours_after_it_is_the_reply(self):
+        self.run_case(108)
+
+    def test_a_declined_reply_stays_declined_after_our_row(self):
+        self.run_case(109)
 
     def test_a_side_chats_user_row_leaves_our_reply(self):
         self.run_case(103)

@@ -433,6 +433,16 @@ static void a_declined_reply_named_ours_later(void) {
     numbered(980,"message.assistant","r","note","Noon");
     assert_replied("Noon");
 }
+/* A reply declined after another client's row stays declined when our row comes next. */
+static void a_declined_reply_stays_declined_after_our_row(void) {
+    begin(); release(); note_ack();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","r","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(6,"delta.text_append","r","","Phone answer");
+    numbered(7,"delta.message_done","r","","");
+    pump(); assert(!s_turn.replied && !s_pending_count);
+}
 /* A side chat's row, numbered on past ours, doesn't hide our next row. */
 static void a_side_chats_newer_row_leaves_ours(void) {
     begin(); release();
@@ -673,6 +683,7 @@ int main(int argc,char **argv) {
     case 31: a_declined_reply_named_ours_later(); break;
     case 32: a_side_chats_row_leaves_our_reply(); break;
     case 33: a_side_chats_newer_row_leaves_ours(); break;
+    case 34: a_declined_reply_stays_declined_after_our_row(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -802,3 +813,6 @@ int main(int argc,char **argv) {
 
     def test_a_side_chats_newer_row_leaves_ours(self):
         self.run_case(33)
+
+    def test_a_declined_reply_stays_declined_after_our_row(self):
+        self.run_case(34)
