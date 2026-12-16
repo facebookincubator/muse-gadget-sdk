@@ -2408,7 +2408,15 @@ static esp_err_t rec_write(const uint8_t *blob, size_t len, bool *tried)
     s_written_len = len;
     return s_write_fails == 3 ? ESP_ERR_NVS_REMOVE_FAILED : ESP_OK;
 }
-static bool rec_absent(void) { return !s_written; }
+static int s_absent_errs;   /* presence checks that fail (an NVS error: not "absent") */
+static bool rec_absent(void)
+{
+    if (s_absent_errs > 0) {
+        s_absent_errs--;
+        return false;
+    }
+    return !s_written;
+}
 static void rec_erase(const char *why) { (void)why; }
 static void name_save(const char *name) { (void)name; }
 
@@ -2587,7 +2595,7 @@ int main(int argc, char **argv)
         face_head_header(&probe, "Content-Length", 14, len, strlen(len));
         face_head_header(&probe, "ETag", 4, "\"r5b\"", 5);
         err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
-        CHECK(err && strstr(err, "read again") && s_showing && s_revokes == revokes + 2);
+        CHECK(err && strstr(err, "read again") && s_showing && s_unread && !s_have && s_revokes == revokes + 2);
         s_oom_after = -1;
         s_write_fails = 2;   /* a newer copy; the record read back (or left unread) counts as one stored before */
         s_etag = "\"r6\"";
@@ -2599,6 +2607,32 @@ int main(int argc, char **argv)
         err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
         CHECK(err && strstr(err, "was lost") && !s_written && !s_have && !s_unread && !s_rec.jpeg_len && !s_rec.etag[0]);
         CHECK(s_applies == applies + 1 && !s_showing && s_revokes == revokes + 3);
+        /* Stored and shown again, then an in-place write that erased it fails and the presence check after it fails
+         * too: not known, so the pictures stay; the readback that finds it gone (with the matte, at its time) takes
+         * them down with it. */
+        s_write_fails = 0;
+        s_etag = "\"r7\"";
+        face_head_reset(&probe);
+        probe.status = 200;
+        face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+        face_head_header(&probe, "ETag", 4, "\"r7\"", 4);
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+        CHECK(!err && s_have && s_showing && s_written);
+        s_write_fails = 2;
+        s_absent_errs = 1;
+        s_etag = "\"r8\"";
+        face_head_reset(&probe);
+        probe.status = 200;
+        face_head_header(&probe, "Content-Length", 14, len, strlen(len));
+        face_head_header(&probe, "ETag", 4, "\"r8\"", 4);
+        err = fetch_store(&probe, "/api/gadget/identity/avatar?v=dark&size=512&format=jpeg", true, &got_len, &w, &h);
+        CHECK(err && strstr(err, "read again") && !s_written && !s_have && !s_absent_errs);
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+        CHECK(s_unread && s_showing);
+        s_redraw_waits = false;   /* its time comes */
+        CHECK(!face_record_unread());
+#endif
+        CHECK(!s_unread && !s_have && !s_showing);
         s_write_fails = 0;
     }
     printf("a failed store keeps, reads again or loses the old record ok\n");
@@ -4354,6 +4388,20 @@ int main(int argc, char **argv)
         CHECK(!pthread_join(t, NULL));
         CHECK(s_pick_done && s_pick == FACE_PICK_PIXEL && !s_stale && !s_home && !s_call && !s_plain);
         CHECK(!s_show_lock->held && !s_show_lock->waiting && s_made == 1);
+    } else if (!strcmp(argv[1], "keep")) {
+        /* A hand-off with no picture while a record is stored (one not drawn for memory) leaves both pictures
+         * shown, never the calling screen's cleared alone; with none stored, both go. */
+        CHECK(show_lock());
+        s_plain = calloc(16, sizeof(uint16_t));
+        uint16_t *px = calloc(16, sizeof(uint16_t));
+        CHECK(s_plain && px);
+        face_apply(px);
+        CHECK(s_home && s_call && !s_plain);
+        face_apply(NULL);
+        CHECK(s_home && s_call);
+        s_have = false;
+        face_apply(NULL);
+        CHECK(!s_home && !s_call && !s_show_lock->held);
     } else if (!strcmp(argv[1], "early")) {
         /* A Pick before the face starts makes the lock, takes and gives it back; another task's first use published
          * during that making wins and the spare is freed, never taken; mg_face_start then uses the same lock, and the
@@ -4413,8 +4461,9 @@ class FaceShowLockTest(unittest.TestCase):
                 "static void face_plain_apply(", "static void face_hand_over(", "static void face_apply(",
                 "static bool face_pick_set(", "void mg_face_pick(", "void mg_face_start(", "void mg_face_size_set(",
                 "bool mg_face_console(")
+        sigs = ("static void face_plain_drop(",) + sigs
         if matte:   # face_hand_over's own, with the option
-            sigs = ("static void face_redraw(", "static void face_plain_drop(") + sigs
+            sigs = ("static void face_redraw(",) + sigs
         face = "static SemaphoreHandle_t s_show_lock;\n" + "\n".join(function(src, sig) for sig in sigs)
         with tempfile.TemporaryDirectory(prefix="face-") as d:
             h = Path(d) / "h.c"
@@ -4429,6 +4478,11 @@ class FaceShowLockTest(unittest.TestCase):
         for matte in (False, True):   # without and with CONFIG_MUSE_AVATAR_WHITE_MATTE
             with self.subTest(matte=matte):
                 self.run_case("race", matte)
+
+    def test_a_hand_off_without_a_picture_keeps_both_while_a_record_is_stored(self) -> None:
+        for matte in (False, True):   # without and with CONFIG_MUSE_AVATAR_WHITE_MATTE
+            with self.subTest(matte=matte):
+                self.run_case("keep", matte)
 
     def test_a_pick_before_start_and_a_failed_start_own_their_locks(self) -> None:
         for case in ("early", "unwind"):

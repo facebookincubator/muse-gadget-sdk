@@ -929,6 +929,10 @@ static void face_hand_over(uint16_t *rendered)
     taskENTER_CRITICAL(&s_mux);
     bool show = face_avatar_shown(s_pick, s_have);
     taskEXIT_CRITICAL(&s_mux);
+    if (show && !rendered) {
+        face_plain_drop();
+        return;   /* not drawn: both pictures shown stay (never the calling screen's cleared alone) */
+    }
 #endif
     face_plain_apply(show && rendered);
     if (show && rendered) {
@@ -971,9 +975,10 @@ static bool face_forgot(void)
  * under pub_lock as a store's commit: its header and validator (else a probe
  * matching them would say "unchanged" and the file would never be read again),
  * its pixel key, both pictures and any redraw's wait; not known yet (again),
- * both pictures stay shown until its readback draws, and one that can't draw
- * for memory leaves them. A Forget since this pass began clears all of it
- * itself. Stores run on this worker, so none came since the record was read. */
+ * both pictures stay shown until its readback draws them or finds it gone, and
+ * one that can't draw for memory leaves them. A Forget since this pass began
+ * clears all of it itself. Stores run on this worker, so none came since the
+ * record was read. */
 static void face_stored_gone(const char *damaged, bool again)
 {
     pub_take();
@@ -1119,8 +1124,12 @@ static void face_boot_load(void)
         face_redraw(!absent);   /* stored, not read now: read again at its time (face_work_once) */
 #endif
         taskENTER_CRITICAL(&s_mux);
+        bool was_unread = s_unread;
         s_unread = !absent;   /* stored but not read now (the flash read or its buffer): read again later */
         taskEXIT_CRITICAL(&s_mux);
+        if (absent && was_unread) {
+            face_apply(NULL);   /* not known since a failed store (its pictures kept), now gone: they go */
+        }
         if (absent) {
             ESP_LOGI(TAG, "no stored picture; face %s", s_pick == FACE_PICK_AVATAR ? "avatar" : "pixel");
         } else {
@@ -1148,6 +1157,9 @@ static void face_boot_load(void)
     }
 #endif
     taskENTER_CRITICAL(&s_mux);
+#if !CONFIG_MUSE_AVATAR_WHITE_MATTE
+    bool was_unread = s_unread;   /* a read again (a failed store's, or the boot's that failed) */
+#endif
     s_unread = false;
     taskEXIT_CRITICAL(&s_mux);
     const char *why = NULL;
@@ -1181,6 +1193,18 @@ static void face_boot_load(void)
 #endif
         return;
     }
+#if !CONFIG_MUSE_AVATAR_WHITE_MATTE
+    if (!px && was_unread) {
+        /* A read again not drawn for memory: left unread, read again at the next look (what's shown stays), so a
+         * record a failed store left isn't taken as drawn and its ETag never reads "up to date" before it is. */
+        taskENTER_CRITICAL(&s_mux);
+        s_unread = true;
+        taskEXIT_CRITICAL(&s_mux);
+        face_plain_drop();
+        ESP_LOGW(TAG, "stored picture not drawn for memory: read again at the next look");
+        return;
+    }
+#endif
     /* The commit, under pub_lock as a store's: a Forget during the read wins wholly (nothing of the record shows
      * or is published; its pass clears the rest), one after it erases what this shows. */
     pub_take();
