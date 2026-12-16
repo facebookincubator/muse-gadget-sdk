@@ -9,6 +9,12 @@
  * limitations under the License.
  */
 #include <assert.h>
+#ifdef TEST_S3_18_RING
+/* The host defaults to the BLE home, which has no progress ring. */
+#include "muse_home_ui.h"
+#undef MUSE_HOME_UI
+#define MUSE_HOME_UI 0
+#endif
 #include "sim_board.h"
 #include "sim_platform.h"
 #include "sim_services.h"
@@ -39,6 +45,55 @@ const muse_avatar_image_t *muse_avatar_acquire(void) {
 }
 void muse_avatar_release(const muse_avatar_image_t *image) { if(image) { assert((image == &personal || image == &moving) && refs); refs--; } }
 
+#ifdef TEST_S3_18_RING
+static const uint8_t *matte;
+const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *im) {
+    (void)im;
+    return matte;
+}
+
+static void check_ring(void) {
+    /* A hand in the upper-right corner covers the arc. A black detail
+     * between the two coloured pixels must also remain opaque. */
+    pixels[0]=0x0821; pixels[1]=0xfd00; pixels[2]=0; pixels[3]=0xfd00;
+    muse_avatar_select(MUSE_AVATAR_PERSONAL);
+    frame_tick(NULL);
+    assert(s_ring && lv_obj_get_index(s_ring)<lv_obj_get_index(s_canvas));
+    lv_arc_set_value(s_ring,RING_RANGE);
+    lv_draw_buf_t *shot=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+    assert(shot && shot->header.w==368 && shot->header.h==448);
+    /* Mirrored points on the same arc, one bare and one behind the hand. */
+    uint16_t *row=(uint16_t *)(shot->data+108*shot->header.stride);
+    uint16_t bare=row[50],hand=row[317];
+    lv_draw_buf_destroy(shot);
+    lv_obj_set_hidden(s_ring,true);
+    shot=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+    assert(shot);
+    row=(uint16_t *)(shot->data+108*shot->header.stride);
+    assert(bare!=row[50] && hand && hand==row[317]);
+    lv_obj_set_hidden(s_ring,false);
+    lv_draw_buf_destroy(shot);
+    lv_image_decoder_dsc_t decoder={.header=s_muse_src.header};
+    assert(muse_dec_open(NULL,&decoder)==LV_RESULT_OK);
+    /* A dirty tile starts and ends inside a black part of the source. */
+    lv_area_t full={32,30,208,30},area={.y1=LV_COORD_MIN};
+    assert(muse_dec_get_area(NULL,&decoder,&full,&area)==LV_RESULT_OK);
+    const lv_draw_buf_t *buf=decoder.decoded;
+    const uint8_t *mask=buf->data+buf->header.stride*buf->header.h;
+    assert(!mask[0] && mask[176]==LV_OPA_COVER);
+    muse_dec_close(NULL,&decoder);
+    assert(!refs);
+    pixels[0]=0xffff;pixels[12]=pixels[15]=0xffff;
+    frame_tick(NULL);
+    assert(lv_obj_get_index(s_ring)>lv_obj_get_index(s_canvas));
+    static const uint8_t alpha[16]={0,255,255,255};
+    matte=alpha;motion_missing=true;frame_tick(NULL);
+    assert(lv_obj_get_index(s_ring)<lv_obj_get_index(s_canvas));
+    muse_avatar_select(MUSE_AVATAR_BUILTIN);frame_tick(NULL);
+    assert(lv_obj_get_index(s_ring)>lv_obj_get_index(s_canvas) && !refs);
+}
+#endif
+
 static lv_point_t finger;
 static bool down;
 static void read_touch(lv_indev_t *indev, lv_indev_data_t *data) {
@@ -50,10 +105,22 @@ static void touch(int x,int y,bool pressed) {
 }
 int main(void) {
     sim_time_reset(); sim_services_reset(); lv_init(); muse_state_init();
-    muse_board=sim_board_get(); assert(muse_ui_start()==ESP_OK);
+#ifdef TEST_S3_18_RING
+    muse_board_t board=*sim_board_get();
+    board.width=368;board.height=448;board.round=false;board.diagonal_in=1.8f;
+    muse_board=&board;
+#else
+    muse_board=sim_board_get();
+#endif
+    assert(muse_ui_start()==ESP_OK);
     muse_state_set_asleep(false); muse_state_set_mode(MUSE_MODE_IDLE);
     lv_indev_set_read_cb(s_indev,read_touch);lv_obj_update_layout(lv_screen_active());
     frame_tick(NULL); assert(!s_avatar_visible && !refs);
+#ifdef TEST_S3_18_RING
+    check_ring();
+    lv_deinit();
+    return 0;
+#endif
     muse_avatar_select(MUSE_AVATAR_PERSONAL);
     frame_tick(NULL); assert(s_avatar_visible && s_avatar_revision==0x80000001 && !refs);
     assert(s_avatar_transform.filter==MUSE_AVATAR_FAST_SMOOTH);

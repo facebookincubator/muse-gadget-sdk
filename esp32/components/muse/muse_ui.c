@@ -687,7 +687,18 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
+    && !MUSE_HOME_UI && !CONFIG_MUSE_UI_THEME
+/* A personal pose can extend past the progress arc. Put the ring behind
+ * that image only. Ten RGB565+A8 rows fit the old 16-row RGB565 budget. */
+#define MUSE_RING_BACKDROP 1
+#define STRIP_FORMAT LV_COLOR_FORMAT_RGB565A8
+#define STRIP_ROWS 10
+#else
+#define MUSE_RING_BACKDROP 0
+#define STRIP_FORMAT LV_COLOR_FORMAT_RGB565
 #define STRIP_ROWS 16
+#endif
 #define STRIPS LV_DRAW_SW_DRAW_UNIT_CNT
 
 #define MUSE_PIXEL_MAX_PX 512   /* muse_pixel_set_size's cap */
@@ -782,6 +793,57 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
     return LV_RESULT_INVALID;
 }
 
+#if MUSE_RING_BACKDROP
+/* A still has an explicit foreground mask. Video is opaque RGB565, with
+ * small encoding errors on a black surround. Only clear the background
+ * contiguous with a row's outside edges, never an enclosed dark detail. */
+static bool ring_background(const uint16_t *pixels, const uint8_t *alpha, int x)
+{
+    return alpha ? !alpha[x] : (pixels[x] & 0xf79eu) == 0;
+}
+
+/* Keep the original stacking for opaque images with a coloured backdrop.
+ * A waving hand may occupy one of the four corners. */
+static bool ring_behind_avatar(const muse_avatar_image_t *image)
+{
+    if (muse_avatar_image_alpha(image)) return true;
+    const muse_avatar_pixels_t *src = &image->data;
+    if (!src->pixels || !src->width || !src->height) return false;
+    int last = src->width - 1, bottom = src->width * (src->height - 1);
+    return ring_background(src->pixels, NULL, 0) + ring_background(src->pixels, NULL, last) +
+           ring_background(src->pixels, NULL, bottom) + ring_background(src->pixels, NULL, bottom + last) >= 3;
+}
+
+static void ring_mask(lv_draw_buf_t *buf, const muse_avatar_pixels_t *src, const uint8_t *alpha,
+                      const muse_avatar_transform_t *t, int size, int x0, int y0)
+{
+    /* Same contain fit as muse_avatar_blit_alpha_transform. Derive the
+     * silhouette from the entire source row even on a partial redraw. */
+    int edge = LV_MAX(src->width, src->height);
+    int w = LV_MAX(1, src->width * (size * t->zoom_x / 1000) / edge);
+    int h = LV_MAX(1, src->height * (size * t->zoom_y / 1000) / edge);
+    int left = (size - w) / 2;
+    int top = LV_CLAMP(0, (size - h) / 2 + t->offset_y, size - h);
+    uint8_t *mask = buf->data + buf->header.stride * buf->header.h;
+    for (int y = 0; y < (int)buf->header.h; ++y, mask += buf->header.stride / 2) {
+        int row = y0 + y - top;
+        memset(mask, 0, buf->header.w);
+        if (row < 0 || row >= h) continue;
+        int sy = (2 * row + 1) * src->height / (2 * h);
+        int offset = sy * src->width;
+        const uint8_t *a = alpha ? alpha + offset : NULL;
+        const uint16_t *rgb = src->pixels + offset;
+        int first = 0, end = src->width;
+        while (first < end && ring_background(rgb, a, first)) ++first;
+        while (end > first && ring_background(rgb, a, end - 1)) --end;
+        if (first == end) continue;
+        int start = LV_MAX(0, left + first * w / src->width - x0);
+        int stop = LV_MIN((int)buf->header.w, left + (end * w + src->width - 1) / src->width - x0);
+        if (stop > start) memset(mask + start, LV_OPA_COVER, stop - start);
+    }
+}
+#endif
+
 static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc,
                                      const lv_area_t *full, lv_area_t *area)
 {
@@ -792,11 +854,16 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
     }
     int32_t y2 = LV_MIN(y1 + STRIP_ROWS - 1, full->y2);
     int32_t w = lv_area_get_width(full);
-    lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, LV_COLOR_FORMAT_RGB565, w, y2 - y1 + 1, LV_STRIDE_AUTO);
+    lv_draw_buf_t *buf = lv_draw_buf_reshape(dsc->user_data, STRIP_FORMAT, w, y2 - y1 + 1, LV_STRIDE_AUTO);
     if (!buf) {
         return LV_RESULT_INVALID;
     }
 #if CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_PIXEL_AVATAR
+#if MUSE_RING_BACKDROP
+    /* Pixel and built-in faces retain their original opaque strips. */
+    memset(buf->data + buf->header.stride * buf->header.h, LV_OPA_COVER,
+           buf->header.stride / 2 * buf->header.h);
+#endif
     bool personal = false;
     for (int i = 0; i < STRIPS; i++) {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -810,9 +877,16 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #if CONFIG_MUSE_AVATAR_SYNC
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-            personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,muse_avatar_image_alpha(s_strip_images[i]),dsc->header.w,
+            const uint8_t *alpha = muse_avatar_image_alpha(s_strip_images[i]);
+            personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,alpha,dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#if MUSE_RING_BACKDROP
+            if (personal && ring_behind_avatar(s_strip_images[i])) {
+                ring_mask(buf, &s_strip_images[i]->data, alpha, &s_strip_transform[i],
+                          dsc->header.w, full->x1, y1);
+            }
+#endif
 #else
             personal = muse_avatar_blit_transform(&s_strip_images[i]->data,dsc->header.w,
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
@@ -854,7 +928,7 @@ static void muse_dec_close(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
 static void muse_image_init(void)
 {
     s_muse_src.header.magic = LV_IMAGE_HEADER_MAGIC;
-    s_muse_src.header.cf = LV_COLOR_FORMAT_RGB565;
+    s_muse_src.header.cf = STRIP_FORMAT;
     s_muse_src.header.w = s_canvas_px;
     s_muse_src.header.h = s_canvas_px;
     s_muse_src.header.stride = s_canvas_px * sizeof(uint16_t);
@@ -862,7 +936,7 @@ static void muse_image_init(void)
     muse_pixel_set_size(s_canvas_px);
 
     for (int i = 0; i < STRIPS; i++) {
-        s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+        s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, STRIP_FORMAT, LV_STRIDE_AUTO);
         assert(s_strips[i]);
     }
     lv_image_decoder_t *dec = lv_image_decoder_create();
@@ -4191,6 +4265,9 @@ static void frame_tick_body(void)
         .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
     };
     bool render_builtin = true;
+#if MUSE_RING_BACKDROP
+    bool behind = false;
+#endif
 #if CONFIG_MUSE_PIXEL_AVATAR
     bool pixel_drawn=false;
     const muse_pixel_avatar_t *pixel=muse_pixel_avatar_acquire();
@@ -4261,6 +4338,9 @@ static void frame_tick_body(void)
             s_avatar_revision = personal->revision;
             lv_obj_invalidate(s_canvas);
         }
+#if MUSE_RING_BACKDROP
+        behind = ring_behind_avatar(personal);
+#endif
         s_avatar_visible = true;
         render_builtin = false;
         muse_avatar_release(personal);
@@ -4271,6 +4351,12 @@ static void frame_tick_body(void)
     }
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
+    }
+#endif
+#if MUSE_RING_BACKDROP
+    if (s_ring && behind != (lv_obj_get_index(s_ring) < lv_obj_get_index(s_canvas))) {
+        /* Swap only these two siblings. Controls stay above both. */
+        lv_obj_swap(s_ring, s_canvas);
     }
 #endif
     if (render_builtin && (!muse_board->epaper || mode != s_last_epaper_pose)) {
