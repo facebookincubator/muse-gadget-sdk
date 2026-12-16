@@ -1,5 +1,5 @@
 /*
- * muse_apps_api.h: the firmware's side of the apps API 1.3.
+ * muse_apps_api.h: the firmware's side of the apps API 1.4.
  * Generated from components/muse_apps/sdk/api/api.json by gen_api.py. Don't edit it.
  *
  * Copyright (c) Meta Platforms, Inc. and affiliates.
@@ -20,7 +20,7 @@
 #pragma once
 
 #define MUSE_APPS_API_MAJOR 1
-#define MUSE_APPS_API_MINOR 3
+#define MUSE_APPS_API_MINOR 4
 
 /* Every import: GADGET_FN(name, WAMR signature, permission or NULL). */
 #define MUSE_APPS_FUNCTIONS(GADGET_FN) \
@@ -105,6 +105,8 @@
     GADGET_FN(dev_action, "(i$)i", NULL) \
     GADGET_FN(dev_call, "(ii*~$)i", NULL) \
     GADGET_FN(dev_event, "(i$)i", NULL) \
+    GADGET_FN(snd_play, "(*~)i", NULL) \
+    GADGET_FN(snd_stop, "()i", NULL) \
 
 
 /* The API's constants, as apps' gadget.h names them, with GADGET_ in front. */
@@ -130,6 +132,7 @@
 #define GADGET_EV_DEV_EVENT 13
 #define GADGET_EV_SCREEN 14
 #define GADGET_EV_CONNECTION 15
+#define GADGET_EV_SOUND 16
 #define GADGET_ERR_ARG (-1)
 #define GADGET_ERR_HANDLE (-2)
 #define GADGET_ERR_NO_MEMORY (-3)
@@ -621,6 +624,8 @@ int32_t gadget_dev_close(wasm_exec_env_t env, int32_t device);
 int32_t gadget_dev_action(wasm_exec_env_t env, int32_t device, const char *name);
 int32_t gadget_dev_call(wasm_exec_env_t env, int32_t device, int32_t action, const void *params, uint32_t params_len, const char *text);
 int32_t gadget_dev_event(wasm_exec_env_t env, int32_t device, const char *name);
+int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t samples_len);
+int32_t gadget_snd_stop(wasm_exec_env_t env);
 #endif
 
 #ifdef MUSE_APPS_DEFINE_STUBS
@@ -707,6 +712,8 @@ __attribute__((weak)) int32_t gadget_dev_close(wasm_exec_env_t env, int32_t devi
 __attribute__((weak)) int32_t gadget_dev_action(wasm_exec_env_t env, int32_t device, const char *name) { (void)env; (void)device; (void)name; return -8; }
 __attribute__((weak)) int32_t gadget_dev_call(wasm_exec_env_t env, int32_t device, int32_t action, const void *params, uint32_t params_len, const char *text) { (void)env; (void)device; (void)action; (void)params; (void)params_len; (void)text; return -8; }
 __attribute__((weak)) int32_t gadget_dev_event(wasm_exec_env_t env, int32_t device, const char *name) { (void)env; (void)device; (void)name; return -8; }
+__attribute__((weak)) int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t samples_len) { (void)env; (void)samples; (void)samples_len; return -8; }
+__attribute__((weak)) int32_t gadget_snd_stop(wasm_exec_env_t env) { (void)env; return -8; }
 #endif
 
 

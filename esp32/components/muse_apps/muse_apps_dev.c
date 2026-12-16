@@ -541,5 +541,5 @@ int32_t gadget_dev_call(wasm_exec_env_t env, int32_t device, int32_t action, con
         return GADGET_ERR_FAILED;
     }
     int r = d->call(d, action, p, n, text);
-    return r < 0 ? GADGET_ERR_FAILED : r;
+    return r == CAPABILITY_BUSY ? GADGET_ERR_BUSY : r < 0 ? GADGET_ERR_FAILED : r;
 }

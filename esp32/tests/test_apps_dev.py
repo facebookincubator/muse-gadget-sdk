@@ -398,6 +398,8 @@ int main(int argc, char **argv)
         assert(gadget_dev_call(NULL, 2, 1, NULL, 0, "") == 0 && call_n == 0);
         call_result = -3;
         assert(gadget_dev_call(NULL, 2, 1, p, 4, "x") == GADGET_ERR_FAILED);
+        call_result = CAPABILITY_BUSY;
+        assert(gadget_dev_call(NULL, 2, 1, p, 4, "x") == GADGET_ERR_BUSY);
         call_result = 7;
         assert(gadget_dev_call(NULL, 2, 1, p, 4, "x") == 7);
         assert(gadget_dev_call(NULL, 1, 0, p, 4, "") == GADGET_ERR_ARG);      /* accel has no actions */
@@ -676,6 +678,7 @@ class BoardDevices(unittest.TestCase):
     def test_well_known(self):
         names = {name for _, name, _ in self.devices}
         self.assertIn("battery", names)   # board_capabilities.c, on every board that reads power
+        self.assertIn("speaker", names)   # board_capabilities.c, on every board with a speaker codec
         for path, name, dev in self.devices:
             with self.subTest(device=name, source=path.name):
                 (_, _, fields, actions, events) = self.known[name]

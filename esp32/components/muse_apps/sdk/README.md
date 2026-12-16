@@ -25,7 +25,7 @@ sensors and other devices.
 
 ## The API
 
-Version 1.3, a draft. `api/api.json` defines it, and everything else is
+Version 1.4, a draft. `api/api.json` defines it, and everything else is
 generated from it (`api/README.md` has the design):
 
 - `gadget.h`, here: what apps include, every function, event and constant
@@ -81,6 +81,7 @@ that the physical gadget lacks a screen or sensors.
 | `examples/dashboard.c` (3 KB) | The battery, a motion chart from the accelerometer, a soil probe if there is one, Muse's latest reply, and a count kept between runs |
 | `examples/canvas_effects.c` | Canvas cards with rounded borders, gradients and shadows, reusing a shared style |
 | `examples/orientation_test.c` | Roll, pitch and yaw from the `orientation` device, the held pose from `accel` events, and the sample rate received |
+| `examples/whoopie.c` (4 KB) | A whoopie cushion: a tap or the talk button squashes it, puffs of air escape and it plays `pfft.raw` from its folder with `snd_play` (`MUSE.md`'s Sound says how to make one) |
 | `examples/capacitive_touch_test.c` | The `capacitive_touch` device: the live slider position from pad A (0 %) to pad B (100 %), and each pad press, release and swipe as it arrives |
 
 ### Timer

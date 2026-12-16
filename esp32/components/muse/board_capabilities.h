@@ -20,7 +20,8 @@
 /*
  * Devices any board with the full UI can describe from its muse_board_t,
  * registered in the device registry (components/capabilities_registry) once the board is
- * up: the battery, where the board can read its power. A board's own
+ * up: the battery, where the board can read its power, and the speaker, where
+ * it has a speaker codec (tones, played by the voice task). A board's own
  * hardware (a motor, an IMU) is registered by its board file's init().
  */
 

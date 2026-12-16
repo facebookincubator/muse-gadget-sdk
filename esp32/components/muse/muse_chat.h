@@ -163,6 +163,8 @@ muse_chat_fail_t muse_chat_turn_failure(void);
  * reply (muse_hatch_turn_event and the rest), though nobody pressed anything.
  */
 bool muse_hatch_incoming(void);
+/* A late reply or an options turn muse_hatch_incoming() would take, left for it. Any task. */
+bool muse_hatch_reply_waiting(void);
 
 /*
  * The page of reply text holding what's being said after `played` frames of

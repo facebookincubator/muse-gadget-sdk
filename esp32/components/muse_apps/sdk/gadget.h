@@ -1,5 +1,5 @@
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.4 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 4
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -91,6 +91,7 @@
 #define EV_DEV_EVENT 13  /* a: device, b: event index. A device's event (dev_event gives the index), after dev_open. */
 #define EV_SCREEN 14  /* a: 1 on, 0 off. The screen went off (on_frame stops) or came back. */
 #define EV_CONNECTION 15  /* a: 1 up, 0 down. The link to the VM came up or went down. */
+#define EV_SOUND 16  /* a: queued, b: 1 played, 0 cut. Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free. */
 
 /* ---- Constants ---- */
 
@@ -1284,6 +1285,34 @@ GADGET_IMPORT(dev_call) int32_t dev_call(int32_t device, int32_t action, const v
  * Finds an event by name. Returns the event's index, as EV_DEV_EVENT gives it.
  */
 GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
+
+/* == Sound == */
+/*
+ * Samples on the gadget's speaker, on gadgets that have one (device.guide
+ * lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the
+ * gadget, silent while the person has muted it. The gadget plays them when
+ * Muse isn't listening or speaking. The speaker device's tone action plays
+ * simple tones.
+ */
+
+/*
+ * Plays samples, straight after any still playing. ERR_DENIED unless the
+ * manifest names the speaker device (requires or uses), as dev_find. The
+ * gadget copies them, so the buffer is free again at once. Two at a time, the
+ * one playing included, and one that has finished until its EV_SOUND: queue
+ * the next while one plays and there's no gap between them; a third is
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply
+ * waiting to play. EV_SOUND says when each has played. samples: 16-bit mono
+ * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+ * Returns how many are queued now, the one playing and these included: 1 or 2.
+ */
+GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
+
+/*
+ * Stops the samples playing and drops those queued, each with its EV_SOUND (b
+ * 0).
+ */
+GADGET_IMPORT(snd_stop) int32_t snd_stop(void);
 
 /* == What the app exports == */
 

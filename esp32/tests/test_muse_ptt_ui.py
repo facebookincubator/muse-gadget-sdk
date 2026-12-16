@@ -89,7 +89,8 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
-                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
+                f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
+                f'#define CONFIG_CAPABILITIES_REGISTRY {int(board in (1, 2))}\n')   # 2: apps without Hatch
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -184,6 +185,71 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_a_saved_note_picked_before_an_account_change_never_goes(self):
         self.run_case('voice', 218, board=4, realtime=0)
+
+    def test_an_apps_sound_wakes_a_dark_screen_and_holds_it_until_it_ends(self):
+        for realtime in (0, 1):
+            with self.subTest(realtime=realtime):
+                self.run_case('voice', 250, board=1, realtime=realtime)
+
+    def test_muses_late_reply_goes_before_an_apps_next_sound_buffer(self):
+        self.run_case('voice', 251, board=1, realtime=0)
+
+    def test_an_apps_sound_the_speaker_refuses_is_told_as_not_played(self):
+        self.run_case('voice', 253, board=1, realtime=0)
+
+    def test_an_apps_tone_ends_when_the_app_stops(self):
+        self.run_case('voice', 254, board=1, realtime=0)
+
+    def test_an_apps_sound_never_claims_from_a_reply_opening_at_the_claim(self):
+        self.run_case('voice', 260, board=1, realtime=0, ble=1)
+
+    def test_an_apps_buffer_stops_at_once_for_a_phones_coming_turn(self):
+        self.run_case('voice', 266, board=1, realtime=0, ble=1)
+
+    def test_an_apps_next_buffer_waits_for_a_saved_note_due(self):
+        self.run_case('voice', 265, board=1, realtime=0)
+
+    def test_an_apps_next_tone_waits_for_a_phones_coming_turn(self):
+        self.run_case('voice', 264, board=1, realtime=0, ble=1)
+
+    def test_an_apps_long_tone_stops_at_once_for_a_phones_coming_turn(self):
+        self.run_case('voice', 270, board=1, realtime=0, ble=1)
+
+    def test_an_apps_sound_stops_at_once_for_a_clients_capture(self):
+        self.run_case('voice', 272, board=1, realtime=0, ble=1)
+
+    def test_an_apps_sound_tail_isnt_a_press_pre_roll(self):
+        self.run_case('voice', 273, board=1, realtime=0)
+
+    def test_an_apps_sound_settle_gives_way_to_a_failing_mic(self):
+        self.run_case('voice', 274, board=1, realtime=0)
+
+    def test_an_apps_sound_stops_at_once_for_a_phones_call(self):
+        # The harness has no phone call (CONFIG_MUSE_GADGET_BLE_LIVE_CALL off): the chunk check names the call's
+        # states, as the next-buffer check does.
+        voice = (MUSE / 'muse_voice.c').read_text()
+        start = voice.index('static bool app_sound_cut(void)')
+        body = voice[start:voice.index('\n}\n', start)]
+        self.assertIn('call_pending()', body)
+        self.assertIn('call_on()', body)
+
+    def test_an_apps_sound_stops_for_a_call_asked_for(self):
+        self.run_case('voice', 271, board=1, realtime=1, ble=1)
+
+    def test_an_apps_next_buffer_waits_for_a_phones_coming_turn(self):
+        self.run_case('voice', 262, board=1, realtime=0, ble=1)
+
+    def test_an_apps_queued_sound_waits_while_muse_thinks(self):
+        self.run_case('voice', 261, board=1, realtime=0)
+
+    def test_a_buffer_queued_during_the_last_chunk_of_another_counts_it(self):
+        self.run_case('voice', 258, board=1, realtime=0)
+
+    def test_a_stop_during_a_sounds_last_chunk_tells_it_before_returning(self):
+        self.run_case('voice', 256, board=1, realtime=0)
+
+    def test_an_apps_sound_waits_for_a_clients_reply_and_never_ends_it(self):
+        self.run_case('voice', 252, board=1, realtime=0, ble=1)
 
     def test_another_hand_set_account_drops_the_saved_notes(self):
         # Another hand-set token (Settings, phone setup) or none: muse_settings.c tells Muse before the new token can

@@ -125,6 +125,9 @@ bool mg_voice_capturing(void);
  * refused until it's released.
  */
 void mg_voice_claim(bool claim);
+/* mg_voice_claim(true) only while no client's stream plays, checked and claimed in one step: true if claimed
+ * (or no client to claim from). Release it with mg_voice_claim(false). */
+bool mg_voice_claim_idle(void);
 /* A push-to-talk turn holds the speaker (mg_proto_claim_turn): a client's
  * reply that starts meanwhile waits and plays once this goes off. */
 void mg_voice_claim_turn(bool on);

@@ -4777,6 +4777,11 @@ extern "C" bool muse_hatch_incoming(void)
     return true;
 }
 
+extern "C" bool muse_hatch_reply_waiting(void)
+{
+    return muse_options_pending() || s_incoming.load();
+}
+
 extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 {
     ev_t ev;

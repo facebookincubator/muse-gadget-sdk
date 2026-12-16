@@ -74,6 +74,8 @@ typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(m) ((void)(m))
 #define portEXIT_CRITICAL(m) ((void)(m))
+#define taskENTER_CRITICAL(m) portENTER_CRITICAL(m)
+#define taskEXIT_CRITICAL(m) portEXIT_CRITICAL(m)
 #ifndef portTICK_PERIOD_MS
 #define portTICK_PERIOD_MS 1
 #endif
@@ -83,6 +85,8 @@ BaseType_t xTaskCreate(void (*)(void *), const char *, unsigned, void *, unsigne
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*)(void *), const char *, unsigned, void *, unsigned,
                                        TaskHandle_t *, int, unsigned);
 SemaphoreHandle_t xSemaphoreCreateMutex(void);
+typedef int StaticSemaphore_t;
+SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *);
 int xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 int xSemaphoreGive(SemaphoreHandle_t);
 int64_t esp_timer_get_time(void);
