@@ -699,6 +699,40 @@ def test_a_call_s_queued_commands_never_start_once_it_hangs_up(paired, monkeypat
         service.stop()
 
 
+def test_a_call_s_queued_commands_never_start_once_muse_stops_it(paired, monkeypatch):
+    # Muse stops the call while its last reply still plays: a command waiting for a slot doesn't start when one frees
+    # during that playback (before the end-call).
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        for n in range(5):
+            await call.send_message(control, {"method": "link.invoke", "id": f"inv-{n}", "command": "slow.task"})
+        deadline = time.monotonic() + 5
+        while len(service.commands) < 4 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await chunk(call.vm, media, line(cavd(TONE * 40)))   # well over a second of reply to play
+        await chunk(call.vm, media, line({"type": "conversation.item.added", "item": {
+            "type": "session_control", "name": "stop", "call_id": "synthetic-control", "arguments": "{}"}}))
+        await asyncio.sleep(0.3)   # still playing it
+        service.release.set()
+        await asyncio.sleep(0.5)
+        seen["commands"] = list(service.commands)
+        end = await call.request(10)
+        assert end.value.path == "/voice/end-call"
+        await response(call.vm, end.stream_id, b'{"ok":true,"result":{"ok":true}}', end=True)
+        await chunk(call.vm, media, end=True)
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert seen["commands"] == ["slow.task"] * 4
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []
@@ -709,6 +743,9 @@ def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, m
         await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
         media = await call.admit()
         await call.send_message(control, {"method": "link.invoke", "id": "inv-2", "command": "slow.task"})
+        deadline = time.monotonic() + 5
+        while not service.commands and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)   # running before the hang-up (one still waiting then never starts)
         await call.hang_up(media)
         assert (await call.frame(control)).kind == "reset"
 
