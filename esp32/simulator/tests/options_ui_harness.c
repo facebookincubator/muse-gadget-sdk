@@ -127,6 +127,13 @@ int main(int argc, char **argv)
     strcpy(q.message_id,"next-message");
     assert(muse_options_publish(&q)); frame();
     assert(!lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
+    /* Releasing an outside press on the previous question must spare its replacement. */
+    touch(s_w/2,32,true);
+    strcpy(q.message_id,"arrived-while-pressed");
+    assert(muse_options_publish(&q)); frame();
+    touch(s_w/2,32,false); frame();
+    assert(muse_options_ui_open());
+    assert(muse_options_snapshot(&current) && !strcmp(current.message_id,q.message_id));
     answer=find(lv_layer_top(),"Pasta"); assert(answer);
     /* The whole picker owns vertical scrolling, never the face's tile navigation. */
     touch(s_w/2,s_h/2,true); touch(s_w/2,s_h/2-60,true); touch(s_w/2,s_h/2-60,false);

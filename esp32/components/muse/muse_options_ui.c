@@ -26,6 +26,7 @@ static const lv_font_t *s_font;
 static muse_options_t *s_view;
 static uint32_t s_seen_generation, s_seen_revision;
 static bool s_expanded;
+static uint32_t s_outside_press_generation;
 static lv_point_t s_press_point;
 static bool s_dragged;
 static volatile bool s_shown;   /* read by the boards' touch-hold detectors */
@@ -42,11 +43,15 @@ static void open_options(lv_event_t *e)
     muse_state_poke();
 }
 
-static void outside_clicked(lv_event_t *e)
+static void outside_touch(lv_event_t *e)
 {
     if (lv_event_get_target(e) != s_overlay) return;
-    muse_options_dismiss(s_view->generation);
-    muse_state_poke();
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        s_outside_press_generation = s_view->generation;
+    } else if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        muse_options_dismiss(s_outside_press_generation);
+        muse_state_poke();
+    }
 }
 
 static void select_option(lv_event_t *e)
@@ -112,7 +117,8 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     muse_theme_set_style_bg_color(s_overlay, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_70, 0);
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(s_overlay, outside_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_CLICKED, NULL);
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     s_panel = lv_obj_create(s_overlay);
     int panel_w = width * 78 / 100, panel_h = height * 72 / 100;
