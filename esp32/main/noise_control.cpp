@@ -261,6 +261,7 @@ static char s_wifi_ssid[33];
 static noise_ctrl_status_cb s_status_cb = nullptr;
 static noise_ctrl_command_cb s_command_cb = nullptr;
 static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
+static noise_ctrl_vm_unreachable_cb s_vm_unreachable_cb = nullptr;
 
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
@@ -3635,6 +3636,13 @@ static session_result_t run_session(stack_monitor_t *stack) {
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
                                 : "WebSocket upgrade failed");
+        // The edge has no route to the VM: suspended, most likely, and only
+        // a wake brings it back. The app sends one; this session backs off as
+        // for any failure.
+        noise_ctrl_vm_unreachable_cb on_unreachable = s_vm_unreachable_cb;
+        if (upgrade == NOISE_UPGRADE_VM_UNREACHABLE && on_unreachable) {
+            on_unreachable();
+        }
         return upgrade == NOISE_UPGRADE_AUTH_REJECTED ? SESSION_AUTH_FAILED
                                                      : SESSION_FAILED;
     }
@@ -5358,6 +5366,10 @@ extern "C" void noise_ctrl_set_status_cb(noise_ctrl_status_cb on_status) {
     s_status_cb = on_status;
 }
 
+extern "C" void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb) {
+    s_vm_unreachable_cb = cb;
+}
+
 extern "C" void noise_ctrl_set_agent_name_cb(noise_ctrl_agent_name_cb cb) {
     s_agent_name_cb = cb;
 }
@@ -5443,7 +5455,6 @@ extern "C" bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
     return true;
 }
 
-#if CONFIG_MUSE_AVATAR_SYNC
 extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     if (!out || !capacity || !s_connect_mutex) return false;
     if (xSemaphoreTake(s_connect_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -5452,7 +5463,6 @@ extern "C" bool noise_ctrl_copy_vm_id(char *out, size_t capacity) {
     xSemaphoreGive(s_connect_mutex);
     return have;
 }
-#endif
 
 extern "C" bool noise_ctrl_reconnect(const char *network_ssid) {
     if (!s_connect_mutex) return false;

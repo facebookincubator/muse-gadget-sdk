@@ -26,4 +26,6 @@ GNU Unifont is by Roman Czyborra, Paul Hardy and contributors
 (https://unifoundry.com/unifont/). Its compiled fonts are licensed under the
 SIL Open Font License, version 1.1 (https://openfontlicense.org), and under
 the GNU GPL version 2 or later with the GNU font embedding exception. This
-file is a conversion of an unaltered subset of the font.
+file is a conversion of an unaltered subset of the font. The release's
+license terms, in full, are in
+[`components/muse/fonts/LICENSE-unifont.txt`](../../components/muse/fonts/LICENSE-unifont.txt).
