@@ -821,6 +821,11 @@ void muse_voice_talk_pressed(void)
     clip_drop_for_press();   /* at the press, whichever loop takes it (a call's, a reply's) */
 }
 
+void muse_voice_clip_pressed(void)
+{
+    clip_drop_for_press();
+}
+
 static void barge_resume(void)
 {
     if (s_barge_owed) {

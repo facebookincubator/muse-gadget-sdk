@@ -61,6 +61,8 @@ static int talk_releases;
 void muse_voice_talk_released(void) { ++talk_releases; }
 static int talk_presses;
 void muse_voice_talk_pressed(void) { ++talk_presses; }   /* the barge-in pause at touch-down */
+static int clip_presses;
+void muse_voice_clip_pressed(void) { ++clip_presses; }   /* a press that starts nothing still stops Muse's sound */
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 bool muse_ui_has_hold_region(void) { return false; }
 void muse_voice_shutdown(int ms) { assert(ms==3000); ++shutdown; call=false; }
@@ -205,7 +207,7 @@ int main(int argc,char **argv) {
          * confirming press still comes first), never replayed once unlocked;
          * a fresh press talks. */
         pairing=false; locked=true; talk_button(MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE);
-        assert(!queue.n && keypads==1);
+        assert(!queue.n && keypads==1 && clip_presses==1);
         pairing=true; talk_button(MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE); assert(!queue.n && keypads==1);
         pairing=false; locked=false; talk_button(0); assert(!queue.n);
         talk_button(MUSE_BTN_TALK_PRESS); assert(queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN);

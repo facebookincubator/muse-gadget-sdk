@@ -166,6 +166,8 @@ void muse_voice_talk_released(void);
  * decides the press (a tap resumes it, a hold claims the turn): the
  * barge-in echo rule (mg_proto_barge_pause). */
 void muse_voice_talk_pressed(void);
+/* A talk press that starts nothing (the passcode keypad's): Muse's sound still stops. Input task. */
+void muse_voice_clip_pressed(void);
 /* Where the voice task is (a static string) and for how long, *ms: the
  * input task's stuck-task report (muse_input.c) and the console's voice?. */
 const char *muse_voice_where(uint32_t *ms);
