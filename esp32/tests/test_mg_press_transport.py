@@ -105,6 +105,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("client_stop_kept", "client stop kept: a client capture the client heard begin always gets its "
                       "stop_mic")
 
+    def test_dropping_an_empty_held_turn_keeps_the_staleness_bound(self) -> None:
+        self.run_case("held_take_keeps_stale", "held turn dropped keeps the staleness bound: earlier held output still "
+                      "goes stale")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

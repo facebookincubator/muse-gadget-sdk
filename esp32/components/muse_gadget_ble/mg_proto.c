@@ -5890,12 +5890,15 @@ size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap)
             q->nlevels--;
         }
     }
+    bool earlier = k || from != q->rseq;   /* output from before the held turn stays */
     q->nctl = k;
     q->wseq = from;
     q->wfb = q->ht_wfb;
     q->held_turn = q->ht_spill = q->ht_voice = false;
     q->proof_full = false;
-    q->stale_armed = false;
+    if (!earlier) {
+        q->stale_armed = false;   /* else it keeps its staleness bound: a later match never releases it stale */
+    }
     memset(&q->next_level, 0, sizeof(q->next_level));
     p->live = false;
     p->data_type = p->gate_data_type;

@@ -407,6 +407,34 @@ static void client_stop_kept(void)
 }
 
 
+static void held_take_keeps_stale(void)
+{
+    static mg_proto_t p;
+    /* A heard press's stop_mic waits behind its audio, held for a re-proof (a challenge on the kept link). A press then
+     * begins a held live turn and its button_down is refused, so that empty turn is dropped: the earlier output keeps
+     * its staleness bound, and once it passes that output is discarded, never released by a later match. */
+    init(&p);
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p) && mg_proto_output_waiting(&p));
+    assert(mg_proto_held_turn_begin(&p, 0));
+    mg_proto_held_turn_take(&p, NULL, 0);   /* the refused press's empty held turn (mg_voice_press_refused) */
+    block_data = false;
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !data && !mg_proto_capture_pending(&p));
+    stop(&p);
+    puts("PASS held turn dropped keeps the staleness bound: earlier held output still goes stale");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -557,6 +585,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "held_take_keeps_stale", held_take_keeps_stale },
         { "client_stop_kept", client_stop_kept },
         { "up_while_data_off", up_while_data_off },
         { "unbegun_no_orphan_up", unbegun_no_orphan_up },
