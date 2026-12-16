@@ -208,18 +208,20 @@ static void elsewhere(int *x, int *y)
     assert(!lv_area_is_point_on(&a, &(lv_point_t){*x, *y}, 0));
 }
 
-/* The passcode keypad comes up (Settings' "Set a passcode") and a finger goes down on it before the chrome's next
- * 4 Hz pass: that pass ends nothing, since only a touch held from before the keypad came up presses nothing on it. */
+/* The passcode keypad comes up (Settings' "Set a passcode") and a finger goes down on it before the next frame and
+ * the chrome's next 4 Hz pass: neither ends it, since only a touch held from before the keypad came up presses
+ * nothing on it. */
 static void keypad_touch(void)
 {
     chrome();   /* the chrome's pass now: the next is a second away */
     frame_tick(NULL);
     muse_passcode_ui_flow(MUSE_PASS_FLOW_SETUP, NULL);
     assert(muse_passcode_ui_covering());
-    frame_tick(NULL);
     touch(s_w / 2, s_h / 2, true);
     touch(s_w / 2, s_h / 2, true);
     assert(s_press_us && s_swipe.down);
+    frame_tick(NULL);
+    assert(s_press_us && s_swipe.down);   /* the frame's check */
     chrome();
     assert(s_press_us && s_swipe.down);   /* still the keypad's touch */
     touch(s_w / 2, s_h / 2, false);

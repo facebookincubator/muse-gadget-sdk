@@ -474,6 +474,11 @@ static void sync_card(void)
 #endif
 }
 
+void muse_ui_cards_changed(void)
+{
+    sync_card();
+}
+
 static atomic_bool s_ask_shown;   /* the update card asks and is on show (no video over it, the screen lit) */
 
 /* Confirm takes a tap, on either card: a press on the control and its release on it too (its hit area). A press

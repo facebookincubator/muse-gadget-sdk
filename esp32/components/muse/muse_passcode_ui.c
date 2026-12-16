@@ -419,6 +419,7 @@ static void build_keypad(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_KEYPAD;
+    muse_ui_cards_changed();
     static const lv_event_code_t EV[] = { LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST };
     for (size_t i = 0; i < sizeof(EV) / sizeof(EV[0]); i++) {
         lv_obj_add_event_cb(p, on_pad, EV[i], NULL);
@@ -715,6 +716,7 @@ static void open_wait(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_WAIT;
+    muse_ui_cards_changed();
     int lb = (int)lround(0.11 * s_g.s);
     double ly = round(0.25 * s_g.h);
     icon_at(p, MUSE_ICON_LOCK, lb, COLOR_DIM, s_g.cx, ly);
@@ -776,6 +778,7 @@ static void open_forgot(void)
 {
     lv_obj_t *p = new_screen();
     s_mode = S_FORGOT;
+    muse_ui_cards_changed();
     lv_obj_add_event_cb(p, on_forgot_gesture, LV_EVENT_GESTURE, NULL);
     muse_settings_ui_geom_t G;
     muse_settings_ui_geom(&G);
