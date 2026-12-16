@@ -889,7 +889,7 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         return;
     }
     bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
-    bool row = !done_ev && ready;
+    bool row = final && !done_ev && ready;   /* the message's own row, not a live event */
     bool emptied = row && r->text_rank == 3 && !r->text_len;
     if (!m && r->id[0]) {
         bool gone = !strcmp(r->id, s->gone[0]) || !strcmp(r->id, s->gone[1]);

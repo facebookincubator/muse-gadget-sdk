@@ -267,7 +267,8 @@ static void test_an_emptied_row_takes_back_the_draft(void)
     told_reset();
     feed_lines(s, row,
                "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"m9\"},\"seq\":990,\"type\":\"event\"}\n"
-               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m9\",\"text\":\"Draft\"},\"seq\":8,\"type\":\"event\"}\n",
+               "{\"event\":\"delta.message_done\",\"payload\":{\"message_id\":\"m9\",\"text\":\"Draft\"},\"seq\":8,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m9\",\"text\":\"Draft\"},\"seq\":9,\"type\":\"event\"}\n",
                0);
     CHECK(told_is(NULL, 0), "nothing told of the emptied reply");
     free(s);

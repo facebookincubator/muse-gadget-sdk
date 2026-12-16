@@ -443,8 +443,9 @@ static bool related(const row_t *row)
             return false;
         }
         /* After overflow, parentless events must match a correlated delta. */
-        return !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
+        bool ok = !s_rejected.overflow || (!strcmp(row->msg, s_delta.msg) && s_delta.reply_to[0]
             && (!strcmp(s_delta.reply_to, s_note_id) || !strcmp(s_delta.reply_to, s_parent_id)));
+        return ok && own(row->msg);
     }
     if (!strcmp(row->reply_to, s_note_id) || !strcmp(row->reply_to, s_parent_id)) return own(row->msg);
     muse_chat_reject(&s_rejected, row->msg);

@@ -440,6 +440,13 @@ static void a_shown_reply_emptied_after_another_clients_row(void) {
     numbered(983,"message.user","phone","","Sent from the app");
     final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
 }
+/* The same for a reply taken as ours naming no request. */
+static void a_shown_parentless_reply_emptied_after_another_clients_row(void) {
+    begin(); release(); note_ack();
+    final("a","","First"); pump(); final("b","note","Second"); assert_replied("First Second");
+    numbered(983,"message.user","phone","","Sent from the app");
+    final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -731,6 +738,7 @@ int main(int argc,char **argv) {
     case 37: a_replaced_foreign_stream_finished_before_the_ack(); break;
     case 38: a_replaced_stream_keeps_the_request_it_named(); break;
     case 39: a_shown_reply_emptied_after_another_clients_row(); break;
+    case 40: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -872,3 +880,6 @@ int main(int argc,char **argv) {
 
     def test_a_shown_reply_emptied_after_another_clients_row_is_taken_back(self):
         self.run_case(39)
+
+    def test_a_shown_parentless_reply_emptied_after_another_clients_row_is_taken_back(self):
+        self.run_case(40)
