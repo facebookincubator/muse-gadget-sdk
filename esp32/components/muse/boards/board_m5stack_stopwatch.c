@@ -250,6 +250,11 @@ static const char *TAG = "board";
 #define IOE_SPK IOE_PIN(10)
 #define IOE_OUTPUTS (IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B | IOE_MOTOR | IOE_SPK)
 #define SPK_PA_PIN 10              /* es8311's pa_pin, routed to the expander by s_ioe_gpio */
+#if !CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
+#define SPK_PA_GPIO GPIO_NUM_14     /* the amp plays only with this and IO10 both high, as M5's factory
+                                    * hal_ioe.cpp (ioe_speaker_enable) drives them; the TriviaPOD's
+                                    * speaker plays on IO10 alone and its GPIO14 is unmapped */
+#endif
 #define MOTOR_PWM_HZ 5000          /* as M5's factory firmware sets it */
 #define MOTOR_DUTY (0x0FFF * 85 / 100)   /* 12 bits: the factory's strength 80 (25-100 %) */
 #define MOTOR_PWM_ON 0x8000
@@ -520,7 +525,21 @@ static int ioe_gpio_setup(int16_t gpio, audio_gpio_dir_t dir, audio_gpio_mode_t 
 static int ioe_gpio_set(int16_t gpio, bool high)
 {
     (void)gpio;
-    return ioe_set(IOE_SPK, high) == ESP_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
+#ifdef SPK_PA_GPIO
+    if (!high) {
+        gpio_set_level(SPK_PA_GPIO, 0);
+    }
+#endif
+    if (ioe_set(IOE_SPK, high) != ESP_OK) {
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#ifdef SPK_PA_GPIO
+    if (high && gpio_set_level(SPK_PA_GPIO, 1) != ESP_OK) {   /* only once the expander's enable took */
+        ioe_set(IOE_SPK, false);
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#endif
+    return ESP_CODEC_DEV_OK;
 }
 
 static bool ioe_gpio_get(int16_t gpio)
@@ -838,6 +857,13 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(ioe_update(IOE_OUT, IOE_OUTPUTS, IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B), TAG,
                         "ioe levels");
     ESP_RETURN_ON_ERROR(ioe_update(IOE_MODE, IOE_OUTPUTS, IOE_OUTPUTS), TAG, "ioe outputs");
+#ifdef SPK_PA_GPIO
+    /* The amp's S3-side enable starts off too (factory hal_ioe.cpp: GPIO14 output, low). */
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(SPK_PA_GPIO), TAG, "amp gpio reset");
+    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(SPK_PA_GPIO, GPIO_FLOATING), TAG, "amp gpio no pull");
+    ESP_RETURN_ON_ERROR(gpio_set_level(SPK_PA_GPIO, 0), TAG, "amp gpio off");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(SPK_PA_GPIO, GPIO_MODE_OUTPUT), TAG, "amp gpio output");
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
     ESP_RETURN_ON_ERROR(ioe_set(IOE_TP_RST | IOE_LCD_RST, false), TAG, "panel reset");
     vTaskDelay(pdMS_TO_TICKS(10));
