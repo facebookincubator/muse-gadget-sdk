@@ -2702,6 +2702,9 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
+        if (s_turn.msgs[i].foreign) {
+            continue;   /* another's, its slot kept for its index: no reply to it is this request's */
+        }
         if (s_turn.msgs[i].emptied) {
             id_remember(s_pending.emptied, &s_pending.nemptied, s_turn.msgs[i].id);   /* never played: a row may fill it */
         } else {

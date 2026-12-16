@@ -1059,6 +1059,25 @@ static void a_reply_to_a_rejected_reply_isnt_ours() {
     numbered("message.assistant", "c", "r", 979, "content", "More for the phone");
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].foreign);
 }
+/* A reply rejected as another's, then the busy turn lets go: a later message naming it isn't this request's reply. */
+static void a_rejected_reply_isnt_a_late_replys_request() {
+    pending_clear();
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    status("working");
+    clock_us += DETACH_US + 1;
+    check_turn();
+    assert(s_turn.detached);
+    for (int i = 0; i < s_turn.nmsgs; i++) s_turn.msgs[i].tts = TTS_FINISHED;   /* the notice said */
+    status("working");
+    clock_us += SETTLE_US + 1;
+    check_turn();
+    assert(s_turn.phase == P_IDLE && s_pending.active && !pending_played("r") && !pending_emptied("r"));
+}
 /* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
 static void a_reply_bound_before_a_user_row_goes_on() {
     unacked();
@@ -2043,6 +2062,7 @@ int main(int argc, char **argv) {
     case 123: a_typed_reply_after_a_rejected_one_keeps_its_own_index(); break;
     case 124: a_foreign_textless_row_before_the_ack_keeps_its_index(); break;
     case 125: a_reply_to_a_rejected_reply_isnt_ours(); break;
+    case 126: a_rejected_reply_isnt_a_late_replys_request(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2394,6 +2414,9 @@ int main(int argc, char **argv) {
 
     def test_a_reply_to_a_rejected_reply_isnt_ours(self):
         self.run_case(125)
+
+    def test_a_rejected_reply_isnt_a_late_replys_request(self):
+        self.run_case(126)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)
