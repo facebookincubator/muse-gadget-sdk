@@ -1032,6 +1032,7 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
 static void cr_connection_gone(void);
 static bool cr_stream_end(stream_t *s, bool ok);
 static void cr_data(ConstByteSpan data);
+static bool cr_send_failed(void);
 #endif
 
 static void disconnect(const char *why)
@@ -3387,6 +3388,11 @@ static bool poll_socket(int64_t by = 0)
         if (!s_connected) {
             return false;   /* a handler hit a send failure */
         }
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (cr_send_failed()) {
+            return false;   /* (the call's control stream did: nothing more on this connection) */
+        }
+#endif
     }
     return true;
 }
@@ -3400,6 +3406,7 @@ static struct {
     muse_cr_state_t st;
     int64_t ctrl_id;               /* POST /api/gadget/control on this connection (K_CONTROL), 0 none */
     char reg_id[MUSE_CR_ID_MAX];   /* the link.register in flight; cleared by its answer, so a repeat is nothing */
+    bool superseded;               /* one sent here was replaced unanswered: its answer is never known */
     int64_t sent_us;
     unsigned link_regs;            /* Link's own registrations when it was sent (one since took the node back) */
     bool may_hold;                 /* a link.register on this stream may hold the node: Link takes it back first */
@@ -3415,10 +3422,16 @@ static struct {
     muse_cr_decoder_t dec;
 } s_cr;
 
-/* The control stream may hold the node: a link.register on it Muse took, or may yet (still unanswered). */
+/* The control stream may hold the node: a link.register on it Muse took, or may yet (still unanswered, or replaced
+ * before its answer). */
 static bool cr_holds(void)
 {
-    return s_cr.may_hold || s_cr.reg_id[0];
+    return s_cr.may_hold || s_cr.reg_id[0] || s_cr.superseded;
+}
+
+static bool cr_send_failed(void)
+{
+    return s_cr.drop;
 }
 
 /* One control message on the stream. Once part of one may have gone and the rest can't, the stream is no use
@@ -3469,6 +3482,7 @@ static void cr_forget(void)
     s_cr.ctrl_id = 0;
     s_cr.st = MUSE_CR_NONE;
     s_cr.reg_id[0] = '\0';
+    s_cr.superseded = false;
     s_cr.may_hold = false;
     s_cr.regs = 0;
     s_cr.linger_until = 0;
@@ -3558,6 +3572,7 @@ static bool cr_register(bool again)
         s_cr.may_hold |= sent == MUSE_CR_SEND_BROKEN;   /* (it may all have gone: the stream's close hands it back) */
         return false;
     }
+    s_cr.superseded |= s_cr.reg_id[0] != '\0';   /* (the one before, unanswered, may still be taken) */
     strlcpy(s_cr.reg_id, id, sizeof(s_cr.reg_id));
     s_cr.st = MUSE_CR_SENT;
     s_cr.sent_us = now_us();
@@ -3693,6 +3708,7 @@ static void cr_connection_gone(void)
     s_cr.ctrl_id = 0;   /* (its slot went with the others) */
     s_cr.st = MUSE_CR_NONE;
     s_cr.reg_id[0] = '\0';
+    s_cr.superseded = false;
     s_cr.may_hold = false;
     s_cr.regs = 0;
     s_cr.linger_until = 0;

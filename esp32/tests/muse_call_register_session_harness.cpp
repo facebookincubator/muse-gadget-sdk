@@ -1070,6 +1070,27 @@ static void replaced_unreachable()
     CHECK(s_placed && !s_reached && s_attempts == 2 && P.registers == 1);
 }
 
+/* The call registers, registers again (Link reconnected) before either answer, and hangs up; Link takes the node
+ * back; Muse then takes the first registration and refuses the second. When the stream closes, Link is asked
+ * again (the first may hold the node). */
+static void superseded_registration()
+{
+    start_call(1);
+    pass(10);
+    P.link_regs++;
+    pass(10);
+    CHECK(P.registers == 2);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 1);
+    link_answers();
+    pass(10);
+    muse_says(framed(accept_of(1)) + framed("{\"type\":\"res\",\"id\":\"reg-2\",\"error\":{\"code\":\"busy\"}}"));
+    pass(10);
+    run(MUSE_CR_LINGER_US / 1000 + 20);
+    CHECK(control()->reset && P.asks == 2);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
@@ -1079,7 +1100,7 @@ int main(int argc, char **argv)
         later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send, unanswered_at_close,
         [] { unanswered_then_gone(true); }, [] { unanswered_then_gone(false); }, takeover_at_retry,
         overlapping_registrations, replaced_on_stale_connection, link_registers_while_waiting,
-        failed_send_stops_reading, replaced_unreachable,
+        failed_send_stops_reading, replaced_unreachable, superseded_registration,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;

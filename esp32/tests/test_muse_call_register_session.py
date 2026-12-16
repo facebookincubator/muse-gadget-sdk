@@ -187,6 +187,9 @@ class CallRegisterSession(unittest.TestCase):
     def test_a_replacement_on_a_connection_that_cant_be_remade_is_tried_once(self):
         self.run_mode(30)
 
+    def test_a_register_replaced_before_its_answer_still_counts_at_close(self):
+        self.run_mode(31)
+
 
 if __name__ == '__main__':
     unittest.main()
