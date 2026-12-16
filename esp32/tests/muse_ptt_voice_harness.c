@@ -928,6 +928,10 @@ static void mute_blip_then_client_stops(void) {
     client_stops();
 }
 #endif
+/* 255: a mute and its undoing within one write (a volume slid down and back). */
+static void mute_blip_in_third_write(void) {
+    if(writes==3) { volume_pct=0; muse_voice_clip_mute_changed(); volume_pct=20; }
+}
 /* 248: the caption's changes while a clip plays (each a fresh one). */
 static int caption_changes;
 static char last_caption[sizeof(caption)];
@@ -1129,7 +1133,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) {
+    if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1184,8 +1188,9 @@ int main(int argc,char **argv) {
             /* The same owner switches VM after it's queued: a new session, and it never plays. */
             assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             clip_live=8;
+            sleep_state=true;
             play_clip();
-            assert(!writes && !write_ends && !clip_queued());
+            assert(!writes && !write_ends && !clip_queued() && !wakes && sleep_state);   /* not even the screen */
         } else if(scenario==230 || scenario==231) {
             /* Through the voice loop: the clip plays from its idle pass. On the BLE build (230) it waits while a
              * client's reply plays, never claiming the speaker from it, then plays once the client is idle. */
@@ -1357,6 +1362,13 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==255) {
+            /* A mute undone before the chunk it came in has played stops the clip for good. */
+            on_write=mute_blip_in_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(volume_pct==20 && writes==3 && write_drops==1 && !clip_queued() && !muse_voice_clip_pending());
         } else if(scenario==247) {
             /* A press while a clip hands over to a reply (taken off the slot, not yet put back) stops it for good. */
             on_write=muse_reply_at_third_write;

@@ -398,7 +398,7 @@ static unsigned s_clip_owner;
 static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
-static uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, so one playing isn't put back after it */
+static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, the one playing's too */
 #define CLIP_FOR_CLIENT_REPLY "client reply"
 /* With the seconds left: each change is a fresh caption, which a home that shows one only briefly keeps up. */
 #define CAPTION_SOUND "Playing a sound from Muse (%u s)"
@@ -2961,16 +2961,22 @@ static void play_clip(void)
     if (!pcm) {
         return;
     }
-    /* A sound never plays unseen: it wakes a dark screen as a phone's volume change does, and says what it is
-     * until it ends, the caption kept a moment after so a short one shows (muse_voice_reply_holds_panel holds
-     * the screen lit meanwhile). */
-    muse_input_wake("a sound from Muse");
     char shown[48] = "";
     unsigned left_s = 0;
     const char *stop = NULL;
     size_t played = from;
     muse_wakeword_set_playback(true);
     while (played < n && !(stop = clip_stop(owner, fence, token))) {
+        if (s_clip_drops != drops) {
+            stop = "stopped";   /* a press or mute while the last chunk played, even one undone since */
+            break;
+        }
+        if (!shown[0]) {
+            /* A sound never plays unseen: it wakes a dark screen as a phone's volume change does, and says what
+             * it is until it ends, the caption kept a moment after so a short one shows
+             * (muse_voice_reply_holds_panel holds the screen lit meanwhile). */
+            muse_input_wake("a sound from Muse");
+        }
         unsigned left = (unsigned)((n - played + MUSE_AUDIO_RATE - 1) / MUSE_AUDIO_RATE);
         if (left != left_s) {
             left_s = left;
