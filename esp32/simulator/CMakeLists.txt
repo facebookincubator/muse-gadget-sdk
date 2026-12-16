@@ -177,10 +177,7 @@ else()
     # The firmware's fix for LVGL 9.6's image transform reads, so the
     # simulator renders and its sanitizer tests see what a board does.
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
-    muse_lvgl_transform_fix_file("${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c"
-                                 "${CMAKE_BINARY_DIR}/lvgl_transform_fix" MUSE_SIM_LVGL_TRANSFORM_FIXED)
-    muse_lvgl_transform_fix_target(lvgl "${MUSE_SIM_LVGL_TRANSFORM_FIXED}"
-                                   "${lvgl_SOURCE_DIR}/src/draw/sw/lv_draw_sw_transform.c")
+    muse_lvgl_fixes_target(lvgl "${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_transform_fix")
     # And its fix for LVGL 9.6's draw buffer sizes (cmake/lvgl_draw_buf_fix.cmake).
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
     muse_lvgl_draw_buf_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"

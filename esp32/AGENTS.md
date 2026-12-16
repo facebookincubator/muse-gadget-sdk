@@ -3573,6 +3573,19 @@ For app authoring and the guide to send Muse, see
   release has the fix (then drop the file) or re-derive the edit and the hash
   (`tests/test_lvgl_transform_fix.py` runs the edit on upstream's row walks,
   `tests/vectors/lvgl/transform_rows_9.6.0.c`).
+- LVGL 9.6.0's `src/draw/lv_draw_image.c` (`lv_image_buf_get_transformed_area`)
+  transforms a scaled image's last pixel's own corner where 9.5 took its outer
+  corner, so the image's area ends a source pixel short of its far edge and
+  nothing under its last column and row is drawn (an 8 px picture stretched
+  over 232 px drew 203). `cmake/lvgl_transform_fix.cmake` compiles a copy with
+  9.5's corners too, beside the row walks (`muse_lvgl_fixes_target` swaps both
+  copies into a target: the firmware's LVGL component and the simulator's), and
+  configure stops unless the corners match once and the copy has its pinned
+  sha256. LVGL's master still has the last-pixel corners. **On an LVGL version
+  bump**, check whether the release fixed it (then drop the edit) or re-derive
+  the edit and the hash (`tests/test_lvgl_transform_fix.py` runs it on
+  `tests/vectors/lvgl/image_area_9.6.0.c`; the simulator's
+  `muse_image_transform` draws such an image and reads the frame back).
 - LVGL 9.6.0's `src/draw/lv_draw_buf.c` computes a draw buffer's size in 32
   bits and keeps its width, height and stride in 16-bit header fields
   unchecked, so a large enough shape (a transform layer for an object much
@@ -3602,7 +3615,7 @@ For app authoring and the guide to send Muse, see
   whether the release has the fix (then drop the file) or re-derive the edits
   and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
-- Both LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
+- The LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
   component of any other name, alone or beside it (a tree at a registered

@@ -31,7 +31,14 @@
  * not the library). The guards are wide enough for the reads the overflow
  * produced: about 120 KB before the pixels. The scales are the ones a gadget
  * app can ask for: 1% through 100%, and LVGL's own scale for a stretched
- * image. */
+ * image.
+ *
+ * And an image scaled up must reach its far edge: LVGL 9.6.0's
+ * lv_image_buf_get_transformed_area takes the last pixel's own corner, so a
+ * scaled image's area ended a whole source pixel short and nothing under its last
+ * column and row was drawn (an 8 px picture stretched over a 232 px box drew
+ * 203 px). cmake/lvgl_transform_fix.cmake's image area fix gives back LVGL 9.5's
+ * corners; the last case renders such an image and reads the frame. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -50,11 +57,28 @@
 static uint8_t s_draw[DISP_W * 64 * 2];
 static unsigned s_rendered;
 
+static uint8_t s_frame[DISP_W * DISP_H * 4];   /* what the display showed (the far-edge case reads it) */
+
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
-    (void)area;
-    (void)px;
+    uint32_t bpp = lv_color_format_get_size(lv_display_get_color_format(disp));
+    int32_t w = lv_area_get_width(area);
+    for (int32_t y = area->y1; y <= area->y2; y++) {
+        memcpy(&s_frame[((size_t)y * DISP_W + area->x1) * bpp], px + (size_t)(y - area->y1) * w * bpp, (size_t)w * bpp);
+    }
     lv_display_flush_ready(disp);
+}
+
+/* the frame's pixel at x, y is red (the far-edge case's image), whatever the display's colour depth */
+static int frame_red(lv_display_t *disp, int32_t x, int32_t y)
+{
+    uint32_t bpp = lv_color_format_get_size(lv_display_get_color_format(disp));
+    const uint8_t *p = &s_frame[((size_t)y * DISP_W + x) * bpp];
+    if (bpp == 2) {
+        uint16_t c = (uint16_t)(p[0] | p[1] << 8);
+        return (c >> 11) >= 28 && ((c >> 5) & 0x3f) <= 4 && (c & 0x1f) <= 2;
+    }
+    return p[2] >= 224 && p[1] <= 16 && p[0] <= 16;   /* (B, G, R, X) */
 }
 
 typedef struct {
@@ -149,6 +173,54 @@ static void shot(lv_display_t *disp, const shot_t *s)
     printf("ok  %s\n", s->what);
 }
 
+/* An 8x8 red picture stretched over a 232x232 box (29x) covers it to its last column and row. */
+static int far_edge(lv_display_t *disp)
+{
+    /* In guarded memory like the shots above: the wider area must still be read inside the picture. */
+    void *whole = NULL;
+    size_t whole_bytes = 0;
+    uint32_t *px = (uint32_t *)guarded_alloc(8 * 8 * 4, &whole, &whole_bytes);
+    if (!px) {
+        fprintf(stderr, "no room for the far-edge picture\n");
+        exit(1);
+    }
+    for (unsigned i = 0; i < 64; i++) {
+        px[i] = 0xFFFF0000u;   /* ARGB8888: opaque red */
+    }
+    lv_image_dsc_t dsc;
+    memset(&dsc, 0, sizeof dsc);
+    dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    dsc.header.w = 8;
+    dsc.header.h = 8;
+    dsc.header.stride = 8 * 4;
+    dsc.data = (const uint8_t *)px;
+    dsc.data_size = 8 * 8 * 4;
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
+    lv_obj_t *img = lv_image_create(lv_screen_active());
+    lv_image_set_src(img, &dsc);
+    lv_obj_set_size(img, 232, 232);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_STRETCH);
+    lv_obj_set_pos(img, 40, 40);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(disp);
+    int last = 0;   /* the last column (and row) drawn red */
+    for (int32_t k = 0; k < 232; k++) {
+        if (frame_red(disp, 40 + k, 40 + 116) && frame_red(disp, 40 + 116, 40 + k)) last = k;
+    }
+    lv_obj_delete(img);
+    lv_refr_now(disp);
+    munmap(whole, whole_bytes);
+    if (last < 230) {
+        fprintf(stderr, "FAIL an 8 px image stretched over 232 px: drawn to %d of 231 (the area ends a source pixel short)\n",
+                last);
+        return 0;
+    }
+    printf("ok  an 8 px image stretched over 232 px: drawn to its last column and row (%d)\n", last);
+    return 1;
+}
+
 int main(void)
 {
     lv_init();
@@ -160,6 +232,9 @@ int main(void)
         shot(disp, &SHOTS[i]);
     }
 
+    if (!far_edge(disp)) {
+        return 1;
+    }
     if (s_rendered != sizeof SHOTS / sizeof *SHOTS) {
         fprintf(stderr, "rendered %u of %zu\n", s_rendered, sizeof SHOTS / sizeof *SHOTS);
         return 1;
