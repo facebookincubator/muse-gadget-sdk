@@ -271,7 +271,8 @@ int main(void) {
 
     def test_a_yielding_clips_kept_frame_goes_only_when_an_attempt_needs_its_room(self):
         """Sync's allocations keep a 1 MiB reserve. A clip that stepped aside for them keeps its last frame on
-        screen; when that frame is what an attempt lacks, it goes and the attempt is tried once more."""
+        screen: it goes before a decode or matte budget (whose peak isn't known up front), and before a request
+        only when it is what the request lacks."""
         source=(ROOT/'main/avatar_sync.c').read_text()
         budget=source[source.index('#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n#define AVATAR_PEAK'):
                       source.index('#if CONFIG_SPIRAM_FETCH_INSTRUCTIONS')]
@@ -312,9 +313,11 @@ int main(void) {
     assert(!request_alloc(8*KIB) && drops==1 && frame_bytes);
     /* Yielded: it goes, and the 8 KiB identity request fits above the reserve. */
     yielded=true;void *p=request_alloc(8*KIB);assert(p && drops==2 && free_bytes>=1024*KIB);heap_caps_free(p);
-    /* Room enough already: the frame stays. */
-    frame_bytes=72*KIB;free_bytes=2048*KIB;p=request_alloc(8*KIB);
-    assert(p && drops==2 && frame_bytes && allocation_budget(16*KIB) && drops==2);heap_caps_free(p);
+    /* Room enough already for a request: the frame stays... */
+    frame_bytes=72*KIB;free_bytes=2048*KIB;p=request_alloc(8*KIB);assert(p && drops==2 && frame_bytes);heap_caps_free(p);
+    /* ...but not for a decode, whose peak the budget only bounds: 72 KiB more for it. */
+    assert(allocation_budget(16*KIB) && drops==3 && !frame_bytes);
+    yielded=false;frame_bytes=72*KIB;assert(allocation_budget(16*KIB) && drops==3 && frame_bytes);   /* playing: it stays */
 }
 """
         self.compile_run(code)

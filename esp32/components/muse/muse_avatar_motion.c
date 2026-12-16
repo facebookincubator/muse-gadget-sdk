@@ -421,6 +421,12 @@ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size
     if(ok) {memcpy(s_upload+off,data,size);s_upload_offset+=size;s_upload_deadline=esp_timer_get_time()+30000000;}
     upload_unlock();return ok;
 }
+/* A new pack or none: the frame kept from the old one can't be shown again,
+ * so it goes now rather than holding room the new pack's clips need. */
+static void new_epoch(void) {
+    portENTER_CRITICAL(&s_guard);s_epoch++;frame_t *old=s_frame;s_frame=NULL;portEXIT_CRITICAL(&s_guard);
+    if(old)release_frame(&old->view);
+}
 bool muse_avatar_motion_install_commit(void) {
     upload_lock();
     muse_avatar_pack_t pack;
@@ -436,7 +442,7 @@ bool muse_avatar_motion_install_commit(void) {
     if(!ok) {unlink(PACK_TMP);printf("@avatar_install_error %s\n",reason);fflush(stdout);}
     upload_release();upload_unlock();
     if(ok) {
-        portENTER_CRITICAL(&s_guard);s_epoch++;portEXIT_CRITICAL(&s_guard);
+        new_epoch();
         atomic_store(&s_failed,false);
     }
     return ok;
@@ -445,6 +451,6 @@ void muse_avatar_motion_clear(void) {
     /* Upload RAM is owned only by the serial task. Binding invalidation
      * rejects its next chunk/commit without freeing it on another task. */
     if(muse_avatar_files_mount()) {unlink(PACK_FILE);unlink(PACK_TMP);}
-    portENTER_CRITICAL(&s_guard);s_epoch++;portEXIT_CRITICAL(&s_guard);
+    new_epoch();
     atomic_store(&s_failed,false);atomic_store(&s_coverage,0);
 }

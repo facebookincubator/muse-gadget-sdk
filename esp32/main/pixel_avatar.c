@@ -319,6 +319,7 @@ static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
     bool ok=header_ok && !memcmp(header+8,owner,32);
     size_t size=ok?get32(header+40):0;
     ok=ok && size>=64 && size<=MUSE_PIXEL_PACK_MAX;
+    bool aside=ok && clip_aside(size+RESERVE);   /* this pack's own size */
     bool room=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=size+RESERVE;
     uint8_t *bytes=ok && room?heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
     bool read=false;
@@ -328,6 +329,7 @@ static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
         io=ferror(f);
         read=!io && got==size && extra==EOF && get32(header+44)==muse_pixel_pack_crc(bytes,size);
     }
+    clip_back(aside);
     muse_pixel_pack_t pack;bool valid=read && muse_pixel_pack_parse(bytes,size,&pack);
     fclose(f);files_done();model_t *model=valid?new_model(bytes,size,owner):NULL;
     *absent=!io && (!ok || (bytes && !valid));
@@ -523,9 +525,7 @@ static void worker_step(worker_state_t *state) {
 #endif
     if(changed) {state->next=0;state->delay_s=1;}
     if(can_load && !loaded && !busy() && esp_timer_get_time()>=state->next) {
-        bool absent,aside=clip_aside(MUSE_PIXEL_PACK_MAX+RESERVE);
-        model_t *model=cache_load_locked(owner,&absent);
-        clip_back(aside);
+        bool absent;model_t *model=cache_load_locked(owner,&absent);
         if(!model && absent)atomic_store(&s_nopack,true);   /* the parking worker stops looking until a job */
         if(model) {
             if(publish_current(model,epoch,false)) {atomic_fetch_add(&s_cache_loads,1);loaded=true;say_no_pack(NULL);}

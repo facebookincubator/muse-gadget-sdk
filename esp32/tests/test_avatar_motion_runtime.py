@@ -199,6 +199,17 @@ int main(int argc,char **argv) {
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
+    if(scenario==17) {
+        /* A frame kept for the pack in place; a new pack (or none) means it can't be shown again, so it goes at
+         * once rather than holding room the new pack's clips need. */
+        muse_pic_t pic={y_plane,uv_plane,uv_plane,240,120,240,240,0,NULL,0,0};
+        portENTER_CRITICAL(&s_guard);unsigned epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
+        publish(make_frame(&pic,240,240,0,epoch));
+        const muse_avatar_image_t *shown=muse_avatar_motion_acquire();assert(shown && allocations==2);muse_avatar_release(shown);
+        muse_avatar_motion_clear();
+        assert(!s_frame && !allocations && !muse_avatar_motion_acquire());
+        puts("PASS a new pack lets the old frame go");return 0;
+    }
     if(scenario==14) {
         /* The upload begins on its own task while the clip plays: it stops the clip, stages, and the clip stays
          * stopped while installing. */
@@ -361,7 +372,7 @@ class AvatarMotionRuntime(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in range(17):
+            for scenario in range(18):
                 with self.subTest(scenario=scenario):
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

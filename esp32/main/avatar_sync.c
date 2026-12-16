@@ -213,9 +213,10 @@ static bool s_reload;
  * WebP allocator. Keep their existing 16 KiB allowance for every attempt. */
 #define AVATAR_WORKSPACE (16u * 1024u)
 
-/* A clip yielding to sync keeps its last frame on screen. When that frame is
- * what leaves an attempt short of room, it goes (the still shows until
- * playback resumes) and the attempt is tried once more. */
+/* A clip yielding to sync keeps its last frame on screen. A decode or matte
+ * attempt can't know its peak up front, so its frame goes before one (the
+ * still shows until playback resumes); a request goes without it only when
+ * the frame is what leaves it short of room. */
 static bool motion_drop_frame(void) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     return muse_avatar_motion_drop_frame();
@@ -242,9 +243,8 @@ static size_t budget_once(size_t pending, size_t held) {
     return budget;
 }
 static size_t allocation_budget_held(size_t pending, size_t held) {
-    size_t budget = budget_once(pending, held);
-    if (!budget && motion_drop_frame()) budget = budget_once(pending, held);
-    return budget;
+    motion_drop_frame();
+    return budget_once(pending, held);
 }
 static size_t allocation_budget(size_t pending) { return allocation_budget_held(pending, 0); }
 #if CONFIG_SPIRAM_FETCH_INSTRUCTIONS && CONFIG_SPIRAM_RODATA && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
