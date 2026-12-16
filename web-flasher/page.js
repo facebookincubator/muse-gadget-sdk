@@ -551,7 +551,7 @@ const showSettings = (status) => {
       // out of the form's checks.
       const shown = reported(key);
       field(key).disabled = !shown;
-      field(key).closest(".control").hidden = $(`label-${key}`).hidden = !shown;
+      $(`control-${key}`).hidden = $(`label-${key}`).hidden = !shown;
       if (!shown) continue;
       if (SETTINGS[key].boolean) field(key).checked = settingValue(status, key);
       else field(key).value = settingValue(status, key);
