@@ -560,6 +560,23 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
 }
 #endif
 
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+extern "C" __attribute__((weak)) bool muse_voice_call_greeting(void)
+{
+    return GREETING;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_idle_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_IDLE_S;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_max_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_MAX_S;
+}
+#endif
+
 /* Keeps the current call's record: its id from the start, its thread once known. */
 static void saved_put(void)
 {
@@ -1491,13 +1508,27 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
-    if (!muse_vc_admission(id, device ? device : "", GREETING, SCREEN, admission, sizeof(admission)) ||
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    const bool greeting = muse_voice_call_greeting();
+#else
+    const bool greeting = GREETING;
+#endif
+    if (!muse_vc_admission(id, device ? device : "", greeting, SCREEN, admission, sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    {   /* this call's limits: the firmware's, within the settings' ranges, else the settings */
+        int idle_s = muse_voice_call_idle_s(), max_s = muse_voice_call_max_s();
+        idle_s = idle_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_IDLE_S : idle_s < 15 ? 15 : idle_s > 1800 ? 1800 : idle_s;
+        max_s = max_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_MAX_S : max_s < 60 ? 60 : max_s > 7200 ? 7200 : max_s;
+        s_call.limits.idle_us = idle_s * 1000000LL;
+        s_call.limits.max_us = max_s * 1000000LL;
+    }
+#endif
     s_saved_started_ms = wall_ms(now);
     /* Before the request: Muse may hold the call from here on. An earlier call still to be ended keeps the record
      * until this one is up instead (ACT_READY: its admission replaced that call at Muse), never this unplaced one's

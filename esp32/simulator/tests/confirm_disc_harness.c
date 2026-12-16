@@ -29,8 +29,9 @@
  * update card never goes dark. An injected touch (a bench press: muse_touch_real() false) confirms nothing, a
  * setup's, a re-setup's or the update's, in a release build (this one: no test or automation image). While the
  * video view is open over the update card, the card isn't on show: neither its tap nor the board's key confirms the
- * update. Built with CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI, and CONFIG_MUSE_VIDEO; their update, press
- * and video state are the fakes below.
+ * update. A finger down on the setup prompt's Confirm when the update takes the card confirms neither, from the
+ * panel or a second pointer (the cable mirror's). Built with CONFIG_MUSE_GADGET_BLE_AUDIO, the BLE gadget's UI, and
+ * CONFIG_MUSE_VIDEO; their update, press and video state are the fakes below.
  */
 #undef NDEBUG
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1
@@ -49,6 +50,10 @@ static bool touch_real = true;   /* the touch is a finger's, not a bench press *
 static bool test_touch_real(void) { return touch_real; }
 #define muse_link_confirm_key_press test_confirm_key_press   /* the setup prompt's confirm, counted */
 #define muse_touch_real test_touch_real
+#ifdef CONFIRM_NO_LIVE_CALL   /* a board without Live calls (the simulator's sdkconfig has them) */
+#include "sdkconfig.h"
+#undef CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+#endif
 #include "../../components/muse/muse_ui.c"
 #undef muse_touch_real
 #undef muse_link_confirm_key_press
@@ -90,6 +95,36 @@ static void read_touch(lv_indev_t *indev, lv_indev_data_t *data)
     (void)indev;
     data->point = finger;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* A second pointer, as the cable mirror's (muse_mirror.c): its own samples, registered like it (on_any_press). */
+static lv_indev_t *s_mirror;
+static lv_point_t mirror_finger;
+static bool mirror_down;
+static void read_mirror(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point = mirror_finger;
+    data->state = mirror_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void mirror_touch(int x, int y, bool pressed)
+{
+    mirror_finger = (lv_point_t){x, y};
+    mirror_down = pressed;
+    sim_time_advance_us(20000);
+    lv_indev_read(s_mirror);
+    lv_obj_update_layout(lv_layer_top());
+}
+
+/* What shows on the top layer: the cards, and the volume slider a tap on the home's Speaker opens. */
+static int top_shown(void)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(lv_layer_top()); i++) {
+        n += !lv_obj_has_flag(lv_obj_get_child(lv_layer_top(), (int32_t)i), LV_OBJ_FLAG_HIDDEN);
+    }
+    return n;
 }
 
 static void touch(int x, int y, bool pressed)
@@ -173,6 +208,89 @@ static void elsewhere(int *x, int *y)
     assert(!lv_area_is_point_on(&a, &(lv_point_t){*x, *y}, 0));
 }
 
+/* The passcode keypad comes up (Settings' "Set a passcode") and a finger goes down on it before the next frame and
+ * the chrome's next 4 Hz pass: neither ends it, since only a touch held from before the keypad came up presses
+ * nothing on it. */
+static void keypad_touch(void)
+{
+    chrome();   /* the chrome's pass now: the next is a second away */
+    frame_tick(NULL);
+    muse_passcode_ui_flow(MUSE_PASS_FLOW_SETUP, NULL);
+    assert(muse_passcode_ui_covering());
+    touch(s_w / 2, s_h / 2, true);
+    touch(s_w / 2, s_h / 2, true);
+    assert(s_press_us && s_swipe.down);
+    frame_tick(NULL);
+    assert(s_press_us && s_swipe.down);   /* the frame's check */
+    chrome();
+    assert(s_press_us && s_swipe.down);   /* still the keypad's touch */
+    touch(s_w / 2, s_h / 2, false);
+    /* The keypad goes (its flow ends) and a finger goes down before the next frame: the frame doesn't end it. */
+    frame_tick(NULL);
+    muse_passcode_ui_screen_off();
+    assert(!muse_passcode_ui_covering());
+    touch(s_w / 2, s_h / 2, true);
+    touch(s_w / 2, s_h / 2, true);
+    assert(s_press_us && s_swipe.down);
+    frame_tick(NULL);
+    assert(s_press_us && s_swipe.down);   /* the face's touch */
+    touch(s_w / 2, s_h / 2, false);
+    puts("PASS keypad touch");
+}
+
+/* A finger stuck on the panel when a card comes and goes: the card ends its press, but the contact still counts as
+ * stuck past STUCK_PRESS_MS, so the menu can still close (LVGL counts every sample of it as activity). */
+static void stuck_touch(void)
+{
+    chrome();
+    frame_tick(NULL);
+    touch(2, s_h / 2, true);
+    touch(2, s_h / 2, true);
+    sim_services_set_link_state(MUSE_LINK_CONFIRM);
+    chrome();
+    assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    sim_time_advance_us((int64_t)(STUCK_PRESS_MS + 5000) * 1000);
+    touch(2, s_h / 2, true);   /* still down: LVGL counts the sample as activity */
+    assert(ui_inactive_ms() >= 4000);
+    touch(2, s_h / 2, false);
+    assert(ui_inactive_ms() < 4000);   /* lifted: no longer stuck */
+    puts("PASS stuck touch");
+}
+
+/* A press on the home's hold region (Talk: Screen) that isn't a turn yet when a card comes up: it ends at once, no
+ * turn (the voice task would take it, held, for one, and a swipe can no longer cancel it). */
+static void hold_card(void)
+{
+    sim_services_set_paired(true);
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    frame_tick(NULL);
+    assert(s_home);
+    int x = -1, y = -1;
+    for (int yy = 0; yy < s_h && x < 0; yy += 4) {
+        for (int xx = 0; xx < s_w; xx += 4) {
+            if (muse_home_talk_at(xx, yy)) {
+                x = xx, y = yy;
+                break;
+            }
+        }
+    }
+    assert(x >= 0);
+    touch(x, y, true);
+    touch(x, y, true);
+    assert(sim_services_touch_talk());   /* the voice task hears it from the touch-down */
+    sim_services_set_link_state(MUSE_LINK_CONFIRM);
+    chrome();
+    assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+    assert(!sim_services_touch_talk());   /* ended with the card, under 250 ms: no turn */
+    touch(x, y, false);
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    puts("PASS hold card");
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -191,6 +309,18 @@ int main(int argc, char **argv)
     muse_state_set_asleep(false);
     lv_indev_set_read_cb(s_indev, read_touch);
     lv_obj_update_layout(lv_screen_active());
+    if (argc == 2 && !strcmp(argv[1], "keypad")) {
+        keypad_touch();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "stuck")) {
+        stuck_touch();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "hold")) {
+        hold_card();
+        return 0;
+    }
     int x, y;
 
     /* A first setup and a re-setup alike: the prompt (link confirm) puts the disc up; a tap on it confirms once, a
@@ -359,6 +489,67 @@ int main(int argc, char **argv)
     assert(muse_ui_update_prompt_shown());
     tap(x, y);
     assert(notes == 4 && cancels == 1 && confirms == 0 && !s_prompting);
+
+    /* A finger down on the setup prompt's Confirm when the update starts asking on the same card: its lift is
+     * neither the setup's nor the update's, from the panel or the mirror; the next tap confirms the update. */
+    s_mirror = lv_indev_create();
+    lv_indev_set_type(s_mirror, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_mirror, read_mirror);
+    lv_indev_add_event_cb(s_mirror, on_any_press, LV_EVENT_PRESSED, s_mirror);
+    for (int from_mirror = 0; from_mirror < 2; from_mirror++) {
+        s_upd_state = 0;
+        s_prompting = false;
+        sim_services_set_paired(true);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_SETUP);
+        confirms = 0;
+        int before = notes;
+        disc_center(&x, &y);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        assert(s_ok_down);
+        s_upd_state = MG_BLE_UPDATE_UI_ASK;
+        s_prompting = true;
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_pair_ok == PAIR_OK_UPDATE);
+        assert(atomic_load(&s_ask_shown) && !s_ok_down);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, false);
+        assert(notes == before && cancels == 1 && confirms == 0 && s_prompting);
+        tap(x, y);
+        assert(notes == before + 1 && confirms == 0);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+    }
+    /* A finger held on the home's Speaker, the panel's or the mirror's, when the setup prompt comes up: its lift
+     * opens no volume slider (a tap there opens one), so nothing under a card takes a press it didn't start on. */
+    s_upd_state = 0;
+    s_prompting = false;
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    frame_tick(NULL);
+    assert(lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) && s_home);
+    int shown;
+    x = s_w / 2 - s_hg.button_x;
+    y = s_h / 2 + s_hg.button_y;
+    for (int from_mirror = 0; from_mirror < 2; from_mirror++) {
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        (from_mirror ? mirror_touch : touch)(x, y, true);
+        assert(s_press_us && s_swipe.down);
+        sim_services_set_link_state(MUSE_LINK_CONFIRM);
+        chrome();
+        assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+        assert(!s_swipe.down);   /* the touch's tracking ends with it (LVGL sends its lift no RELEASED), all but its
+                                    contact time (a stuck panel stays stuck) */
+        shown = top_shown();
+        (from_mirror ? mirror_touch : touch)(x, y, false);
+        assert(top_shown() == shown);
+        sim_services_set_link_state(MUSE_LINK_ONLINE);
+        chrome();
+    }
+    shown = top_shown();
+    tap(x, y);
+    assert(top_shown() == shown + 1);   /* the control: a plain tap opens the slider */
     puts("PASS confirm disc");
     return 0;
 }

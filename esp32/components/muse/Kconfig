@@ -936,6 +936,17 @@ if MUSE_REALTIME_VOICE
         bool "Muse says hello when a call starts"
         default n
 
+    config MUSE_REALTIME_VOICE_CALL_HOOKS
+        bool "The firmware decides each call's greeting and limits"
+        default n
+        help
+            Each call asks the firmware's muse_voice_call_greeting(),
+            muse_voice_call_idle_s() and muse_voice_call_max_s()
+            (muse_voice_call_priv.h) at its admission: whether Muse greets
+            first, and that call's quiet and length limits. The weak
+            defaults return the three settings above. Off, every call takes
+            the settings and the hooks aren't built.
+
     config MUSE_REALTIME_VOICE_SAVED_CALL
         bool "The platform keeps a call to end across a restart"
         default n
