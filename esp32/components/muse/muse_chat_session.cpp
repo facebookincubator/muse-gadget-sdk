@@ -1661,10 +1661,17 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 }
 #endif
 
-/* Moves the mic into the note request; on release, sends the rest and waits for the reply. */
+/* Moves the mic into the note request; on release, sends the rest and waits for the reply. A cancel meanwhile (the
+ * generation moves: a press, a mute, listening turned off) stops it before the next part, its request reset, so Muse
+ * never gets the note, even with parts still queued behind a slow upload. */
 static bool record_note(void)
 {
     for (;;) {
+        if (s_gen.load() != s_turn.gen) {
+            ESP_LOGI(TAG, "note upload cancelled");
+            turn_finish();   /* resets the half-sent request */
+            return true;
+        }
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1679,6 +1686,11 @@ static bool record_note(void)
         }
     }
     if (!s_turn.end_requested && s_turn.pcm_bytes < NOTE_MAX_BYTES) {
+        return true;
+    }
+    if (s_gen.load() != s_turn.gen) {
+        ESP_LOGI(TAG, "note upload cancelled");
+        turn_finish();
         return true;
     }
     mark(M_RELEASE);

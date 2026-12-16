@@ -111,6 +111,9 @@ static atomic_bool s_vol_ram;
 // it. It travels here rather than as a parameter so run_turn() keeps its
 // no-argument signature (the host harness calls run_turn()).
 static bool s_wake_triggered;
+// The talk button went down while a hands-free turn waited for speech
+// (wake_speech_follows): the note is held until its release.
+static bool s_wake_held;
 
 static int load_volume(void) {
     char buf[8];
@@ -184,7 +187,7 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
     int64_t silent_since = 0;   // when the current quiet stretch started
     bool button = false;        // the talk button went down during a hands-free note
     if (wake_triggered) {
-        limit = (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000;
+        button = s_wake_held;
         // The speech that followed the wake, from up to 1 s before it; nothing
         // if listening was turned off since (wifi_turn drops the note).
         const int16_t *pre;
@@ -192,6 +195,9 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
         size_t sent = wake_word_turn_wanted() ? muse_hatch_turn_audio_wait(pre, n, 500) : 0;
         samples += sent;
         *held += sent;
+        // The hands-free limit is for the speech after that, within the note's.
+        size_t speech = (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000;
+        limit = samples + speech < CAPTURE_MAX ? samples + speech : CAPTURE_MAX;
     }
 #else
     (void)wake_triggered;
@@ -208,7 +214,8 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
         }
         if (stop_at && esp_timer_get_time() >= stop_at) break;
         int peak = 0;
-        size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
+        size_t want = limit - samples < CAPTURE_CHUNK ? limit - samples : CAPTURE_CHUNK;
+        size_t got = voice_board_mic_read(chunk, want, &peak);
         // The mute switch wins: read after each chunk, before it's handed on (as in a call).
         if (!got || voice_board_muted()) break;
 #if VOICE_WAKE_WORD
@@ -259,6 +266,17 @@ static bool reply(void) {
             voice_player_stop();
             return true;
         }
+#if VOICE_WAKE_WORD
+        // Listening turned off since the wake: a note still going up is
+        // stopped (the session drops what's queued), and no reply plays.
+        if (s_wake_triggered && !wake_word_turn_wanted()) {
+            muse_hatch_turn_cancel();
+            voice_player_stop();
+            ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
+            led_status_set_voice(LED_VOICE_IDLE);
+            return false;
+        }
+#endif
         muse_hatch_ev_t ev;
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
             switch (ev) {
@@ -569,8 +587,17 @@ static bool wake_speech_follows(void) {
     // The mic is still on from the listen that heard the wake.
     static int16_t chunk[CAPTURE_CHUNK];
     bool speech = false;
+    s_wake_held = false;
     int64_t until = esp_timer_get_time() + CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS * 1000LL;
     while (esp_timer_get_time() < until) {
+        // The talk button pressed meanwhile: the note starts now, and its
+        // release ends it (record()), as a held turn's does.
+        voice_evt_t evt;
+        if (xQueueReceive(s_events, &evt, 0) == pdTRUE && evt == EVT_PRESS) {
+            s_wake_held = true;
+            speech = true;
+            break;
+        }
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
         if (!got || voice_board_muted() || !wake_word_turn_wanted()) break;

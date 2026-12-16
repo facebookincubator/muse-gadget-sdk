@@ -181,7 +181,17 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
     s_turn_audio++;
     if (s_read_muted) s_turn_audio_muted++;
 }
-void muse_hatch_turn_end(void) { s_turn_ends++; }
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+static bool s_disable_on_end;   /* listening is turned off right after the note's end is queued */
+static bool wake_word_console_off(void);
+#endif
+void muse_hatch_turn_end(void)
+{
+    s_turn_ends++;
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    if (s_disable_on_end) (void)wake_word_console_off();
+#endif
+}
 void muse_hatch_turn_cancel(void) { s_turn_cancels++; }
 /* A sent turn's reply is done at once (no audio). */
 muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
@@ -352,6 +362,8 @@ size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, int wait_ms
     return frames;
 }
 
+static bool wake_word_console_off(void) { return wake_word_console("wake.off"); }
+
 /* Listening on, through the USB console's own words, as the web flasher sends them. */
 static void listening_on(void)
 {
@@ -441,15 +453,39 @@ static int wake_case(int which)
         printf("ok held through %d silent chunks, ended at the release\n", s_lift_at - s_quiet_from);
         return 0;
     }
+    if (which == 29) {
+        /* The talk button pressed while the wake waits for speech: the note starts then and is held until its
+         * release, not dropped as "no speech" with the press left over as a tap. */
+        s_on_read = button_on_read;
+        s_quiet_from = 4;   /* nothing said after "Hey Muse" */
+        s_press_at = 5;
+        s_lift_at = s_press_at + 40;
+        hands_free_turn();
+        assert(s_turn_ends == 1 && !s_turn_cancels && !s_call_starts);
+        assert(s_reads >= s_lift_at && s_reads <= s_lift_at + 14);
+        printf("ok a press in the wait holds the note: %d chunks\n", s_turn_audio);
+        return 0;
+    }
+    if (which == 28) {
+        /* Turned off once the note has gone up (its end queued, the reply awaited): the turn is cancelled,
+         * so the session drops what's still queued, and no reply plays. */
+        s_disable_on_end = true;
+        hands_free_turn();
+        assert(s_turn_ends == 1 && s_turn_cancels == 1);
+        assert(strstr(s_log, "hands-free note dropped: listening turned off"));
+        printf("ok turned off after the end: cancelled\n");
+        return 0;
+    }
     if (which == 24) {
         /* Speech that never stops: the note ends at the hands-free limit (2 s in this build), not the
          * button's 15 s. */
         hands_free_turn();
         assert(s_turn_ends == 1);
-        size_t frames = s_note_frames + (size_t)s_turn_audio * CAPTURE_CHUNK;
-        assert(frames <= (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000);
+        /* The limit is the speech's, after the pre-roll (which can be a whole second). */
+        size_t speech = (size_t)s_turn_audio * CAPTURE_CHUNK;
+        assert(s_note_frames > 0 && speech == (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000);
         assert(strstr(s_log, "capture limit reached"));
-        printf("ok capped at %zu frames\n", frames);
+        printf("ok capped at %zu frames of speech after %zu of pre-roll\n", speech, s_note_frames);
         return 0;
     }
     if (which == 25) {
@@ -616,7 +652,7 @@ int main(int argc, char **argv)
         return 0;
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-    } else if (which >= 20 && which <= 27) {
+    } else if (which >= 20 && which <= 29) {
         return wake_case(which);
 #endif
     } else {

@@ -1184,6 +1184,19 @@ static bool hatch_reply(bool *delivered, const char *opening)
             muse_wakeword_set_playback(false);
             return true;
         }
+        if (hands_free_off()) {
+            /* Listening turned off since this hands-free note's wake: a note
+             * still going up stops (the session sends no more of it) and no
+             * reply plays. finish_note() then drops it. */
+            ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
+            atomic_store(&s_reply_waiting, false);
+            muse_hatch_turn_cancel();
+            muse_state_set_progress(0);
+            muse_state_set_level(0);
+            muse_wakeword_set_playback(false);
+            go_idle("");
+            return false;
+        }
         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
         if (n) {
             atomic_store(&s_reply_waiting, false);

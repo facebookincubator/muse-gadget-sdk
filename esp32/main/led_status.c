@@ -1444,7 +1444,7 @@ static void led_hw_set_dimmed(rgb_t c, float level) {
 static void blink(rgb_t c, int on_ms, int off_ms) {
     led_hw_set_color(c);
     vTaskDelay(pdMS_TO_TICKS(on_ms));
-    led_hw_set_color(COLOR_OFF);
+    led_hw_set_color(connected_dark());   // between blinks, the listening cue if it listens (a reconnect)
     vTaskDelay(pdMS_TO_TICKS(off_ms));
 }
 

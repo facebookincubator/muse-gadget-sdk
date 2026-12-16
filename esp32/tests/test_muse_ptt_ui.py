@@ -272,6 +272,14 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', 200, board=board, realtime=realtime)
                 self.run_case('voice', 204, board=board, realtime=realtime)
 
+    def test_turning_listening_off_stops_a_note_already_uploading(self):
+        # Off once the note's end has gone up (the session still sending it):
+        # the turn is cancelled, so no more of it goes (test_muse_voice_note
+        # checks the session side), no reply plays, and nothing is kept.
+        for board, realtime in ((1, 1), (1, 0), (3, 0)):
+            with self.subTest(board=board, realtime=realtime):
+                self.run_case('voice', 205, board=board, realtime=realtime)
+
     def test_turning_listening_off_leaves_a_note_the_button_took_over(self):
         for board, realtime in ((1, 1), (1, 0), (3, 0)):
             with self.subTest(board=board, realtime=realtime):

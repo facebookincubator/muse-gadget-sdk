@@ -236,6 +236,11 @@ static size_t xStreamBufferReceive(StreamBufferHandle_t, void *dst, size_t want,
 static char sent[1 << 20];
 static size_t sent_len, part_len[256], nparts;
 static bool part_end[256];
+/* A cancel: the generation moves once cancel_after parts have gone (-1 never), as a press or
+ * listening turned off does while the note goes up. */
+static std::atomic<uint32_t> s_gen{0};
+static long cancel_after = -1;
+__attribute__((unused)) static void turn_finish(void) { s_turn.phase = P_IDLE; }
 static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body)
 {
     CHECK(id == 7 && nparts < 256 && sent_len + len <= sizeof(sent));
@@ -244,6 +249,7 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
     sent_len += len;
     part_len[nparts] = len;
     part_end[nparts++] = end_body;
+    if ((long)nparts == cancel_after) s_gen++;
     return true;
 }
 static int64_t open_stream(kind_t kind, const char *verb, const char *path, const char *content_type,
@@ -265,9 +271,10 @@ HATCH_MAIN = r'''
  * stdin, and receive sizes ("-" for none). Prints the outcome, then the body. */
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc == 4 || argc == 5);
     size_t step = strtoul(argv[1], nullptr, 10), cap = 1 << 21;
     bool release = argv[2][0] == '1';
+    if (argc == 5) cancel_after = strtol(argv[4], nullptr, 10);
     for (char *p = argv[3]; *p && *p != '-' && sched_n < 16; p += strcspn(p, ",") + (p[strcspn(p, ",")] == ',')) {
         sched[sched_n++] = strtoul(p, nullptr, 10);
     }
@@ -326,6 +333,7 @@ class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
         code = r'''
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -358,9 +366,9 @@ typedef struct fake_stream *StreamBufferHandle_t;
                 raise AssertionError(result.stdout + result.stderr)
         cls.binary = out / 'note'
 
-    def record(self, pcm, step, release=True, sched=()):
+    def record(self, pcm, step, release=True, sched=(), cancel_after=None):
         ran = run_child([str(self.binary), str(step), '1' if release else '0',
-                         ','.join(map(str, sched)) or '-'],
+                         ','.join(map(str, sched)) or '-', *([] if cancel_after is None else [str(cancel_after)])],
                         input=pcm, capture_output=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr.decode(errors='replace'))
         self.assertEqual(ran.stderr, b'')
@@ -404,6 +412,16 @@ typedef struct fake_stream *StreamBufferHandle_t;
         for step, sched in ((320, (2, 6, 1000, 34, 4094, 6144)), (len(pcm), (self.PART_PCM - 46, 2, 6, 4094))):
             with self.subTest(step=step, sched=sched):
                 self.assert_sent(self.record(pcm, step, sched=sched), pcm)
+
+    def test_a_cancel_during_the_upload_sends_no_more_of_the_note(self):
+        # A note several parts long, all of it waiting behind a slow upload: a cancel once
+        # the second part has gone (a press, or listening turned off) sends nothing more of
+        # it, neither the parts still queued nor the tail, and the turn ends.
+        pcm = pcm_bytes(self.PART_PCM - 44 + 3 * self.PART_PCM + 1000, 7)
+        run = self.record(pcm, len(pcm), cancel_after=2)
+        self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
+        self.assertNotIn(True, run['ends'])
+        self.assertEqual(run['phase'], 'idle')
 
     def test_twenty_second_cap_ends_the_note(self):
         # 30000-byte polls put more than the cap in the backlog at once.

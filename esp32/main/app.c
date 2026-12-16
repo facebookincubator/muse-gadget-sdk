@@ -99,6 +99,7 @@
 #include "voice_muse_chat.h"
 #endif
 #if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+#include "muse_settings.h"        // its wake word setting, which wake_word.c keeps on this path
 #include "muse_wakeword_glue.h"   // the opt-in API (wakeword.disable), from wake_word.c on this path
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
@@ -4561,6 +4562,14 @@ static cJSON *wg1200_notify_command(cJSON *params) {
  * the gadget start sending audio. */
 static cJSON *wakeword_disable_command(void) {
     muse_wakeword_set_enabled(false);
+#if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
+    // Read back from NVS: an off that wasn't saved comes back at the next
+    // restart, so it isn't reported as done.
+    if (muse_settings_wakeword_on()) {
+        return command_error("not_saved", "listening is off now, but the setting couldn't be saved: it comes back "
+                                          "on at the next restart");
+    }
+#endif
     muse_wakeword_status_t st;
     muse_wakeword_status(&st);
     cJSON *result = cJSON_CreateObject();

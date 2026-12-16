@@ -263,7 +263,13 @@ void muse_hatch_turn_audio(const int16_t *p,size_t n) {
 size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
     (void)ms; muse_hatch_turn_audio(p,n); return n;
 }
-void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+static bool off_at_end;   /* listening is turned off once the note's end is queued (205) */
+#define OFF_AT_END() do { if(off_at_end) turn_wanted=false; } while(0)
+#else
+#define OFF_AT_END() ((void)0)
+#endif
+void muse_hatch_turn_end(void) { ++turn_ends; OFF_AT_END(); if(toggle_records()) longjmp(finish,4); }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 bool muse_hatch_incoming(void) { return false; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
@@ -1024,6 +1030,26 @@ int main(int argc,char **argv) {
         turn_wanted=false;
         finish_note();
         assert(note_frames==0 && turn_ends==0 && turn_cancels==1 && s_rec==NULL && s_held_count==0);
+#endif
+        free(s_pre); return 0;
+    }
+    if(scenario==205) {
+        /* A hands-free note whose end has gone up (Muse's session still
+         * uploading it), then listening turned off: the turn is cancelled, so
+         * the session sends no more of it, no reply plays, nothing is kept. */
+        muse_input_event_t e={.type=MUSE_PTT_DOWN,.synthetic=true,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        assert(got_event(MUSE_PTT_DOWN) && s_press_synthetic);
+#if HOLD_NOTES
+        s_rec=calloc(10*MUSE_AUDIO_CHUNK,sizeof(*s_rec));
+        s_rec_n=10*MUSE_AUDIO_CHUNK; s_sent=s_rec_n;
+#endif
+        s_live=true;
+        off_at_end=true;
+        finish_note();
+        assert(turn_ends==1 && turn_cancels==1);
+#if HOLD_NOTES
+        assert(s_rec==NULL && s_held_count==0);
 #endif
         free(s_pre); return 0;
     }

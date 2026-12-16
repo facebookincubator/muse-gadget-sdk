@@ -178,6 +178,21 @@ class WakeWordConfigTest(unittest.TestCase):
         kconfig = read("main", "Kconfig.projbuild")
         self.assertRegex(kconfig, r"config HOMEHUB_WAKE_SPEECH_RMS\n(?:.*\n)*?\s+default 512\n")
 
+    def test_a_cancel_stops_a_note_still_going_up(self):
+        # Listening turned off once a hands-free note's end is queued cancels the turn (voice.c's
+        # reply wait, host-tested); the session then sends no more of it, even with parts queued
+        # behind a slow upload: the generation is checked before each part and before the last.
+        session = code(read("components", "muse", "muse_chat_session.cpp"))
+        note = c_function(session, "static bool record_note(void)")
+        self.assertEqual(note.count("if (s_gen.load() != s_turn.gen) {"), 2)
+        self.assertLess(note.index("if (s_gen.load() != s_turn.gen) {"), note.index("xStreamBufferReceive("))
+        self.assertLess(note.rindex("if (s_gen.load() != s_turn.gen) {"), note.index("send_note_part(true)"))
+        # wakeword.disable that couldn't be saved isn't reported as done (the Link reads NVS back).
+        app = code(read("main", "app.c"))
+        disable = c_function(app, "static cJSON *wakeword_disable_command(void)")
+        self.assertLess(disable.index("muse_wakeword_set_enabled(false)"), disable.index("muse_settings_wakeword_on()"))
+        self.assertIn('command_error("not_saved"', disable)
+
     def test_listening_follows_the_opt_in(self):
         voice = code(read("main", "voice.c"))
         wait = c_function(voice, "static wake_wait_t wake_word_wait(void)")

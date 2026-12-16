@@ -718,6 +718,10 @@ class VoicePeCallLoop(unittest.TestCase):
     def test_turning_listening_off_drops_the_note_at_once_even_if_on_again(self):
         self.run_case(21, self.wake_binary)
         self.run_case(22, self.wake_binary)
+        self.run_case(28, self.wake_binary)   # after its end was queued: cancelled in the reply wait
+
+    def test_a_press_while_the_wake_waits_for_speech_holds_the_note(self):
+        self.run_case(29, self.wake_binary)
 
     def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
         self.run_case(23, self.wake_binary)

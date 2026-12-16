@@ -68,6 +68,7 @@ static size_t strlcpy(char *dst,const char *src,size_t n) {
     snprintf(dst,n,"%s",src); return strlen(src);
 }
 static void go_idle(const char *text) { (void)text; mode=MUSE_MODE_IDLE; progress=0; }
+static bool hands_free_off(void) { return false; }   /* a press-to-talk turn: no wake to turn off */
 static bool got_event(int event) {
     (void)event;
     return scenario==1 && step==3;
