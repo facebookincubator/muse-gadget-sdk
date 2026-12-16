@@ -435,6 +435,55 @@ static void held_take_keeps_stale(void)
 }
 
 
+static void orphan_up_queued_close(void)
+{
+    static mg_proto_t p;
+    /* The first press's button_down goes, then the stack refuses everything: the rest of that press and two more whole
+     * presses wait (eleven controls). A fourth press's button_down takes the last opening slot and its capture can't
+     * start, so that button_down goes. Its release then finds the last queued press closed (the first press's up waits
+     * in the queue, though the client still holds that press's button_down) and sends nothing. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    blocked = true;
+    assert(mg_proto_live_begin(&p, mg_data_type_audio_sbc) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    for (int i = 0; i < 2; i++) {
+        assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+        assert(mg_proto_gesture(&p, mg_gesture_button_up));
+        mg_proto_live_end(&p, true);
+    }
+    assert(p.capq.nctl == MG_CAPQ_CTL_MAX - 1 && p.wire_held);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && !mg_voice_begin(MG_ROUTE_BLE, false));
+    assert(!mg_proto_gesture(&p, mg_gesture_button_up));   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUSDLUSDLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS orphan up, queued close: a release after an unbegun press finds the last queued press closed");
+}
+
+static void queued_down_release_blip(void)
+{
+    static mg_proto_t p;
+    /* The stack refuses everything: a press's button_down and label wait. The client drops its Data subscription, the
+     * user releases, and Data comes back before the turn ends: the release waits behind that button_down, so the
+     * client gets down, label, up and stop in order. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));   /* its release: queued behind its button_down */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    blocked = false;
+    mg_proto_live_end(&p, true);
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS queued down, release in a blip: the release waits behind its button_down and goes in order");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -586,6 +635,8 @@ int main(int argc, char **argv)
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
         { "held_take_keeps_stale", held_take_keeps_stale },
+        { "orphan_up_queued_close", orphan_up_queued_close },
+        { "queued_down_release_blip", queued_down_release_blip },
         { "client_stop_kept", client_stop_kept },
         { "up_while_data_off", up_while_data_off },
         { "unbegun_no_orphan_up", unbegun_no_orphan_up },

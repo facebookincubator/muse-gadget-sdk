@@ -5581,34 +5581,33 @@ static bool gesture_out(mg_proto_t *p, uint8_t gesture)
     return capq_control(p, m, sizeof(m), 0, false);   /* a held turn's waits there (mg_proto_turn_hold) */
 }
 
+/* The last press is open: the last gesture waiting in the capture's outbox is its button_down (no button_up after
+ * it), or, with no gesture waiting there, the client holds its button_down (wire_held). */
+static bool press_open(const mg_proto_t *p)
+{
+    for (unsigned i = p->capq.nctl; i-- > 0;) {
+        const mg_capq_ctl_t *c = &p->capq.ctl[i];
+        if (ctl_gesture(c, mg_gesture_button_up)) {
+            return false;
+        }
+        if (ctl_gesture(c, mg_gesture_button_down)) {
+            return true;
+        }
+    }
+    return p->wire_held;
+}
+
 bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
 {
-    if (gesture == mg_gesture_button_up && p->wire_held && p->connected && !p->cfg.recovery_mode) {
-        /* The client heard this press's button_down: its button_up goes whatever else changed since (a subscription
-         * gone on a kept link), in order like any gesture, so the client never misses it. */
-        return gesture_out(p, gesture);
+    if (gesture == mg_gesture_button_up) {
+        /* No button_up alone: a release whose press isn't open (the device closed it itself: a token clear, a new
+         * setup, a given-up close, a capture that never began; or a new link never heard it) sends nothing. An open
+         * press's release goes whatever else changed since (a subscription gone on a kept link), in order like any
+         * gesture, so the client gets exactly one up for each down it gets. */
+        return p->connected && !p->cfg.recovery_mode && press_open(p) && gesture_out(p, gesture);
     }
     if (!can_capture(p) || p->cfg.recovery_mode) {
         return false;
-    }
-    if (gesture == mg_gesture_button_up && !p->wire_held) {
-        /* No button_up alone: with no button_down held on the wire or waiting to go, this release's press is closed
-         * already (the device sent its up itself: a token clear, a new setup, a given-up close), or a new link never
-         * heard it. */
-        bool down_waits = false;   /* the last press queued is still open: its button_down without its up */
-        for (unsigned i = p->capq.nctl; i-- > 0;) {
-            const mg_capq_ctl_t *c = &p->capq.ctl[i];
-            if (ctl_gesture(c, mg_gesture_button_up)) {
-                break;
-            }
-            if (ctl_gesture(c, mg_gesture_button_down)) {
-                down_waits = true;
-                break;
-            }
-        }
-        if (!down_waits) {
-            return false;
-        }
     }
     return gesture_out(p, gesture);
 }

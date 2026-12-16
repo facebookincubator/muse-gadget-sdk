@@ -109,6 +109,14 @@ class PressTransport(unittest.TestCase):
         self.run_case("held_take_keeps_stale", "held turn dropped keeps the staleness bound: earlier held output still "
                       "goes stale")
 
+    def test_a_release_after_an_unbegun_press_respects_a_queued_close(self) -> None:
+        self.run_case("orphan_up_queued_close", "orphan up, queued close: a release after an unbegun press finds the "
+                      "last queued press closed")
+
+    def test_a_release_in_a_subscription_blip_waits_behind_its_queued_down(self) -> None:
+        self.run_case("queued_down_release_blip", "queued down, release in a blip: the release waits behind its "
+                      "button_down and goes in order")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
