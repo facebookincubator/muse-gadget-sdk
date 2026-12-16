@@ -61,6 +61,14 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status);
 /* The connection is gone (from disconnect()). */
 void muse_voice_call_disconnected(void);
 
+/* ---- The firmware's, optional ---- */
+
+/* With MUSE_REALTIME_VOICE_CALL_HOOKS, asked at each call's admission: whether Muse greets first, and that call's quiet
+ * and length limits in seconds (0: the setting). Weak defaults: MUSE_REALTIME_VOICE_GREETING, _IDLE_S, _MAX_S. */
+bool muse_voice_call_greeting(void);
+int muse_voice_call_idle_s(void);
+int muse_voice_call_max_s(void);
+
 #ifdef __cplusplus
 }
 #endif

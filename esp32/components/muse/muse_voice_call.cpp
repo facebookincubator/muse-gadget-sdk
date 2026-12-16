@@ -493,6 +493,25 @@ static int64_t wall_ms(int64_t now)
 
 static bool take(uint32_t acts);
 
+/* ---- The firmware's per-call settings (muse_voice_call_priv.h) ---- */
+
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+extern "C" __attribute__((weak)) bool muse_voice_call_greeting(void)
+{
+    return GREETING;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_idle_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_IDLE_S;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_max_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_MAX_S;
+}
+#endif
+
 /* ---- Cleanup of a call whose end wasn't confirmed ---- */
 
 static void cleanup_drop(const char *why)
@@ -1285,13 +1304,25 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
-    if (!muse_vc_admission(id, device ? device : "", GREETING, SCREEN, admission, sizeof(admission)) ||
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    const bool greeting = muse_voice_call_greeting();
+#else
+    const bool greeting = GREETING;
+#endif
+    if (!muse_vc_admission(id, device ? device : "", greeting, SCREEN, admission, sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    {   /* this call's limits (the firmware's, else the settings) */
+        int idle_s = muse_voice_call_idle_s(), max_s = muse_voice_call_max_s();
+        s_call.limits.idle_us = (idle_s > 0 ? idle_s : CONFIG_MUSE_REALTIME_VOICE_IDLE_S) * 1000000LL;
+        s_call.limits.max_us = (max_s > 0 ? max_s : CONFIG_MUSE_REALTIME_VOICE_MAX_S) * 1000000LL;
+    }
+#endif
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);
     muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);
     muse_vc_uplink_init(&s_up);

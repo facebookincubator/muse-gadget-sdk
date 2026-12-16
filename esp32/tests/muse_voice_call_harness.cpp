@@ -158,6 +158,26 @@ const char *muse_voice_call_device_id(void)
     return "gadget-00a1b2";
 }
 
+/* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
+ * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
+bool muse_voice_call_greeting(void)
+{
+    const char *g = getenv("HARNESS_GREETING");
+    return g && g[0] == '1';
+}
+
+int muse_voice_call_idle_s(void)
+{
+    const char *g = getenv("HARNESS_IDLE_S");
+    return g ? atoi(g) : 0;
+}
+
+int muse_voice_call_max_s(void)
+{
+    const char *g = getenv("HARNESS_MAX_S");
+    return g ? atoi(g) : 0;
+}
+
 /* ---- The session ---- */
 
 struct op_t {

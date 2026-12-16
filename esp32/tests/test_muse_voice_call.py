@@ -523,6 +523,16 @@ class VoiceCallSession(unittest.TestCase):
     def test_ptt_stop_queued_playback_keeps_all_interruption_fences(self):
         self.run_case('ptt_stop_paced_interrupts')
 
+    def test_greeting_hook(self):
+        # A firmware's muse_voice_call_greeting() decides each call's greeting at its admission.
+        for env, want in (({}, False), ({'HARNESS_GREETING': '1'}, True)):
+            result = subprocess.run([str(self.binary), str(self.CASES.index('happy'))], capture_output=True, text=True,
+                                    env={**ENV, **env})
+            self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+            media = json.loads(result.stdout.splitlines()[0])
+            record = json.loads(media['body'].splitlines()[0])
+            self.assertEqual(record['proactive_greeting_enabled'], want)
+
     def test_happy_path_and_hang_up(self):
         ops = self.run_case('happy')
         media = ops[0]
@@ -628,6 +638,22 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_idle_ignores_keepalive_silence(self):
         self.run_case('idle')
+
+    def test_max_hook(self):
+        # A firmware's muse_voice_call_max_s() sets the call's length limit: at 30 s the call ends during the
+        # case's 50 s of speech (it hangs up on the time limit), so the case's own checks fail.
+        result = subprocess.run([str(self.binary), str(self.CASES.index('long_speech'))], capture_output=True,
+                                text=True, env={**ENV, 'HARNESS_MAX_S': '30'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('(CALL TIME LIMIT)', result.stderr)
+
+    def test_idle_hook(self):
+        # A firmware's muse_voice_call_idle_s() sets the call's quiet limit: at 90 s the call outlasts the
+        # case's 46 s of keepalive silence, so its hang-up check fails.
+        result = subprocess.run([str(self.binary), str(self.CASES.index('idle'))], capture_output=True, text=True,
+                                env={**ENV, 'HARNESS_IDLE_S': '90'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('count("end_call") == 1', result.stderr)
 
     def test_server_ends_media(self):
         self.run_case('remote_end')
