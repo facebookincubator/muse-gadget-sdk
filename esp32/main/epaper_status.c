@@ -702,11 +702,15 @@ bool led_status_draw_gray_done(int levels) {
 #if CONFIG_HOMEHUB_DAILY_WAKE
 // daily_wake.h: what the last image refresh did since the last call.
 // image_fetch.c asks after each download.
-int led_status_take_shown(void) {
+int led_status_take_shown(bool counts) {
     if (!s_lock) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int shown = s_shown_for_wake;
     s_shown_for_wake = 0;
+    // Marked under the panel's lock: a status screen over it comes before
+    // (clearing the result) or after (its image_gone undoes this), never
+    // between the take and the mark.
+    if (shown > 0 && counts) daily_wake_drawn();
     xSemaphoreGive(s_lock);
     return shown;
 }

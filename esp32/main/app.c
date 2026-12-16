@@ -5368,7 +5368,9 @@ static void on_button_long_press(void) {
     // In SAFE mode the 5 s hold restarts normally (the user's way out
     // without USB); otherwise it resets setup.
     if (muse_bootguard_leave_safe("button held")) return;
+    note_reset_running(1);   // under way while it waits for the operation gate, too
     reset_setup_from_control("button long-press", SETUP_RESET_UNPAIR);
+    note_reset_running(-1);
 }
 
 #if !CONFIG_MUSE_ENABLED

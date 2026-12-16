@@ -551,9 +551,10 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
 static bool g_refresh_fails, g_refresh_skipped;
 static int g_shown, g_wake_drawn;
 
-int led_status_take_shown(void) {
+int led_status_take_shown(bool counts) {
     int shown = g_shown;
     g_shown = 0;
+    if (shown > 0 && counts) daily_wake_drawn();   // as epaper_status.c marks it, under the panel's lock
     return shown;
 }
 

@@ -80,13 +80,14 @@ void daily_wake_image_gone(void);
 // From the e-paper status backend: what the last image refresh did since the
 // last call (and clears it): 1 showed the image, -1 the refresh failed, 0
 // none (nothing was refreshed, or the status screen took the panel while the
-// image's rows or refresh were under way). image_fetch.c calls
-// daily_wake_drawn() only on 1 with the whole image arrived (a download that
-// broke off still shows its rows, but isn't the image), and fails the
-// command on -1, or 0 after rows were drawn (noise_control.cpp sends Muse the
-// failure's message, "display refresh failed" or "image replaced before it
-// showed", not its code).
-int led_status_take_shown(void);
+// image's rows or refresh were under way). With `counts` (the whole image
+// arrived: a download that broke off still shows its rows, but isn't the
+// image) a 1 calls daily_wake_drawn() under the panel's lock, so a status
+// screen never lands between the two. image_fetch.c fails the command on -1,
+// or 0 after rows were drawn (noise_control.cpp sends Muse the failure's
+// message, "display refresh failed" or "image replaced before it showed", not
+// its code).
+int led_status_take_shown(bool counts);
 
 // From app.c, just before a deep sleep: takes the lock every device-token
 // refresh and mint holds, so none starts or is cut short, and keeps it into

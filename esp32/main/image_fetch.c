@@ -918,10 +918,8 @@ static void fetch_task(void *arg) {
         // wait: rows from a download that broke off don't (Muse retries). A
         // failed refresh is reported above; one the status screen took over
         // is reported here, so Muse retries that too.
-        int shown = led_status_take_shown();
-        if (shown > 0 && !fail) {
-            daily_wake_drawn();
-        } else if (shown > 0) {
+        int shown = led_status_take_shown(!fail);   // marks a whole image's draw itself (daily_wake_drawn)
+        if (shown > 0 && fail) {
             // A download that broke off, its rows now on the panel over the
             // last image: that image is gone, so the wake waits for another.
             daily_wake_image_gone();

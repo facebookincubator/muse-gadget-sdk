@@ -38,6 +38,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+#include "ble_server.h"
 #include "config_store.h"
 #include "daily_wake_core.h"
 #include "image_fetch.h"
@@ -430,6 +431,9 @@ static void release_claims(void) {
 // not, with none held.
 static const char *sleep_blocker(void) {
     if (!config_setup_complete()) return "setup";
+    // A phone connected over BLE (setup's last replies, auth_ok among them,
+    // go out after setup is marked complete): it stays up until the phone goes.
+    if (ble_server_has_connection()) return "phone connected";
     if (muse_bootguard_mode() == MUSE_BOOT_SAFE) return "SAFE mode";
     if (button_down(GREEN_GPIO) || button_down(WAKE_GPIO) || button_down(WAKE2_GPIO)) return "button held";
     // An unpair or reset the app loop hasn't run yet (it runs on its ~5 s

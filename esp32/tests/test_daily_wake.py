@@ -126,7 +126,19 @@ class DailyWakeWiring(unittest.TestCase):
         self.assertIn("s_shown_for_wake = 0;", anim)   # a finished refresh not yet taken counts no more
         self.assertIn("dw_draw_finish(", self.body(epd, "static bool draw_done(int gray_levels)"))
         # The draw's result is read after its refresh.
-        self.assertLess(fetch.index("led_status_draw_done()"), fetch.index("led_status_take_shown()"))
+        self.assertLess(fetch.index("led_status_draw_done()"), fetch.index("led_status_take_shown(!fail)"))
+        # The draw is marked under the panel's lock, with the result's take: a
+        # status screen comes before or after the pair, never between.
+        take = self.body(epd, "int led_status_take_shown(bool counts)")
+        self.assertLess(take.index("xSemaphoreTake(s_lock"), take.index("daily_wake_drawn()"))
+        self.assertLess(take.index("daily_wake_drawn()"), take.index("xSemaphoreGive(s_lock)"))
+        self.assertNotIn("daily_wake_drawn()", fetch)
+        # No sleep while a phone is connected (setup's last replies), and a
+        # button's reset counts as under way while it waits for the gate.
+        self.assertIn('if (ble_server_has_connection()) return "phone connected";', blocker)
+        press = self.body(app, "static void on_button_long_press(void)")
+        self.assertLess(press.index("note_reset_running(1);"), press.index("reset_setup_from_control("))
+        self.assertLess(press.index("reset_setup_from_control("), press.index("note_reset_running(-1);"))
         # Other e-paper boards build as before: every use of the daily wake's
         # state is behind its flag.
         depth = 0
