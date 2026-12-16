@@ -404,13 +404,21 @@ the UI render callback. The UI consumes immutable, reference-counted RGB565
 frames; the decoder receives a scratch copy because it unescapes input in place.
 The source frame rate sets the playback timeline. Every predictive H.264 frame
 is decoded; an overdue picture can skip RGB conversion and publication to keep
-the clip at its intended speed. When decoding can't keep up at all (an S3
+the clip at its intended speed. When decoding falls behind at all (an S3
 decodes about 11 pictures a second during a voice call), at least every third
 picture is still shown and the timeline restarts there, so the clip plays at a
-lower rate instead of freezing. The worker yields between pictures.
+lower rate instead of freezing; a decoder keeping up shows every picture.
+The worker yields between pictures.
 Loading a pack leaves 512 KiB of PSRAM free, and the decoder starts only with
-room above that for its two pictures, two RGB565 frames and the scratch copy
-(about 435 KiB at 240 px, 290 KiB at 192 px).
+room above that for what it still has to allocate: the decoder by its own
+accounting (its pictures, macroblock storage and fixed state), the RGB565
+frames still to come and the scratch copy. A loop end or a clip switch
+budgets only those additional allocations, never the scratch and published
+frame already held, and waits with the pack loaded rather than reloading it
+from flash when room is short. Avatar sync, whose allocations keep a 1 MiB
+reserve, asks the clip worker to release the decoder, pack and scratch for
+each attempt, so a looping clip cannot starve it; one RGB frame stays
+published and playback resumes after.
 Hidden views freeze playback. Pauses over five seconds (60 seconds during a
 voice call), sleep, and sustained voice activity release the decoder,
 compressed pack, and scratch buffer while

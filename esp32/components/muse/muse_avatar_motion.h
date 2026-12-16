@@ -18,6 +18,12 @@ void muse_avatar_motion_tick(const muse_pose_t *pose);
 const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);
 void muse_avatar_motion_enable(bool enabled);
+/* Avatar sync asks the clip worker to release the decoder, pack and scratch
+ * (one RGB frame stays published) so its own 1 MiB-reserve allocations are not
+ * starved by playback holding PSRAM down to the clips' 512 KiB floor. True
+ * waits, bounded, for the worker to stop and blocks restarts until every
+ * true is paired with a false. */
+bool muse_avatar_motion_yield(bool yield);
 void muse_avatar_motion_status(void);
 void muse_avatar_motion_seen(uint32_t revision);
 bool muse_avatar_motion_preview(unsigned clip);

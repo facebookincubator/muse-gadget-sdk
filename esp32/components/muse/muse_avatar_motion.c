@@ -46,6 +46,7 @@ static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
+static atomic_uint s_yields;
 static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
@@ -115,6 +116,20 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
     if(old)release_frame(&old->view);
 }
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
+bool muse_avatar_motion_yield(bool yield) {
+    /* Counted: the identity probe and the sync worker can overlap, and one
+     * finishing must not restart playback under the other. */
+    if(!yield) {
+        unsigned held=atomic_load(&s_yields);
+        while(held && !atomic_compare_exchange_weak(&s_yields,&held,held-1)) {}
+        return true;
+    }
+    atomic_fetch_add(&s_yields,1);
+    /* The worker checks between pictures and in its pauses; a decode in
+     * flight finishes first. Bounded: sync proceeds either way. */
+    for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
+    return !atomic_load(&s_running);
+}
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
     /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
@@ -149,10 +164,30 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     return data;
 #endif
 }
-/* What starting a decoder for a w x h pack takes: two YUV 4:2:0 pictures (one
- * reference and the current one), two RGB565 frames (the published one and the
- * next) and the scratch copy of an access unit. */
-static size_t decoder_bytes(int w,int h) {return (size_t)w*h*3+(size_t)w*h*4+MUSE_AVATAR_FRAME_MAX;}
+/* What starting a decoder for a clip still has to allocate, on top of what is
+ * already held: the decoder itself by muse_vdec's own accounting (its
+ * pictures, macroblock storage and fixed state, from the clip's first access
+ * unit when its sequence parameter set reads, else the most a decoder for
+ * this size may take), the RGB565 frames still to come (the published one
+ * and the next, or only the next when a same-size frame is already
+ * published), and the scratch copy of an access unit when not already held.
+ * Budgeting the held scratch and frame again is what froze a clip after one
+ * loop near the threshold: closing the decoder at the loop end freed less
+ * than the recheck demanded. */
+static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch_held) {
+    const uint8_t *data;uint32_t size,cursor=0;size_t dec=0;
+    if(muse_avatar_pack_frame(pack,(unsigned)clip,&cursor,&data,&size)) {
+        muse_vdec_needs_t needs;
+        if(muse_vdec_sps_needs(data,size,&needs)==MUSE_VDEC_SPS_READ) dec=needs.bytes;
+    }
+    if(!dec) dec=muse_vdec_max_bytes(pack->width,pack->height,1);
+    portENTER_CRITICAL(&s_guard);
+    bool frame_held=s_frame && s_frame->view.data.width==pack->width && s_frame->view.data.height==pack->height;
+    portEXIT_CRITICAL(&s_guard);
+    size_t frames=frame_held?1:2;
+    return dec+frames*((size_t)pack->width*pack->height*2+sizeof(frame_t))+
+        (scratch_held?0:MUSE_AVATAR_FRAME_MAX);
+}
 static uint16_t rgb(int y,int u,int v) {
     int c=298*(y-16),r=(c+409*(v-128)+128)>>8,g=(c-100*(u-128)-208*(v-128)+128)>>8,b=(c+516*(u-128)+128)>>8;
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
@@ -173,10 +208,11 @@ static void run(void *arg) {
     uint8_t source[32],binding[32];unsigned epoch=0;
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
-    int64_t due=0,paused_since=0,last_pub=0;
-    bool idle_stop=false;
+    int64_t due=0,paused_since=0,last_pub=0,admission_since=0;
+    bool idle_stop=false,yielded=false,admission_failed=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
+        if(atomic_load(&s_yields)) {yielded=true;break;}
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
         if(wanted_epoch!=epoch) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
@@ -203,10 +239,21 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
-            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(pack.width,pack.height) ||
-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
+            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+decoder_bytes(&pack,want,scratch!=NULL) ||
+               heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) {
+                /* Keep the pack and wait briefly for room instead of
+                 * exiting at once: exit reloads the pack from flash, and the
+                 * retained frame keeps the same recheck failing. Still short
+                 * after the wait, release everything and retry in 30 s, not
+                 * every second. A sync yield, a long pause or sleep releases
+                 * everything above sooner. */
+                if(!admission_since)admission_since=now;
+                if(now-admission_since>5000000) {admission_failed=true;break;}
+                vTaskDelay(pdMS_TO_TICKS(1000));continue;
+            }
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(!scratch) {atomic_store(&s_failed,true);break;}
+            admission_since=0;
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
             if(!dec) {atomic_store(&s_failed,true);break;}
             muse_vdec_limit_refs(dec,1);
@@ -259,7 +306,7 @@ static void run(void *arg) {
     bool retained=current(epoch);
     if(!retained)publish(NULL);
     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);
-    atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && idle_stop?0:esp_timer_get_time()+1000000);atomic_store(&s_running,false);
+    atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && (idle_stop || yielded)?0:esp_timer_get_time()+(admission_failed?30000000:1000000));atomic_store(&s_running,false);
     vTaskDeleteWithCaps(NULL);
 }
 bool muse_avatar_motion_preview(unsigned clip) {
@@ -275,7 +322,7 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
     if(pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING || pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
-    if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
+    if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
         bool expected=false;
         if(atomic_compare_exchange_strong(&s_running,&expected,true) &&
             /* Match the SDK video decoder: core 0 leaves the UI/audio core

@@ -243,6 +243,8 @@ static size_t allocation_budget(size_t pending) { return allocation_budget_held(
 #define CACHE_META_TMP "/files/.muse-avatar-v1/metadata.tmp"
 static void worker_kick(void);
 static void *request_alloc(size_t n);
+static void motion_yield_begin(void);
+static void motion_yield_end(void);
 static void request_yield(void);
 static bool probe_stop(uintptr_t unused) { (void)unused; return false; }
 
@@ -270,7 +272,9 @@ static void probe_task(void *arg) {
     const avatar_request_ops_t ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
                                       request_alloc, heap_caps_free, esp_timer_get_time,
                                       request_yield, probe_stop, NULL};
+    motion_yield_begin();
     avatar_response_t *r = avatar_request_get(AVATAR_IDENTITY_PATH, NULL, IDENTITY_MAX, 0, &ops);
+    motion_yield_end();
     cJSON *root = r && r->status == 200 ? cJSON_ParseWithLength((const char *)r->body, r->len) : NULL;
     cJSON *shape = root ? schema(root, 0) : NULL;
     char *json = shape ? cJSON_PrintUnformatted(shape) : NULL;
@@ -433,6 +437,21 @@ static void *request_alloc(size_t n) {
         heap_caps_free(p); p = NULL;
     }
     return p;
+}
+/* Clip playback holds PSRAM down to its 512 KiB floor, below this file's
+ * 1 MiB reserve: without a yield, the identity request itself is refused
+ * while a clip loops and sync backs off for up to an hour. Ask the clip
+ * worker to release its decoder, pack and scratch for each allocating
+ * attempt; one RGB frame stays published, and playback resumes after. */
+static void motion_yield_begin(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_yield(true);
+#endif
+}
+static void motion_yield_end(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_avatar_motion_yield(false);
+#endif
 }
 static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
 static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
@@ -909,7 +928,7 @@ static void worker_task(void *arg) {
         if (jobs & JOB_CLEAR) { publish(NULL); cache_clear(); memset(&s_identity, 0, sizeof(s_identity)); loaded = true; next = 0; }
         if (source == MUSE_AVATAR_BUILTIN) { publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); atomic_store(&s_status, "Built-in"); break; }
         if (s_have_binding && !loaded && !busy() && esp_timer_get_time()>=next_cache) {
-            loaded=cache_load();
+            motion_yield_begin();loaded=cache_load();motion_yield_end();
             if(loaded)cache_wait=1;
             else {
                 next_cache=esp_timer_get_time()+(int64_t)cache_wait*1000000;
@@ -919,7 +938,7 @@ static void worker_task(void *arg) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
         if(s_have_binding && s_image && s_image->matte_pending && !muse_state_asleep() && !busy() &&
            esp_timer_get_time()>=next_matte) {
-            bool done=retry_matte(generation);
+            motion_yield_begin();bool done=retry_matte(generation);motion_yield_end();
             next_matte=esp_timer_get_time()+(int64_t)matte_retry*1000000;
             matte_retry=done?1:matte_retry<30?matte_retry*2:60;
         }
@@ -934,7 +953,9 @@ static void worker_task(void *arg) {
             atomic_store(&s_status, "Updating");
             bool pending = false;
             unsigned retry_after = 0;
+            motion_yield_begin();
             bool ok = sync_once(generation, &pending, &retry_after);
+            motion_yield_end();
             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
             if (ok) {
                 loaded = true; atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000;
