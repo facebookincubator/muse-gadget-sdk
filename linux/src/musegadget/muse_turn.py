@@ -496,6 +496,11 @@ class MuseTurn:
         reply = self._replies.get(key)
         parent_key = self._reply_key(parent)
         if parent and parent not in self._user_ids and parent_key is None:
+            if reply is not None and not reply.bound and not scoped:
+                # Taken with no parent, then named as another request's reply: never this one's.
+                del self._replies[key]
+                del self._reply_keys[identity]
+                reply = None
             if reply is None:
                 self._ignore(identity)
             return []

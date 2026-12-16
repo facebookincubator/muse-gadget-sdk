@@ -619,6 +619,7 @@ static void subscription_event(void)
     if (done && id_in(ID_LIST(s_gone), s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
     /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
     s_row.persisted = full && s_row.text[0];
+    bool said = s_row.text[0];   /* text of its own, not what streamed standing in for it */
     if (!strcmp(s_row.msg, s_delta.msg)) {
         /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
         if (s_row.emptied) {
@@ -633,14 +634,16 @@ static void subscription_event(void)
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
         if (!s_row.emptied || user || !id_in(ID_LIST(s_queued), s_row.msg)) return;
+        id_remove(ID_LIST(s_queued), s_row.msg);   /* taken back: not shown any more */
         for (unsigned i = 0; i < s_pending_count; i++) {
             if (!strcmp(s_pending[i].msg, s_row.msg)) {
+                bool fresh = s_pending[i].fresh;
                 memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
                 s_pending_count--;
+                if (fresh) return;   /* never shown: nothing for the voice task to take back */
                 break;
             }
         }
-        id_remove(ID_LIST(s_queued), s_row.msg);   /* taken back: not shown any more */
         for (unsigned i = 0; i < s_retract_count; i++) {
             if (!strcmp(s_retract[i], s_row.msg)) return;
         }
@@ -659,7 +662,8 @@ static void subscription_event(void)
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (!strcmp(s_pending[i].msg, s_row.msg)) {
             s_row.fresh |= s_pending[i].fresh;
-            if (s_row.persisted || !s_pending[i].persisted) s_pending[i] = s_row;
+            /* A row outranks a live done; a final standing in with what streamed never replaces one with text. */
+            if (s_row.persisted || (!s_pending[i].persisted && (said || !s_pending[i].text[0]))) s_pending[i] = s_row;
             return;
         }
     }

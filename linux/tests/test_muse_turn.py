@@ -279,6 +279,17 @@ def test_a_transcript_reply_never_reads_another_messages_text():
         Reply("r1", "", "Streamed", done=True, bound=True)]
 
 
+def test_a_reply_taken_with_no_parent_then_named_as_another_requests_is_dropped():
+    # Its piece names only itself; its canonical row answers another request: it was never this one's.
+    turn = shared_turn()
+    turn.feed(event("delta.text_append", "r0", parent="r0", text="Old"))
+    turn.feed({"type": "event", "event": "message.assistant",
+               "payload": {"session_id": "chat", "id": "assistant-msg-r0", "reply_to_message_id": "u0",
+                           "display_text": "Old"}})
+    turn.feed(event("delta.message_done", "r0", display_text="Old"))
+    assert dict(turn.replies) == {}
+
+
 @pytest.mark.parametrize("case", REPLY_TEXT_VECTORS, ids=[case["name"] for case in REPLY_TEXT_VECTORS])
 def test_replies_show_the_shared_reply_text_vectors(case):
     turn = MuseTurn("chat")

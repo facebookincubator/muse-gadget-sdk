@@ -289,6 +289,7 @@ struct msg_t {
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
     bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
+    bool loose;              /* bound with no parent: a later parent of someone else's drops it */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -2140,27 +2141,46 @@ static const char *parent_id(cJSON *payload)
     return key ? key : parent;
 }
 
+static void empty_done_message(int i);
+
+/* Once the ack names our message, replies to anything else are someone else's
+ * (a late turn's request includes the messages its earlier turns played). */
+static bool foreign_parent(const char *parent)
+{
+    return parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
+           !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)));
+}
+
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
 static int bind_msg(const char *id, cJSON *payload)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
     }
+    const char *parent = parent_id(payload);
+    if (parent && !strcmp(parent, id)) {
+        parent = nullptr;   /* pieces naming their own message as their parent: as if they named none */
+    }
     int i = find_msg(id);
+    if (i >= 0 && s_turn.phase == P_WAIT_REPLY && s_turn.msgs[i].loose && parent && parent[0]) {
+        if (!foreign_parent(parent)) {
+            s_turn.msgs[i].loose = false;
+        } else {
+            /* Bound with no parent, then named as someone else's reply: not this turn's after all. */
+            ESP_LOGI(TAG, "message %s answers another request: dropping it", s_turn.msgs[i].id);
+            empty_done_message(i);
+            s_turn.msgs[i].done = true;
+            muse_chat_reject(&s_turn.rejected, id);
+            return -1;
+        }
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    const char *parent = parent_id(payload);
-    if (parent && !strcmp(parent, id)) {
-        parent = nullptr;   /* pieces naming their own message as their parent: as if they named none */
-    }
-    /* Once the ack names our message, replies to anything else are someone else's
-     * (a late turn's request includes the messages its earlier turns played). */
-    if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
-        !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)))) {
+    if (foreign_parent(parent)) {
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
@@ -2173,6 +2193,7 @@ static int bind_msg(const char *id, cJSON *payload)
     msg_t &m = s_turn.msgs[s_turn.nmsgs];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
+    m.loose = !parent || !parent[0];
     return s_turn.nmsgs++;
 }
 
@@ -2967,8 +2988,8 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
     msg_t &m = s_turn.msgs[i];
-    if (append && m.emptied) {
-        return;   /* emptied on purpose: a straggling piece doesn't bring it back */
+    if (append && (m.emptied || m.done)) {
+        return;   /* finished, or emptied on purpose: a straggling piece adds nothing */
     }
     if (append) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));

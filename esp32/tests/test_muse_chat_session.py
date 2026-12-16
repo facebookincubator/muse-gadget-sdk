@@ -1521,6 +1521,34 @@ static void message_given_text_after_another_is_the_caption() {
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
+/* A message bound with no parent (its piece names only itself), then its canonical row answering another request:
+ * it isn't this turn's, so nothing of it is kept or spoken. */
+static void loose_message_named_as_another_requests_is_dropped() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.text_append", "r0", "r0", "Old");
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r0",)"
+                              R"("reply_to_message_id":"elsewhere","display_text":"Old"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    event("delta.message_done", "r0");
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        assert(!s_turn.msgs[i].len && s_turn.msgs[i].tts == TTS_NONE && !s_turn.texts[i * TEXT_MAX]);
+    }
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A piece arriving after its message's row finished it adds nothing. */
+static void piece_after_the_row_adds_nothing() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("message.assistant", "r1", "note", "Four.");
+    event("delta.text_append", "r1", "", "Four.");
+    assert(s_turn.msgs[0].len == 5 && !strcmp(s_turn.texts, "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
     detach();
@@ -1737,6 +1765,8 @@ int main(int argc, char **argv) {
     case 101: prefix_alone_gives_no_picker(); break;
     case 102: late_row_for_a_textless_done_is_held(); break;
     case 104: message_given_text_after_another_is_the_caption(); break;
+    case 105: loose_message_named_as_another_requests_is_dropped(); break;
+    case 106: piece_after_the_row_adds_nothing(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -2296,6 +2326,12 @@ int main(int argc, char **argv) {
 
     def test_a_message_given_text_after_another_started_is_the_caption(self):
         self.run_case(104)
+
+    def test_a_loose_message_named_as_another_requests_reply_is_dropped(self):
+        self.run_case(105)
+
+    def test_a_piece_after_the_row_adds_nothing(self):
+        self.run_case(106)
 
     def test_a_typed_final_and_its_row_are_reviewed_once(self):
         result = subprocess.run([str(self.binary.parent / 'session-latest'), '103'], capture_output=True, text=True)
