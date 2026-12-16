@@ -13,10 +13,9 @@
 # limitations under the License.
 
 """Dictation into a text field (CONFIG_MUSE_DICTATION_FIELD: muse_dictate_begin): the production
-transcript handlers and the cross-thread transcript read, with host stubs. A
-dictation turn publishes each cumulative transcript, ends at the final with no
-chat message, keeps finals that arrive before the half-close, and settles on
-the last transcript when the stream ends without a final."""
+transcript handlers, the turn's start, its audio pump and the cross-thread transcript read, with host stubs. A
+dictation turn publishes each cumulative transcript, keeps its finals as segments, ends with its stream on the last
+transcript and never posts to the chat; an error or a failed stream ends it with ERROR."""
 import os
 from pathlib import Path
 import shlex
@@ -56,6 +55,12 @@ class Dictation(unittest.TestCase):
         resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
         pump_at = source.index('static bool pump_mic(void)')
         pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
+        cmds_at = source.index('enum cmd_type_t')
+        cmds = source[cmds_at:source.index('};\n', cmds_at) + 3]
+        api_at = source.index('extern "C" void muse_dictate_begin(void)')
+        api = source[api_at:source.index('\n}\n', api_at) + 3]
+        forget_at = source.index('extern "C" void muse_hatch_chat_forget(void)')
+        forget = source[forget_at:source.index('\n}\n', forget_at) + 3]
         start_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index('static void dictate_begin(uint32_t gen)'))
         start = source[start_at:source.index('static void handle(const cmd_t &cmd)', start_at)]
         code = r'''
@@ -71,7 +76,7 @@ class Dictation(unittest.TestCase):
 #include "muse_chat_priv.h"
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
-''' + constants + types + kinds + r'''
+''' + constants + cmds + types + kinds + r'''
 static turn_t s_turn;
 static int heard_events, done_events, fail_events, chats;
 static void emit(muse_hatch_ev_t type, const char *) {
@@ -101,6 +106,12 @@ static int64_t s_now;
 static int64_t now_us(void) { return s_now; }
 static int body_sends;
 static bool send_body(int64_t, const uint8_t *, size_t, bool) { body_sends++; return true; }
+/* The voice task's side: what muse_dictate_begin() and muse_hatch_chat_forget() queue. */
+static std::atomic<uint32_t> s_gen{0};
+static int posted = -1;
+static void xStreamBufferReset(void *) {}
+static void drain_out(void) {}
+static void post(cmd_type_t type, uint32_t) { posted = type; }
 /* The session's side of a dictation turn's start: the stream it opens, and what carries its audio. */
 static bool started_ok = true;
 static int opened, notes, pumps, disconnects;
@@ -116,7 +127,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + resampling + whole + store + lines + read + start + pump + r'''
+''' + resampling + whole + store + lines + read + start + pump + api + forget + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -156,7 +167,7 @@ static void transcript_is(const char *want, bool want_final) {
 int main(int argc, char **argv) {
     int c = argc > 1 ? atoi(argv[1]) : 0;
     switch (c) {
-    case 1: {   /* partials replace each other; the final ends it without a chat message */
+    case 1: {   /* partials replace each other; the final and the stream's end finish it without a chat message */
         begin(true);
         line("{\"type\":\"session\",\"session_id\":\"dictation-x\"}");
         line("{\"type\":\"partial\",\"text\":\"hello wor\"}");
@@ -165,8 +176,11 @@ int main(int argc, char **argv) {
         transcript_is("hello world how", false);
         s_turn.end_sent = true;
         line("{\"type\":\"final\",\"text\":\"Hello world, how are you?\"}");
+        transcript_is("Hello world, how are you?", false);
+        assert(done_events == 0 && s_turn.phase == P_LISTEN);
+        on_dictation_end(true);
         transcript_is("Hello world, how are you?", true);
-        assert(done_events == 1 && chats == 0 && s_turn.phase == P_IDLE && heard_events == 2);
+        assert(done_events == 1 && chats == 0 && s_turn.phase == P_IDLE && heard_events == 3);
         return 0;
     }
     case 2: {   /* a final before the half-close is a segment: kept, and the rest follows */
@@ -178,6 +192,7 @@ int main(int argc, char **argv) {
         transcript_is("First part. second", false);
         s_turn.end_sent = true;
         line("{\"type\":\"final\",\"text\":\"Second part.\"}");
+        on_dictation_end(true);
         transcript_is("First part. Second part.", true);
         assert(done_events == 1 && chats == 0);
         return 0;
@@ -250,11 +265,17 @@ int main(int argc, char **argv) {
             assert(!final && whole_text(got) && !strncmp(got, prev, strlen(prev)) && strlen(got) <= 1023);
             strcpy(prev, got);
         }
-        assert(strlen(prev) >= 1021);
+        char all[2048] = "";
+        for (int i = 0; i < 6; i++) {
+            if (i) strcat(all, " ");
+            strcat(all, seg);
+        }
+        assert(strlen(prev) == 1022 && !memcmp(prev, all, 1022));   /* exactly the first 1023 bytes, whole characters */
         line("{\"type\":\"partial\",\"text\":\"more\"}");
         transcript_is(prev, false);
         s_turn.end_sent = true;
         line("{\"type\":\"final\",\"text\":\"the end\"}");
+        on_dictation_end(true);
         transcript_is(prev, true);
         assert(done_events == 1 && chats == 0);
         return 0;
@@ -289,6 +310,12 @@ int main(int argc, char **argv) {
         on_dictation_end(true);
         assert(fail_events == 1 && done_events == 0);
         transcript_is("xyz", false);
+        begin(true);   /* an error, then a final after the half-close: still an error */
+        line("{\"type\":\"error\",\"message\":\"session_cap\"}");
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"late\"}");
+        on_dictation_end(true);
+        assert(fail_events == 1 && done_events == 0);
         return 0;
     }
     case 11: {   /* audio ahead of real time waits for the next poll: pump_mic reports nothing failed */
@@ -300,6 +327,34 @@ int main(int argc, char **argv) {
         s_mic_left = 1600;
         resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
         assert(real_pump_mic() && body_sends == 0 && s_mic_left == 1600);
+        return 0;
+    }
+    case 12: {   /* a segment's final that comes after the half-close doesn't end the dictation: what follows is kept */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"one two\"}");
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"One two.\"}");
+        line("{\"type\":\"final\",\"text\":\"Three.\"}");
+        assert(done_events == 0);
+        on_dictation_end(true);
+        transcript_is("One two. Three.", true);
+        assert(done_events == 1 && fail_events == 0 && chats == 0);
+        return 0;
+    }
+    case 13: {   /* starting a dictation, or a settings change, clears the last transcript at once: a reader never
+                  * takes the last dictation's (or account's) text for the new one */
+        begin(true);
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"old text\"}");
+        on_dictation_end(true);
+        transcript_is("old text", true);
+        muse_dictate_begin();
+        assert(posted == CMD_DICTATE);
+        transcript_is("", false);
+        dict_publish("old text", true);
+        muse_hatch_chat_forget();
+        assert(posted == CMD_FORGET);
+        transcript_is("", false);
         return 0;
     }
     default: return 2;
@@ -326,7 +381,7 @@ int main(int argc, char **argv) {
         result = subprocess.run([str(self.binary), str(case)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_partials_replace_and_the_final_ends_without_a_chat_message(self):
+    def test_partials_replace_and_the_stream_end_finishes_without_a_chat_message(self):
         self.run_case(1)
 
     def test_a_final_before_the_half_close_is_kept_and_continued(self):
@@ -358,6 +413,12 @@ int main(int argc, char **argv) {
 
     def test_audio_ahead_of_real_time_is_not_a_send_failure(self):
         self.run_case(11)
+
+    def test_a_final_after_the_half_close_does_not_end_the_dictation(self):
+        self.run_case(12)
+
+    def test_a_new_dictation_or_a_settings_change_clears_the_last_transcript_at_once(self):
+        self.run_case(13)
 
 
 if __name__ == '__main__':

@@ -307,6 +307,7 @@ struct turn_t {
 #if CONFIG_MUSE_DICTATION_FIELD
     bool dictate;            /* dictation into a field: the transcript is the result, no chat */
     bool dict_error;         /* its stream reported an error */
+    bool dict_full;          /* its transcript is full: nothing more is added */
     char dict_committed[1024];   /* its finals before the half-close: the transcript so far */
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -1869,12 +1870,16 @@ static void text_begin(const char *text)
 #endif
 
 #if CONFIG_MUSE_DICTATION_FIELD
-/* A dictation's transcript lines (dictate_begin): each cumulative transcript is published, the final one ends the
- * turn, and nothing goes to the chat. The transcript keeps its first 1023 bytes, in whole characters. */
+/* A dictation's transcript lines (dictate_begin): each cumulative transcript is published, finals are kept as
+ * segments, and the turn ends with the stream (on_dictation_end); nothing goes to the chat. The transcript keeps its
+ * first 1023 bytes, in whole characters: once a final fills it, nothing more is added. */
 static void on_dictate_line(cJSON *line, const char *type, const char *text)
 {
     char heard[sizeof(s_turn.dict_committed)];
     if (!strcmp(type, "partial") && text) {
+        if (s_turn.dict_full) {
+            return;
+        }
         if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed, s_turn.dict_committed[0] ? " " : "",
                      text) >= (int)sizeof(heard)) {
             heard[whole_chars(heard, strlen(heard))] = '\0';
@@ -1882,27 +1887,23 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
         dict_publish(heard, false);
         emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "final")) {
+        if (s_turn.dict_full) {
+            return;
+        }
         if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed,
                      s_turn.dict_committed[0] && text && text[0] ? " " : "", text ? text : "") >= (int)sizeof(heard)) {
             heard[whole_chars(heard, strlen(heard))] = '\0';
+            s_turn.dict_full = true;
         }
-        if (s_turn.end_sent) {
-            s_turn.chat_posted = true;   /* the turn is over: on_dictation_end has nothing to post */
-            dict_publish(heard, true);
-            ESP_LOGI(TAG, "dictation: final, %u bytes", (unsigned)strlen(heard));
-            emit(MUSE_HATCH_EV_DONE, nullptr);
-            turn_finish();
-        } else {
-            /* a mid-utterance segment: kept, the rest follows */
-            strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
-            dict_publish(heard, false);
-            emit(MUSE_HATCH_EV_HEARD, heard);
-        }
+        /* kept: a segment's final can come after the half-close, and more may follow until the stream ends */
+        strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
+        dict_publish(heard, false);
+        emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "error")) {
         char *s = cJSON_PrintUnformatted(line);
         ESP_LOGW(TAG, "dictation: %s", s ? s : "error");
         cJSON_free(s);
-        s_turn.dict_error = true;   /* a dictation that ends without a final fails */
+        s_turn.dict_error = true;   /* the dictation fails when its stream ends */
     }
 }
 #endif
@@ -1964,9 +1965,10 @@ static void on_dictation_end(bool ok)
             turn_fail("MUSE COULDN'T LISTEN");   /* the transcript so far stays readable, not final */
             return;
         }
-        /* no final line: the last transcript stands */
+        /* the last transcript is the final one */
         s_turn.chat_posted = true;
         dict_settle();
+        ESP_LOGI(TAG, "dictation: final, %u bytes", (unsigned)strlen(s_turn.dict_committed));
         emit(MUSE_HATCH_EV_DONE, nullptr);
         turn_finish();
         return;
@@ -3920,6 +3922,9 @@ extern "C" void muse_hatch_chat_connect(void)
 
 extern "C" void muse_hatch_chat_forget(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_publish("", false);   /* the last account's transcript isn't readable from here on */
+#endif
     post(CMD_FORGET, 0);
 }
 
@@ -3951,6 +3956,7 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" void muse_dictate_begin(void)
 {
+    dict_publish("", false);   /* from here on, never the last dictation's transcript */
     uint32_t gen = ++s_gen;
     xStreamBufferReset(s_in);
     drain_out();
