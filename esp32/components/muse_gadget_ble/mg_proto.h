@@ -439,7 +439,7 @@ typedef struct {
     /* Levels (mg_capture_level_t): the next end's (mg_proto_capture_level),
      * the ends queued in order, and the last end sent's. */
     mg_capture_level_t next_level, end_level;
-    mg_capture_level_t levels[3];
+    mg_capture_level_t levels[MG_CAPQ_CTL_SLOTS / 2];   /* one per end that can wait: each capture queues a label first */
     uint8_t nlevels;
     /* The bench guard's held turn (mg_proto_turn_hold, ptt.minrise): its
      * control messages (held) and its audio from gate_at on wait here, none

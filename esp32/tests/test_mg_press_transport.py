@@ -121,6 +121,9 @@ class PressTransport(unittest.TestCase):
         self.run_case("held_take_no_foreign_deadline", "held turn taken leaves no deadline it armed: a later capture "
                       "runs past it")
 
+    def test_four_waiting_ends_keep_their_capture_levels(self) -> None:
+        self.run_case("four_levels", "four levels: four stop_mics waiting at once each keep their capture level")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

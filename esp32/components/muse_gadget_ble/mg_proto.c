@@ -1234,7 +1234,7 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
     c->ptt = p->ptt_enabled || turn_down;
     memcpy(c->msg, m, n);
     if (end) {
-        /* Its level, in order with the ends before it (three turns at most wait). */
+        /* Its level, in order with the ends before it (as many as can wait: levels). */
         if (q->nlevels == sizeof(q->levels) / sizeof(q->levels[0])) {
             memmove(&q->levels[0], &q->levels[1], (q->nlevels - 1) * sizeof(q->levels[0]));
             q->nlevels--;
