@@ -115,6 +115,9 @@ static SemaphoreHandle_t s_lock;
 static snap_t *s_start, *s_end, *s_now;   /* s_end once stopped; s_now for reads while running */
 static bool s_started, s_running;
 static int s_pct_start, s_pct_now, s_mv_start, s_mv_now;
+/* The latest reading's own percentage, -1 when it had none: what a run counts from and by (s_power's keeps the
+ * last one, for the reading's display). */
+static int s_pct_read = -1;
 static int64_t s_off_us, s_rest_us, s_last_us;   /* screen off, resting, and when last added to */
 static bool s_screen_off, s_resting;
 static size_t s_rest_free_min;   /* lowest free internal RAM seen resting this run; 0 none */
@@ -276,7 +279,7 @@ static void start(void)
 {
     snap(s_start);
     s_started = s_running = true;
-    s_pct_start = s_pct_now = s_power.battery_pct;
+    s_pct_start = s_pct_now = s_pct_read;   /* none read: it starts over at its first (note_power_locked) */
     s_mv_start = s_mv_now = s_power.battery_mv;
     s_off_us = s_rest_us = 0;
     s_rest_free_min = 0;
@@ -607,6 +610,7 @@ static void muse_battery_note_power_locked(const muse_power_t *p, bool on_batter
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int last_pct = s_power.battery_pct;
     s_power = *p;
+    s_pct_read = p->battery_pct;
     if (p->battery_pct_unknown) {
         s_power.battery_pct = last_pct;   /* the battery still there, its percentage unread: the last one stands */
     }
@@ -626,12 +630,12 @@ static void muse_battery_note_power_locked(const muse_power_t *p, bool on_batter
         start();
     } else if (!on_battery && s_running) {
         stop();
-    } else if (s_running && s_pct_start < 0 && s_power.battery_pct >= 0) {
+    } else if (s_running && s_pct_start < 0 && s_pct_read >= 0) {
         start();   /* begun with no percentage: the run, its rate included, counts from its first one */
     }
     if (s_running) {
-        if (s_power.battery_pct >= 0) {
-            s_pct_now = s_power.battery_pct;   /* a reading without one keeps the run's last: no -1 counted as used */
+        if (s_pct_read >= 0) {
+            s_pct_now = s_pct_read;   /* a reading without one keeps the run's last: no -1 counted as used */
         }
         s_mv_now = p->battery_mv;
         note_rest_heap();

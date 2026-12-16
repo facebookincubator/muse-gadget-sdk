@@ -316,6 +316,14 @@ class BatteryTest(HarnessCase):
         self.assertEqual((read["running"], read["secs"], read["pct"], read["mv"], read["rate10"], read["full_h"]),
                          (1, 7200, [100, 96], [4190, 4050], 20, 50))
 
+    def test_a_run_unplugged_without_a_percentage_doesnt_start_from_usbs(self) -> None:
+        # 100 % on USB, unplugged with no percentage read, then 100 % an hour in and 96 % two hours after that: the
+        # run starts at its first percentage of its own (2.0 %/h over 2 h), not from the USB reading's 100 % at the
+        # unplug.
+        read, = self.run_harness("t 0", "p 1 100 4190", "t 1000000", "p 0 -1 4100 1", "t 3601000000",
+                                 "p 0 100 4190", "t 10801000000", "p 0 96 4050", "r")
+        self.assertEqual((read["running"], read["secs"], read["pct"], read["rate10"]), (1, 7200, [100, 96], 20))
+
     def test_reset(self) -> None:
         running, stopped = self.measure("t 120000000", "x", "t 130000000", "j", "p 1 99 4150", "x", "j")
         self.assertEqual(running["secs"], 10)
