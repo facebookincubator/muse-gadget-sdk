@@ -36,6 +36,7 @@ import signal
 import socket
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from musegadget import (
     __version__, config, device_guide, error_report, muse_api, reaper, server_hosts, tls,
@@ -166,6 +167,7 @@ class Service:
     # Voice call channels whose own connection may hold the device, oldest first: the last registered last.
     _call_holders: list = field(default_factory=list, init=False, repr=False)
     _holding: int = field(default=0, init=False, repr=False)   # how many times a call said it registered
+    _call_seq: dict = field(default_factory=dict, init=False, repr=False)   # each holder's _holding when it said so
     # Pairing owners the Muse removed on a voice call's connection: nothing more acts for them, even while the pairing
     # can't be removed from disk.
     _removed_owners: list = field(default_factory=list, init=False, repr=False)
@@ -692,8 +694,9 @@ class Service:
         handed over before the channel closed, goes on this session; one handed over goes nowhere else. Only the call
         that registered last hands the device back, on request or by closing the channel without having handed it
         back (its process was killed): this session registers again then. A reclaim registers again too, unless a
-        call registered after this one. Commands of the call still waiting for a slot when its channel closes never
-        start, as a session's don't once it has gone.
+        call that registered after this one still holds the device. Commands of the call still waiting for a slot when
+        its channel closes never start, as a session's don't once it has gone (this service answers them
+        with an error).
         """
         def record(value):
             writer.write(json.dumps(value).encode() + b"\n")
@@ -726,7 +729,6 @@ class Service:
         hand_backs: set[asyncio.Task] = set()
         closed = False
         held_at: list[int] = []   # the _holding count this call's link.register made, once it said so
-
         async def run(message: dict) -> None:
             # A command still waiting for a slot when the call goes never starts (one already running finishes).
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
@@ -760,17 +762,21 @@ class Service:
             if not closed:
                 record({"type": "handed_back", "ask": ask, "ok": ok})
 
+        def newer_holder() -> bool:
+            # A call that registered after this one and still may hold the device (not one Muse refused).
+            return any(self._call_seq.get(holder, 0) > held_at[-1] for holder in self._call_holders)
+
         async def reclaim(ask: object) -> None:
             # Muse may have given the device to the call's connection after it was handed back (its link.register
-            # answered late, or never): register again, unless a call registered after this one (it holds it).
+            # answered late, or never): register again, unless a call registered after this one still holds it.
             ok = True
-            if held_at and not self._removed(owner) and self._holding == held_at[-1]:
+            if held_at and not self._removed(owner) and not newer_holder():
                 ok = False
                 for _ in range(HAND_BACK_TRIES):
-                    if await self._register_again(unless_newer=held_at[-1]):
+                    if await self._register_again(check=lambda: not newer_holder()):
                         ok = True
                         break
-                    if self._holding != held_at[-1]:
+                    if newer_holder():
                         ok = True
                         break
             if not closed:
@@ -807,6 +813,7 @@ class Service:
                     self._call_holders.append(call)
                     self._holding += 1
                     held_at.append(self._holding)
+                    self._call_seq[call] = self._holding
                 elif kind == "released":
                     # Muse refused it, so the device stays where it was; if an older call ceded to this one meanwhile
                     # and has gone, nothing holds it now.
@@ -844,6 +851,7 @@ class Service:
                 await asyncio.gather(*hand_backs, return_exceptions=True)
             vanished_holding = holds()
             release()
+            self._call_seq.pop(call, None)
             if vanished_holding:
                 log.info("a voice call ended without handing the device back; registering again")
                 since = self._holding
@@ -854,15 +862,18 @@ class Service:
             if commands:
                 await asyncio.gather(*commands, return_exceptions=True)
 
-    async def _register_again(self, unless_newer: int | None = None) -> bool:
+    async def _register_again(self, unless_newer: int | None = None, *,
+                              check: Callable[[], bool] | None = None) -> bool:
         """Take the device back from a voice call's connection: register again on this session. With
-        ``unless_newer`` (a ``_holding`` count), nothing goes once a call registered after it (checked right before
-        the registration is sent)."""
+        ``unless_newer`` (a ``_holding`` count), nothing goes once a call registered after it; with ``check``, only
+        while it holds (each checked right before the registration is sent)."""
         session = self._routable()
         if session is None:
             return False
-        return await session.reregister(HAND_BACK_RETRY_S, check=None if unless_newer is None
-                                        else lambda: self._holding == unless_newer)
+        if check is None and unless_newer is not None:
+            def check() -> bool:
+                return self._holding == unless_newer
+        return await session.reregister(HAND_BACK_RETRY_S, check=check)
 
     async def _send_late(self, reply: dict, owner: object, vm_id: object) -> None:
         """Answer a command that came on a voice call's connection on this service's session, while it is still

@@ -342,9 +342,11 @@ never has a command's parameters, output or error message.
   again at once, and so does a call whose channel closes without handing back
   (killed); only the call that registered last (and wasn't refused) does
   either. A call whose `link.register` Muse accepted only after the hand-back
-  (or never answered) has the service register again once the call's stream
-  has closed (`{"type": "reclaim"}`), unless a call registered after it. `link.unpaired` on the call's stream ends the call at once (nothing
-  more goes) and forgets the pairing as the service would; the service runs
+  has the service register again at once, before its stream closes, and one
+  whose `link.register` Muse never answered has it do so once the stream has
+  closed (`{"type": "reclaim"}`); neither while a call that registered after
+  it still holds the device. `link.unpaired` on the call's stream ends the
+  call at once (nothing more goes) and forgets the pairing as the service would; the service runs
   and answers nothing more for that pairing, even while it can't be removed
   from disk. Without a service connected for the pairing nothing could run the
   commands: the call registers nothing and has nothing to hand back. Tests

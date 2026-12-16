@@ -381,6 +381,31 @@ def test_a_reclaim_takes_the_device_back_but_never_from_a_newer_call(paired, mon
         service.stop()
 
 
+def test_a_reclaim_is_not_held_off_by_a_newer_call_muse_refused(paired, monkeypatch):
+    # A newer call that Muse refused holds nothing: the older call's reclaim still has the service register again.
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    try:
+        call = Channel(paired.socket)
+        call.send({"type": "holding"})
+        call.sync()
+        refused = Channel(paired.socket)
+        refused.send({"type": "holding"})
+        refused.send({"type": "released"})   # Muse refused it: the device stays with the older call
+        refused.sync()
+        call.send({"type": "hand_back", "ask": 1})
+        assert call.read() == {"type": "handed_back", "ask": 1, "ok": True}
+        service.next_main(3, method="link.register")
+        call.send({"type": "reclaim", "ask": 2})   # Muse took the older call's link.register late after all
+        assert call.read() == {"type": "reclaimed", "ask": 2, "ok": True}
+        service.next_main(3, method="link.register")
+        call.close()
+        refused.close()
+    finally:
+        service.stop()
+
+
 def test_a_gone_call_s_commands_still_waiting_for_a_slot_never_start(paired, monkeypatch):
     # Four slow commands fill the slots and a fifth waits; the call goes. The four finish (and answer on the
     # service's session), the fifth never starts: the service answers it with an error instead.
