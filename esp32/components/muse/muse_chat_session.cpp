@@ -4820,10 +4820,14 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 /* Both caption paging and the rim follow the message at the playback cursor. */
 static int reply_message_at(size_t played)
 {
+    /* The one that started last by then: a message paced again (given text after another started) comes after it. */
     int message = -1;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         const msg_t &m = s_turn.msgs[i];
-        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played) message = i;
+        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played &&
+            (message < 0 || m.pcm_start >= s_turn.msgs[message].pcm_start)) {
+            message = i;
+        }
     }
     return message;
 }

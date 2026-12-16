@@ -640,6 +640,7 @@ static void subscription_event(void)
                 break;
             }
         }
+        id_remove(ID_LIST(s_queued), s_row.msg);   /* taken back: not shown any more */
         for (unsigned i = 0; i < s_retract_count; i++) {
             if (!strcmp(s_retract[i], s_row.msg)) return;
         }
@@ -648,12 +649,9 @@ static void subscription_event(void)
             s_retract_count--;
         }
         strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
-        id_remove(ID_LIST(s_queued), s_row.msg);   /* taken back: not shown any more */
         return;
-    } else if (!user) {
-        s_row.fresh = !id_in(ID_LIST(s_queued), s_row.msg);
-        id_add(ID_LIST(s_queued), s_row.msg);
     }
+    s_row.fresh = !user && !id_in(ID_LIST(s_queued), s_row.msg);
     if (!user) strlcpy(s_row.event, "message.assistant", sizeof(s_row.event));
     s_row.ready = true;
     /* Coalesce the done event and persisted full message, including before ACK: a live done never replaces the
@@ -674,6 +672,7 @@ static void subscription_event(void)
         s_pending[0] = s_pending[1];
         s_pending_count--;
     }
+    if (!user) id_add(ID_LIST(s_queued), s_row.msg);   /* after any eviction: one of those shown isn't pushed out */
     s_pending[s_pending_count++] = s_row;
 }
 
@@ -1029,9 +1028,11 @@ static void on_row(row_t *r)
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
         if (strlen(s_turn.text) == from) {
             s_turn.text[at] = '\0';   /* none of it fit (the reply is full): not shown, so nothing to take back */
+#if !CONFIG_MUSE_BOARD_SENSECAP_WATCHER
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            id_remove(ID_LIST(s_queued), r->msg);
+            id_remove(ID_LIST(s_queued), r->msg);   /* the review copy keeps it on the Watcher: its take-back counts */
             xSemaphoreGive(s_rx_lock);
+#endif
         } else {
             s_turn.seen_from[s_turn.seen_count] = at;
             s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);

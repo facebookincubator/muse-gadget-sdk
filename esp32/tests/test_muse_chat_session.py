@@ -1494,6 +1494,33 @@ static void late_row_for_a_textless_done_is_held() {
     cJSON_Delete(line);
     assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
 }
+/* A textless done, the next message shown, then the first's row with text: while the first plays after it, the
+ * caption follows the first. */
+static void message_given_text_after_another_is_the_caption() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.message_start", "a", "note");
+    event("delta.message_done", "a");
+    streamed("b", "Second answer");
+    row("delta.message_done", "b", "");
+    s_turn.tts_msg = -1;
+    start_tts();
+    assert(s_turn.tts_msg == 1);
+    s_turn.msgs[1].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.pcm_out = 48000;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-a",)"
+                              R"("reply_to_message_id":"note","display_text":"First answer"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    start_tts();
+    assert(s_turn.tts_msg == 0);
+    char page[64] = "";
+    assert(muse_hatch_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
     detach();
@@ -1709,6 +1736,7 @@ int main(int argc, char **argv) {
     case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
     case 101: prefix_alone_gives_no_picker(); break;
     case 102: late_row_for_a_textless_done_is_held(); break;
+    case 104: message_given_text_after_another_is_the_caption(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -2265,6 +2293,9 @@ int main(int argc, char **argv) {
 
     def test_a_late_row_for_a_textless_done_is_held_to_play(self):
         self.run_case(102)
+
+    def test_a_message_given_text_after_another_started_is_the_caption(self):
+        self.run_case(104)
 
     def test_a_typed_final_and_its_row_are_reviewed_once(self):
         result = subprocess.run([str(self.binary.parent / 'session-latest'), '103'], capture_output=True, text=True)

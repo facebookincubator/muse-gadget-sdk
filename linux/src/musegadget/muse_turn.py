@@ -495,8 +495,7 @@ class MuseTurn:
         key = self._reply_keys.get(identity, message_id)
         reply = self._replies.get(key)
         parent_key = self._reply_key(parent)
-        if (parent and parent not in self._user_ids and parent_key is None
-                and not (scoped and _bare_message_id(parent) == identity)):
+        if parent and parent not in self._user_ids and parent_key is None:
             if reply is None:
                 self._ignore(identity)
             return []
