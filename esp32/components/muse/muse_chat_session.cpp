@@ -282,7 +282,8 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
-    char after[80], after_chat[48];   /* bound before the ack, naming no request: the user row it followed */
+    /* Bound before the ack: the request a piece of it named, else the user row it followed (judged at the ack). */
+    char named[80], after[80], after_chat[48];
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -1979,13 +1980,19 @@ static int bind_msg(const char *id, cJSON *payload)
         return -1;
     }
     int i = find_msg(id);
+    const char *parent = parent_id(payload);
+    if (parent && !strcmp(parent, id)) {
+        parent = nullptr;   /* a piece naming its own reply names no request (how Muse answers on the main chat) */
+    }
+    if (i >= 0 && parent && parent[0] && !s_turn.acked && !s_turn.msgs[i].named[0]) {
+        strlcpy(s_turn.msgs[i].named, parent, sizeof(s_turn.msgs[i].named));
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    const char *parent = parent_id(payload);
     /* Once the ack names our message, replies to anything else are someone else's
      * (a late turn's request includes the messages its earlier turns played). */
     if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
@@ -2006,15 +2013,28 @@ static int bind_msg(const char *id, cJSON *payload)
     msg_t &m = s_turn.msgs[s_turn.nmsgs];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
-    if (parentless && !s_turn.acked) {   /* judged when the ack comes (take_ack) */
-        strlcpy(m.after, s_turn.user_row, sizeof(m.after));
-        strlcpy(m.after_chat, s_turn.user_row_chat, sizeof(m.after_chat));
+    if (!s_turn.acked) {   /* judged when the ack comes (take_ack) */
+        if (parentless) {
+            strlcpy(m.after, s_turn.user_row, sizeof(m.after));
+            strlcpy(m.after_chat, s_turn.user_row_chat, sizeof(m.after_chat));
+        } else {
+            strlcpy(m.named, parent, sizeof(m.named));
+        }
     }
     return s_turn.nmsgs++;
 }
 
-/* The ack of our message: its ids and chat. A reply that started before it after another message's row on our
- * chat may be that one's answer: it goes, and its later pieces are judged as any reply's that names no request. */
+/* Bound before the ack: by what the ack says, another message's reply. */
+static bool foreign_msg(const msg_t &m)
+{
+    if (m.named[0]) {
+        return !is_user_id(m.named) && find_msg(m.named) < 0;
+    }
+    return foreign_row(m.after, m.after_chat);
+}
+
+/* The ack of our message: its ids and chat. A reply bound before it that turns out to be another message's goes,
+ * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
 static void take_ack(cJSON *obj)
 {
     const char *keys[] = { "message_id", "reply_to_message_id" };
@@ -2027,20 +2047,14 @@ static void take_ack(cJSON *obj)
     const char *chat = cJSON_GetStringValue(cJSON_GetObjectItem(obj, "session_id"));
     strlcpy(s_turn.chat, chat ? chat : "", sizeof(s_turn.chat));
     s_turn.acked = true;
-    int kept = 0;
-    for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (foreign_row(s_turn.msgs[i].after, s_turn.msgs[i].after_chat)) {
-            continue;
+    while (s_turn.nmsgs) {
+        msg_t &m = s_turn.msgs[s_turn.nmsgs - 1];
+        if (!foreign_msg(m) || m.len || m.done || m.tts != TTS_NONE) {
+            break;
         }
-        if (kept != i) {
-            s_turn.msgs[kept] = s_turn.msgs[i];
-            if (s_turn.texts) {
-                memcpy(s_turn.texts + kept * TEXT_MAX, s_turn.texts + i * TEXT_MAX, TEXT_MAX);
-            }
-        }
-        kept++;
+        muse_chat_reject(&s_turn.rejected, m.id);
+        s_turn.nmsgs--;
     }
-    s_turn.nmsgs = kept;
 }
 
 /* The first n bytes of s without a UTF-8 character cut short at their end. */

@@ -860,17 +860,36 @@ static void a_declined_reply_named_ours_later() {
     numbered("message.assistant", "r", "note", 980, "content", "Noon");
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
-/* Every reply that started before the ack after another client's row goes at the ack, one with text too. */
+/* Every reply that started before the ack after another client's row goes at the ack, with the rest of it. */
 static void every_foreign_start_before_the_ack() {
     unacked();
     numbered("message.user", "phone", "", 981, "content", "Sent from the app");
     numbered("delta.message_start", "a", "", 5, "text", "");
-    numbered("delta.text_append", "a", "", 6, "text", "Phone answer");
-    numbered("delta.message_start", "b", "", 7, "text", "");
+    numbered("delta.message_start", "b", "", 6, "text", "");
     ack_note();
-    numbered("delta.text_append", "a", "", 8, "text", " more");
-    numbered("delta.text_append", "b", "", 9, "text", "Also the phone's");
+    numbered("delta.text_append", "a", "", 7, "text", "Phone answer");
+    numbered("delta.text_append", "b", "", 8, "text", "Also the phone's");
     assert(s_turn.nmsgs == 0);
+}
+/* Muse's main-chat pieces name the reply itself: after another client's row, the finished row naming our
+ * message still makes it ours. */
+static void self_named_pieces_after_another_clients_row() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* Our reply started before the ack after another client's row, and its finished row named our message: kept. */
+static void a_start_named_ours_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "note", 980, "content", "Noon");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
 /* A side chat's row, numbered on past ours, doesn't hide our next row. */
 static void a_side_chats_newer_row_leaves_ours() {
@@ -1819,6 +1838,8 @@ int main(int argc, char **argv) {
     case 102: a_declined_reply_named_ours_later(); break;
     case 104: every_foreign_start_before_the_ack(); break;
     case 105: a_side_chats_newer_row_leaves_ours(); break;
+    case 106: self_named_pieces_after_another_clients_row(); break;
+    case 107: a_start_named_ours_before_the_ack(); break;
     case 103: a_side_chats_row_leaves_our_reply(); break;
     case 31: {
         muse_options_clear();
@@ -2120,6 +2141,12 @@ int main(int argc, char **argv) {
 
     def test_a_side_chats_newer_row_leaves_ours(self):
         self.run_case(105)
+
+    def test_self_named_pieces_after_another_clients_row_are_ours(self):
+        self.run_case(106)
+
+    def test_a_start_named_ours_before_the_ack_is_kept(self):
+        self.run_case(107)
 
     def test_a_side_chats_user_row_leaves_our_reply(self):
         self.run_case(103)
