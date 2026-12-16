@@ -1178,7 +1178,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=282)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=284)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1470,6 +1470,25 @@ int main(int argc,char **argv) {
             int at=frame;
             assert(hold_gate(false));
             assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));
+        } else if(scenario==283 || scenario==284) {
+            /* After a clip: 283, a phone's reply plays for a while (each pass settling it afresh), then a press: none of
+             * the press's own audio is taken for the clip's tail. 284: a press already past its hold when it comes
+             * (the Watcher's wheel posts it so): the clip's tail is still settled before the note. */
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            assert(writes==11 && !clip_queued());
+            pre_reset();
+            if(scenario==283) {
+                for(int i=0;i<15;i++) { idle_capture(false); s_settle=SETTLE_CHUNKS; }   /* the reply's passes */
+                s_press_at_us=clock_us;
+            } else {
+                idle_capture(false);
+                s_press_at_us=clock_us-300000;
+            }
+            int at=frame;
+            assert(hold_gate(false));
+            if(scenario==283) assert(s_pre_fill==(size_t)(frame-at));   /* every read the press's own */
+            else assert(frame-at>=SETTLE_CHUNKS-1 && !s_pre_fill);   /* the tail read off, none of it kept */
         } else if(scenario==269) {
             /* A phone's Live call starting (muse_call.c's hook) while a clip plays stops it for good at the next
              * chunk, and drops one waiting too. */

@@ -267,6 +267,12 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 281, board=3, realtime=0)
         self.run_case('voice', 282, board=1, realtime=0)
 
+    def test_a_clips_settle_neither_outlasts_it_nor_waits_for_the_hold(self):
+        # A phone's reply after the clip doesn't stretch the clip's settle into the next press (283); a press
+        # already past its hold still has the clip's tail settled first (284).
+        self.run_case('voice', 283, board=1, realtime=0)
+        self.run_case('voice', 284, board=1, realtime=0)
+
     def test_a_phone_live_call_starting_drops_the_sound(self):
         # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
         # really starts (connecting or live), not when one is only asked for.
