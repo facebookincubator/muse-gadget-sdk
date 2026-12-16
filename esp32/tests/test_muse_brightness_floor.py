@@ -153,17 +153,18 @@ int main(int argc, char **argv)
 {
     (void)argc;
     s_floor = atoi(argv[1]);
-    int cur = s_floor;
+    int cur = s_floor, n = 0;
     do {
         printf("%d ", cur);
         cur = bright_step(cur, 1);
-    } while (cur != s_floor);
+    } while (cur != s_floor && ++n < 20);
     printf("|");
     cur = 100;
+    n = 0;
     do {
         printf(" %d", cur);
         cur = bright_step(cur, -1);
-    } while (cur != 100);
+    } while (cur != 100 && ++n < 20);
     printf("\n");
     return 0;
 }

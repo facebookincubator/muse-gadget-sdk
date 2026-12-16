@@ -175,6 +175,7 @@ export const STRINGS = Object.freeze({
     "status.device.speaker": "Speaker on",
     "status.device.mic_gain": "Microphone gain (dB)",
     "status.device.brightness": "Brightness (%)",
+    "status.device.brightness_min": "Lowest brightness (%)",
     "status.device.sleep": "Screen sleep (seconds)",
     "status.device.last": "Last command",
 
@@ -355,6 +356,7 @@ export const STRINGS = Object.freeze({
     "status.device.speaker": "スピーカー有効",
     "status.device.mic_gain": "マイクゲイン（dB）",
     "status.device.brightness": "明るさ（%）",
+    "status.device.brightness_min": "最低の明るさ（%）",
     "status.device.sleep": "自動消灯までの時間（秒）",
     "status.device.last": "直前のコマンド結果",
 

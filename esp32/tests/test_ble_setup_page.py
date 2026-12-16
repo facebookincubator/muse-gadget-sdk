@@ -97,6 +97,16 @@ new Function('document', 'navigator', script)(document, navigator);
   await settle();
   assert.strictEqual($('host').value, 'hatch.metaaivm.com');
 
+  if (process.argv[3] === 'under') {
+    // A gadget showing a brightness under 10 without reporting a floor: the slider still shows it.
+    gadget.brightness = 3;
+    notify({ target: { value: enc('volume: ok') } });
+    await settle();
+    assert.strictEqual($('bright').min, 3);
+    assert.strictEqual(Number($('bright').value), 3);
+    console.log('PASS under');
+    process.exit(0);
+  }
   if (process.argv[3] === 'floor') {
     // The brightness slider starts at the gadget's own floor when it reports one, else at 10.
     assert.strictEqual($('bright').min, 10);
@@ -105,10 +115,11 @@ new Function('document', 'navigator', script)(document, navigator);
     await settle();
     assert.strictEqual($('bright').min, 1);
     assert.strictEqual(Number($('bright').value), 3);
-    gadget.floor = undefined; gadget.brightness = 80;
+    gadget.floor = undefined;   // a status too long to carry the floor: what this connection learned holds
     notify({ target: { value: enc('volume: ok') } });
     await settle();
-    assert.strictEqual($('bright').min, 10);
+    assert.strictEqual($('bright').min, 1);
+    assert.strictEqual(Number($('bright').value), 3);
     console.log('PASS floor');
     process.exit(0);
   }
@@ -161,6 +172,9 @@ class BleSetupPage(unittest.TestCase):
 
     def test_the_brightness_slider_starts_at_the_gadgets_floor(self) -> None:
         self.assertIn("PASS floor", self.run_page("floor"))
+
+    def test_the_brightness_slider_shows_a_brightness_under_10(self) -> None:
+        self.assertIn("PASS under", self.run_page("under"))
 
 
 if __name__ == "__main__":
