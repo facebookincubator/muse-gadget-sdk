@@ -73,7 +73,8 @@ typedef struct {
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
-    char retry_after[40];     // that header as sent ("": none), for an HTTP-date's Date-relative reading
+    long retry_after_delta;   // a delta-seconds Retry-After, read whole as it came in (-1: none, or a date)
+    char retry_after[40];     // an HTTP-date Retry-After as sent ("": none), read once the Date is known too
     int heard_status;         // this request's status as it came in, kept if its body is then cut short (0: none)
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
     bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
@@ -233,7 +234,10 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     if (evt->event_id == HTTP_EVENT_ON_HEADER && r && evt->header_key
         && strcasecmp(evt->header_key, "Retry-After") == 0) {
         r->retry_after_s = vm_api_parse_retry_after(evt->header_value);
-        snprintf(r->retry_after, sizeof(r->retry_after), "%s", evt->header_value ? evt->header_value : "");
+        const char *v = evt->header_value ? evt->header_value : "";
+        bool delta = *v >= '0' && *v <= '9';
+        r->retry_after_delta = delta ? vm_api_retry_after_s(v, 0, 0) : -1;
+        snprintf(r->retry_after, sizeof(r->retry_after), "%s", delta ? "" : v);
         return ESP_OK;
     }
     if (evt->event_id != HTTP_EVENT_ON_DATA || !r) return ESP_OK;
@@ -283,7 +287,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
                      const char *auth_header, const char *body,
                      resp_buf_t *resp, int *status_out) {
     if (!url || !resp || !status_out) return VM_API_ERR_FAILED;
-    *resp = (resp_buf_t){0};
+    *resp = (resp_buf_t){.retry_after_delta = -1};
     *status_out = 0;
     resp->https = strncasecmp(url, "https://", 8) == 0;   // a redirect followed stays within the origin
 
@@ -365,6 +369,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         resp->len = 0;   // the 3xx's own body
         resp->date_s = 0;
         resp->retry_after_s = 0;
+        resp->retry_after_delta = -1;
         resp->retry_after[0] = '\0';
     }
     esp_http_client_cleanup(client);
@@ -647,13 +652,18 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
     free(resp.buf);
     free_auth_header(auth_header);
     cJSON_free(body);
-    if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
-    // A limit or a 404 counts even when its body was then cut short (http_json() reports that as no answer).
+    // The answer counts even when its body was then cut short (http_json() reports that as no answer): the wake
+    // reads no body.
     if (rc == VM_API_ERR_FAILED && !status) status = resp.heard_status;
+    if (rc == VM_API_ERR_FAILED && status >= 200 && status < 300) rc = 0;
+    if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
     if (rc == VM_API_ERR_FAILED && status == 429) {
         struct timeval tv;
         int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;
-        if (retry_after_s) *retry_after_s = vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
+        if (retry_after_s) {
+            *retry_after_s = resp.retry_after_delta >= 0 ? resp.retry_after_delta
+                                                         : vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
+        }
         return VM_API_ERR_LIMITED;
     }
     if (rc == VM_API_ERR_FAILED && status == 404) return VM_API_ERR_NOT_FOUND;

@@ -160,6 +160,8 @@ def test_retry_after_forms():
     assert muse_api.retry_after_s(at, "Thu, 05 Nov 2026 09:40:30 GMT", now=1) == 30   # the server's Date first
     assert muse_api.retry_after_s(at, "garbage", now=1793871600) == 60   # an unreadable Date: this clock
     assert muse_api.retry_after_s("Fri, 06 Nov 2026 09:41:00 GMT", now=1793871600) == 86400
+    assert muse_api.retry_after_s(at, now=1000) is None                  # no Date and this clock isn't set
+    assert muse_api.retry_after_s(at, "Thu, 05 Nov 2026 09:40:00 GMT", now=1000) == 60   # the Date still counts
     assert muse_api.retry_after_s("9" * 5000) == 86400                  # never through int() whole
     assert muse_api.retry_after_s("0000000120") == 120
     for value in (None, "", " ", "-5", "1.5", "١٢"):

@@ -41,6 +41,8 @@ REFRESH_PATH = "/device_token/refresh"
 WAKE_PATH = "/vm/wake"
 FETCH_TIMEOUT_S = 15   # the VM lookup's socket timeout (callers may bound the whole lookup by it)
 WAKE_TIMEOUT_S = 10
+RETRY_AFTER_MAX_S = 86400        # the longest Retry-After taken (retry_after_s())
+CLOCK_SET_AFTER_S = 1704067200   # 2024-01-01: a clock earlier than this isn't set
 MAX_REDIRECTS = 5      # followed within the origin, as on the ESP32
 _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 
@@ -246,7 +248,6 @@ def fetch_vms_with_status(
     return vms, status
 
 
-RETRY_AFTER_MAX_S = 86400
 
 
 def retry_after_s(value: str | None, date: str | None = None, now: float | None = None) -> float | None:
@@ -274,6 +275,8 @@ def retry_after_s(value: str | None, date: str | None = None, now: float | None 
             base = None
     if base is None:
         base = time.time() if now is None else now
+        if base < CLOCK_SET_AFTER_S:
+            return None   # this clock isn't set (a board without a clock, before its first sync): nothing to count from
     return float(min(max(at - base, 0.0), RETRY_AFTER_MAX_S))
 
 

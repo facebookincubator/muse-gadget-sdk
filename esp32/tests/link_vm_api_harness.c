@@ -1278,9 +1278,21 @@ static void test_wake_answer_with_a_cut_short_body_still_counts(void) {
     fake_queue_error(ESP_FAIL, 404);
     CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_NOT_FOUND, "cut-short 404");
     fake_reset();
+    fake_queue_error(ESP_FAIL, 200);
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == 0, "cut-short 200");
+    fake_reset();
     fake_queue_error(ESP_FAIL, 500);
     CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_FAILED, "cut-short 500");
     CHECK(g_request_count == 1 && g_delay_count == 0, "a cut-short wake was retried");
+}
+
+// A delta Retry-After is read whole, however long: 39 zeros then 3600 is an hour.
+static void test_wake_long_delta_retry_after(void) {
+    fake_queue_response(429, "");
+    g_responses[g_response_count - 1].retry_after = "0000000000000000000000000000000000000003600";
+    long retry_after_s = 7;
+    CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_LIMITED && retry_after_s == 3600,
+          "long delta: retry_after=%ld", retry_after_s);
 }
 
 static void test_retry_after_s_forms(void) {
@@ -1574,6 +1586,7 @@ int main(void) {
     RUN_TEST(test_wake_limit_reports_its_retry_after);
     RUN_TEST(test_retry_after_s_forms);
     RUN_TEST(test_wake_answer_with_a_cut_short_body_still_counts);
+    RUN_TEST(test_wake_long_delta_retry_after);
     RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);

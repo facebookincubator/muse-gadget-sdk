@@ -1297,8 +1297,11 @@ def test_wake_limits_and_holds_are_the_owners_who_got_them(paired_device, monkey
         service._wake_owner = config.pairing_owner(a)
         late = []
 
+        asked = threading.Event()
+
         def slow_wake(token, vm_id, api):
             late.append(token)
+            asked.set()
             return muse_api.WakeAnswer(429, 3600.0)
 
         monkeypatch.setattr(muse_api, "wake_vm", slow_wake)
@@ -1312,7 +1315,7 @@ def test_wake_limits_and_holds_are_the_owners_who_got_them(paired_device, monkey
 
         monkeypatch.setattr(service_module.asyncio, "to_thread", to_thread)
         service._start_wake(vm, a, "https://api.example")
-        await asyncio.sleep(0.05)
+        assert await real_to_thread(asked.wait, 5)   # A's wake has gone out (its answer waits on `held`)
         config.save_json(config.PAIRING_FILE, b)
         service._start_wake(vm, b, "https://api.example")   # A's still pending: B's state starts afresh
         held.set_result(None)
