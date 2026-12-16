@@ -229,11 +229,13 @@ static uint16_t rgb(int y,int u,int v) {
     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
     return (uint16_t)(((r&248)<<8)|((g&252)<<3)|(b>>3));
 }
-static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch) {
+/* no_room: the picture was good but its frame's memory wasn't there (tried again later). */
+static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,bool *no_room) {
+    *no_room=false;
     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
     frame_t *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     uint16_t *pixels=f?heap_caps_malloc((size_t)w*h*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
-    if(!pixels) {heap_caps_free(f);return NULL;}
+    if(!pixels) {heap_caps_free(f);*no_room=true;return NULL;}
     for(int y=0;y<h;y++) for(int x=0;x<w;x++)
         pixels[(size_t)y*w+x]=rgb(pic->y[(size_t)y*pic->y_stride+x],pic->u[(size_t)(y/2)*pic->c_stride+x/2],pic->v[(size_t)(y/2)*pic->c_stride+x/2]);
     f->view=(muse_avatar_image_t){.data={pixels,w,h},.revision=++s_revision,.release=release_frame};
@@ -296,10 +298,11 @@ static void run(void *arg) {
                 vTaskDelay(pdMS_TO_TICKS(1000));continue;
             }
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-            if(!scratch) {atomic_store(&s_failed,true);break;}
+            /* Memory a fragmented heap didn't have, like a decoder that can't start: tried again later. */
+            if(!scratch) {admission_failed=true;break;}
             admission_since=0;
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
-            if(!dec) {atomic_store(&s_failed,true);break;}
+            if(!dec) {admission_failed=true;break;}
             muse_vdec_limit_refs(dec,1);
             atomic_store(&s_held,pack.size+MUSE_AVATAR_FRAME_MAX+dec_need);
             clip=want;cursor=0;frame=0;if(different)due=0;
@@ -316,7 +319,10 @@ static void run(void *arg) {
          * including across loops and CRC validation. */
         memcpy(scratch,data,size);
         muse_vdec_result_t result=muse_vdec_decode(dec,scratch,size,&pic);frame++;
-        if(result!=MUSE_VDEC_PICTURE) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
+        if(result!=MUSE_VDEC_PICTURE) {
+            if(muse_vdec_no_memory(dec)) {admission_failed=true;break;}   /* its pictures' memory, for now */
+            atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;
+        }
         atomic_fetch_add(&s_decoded,1);
         int64_t decoded_at=esp_timer_get_time();
         if(!due)due=decoded_at;
@@ -342,8 +348,9 @@ static void run(void *arg) {
             due+=1000000/pack.fps;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
-        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
-        if(!f) {atomic_store(&s_failed,true);break;}
+        bool frame_no_room;
+        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch,&frame_no_room);
+        if(!f) {if(frame_no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
         atomic_store(&s_pending,sizeof(frame_t)+(size_t)pack.width*pack.height*2);
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
         atomic_store(&s_dec_us,elapsed);if(elapsed>atomic_load(&s_peak_us)) atomic_store(&s_peak_us,elapsed);

@@ -106,7 +106,10 @@ static void *counted_alloc(size_t bytes,bool zero) {
     pthread_mutex_unlock(&heap_lock);
     return head+1;
 }
-void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=counted_alloc(bytes,false);if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
+static int fail_frames;   /* 21: RGB frames a fragmented heap can't place */
+void *heap_caps_malloc(size_t bytes,unsigned caps) {
+    (void)caps;if(bytes==240*240*2 && fail_frames>0) {fail_frames--;return NULL;}
+    void *p=counted_alloc(bytes,false);if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;return counted_alloc(n*bytes,true);}
 void heap_caps_free(void *p) {
     if(p){size_t *head=(size_t *)p-1;pthread_mutex_lock(&heap_lock);allocations--;if(heap_total)heap_used-=*head;pthread_mutex_unlock(&heap_lock);free(head);}
@@ -134,6 +137,7 @@ muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {
     assert(d);d->width=w;d->height=h;return d;
 }
 void muse_vdec_limit_refs(muse_vdec_t *d,unsigned refs) {assert(d && refs==1);}
+bool muse_vdec_no_memory(const muse_vdec_t *d) {(void)d;return false;}
 void muse_vdec_close(muse_vdec_t *d) {if(d){closes++;if(heap_total)heap_caps_free(d);else free(d);}}
 muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t len,muse_pic_t *pic) {
     assert(d && data && len);assert(decoded<64);starts[decoded++]=clock_us;
@@ -189,7 +193,7 @@ void vTaskDelay(TickType_t ticks) {
     if(YIELDS && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
-    if(scenario==20 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if((scenario==20 || scenario==21) && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
 }
 static atomic_bool worker_go;   /* 14: the worker runs once its thread is known */
 static void *worker_main(void *arg) {(void)arg;while(!atomic_load(&worker_go))nap();void (*fn)(void *)=queued;queued=NULL;fn(NULL);return NULL;}
@@ -214,6 +218,15 @@ int main(int argc,char **argv) {
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
+    if(scenario==21) {
+        /* A good clip whose frame a fragmented heap can't place once: tried again later, not failed for good. */
+        fail_frames=1;
+        start_worker();
+        assert(!atomic_load(&s_failed) && !atomic_load(&s_running) && atomic_load(&s_retry_after)>clock_us && !fail_frames);
+        clock_us=atomic_load(&s_retry_after);start_worker();
+        assert(atomic_load(&s_frames)>=6 && !atomic_load(&s_failed));
+        puts("PASS a frame without room is tried again");return 0;
+    }
     if(scenario==20) {
         /* Too little memory to load a good pack (a voice note's recording holds it): tried again later, not
          * failed for good; once there's room it plays. */
@@ -230,7 +243,7 @@ int main(int argc,char **argv) {
         heap_total=1100*1024;
         muse_pic_t pic={y_plane,uv_plane,uv_plane,240,120,240,240,0,NULL,0,0};
         portENTER_CRITICAL(&s_guard);unsigned epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
-        publish(make_frame(&pic,240,240,0,epoch));
+        bool no_room;publish(make_frame(&pic,240,240,0,epoch,&no_room));
         size_t free_now=heap_caps_get_free_size(0),frame=sizeof(frame_t)+240*240*2;
         assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+frame));
         assert(!muse_avatar_motion_frees(free_now+frame+1));
@@ -245,7 +258,7 @@ int main(int argc,char **argv) {
          * once rather than holding room the new pack's clips need. */
         muse_pic_t pic={y_plane,uv_plane,uv_plane,240,120,240,240,0,NULL,0,0};
         portENTER_CRITICAL(&s_guard);unsigned epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
-        publish(make_frame(&pic,240,240,0,epoch));
+        bool no_room;publish(make_frame(&pic,240,240,0,epoch,&no_room));
         const muse_avatar_image_t *shown=muse_avatar_motion_acquire();assert(shown && allocations==2);muse_avatar_release(shown);
         muse_avatar_motion_clear();
         assert(!s_frame && !allocations && !muse_avatar_motion_acquire());
@@ -362,6 +375,7 @@ BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,u
 }
 muse_vdec_t *muse_vdec_open(uint8_t codec,int w,int h) {(void)codec;muse_vdec_t *d=malloc(sizeof(*d));assert(d);d->width=w;d->height=h;return d;}
 void muse_vdec_limit_refs(muse_vdec_t *d,unsigned refs) {(void)d;(void)refs;}
+bool muse_vdec_no_memory(const muse_vdec_t *d) {(void)d;return false;}
 void muse_vdec_close(muse_vdec_t *d) {free(d);}
 muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t len,muse_pic_t *pic) {
     assert(d && data && len);decoded++;clock_us+=20000;
@@ -416,7 +430,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
                 *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'),
                 '-o', exe], check=True)
-            for scenario in range(21):
+            for scenario in range(22):
                 with self.subTest(scenario=scenario):
                     (stage / 'pack.dat').write_bytes(pack)   # each starts with the pack installed (17 clears it)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
