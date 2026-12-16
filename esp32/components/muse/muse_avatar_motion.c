@@ -49,6 +49,7 @@ static frame_t *s_frame;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_uint s_yields;
 static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
+static atomic_size_t s_pending;   /* a frame made and waiting for its time, not yet on show */
 static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
@@ -145,7 +146,7 @@ bool muse_avatar_motion_frees(size_t need) {
     portENTER_CRITICAL(&s_guard);
     if(s_frame)frame=sizeof(frame_t)+(size_t)s_frame->view.data.width*s_frame->view.data.height*2;
     portEXIT_CRITICAL(&s_guard);
-    size_t held=atomic_load(&s_running)?atomic_load(&s_held):0;
+    size_t held=atomic_load(&s_running)?atomic_load(&s_held)+atomic_load(&s_pending):0;
     return free<need && free+held+frame>=need;
 }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
@@ -325,6 +326,7 @@ static void run(void *arg) {
         }
         frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
         if(!f) {atomic_store(&s_failed,true);break;}
+        atomic_store(&s_pending,sizeof(frame_t)+(size_t)pack.width*pack.height*2);
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
         atomic_store(&s_dec_us,elapsed);if(elapsed>atomic_load(&s_peak_us)) atomic_store(&s_peak_us,elapsed);
         /* Keep the source timeline. The next iteration can decode an overdue
@@ -334,6 +336,7 @@ static void run(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(2));
         if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
         else release_frame(&f->view);
+        atomic_store(&s_pending,0);
         due+=1000000/pack.fps;
         atomic_store(&s_allocated,(unsigned)pack.size+(unsigned)pack.width*pack.height*2);
         vTaskDelay(pdMS_TO_TICKS(1));

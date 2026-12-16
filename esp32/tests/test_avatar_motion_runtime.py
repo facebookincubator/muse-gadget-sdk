@@ -147,6 +147,13 @@ void vTaskDelay(TickType_t ticks) {
     }
     if(scenario==15 && released_at && !shown_after && atomic_load(&s_frames)>frames_at_release)shown_after=clock_us;
     if(scenario==10 && phase==1 && atomic_load(&s_frames)>=9) {atomic_store(&s_want,MUSE_CLIP_WORKING);phase=2;}
+    if(scenario==16 && phase==2 && atomic_load(&s_pending)) {
+        /* A frame made and waiting for its time counts too: stopping frees it with the rest. */
+        size_t free_now=heap_caps_get_free_size(0),held=atomic_load(&s_held)+atomic_load(&s_pending);
+        assert(s_frame);held+=sizeof(frame_t)+240*240*2;
+        assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
+        phase=3;selected=MUSE_AVATAR_BUILTIN;
+    }
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(YIELDS)atomic_fetch_add(&s_yields,1); /* sync asking, from its own task */
@@ -158,7 +165,7 @@ void vTaskDelay(TickType_t ticks) {
             assert(s_frame);held+=sizeof(frame_t)+240*240*2;
             assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+1));
             assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
-            selected=MUSE_AVATAR_BUILTIN;
+            phase=2;
         }
         if(scenario==3 || scenario==7 || scenario==12)mode=MUSE_MODE_SPEAKING;
         if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
