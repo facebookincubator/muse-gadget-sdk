@@ -151,6 +151,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("gesture_drain_disarms", "gesture drain disarms: gestures gone before the proof leave no staleness "
                       "bound")
 
+    def test_a_press_joining_a_held_turn_is_closed_with_its_stop(self) -> None:
+        self.run_case("held_join_unbegun_stop", "held join, unbegun: a held press's button_down is an utterance's, "
+                      "closed with its stop_mic")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

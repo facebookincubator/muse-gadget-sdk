@@ -957,12 +957,9 @@ static bool ctl_gesture(const mg_capq_ctl_t *c, uint8_t gesture)
  * follows, so unless a capture's change_data_type followed its button_down,
  * its button_up closes it. ptt: push-to-talk when that button_down was queued
  * (or sent at once), not when it leaves: a gesture only stays one if
- * push-to-talk comes on while it waits. A held live turn's own button_down
- * counts as an utterance's from when it is held, and so does the button_down
- * of a capture begun while that turn is held, from its begin, since held
- * controls go only once push-to-talk is on (held_turn_ready); a gesture-only
- * press's queued behind them keeps its own, unless a client's capture begins
- * after it while the turn is held (mg_proto_live_begin_fmt). */
+ * push-to-talk comes on while it waits. Every button_down held in the live
+ * turn counts as an utterance's from when it is held, since held controls go
+ * only once push-to-talk is on (held_turn_ready). */
 static void wire_note(mg_proto_t *p, const uint8_t *m, size_t n, bool ptt)
 {
     if (n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_down) {
@@ -1229,14 +1226,9 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
             return true;
         }
     }
-    /* The held live turn's own button_down: the first button_down it holds (mg_proto_held_turn_begin runs just before
-     * it). */
+    /* A button_down held in the live turn (its own, or a later press's that joined it): held controls go only once
+     * push-to-talk is on (held_turn_ready), so the client gets it as an utterance's. */
     bool turn_down = q->held_turn && n == 2 && m[0] == mg_command_gesture && m[1] == mg_gesture_button_down;
-    for (unsigned i = 0; turn_down && i < q->nctl; i++) {
-        const mg_capq_ctl_t *o = &q->ctl[i];
-        turn_down = !(o->held && o->len == 2 && o->msg[0] == mg_command_gesture &&
-                      o->msg[1] == mg_gesture_button_down);
-    }
     mg_capq_ctl_t *c = &q->ctl[q->nctl++];
     memset(c, 0, sizeof(*c));
     c->held = q->gate || q->held_turn;
@@ -1247,7 +1239,7 @@ static bool capq_control(mg_proto_t *p, const uint8_t *m, size_t n, uint16_t fb,
     c->one = fb && n >= 2 && m[0] == mg_command_change_data_type && m[1] == mg_data_type_audio_opus;
     c->len = (uint8_t)n;
     c->end = end;
-    /* A button_down's intent, kept for when it goes (wire_note): push-to-talk now, or the held live turn's own, an
+    /* A button_down's intent, kept for when it goes (wire_note): push-to-talk now, or one held in the live turn, an
      * utterance's from when it is held (it goes only once push-to-talk is on: held_turn_ready). */
     c->ptt = p->ptt_enabled || turn_down;
     memcpy(c->msg, m, n);

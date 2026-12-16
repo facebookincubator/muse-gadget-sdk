@@ -412,10 +412,9 @@ typedef struct {
     bool end;                     /* stop_mic: the end of an utterance */
     bool passed;                  /* dropped audio went past it: its fb already applies */
     bool held;                    /* a held turn's (mg_proto_turn_hold): waits until it's released or dropped */
-    bool ptt;                     /* push-to-talk on when it was queued, or a held live turn's own button_down (from
-                                   * when it is held) or that of a capture begun while the turn is held (from that
-                                   * begin; for a client's capture, which has none, the last one held then): a
-                                   * button_down's press carries an utterance */
+    bool ptt;                     /* push-to-talk on when it was queued, or a button_down held in the live turn
+                                   * (held controls go only once push-to-talk is on): a button_down's press carries
+                                   * an utterance */
     uint8_t msg[MG_CAPQ_CTL_BYTES];
 } mg_capq_ctl_t;
 
