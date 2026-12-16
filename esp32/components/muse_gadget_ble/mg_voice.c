@@ -185,14 +185,19 @@ bool mg_voice_turn_dropped(void)
     return s_dropped;
 }
 
+/* The held live turn open now was begun by the current press's mg_voice_held_begin: only then is it that press's to
+ * drop when its button_down is refused or its capture can't begin. A press joining an earlier press's held turn
+ * (mg_voice_held_begin false) never takes it: that turn's audio and controls still go live or to the clip queue.
+ * Until that press's turn ends (mg_voice_end) or its refusal or failed begin uses it. */
+static atomic_bool s_held_began;
+
 void mg_voice_press_refused(void)
 {
-    if (!mg_active()) {
-        return;
+    if (!mg_active() || !atomic_exchange(&s_held_began, false)) {
+        return;   /* no held live turn of its own (an earlier press's stays whole; the bench guard's begins later) */
     }
     mg_lock();
-    mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's held turn (mg_voice_hold): none of it goes */
-    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor a held live turn, whichever press began it */
+    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* the held live turn this press began: nothing of it went */
     mg_unlock();
 }
 
@@ -207,6 +212,7 @@ bool mg_voice_held_begin(void)
     if (ok) {
         mg_proto_held_turn_voice(mg_proto_get(), true);
     }
+    atomic_store(&s_held_began, ok);
     mg_unlock();
     if (ok) {
         ESP_LOGI(TAG, "ptt: a held live turn (the client isn't proven and ready yet): live once it is, the clip queue "
@@ -434,7 +440,9 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
     }
     mg_lock();
     mg_proto_turn_drop(mg_proto_get(), false);   /* a held turn that couldn't start: none of it goes */
-    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor a held live turn's */
+    if (atomic_exchange(&s_held_began, false)) {
+        mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor the held live turn this press began */
+    }
     mg_unlock();
     s_gate = false;
     if (from_client) {
@@ -657,6 +665,7 @@ static void end_live(mg_route_t route, bool keep);
 
 void mg_voice_end(bool keep)
 {
+    atomic_store(&s_held_began, false);   /* the press's turn is over: a held turn it began is no later press's */
     mg_route_t route = s_route;
     if (route == MG_ROUTE_QUEUE) {
         s_clip_len += mg_encoder_flush(s_enc, s_clip + s_clip_len, s_clip_cap - s_clip_len);

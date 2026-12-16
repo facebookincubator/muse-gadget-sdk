@@ -17,7 +17,10 @@
 /*
  * test_mg_press_transport's harness: the real mg_proto.c, one named case per
  * run (argv[1]), each ending with its own PASS line. The client is a fake
- * notify that records what it heard; all audio is silence.
+ * notify that records what it heard; all audio is silence. The test puts
+ * mg_voice.c's own press calls (mg_voice_held_begin, mg_voice_press_refused,
+ * mg_voice_begin), cut from it, where the VOICE marker is, over the fakes
+ * before it.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -26,8 +29,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <stdatomic.h>
+
 #include "mg_codec.h"
 #include "mg_proto.h"
+#include "mg_route.h"
 
 static const uint8_t silence[240];
 static bool blocked;              /* the stack refuses every notification */
@@ -165,6 +171,88 @@ static const char *heard_from(unsigned from)
     }
     s[k] = 0;
     return s;
+}
+
+/* ---- mg_voice.c's press calls, over the protocol under test ---- */
+static mg_proto_t *g_p;            /* the protocol the voice calls act on */
+static bool begin_fails;           /* the capture's own start fails before the protocol (an encoder that won't open) */
+static const char *TAG = "mg.voice";
+#define ESP_LOGI(tag, ...) do { (void)(tag); printf(__VA_ARGS__); printf("\n"); } while (0)
+static bool mg_active(void) { return true; }
+static void mg_lock(void) {}
+static void mg_unlock(void) {}
+static mg_proto_t *mg_proto_get(void) { return g_p; }
+static int64_t mg_unix_ms_now(void) { return 0; }
+static void mg_ble_link_action(const char *why) { (void)why; }
+typedef struct {
+    bool requested;
+    mg_audio_format_t fmt;
+} mg_capture_req_t;
+static mg_capture_req_t s_req;
+static mg_capture_req_t *mg_capture_req(void) { return &s_req; }
+static bool s_dropped __attribute__((unused)), s_queued __attribute__((unused)), s_gate __attribute__((unused));
+static atomic_bool s_held_began __attribute__((unused));   /* (mg_voice.c's, where its calls read it) */
+bool mg_voice_held_begin(void);
+void mg_voice_press_refused(void);
+bool mg_voice_begin(mg_route_t route, bool from_client);
+/* mg_voice.c's begin(): the capture's start at the turn's format, unless it fails before the protocol. */
+static bool begin(mg_route_t route, bool from_client)
+{
+    (void)route;
+    (void)from_client;
+    mg_audio_format_t f;
+    assert(mg_codec_format(mg_data_type_audio_sbc, &f));
+    return !begin_fails && mg_proto_live_begin_fmt(g_p, &f);
+}
+@VOICE@
+
+/* One press's whole turn inside the held live turn: its button_down, label, audio, button_up and stop_mic, all held. */
+static void held_press(mg_proto_t *p)
+{
+    assert(mg_proto_gesture(p, mg_gesture_button_down) && mg_voice_begin(MG_ROUTE_HELD, false));
+    assert(mg_proto_send_data(p, silence, 120) && mg_proto_gesture(p, mg_gesture_button_up));
+    mg_proto_live_end(p, true);
+}
+
+static void refused_keeps_held_turn(void)
+{
+    static mg_proto_t p;
+    /* The connect burst (the client linked but not ready yet): the first press begins the held live turn, and three
+     * whole presses fill its controls to MG_CAPQ_CTL_MAX. A fourth press joins that turn (it begins none), and its
+     * button_down is refused: the turn it never began, and every press's audio and controls in it, stay. */
+    init(&p);
+    g_p = &p;
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_voice_held_begin());
+    for (int i = 0; i < 3; i++) {
+        held_press(&p);
+    }
+    uint32_t bytes = mg_proto_held_turn_bytes(&p);
+    assert(p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX && bytes && !nheard);
+    assert(!mg_voice_held_begin());   /* one is open: the fourth press joins it */
+    assert(!mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX && mg_proto_held_turn_bytes(&p) == bytes);
+    stop(&p);
+    puts("PASS refused press keeps the held turn: a press that joined an earlier press's held turn takes none of it "
+         "when its button_down is refused");
+}
+
+static void refused_own_held_turn(void)
+{
+    static mg_proto_t p;
+    /* A press that begins the held live turn itself, its button_down refused (an earlier turn's controls fill the
+     * queue): the held turn it began goes, and the earlier controls stay. */
+    init(&p);
+    g_p = &p;
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX);
+    assert(mg_voice_held_begin() && !mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(!p.capq.held_turn && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    stop(&p);
+    puts("PASS refused press drops its own held turn: one it began goes, nothing else");
 }
 
 static void proof_answer(void)
@@ -312,6 +400,8 @@ int main(int argc, char **argv)
         { "stale_reproof", stale_reproof },
         { "close_slots", close_slots },
         { "owed_ends_first", owed_ends_first },
+        { "refused_keeps_held_turn", refused_keeps_held_turn },
+        { "refused_own_held_turn", refused_own_held_turn },
     };
     assert(argc == 2);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

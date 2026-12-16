@@ -1,8 +1,9 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # SPDX-License-Identifier: Apache-2.0
 """The real protocol queue (mg_proto.c) for the device's talk press: owed ends, the close slots, queue capacity and
-Control's subscription. The harness (mg_press_transport_harness.c) is built once; each test runs one of its named
-cases in its own process. Synthetic data only."""
+Control's subscription, with mg_voice.c's own press calls (a refused button_down, a capture that never began) cut
+from it into the harness (mg_press_transport_harness.c.in). The harness is built once; each test runs one of its
+named cases in its own process. Synthetic data only."""
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mg_ble import build_harness, codec_build, ROOT, MG, PROTOCOLS  # noqa: E402
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
-HARNESS = Path(__file__).with_name("mg_press_transport_harness.c")
+HARNESS = Path(__file__).with_name("mg_press_transport_harness.c.in")
+
+
+def function(text: str, signature: str) -> str:
+    """The definition starting at signature (a line's start), through its closing brace."""
+    start = text.index("\n" + signature) + 1
+    depth = 0
+    for i in range(text.index("{", start), len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[start:i + 1]
+    raise ValueError(signature)
 
 
 class PressTransport(unittest.TestCase):
@@ -21,9 +33,14 @@ class PressTransport(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix="mg-press-")
         cls.addClassCleanup(cls.tmp.cleanup)
         srcs, defs, incs = codec_build(False)
+        voice = (MG / "mg_voice.c").read_text()
+        harness = Path(cls.tmp.name) / "mg_press_transport_harness.c"
+        harness.write_text(HARNESS.read_text().replace("@VOICE@", "\n\n".join(
+            function(voice, sig) for sig in ("bool mg_voice_held_begin(void)", "void mg_voice_press_refused(void)",
+                                             "bool mg_voice_begin(mg_route_t route, bool from_client)"))))
         cls.harness = build_harness(
             Path(cls.tmp.name),
-            [HARNESS, MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c",
+            [harness, MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c",
              MG / "mg_queue.c", MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
              ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
             defs, [MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
@@ -50,6 +67,14 @@ class PressTransport(unittest.TestCase):
         self.run_case("close_slots", "close slots: a turn's button_up and stop_mic wait in the slots kept for them; a "
                       "new button_down and a capture start are refused while they wait; everything goes in order "
                       "after")
+
+    def test_a_refused_press_keeps_an_earlier_presss_held_turn(self) -> None:
+        self.run_case("refused_keeps_held_turn", "refused press keeps the held turn: a press that joined an earlier "
+                      "press's held turn takes none of it when its button_down is refused")
+
+    def test_a_refused_press_drops_only_its_own_held_turn(self) -> None:
+        self.run_case("refused_own_held_turn", "refused press drops its own held turn: one it began goes, nothing "
+                      "else")
 
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "

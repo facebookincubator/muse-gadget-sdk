@@ -101,8 +101,8 @@ bool mg_voice_hold(void);
 bool mg_voice_turn_dropped(void);
 /* A live press whose button_down didn't go (mg_voice_gesture returned false): no ready client, recovery mode, the
  * capture's control queue full with an earlier utterance's close or owed ends ahead of it. The turn never starts.
- * This drops the bench guard's held turn (mg_voice_hold) and any held live turn (mg_voice_held_begin), whichever
- * press began it: none of their audio is sent or kept for the clip queue. */
+ * A held live turn this press began (its mg_voice_held_begin) goes with it, none of it sent; one an earlier press
+ * began, and its audio, stay. */
 void mg_voice_press_refused(void);
 
 /*
