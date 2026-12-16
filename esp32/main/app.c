@@ -6646,8 +6646,12 @@ void app_run(void) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     muse_boot_mark("nvs");
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    // The connectivity history saved while offline. A BLE-only gadget's session runs over the phone and its loop
+    // has no heartbeat to save it from: its history stays in RAM, an earlier image's saved copy unread.
     link_events_restore();
     config_store_set_make_room(link_events_make_room);   // the history gives a setting its room
+#endif
     owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
     wifi_known_init();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO

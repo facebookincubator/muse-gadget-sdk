@@ -213,7 +213,7 @@ esp_err_t nvs_get_stats(const char *part_name, nvs_stats_t *stats) {
 #else
     CHECK(part_name == NULL, "expected the default partition");
 #endif
-    size_t used = g_nvs_other_used + g_nvs_count * 5;
+    size_t used = g_nvs_other_used + g_nvs_count * 5 + (g_nvs_ns_exists ? 1 : 0);   // the namespace takes one
     stats->used_entries = used;
     stats->total_entries = g_nvs_total;
     stats->free_entries = used < g_nvs_total ? g_nvs_total - used : 0;
@@ -595,7 +595,7 @@ static void run_limits(const char *path) {
     // Room for what's saved, not for five more events: the save waits, the copy stays.
     const size_t token = 1 + (2048 + 31) / 32;
     const size_t reserve = token + (g_nvs_total / NVS_PAGE_ENTRIES - 1) * (token - 1) + 1;
-    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - (reserve + 10) - g_nvs_count * 5;
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - (reserve + 10) - g_nvs_count * 5 - 1;
     tick_at(400 * SEC, false);
     check_slot("e00", "n=4");
 
@@ -873,7 +873,7 @@ static void run_make_room_emptied(const char *path) {
 static void run_room_lost(void) {
     const size_t token = 1 + (2048 + 31) / 32;
     const size_t reserve = token + 5 * (token - 1) + 1;
-    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 7 - reserve;
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 8 - reserve;   // one event and the namespace
     CHECK(link_events_init(), "init failed");
     g_now_us = 1 * SEC;
     link_events_record(LINK_EVENT_BOOT, "reset=power_on");
@@ -903,7 +903,7 @@ static void run_room(int pages, bool fits) {
     const size_t token = 1 + (2048 + 31) / 32;
     const size_t reserve = token + (size_t)(pages - 1) * (token - 1) + 1;
     g_nvs_total = (size_t)pages * NVS_PAGE_ENTRIES;
-    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 7 - reserve + (fits ? 0 : 1);
+    g_nvs_other_used = g_nvs_total - NVS_PAGE_ENTRIES - 8 - reserve + (fits ? 0 : 1);   // one event, the namespace
     CHECK(link_events_init(), "init failed");
     g_now_us = 1 * SEC;
     link_events_record(LINK_EVENT_BOOT, "reset=power_on");
@@ -964,6 +964,39 @@ static void run_shutdown_after_reconnect(void) {
     CHECK(!slot_detail("e01"), "saved at a restart after the session came back");
 }
 
+// Five minutes offline passed since the last tick: a restart saves the outage.
+static void run_shutdown_crossed(void) {
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(299 * SEC, false);
+    CHECK(g_nvs_count == 0, "saved before five minutes offline");
+    g_now_us = 301 * SEC;
+    g_shutdown();
+    check_slot("e00", "reset=power_on");
+}
+
+// The restart right after an owner change saves nothing, however long the
+// device was offline before it.
+static void run_shutdown_after_forget(void) {
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    check_slot("e00", "reset=power_on");
+    g_now_us = 410 * SEC;
+    CHECK(link_events_forget_owner() && g_nvs_count == 0, "not forgotten");
+    g_now_us = 411 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "after the forget");
+    g_now_us = 420 * SEC;
+    g_shutdown();
+    CHECK(g_nvs_count == 0, "saved at the restart after an owner change");
+}
+
 // Without PSRAM nothing is saved, but an earlier boot's copy is erased.
 static void run_forget_no_psram(const char *path) {
     nvs_load(path);
@@ -995,6 +1028,8 @@ int main(int argc, char **argv) {
         else if (strcmp(mode, "room12_fits") == 0) run_room(12, true);
         else if (strcmp(mode, "room12_short") == 0) run_room(12, false);
         else if (strcmp(mode, "room_lost") == 0) run_room_lost();
+        else if (strcmp(mode, "shutdown_crossed") == 0) run_shutdown_crossed();
+        else if (strcmp(mode, "shutdown_after_forget") == 0) run_shutdown_after_forget();
         else if (!path) CHECK(false, "%s needs an NVS file", mode);
         else if (strcmp(mode, "forget_no_psram") == 0) run_forget_no_psram(path);
         else if (strcmp(mode, "cut") == 0) run_cut(path, writes);

@@ -41,7 +41,8 @@ extern "C" {
 // erased after LINK_EVENTS_CLEAR_ONLINE_US online without a break (a session
 // that ends and comes back between two ticks breaks it); its events stay in
 // RAM, and so in device.health, until the next reboot. Every owner change
-// erases it (link_events_forget_owner()).
+// erases it (link_events_forget_owner()). A BLE-only gadget
+// (CONFIG_MUSE_GADGET_BLE_STANDALONE) keeps it in RAM only.
 #define LINK_EVENTS_CAPACITY 128
 #define LINK_EVENTS_HEALTH_MAX 40
 #define LINK_EVENTS_DETAIL_MAX 112

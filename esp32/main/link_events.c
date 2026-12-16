@@ -369,7 +369,8 @@ static void save_pending_locked(void) {
     if (end == first) return;
     if (end - first > LINK_EVENTS_PERSIST_MAX) first = end - LINK_EVENTS_PERSIST_MAX;
 
-    size_t needed = (size_t)(end - first) * STORE_ENTRIES_PER_EVENT;
+    // A namespace not written yet takes an entry of its own.
+    size_t needed = (size_t)(end - first) * STORE_ENTRIES_PER_EVENT + (s_store_has_data ? 0 : 1);
     size_t available;
     if (!room_for_credentials(needed, &available)) {
         note_no_room(available);
@@ -512,7 +513,11 @@ static void save_on_shutdown(void) {
         changed = s_session_change_us > s_state_since_us;
         xSemaphoreGive(s_lock);
     }
-    if (s_offline_saving && !changed) save_pending_locked();
+    // Offline long enough by now, if not yet at the last tick (a heartbeat can
+    // sleep a minute): the restart saves the outage all the same. An owner
+    // change started the offline clock again, so the restart after it doesn't.
+    bool offline_long = !s_online && esp_timer_get_time() - s_state_since_us >= LINK_EVENTS_OFFLINE_SAVE_US;
+    if ((s_offline_saving || offline_long) && !changed) save_pending_locked();
     xSemaphoreGive(s_store_lock);
 }
 

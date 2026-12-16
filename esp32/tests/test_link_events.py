@@ -133,6 +133,20 @@ class LinkEventsHarnessTest(unittest.TestCase):
 
     def test_a_restart_after_the_session_came_back_saves_nothing(self) -> None:
         self.run_harness("shutdown_after_reconnect")
+        self.run_harness("shutdown_after_forget")
+
+    def test_a_restart_after_five_minutes_offline_saves_the_outage(self) -> None:
+        # Past the five minutes since the last tick (a heartbeat can sleep a minute).
+        self.run_harness("shutdown_crossed")
+
+    def test_a_ble_only_gadget_keeps_its_history_in_ram(self) -> None:
+        # Its loop never ticks the saves: nothing is restored or saved there (its session runs over the phone).
+        app = (ROOT / "main" / "app.c").read_text()
+        at = app.index("    link_events_restore();")
+        gate = app.rindex("#if", 0, at)
+        self.assertTrue(app.startswith("#if !CONFIG_MUSE_GADGET_BLE_STANDALONE", gate), app[gate:at])
+        self.assertGreater(app.index("#endif", at), app.index("config_store_set_make_room(link_events_make_room);", at))
+        self.assertEqual(app.count("link_events_restore();"), 1)
 
     def test_the_wg1200_saves_to_its_own_partition(self) -> None:
         # Its NVS is muse_nvs, beside WeatherXM's; the stock partition is unmounted after startup.
