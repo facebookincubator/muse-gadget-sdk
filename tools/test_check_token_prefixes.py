@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""check_token_prefixes.py against small repositories made here: what it refuses and what it lets through.
+
+    python3 tools/test_check_token_prefixes.py
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_token_prefixes.py")
+
+
+def repo(test, files):
+    """A git repository holding FILES ({path: text}), removed after TEST; its directory returned."""
+    d = tempfile.mkdtemp(prefix="token-prefixes-")
+    test.addCleanup(shutil.rmtree, d, True)
+    for path, text in files.items():
+        p = os.path.join(d, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+    subprocess.run(["git", "init", "-q", d], check=True)
+    subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+    return d
+
+
+def check(d):
+    r = subprocess.run([sys.executable, CHECK, d], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+class TokenPrefixes(unittest.TestCase):
+    def test_code_name_with_a_credential_prefix_fails(self):
+        rc, out = check(repo(self, {"src/a.c": "int ok;\nstatic int mga_len(void) { return 0; }\n"}))
+        self.assertEqual(rc, 1)
+        self.assertIn("src/a.c:2: mga_len", out)
+
+    def test_file_name_with_a_credential_prefix_fails(self):
+        rc, out = check(repo(self, {"src/MGST_store.h": "#pragma once\n"}))
+        self.assertEqual(rc, 1)
+        self.assertIn("src/MGST_store.h", out)
+
+    def test_token_strings_and_prose_pass(self):
+        rc, out = check(repo(self, {"src/a.c": 'const char *t = "mgst_fake-token"; /* mgr_ in a comment */\n',
+                              "README.md": "A device token starts with `mga_`.\n",
+                              "protocols/test-vectors/v.py": "mga_vector = 1\n"}))
+        self.assertEqual(rc, 0, out)
+
+
+if __name__ == "__main__":
+    unittest.main()
