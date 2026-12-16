@@ -52,6 +52,56 @@ const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *im) {
     return matte;
 }
 
+/* A matted still the canvas scales: every pixel the renderer draws from the
+ * foreground stays in front of the ring, whichever filter and strip. Thin
+ * strokes, here every fifth row of a 400-row source drawn into 320 rows, are
+ * what a mask sampling other rows than the renderer's would lose. */
+static void check_ring_mask_follows_the_renderer(void) {
+    enum { SW = 40, SH = 400, SIZE = 320 };
+    static uint16_t src_px[SW * SH];
+    static uint8_t src_a[SW * SH];
+    for (int y = 0; y < SH; y++) {
+        for (int x = 0; x < SW; x++) {
+            bool stroke = (y >= 102 && y <= 297 && (y - 102) % 5 == 0 && x >= 10 && x < 30) || (x == 3 && y == 200);
+            src_px[y * SW + x] = stroke ? 0xf800 : 0xffff;
+            src_a[y * SW + x] = stroke ? 255 : 0;
+        }
+    }
+    const muse_avatar_pixels_t src = {src_px, SW, SH};
+    for (int filter = MUSE_AVATAR_NEAREST; filter <= MUSE_AVATAR_FAST_SMOOTH; filter++) {
+        for (int zoom = 900; zoom <= 1000; zoom += 50) {
+            const muse_avatar_transform_t t = {.zoom_x = zoom, .zoom_y = zoom, .offset_y = 0,
+                                               .filter = (muse_avatar_filter_t)filter};
+            lv_draw_buf_t *strip = lv_draw_buf_create(SIZE, STRIP_ROWS, STRIP_FORMAT, LV_STRIDE_AUTO);
+            assert(strip);
+            unsigned drawn = 0;
+            for (int y0 = 0; y0 < SIZE; y0 += STRIP_ROWS) {
+                int y1 = LV_MIN(y0 + STRIP_ROWS - 1, SIZE - 1);
+                lv_draw_buf_t *buf = lv_draw_buf_reshape(strip, STRIP_FORMAT, SIZE, y1 - y0 + 1, LV_STRIDE_AUTO);
+                assert(buf && muse_avatar_blit_alpha_transform(&src, src_a, SIZE, &t, 0, (uint16_t *)buf->data,
+                                                                buf->header.stride / sizeof(uint16_t), 0, SIZE - 1,
+                                                                y0, y1));
+                ring_mask(buf, &src, src_a, &t, SIZE, 0, y0);
+                const uint8_t *mask = buf->data + buf->header.stride * buf->header.h;
+                for (int y = 0; y <= y1 - y0; y++) {
+                    const uint16_t *row = (const uint16_t *)(buf->data + y * buf->header.stride);
+                    for (int x = 0; x < SIZE; x++) {
+                        if (!row[x]) continue;
+                        drawn++;
+                        if (mask[y * (buf->header.stride / 2) + x] != LV_OPA_COVER) {
+                            fprintf(stderr, "filter %d zoom %d: drawn pixel (%d,%d) masked out\n", filter, zoom, x,
+                                    y0 + y);
+                            assert(0);
+                        }
+                    }
+                }
+            }
+            assert(drawn);
+            lv_draw_buf_destroy(strip);
+        }
+    }
+}
+
 static void check_ring(void) {
     /* A hand in the upper-right corner covers the arc. A black detail
      * between the two coloured pixels must also remain opaque. */
@@ -107,7 +157,7 @@ int main(void) {
     sim_time_reset(); sim_services_reset(); lv_init(); muse_state_init();
 #ifdef TEST_S3_18_RING
     muse_board_t board=*sim_board_get();
-    board.width=368;board.height=448;board.round=false;board.diagonal_in=1.8f;
+    board.width=368;board.height=448;board.round=false;board.no_ring=false;board.diagonal_in=1.8f;   /* whatever MUSE_SIM_BOARD */
     muse_board=&board;
 #else
     muse_board=sim_board_get();
@@ -117,6 +167,7 @@ int main(void) {
     lv_indev_set_read_cb(s_indev,read_touch);lv_obj_update_layout(lv_screen_active());
     frame_tick(NULL); assert(!s_avatar_visible && !refs);
 #ifdef TEST_S3_18_RING
+    check_ring_mask_follows_the_renderer();
     check_ring();
     lv_deinit();
     return 0;

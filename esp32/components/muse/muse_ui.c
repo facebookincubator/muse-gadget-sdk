@@ -814,11 +814,30 @@ static bool ring_behind_avatar(const muse_avatar_image_t *image)
            ring_background(src->pixels, NULL, bottom) + ring_background(src->pixels, NULL, bottom + last) >= 3;
 }
 
+/* The source samples the renderer reads for canvas pixel `at` of a span `size` pixels long scaled from `source`
+ * (muse_avatar_blit_alpha_transform): the nearest one, or the two it blends, as *from..*to. */
+static void ring_samples(muse_avatar_filter_t filter, int at, int size, int source, int *from, int *to)
+{
+    if (filter == MUSE_AVATAR_NEAREST) {
+        *from = *to = at * source / size;
+        return;
+    }
+    int step = (source << 16) / size;
+    int f = LV_CLAMP(0, at * step + step / 2 - 32768, (source - 1) << 16);
+    int s = f >> 16, next = s + 1 < source ? s + 1 : s;
+    unsigned weight = ((unsigned)f >> 11) & 31u;
+    if (filter == MUSE_AVATAR_FAST_SMOOTH && weight >= 24) s = next;
+    else if (filter == MUSE_AVATAR_FAST_SMOOTH ? weight < 8 : weight == 0) next = s;
+    *from = s;
+    *to = next;
+}
+
 static void ring_mask(lv_draw_buf_t *buf, const muse_avatar_pixels_t *src, const uint8_t *alpha,
                       const muse_avatar_transform_t *t, int size, int x0, int y0)
 {
-    /* Same contain fit as muse_avatar_blit_alpha_transform. Derive the
-     * silhouette from the entire source row even on a partial redraw. */
+    /* Same contain fit and the same samples as muse_avatar_blit_alpha_transform: a canvas pixel is in front of
+     * the ring when any source pixel the renderer reads for it lies within its source rows' silhouette. Derive
+     * the silhouette from the entire source row even on a partial redraw. */
     int edge = LV_MAX(src->width, src->height);
     int w = LV_MAX(1, src->width * (size * t->zoom_x / 1000) / edge);
     int h = LV_MAX(1, src->height * (size * t->zoom_y / 1000) / edge);
@@ -829,17 +848,26 @@ static void ring_mask(lv_draw_buf_t *buf, const muse_avatar_pixels_t *src, const
         int row = y0 + y - top;
         memset(mask, 0, buf->header.w);
         if (row < 0 || row >= h) continue;
-        int sy = (2 * row + 1) * src->height / (2 * h);
-        int offset = sy * src->width;
-        const uint8_t *a = alpha ? alpha + offset : NULL;
-        const uint16_t *rgb = src->pixels + offset;
-        int first = 0, end = src->width;
-        while (first < end && ring_background(rgb, a, first)) ++first;
-        while (end > first && ring_background(rgb, a, end - 1)) --end;
-        if (first == end) continue;
-        int start = LV_MAX(0, left + first * w / src->width - x0);
-        int stop = LV_MIN((int)buf->header.w, left + (end * w + src->width - 1) / src->width - x0);
-        if (stop > start) memset(mask + start, LV_OPA_COVER, stop - start);
+        int upper, lower, first = src->width, end = 0;
+        ring_samples(t->filter, row, h, src->height, &upper, &lower);
+        for (int sy = upper; sy <= lower; ++sy) {
+            int offset = sy * src->width;
+            const uint8_t *a = alpha ? alpha + offset : NULL;
+            const uint16_t *rgb = src->pixels + offset;
+            int f = 0, e = src->width;
+            while (f < e && ring_background(rgb, a, f)) ++f;
+            while (e > f && ring_background(rgb, a, e - 1)) --e;
+            if (f == e) continue;
+            first = LV_MIN(first, f);
+            end = LV_MAX(end, e);
+        }
+        if (first >= end) continue;
+        int start = LV_MAX(0, left - x0), stop = LV_MIN((int)buf->header.w, left + w - x0);
+        for (int x = start; x < stop; ++x) {
+            int from, to;
+            ring_samples(t->filter, x + x0 - left, w, src->width, &from, &to);
+            if (to >= first && from < end) mask[x] = LV_OPA_COVER;
+        }
     }
 }
 #endif
