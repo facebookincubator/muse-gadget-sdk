@@ -632,3 +632,118 @@ void muse_text_sentence_case(char *s)
         start = false;
     }
 }
+
+#define MUSE_WIDGET_OPEN "[[hatch_widget:"
+
+static bool widget_ws(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* Unlike remove_widget_marker() (which only trims trailing whitespace for review
+ * storage), Link captions render on narrow single-column screens, so this helper
+ * also collapses separator whitespace around removed markers to a single space or
+ * newline and trims adjacent leading/trailing whitespace so whitespace-only widget
+ * replies become empty rather than drawing blank lines or double spaces. */
+bool muse_text_strip_widgets(char *s, bool clipped)
+{
+    if (!s) {
+        return false;
+    }
+    const size_t open_len = sizeof(MUSE_WIDGET_OPEN) - 1;
+    char *r = s;
+    char *w = s;
+    bool any = false;
+    while (*r) {
+        if (*r != '[' || strncmp(r, MUSE_WIDGET_OPEN, open_len) != 0) {
+            *w++ = *r++;
+            continue;
+        }
+        any = true;
+        bool had_nl = false, had_ws = false;
+        while (w > s && widget_ws(w[-1])) {
+            if (w[-1] == '\n') {
+                had_nl = true;
+            }
+            had_ws = true;
+            w--;
+        }
+        for (;;) {
+            char *e = strstr(r + open_len, "]]");
+            if (!e) {
+                r = NULL;   /* unclosed or clipped marker: truncate here */
+                break;
+            }
+            r = e + 2;
+            char *q = r;
+            bool gap_nl = false;
+            while (*q && widget_ws(*q)) {
+                if (*q == '\n') {
+                    gap_nl = true;
+                }
+                q++;
+            }
+            if (!strncmp(q, MUSE_WIDGET_OPEN, open_len)) {
+                if (gap_nl) {
+                    had_nl = true;
+                }
+                if (q > r) {
+                    had_ws = true;
+                }
+                r = q;
+                continue;
+            }
+            if (gap_nl) {
+                had_nl = true;
+            }
+            if (q > r) {
+                had_ws = true;
+            }
+            if (w == s || !*q) {
+                r = q;   /* drop leading or trailing whitespace adjacent to removed markers */
+            } else if (had_nl) {
+                *w++ = '\n';
+                r = q;
+            } else if (had_ws) {
+                *w++ = ' ';
+                r = q;
+            } else {
+                /* Glued removal: re-scan up to open_len - 1 trailing output bytes joined with r
+                 * so a reconstituted marker is stripped too. Safe: at least one full marker
+                 * (>= open_len + 2 bytes) was skipped, so r - w >= open_len + 2 > back. */
+                size_t back = (size_t)(w - s);
+                if (back >= open_len) {
+                    back = open_len - 1;
+                }
+                if (back) {
+                    char *dst = r - back;
+                    memmove(dst, w - back, back);
+                    w -= back;
+                    r = dst;
+                }
+            }
+            break;
+        }
+        if (!r) {
+            break;
+        }
+    }
+    if (clipped && r) {
+        /* A buffer-clipped row can end mid-opening (e.g. "[[hatch_"): truncate any trailing
+         * proper prefix of MUSE_WIDGET_OPEN and its preceding separator whitespace. */
+        size_t len = (size_t)(w - s);
+        size_t max_k = len < open_len - 1 ? len : open_len - 1;
+        for (size_t k = max_k; k >= 1; k--) {
+            if (memcmp(w - k, MUSE_WIDGET_OPEN, k) == 0) {
+                w -= k;
+                while (w > s && widget_ws(w[-1])) {
+                    w--;
+                }
+                any = true;
+                break;
+            }
+        }
+    }
+    *w = '\0';
+    return any;
+}

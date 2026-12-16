@@ -24,6 +24,7 @@
  */
 #include "muse_chat.h"
 #include "muse_chat_priv.h"
+#include "muse_text.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -78,7 +79,9 @@ typedef struct {
 typedef struct {
     char type[16];
     bool ready;         /* display_text_ready */
+    bool clipped;       /* text was clipped at TEXT_MAX - 1 */
     bool emptied;       /* an empty display_text: its public view emptied on purpose */
+    bool widgets;       /* its text was only widget references: a reply with nothing to show here */
     bool persisted;     /* the message's row (upserted by id), not a live done event standing in for one */
     uint64_t seq;
     char event[24];
@@ -150,6 +153,7 @@ static struct {
     size_t seen_from[2], seen_to[2];    /* each seen message's span in text, with the separator before it */
     unsigned seen_count;
     int64_t t_end, t_reply, t_show;
+    bool quiet;   /* replied with widget references only: nothing shown yet */
     bool heard, replied;
     bool after_note;
     char error[EV_TEXT];                /* why the turn failed, repeated at the release */
@@ -195,7 +199,7 @@ static int hex4(const char *p)
 }
 
 /* Reads the string at s->p into out (may be NULL), cut to fit on a character boundary. */
-static bool read_string(scan_t *s, char *out, size_t cap)
+static bool read_string(scan_t *s, char *out, size_t cap, bool *was_clipped)
 {
     if (s->p >= s->end || *s->p != '"') {
         return false;
@@ -267,6 +271,9 @@ static bool read_string(scan_t *s, char *out, size_t cap)
         }
         out[n] = '\0';
     }
+    if (was_clipped && clipped) {
+        *was_clipped = true;
+    }
     if (s->p >= s->end) {
         return false;
     }
@@ -282,7 +289,7 @@ static bool skip_value(scan_t *s)
     while (s->p < s->end) {
         char c = *s->p;
         if (c == '"') {
-            if (!read_string(s, NULL, 0)) {
+            if (!read_string(s, NULL, 0, NULL)) {
                 return false;
             }
         } else if (c == '{' || c == '[') {
@@ -310,10 +317,10 @@ static bool skip_value(scan_t *s)
 static bool read_field(scan_t *s, char *out, size_t cap)
 {
     skip_ws(s);
-    return s->p < s->end && *s->p == '"' ? read_string(s, out, cap) : skip_value(s);
+    return s->p < s->end && *s->p == '"' ? read_string(s, out, cap, NULL) : skip_value(s);
 }
 
-static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
+static bool parse_row(scan_t *s, row_t *r, scan_t *payload, bool strip_widgets)
 {
     if (!expect(s, '{')) {
         return false;
@@ -326,7 +333,7 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
     do {
         char key[24];
         skip_ws(s);
-        if (!read_string(s, key, sizeof(key)) || !expect(s, ':')) {
+        if (!read_string(s, key, sizeof(key), NULL) || !expect(s, ':')) {
             return false;
         }
         skip_ws(s);
@@ -355,9 +362,21 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
             have_parent |= string && !strcmp(key, "reply_to_message_id");
         } else if (!strcmp(key, "display_text") || !strcmp(key, "content") || !strcmp(key, "text")) {
             unsigned rank = !strcmp(key, "display_text") ? 3 : !strcmp(key, "content") ? 2 : 1;
-            ok = string && rank >= text_rank ? read_field(s, r->text, sizeof(r->text)) : skip_value(s);
-            if (string && rank > text_rank) text_rank = rank;
-            if (ok && string && rank == 3) r->emptied = !r->text[0];
+            if (string && rank >= text_rank) {
+                r->clipped = false;
+                ok = read_string(s, r->text, sizeof(r->text), &r->clipped);
+                if (rank > text_rank) text_rank = rank;
+                if (ok) {
+                    if (rank == 3) r->emptied = !r->text[0];   /* emptied on purpose: the raw value, as on PSRAM */
+                    r->widgets = false;
+                    if (strip_widgets && r->text[0]) {
+                        muse_text_strip_widgets(r->text, r->clipped);
+                        r->widgets = !r->text[0];
+                    }
+                }
+            } else {
+                ok = skip_value(s);
+            }
         } else {
             ok = skip_value(s);
         }
@@ -373,10 +392,15 @@ static bool parse_event(const char *data, size_t len)
     scan_t scan = { data, data + len }, payload = {0};
     memset(&s_row, 0, sizeof(s_row));
     s_row.ready = true;
-    if (!parse_row(&scan, &s_row, &payload)) return false;
+    if (!parse_row(&scan, &s_row, &payload, false)) return false;
     skip_ws(&scan);
     if (scan.p != scan.end || strcmp(s_row.type, "event")) return false;
-    return !payload.p || parse_row(&payload, &s_row, NULL);
+    bool strip = !strcmp(s_row.event, "message.assistant") || !strcmp(s_row.event, "delta.message_done");
+    if (strip && s_row.text[0]) {
+        muse_text_strip_widgets(s_row.text, s_row.clipped);
+        s_row.widgets = !s_row.text[0];
+    }
+    return !payload.p || parse_row(&payload, &s_row, NULL, strip);
 }
 
 static bool related(const row_t *row)
@@ -396,16 +420,20 @@ static bool related(const row_t *row)
     return false;
 }
 
-/* Append whole UTF-8 characters even when the caption is already nearly full. */
-static void text_append(char *out, size_t cap, const char *text)
+/* Append whole UTF-8 characters even when the caption is already nearly full.
+ * Returns true if text was clipped to fit cap. */
+static bool text_append(char *out, size_t cap, const char *text)
 {
     size_t used = strlen(out), n = strlen(text);
+    bool clipped = false;
     if (n >= cap - used) {
+        clipped = true;
         n = cap - used - 1;
         while (n && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
     }
     memcpy(out + used, text, n);
     out[used + n] = 0;
+    return clipped;
 }
 
 /* Called with the receive lock held; never waits on the voice task. */
@@ -429,8 +457,10 @@ static void subscription_event(void)
             strlcpy(s_delta.msg, s_row.msg, sizeof(s_delta.msg));
         }
         if (s_row.reply_to[0]) strlcpy(s_delta.reply_to, s_row.reply_to, sizeof(s_delta.reply_to));
-        if (append && !s_delta.emptied) {   /* not after its row emptied it */
-            text_append(s_delta.text, sizeof(s_delta.text), s_row.text);
+        if (append && !s_delta.emptied && !s_delta.clipped) {   /* not after its row emptied it, or after a clip */
+            if (text_append(s_delta.text, sizeof(s_delta.text), s_row.text) || s_row.clipped) {
+                s_delta.clipped = true;
+            }
         }
         return;
     }
@@ -440,20 +470,32 @@ static void subscription_event(void)
     } else if (full && s_row.text[0]) {
         id_remove(s_gone, s_row.msg);   /* given text again */
     }
-    if (done && id_in(s_gone, s_row.msg)) s_row.text[0] = '\0';   /* what streamed of it before it was emptied */
-    /* The message's row with text of its own: it outranks a live done, and other text replaces what was shown. */
-    s_row.persisted = full && s_row.text[0];
+    if (done && id_in(s_gone, s_row.msg)) {   /* what streamed of it before it was emptied */
+        s_row.text[0] = '\0';
+        s_row.widgets = false;   /* nor is a widget-only done of it a reply */
+    }
+    /* The message's row with text (or widgets) of its own: it outranks a live done, and other text replaces what was
+     * shown. */
+    s_row.persisted = full && (s_row.text[0] || s_row.widgets);
     if (!strcmp(s_row.msg, s_delta.msg)) {
         /* What streamed, unless its row emptied it on purpose: then never, not even for a later done event. */
         if (s_row.emptied) {
             s_delta.text[0] = '\0';
             s_delta.emptied = true;
         }
-        if (!s_row.text[0] && !id_in(s_gone, s_row.msg)) strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
+        /* A widget-only row of a message already queued keeps what that showed: what streamed is older. */
+        if (!s_row.text[0] && !id_in(s_gone, s_row.msg) && !(s_row.persisted && id_in(s_queued, s_row.msg))) {
+            bool streamed = s_delta.text[0];
+            strlcpy(s_row.text, s_delta.text, sizeof(s_row.text));
+            if (!user && s_row.text[0]) {
+                muse_text_strip_widgets(s_row.text, s_delta.clipped);
+            }
+            if (streamed) s_row.widgets = !s_row.text[0];
+        }
         if (!s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
     }
     if (!related(&s_row)) return;
-    if (!s_row.text[0]) {
+    if (!s_row.text[0] && !(s_row.widgets && !user)) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
         if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
@@ -482,7 +524,25 @@ static void subscription_event(void)
      * message's row. */
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (!strcmp(s_pending[i].msg, s_row.msg)) {
-            if (s_row.persisted || !s_pending[i].persisted) s_pending[i] = s_row;
+            if (s_row.persisted || !s_pending[i].persisted) {
+                if (!s_row.text[0] && s_pending[i].text[0]) {   /* widgets only: the text it has waiting stays */
+                    strlcpy(s_row.text, s_pending[i].text, sizeof(s_row.text));
+                    s_row.clipped = s_pending[i].clipped;
+                    s_row.widgets = false;
+                }
+                if (!s_row.reply_to[0]) {   /* nor does a row without a parent drop the one its message had */
+                    strlcpy(s_row.reply_to, s_pending[i].reply_to, sizeof(s_row.reply_to));
+                }
+                s_pending[i] = s_row;
+            } else if (!s_pending[i].text[0] && s_row.text[0]) {
+                /* Its row had only widgets: this done's text shows, with the row's parent. */
+                strlcpy(s_pending[i].text, s_row.text, sizeof(s_pending[i].text));
+                s_pending[i].clipped = s_row.clipped;
+                s_pending[i].widgets = false;
+                if (!s_pending[i].reply_to[0]) {
+                    strlcpy(s_pending[i].reply_to, s_row.reply_to, sizeof(s_pending[i].reply_to));
+                }
+            }
             return;
         }
     }
@@ -798,9 +858,16 @@ static void on_row(row_t *r)
         muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
-        if (!s_turn.replied) {
-            s_turn.t_show = esp_timer_get_time();
+        if (!s_turn.replied || s_turn.quiet) {
+            s_turn.t_show = esp_timer_get_time();   /* the reading clock starts at the first text shown */
         }
+        s_turn.replied = true;
+        s_turn.quiet = false;
+        s_turn.t_reply = esp_timer_get_time();
+    } else if (r->widgets) {
+        /* A reply carried only by widgets (shown on the phone): the turn has its answer, with nothing to show
+         * here, and settles as any other. */
+        if (!s_turn.replied) s_turn.quiet = true;
         s_turn.replied = true;
         s_turn.t_reply = esp_timer_get_time();
     }
