@@ -671,6 +671,18 @@ static void imu_stop(const capability_t *dev)
     }
 }
 
+bool bmi270_device_set_frame(const uint8_t axis[3], const int8_t sign[3])
+{
+    for (int i = 0; i < 3; i++) {
+        if (axis[i] > 2 || (sign[i] != 1 && sign[i] != -1)) {
+            return false;
+        }
+    }
+    memcpy(s.cfg.axis, axis, sizeof(s.cfg.axis));
+    memcpy(s.cfg.sign, sign, sizeof(s.cfg.sign));
+    return true;
+}
+
 bool bmi270_device_register(const bmi270_device_cfg_t *cfg)
 {
     if (!cfg || !cfg->bus) {
