@@ -434,7 +434,7 @@ static void run(job_t *job)
     cJSON *result;
     if (ok) {
         ESP_LOGI(TAG, "queued: %u bytes of MP3 -> %d ms of sound%s (download %d ms)", (unsigned)len,
-                 duration_ms, truncated ? ", cut at 30 s" : "", download_ms);
+                 duration_ms, truncated ? ", cut short (30 s, or the rest unreadable)" : "", download_ms);
         result = answer;
     } else {
         ESP_LOGW(TAG, "not played: %s (%u bytes, download %d ms)", o.code, (unsigned)len, download_ms);

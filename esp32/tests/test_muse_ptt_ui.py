@@ -260,6 +260,10 @@ class StopWatchPTT(unittest.TestCase):
         # On an idle speaker: the call decides first, and the sound plays whole after it (268).
         self.run_case('voice', 268, board=1, realtime=1, ble=1)
 
+    def test_a_talk_press_stopping_a_clip_leaves_its_tail_out_of_the_note(self):
+        # The press is held through its gate; the clip's tail and the mic's buffered reads aren't pre-roll (280).
+        self.run_case('voice', 280, board=1, realtime=0)
+
     def test_a_phone_live_call_starting_drops_the_sound(self):
         # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
         # really starts (connecting or live), not when one is only asked for.

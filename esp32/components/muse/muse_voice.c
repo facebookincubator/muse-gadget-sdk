@@ -546,6 +546,9 @@ static muse_adpcm_t s_pre_enc;
 #endif
 static int16_t s_chunk[MUSE_AUDIO_CHUNK];
 static int s_settle;
+/* A press stopped Muse's sound.play clip: its tail and the mic's reads buffered meanwhile are settled before the
+ * press's pre-roll, through its hold gate too (a reply's barge-in drains them in record()). */
+static bool s_clip_tail;
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Wake word pre-roll seeded for the next record(), whole chunks. */
@@ -636,6 +639,7 @@ static void idle_capture(bool keep)
         s_settle--;
         return;   /* Muse's own tail: not pre-roll, and not wake word input either */
     }
+    s_clip_tail = false;
     muse_wakeword_on_audio(s_chunk, MUSE_AUDIO_CHUNK);   /* wake tap: copy and return */
     if (keep) {
         pre_put();
@@ -931,7 +935,10 @@ static bool press_held(void)
 
 static bool hold_gate(bool buzz)
 {
-    s_settle = 0;   /* the press is the user's: nothing of Muse's own to skip */
+    if (!s_clip_tail) {
+        s_settle = 0;   /* the press is the user's: nothing of Muse's own to skip */
+    }
+    s_clip_tail = false;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
     if (!press_held()) {
@@ -3038,6 +3045,9 @@ static void play_clip(void)
      * meanwhile. */
     bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY) ||
                                          !strcmp(stop, CLIP_FOR_CALL));
+    if (played && stop && (!strcmp(stop, "talk press") || !strcmp(stop, "stopped"))) {
+        s_clip_tail = true;   /* the press's pre-roll waits for the settle (pre_reset, next) */
+    }
     taskENTER_CRITICAL(&s_clip_mux);
     if (resume && !s_clip && s_clip_drops == drops && atomic_load(&s_notes_owner) == owner) {
         s_clip = pcm;
