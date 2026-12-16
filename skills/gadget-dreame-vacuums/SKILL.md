@@ -22,7 +22,7 @@ through the Setup section below before offering any operation; do not improvise 
 ## Setup
 
 1. Install the pinned client: clone https://github.com/Brandawg93/dreame-vacuum-client and check out commit
-   `d332f638f470b4b3786a5475917d55d6e8cbfafc`, then verify `dreame_vacuum.py` has SHA-256 `aebb8b761aacdcdeb20ae07fccfb5550bdb33cf1cc9f2270fbb6be5b32eacabd`. Install it on the machine
+   `5dbb8badfeee517431e79576855b5f17e109e068`, then verify `dreame_vacuum.py` has SHA-256 `4efe83a4e140e1294a10aabf9e8afcf7dc4d5ed4c5ddcb8c29d61809c8af1ad3`. Install it on the machine
    that runs Muse for the home — a Linux Home Link, or another always-on Linux host the user approves for
    storing the account credentials — at a stable absolute path such as `/home/<user>/bin/dreame_vacuum.py`,
    and make it executable. Commands run with a fixed PATH (`/usr/local/bin`, `/usr/bin`, `/bin` and the
@@ -109,7 +109,9 @@ as-is instead of retrying blindly.
    (quiet/standard/strong/turbo), mop water level (low/medium/high; the client refuses this write on
    self-wash-base models, detected via property 4/25, where it is unverified — see Limits; `clean-rooms
    --water` is refused there too, and without `--water` a room clean reuses the current water value rather
-   than defaulting to medium), cleaning mode
+   than defaulting to medium — on self-wash-base models that value is the current wetness bucket
+   (property 2/8), and a room clean likewise reuses the current suction rather than defaulting to
+   standard, refusing when either current level cannot be read), cleaning mode
    (sweep/mop/sweep-mop/mop-after-sweep/customized), and room cleaning. For room cleaning, run `rooms`
    first, confirm the room *and its numeric segment ID* with the user, and pass the numeric ID to
    `clean-rooms`; do not pass cloud-returned room names on the command line, since names can collide
@@ -177,12 +179,17 @@ request, report exactly what the cloud returned, including numeric codes for any
 
 - Mop water writes are refused on self-wash-base models (the L40/X40/X50 class, including
   dreame.vacuum.r5025b): Tasshack never writes property 4/5 on those models — mop water there goes
-  through the wetness level or the 4/23 humidity byte — so a 4/5 write is unverified and the client
+  through the wetness level (property 2/8) — so a 4/5 write is unverified and the client
   refuses it rather than report a false success. Detection is by property 4/25
   (SELF_WASH_BASE_STATUS), which only self-wash-base models report, so unlisted self-wash models are
   covered too; a known-model list is kept as belt-and-braces. The same refusal applies to
-  `clean-rooms --water`; without `--water`, a room clean reuses the vacuum's current raw 4/5 value in
-  its per-room settings and refuses rather than defaulting to medium when that value cannot be read.
+  `clean-rooms --water`; without `--water`, a room clean on a self-wash base takes its per-room
+  water value from the wetness bucket (property 2/8, a 1-3 level tracking the app's Mop Wetness
+  slider; verified on r5025b, where raw 4/5 did not track the slider at all), on other models it
+  reuses the vacuum's current raw 4/5 value, and in both cases it refuses rather than defaulting
+  to medium when the current value cannot be read. Suction follows the same rule: without
+  `--suction`, a room clean reuses the current suction and refuses rather than defaulting to
+  standard when it cannot be read.
   On self-wash-base models the water read is reported as unverified (`water: null`,
   `water_unverified: true`) instead of as a trusted level.
 
