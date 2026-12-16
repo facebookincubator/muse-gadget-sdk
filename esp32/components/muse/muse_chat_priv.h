@@ -45,6 +45,17 @@ void muse_hatch_chat_connect(void);
 /* Drops the connection and the cached VM credentials (settings changed). */
 void muse_hatch_chat_forget(void);
 
+/* Muse's canonical transcript rows name an assistant message "assistant-msg-<id>", and an event's own id can carry
+ * that form too: both name message <id>. The id a message is known by, whichever form names it (finding, binding,
+ * finishing, replay and withdrawal all use it); NULL for none (the prefix alone names no message). */
+#define MUSE_CHAT_ROW_PREFIX "assistant-msg-"
+static inline const char *muse_chat_message_key(const char *id)
+{
+    if (!id || !id[0]) return NULL;
+    if (strncmp(id, MUSE_CHAT_ROW_PREFIX, sizeof(MUSE_CHAT_ROW_PREFIX) - 1)) return id;
+    return id[sizeof(MUSE_CHAT_ROW_PREFIX) - 1] ? id + sizeof(MUSE_CHAT_ROW_PREFIX) - 1 : NULL;
+}
+
 /* Keep rejected IDs for the turn: later events may omit their parent.
  * On overflow, require a known parent for new messages. */
 #define MUSE_CHAT_REJECTED_MAX 8
