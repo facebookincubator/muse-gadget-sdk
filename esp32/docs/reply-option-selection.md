@@ -42,6 +42,11 @@ submission. Image choices, multiple simultaneous selections, URL actions,
 free-text entry, and non-touch/e-ink pickers are outside this version's scope.
 Use the Muse app for those cases.
 
+Research activity such as “Checking products” and “Comparing options” uses the
+caption area below the avatar, in the working accent color. The header keeps
+the short “Working” label. Local hints, spoken replies, and reply review take
+priority; activity never replaces the stored reply caption.
+
 ## Protocol and failure behavior
 
 The gadget receives a `kind: "option"` widget in an assistant message's

@@ -3991,7 +3991,7 @@ static void update_status(muse_mode_t mode, float now)
     /* Muse's own status in place of Ready while no turn (or call) runs, so a
      * request from the phone or a scheduled task shows here too: the
      * server's label when it sent one, in the owner's language. */
-    muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
+    bool presence_changed = muse_state_presence(&s_presence, s_presence_text, sizeof(s_presence_text), &s_presence_version);
     muse_presence_t presence = mode == MUSE_MODE_IDLE && name == MODE_NAMES[MUSE_MODE_IDLE]
                                    ? s_presence : MUSE_PRESENCE_UNKNOWN;
     if (presence == MUSE_PRESENCE_BUSY) {
@@ -4005,7 +4005,7 @@ static void update_status(muse_mode_t mode, float now)
         name = "Out of credits";
         accent = COLOR_NO_CREDITS;
     }
-    bool server_text = presence > MUSE_PRESENCE_IDLE && s_presence_text[0];
+    bool server_text = presence > MUSE_PRESENCE_IDLE && presence != MUSE_PRESENCE_BUSY && s_presence_text[0];
     if (server_text) name = s_presence_text;
 
     if (name != s_shown_name || (server_text && s_presence_version != s_shown_presence_version)) {
@@ -4171,8 +4171,18 @@ static void update_status(muse_mode_t mode, float now)
         set_answer(answer);
         fresh = true;   /* the caption moves between labels */
     }
+    /* Activity is a caption below Muse, rather than a long header above it.
+     * Keep the live caption intact so hints, replies and review can take over,
+     * and it returns when Muse finishes or the subscription disconnects. */
+    static bool was_activity;
+    bool activity = presence == MUSE_PRESENCE_BUSY && !s_home && answer < 0 &&
+                    !muse_passcode_ui_locked_face() && !muse_state_hint_pending();
+    if (activity) shown = s_presence_text[0] ? s_presence_text : muse_lang_status("Working");
+    if (activity != was_activity || (activity && presence_changed)) fresh = true;
+    was_activity = activity;
     if (fresh) {
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
+        muse_theme_set_style_text_color(lbl, lv_color_hex(activity ? accent : COLOR_CAPTION), 0);
         if (answer >= 0) lv_obj_set_style_text_font(lbl, s_answers[answer].font, 0);
 #if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT
         if (s_long) {

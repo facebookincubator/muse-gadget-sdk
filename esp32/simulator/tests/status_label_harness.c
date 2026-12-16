@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-/* Muse's status in the face's state label, with the production UI.
+/* Muse's activity in the face's caption area, with the production UI.
  * Arguments: width height round (default: the simulator's board). */
 #undef NDEBUG
 #include <assert.h>
@@ -32,22 +32,21 @@ static lv_display_t *test_display_start(lv_indev_t **touch_input)
     return display;
 }
 
-/* The server's label: one line as tall as the font its script takes, and on
- * a round panel no wider than the circle where that line sits. */
+/* Research activity uses the existing caption area, below the avatar,
+ * while the header keeps the short mode label. */
 static const lv_font_t *check_fits(const char *text)
 {
     muse_state_set_presence(MUSE_PRESENCE_BUSY, text);
     update_status(MUSE_MODE_IDLE, 1.0f);
     lv_obj_update_layout(lv_screen_active());
-    assert(lv_label_get_long_mode(s_state_lbl) == LV_LABEL_LONG_MODE_DOTS);   /* the server's label, cut with dots */
-    const lv_font_t *font = lv_obj_get_style_text_font(s_state_lbl, 0);
-    assert(lv_obj_get_height(s_state_lbl) >= lv_font_get_line_height(font));
-    if (muse_board->round) {
-        lv_area_t a;
-        lv_obj_get_coords(s_state_lbl, &a);
-        double r = (s_w < s_h ? s_w : s_h) / 2.0, d = s_h / 2.0 - (a.y1 + a.y2 + 1) / 2.0;
-        assert(lv_obj_get_width(s_state_lbl) <= 2 * sqrt(r * r - d * d) + 1);
-    }
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), text));
+    assert(!lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
+    assert(!strcmp(lv_label_get_text(s_state_lbl), muse_lang_status("Working")));
+    const lv_font_t *font = lv_obj_get_style_text_font(s_caption_lbl, 0);
+    assert(lv_obj_get_height(s_caption_lbl) >= lv_font_get_line_height(font));
+    lv_area_t a;
+    lv_obj_get_coords(s_caption_lbl, &a);
+    assert(a.y1 >= s_h / 2);
     return font;
 }
 
@@ -56,6 +55,23 @@ static void show_ready(void)
     muse_state_set_presence(MUSE_PRESENCE_IDLE, "online");
     update_status(MUSE_MODE_IDLE, 2.0f);
     assert(strcmp(lv_label_get_text(s_state_lbl), muse_lang_status("Ready")) == 0);
+}
+
+/* Approval status still uses the header until approval controls are supported. */
+static void check_approval_header(const char *text)
+{
+    muse_state_set_presence(MUSE_PRESENCE_APPROVAL, text);
+    update_status(MUSE_MODE_IDLE, 6.0f);
+    lv_obj_update_layout(lv_screen_active());
+    assert(lv_label_get_long_mode(s_state_lbl) == LV_LABEL_LONG_MODE_DOTS);
+    const lv_font_t *font = lv_obj_get_style_text_font(s_state_lbl, 0);
+    assert(lv_obj_get_height(s_state_lbl) >= lv_font_get_line_height(font));
+    if (muse_board->round) {
+        lv_area_t a;
+        lv_obj_get_coords(s_state_lbl, &a);
+        double r = (s_w < s_h ? s_w : s_h) / 2.0, d = s_h / 2.0 - (a.y1 + a.y2 + 1) / 2.0;
+        assert(lv_obj_get_width(s_state_lbl) <= 2 * sqrt(r * r - d * d) + 1);
+    }
 }
 
 int main(int argc, char **argv)
@@ -88,10 +104,33 @@ int main(int argc, char **argv)
     check_fits("Vérification météo");
     check_fits("Checking the snow forecast");
 
+    /* A status-only change refreshes the caption, even without a new reply. */
+    check_fits("Checking products");
+    check_fits("Comparing options");
+    muse_state_set_hint("Local hint");
+    update_status(MUSE_MODE_IDLE, 2.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Local hint"));
+    muse_state_set_caption("Previous reply");
+    check_fits("Comparing options");
+    show_ready();
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Previous reply"));
+    muse_state_set_presence(MUSE_PRESENCE_BUSY, "Checking products");
+    muse_state_set_caption("Spoken reply");
+    update_status(MUSE_MODE_SPEAKING, 3.0f);
+    assert(!strcmp(lv_label_get_text(s_reply_lbl ? s_reply_lbl : s_caption_lbl), "Spoken reply"));
+    if (s_reply_lbl) assert(lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
+    update_status(MUSE_MODE_IDLE, 4.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Checking products"));
+    muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
+    update_status(MUSE_MODE_IDLE, 5.0f);
+    assert(!strcmp(lv_label_get_text(s_caption_lbl), "Spoken reply"));
+
     /* An approval wakes this face to say so. */
     muse_state_set_asleep(true);
     muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Needs approval");
     assert(!muse_state_asleep());
+    check_approval_header("Vérification requise");
+    check_approval_header("Approval needed");
     show_ready();
     return 0;
 }
