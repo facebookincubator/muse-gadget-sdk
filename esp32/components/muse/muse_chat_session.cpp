@@ -1596,9 +1596,15 @@ static bool pump_mic(void)
         if ((s_turn.sent24 + DICT_CHUNK_BYTES / 2) / (double)DICT_RATE > 1.0 + 1.5 * elapsed) {
             return true;   /* ahead of real time: the rest waits for the next poll (nothing failed) */
         }
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this turn's */
+        }
         size_t got = xStreamBufferReceive(s_in, in, sizeof(in), 0) / sizeof(int16_t);
         if (!got) {
             break;
+        }
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
         }
         size_t n = resample(&s_turn.up, in, got, up);
         const uint8_t *p = reinterpret_cast<const uint8_t *>(up);
@@ -3965,7 +3971,8 @@ extern "C" void muse_hatch_chat_connect(void)
 extern "C" void muse_hatch_chat_forget(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
-    dict_reset(0);   /* the last account's transcript isn't readable from here on, nor changed */
+    ++s_gen;         /* the last account's queued turns, their audio and events are stale from here on */
+    dict_reset(0);   /* nor is its transcript readable, or changed */
 #endif
     post(CMD_FORGET, 0);
 }
@@ -3996,13 +4003,14 @@ extern "C" void muse_hatch_turn_begin(void)
 }
 
 #if CONFIG_MUSE_DICTATION_FIELD
-extern "C" void muse_dictate_begin(void)
+extern "C" bool muse_dictate_begin(void)
 {
     uint32_t gen = ++s_gen;
     dict_reset(gen);   /* from here on, never the last dictation's transcript */
     xStreamBufferReset(s_in);
     drain_out();
-    post(CMD_DICTATE, gen);
+    cmd_t cmd{ CMD_DICTATE, gen, nullptr };
+    return s_cmds && xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(100)) == pdTRUE;
 }
 
 extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)

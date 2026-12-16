@@ -62,8 +62,9 @@ class Dictation(unittest.TestCase):
         pump_at = source.index('static bool pump_mic(void)')
         pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
         cmds_at = source.index('enum cmd_type_t')
-        cmds = source[cmds_at:source.index('};\n', cmds_at) + 3]
-        api_at = source.index('extern "C" void muse_dictate_begin(void)')
+        cmds_end = source.index('struct cmd_t {', cmds_at)
+        cmds = source[cmds_at:source.index('};\n', cmds_end) + 3]
+        api_at = source.index('extern "C" bool muse_dictate_begin(void)')
         api = source[api_at:source.index('\n}\n', api_at) + 3]
         forget_at = source.index('extern "C" void muse_hatch_chat_forget(void)')
         forget = source[forget_at:source.index('\n}\n', forget_at) + 3]
@@ -98,6 +99,7 @@ static int resets;
 static int64_t reset_id;
 static void *find_stream(int64_t id) { return id && id == s_open_dict ? &s_open_dict : nullptr; }
 static bool send_reset(int64_t id) { resets++; reset_id = id; s_open_dict = 0; return true; }
+static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
 /* pump_mic's side: the mic's stream buffer, the clock and the request body. */
 static void *s_in;
 static int16_t s_mic[1600];
@@ -111,13 +113,27 @@ static size_t xStreamBufferReceive(void *, void *buf, size_t cap, int) {
 static int64_t s_now;
 static int64_t now_us(void) { return s_now; }
 static int body_sends;
-static bool send_body(int64_t, const uint8_t *, size_t, bool) { body_sends++; return true; }
+static bool revoke_in_send;   /* a cancel or the next turn asked for while a body write blocks */
+static bool send_body(int64_t, const uint8_t *, size_t, bool) {
+    body_sends++;
+    if (revoke_in_send) s_gen++;
+    return true;
+}
 /* The voice task's side: what muse_dictate_begin() and muse_hatch_chat_forget() queue. */
-static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
 static int posted = -1;
 static void xStreamBufferReset(void *) {}
 static void drain_out(void) {}
 static void post(cmd_type_t type, uint32_t) { posted = type; }
+static int s_cmds_q;
+static void *s_cmds = &s_cmds_q;
+static bool queue_full;
+#define pdTRUE 1
+#define pdMS_TO_TICKS(ms) (ms)
+static int xQueueSend(void *, const void *item, int) {
+    if (queue_full) return 0;
+    posted = static_cast<const cmd_t *>(item)->type;
+    return pdTRUE;
+}
 /* The session's side of a dictation turn's start: the stream it opens, and what carries its audio. */
 static bool started_ok = true;
 static int opened, notes, pumps, disconnects;
@@ -335,6 +351,7 @@ int main(int argc, char **argv) {
         s_turn = turn_t{};
         s_turn.dict_id = 3;
         s_turn.phase = P_LISTEN;
+        s_turn.gen = s_gen.load();
         s_turn.start_us = s_now = 0;
         s_turn.sent24 = 2 * DICT_RATE;   /* two seconds sent at the start */
         s_mic_left = 1600;
@@ -363,8 +380,7 @@ int main(int argc, char **argv) {
         transcript_is("old text", true);
         begin(true);
         line("{\"type\":\"partial\",\"text\":\"old again\"}");
-        muse_dictate_begin();
-        assert(posted == CMD_DICTATE);
+        assert(muse_dictate_begin() && posted == CMD_DICTATE);
         transcript_is("", false);
         line("{\"type\":\"final\",\"text\":\"stale\"}");   /* the last dictation's, before the new one starts */
         transcript_is("", false);
@@ -375,11 +391,15 @@ int main(int argc, char **argv) {
         s_turn.gen = s_gen.load();
         line("{\"type\":\"partial\",\"text\":\"new\"}");
         transcript_is("new", false);
+        uint32_t before = s_gen.load();
         muse_hatch_chat_forget();
-        assert(posted == CMD_FORGET);
+        assert(posted == CMD_FORGET && s_gen.load() != before);   /* the last account's queued turns are stale */
         transcript_is("", false);
         line("{\"type\":\"partial\",\"text\":\"new words\"}");   /* before CMD_FORGET ends it */
         transcript_is("", false);
+        queue_full = true;   /* a dictation the session can't take: the caller is told */
+        assert(!muse_dictate_begin());
+        queue_full = false;
         return 0;
     }
     case 14: {   /* a stream that ends without a 2xx answer (a redirect, say) is an error, not a transcript */
@@ -408,6 +428,32 @@ int main(int argc, char **argv) {
         assert(posted == CMD_CANCEL);
         on_dictation_end(true);   /* before CMD_CANCEL is handled */
         transcript_is("abc", false);
+        return 0;
+    }
+    case 16: {   /* a cancel or the next turn asked for while a body write blocks: the pump takes no more mic audio */
+        static uint8_t chunk[DICT_CHUNK_BYTES];
+        s_turn = turn_t{};
+        s_turn.chunk = chunk;
+        s_turn.dict_id = 3;
+        s_turn.phase = P_LISTEN;
+        s_turn.gen = s_gen.load();
+        s_turn.start_us = s_now = 0;
+        s_mic_left = 1600;
+        resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
+        body_sends = 0;
+        revoke_in_send = false;
+        size_t left = 0;
+        /* fill the 8192-byte chunk to just under a send: 1600 samples at 16 kHz are 2400 at 24 kHz, 4800 bytes */
+        assert(real_pump_mic() && body_sends == 0 && s_mic_left == 0);
+        s_mic_left = 1600;
+        revoke_in_send = true;
+        assert(real_pump_mic() && body_sends == 1);
+        left = s_mic_left;
+        assert(left > 0);   /* the rest is the next turn's: not read */
+        s_mic_left = 1600;
+        s_turn.end_requested = true;
+        assert(real_pump_mic() && body_sends == 1 && s_mic_left == 1600 && !s_turn.end_sent);
+        revoke_in_send = false;
         return 0;
     }
     default: return 2;
@@ -478,6 +524,9 @@ int main(int argc, char **argv) {
 
     def test_a_cancelled_dictation_is_never_finished(self):
         self.run_case(15)
+
+    def test_the_pump_takes_no_more_mic_audio_once_revoked_mid_send(self):
+        self.run_case(16)
 
 
 if __name__ == '__main__':
