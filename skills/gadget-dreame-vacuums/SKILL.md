@@ -36,7 +36,8 @@ through the Setup section below before offering any operation; do not improvise 
    `token.json`, also mode 0600.
 
 3. Verify: run `login-check`, `devices`, `status`, and `rooms` by absolute path. Confirm the exact model
-   string and the room list before offering any control, and do the per-model mode-encoding check under
+   string before offering any control, and the room list before offering room cleaning (a vacuum with no
+   saved map yet can still be started, paused, docked and set), and do the per-model mode-encoding check under
    Limits before the first mode write on a new model.
 
 ## Identify the Device
@@ -49,8 +50,9 @@ firmware, so never infer a capability from the Dreame name alone.
    name, and device ID (`did`).
 
 2. Find the vacuum the user means (if more than one could match, ask which) and record its exact model string.
-   If the account holds several vacuums, set `"did"` in the config to the chosen one; the client refuses to
-   guess.
+   If the account holds several vacuums, give each its own config file (the same account fields plus its
+   `"did"`) and pass that file with `--config <path>` on every command for that vacuum, so a request for one
+   vacuum can't be pointed at another by a change made for a different request; the client refuses to guess.
 
 3. Only offer the operations in this skill: status, start/pause/dock/stop, suction, water, cleaning mode, and
    room cleaning. If a property read comes back empty for the user's model (for example no cleaning progress),
@@ -93,8 +95,8 @@ as-is instead of retrying blindly.
 
 ## Workflow
 
-1. Identify the device: run `devices`, confirm the exact model, and make sure the config targets the right
-   vacuum.
+1. Identify the device: run `devices`, confirm the exact model, and use the config (`--config`) for the
+   vacuum the user means.
 
 2. Read state first, before any write: `status` returns state, task status, battery, charging, error, cleaning
    time/area, suction, water, cleaning mode, and progress where the model reports them. On self-wash-base
@@ -118,7 +120,8 @@ as-is instead of retrying blindly.
    authorization — stop there.
 
 5. Send the single requested change. If the vacuum is already in the requested state or at the requested
-   setting, treat that as success and send nothing.
+   setting, treat that as success and send nothing. After a mode change that came back `partial`, a status
+   showing the requested mode is not that check (it reads 4/23 alone): report the mixed state and ask.
 
 6. Never resend a movement command automatically. The client sends each command exactly once. If a call fails
    or the result is unclear, report what happened and let the user decide the next step. Repeated password
