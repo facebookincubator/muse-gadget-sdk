@@ -233,6 +233,9 @@ function show(s) {
   setRange('volume', s.volume, v => `${v}%`);
   $('speaker').checked = s.speaker;
   setRange('mic', s.mic_gain, v => `${v} dB`);
+  // A gadget with its own lowest brightness (CONFIG_MUSE_BRIGHTNESS_FLOOR) reports it; others take 10 and up.
+  $('bright').min = Number.isInteger(s.brightness_min) && s.brightness_min >= 1 && s.brightness_min <= 100
+    ? s.brightness_min : 10;
   setRange('bright', s.brightness, v => `${v}%`);
   $('sleep').value = String(s.sleep);
 }

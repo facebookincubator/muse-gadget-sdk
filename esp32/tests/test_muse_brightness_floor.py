@@ -19,6 +19,7 @@ they behave as before."""
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -86,6 +87,52 @@ int main(int argc, char **argv)
             self.assertEqual(run(10, "brightness=10"), ["brightness: ok", "brightness 10"])
             self.assertEqual(run(10, "brightness=9")[-1], "brightness -1")
             self.assertEqual(run(10, "brightness=100")[-1], "brightness 100")
+
+    def test_the_status_reports_the_floor_only_when_it_fits(self) -> None:
+        ble = (MUSE / "muse_ble.c").read_text()
+        at = ble.index("static int status_add_floor(")
+        add = ble[at:ble.index("\n}\n", at) + 3]
+        code = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+""" + add + r"""
+/* argv: the buffer's size and a pad length. Builds '{"x":"<pad>"}' there, adds the floor (1), and prints the
+ * length before and after, then the JSON. */
+int main(int argc, char **argv)
+{
+    (void)argc;
+    size_t cap = (size_t)atoi(argv[1]);
+    int pad = atoi(argv[2]);
+    char out[1024], fill[600];
+    memset(fill, 'a', (size_t)pad);
+    fill[pad] = '\0';
+    int n = snprintf(out, cap, "{\"x\":\"%s\"}", fill);
+    int m = status_add_floor(out, cap, n, 1);
+    printf("%d %d\n%s\n", n, m, out);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="muse-bright-status-") as tmp:
+            exe = build(Path(tmp), "status", code)
+
+            def add_floor(cap: int, pad: int) -> tuple[int, int, str]:
+                out = subprocess.run([str(exe), str(cap), str(pad)], capture_output=True, text=True,
+                                     check=True).stdout.splitlines()
+                n, m = out[0].split()
+                return int(n), int(m), out[1]
+
+            n, m, text = add_floor(512, 0)
+            self.assertEqual((n, m), (8, 27))
+            self.assertEqual(json.loads(text), {"x": "", "brightness_min": 1})
+            n, m, text = add_floor(512, 472)   # 480 bytes: room for the floor
+            self.assertEqual((n, m), (480, 499))
+            self.assertEqual(json.loads(text)["brightness_min"], 1)
+            n, m, text = add_floor(512, 489)   # 497 bytes: fits a BLE read, wouldn't with the floor
+            self.assertEqual((n, m), (497, 497))
+            self.assertEqual(json.loads(text), {"x": "a" * 489})
+            n, m, _ = add_floor(64, 80)        # already cut short: left as it was
+            self.assertEqual((n, m), (88, 88))
 
     def test_the_menu_steps_start_at_the_floor(self) -> None:
         menu = (MUSE / "muse_menu.c").read_text()
