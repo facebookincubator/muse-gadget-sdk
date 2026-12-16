@@ -117,6 +117,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("queued_down_release_blip", "queued down, release in a blip: the release waits behind its "
                       "button_down and goes in order")
 
+    def test_a_held_turn_taken_leaves_no_deadline_it_armed(self) -> None:
+        self.run_case("held_take_no_foreign_deadline", "held turn taken leaves no deadline it armed: a later capture "
+                      "runs past it")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

@@ -5781,6 +5781,7 @@ bool mg_proto_held_turn_begin(mg_proto_t *p, uint64_t unix_ms)
     q->ht_wfb = q->wfb;
     q->ht_ms = now_ms(p);
     q->ht_unix_ms = unix_ms;
+    q->ht_stale = q->stale_armed;   /* output from before it already owns a staleness bound */
     memset(&q->ht_fmt, 0, sizeof(q->ht_fmt));
     p->gate_data_type = p->data_type;   /* request_status says the type from before it, until it goes live */
     p->gate_data_fmt = p->data_fmt;
@@ -5895,9 +5896,9 @@ size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap)
     q->wfb = q->ht_wfb;
     q->held_turn = q->ht_spill = q->ht_voice = false;
     q->proof_full = false;
-    if (!earlier) {
-        q->stale_armed = false;   /* else it keeps its staleness bound: a later match never releases it stale */
-    }
+    /* Output from before it keeps the staleness bound it already had (a later match never releases it stale); one
+     * this turn armed goes with the turn. */
+    q->stale_armed = earlier && q->ht_stale;
     memset(&q->next_level, 0, sizeof(q->next_level));
     p->live = false;
     p->data_type = p->gate_data_type;

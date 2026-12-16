@@ -484,6 +484,38 @@ static void queued_down_release_blip(void)
     puts("PASS queued down, release in a blip: the release waits behind its button_down and goes in order");
 }
 
+static void held_take_no_foreign_deadline(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full); the client drops Data, so a held live turn B records
+     * and ends, arming its own staleness bound, and goes to the clip queue. A owned no bound, so none is left: once
+     * Data is back and A drains, capture C runs past B's bound untouched. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, false);   /* not ready: the next press is a held live turn */
+    assert(mg_proto_held_turn_begin(&p, 0));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t clip[512];
+    assert(mg_proto_held_turn_take(&p, clip, sizeof(clip)) > 0);   /* B: to the clip queue */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUAS"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DLUASDL"));
+    stop(&p);
+    puts("PASS held turn taken leaves no deadline it armed: a later capture runs past it");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -634,6 +666,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "held_take_no_foreign_deadline", held_take_no_foreign_deadline },
         { "held_take_keeps_stale", held_take_keeps_stale },
         { "orphan_up_queued_close", orphan_up_queued_close },
         { "queued_down_release_blip", queued_down_release_blip },

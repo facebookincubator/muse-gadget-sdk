@@ -470,6 +470,7 @@ typedef struct {
     uint16_t ht_wfb;              /* wfb before it, back once it's taken */
     uint32_t ht_ms;               /* when it started (now_ms): the deadline counts from here */
     uint64_t ht_unix_ms;          /* ...on the wall clock, for its clip (0: not set) */
+    bool ht_stale;                /* ...the staleness bound was armed already (output from before it owns it) */
     uint32_t ht_live, ht_queued;  /* held turns that went live, and that went to the clip queue */
     mg_audio_format_t ht_fmt;     /* its audio's format (type 0 until its change_data_type is queued) */
     /* The held turn's staleness bound (MG_OUTPUT_STALE_MS): a capture that ended while held (or was still held when a
