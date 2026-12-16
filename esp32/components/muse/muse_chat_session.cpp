@@ -2004,9 +2004,9 @@ static int bind_msg(const char *id, cJSON *payload, bool row)
     if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
         return -1;
     }
-    if (parentless && !row && !s_turn.acked && s_turn.user_row[0]) {
-        /* Before the ack nobody knows whose that row is, and its pieces would show at once: they wait for the
-         * finished row, as before rows had their own numbering. */
+    if (!row && !s_turn.acked && s_turn.user_row[0]) {
+        /* Before the ack nobody knows whose that row is or what a piece's request is, and the pieces would show
+         * at once: they wait for the finished row, as before rows had their own numbering. */
         muse_chat_reject(&s_turn.declined, id);
         return -1;
     }
@@ -2732,7 +2732,7 @@ static void on_event(cJSON *line)
         }
         s_last_user_seq = v > s_last_user_seq ? v : s_last_user_seq;
         const char *id = msg_id(payload, line);
-        if (s_turn.phase == P_WAIT_REPLY) {
+        if (s_turn.phase != P_IDLE) {   /* one while the note is still recorded counts too */
             strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
         }
         return;

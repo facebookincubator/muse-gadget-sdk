@@ -922,6 +922,30 @@ static void own_user_row_before_the_ack() {
     numbered("message.assistant", "r", "note", 978, "content", "Noon now");
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
+/* Another client's reply naming its own message, streaming before the ack: nothing shows, then or after. */
+static void another_clients_named_reply_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "phone", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
+/* Another client's row while our note is still recorded: its answer after our ack isn't ours. */
+static void another_clients_row_while_recording() {
+    unacked();
+    s_turn.phase = P_LISTEN;
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    s_turn.phase = P_WAIT_REPLY;
+    ack_note();
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    assert(s_turn.nmsgs == 0);
+}
 /* Another client's reply streaming before the ack shows nothing, then or after. */
 static void another_clients_text_before_the_ack() {
     unacked();
@@ -1851,6 +1875,8 @@ int main(int argc, char **argv) {
     case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
     case 109: a_declined_reply_stays_declined_after_our_row(); break;
     case 110: another_clients_text_before_the_ack(); break;
+    case 111: another_clients_named_reply_before_the_ack(); break;
+    case 112: another_clients_row_while_recording(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -2163,6 +2189,12 @@ int main(int argc, char **argv) {
 
     def test_another_clients_text_before_the_ack_never_shows(self):
         self.run_case(110)
+
+    def test_another_clients_named_reply_before_the_ack_never_shows(self):
+        self.run_case(111)
+
+    def test_another_clients_row_while_recording_isnt_ours(self):
+        self.run_case(112)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)
