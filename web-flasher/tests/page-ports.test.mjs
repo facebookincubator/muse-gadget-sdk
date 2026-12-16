@@ -162,17 +162,19 @@ Object.defineProperty(globalThis, "navigator", {
 const heldManifests = new Map();
 // The page's first manifest request stalls until its timeout signal (or the
 // test) ends it; each AbortSignal.timeout() the page makes is the test's to fire.
-const timeouts = [];
+const timeouts = new Map();   // signal -> { ms, controller }
 AbortSignal.timeout = (ms) => {
   const controller = new AbortController();
-  timeouts.push({ ms, controller });
+  timeouts.set(controller.signal, { ms, controller });
   return controller.signal;
 };
 let stallFirst = true;
 let releaseStall = () => {};
 const fetches = [];   // what the page asked for, with the options that matter here
+// The timeouts of each request for path, oldest first.
+const timeoutsOf = (path) => fetches.filter((f) => f.path === path).map((f) => f.timeout);
 globalThis.fetch = async (path, options = {}) => {
-  fetches.push({ path, cache: options.cache, signal: Boolean(options.signal) });
+  fetches.push({ path, cache: options.cache, timeout: timeouts.get(options.signal) });
   if (path === "boards.json") return { ok: true, json: async () => JSON.parse(await readFile(new URL(path, dir), "utf8")) };
   if (stallFirst && path.endsWith("/manifest.json")) {
     stallFirst = false;
@@ -223,29 +225,29 @@ const until = async (cond, what) => {
 // The page's module script, loading while its first manifest stalls.
 const pageLoaded = import(new URL("page.js", dir));
 
-test("a stalled first manifest times out instead of keeping the installer off", async () => {
+test("a stalled first manifest times out instead of keeping the installer off, and every JSON fetch revalidates", async () => {
   try {
     await until(() => !stallFirst && el("board").options.length > 1, "the first manifest is requested");
     const select = el("board");
     const first = select.value;
+    const firstManifest = `firmware/${first}/manifest.json`;
     const other = select.options.find((o) => o.value !== first).value;
     // Another board's manifest comes in while the first is still pending.
     select.value = other;
     await select.dispatch("change");
-    const [stalled] = timeouts;
+    const [stalled] = timeoutsOf(firstManifest);
     assert.ok(stalled.ms > 0 && stalled.ms <= 30000, `waits ${stalled.ms} ms`);
     stalled.controller.abort(new DOMException("timed out", "TimeoutError"));
     await until(() => !el("install-activate").disabled, "the installer comes on for the board now chosen");
     assert.equal(el("install-status").textContent, "", "no error for a board no longer chosen");
     // The chosen board's own manifest timing out says so.
-    heldManifests.set(`firmware/${first}/manifest.json`, { promise: new Promise(() => {}) });
+    heldManifests.set(firstManifest, { promise: new Promise(() => {}) });
     select.value = first;
-    const requested = timeouts.length;
     const changing = select.dispatch("change");
-    await until(() => timeouts.length > requested, "the first board's manifest is requested again");
-    timeouts.at(-1).controller.abort(new DOMException("timed out", "TimeoutError"));
+    await until(() => timeoutsOf(firstManifest).length > 1, "the first board's manifest is requested again");
+    timeoutsOf(firstManifest).at(-1).controller.abort(new DOMException("timed out", "TimeoutError"));
     await changing;
-    heldManifests.delete(`firmware/${first}/manifest.json`);
+    heldManifests.delete(firstManifest);
     assert.equal(el("install-activate").disabled, true);
     assert.match(el("install-status").textContent, /couldn't load the build/);
   } finally {
@@ -256,17 +258,15 @@ test("a stalled first manifest times out instead of keeping the installer off", 
   select.value = select.options[0].value;
   await select.dispatch("change");
   assert.equal(el("install-activate").disabled, false);
-});
-test("the page asks the browser to revalidate boards.json, build.json and each manifest", async () => {
-  await pageLoaded;
+  // boards.json, build.json and each manifest are revalidated, each under its own timeout.
   for (const path of ["boards.json", "build.json"]) {
     const asked = fetches.filter((f) => f.path === path);
     assert.ok(asked.length, `${path} is requested`);
-    for (const f of asked) assert.equal(f.cache, "no-cache", path);
+    for (const f of asked) assert.deepEqual([f.cache, Boolean(f.timeout)], ["no-cache", true], path);
   }
   const manifests = fetches.filter((f) => f.path.endsWith("/manifest.json"));
   assert.ok(manifests.length, "a manifest is requested");
-  for (const f of manifests) assert.deepEqual([f.cache, f.signal], ["no-cache", true], `${f.path} keeps its timeout`);
+  for (const f of manifests) assert.deepEqual([f.cache, Boolean(f.timeout)], ["no-cache", true], `${f.path} keeps its timeout`);
 });
 const portSteps = () => ({ install: el("install-activate").disabled, token: el("send-token").disabled });
 
