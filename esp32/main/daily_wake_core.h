@@ -79,9 +79,9 @@ typedef struct {
     int64_t user_until_ms;     // uptime (ms): a button or a restart keeps it up until then
     int64_t command_until_ms;  // uptime (ms): Muse's last command keeps it up until then
     time_t last_draw;          // wall clock of the last image drawn (kept through the sleep), 0 none
-    int64_t draw_ms;           // uptime (ms) of a draw made before SNTP set the clock, 0 none
+    int64_t draw_ms;           // uptime (ms) of a draw made before the server's Date set the clock, 0 none
     bool want_draw;            // a draw ends the window's wait early
-    bool synced;               // SNTP has set the clock this wake (before, a retained one may drift)
+    bool synced;               // the server's Date has set the clock this wake (before, a retained one may drift)
 } dw_awake_t;
 
 // A button's debounced level. Start with since_ms = -1 and down = the level
@@ -111,7 +111,7 @@ void dw_awake_command(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms);
 // clock to tell), the wake ends soon after (never before a button's time is
 // up). A draw before the window doesn't end the wait.
 void dw_awake_drawn(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall);
-// SNTP has set the wall clock: a draw made before it is dated again on this
+// The server's Date has set the wall clock: a draw made before it is dated again on this
 // clock (a retained RTC drifts), then a scheduled wake waits until the
 // window's end (a late one, the fallback), and any other wake does too if the
 // window is open or opens before it would end. dw_awake_begin() does the same
@@ -123,8 +123,10 @@ void dw_awake_clock_set(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, tim
 // dw_awake_clock_set() last looked, and a sleep shorter than that can't be
 // set.
 bool dw_awake_may_sleep(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall, bool clock_known);
-// The status screen replaced the image: no window counts as having it.
-void dw_awake_image_gone(dw_awake_t *a);
+// The image went (the status screen, or a broken download's rows over it):
+// no window counts as having it, and with the clock (`wall`) known, the
+// window open now waits for one again.
+void dw_awake_image_gone(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall, bool clock_known);
 // Whether no button, restart or command is keeping it up (an early wake may
 // then go straight back to sleep).
 bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms);
@@ -136,12 +138,12 @@ bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms);
 bool dw_use_server_clock(bool synced, time_t clock, time_t server, int64_t wifi_ms, int64_t grace_ms,
                          int tolerance_s);
 
-// Whether the board's clock may decide the wake (end its wait, or send it
-// back to sleep): set from the server's Date (`from_server`), checked against
-// one (`server`, 0 none yet), or SNTP's alone once no Date has come
-// `grace_ms` after Wi-Fi came up (`wifi_ms` ago, -1 not up). An SNTP answer
-// is unauthenticated: alone, a forged one could close a morning's window.
-bool dw_clock_trusted(bool from_server, time_t server, int64_t wifi_ms, int64_t grace_ms);
+// The schedule's clock: the server's Date now (`server`, from an answer over
+// HTTPS and the time since; 0 none yet), else the clock the board slept with
+// (`slept_with`, at this boot, if a Date had set it; 0 none) and `since_s`
+// since the boot; 0 with neither. SNTP's never counts: an unauthenticated
+// answer could end the morning's wait or set the next sleep.
+time_t dw_schedule_clock(time_t server, time_t slept_with, int64_t since_s);
 
 // Which image refresh may count as the morning's: one whose rows and refresh
 // the status screen didn't interrupt. epaper_status.c keeps one, under its lock.

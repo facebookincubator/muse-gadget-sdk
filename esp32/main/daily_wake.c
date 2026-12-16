@@ -172,6 +172,10 @@ RTC_DATA_ATTR static uint32_t s_rtc_magic;
 // When the last image was drawn (wall clock), so a wake inside a window that
 // already has its image doesn't wait for another.
 RTC_DATA_ATTR static time_t s_rtc_last_draw;
+// The schedule's clock the board slept with (schedule_clock), as its offset
+// from the board's own clock, which the RTC keeps through the sleep.
+RTC_DATA_ATTR static int64_t s_rtc_sched_off;
+RTC_DATA_ATTR static bool s_rtc_sched_ok;
 
 static dw_wake_t s_why;
 static int s_wake_gpio = -1;          // the button that woke it, if one did
@@ -217,13 +221,27 @@ static time_t server_now(int64_t now) {
     return t;
 }
 
+// The schedule's clock at this boot, from the one it slept with; 0 none.
+static time_t s_sched_at_start;
+static int64_t s_rtc_us_at_start;
+
+// The schedule's clock: the server's Date (an answer over HTTPS) and the time
+// since; before one this wake, the clock it slept with, if a Date had set
+// that. Never SNTP's: an unauthenticated reply could end the morning's wait
+// or set the next sleep. False with neither (the wake's no-clock budget).
+static bool schedule_clock(time_t *out) {
+    int64_t now = now_ms();
+    time_t t = dw_schedule_clock(server_now(now), s_sched_at_start, (now - s_rtc_us_at_start / 1000) / 1000);
+    if (out) *out = t;
+    return t != 0;
+}
+
 // ---- Boot ---------------------------------------------------------------------
 
 // What the clock read at the boot, before anything could set it (device-key
 // auth runs SNTP of its own as soon as Wi-Fi is up): the sleep's drift is
 // measured against it.
 static time_t s_rtc_wall_at_start;
-static int64_t s_rtc_us_at_start;
 
 void daily_wake_boot(void) {
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
@@ -264,7 +282,11 @@ void daily_wake_boot(void) {
     bool known = clock_known(&wall);
     s_rtc_wall_at_start = known ? wall : 0;
     s_rtc_us_at_start = esp_timer_get_time();
-    dw_awake_begin(&s_awake, &s_policy, s_why, now_ms(), wall, known, s_rtc_last_draw);
+    // The schedule starts from the clock it slept with, if a Date had set that.
+    s_sched_at_start = from_sleep && s_rtc_sched_ok ? (time_t)((int64_t)time(NULL) + s_rtc_sched_off) : 0;
+    s_rtc_sched_ok = false;
+    time_t sched = s_sched_at_start;
+    dw_awake_begin(&s_awake, &s_policy, s_why, now_ms(), sched, sched != 0, s_rtc_last_draw);
     char when[24] = "unknown";
     if (known) {
         struct tm tm;
@@ -294,14 +316,16 @@ void daily_wake_command(void) {
 }
 
 void daily_wake_image_gone(void) {
+    time_t wall = 0;
+    bool known = schedule_clock(&wall);
     LOCK();
-    dw_awake_image_gone(&s_awake);
+    dw_awake_image_gone(&s_awake, &s_policy, now_ms(), wall, known);
     UNLOCK();
 }
 
 void daily_wake_drawn(void) {
     time_t wall = 0;
-    if (!clock_known(&wall)) wall = 0;
+    if (!schedule_clock(&wall)) wall = 0;
     LOCK();
     s_drawn = true;
     dw_awake_drawn(&s_awake, &s_policy, now_ms(), wall);
@@ -468,11 +492,25 @@ static void go_to_sleep(uint8_t why, int64_t sleep_s) {
     for (size_t i = 0; i < sizeof(wake_pins) / sizeof(wake_pins[0]); i++) mask |= 1ULL << wake_pins[i];
     esp_err_t ext1 = esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
     if (ext1 != ESP_OK) ESP_LOGE(TAG, "the buttons can't wake it (%s): the timer only", esp_err_to_name(ext1));
+    esp_wifi_stop();
+    // A reset accepted after sleep_blocker() looked (the server's unpair, just
+    // before Wi-Fi stopped): it needs no Wi-Fi and ends in a restart, so the
+    // board stays up for it instead of sleeping through it.
+    vTaskDelay(pdMS_TO_TICKS(50));   // a message already in hand reaches its handler
+    if (app_reset_pending()) {
+        ESP_LOGW(TAG, "a reset came in: staying awake for it");
+        esp_wifi_start();
+        image_fetch_release();
+        release_claims();
+        return;
+    }
     // The last draw, as dw_awake_clock_set() last dated it (earlier or later
     // than the retained clock said), is kept through the sleep.
     s_rtc_last_draw = s_awake.last_draw;
     time_t wall = 0;
-    bool known = clock_known(&wall);
+    bool known = schedule_clock(&wall);
+    s_rtc_sched_ok = known;
+    s_rtc_sched_off = known ? (int64_t)wall - (int64_t)time(NULL) : 0;
     int mv = 0, pct = 0;
     if (!reterminal_battery_read(&mv, &pct)) mv = 0;
     int64_t awake_s = esp_timer_get_time() / 1000000;
@@ -496,7 +534,6 @@ static void go_to_sleep(uint8_t why, int64_t sleep_s) {
     ESP_LOGI(TAG, "sleeping %llds (wake about %s), awake %llds, battery %d mV, drift %+ds",
              (long long)sleep_s, next, (long long)awake_s, mv, s_drift_s);
 
-    esp_wifi_stop();
     gpio_set_level(BATTERY_EN_GPIO, 0);
     gpio_hold_en(BATTERY_EN_GPIO);
     gpio_set_level(EPD_RST_GPIO, 1);
@@ -552,36 +589,30 @@ static void daily_wake_task(void *arg) {
         }
 
         if (!wifi_since_ms && wifi_mgr_is_connected()) wifi_since_ms = now;
+        // SNTP and, when it's silent or far off, the server's Date set the
+        // board's clock (TLS, the log). The schedule reads the Date itself.
         sntp_poll();
-        // The server's Date set the clock (or corrected it): the waits are
-        // worked out again on it.
-        if (server_clock_check(now, wifi_since_ms)) clock_applied = false;
+        (void)server_clock_check(now, wifi_since_ms);
         time_t wall = 0;
-        // SNTP's clock decides only once the server's Date has checked it (or
-        // hasn't come in SNTP_GRACE_MS): until then the wake goes on as one
-        // without a clock.
-        bool trusted = !s_synced
-                       || dw_clock_trusted(s_clock_from_server, server_now(now),
-                                           wifi_since_ms ? now - wifi_since_ms : -1, SNTP_GRACE_MS);
-        if (s_synced && trusted && !clock_applied && clock_known(&wall)) {
+        // The first Date this wake: the waits are worked out on it.
+        if (!clock_applied && server_now(now) && schedule_clock(&wall)) {
             clock_applied = true;
-            const char *by = s_clock_from_server ? "the server's Date" : "SNTP";
             if (s_why == DW_WAKE_POWER_ON) {
-                ESP_LOGI(TAG, "clock set by %s", by);
+                ESP_LOGI(TAG, "schedule clock from the server's Date");
             } else {
-                ESP_LOGI(TAG, "clock set by %s (the sleep's drift %+d s)", by, s_drift_s);
+                ESP_LOGI(TAG, "schedule clock from the server's Date (the sleep's drift %+d s)", s_drift_s);
             }
             LOCK();
             dw_awake_clock_set(&s_awake, &s_policy, now, wall);
             UNLOCK();
         }
 
-        // A scheduled wake SNTP showed to be early goes back to sleep until
+        // A scheduled wake the server's Date showed to be early goes back to sleep until
         // the window, as soon as nothing (a button, a command, a blocker)
         // holds it up: checked every pass, so a blocker that clears is enough.
         // The lock is held from the check to the sleep: a command or a press
         // after the check waits, and never gets its time cut off.
-        if (clock_applied && s_why == DW_WAKE_SCHEDULE && clock_known(&wall)
+        if (clock_applied && s_why == DW_WAKE_SCHEDULE && schedule_clock(&wall)
             && dw_woke_early_for(wall, &s_policy, EARLY_SLACK_S)) {
             LOCK();
             const char *why = dw_awake_quiet(&s_awake, now) ? sleep_blocker() : "busy";
@@ -596,7 +627,7 @@ static void daily_wake_task(void *arg) {
         }
 
         // As above, the lock is held from the check to the sleep.
-        bool known = clock_known(&wall) && trusted;
+        bool known = schedule_clock(&wall);
         LOCK();
         if (!dw_awake_may_sleep(&s_awake, &s_policy, now, wall, known)) {
             UNLOCK();

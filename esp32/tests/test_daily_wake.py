@@ -79,14 +79,24 @@ class DailyWakeWiring(unittest.TestCase):
         task = self.body(app, "static void discover_task(void *arg)")
         self.assertLess(task.index("daily_wake_command()"), task.index("discover_end()"))
         self.assertLess(task.index("discover_end()"), task.index("noise_ctrl_send_command_result("))
-        # The server's Date reaches the daily wake, and an SNTP clock decides
-        # nothing before it (dw_clock_trusted, host-tested): neither the
-        # clock's waits nor the sleep's length.
+        # The server's Date reaches the daily wake, and the schedule reads only
+        # it (and the clock slept with, when a Date had set that:
+        # dw_schedule_clock, host-tested): SNTP's clock decides nothing, not
+        # the waits, an early sleep, the sleep's length, nor the draw's time.
         self.assertIn("vm_api_on_date(", dw)
-        loop = self.body(dw, "static void daily_wake_task(void *arg)")
-        self.assertIn("dw_clock_trusted(", loop)
-        self.assertIn("if (s_synced && trusted && !clock_applied", loop)
-        self.assertIn("bool known = clock_known(&wall) && trusted;", loop)
+        self.assertIn("dw_schedule_clock(server_now(now)", self.body(dw, "static bool schedule_clock(time_t *out)"))
+        for name in ("static void daily_wake_task(void *arg)", "static void go_to_sleep(uint8_t why, int64_t sleep_s)",
+                     "void daily_wake_drawn(void)", "void daily_wake_image_gone(void)"):
+            self.assertNotIn("clock_known(", self.body(dw, name), name)
+            self.assertIn("schedule_clock(&wall)", self.body(dw, name), name)
+        # A reset that came in after the sleep blocker looked keeps it up: read
+        # again once Wi-Fi is down, before the sleep.
+        sleep = self.body(dw, "static void go_to_sleep(uint8_t why, int64_t sleep_s)")
+        self.assertLess(sleep.index("esp_wifi_stop();"), sleep.index("if (app_reset_pending()) {"))
+        self.assertLess(sleep.index("if (app_reset_pending()) {"), sleep.index("esp_deep_sleep_start();"))
+        # A broken download's rows over the image open the window's wait again.
+        self.assertIn("dw_awake_image_gone(&s_awake, &s_policy, now_ms(), wall, known);",
+                      self.body(dw, "void daily_wake_image_gone(void)"))
         # A reset under way keeps the board up as one queued does: a server
         # unpair from its acceptance, a deferred one while it runs, and a
         # boot's unpair until it's done.

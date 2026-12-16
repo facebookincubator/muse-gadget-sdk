@@ -135,7 +135,7 @@ static bool first_in_window(const dw_awake_t *a, const dw_policy_t *p, time_t at
 }
 
 void dw_awake_drawn(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall) {
-    // Until SNTP has confirmed the clock, a retained one can be minutes off:
+    // Until the server's Date has confirmed the clock, a retained one can be minutes off:
     // the uptime is kept too, and dw_awake_clock_set() dates the draw again.
     if (!a->synced) a->draw_ms = now_ms;
     if (wall) {
@@ -187,12 +187,12 @@ static void apply_clock(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, tim
             a->want_draw = false;
             a->deadline_ms = min64(a->deadline_ms, now_ms);
         } else if (a->want_draw && a->synced) {
-            // SNTP says the window has closed (a late wake): nothing more
+            // The Date says the window has closed (a late wake): nothing more
             // will come, so no fallback wait.
             a->want_draw = false;
             a->deadline_ms = min64(a->deadline_ms, now_ms);
         } else if (a->want_draw) {
-            // Only a retained clock says so: the fallback, until SNTP answers.
+            // Only a retained clock says so: the fallback, until a Date comes.
             a->deadline_ms = now_ms + (int64_t)p->schedule_fallback_s * 1000;
         }
         return;
@@ -211,7 +211,7 @@ static void apply_clock(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, tim
 }
 
 void dw_awake_clock_set(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall) {
-    // A draw made before SNTP, with no clock or a retained one that may have
+    // A draw made before the Date, with no clock or a retained one that may have
     // drifted, now dated on the right clock: this wake's draw is the latest,
     // so it replaces the guess. If that puts it in the window, it was the
     // image the wake was waiting for; if not, the wait goes on.
@@ -257,17 +257,21 @@ bool dw_debounce(dw_button_t *b, bool down, int64_t now_ms, int debounce_ms) {
     return down;
 }
 
-void dw_awake_image_gone(dw_awake_t *a) {
+void dw_awake_image_gone(dw_awake_t *a, const dw_policy_t *p, int64_t now_ms, time_t wall, bool clock_known) {
     a->last_draw = 0;
     a->draw_ms = 0;
+    // The window it served has no image again: its wait opens again, as at
+    // the start of the wake (a timer wake's shortened deadline doesn't stand).
+    if (clock_known) apply_clock(a, p, now_ms, wall);
 }
 
 bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms) {
     return now_ms >= a->user_until_ms && now_ms >= a->command_until_ms;
 }
 
-bool dw_clock_trusted(bool from_server, time_t server, int64_t wifi_ms, int64_t grace_ms) {
-    return from_server || server || wifi_ms >= grace_ms;
+time_t dw_schedule_clock(time_t server, time_t slept_with, int64_t since_s) {
+    if (server) return server;
+    return slept_with ? slept_with + (time_t)since_s : 0;
 }
 
 bool dw_use_server_clock(bool synced, time_t clock, time_t server, int64_t wifi_ms, int64_t grace_ms,

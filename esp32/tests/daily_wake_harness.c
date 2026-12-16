@@ -335,7 +335,7 @@ static void test_awake_image_gone(void) {
     time_t t0650 = local(2026, 12, 1, 6, 50, 0);
     dw_awake_begin(&a, &POLICY, DW_WAKE_SCHEDULE, 0, t0650, true, 0);
     dw_awake_drawn(&a, &POLICY, 60000, t0650 + 60);
-    dw_awake_image_gone(&a);
+    dw_awake_image_gone(&a, &POLICY, 60000, t0650 + 60, false);
     time_t kept = a.last_draw;
     CHECK(kept == 0);
     dw_awake_begin(&a, &POLICY, DW_WAKE_BUTTON, 0, local(2026, 12, 1, 7, 0, 0), true, kept);
@@ -496,15 +496,36 @@ static void test_server_clock(void) {
     CHECK(dw_use_server_clock(true, srv - 3600, srv, 0, 60000, 600));
 }
 
-// An SNTP answer alone (a forged one closing the window) decides nothing
-// until the server's Date has checked it, or hasn't come in the grace.
-static void test_clock_trusted(void) {
-    time_t srv = local(2026, 12, 1, 6, 50, 0);
-    CHECK(!dw_clock_trusted(false, 0, -1, 60000));
-    CHECK(!dw_clock_trusted(false, 0, 59999, 60000));
-    CHECK(dw_clock_trusted(false, 0, 60000, 60000));
-    CHECK(dw_clock_trusted(false, srv, 0, 60000));
-    CHECK(dw_clock_trusted(true, 0, -1, 60000));
+// The schedule's clock is the server's Date, else the clock slept with (when
+// a Date had set it) and the time since; nothing else, so SNTP never decides.
+static void test_schedule_clock(void) {
+    time_t srv = local(2026, 12, 1, 6, 50, 0), slept = local(2026, 12, 1, 6, 44, 0);
+    CHECK(dw_schedule_clock(0, 0, 90) == 0);           // neither: no clock (the no-clock budget)
+    CHECK(dw_schedule_clock(0, slept, 90) == slept + 90);
+    CHECK(dw_schedule_clock(srv, slept, 90) == srv);    // a Date wins over the clock slept with
+    CHECK(dw_schedule_clock(srv, 0, 0) == srv);
+}
+
+// A timer wake's image, then a broken download's rows over it: the window
+// waits for an image again until its end, not the minute after the first.
+static void test_awake_image_gone_reopens(void) {
+    dw_awake_t a;
+    time_t t0650 = local(2026, 12, 1, 6, 50, 0);
+    dw_awake_begin(&a, &POLICY, DW_WAKE_SCHEDULE, 0, t0650, true, 0);
+    dw_awake_clock_set(&a, &POLICY, 0, t0650);
+    dw_awake_drawn(&a, &POLICY, 1000, t0650 + 1);
+    CHECK(!a.want_draw && a.deadline_ms <= 1000 + POLICY.after_draw_s * 1000);
+    dw_awake_image_gone(&a, &POLICY, 5000, t0650 + 5, true);
+    CHECK(a.want_draw && a.last_draw == 0);
+    CHECK(a.deadline_ms == 5000 + (int64_t)(local(2026, 12, 1, 7, 20, 0) - (t0650 + 5)) * 1000);
+    // Without a clock, only the marks go.
+    dw_awake_t b;
+    dw_awake_begin(&b, &POLICY, DW_WAKE_SCHEDULE, 0, t0650, true, 0);
+    dw_awake_clock_set(&b, &POLICY, 0, t0650);
+    dw_awake_drawn(&b, &POLICY, 1000, t0650 + 1);
+    int64_t deadline = b.deadline_ms;
+    dw_awake_image_gone(&b, &POLICY, 5000, 0, false);
+    CHECK(!b.want_draw && b.deadline_ms == deadline && b.last_draw == 0);
 }
 
 int main(void) {
@@ -524,7 +545,8 @@ int main(void) {
     test_awake_near_window();
     test_draw_track();
     test_server_clock();
-    test_clock_trusted();
+    test_schedule_clock();
+    test_awake_image_gone_reopens();
     test_awake_drift();
     test_awake_retained();
     if (s_failures) {
