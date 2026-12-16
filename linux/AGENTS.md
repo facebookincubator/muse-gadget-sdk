@@ -226,6 +226,12 @@ never has a command's parameters, output or error message.
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
+- Never make `get_device_info` wait on the network: the app gives up after
+  about 3 s (#371), and `network.is_online()` can take longer than its
+  timeout. Its `network_ready`, and the network `wifi_scan` offers, come from
+  the latest answer of `pair._SystemNetwork`'s probe thread: setup opens with
+  the first answer, or as offline after 2 s, and it probes again every 10 s.
+  Provisioning checks live, on its own thread.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
 
