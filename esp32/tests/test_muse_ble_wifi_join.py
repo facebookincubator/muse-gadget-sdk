@@ -85,6 +85,7 @@ static void muse_settings_set_volume_by(int v, int by) { (void)v; (void)by; }
 static void muse_settings_set_speaker_on_by(int v, int by) { (void)v; (void)by; }
 static void muse_settings_set_mic_gain(int v) { (void)v; }
 static void muse_settings_set_brightness(int v) { (void)v; }
+static int muse_settings_brightness_min(void) { return 10; }
 static void muse_settings_set_sleep_s(int v) { (void)v; }
 """
 

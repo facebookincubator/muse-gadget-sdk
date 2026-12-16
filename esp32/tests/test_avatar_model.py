@@ -25,11 +25,12 @@ class AvatarModel(unittest.TestCase):
     def test_metadata_and_cache_failures(self):
         cjson = require_cjson(cjson_dir()) / "cJSON.c"
         with tempfile.TemporaryDirectory() as tmp:
-            exe = str(Path(tmp) / "model")
-            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
-                            "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L", *sanitizer_flags(), "-I", str(ROOT / "main"),
-                            "-I", str(cjson.parent), str(ROOT / "main/avatar_identity.c"),
-                            str(ROOT / "main/avatar_cache.c"), str(ROOT / "tests/avatar_model_harness.c"),
-                            str(cjson), "-o", exe], check=True)
-            subprocess.run([exe,tmp], check=True, env={**os.environ,
-                           "ASAN_OPTIONS":"detect_leaks=0:halt_on_error=1"})
+            for matte in ([], ["-DCONFIG_MUSE_AVATAR_WHITE_MATTE=1"]):   # without and with the white matte
+                exe = str(Path(tmp) / ("model-matte" if matte else "model"))
+                subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11",
+                                "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-D_POSIX_C_SOURCE=200809L", *sanitizer_flags(), *matte, "-I", str(ROOT / "main"),
+                                "-I", str(cjson.parent), str(ROOT / "main/avatar_identity.c"),
+                                str(ROOT / "main/avatar_cache.c"), str(ROOT / "tests/avatar_model_harness.c"),
+                                str(cjson), "-o", exe], check=True)
+                subprocess.run([exe,tmp], check=True, env={**os.environ,
+                               "ASAN_OPTIONS":"detect_leaks=0:halt_on_error=1"})

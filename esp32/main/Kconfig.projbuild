@@ -97,6 +97,82 @@ menu "ESP32 Device SDK"
             battery runtime testing; other profiles retain their defaults.
             Boards with a runtime Wi-Fi power policy may override this mode.
 
+    config HOMEHUB_DAILY_WAKE
+        bool "Daily wake: deep sleep except a morning window (reTerminal E1002)"
+        default n
+        depends on HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6 && HOMEHUB_DISPLAY_COMMANDS
+        # ble.subscribe can collect for longer than a command's awake minute.
+        depends on !HOMEHUB_BLE_COMMANDS
+        help
+            For an e-paper board Muse updates once a morning. The board
+            deep-sleeps, wakes for the morning window, stays connected until
+            Muse's image is drawn (or the window ends), then sleeps until the
+            next morning. The panel keeps its picture through the sleep and
+            any restart (the status screen shows only while unpaired). Muse
+            can reach the board only while it is awake; every button wakes
+            it for a few minutes. The clock comes from SNTP.
+            main/daily_wake.h, docs/power/reterminal-e1002-daily-wake.md.
+
+    if HOMEHUB_DAILY_WAKE
+
+    config HOMEHUB_DAILY_WAKE_START_MIN
+        int "Morning window start (minutes after local midnight)"
+        range 0 1438
+        default 405
+        help
+            When the board wakes for Muse's morning update, in
+            CONFIG_HOMEHUB_DAILY_WAKE_TZ: 405 is 06:45. Start a few minutes
+            before Muse's update.
+
+    config HOMEHUB_DAILY_WAKE_END_MIN
+        int "Morning window end (minutes after local midnight)"
+        range 1 1439
+        default 440
+        help
+            When a morning wake stops waiting for the update and sleeps:
+            440 is 07:20. It sleeps sooner, a minute after the image is drawn.
+
+    config HOMEHUB_DAILY_WAKE_TZ
+        string "Time zone (POSIX TZ)"
+        default "UTC0"
+        help
+            The local time the window is in, as a POSIX TZ string: for
+            example "PST8PDT,M3.2.0,M11.1.0" (US Pacific),
+            "CET-1CEST,M3.5.0,M10.5.0/3" (Central Europe) or
+            "AEST-10AEDT,M10.1.0,M4.1.0/3" (Sydney). Daylight saving moves
+            the window with the clock.
+
+    config HOMEHUB_DAILY_WAKE_NTP_SERVER
+        string "SNTP server"
+        default "pool.ntp.org"
+        help
+            Used only if nothing else has started SNTP: with
+            HOMEHUB_DEVICE_KEY_AUTH the daily wake follows its client
+            (HOMEHUB_SNTP_SERVER).
+
+    config HOMEHUB_DAILY_WAKE_BUTTON_AWAKE_S
+        int "Seconds awake after a button wakes it"
+        range 30 3600
+        default 300
+
+    config HOMEHUB_DAILY_WAKE_WAKE_GPIO
+        int "First wake-only button GPIO"
+        range 0 21
+        default 4
+        help
+            Only wakes the board (from 0 to 21: it must be an RTC GPIO). The
+            E1002's right white button.
+
+    config HOMEHUB_DAILY_WAKE_WAKE2_GPIO
+        int "Second wake-only button GPIO"
+        range 0 21
+        default 5
+        help
+            Only wakes the board (from 0 to 21: it must be an RTC GPIO). The
+            E1002's left white button.
+
+    endif
+
     config HOMEHUB_WIFI_SSID
         string "WiFi SSID override (dev iteration)"
         default ""
@@ -201,9 +277,10 @@ menu "ESP32 Device SDK"
             version that was running, how many abnormal resets happened in a
             row and, for a panic once the firmware is up, the uptime, fault
             address and cause. It carries no logs, network names, addresses or
-            device identifiers. The record lives in retained RAM, where an
-            unsent report waits across restarts (a factory reset drops it);
-            nothing is written to flash. Supported profiles
+            device identifiers. It also adds how each run started (the reset
+            reason and uptime) to every link.register. The record lives in
+            retained RAM, where an unsent report waits across restarts (a
+            factory reset drops it); nothing is written to flash. Supported profiles
             enable this explicitly; the Kconfig fallback remains off for
             custom builds that bypass the supported sdkconfig defaults.
 

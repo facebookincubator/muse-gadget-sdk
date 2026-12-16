@@ -15,6 +15,7 @@
  */
 
 #include "muse_options.h"
+#include "muse_chat_priv.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -32,12 +33,24 @@ static uint32_t s_generation, s_revision;
 static uint32_t s_answered[4];
 static unsigned s_answered_next;
 
+/* The message a question names, whichever form its row named it by (muse_chat_message_key()). */
+static const char *message_key(const char *id)
+{
+    const char *key = muse_chat_message_key(id);
+    return key ? key : id;
+}
+
+bool muse_options_same_message(const char *a, const char *b)
+{
+    return a && b && !strcmp(message_key(a), message_key(b));
+}
+
 static uint32_t question_key(const muse_options_t *q)
 {
     uint32_t h = 2166136261u;
     for (const char *p = q->widget_id; *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
     h = (h ^ '\n') * 16777619u;
-    for (const char *p = q->message_id; *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (const char *p = message_key(q->message_id); *p; ++p) h = (h ^ (unsigned char)*p) * 16777619u;
     return h ? h : 1;
 }
 
@@ -126,13 +139,17 @@ bool muse_options_publish(const muse_options_t *q)
         free(allocated);
     }
     portENTER_CRITICAL(&s_lock);
-    bool same = !strcmp(s_question->widget_id, q->widget_id) && !strcmp(s_question->message_id, q->message_id);
+    bool same = !strcmp(s_question->widget_id, q->widget_id) &&
+                muse_options_same_message(s_question->message_id, q->message_id);
     /* A duplicate must not undo a queued/in-flight/accepted/uncertain choice. */
     if (same && s_question->count == q->count && !memcmp(s_question->labels, q->labels, sizeof(q->labels))) {
         /* Widgets can precede their question text. Refresh the displayed text
          * without creating a new question or reopening an answered picker. */
-        bool changed = q->question[0] && strcmp(s_question->question, q->question);
+        bool changed = (q->question[0] || q->question_emptied) && strcmp(s_question->question, q->question);
         if (changed) memcpy(s_question->question, q->question, sizeof(q->question));
+        if (q->question[0] || q->question_emptied) {
+            s_question->question_from_message = q->question_from_message;   /* the same words can come from a title now */
+        }
         if (q->state_version > s_question->state_version) s_question->state_version = q->state_version;
         if (q->selected >= 0 && q->state_version >= s_question->state_version) {
             s_question->selected = q->selected;
@@ -164,6 +181,28 @@ bool muse_options_publish(const muse_options_t *q)
     s_question->detail[0] = '\0';
     portEXIT_CRITICAL(&s_lock);
     return true;
+}
+
+bool muse_options_asks(const char *message_id)
+{
+    if (!message_id) return false;
+    portENTER_CRITICAL(&s_lock);
+    bool asks = s_question && s_question->status != MUSE_OPTIONS_EMPTY &&
+                muse_options_same_message(s_question->message_id, message_id);
+    portEXIT_CRITICAL(&s_lock);
+    return asks;
+}
+
+void muse_options_message_emptied(const char *message_id)
+{
+    if (!message_id) return;
+    portENTER_CRITICAL(&s_lock);
+    if (s_question && s_question->question[0] && s_question->question_from_message &&
+        muse_options_same_message(s_question->message_id, message_id)) {
+        s_question->question[0] = '\0';
+        s_question->revision = ++s_revision;
+    }
+    portEXIT_CRITICAL(&s_lock);
 }
 
 bool muse_options_request(uint32_t generation, int index)

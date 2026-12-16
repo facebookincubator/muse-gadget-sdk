@@ -34,6 +34,24 @@ static uint32_t s_turn, s_next_turn, s_version;
 static uint32_t s_first_turn;   /* the first turn whose reply may still be stored (muse_review_forget()) */
 static bool s_have_turn, s_active, s_shortened, s_failed;
 static uint32_t s_content_version;
+static uint32_t s_withdrawn;   /* muse_review_drop()s so far */
+/* Where each reply stored under s_turn sits in s_text, its break before it included, by its message's id
+ * (muse_review_drop()). */
+#define REVIEW_PARTS 8
+typedef struct {
+    char message[80];
+    size_t from, to;
+    bool shortened;   /* the text was cut short here (a reply stored after that keeps nothing, and says nothing) */
+} part_t;
+static part_t s_parts[REVIEW_PARTS];
+static int s_nparts;
+/* The messages of the replies the last fresh store replaced: a copy shown from before may still hold one. */
+static char s_replaced[REVIEW_PARTS][80];
+static int s_nreplaced;
+/* The messages of the replies in the last copy handed out (muse_review_snapshot() with out): a screen still showing it
+ * holds them, however many turns stored since. */
+static char s_copied[REVIEW_PARTS][80];
+static int s_ncopied;
 static int s_page, s_pages;   /* s_pages: 0 until the text is paged */
 
 esp_err_t muse_review_init(void)
@@ -58,6 +76,11 @@ void muse_review_store(uint32_t turn, const char *text)
 
 void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
 {
+    muse_review_store_reply(turn, NULL, text, shortened);
+}
+
+void muse_review_store_reply(uint32_t turn, const char *message, const char *text, bool shortened)
+{
     if (!s_lock || !text || !text[0]) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if ((int32_t)(turn - s_first_turn) < 0) {   /* a turn handed out before the account changed: never stored */
@@ -80,7 +103,13 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
             s_have_turn = true;
             s_active = false;
             s_page = 0;
-        } else if (s_text[0] && !s_shortened) {
+            for (int i = 0; i < s_nparts; i++) strlcpy(s_replaced[i], s_parts[i].message, sizeof(s_replaced[i]));
+            s_nreplaced = s_nparts;
+            s_nparts = 0;
+        }
+        size_t from = strlen(s_text);
+        bool cut = !s_shortened;   /* whether this store can be the one cut short */
+        if (!fresh && s_text[0] && !s_shortened) {
             strlcat(s_text, "\n\n", REVIEW_CAP);
         }
         if (!s_shortened) {
@@ -99,6 +128,60 @@ void muse_review_store_complete(uint32_t turn, const char *text, bool shortened)
             size_t need = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
             if (len - at < need) s_text[at] = '\0';
         }
+        if (message && message[0] && s_nparts < REVIEW_PARTS) {
+            part_t *part = &s_parts[s_nparts++];
+            strlcpy(part->message, message, sizeof(part->message));
+            part->from = from;
+            part->to = strlen(s_text);
+            part->shortened = cut && s_shortened;
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+void muse_review_drop(const char *message)
+{
+    if (!s_lock || !message || !message[0]) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool held = false;   /* not kept any more, but a copy shown may still read it: reload */
+    for (int i = 0; i < s_nreplaced; i++) {
+        if (!strcmp(s_replaced[i], message)) {
+            s_replaced[i][0] = '\0';
+            held = true;
+        }
+    }
+    for (int i = 0; i < s_ncopied; i++) {
+        if (!strcmp(s_copied[i], message)) {
+            s_copied[i][0] = '\0';
+            held = true;
+        }
+    }
+    if (held) s_withdrawn++;
+    for (int i = 0; s_text && s_have_turn && i < s_nparts; i++) {
+        if (strcmp(s_parts[i].message, message)) continue;
+        bool shortened = s_parts[i].shortened;
+        size_t len = strlen(s_text), from = s_parts[i].from, to = s_parts[i].to;
+        if (from > to || to > len) break;
+        if (!from && i + 1 < s_nparts && !strncmp(s_text + to, "\n\n", 2)) to += 2;   /* first: the next one's break goes */
+        memmove(s_text + from, s_text + to, len - to + 1);
+        size_t cut = to - from;
+        for (int j = i + 1; j < s_nparts; j++) {
+            s_parts[j - 1] = s_parts[j];
+            s_parts[j - 1].from = s_parts[j].from >= cut ? s_parts[j].from - cut : 0;
+            s_parts[j - 1].to -= cut;
+        }
+        s_nparts--;
+        if (shortened) {
+            /* The reply cut short gone, and nothing stored after it missing: the rest is whole again. */
+            bool still = false;
+            for (int j = 0; j < s_nparts; j++) still |= s_parts[j].shortened;
+            s_shortened = still;
+        }
+        s_content_version++;
+        s_version++;
+        s_withdrawn++;
+        s_pages = 0;
+        break;
     }
     xSemaphoreGive(s_lock);
 }
@@ -109,7 +192,7 @@ void muse_review_forget(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_text) memset(s_text, 0, REVIEW_CAP);
     s_have_turn = s_active = s_shortened = s_failed = false;
-    s_page = s_pages = 0;
+    s_page = s_pages = s_ncopied = 0;
     s_content_version++;
     s_version++;
     s_first_turn = s_next_turn + 1;
@@ -132,10 +215,15 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snapshot->revision = s_content_version;
     snapshot->epoch = s_first_turn;
+    snapshot->withdrawn = s_withdrawn;
     snapshot->available = s_text && s_text[0];
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;
-    if (out && cap && snapshot->available) strlcpy(out, s_text, cap);
+    if (out && cap && snapshot->available) {
+        strlcpy(out, s_text, cap);
+        for (int i = 0; i < s_nparts; i++) strlcpy(s_copied[i], s_parts[i].message, sizeof(s_copied[i]));
+        s_ncopied = s_nparts;
+    }
     xSemaphoreGive(s_lock);
 }
 

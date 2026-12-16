@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """Exercise production PSRAM reply handlers and turn completion with host-side event sinks."""
+import json
 import os
 import re
 from pathlib import Path
@@ -49,6 +50,12 @@ class ChatSession(unittest.TestCase):
         kinds = source[kinds:source.index('\n', kinds) + 1]
         tts = source.index('static void start_tts(void)')
         start_tts = source[tts:source.index('\n}\n', tts) + 3]
+        # The voice task's caption lookup, with the playback-cursor helpers it uses.
+        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
+        frames = source.index('static uint32_t reply_frames(')
+        lookup += source[frames:source.index('\n}\n', frames) + 3]
+        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
 #include <cassert>
@@ -105,9 +112,15 @@ static void emit(muse_hatch_ev_t type, const char *text) {
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
-void muse_hatch_console(const char *type, const char *, const char *fields, ...) {
+static int console_finals;
+static char console_final[64];   /* the last "final" line's text */
+void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
+    if (!strcmp(type, "final")) {
+        console_finals++;
+        strlcpy(console_final, text ? text : "", sizeof(console_final));
+    }
     va_list args;
     va_start(args, fields);
     if (fields) vsnprintf(console_fields, sizeof(console_fields), fields, args);
@@ -164,7 +177,7 @@ static void *fail_one_malloc(size_t n) {
 static void disconnect(const char *) { disconnects++; }
 static bool open_note(void) { note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
 static bool send_reset(int64_t) { return true; }
-''' + done + reset + handlers + start_tts + check + chat + begin_turn + r'''
+''' + done + reset + handlers + start_tts + lookup + check + chat + begin_turn + r'''
 static void begin(bool typed = false) {
     clock_us = 12345;
     assert(turn_start(s_turn.gen + 1, typed));
@@ -185,7 +198,8 @@ static void event(const char *kind, const char *id, const char *parent = "", con
     cJSON_AddStringToObject(payload, "message_id", id);
     if (parent[0]) cJSON_AddStringToObject(payload, "reply_to_message_id", parent);
     cJSON_AddStringToObject(payload, "text", text);
-    cJSON_AddStringToObject(payload, "display_text", text);
+    /* Message rows carry display_text; streamed events don't (delta.message_done carries a transcript). */
+    if (!strncmp(kind, "message.", 8)) cJSON_AddStringToObject(payload, "display_text", text);
     on_event(root);
     cJSON_Delete(root);
 }
@@ -787,7 +801,7 @@ static void late_rows_by_their_own_order_and_content() {
 }
 static void canonical_reply(const char *id, const char *parent, const char *text) {
     cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{
-        "display_text":"","content":"","transcript":{"messages":[
+        "content":"","transcript":{"messages":[
             {"role":"user","content":[{"type":"text","text":"Private request"}]},
             {"role":"tool","content":[{"type":"text","text":"Private tool result"}]},
             {"role":"assistant","content":[{"type":"thinking","text":"Private reasoning"},
@@ -883,9 +897,889 @@ static void canonical_reply_never_reads_another_message() {
     cJSON_Delete(line);
     assert(!s_incoming && cJSON_GetArraySize(s_pending.replies) == 0);
 }
+/* An event for the request's message `id`, with these payload fields (JSON) besides its ids. */
+static void row(const char *kind, const char *id, const char *fields) {
+    char json[1024];
+    snprintf(json, sizeof(json), R"({"type":"event","event":"%s","payload":{"message_id":"%s","reply_to_message_id":"note"%s%s}})",
+             kind, id, fields[0] ? "," : "", fields);
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+}
+static void streamed(const char *id, const char *text) {
+    event("delta.message_start", id, "note");
+    event("delta.text_append", id, "", text);
+}
+/* Its row's empty display_text empties a streamed reply on purpose: nothing of it is kept or spoken, and the caption
+ * showing it is cleared (never its content in its place). */
+static void emptied_display_text_drops_the_streamed_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    assert(captions == 1 && !strcmp(last_caption, "Draft answer"));
+    row("message.assistant", "reply", R"("display_text":"","content":"Draft answer")");
+    const msg_t &m = s_turn.msgs[0];
+    assert(m.done && !m.len && m.tts == TTS_NONE && !s_turn.texts[0] && !m.tail[0]);
+    assert(captions == 2 && !last_caption[0]);
+    /* Nor its transcript's text: Muse reads hidden commentary back with an empty display_text. */
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+        R"("role":"assistant","content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A final with no display_text says nothing about the text: what streamed stays, and a row with only content plays it. */
+static void final_without_display_text_falls_through() {
+    begin();
+    streamed("reply", "Streamed");
+    row("delta.message_done", "reply", "");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 8 && s_turn.msgs[0].tts == TTS_QUEUED);
+    row("message.assistant", "more", R"("content":"From content")");
+    assert(s_turn.nmsgs == 2 && s_turn.msgs[1].done && s_turn.msgs[1].len == 12 && s_turn.msgs[1].tts == TTS_QUEUED);
+}
+/* An empty transcript empties it too: the message's own entry with no reply text in it (commentary only), or "";
+ * also beside an empty display_text, and with content (raw text) beside it. */
+static void emptied_transcript_drops_the_streamed_reply() {
+    for (const char *fields : {R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+                               R"("content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
+                               R"("transcript":"")",
+                               R"("display_text":"","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+                               R"("role":"assistant","content":[{"type":"text","recipient":"commentary","text":"Aside"}]}]})",
+                               R"("content":"Draft answer","transcript":"")"}) {
+        s_nwithdrawn = 0;   /* each variant is a message of its own */
+        begin();
+        streamed("reply", "Draft answer");
+        row("delta.message_done", "reply", fields);
+        assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE);
+    }
+}
+/* A typed turn's emptied reply: the console reader is told its whole text is empty, never left with what streamed. */
+static void typed_emptied_reply_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 1 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+/* A late reply held for the voice task, then emptied by its message's next row: it never plays, and nothing is left
+ * to wake the board for; a reply to it is still the request's. */
+static void emptied_row_drops_a_held_reply() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+    event("message.assistant", "late", "note", "");
+    assert(!s_incoming && !s_pending.replies && s_pending.active);
+    event("message.assistant", "after", "late", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* ...also when its row comes while another turn runs: the held row doesn't play after it. */
+static void emptied_row_drops_a_held_reply_during_a_turn() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    begin(true);
+    strlcpy(s_turn.user_ids[0], "typed", sizeof(s_turn.user_ids[0]));
+    strlcpy(s_turn.user_ids[1], "typed-parent", sizeof(s_turn.user_ids[1]));
+    event("message.assistant", "late", "note", "");
+    assert(!s_pending.replies && !s_incoming);
+}
+/* A later row emptying a message already done whose speech hasn't started: it isn't spoken, the caption showing it
+ * clears, and a straggling piece doesn't bring it back. */
+static void later_emptied_row_drops_a_done_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].tts == TTS_QUEUED);
+    row("message.assistant", "reply", R"("display_text":"")");
+    const msg_t &m = s_turn.msgs[0];
+    assert(!m.len && m.tts == TTS_NONE && !s_turn.texts[0] && !last_caption[0]);
+    event("delta.text_append", "reply", "", " more");
+    assert(!m.len && !s_turn.texts[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...in a typed turn, the console reader is told so after its message_done. */
+static void later_emptied_row_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 1 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+#define CHOICES R"("widgets":[{"kind":"option","widget_id":"choices","data":{"options":["Red","Green"]}}])"
+/* A picker on a row that empties its message never takes the streamed draft, the row's content or its transcript as
+ * its question. */
+static void emptied_row_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"","content":"Raw question?",)"
+        R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant","content":[)"
+        R"({"type":"text","recipient":"commentary","text":"Hidden aside?"},{"type":"text","text":"Transcript question?"}]}]},)"
+        CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...and one a picker showed before goes. */
+static void emptied_row_clears_a_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    row("message.assistant", "pick", R"("display_text":"",)" CHOICES);
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A picker's question from a transcript leaves its commentary (a hidden aside) out. */
+static void picker_question_leaves_commentary_out() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","recipient":"Commentary","text":"Hidden aside"},{"type":"text","text":"Pick one?"}]}]},)"
+        CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+}
+/* A later row emptying a done message whose caption is being paced (silence in place of speech): its text and the
+ * caption showing it still go. */
+static void later_emptied_row_clears_a_paced_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    s_turn.msgs[0].tts = TTS_ACTIVE;   /* as start_tts() leaves it */
+    s_turn.msgs[0].pcm_frames = 16000;
+    s_turn.tts_msg = 0;
+    s_turn.silent = true;
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(!s_turn.msgs[0].len && !s_turn.texts[0] && !last_caption[0]);
+    assert(!s_turn.msgs[0].pcm_frames);   /* nothing left to pace */
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...a typed reply that came whole (no pieces streamed): the reader is still told. */
+static void later_emptied_whole_reply_tells_the_reader() {
+    begin(true);
+    console_finals = 0;
+    row("message.assistant", "reply", R"("display_text":"Draft answer")");
+    assert(console_finals == 1 && !strcmp(console_final, "Draft answer"));
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(console_finals == 2 && !console_final[0]);
+    assert(!strcmp(console_type, "message_done") && !strcmp(console_fields, R"("msg":0,"bytes":0)"));
+}
+/* An emptied message given text again by a later row (rows are upserted by id) finishes with that text. */
+static void emptied_message_given_text_again() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len);
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED && !strcmp(s_turn.texts, "Final answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A live done event arriving after the row that emptied its message (its old transcript) doesn't bring the text back:
+ * only a later row does. */
+static void late_done_event_keeps_an_emptied_message_empty() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(s_turn.msgs[0].done && !s_turn.msgs[0].len && s_turn.msgs[0].tts == TTS_NONE && !s_turn.texts[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row emptying a message without repeating its picker: a question from the message's text goes. */
+static void emptied_row_without_widgets_clears_its_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("display_text":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...but a widget's own title isn't the message's text: it stays. */
+static void emptied_row_keeps_a_widget_title() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("display_text":"Which?",)"
+        R"("widgets":[{"kind":"option","widget_id":"choices","title":"Pick a colour","data":{"options":["Red","Green"]}}])");
+    row("message.assistant", "pick", R"("display_text":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick a colour"));
+}
+/* An empty transcript string empties the message for a picker too: its raw content is never the question. */
+static void emptied_transcript_picker_question() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("transcript":"","content":"Raw question?",)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+}
+/* A row not ready yet (an empty display_text, display_text_ready false) leaves a picker's question as it was. */
+static void unready_row_keeps_a_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("display_text":"","display_text_ready":false,)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A transcript entry for the message with an empty content list empties it for a picker too: its raw content isn't
+ * the question. */
+static void emptied_entry_picker_question() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("content":"Draft?","transcript":{"messages":[{"id":"assistant-msg-pick",)"
+        R"("role":"assistant","content":[]}]},)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+}
+/* A live done event after the row that emptied its message (its old transcript, the picker again) doesn't bring the
+ * question back. */
+static void late_done_event_keeps_the_question_empty() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"")");
+    row("delta.message_done", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft question?"}]}]},)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row not ready yet with an empty transcript string leaves a picker's question as it was. */
+static void unready_row_with_empty_transcript_keeps_a_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("transcript":"","display_text_ready":false,)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* An emptied message given text again after its caption was paced is paced again for that text. */
+static void message_given_text_again_is_paced_again() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A turn that ends with Muse still working and a message emptied: that message wasn't played, so its row with text
+ * later still plays. */
+static void emptied_message_isnt_played() {
+    pending_clear();
+    begin();
+    streamed("late", "Draft answer");
+    row("message.assistant", "late", R"("display_text":"")");
+    s_turn.agent_busy = true;
+    pending_arm();
+    s_turn.phase = P_IDLE;
+    event("message.assistant", "late", "note", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A transcript copy cut short at TEXT_MAX gives way to the row's whole content. */
+static void cut_short_transcript_gives_way_to_content() {
+    static char whole[TEXT_MAX + 500];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    cJSON *payload = cJSON_CreateObject(), *messages = cJSON_CreateArray(), *entry = cJSON_CreateObject();
+    cJSON *blocks = cJSON_CreateArray(), *block = cJSON_CreateObject(), *transcript = cJSON_CreateObject();
+    cJSON_AddStringToObject(payload, "content", whole);
+    cJSON_AddStringToObject(block, "type", "text");
+    cJSON_AddStringToObject(block, "text", whole);
+    cJSON_AddItemToArray(blocks, block);
+    cJSON_AddStringToObject(entry, "id", "assistant-msg-reply");
+    cJSON_AddStringToObject(entry, "role", "assistant");
+    cJSON_AddItemToObject(entry, "content", blocks);
+    cJSON_AddItemToArray(messages, entry);
+    cJSON_AddItemToObject(transcript, "messages", messages);
+    cJSON_AddItemToObject(payload, "transcript", transcript);
+    char *owned;
+    const char *text = reply_text(payload, "reply", &owned);
+    assert(text && strlen(text) == sizeof(whole) - 1);
+    free(owned);
+    cJSON_Delete(payload);
+}
+/* An emptied message given text again by a row whose text is only in its transcript: it finishes with that text, and
+ * a picker on that row asks it. */
+static void emptied_message_given_transcript_text_again() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"")");
+    row("message.assistant", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Final question?"}]}]},)" CHOICES);
+    muse_options_t q;
+    assert(s_turn.msgs[0].len == 15 && muse_options_snapshot(&q) && !strcmp(q.question, "Final question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* After its turn ended, a live done event of an emptied message (its old transcript and picker) brings no question
+ * back. */
+static void idle_late_done_keeps_the_question_empty() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    row("message.assistant", "pick", R"("display_text":"")");
+    s_turn.phase = P_IDLE;   /* the turn ended */
+    row("delta.message_done", "pick", R"("transcript":{"messages":[{"id":"assistant-msg-pick","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft question?"}]}]},)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A question the widget's title now gives, in the same words its message's text gave: emptying the message keeps it. */
+static void question_in_the_same_words_from_a_title_stays() {
+    muse_options_clear();
+    begin();
+    row("message.assistant", "pick", R"("display_text":"Pick one?",)" CHOICES);
+    row("message.assistant", "pick", R"("display_text":"Pick one?",)"
+        R"("widgets":[{"kind":"option","widget_id":"choices","title":"Pick one?","data":{"options":["Red","Green"]}}])");
+    row("message.assistant", "pick", R"("display_text":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+}
+/* A transcript copy cut short mid-character (fewer than TEXT_MAX - 1 bytes) still gives way to whole content; one that
+ * fits whole stays, longer content or not. */
+static void transcript_cut_short_mid_character_gives_way() {
+    static char whole[TEXT_MAX + 400];
+    size_t n = 0;
+    while (n + 4 < sizeof(whole)) { memcpy(whole + n, "\xf0\x9f\x98\x80", 4); n += 4; }
+    whole[n] = '\0';
+    char fields[3 * TEXT_MAX];
+    snprintf(fields, sizeof(fields), R"({"content":"%s","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+             R"("role":"assistant","content":[{"type":"text","text":"%s"}]}]}})", whole, whole);
+    cJSON *payload = cJSON_Parse(fields);
+    assert(payload);
+    char *owned;
+    const char *text = reply_text(payload, "reply", &owned);
+    assert(text && strlen(text) == n);
+    free(owned);
+    cJSON_Delete(payload);
+    static char fits[TEXT_MAX];
+    memset(fits, 'a', TEXT_MAX - 1);
+    fits[TEXT_MAX - 1] = '\0';
+    snprintf(fields, sizeof(fields), R"({"content":"%s b","transcript":{"messages":[{"id":"assistant-msg-reply",)"
+             R"("role":"assistant","content":[{"type":"text","text":"%s"}]}]}})", fits, fits);
+    payload = cJSON_Parse(fields);
+    assert(payload);
+    text = reply_text(payload, "reply", &owned);
+    assert(text && !strcmp(text, fits));
+    free(owned);
+    cJSON_Delete(payload);
+}
+/* An emptied message given text again while its old caption pacing still runs: a fresh pacing slot for that text. */
+static void message_given_text_again_while_paced() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", "");
+    s_turn.msgs[0].tts = TTS_ACTIVE;
+    s_turn.msgs[0].pcm_frames = 16000;
+    s_turn.tts_msg = 0;
+    s_turn.silent = true;
+    row("message.assistant", "reply", R"("display_text":"")");
+    s_turn.pcm_out += 800;
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].pcm_start == s_turn.pcm_out && s_turn.msgs[0].pcm_frames == 12 * MIC_RATE / TEXT_CHARS_PER_S);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A message emptied in one turn: its late live done (its old transcript) in the next request's turn isn't that turn's
+ * reply. */
+static void late_done_of_an_emptied_message_isnt_the_next_reply() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("old", "Draft answer");
+    row("message.assistant", "old", R"("display_text":"")");
+    begin();
+    event("delta.message_done", "old", "", "");
+    row("delta.message_done", "old", R"("transcript":{"messages":[{"id":"assistant-msg-old","role":"assistant",)"
+        R"("content":[{"type":"text","text":"Draft answer"}]}]})");
+    assert(!s_turn.nmsgs);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* The only reply shown, emptied: the voice task's caption lookup says to show nothing (should the empty reply event be
+ * lost on a full queue). */
+static void caption_lookup_shows_nothing_once_taken_back() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    char page[64] = "stale";
+    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    row("message.assistant", "reply", R"("display_text":"")");
+    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A message given text again by its row, then a stale live done of it (an empty transcript): the row's text stays. */
+static void stale_live_done_keeps_a_restored_message() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("reply", "Draft answer");
+    row("message.assistant", "reply", R"("display_text":"")");
+    row("message.assistant", "reply", R"("display_text":"Final answer")");
+    row("delta.message_done", "reply", R"("transcript":"")");
+    assert(s_turn.msgs[0].len == 12 && !strcmp(s_turn.texts, "Final answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A message given text again by its row (asking its picker's question), then a stale live done of it with an empty
+ * transcript: the question stays. */
+static void stale_live_done_keeps_a_restored_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("message.assistant", "pick", R"("display_text":"")");
+    row("message.assistant", "pick", R"("display_text":"Final question?",)" CHOICES);
+    row("delta.message_done", "pick", R"("transcript":"")");
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Final question?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A transcript entry for the message that this can't read (its content isn't a list) doesn't empty it. */
+static void unreadable_transcript_entry_keeps_the_reply() {
+    begin();
+    streamed("reply", "Draft answer");
+    row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+        R"("content":"Draft answer"}]})");
+    assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+}
+/* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, in a spoken turn: prints
+ * each message's text and whether it's done. */
+static void reply_text_vector() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    static char line[16384];
+    while (fgets(line, sizeof(line), stdin)) {
+        cJSON *event = cJSON_Parse(line);
+        assert(event);
+        on_event(event);
+        cJSON_Delete(event);
+    }
+    cJSON *replies = cJSON_CreateArray();
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        cJSON *reply = cJSON_CreateObject();
+        cJSON_AddStringToObject(reply, "text", s_turn.texts + i * TEXT_MAX);
+        cJSON_AddBoolToObject(reply, "done", s_turn.msgs[i].done);
+        cJSON_AddItemToArray(replies, reply);
+    }
+    char *json = cJSON_PrintUnformatted(replies);
+    printf("REPLIES %s\n", json);
+    cJSON_free(json);
+    cJSON_Delete(replies);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row naming the picker's message by its canonical id ("assistant-msg-<id>") empties it: the question from its text
+ * goes. */
+static void canonical_row_clears_a_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":""}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A picker's answer chosen, then its message's row naming it by the canonical id with the same widget: one message,
+ * one question, and the answer stays. */
+static void canonical_row_keeps_a_pickers_answer() {
+    muse_options_clear();
+    begin();
+    streamed("pick", "Pick one?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1));
+    uint32_t generation = q.generation;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && q.generation == generation && q.status == MUSE_OPTIONS_QUEUED && q.selected == 1);
+}
+/* A live done repeating the picker's widget after its message is done (an empty transcript string) leaves the
+ * question shown. */
+static void stale_done_repeating_the_widget_keeps_the_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Pick one?");
+    row("message.assistant", "pick", R"("display_text":"Pick one?",)" CHOICES);
+    row("delta.message_done", "pick", R"("transcript":"",)" CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row named by the canonical prefix alone names no message: its widget gives no picker. */
+static void prefix_alone_gives_no_picker() {
+    muse_options_clear();
+    begin();
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"assistant-msg-",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    muse_options_t q;
+    assert(!muse_options_snapshot(&q));
+}
+/* A busy turn that ended after a textless done: that message's row with text, named by the canonical id, is held to
+ * play (nothing of it played). */
+static void late_row_for_a_textless_done_is_held() {
+    pending_clear();
+    begin();
+    status("working");
+    event("delta.message_start", "r1", "note");
+    event("delta.message_done", "r1");
+    clock_us += BUSY_HOLD_US + SETTLE_US + 1;
+    check_turn();
+    assert(s_turn.phase == P_IDLE && s_pending.active);
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r1",)"
+                              R"("reply_to_message_id":"note","display_text":"Four."}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A textless done, the next message shown, then the first's row with text: while the first plays after it, the
+ * caption follows the first. */
+static void message_given_text_after_another_is_the_caption() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.message_start", "a", "note");
+    event("delta.message_done", "a");
+    streamed("b", "Second answer");
+    row("delta.message_done", "b", "");
+    s_turn.tts_msg = -1;
+    start_tts();
+    assert(s_turn.tts_msg == 1);
+    s_turn.msgs[1].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.pcm_out = 48000;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-a",)"
+                              R"("reply_to_message_id":"note","display_text":"First answer"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    start_tts();
+    assert(s_turn.tts_msg == 0);
+    char page[64] = "";
+    assert(muse_hatch_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A message whose piece names only itself (skipped: the turn hasn't taken it), then its canonical row answering
+ * another request: it isn't this turn's, so nothing of it is kept or spoken. */
+static void self_named_piece_then_another_requests_row_keeps_nothing() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("delta.text_append", "r0", "r0", "Old");
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-r0",)"
+                              R"("reply_to_message_id":"elsewhere","display_text":"Old"}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    event("delta.message_done", "r0");
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        assert(!s_turn.msgs[i].len && s_turn.msgs[i].tts == TTS_NONE && !s_turn.texts[i * TEXT_MAX]);
+    }
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A piece arriving after its message's row finished it adds nothing. */
+static void piece_after_the_row_adds_nothing() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    event("message.assistant", "r1", "note", "Four.");
+    event("delta.text_append", "r1", "", "Four.");
+    assert(s_turn.msgs[0].len == 5 && !strcmp(s_turn.texts, "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
+static void unready_row_keeps_a_held_reply() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    row("message.assistant", "late", R"("display_text":"","display_text_ready":false)");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* A reply to a message of the request that came emptied (a hidden aside, say) is still the request's. */
+static void reply_to_an_emptied_message_is_held() {
+    detach();
+    event("message.assistant", "aside", "note", "");
+    event("message.assistant", "child", "aside", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+/* The last held reply emptied after the voice task was woken for it: the wake plays nothing, and a real answer after
+ * is still waited for. */
+static void wake_for_an_emptied_reply_keeps_waiting() {
+    detach();
+    event("message.assistant", "late", "note", "Held answer");
+    event("message.assistant", "late", "note", "");
+    incoming_play(s_turn.gen + 1);
+    assert(s_pending.active && s_turn.phase == P_IDLE);
+    event("message.assistant", "after", "note", "Real answer");
+    assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
+}
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+/* An emptied reply never becomes the one read back: the last answer stays. */
+static void emptied_reply_is_not_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("first", "Earlier answer");
+    begin();
+    streamed("draft", "Draft answer");
+    row("message.assistant", "draft", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "Earlier answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...also when the reply after it ends with the same text: that one stays whole. */
+static void later_emptied_reply_leaves_the_next_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("a", "yes");
+    row("delta.message_done", "a", "");
+    streamed("b", "say yes");
+    row("delta.message_done", "b", "");
+    assert(!strcmp(reviewed(), "yes\n\nsay yes"));
+    row("message.assistant", "a", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "say yes"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...also in a typed turn whose replies came whole: the other reply stays. */
+static void later_emptied_whole_reply_leaves_the_other_reviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin(true);
+    row("message.assistant", "a", R"("display_text":"First answer")");
+    row("message.assistant", "b", R"("display_text":"Second answer")");
+    assert(!strcmp(reviewed(), "First answer\n\nSecond answer"));
+    row("message.assistant", "b", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "First answer"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...and after its turn ended: the copy kept for review loses it. */
+static void emptied_after_the_turn_is_unreviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("a", "Draft answer");
+    assert(!strcmp(reviewed(), "Draft answer"));
+    s_turn.phase = P_IDLE;   /* the turn ended */
+    row("message.assistant", "a", R"("display_text":"")");
+    assert(!reviewed()[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...also after the next turn started (before it stored a reply of its own). */
+static void emptied_during_the_next_turn_is_unreviewed() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("a", "Draft answer");
+    assert(!strcmp(reviewed(), "Draft answer"));
+    begin();
+    event("message.assistant", "a", "earlier", "");
+    assert(!reviewed()[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A reply the next turn's replaced in the review copy, emptied after: a copy shown from before is told to reload. */
+static void replaced_reply_emptied_reloads_a_copy() {
+    assert(muse_review_init() == 0);
+    muse_review_store_reply(muse_review_turn(), "a", "Draft answer", false);
+    muse_review_store_reply(muse_review_turn(), "b", "Next answer", false);
+    muse_review_snapshot_t before, after;
+    muse_review_snapshot(nullptr, 0, &before);
+    muse_review_drop("a");
+    muse_review_snapshot(nullptr, 0, &after);
+    assert(after.withdrawn != before.withdrawn && !strcmp(reviewed(), "Next answer"));
+}
+/* A reply shown from a copy, two newer turns stored since, emptied after: the copy is told to reload. */
+static void shown_reply_emptied_after_two_newer_turns_reloads_a_copy() {
+    assert(muse_review_init() == 0);
+    char shown[64];
+    muse_review_snapshot_t before, after;
+    muse_review_store_reply(muse_review_turn(), "a", "Draft answer", false);
+    muse_review_snapshot(shown, sizeof(shown), &before);
+    muse_review_store_reply(muse_review_turn(), "b", "Next answer", false);
+    muse_review_store_reply(muse_review_turn(), "c", "Third answer", false);
+    muse_review_drop("a");
+    muse_review_snapshot(nullptr, 0, &after);
+    assert(!strcmp(shown, "Draft answer") && after.withdrawn != before.withdrawn);
+}
+/* A typed turn's final with text, then its row with the same text: the reply is kept for review once. */
+static void typed_final_and_its_row_are_reviewed_once() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin(true);
+    row("delta.message_done", "a", R"("display_text":"Four.")");
+    row("message.assistant", "a", R"("display_text":"Four.")");
+    assert(!strcmp(reviewed(), "Four."));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* ...also when a reply came after it while the copy was full (that one was never kept). */
+static void dropped_cut_short_reply_leaves_room_after_a_lost_one() {
+    assert(muse_review_init() == 0);
+    static char whole[MUSE_REVIEW_CAP + 10];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    uint32_t turn = muse_review_turn();
+    muse_review_store_reply(turn, "a", whole, false);
+    muse_review_store_reply(turn, "b", "Second answer", false);
+    muse_review_drop("a");
+    muse_review_store_reply(turn, "c", "Third answer", false);
+    assert(!strcmp(reviewed(), "Third answer"));
+}
+/* A reply cut short in the review copy, taken back: a reply stored after it is kept whole. */
+static void dropped_cut_short_reply_leaves_room() {
+    assert(muse_review_init() == 0);
+    static char whole[MUSE_REVIEW_CAP + 10];
+    memset(whole, 'a', sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
+    uint32_t turn = muse_review_turn();
+    muse_review_store_reply(turn, "a", whole, false);
+    muse_review_drop("a");
+    muse_review_store_reply(turn, "b", "Short answer", false);
+    assert(!strcmp(reviewed(), "Short answer"));
+}
+/* ...nor when a later row empties it after it was stored. */
+static void later_emptied_reply_is_unstored() {
+    assert(muse_review_init() == 0);
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    reply("first", "Earlier part");
+    streamed("draft", "Draft answer");
+    row("delta.message_done", "draft", "");
+    assert(!strcmp(reviewed(), "Earlier part\n\nDraft answer"));
+    row("message.assistant", "draft", R"("display_text":"")");
+    assert(!strcmp(reviewed(), "Earlier part"));
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+#endif
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
+    case 49: emptied_display_text_drops_the_streamed_reply(); break;
+    case 50: final_without_display_text_falls_through(); break;
+    case 51: emptied_transcript_drops_the_streamed_reply(); break;
+    case 52: typed_emptied_reply_tells_the_reader(); break;
+    case 53: emptied_row_drops_a_held_reply(); break;
+    case 55: emptied_row_drops_a_held_reply_during_a_turn(); break;
+    case 56: later_emptied_row_drops_a_done_reply(); break;
+    case 57: later_emptied_row_tells_the_reader(); break;
+    case 58: emptied_row_picker_question(); break;
+    case 60: later_emptied_row_clears_a_paced_reply(); break;
+    case 62: later_emptied_whole_reply_tells_the_reader(); break;
+    case 63: unready_row_keeps_a_held_reply(); break;
+    case 64: reply_to_an_emptied_message_is_held(); break;
+    case 65: wake_for_an_emptied_reply_keeps_waiting(); break;
+    case 66: unreadable_transcript_entry_keeps_the_reply(); break;
+    case 67: emptied_row_clears_a_picker_question(); break;
+    case 68: picker_question_leaves_commentary_out(); break;
+    case 69: emptied_message_given_text_again(); break;
+    case 70: late_done_event_keeps_an_emptied_message_empty(); break;
+    case 73: emptied_row_without_widgets_clears_its_question(); break;
+    case 74: emptied_row_keeps_a_widget_title(); break;
+    case 75: emptied_transcript_picker_question(); break;
+    case 76: unready_row_keeps_a_question(); break;
+    case 79: message_given_text_again_is_paced_again(); break;
+    case 80: emptied_message_isnt_played(); break;
+    case 81: emptied_entry_picker_question(); break;
+    case 82: late_done_event_keeps_the_question_empty(); break;
+    case 83: unready_row_with_empty_transcript_keeps_a_question(); break;
+    case 84: cut_short_transcript_gives_way_to_content(); break;
+    case 85: emptied_message_given_transcript_text_again(); break;
+    case 86: idle_late_done_keeps_the_question_empty(); break;
+    case 87: question_in_the_same_words_from_a_title_stays(); break;
+    case 89: transcript_cut_short_mid_character_gives_way(); break;
+    case 90: message_given_text_again_while_paced(); break;
+    case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
+    case 92: caption_lookup_shows_nothing_once_taken_back(); break;
+    case 93: stale_live_done_keeps_a_restored_message(); break;
+    case 94: stale_live_done_keeps_a_restored_question(); break;
+    case 96: reply_text_vector(); break;
+    case 97: canonical_row_clears_a_picker_question(); break;
+    case 99: canonical_row_keeps_a_pickers_answer(); break;
+    case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
+    case 101: prefix_alone_gives_no_picker(); break;
+    case 102: late_row_for_a_textless_done_is_held(); break;
+    case 104: message_given_text_after_another_is_the_caption(); break;
+    case 105: self_named_piece_then_another_requests_row_keeps_nothing(); break;
+    case 106: piece_after_the_row_adds_nothing(); break;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+    case 54: emptied_reply_is_not_reviewed(); break;
+    case 59: later_emptied_reply_is_unstored(); break;
+    case 61: later_emptied_reply_leaves_the_next_reviewed(); break;
+    case 71: later_emptied_whole_reply_leaves_the_other_reviewed(); break;
+    case 72: emptied_after_the_turn_is_unreviewed(); break;
+    case 77: dropped_cut_short_reply_leaves_room(); break;
+    case 78: emptied_during_the_next_turn_is_unreviewed(); break;
+    case 88: replaced_reply_emptied_reloads_a_copy(); break;
+    case 95: dropped_cut_short_reply_leaves_room_after_a_lost_one(); break;
+    case 98: shown_reply_emptied_after_two_newer_turns_reloads_a_copy(); break;
+    case 103: typed_final_and_its_row_are_reviewed_once(); break;
+#endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
     case 37: canonical_reply_during_notice(); break;
@@ -1090,6 +1984,9 @@ int main(int argc, char **argv) {
              '-c', *cjson_source(JSON), '-o', str(out / 'cjson.o')],
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags,
              str(out / 'session.cpp'), str(out / 'options.o'), str(out / 'options-json.o'), str(out / 'cjson.o'), '-o', str(out / 'session')],
+            # The same handlers under the host sanitizers, for cases whose failure is a read of freed memory.
+            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags, *sanitizer_flags('-fno-sanitize-recover=undefined'),
+             str(out / 'session.cpp'), str(out / 'options.o'), str(out / 'options-json.o'), str(out / 'cjson.o'), '-o', str(out / 'session-asan')],
         ]
         # The Watcher keeps whole replies for review: the same handlers, with the
         # real review store and fake FreeRTOS/heap headers.
@@ -1122,9 +2019,10 @@ int main(int argc, char **argv) {
                 raise AssertionError(result.stdout + result.stderr)
         cls.binary = out / 'session'
         cls.watcher_binary = out / 'session-watcher'
+        cls.asan_binary = out / 'session-asan'
 
-    def run_case(self, case, watcher=False):
-        binary = self.watcher_binary if watcher else self.binary
+    def run_case(self, case, watcher=False, asan=False):
+        binary = self.watcher_binary if watcher else self.asan_binary if asan else self.binary
         result = subprocess.run([str(binary), str(case)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -1256,8 +2154,195 @@ int main(int argc, char **argv) {
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)
 
+    def test_an_emptied_display_text_drops_the_streamed_reply(self):
+        self.run_case(49)
+
+    def test_a_final_without_display_text_falls_through(self):
+        self.run_case(50)
+
+    def test_an_emptied_transcript_drops_the_streamed_reply(self):
+        self.run_case(51)
+
+    def test_a_typed_emptied_reply_tells_the_console_reader(self):
+        self.run_case(52)
+
+    def test_an_emptied_row_drops_a_held_late_reply(self):
+        self.run_case(53)
+
+    def test_an_emptied_reply_is_not_reviewed(self):
+        self.run_case(54, watcher=True)
+
+    def test_an_emptied_row_drops_a_held_late_reply_during_another_turn(self):
+        self.run_case(55)
+
+    def test_a_later_emptied_row_drops_a_done_reply_not_yet_spoken(self):
+        self.run_case(56)
+
+    def test_a_later_emptied_row_tells_the_console_reader(self):
+        self.run_case(57)
+
+    def test_an_emptied_row_never_gives_a_picker_the_draft_as_its_question(self):
+        self.run_case(58)
+
+    def test_a_later_emptied_reply_is_taken_back_from_review(self):
+        self.run_case(59, watcher=True)
+
+    def test_a_later_emptied_row_clears_a_reply_whose_caption_is_paced(self):
+        self.run_case(60)
+
+    def test_a_later_emptied_reply_leaves_the_next_one_reviewed_whole(self):
+        self.run_case(61, watcher=True)
+
+    def test_a_later_emptied_whole_typed_reply_tells_the_console_reader(self):
+        self.run_case(62)
+
+    def test_a_row_not_ready_yet_keeps_a_held_reply(self):
+        self.run_case(63)
+
+    def test_a_reply_to_an_emptied_message_is_held(self):
+        self.run_case(64)
+
+    def test_a_wake_for_an_emptied_reply_keeps_waiting_for_the_answer(self):
+        self.run_case(65)
+
+    def test_an_unreadable_transcript_entry_keeps_the_reply(self):
+        self.run_case(66)
+
+    def test_an_emptied_row_clears_a_picker_question_shown_before(self):
+        self.run_case(67)
+
+    def test_a_picker_question_from_a_transcript_leaves_commentary_out(self):
+        self.run_case(68)
+
+    def test_an_emptied_message_given_text_again_finishes_with_it(self):
+        self.run_case(69)
+
+    def test_a_late_done_event_keeps_an_emptied_message_empty(self):
+        self.run_case(70)
+
+    def test_a_later_emptied_whole_reply_leaves_the_other_reviewed(self):
+        self.run_case(71, watcher=True)
+
+    def test_a_reply_emptied_after_its_turn_leaves_review(self):
+        self.run_case(72, watcher=True)
+
+    def test_an_emptied_row_without_widgets_clears_its_question(self):
+        self.run_case(73)
+
+    def test_an_emptied_row_keeps_a_widget_title_as_the_question(self):
+        self.run_case(74)
+
+    def test_an_empty_transcript_string_never_gives_a_picker_raw_content(self):
+        self.run_case(75)
+
+    def test_a_row_not_ready_yet_keeps_a_picker_question(self):
+        self.run_case(76)
+
+    def test_a_dropped_cut_short_reply_leaves_room_in_review(self):
+        self.run_case(77, watcher=True)
+
+    def test_a_reply_emptied_during_the_next_turn_leaves_review(self):
+        self.run_case(78, watcher=True)
+
+    def test_a_message_given_text_again_is_paced_again(self):
+        self.run_case(79)
+
+    def test_an_emptied_message_of_a_busy_turn_still_plays_its_text_later(self):
+        self.run_case(80)
+
+    def test_an_emptied_transcript_entry_never_gives_a_picker_raw_content(self):
+        self.run_case(81)
+
+    def test_a_late_done_event_keeps_a_picker_question_empty(self):
+        self.run_case(82)
+
+    def test_a_row_not_ready_yet_with_an_empty_transcript_keeps_a_question(self):
+        self.run_case(83)
+
+    def test_a_cut_short_transcript_gives_way_to_whole_content(self):
+        self.run_case(84)
+
+    def test_an_emptied_message_given_transcript_text_again_finishes_with_it(self):
+        self.run_case(85, asan=True)
+
+    def test_a_late_done_after_the_turn_keeps_a_picker_question_empty(self):
+        self.run_case(86)
+
+    def test_a_title_in_the_same_words_stays_when_the_message_is_emptied(self):
+        self.run_case(87)
+
+    def test_an_emptied_reply_replaced_in_review_reloads_a_shown_copy(self):
+        self.run_case(88, watcher=True)
+
+    def test_a_transcript_cut_short_mid_character_gives_way_to_content(self):
+        self.run_case(89)
+
+    def test_a_message_given_text_again_while_paced_gets_a_fresh_slot(self):
+        self.run_case(90)
+
+    def test_a_late_done_of_a_message_emptied_earlier_isnt_the_next_reply(self):
+        self.run_case(91)
+
+    def test_the_caption_lookup_shows_nothing_once_the_reply_is_taken_back(self):
+        self.run_case(92)
+
+    def test_a_stale_live_done_keeps_a_restored_message(self):
+        self.run_case(93)
+
+    def test_a_stale_live_done_keeps_a_restored_question(self):
+        self.run_case(94)
+
+    def test_a_dropped_cut_short_reply_leaves_room_after_a_lost_one(self):
+        self.run_case(95, watcher=True)
+
+    def test_replies_show_the_shared_reply_text_vectors(self):
+        # protocols/test-vectors/reply-text-v1.json: the Linux client and the Home Link chat replay the same cases.
+        cases = json.loads((ROOT.parent / 'protocols/test-vectors/reply-text-v1.json').read_text())['cases']
+        for case in cases:
+            with self.subTest(case['name']), tempfile.TemporaryFile('w+') as events:
+                events.write(''.join(json.dumps({'type': 'event', **item}) + '\n' for item in case['events']))
+                events.seek(0)
+                result = subprocess.run([str(self.binary), '96'], stdin=events, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                line = [text for text in result.stdout.splitlines() if text.startswith('REPLIES ')][-1]
+                replies = json.loads(line[len('REPLIES '):])
+                self.assertEqual([reply['text'] for reply in replies], case['replies'])
+                self.assertTrue(all(reply['done'] for reply in replies))
+
+    def test_a_canonical_row_emptying_the_pickers_message_clears_its_question(self):
+        self.run_case(97)
+
+    def test_a_canonical_row_repeating_the_pickers_widget_keeps_its_answer(self):
+        self.run_case(99)
+
+    def test_a_stale_done_repeating_the_pickers_widget_keeps_its_question(self):
+        self.run_case(100)
+
+    def test_the_canonical_prefix_alone_gives_no_picker(self):
+        self.run_case(101)
+
+    def test_a_late_row_for_a_textless_done_is_held_to_play(self):
+        self.run_case(102)
+
+    def test_a_message_given_text_after_another_started_is_the_caption(self):
+        self.run_case(104)
+
+    def test_a_self_named_piece_then_another_requests_row_keeps_nothing(self):
+        self.run_case(105)
+
+    def test_a_piece_after_the_row_adds_nothing(self):
+        self.run_case(106)
+
+    def test_a_typed_final_and_its_row_are_reviewed_once(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '103'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_latest_reply_reloads_a_shown_reply_emptied_after_two_newer_turns(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_latest_reply_capture_and_caption_pace(self):
-        for case in (0, 1, 2, 18, 19, 20, 35, 41):
+        for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

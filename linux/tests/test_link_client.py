@@ -1618,3 +1618,49 @@ def test_a_pairing_gone_while_the_connection_opens_sends_no_upgrade(monkeypatch)
         assert requests == []
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status, outcome", [
+    (502, Outcome.UNREACHABLE), (503, Outcome.UNREACHABLE), (504, Outcome.UNREACHABLE),
+    (401, Outcome.AUTH_REJECTED), (403, Outcome.FORBIDDEN),
+])
+def test_a_refused_upgrade_says_whether_the_vm_could_be_reached(monkeypatch, status, outcome):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from musegadget import link_client
+
+    async def connect(url, **options):
+        raise InvalidStatus(Response(status, "", Headers()))
+
+    monkeypatch.setattr(link_client, "_connect_within_origin", lambda: connect)
+
+    async def scenario():
+        session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok",
+                              device=DEVICE, run_command=lambda *args: {"ok": True, "payload": {}})
+        return await session.run(asyncio.Event())
+
+    assert asyncio.run(scenario()) is outcome
+
+
+def test_another_refused_upgrade_still_fails_the_session(monkeypatch):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from musegadget import link_client
+
+    for status in (404, 500, 501, 505):   # another 5xx is the edge's own trouble: no wake fixes it
+        async def connect(url, status=status, **options):
+            raise InvalidStatus(Response(status, "", Headers()))
+
+        monkeypatch.setattr(link_client, "_connect_within_origin", lambda connect=connect: connect)
+
+        async def scenario():
+            session = LinkSession(noise_host="gw.example", vm_id="vm", vm_auth_token="tok",
+                                  device=DEVICE, run_command=lambda *args: {"ok": True, "payload": {}})
+            return await session.run(asyncio.Event())
+
+        with pytest.raises(InvalidStatus):
+            asyncio.run(scenario())

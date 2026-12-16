@@ -544,9 +544,13 @@ static void muse_battery_note_power_locked(const muse_power_t *p, bool on_batter
         start();
     } else if (!on_battery && s_running) {
         stop();
+    } else if (s_running && s_pct_start < 0 && p->battery_pct >= 0) {
+        start();   /* begun with no percentage: the run, its rate included, counts from its first one */
     }
     if (s_running) {
-        s_pct_now = p->battery_pct;
+        if (p->battery_pct >= 0) {
+            s_pct_now = p->battery_pct;   /* a reading without one keeps the run's last: no -1 counted as used */
+        }
         s_mv_now = p->battery_mv;
         note_rest_heap();
         if (esp_timer_get_time() - s_saved_us >= SAVE_MS * 1000LL) {

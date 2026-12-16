@@ -45,6 +45,7 @@ typedef struct {
     int muse_px;        /* Muse's canvas, whole cells: the largest in 50-55 % of S */
     int muse_y;         /* its centre, from the screen's centre */
     int button_d;       /* Speaker and Call */
+    int call_ring_d;    /* Call's hold ring, around it */
     int button_y;       /* their centres, from the screen's centre (Muse's line) */
     int button_x;       /* ...and from the middle, either side */
     int hold_d;         /* the hold region, a disc over Muse */
@@ -112,6 +113,8 @@ bool muse_home_talk_at(int x, int y);
 
 /* A hold on the screen is past the threshold: the face doesn't slide. */
 bool muse_home_holding(void);
+/* The UI ended every touch that's down with no lift (a card came up, the screen went dark). LVGL task. */
+void muse_home_touch_lost(void);
 
 /* The home shows the time now (synced, set up, the home not hidden by a
  * reply's page): the subtitles' tall band stops below it. LVGL task. */

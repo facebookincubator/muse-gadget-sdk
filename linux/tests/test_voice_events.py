@@ -23,8 +23,9 @@ import pytest
 
 from musegadget import voice_call as voice
 from musegadget.voice_audio import WavAudio
-from musegadget.voice_call import (AudioChunk, PlaybackFlushed, ResponseDone, ResponseStarted,
-                                   TranscriptDelta, TranscriptDone, VoiceCall, Working)
+from musegadget.voice_call import (AudioChunk, InputSuppressed, PlaybackFlushed, ResponseDone,
+                                   ResponseStarted, TranscriptDelta, TranscriptDone, VoiceCall,
+                                   Working)
 from test_streaming import chunk, connected
 from test_streaming import response as reply_to
 from test_voice_audio import open_audio, playback
@@ -301,6 +302,24 @@ def test_empty_transcript_deltas_are_neither_held_nor_delivered():
         TranscriptDelta("r1", "Hi")]
 
 
+def suppressed(item="current"):
+    return {"type": "hatch.voice.input_suppressed", "item_id": item}
+
+
+def test_only_suppression_of_the_current_input_is_reported_once():
+    async def script(vm, media, call, output, events):
+        await chunk(vm, media, b"".join(map(line, [
+            suppressed(), speech("old"), speech(), suppressed("old"),
+            suppressed(None), suppressed(42), suppressed("unknown"),
+            created("before"), suppressed(), suppressed(), speech(), suppressed(),
+            created("after"), speech("next"), suppressed("next"),
+        ])))
+
+    assert run_call(script) == [
+        ResponseStarted("before"), InputSuppressed(), ResponseStarted("after"), InputSuppressed(),
+    ]
+
+
 def test_audio_only_call_builds_no_events(monkeypatch):
     built = []
 
@@ -312,7 +331,7 @@ def test_audio_only_call_builds_no_events(monkeypatch):
         return build
 
     for event_type in (ResponseStarted, ResponseDone, TranscriptDelta, TranscriptDone,
-                       AudioChunk, Working, PlaybackFlushed):
+                       AudioChunk, Working, PlaybackFlushed, InputSuppressed):
         monkeypatch.setattr(voice, event_type.__name__, observe(event_type))
 
     async def scenario():
@@ -322,6 +341,7 @@ def test_audio_only_call_builds_no_events(monkeypatch):
             task = asyncio.create_task(call.run(silent_source(), output))
             media, start = await admit(vm)
             await chunk(vm, media, b"".join(map(line, [
+                speech("first"), suppressed("first"),
                 speech(), created("r1"), said("Hello"), transcript("Hello"),
                 audio("p1", TONE), turn(), done("r1"), settled("turn"),
             ])))

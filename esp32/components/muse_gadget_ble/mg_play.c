@@ -732,7 +732,10 @@ bool mg_play_audible(const mg_play_t *p)
     if (p->state != MG_PLAY_PREBUFFER && p->state != MG_PLAY_PLAYING && p->state != MG_PLAY_DRAINING) {
         return false;
     }
-    if (p->len || p->pending_us) {
+    /* Run dry (starving), the task keeps a remainder of less than one speaker chunk (concealment or silence after
+     * the reply's last samples) until the next reply, unheard, so it doesn't count (a Live call's stream would read
+     * audible for the rest of the call). */
+    if (p->len || (p->pending_us && !p->starving)) {
         return true;
     }
     return !p->flushed && p->st.frames_popped && p->st.clock_us - p->audio_clock_us < MG_PLAY_AUDIBLE_TAIL_US;

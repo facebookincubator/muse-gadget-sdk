@@ -290,6 +290,21 @@ static int value_step(const int *steps, int n, int cur, int direction)
     return steps[0];
 }
 
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* The next brightness step: the device's own floor is the lowest. */
+static int bright_step(int cur, int direction)
+{
+    int steps[COUNT(BRIGHT_STEPS) + 1], n = 0, lo = muse_settings_brightness_min();
+    steps[n++] = lo;
+    for (int i = 0; i < COUNT(BRIGHT_STEPS); i++) {
+        if (BRIGHT_STEPS[i] > lo) {
+            steps[n++] = BRIGHT_STEPS[i];
+        }
+    }
+    return value_step(steps, n, cur, direction);
+}
+#endif
+
 static const char *sleep_name(int secs)
 {
     for (int i = 0; i < COUNT(SLEEP_STEPS); i++) {
@@ -571,7 +586,11 @@ static void activate(int item, int direction)
         muse_settings_set_speaker_on(!muse_settings_speaker_on());
         break;
     case ITEM_BRIGHTNESS:
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+        muse_settings_set_brightness(bright_step(muse_settings_brightness(), direction));
+#else
         muse_settings_set_brightness(value_step(BRIGHT_STEPS, COUNT(BRIGHT_STEPS), muse_settings_brightness(), direction));
+#endif
         break;
     case ITEM_MIC:
         muse_settings_set_mic_gain(value_step(GAIN_STEPS, COUNT(GAIN_STEPS), muse_settings_mic_gain(), direction));

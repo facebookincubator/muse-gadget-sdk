@@ -94,6 +94,8 @@ size_t xStreamBufferSend(StreamBufferHandle_t s, const void *data, size_t len, T
     return n;
 }
 
+static int s_quit_on_receive = -1;   /* the platform quits (quit(0)) as the Nth stream read from now takes its audio */
+static int s_quit_result_early = -1;
 size_t xStreamBufferReceive(StreamBufferHandle_t s, void *data, size_t len, TickType_t)
 {
     size_t n = len < s->data.size() ? len : s->data.size();
@@ -101,6 +103,9 @@ size_t xStreamBufferReceive(StreamBufferHandle_t s, void *data, size_t len, Tick
         memcpy(data, s->data.data(), n);
     }
     s->data.erase(s->data.begin(), s->data.begin() + (long)n);
+    if (n && s_quit_on_receive > 0 && --s_quit_on_receive == 0) {
+        s_quit_result_early = muse_voice_call_quit(0);   /* another task, while the session assembles an append */
+    }
     return n;
 }
 
@@ -137,6 +142,10 @@ int64_t esp_timer_get_time(void)
 
 static bool s_configured = true, s_reachable = true;
 static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
+static bool s_quit_on_connect;     /* another task quits while the session connects... */
+static bool s_quit_on_save;        /* ...or while the platform saves a call's record... */
+static bool s_end_on_save;         /* the voice task hangs up while the platform saves a call's record */
+static int s_quit_result = -1;     /* ...and quit(0) answered this */
 
 bool muse_hatch_ready(void)
 {
@@ -158,6 +167,26 @@ const char *muse_voice_call_device_id(void)
     return "gadget-00a1b2";
 }
 
+/* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
+ * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
+bool muse_voice_call_greeting(void)
+{
+    const char *g = getenv("HARNESS_GREETING");
+    return g && g[0] == '1';
+}
+
+int muse_voice_call_idle_s(void)
+{
+    const char *g = getenv("HARNESS_IDLE_S");
+    return g ? atoi(g) : 0;
+}
+
+int muse_voice_call_max_s(void)
+{
+    const char *g = getenv("HARNESS_MAX_S");
+    return g ? atoi(g) : 0;
+}
+
 /* ---- The session ---- */
 
 struct op_t {
@@ -171,6 +200,7 @@ static int64_t s_next_id = 1;
 static bool s_send_fails, s_open_fails;
 static bool s_connected = true;   /* the session's connection is up */
 static int s_end_after_sends = -1; /* the voice task hangs up after this many more media sends (mid-pump) */
+static int s_quit_after_sends = -1;   /* ...or the platform quits (quit(0)) after this many */
 static int s_wakes;
 static std::vector<int64_t> s_open;   /* streams the session holds open */
 
@@ -217,6 +247,9 @@ bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool en
     if (s_end_after_sends > 0 && --s_end_after_sends == 0) {
         muse_voice_call_end();   /* the voice task, between two sends of one pump */
     }
+    if (s_quit_after_sends > 0 && --s_quit_after_sends == 0) {
+        s_quit_result = muse_voice_call_quit(0);   /* another task, between two sends of one pump */
+    }
     return true;
 }
 
@@ -233,6 +266,10 @@ bool muse_session_call_connect(void)
     if (s_end_on_connect) {
         muse_voice_call_end();
     }
+    if (s_quit_on_connect) {
+        s_quit_on_connect = false;
+        s_quit_result = muse_voice_call_quit(0);
+    }
     if (s_reachable) {
         s_connected = true;
     }
@@ -243,6 +280,83 @@ void muse_session_call_wake(void)
 {
     s_wakes++;
 }
+
+/* The device's registration on the call's connection, for the cases that set s_registers: recorded once per start,
+ * and waited on for s_register_waits more asks. Else there's nothing to register (no platform). */
+static bool s_registers;
+static int s_register_waits;
+static uint32_t s_register_gen;
+
+bool muse_session_call_register(uint32_t gen)
+{
+    if (!s_registers) {
+        return false;
+    }
+    if (gen != s_register_gen) {
+        s_register_gen = gen;
+        s_ops.push_back({ "register", "", std::to_string(gen), 0, false });
+    }
+    if (s_register_waits > 0) {
+        s_register_waits--;
+        return true;
+    }
+    return false;
+}
+
+static TickType_t s_max_delay;   /* the longest single wait asked for */
+static bool s_delay_takes_time;   /* quit_budget: each wait takes what it asked, and 0.9 ms more */
+void vTaskDelay(TickType_t t) { if (t > s_max_delay) s_max_delay = t; if (s_delay_takes_time) s_now += (int64_t)t * 1000 + 900; }
+
+/* The platform's record across a restart: the file $MUSE_VC_SAVED names
+ * (two runs share it), else memory. */
+static std::string s_saved;
+static int s_saves;
+static std::vector<std::string> s_save_log;   /* every save, in order ("" forgets) */
+
+#ifndef MUSE_VC_HOOKS_ELSEWHERE   /* (test_muse_voice_call links the platform's from an archive of their own instead) */
+bool muse_voice_call_save(const char *rec)
+{
+    s_saves++;
+    if (rec && s_quit_on_save) {
+        s_quit_on_save = false;
+        s_quit_result = muse_voice_call_quit(0);
+    }
+    if (rec && s_end_on_save) {
+        s_end_on_save = false;
+        muse_voice_call_end();
+    }
+    s_saved = rec ? rec : "";
+    s_save_log.push_back(s_saved);
+    const char *path = getenv("MUSE_VC_SAVED");
+    if (path) {
+        if (!rec) {
+            remove(path);
+        } else {
+            FILE *f = fopen(path, "w");
+            assert(f && fputs(rec, f) >= 0 && fclose(f) == 0);
+        }
+    }
+    return true;
+}
+
+size_t muse_voice_call_load(char *out, size_t cap)
+{
+    const char *path = getenv("MUSE_VC_SAVED");
+    if (path) {
+        FILE *f = fopen(path, "r");
+        if (!f) {
+            return 0;
+        }
+        size_t n = fread(out, 1, cap, f);
+        fclose(f);
+        const char *extra = getenv("MUSE_VC_LOAD_EXTRA");   /* a hook that reports more than it was given room for */
+        return n + (extra ? (size_t)atoi(extra) : 0);
+    }
+    size_t n = s_saved.size() < cap ? s_saved.size() : cap;
+    memcpy(out, s_saved.data(), n);
+    return n;
+}
+#endif
 }
 
 /* ---- Helpers ---- */
@@ -384,7 +498,7 @@ static muse_voice_call_ev_t next_event(char *text, size_t cap)
 
 static muse_voice_call_ev_t expect_event(muse_voice_call_ev_t want, char *text = nullptr)
 {
-    char buf[96];
+    char buf[96] = "";
     muse_voice_call_ev_t ev = next_event(buf, sizeof(buf));
     if (ev != want) {
         fprintf(stderr, "expected event %d, got %d (%s)\n", want, ev, buf);
@@ -482,7 +596,10 @@ static void reset_world(void)
     s_open.clear();
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
-    s_end_on_connect = false;
+    s_end_on_connect = s_quit_on_connect = s_quit_on_save = s_end_on_save = false;
+    s_quit_after_sends = s_quit_on_receive = -1;
+    s_registers = false;
+    s_register_waits = 0;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -1035,6 +1152,49 @@ static void hang_up_while_connecting(void)
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 
+static void register_gate(void)
+{
+    /* The device registers on the call's connection before the call is placed, and the call waits for the answer. */
+    s_registers = true;
+    s_register_waits = 3;
+    muse_voice_call_start();
+    for (int i = 0; i < 3; i++) {
+        poll();
+        assert(media_id() == 0 && muse_voice_call_busy());   /* waiting: no call yet, and the session stays busy */
+    }
+    poll();
+    int64_t id = media_id();
+    assert(id && s_ops[0].op == "register" && s_ops[1].op == "media");
+    assert(count("register") == 1);
+    head(id, 200, "Fri, 09 Oct 2026 06:35:58 GMT");
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    print_ops("register_gate");
+}
+
+static void register_hang_up(void)
+{
+    /* A hang-up while the registration is answered: the call is never placed. */
+    s_registers = true;
+    s_register_waits = 100;
+    muse_voice_call_start();
+    poll(3);
+    muse_voice_call_end();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(media_id() == 0 && !muse_voice_call_busy());
+    for (const op_t &o : s_ops) {
+        assert(o.op == "register");
+    }
+}
+
 static void long_line(void)
 {
     int64_t id = live_call();
@@ -1131,6 +1291,66 @@ static void hold_race(void)
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* When the call must end (HARNESS_END_S, in seconds), with the limits the firmware's hooks gave it. */
+static int64_t harness_end_us(void)
+{
+    const char *e = getenv("HARNESS_END_S");
+    int64_t end = e ? atoll(e) * 1000000LL : 0;
+    assert(end > 0);
+    return end;
+}
+
+/* The clock's step between polls: HARNESS_STEP_MS, else a 40 ms frame (long limits take bigger steps). */
+static int64_t harness_step_us(void)
+{
+    const char *e = getenv("HARNESS_STEP_MS");
+    return (e ? atoll(e) : 40) * 1000LL;
+}
+
+/* HARNESS_MAX_S: the firmware's length limit for this call. The caller talks on, and the call ends on its time limit
+ * at HARNESS_END_S. */
+static void hook_max(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"item_id\":\"i\"}");
+    while (!count("end_call")) {
+        mic(640);
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL TIME LIMIT"));
+}
+
+/* HARNESS_IDLE_S: the firmware's quiet limit for this call. Keepalive silence keeps it up until HARNESS_END_S, when it
+ * ends all quiet. */
+static void hook_idle(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    while (!count("end_call")) {
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
 }
 
 static void long_speech(void)
@@ -2489,6 +2709,375 @@ static void ptt_bad_turn_identity(void)
     }
 }
 
+/* A hands-free call's barge-in from the device (a wake word over Muse's reply): response.cancel for the open
+ * response, what's queued flushed, its late audio dropped even after the ack, the next response plays. */
+/* response.cancel sends for `response` on media stream `id` since op `from`. */
+static int cancels_since(size_t from, int64_t id, const char *response)
+{
+    std::string want = std::string("{\"type\":\"response.cancel\",\"response_id\":\"") + response + "\"}\n";
+    int n = 0;
+    for (size_t k = from; k < s_ops.size(); k++) {
+        n += s_ops[k].op == "send" && s_ops[k].id == id && s_ops[k].body == want;
+    }
+    return n;
+}
+
+/* A hands-free barge-in from the device works as Muse's own: the open response is cancelled, what's queued goes,
+ * and the reply's late audio never plays, even after the next response starts. Untagged audio, which can't be told
+ * from the cancelled reply's, plays again once a new response starts or the caller's speech ends. */
+static void device_barge_in(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    for (int i = 0; i < 20; i++) {
+        line(id, cavd_id(9000, "pa"));
+    }
+    size_t before = s_ops.size();
+    muse_voice_call_barge_in();
+    poll();
+    assert(cancels_since(before, id, "resp_a") == 1);
+    line(id, cavd_id(9000, "pa"));   /* before the reader's ack */
+    bool flushed = false;
+    std::vector<int16_t> got;
+    read_all(&got, &flushed);
+    assert(flushed && got.empty());
+    line(id, ev_created("resp_b"));
+    line(id, cavd_id(9000, "pa"));   /* resp_a's, after resp_b started */
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0 && !flushed);
+    line(id, cavd_id(9000, "pb"));
+    assert(read_all(&got, &flushed) == 640 && !flushed);
+    muse_voice_call_barge_in();
+    poll();
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, cavd(9000));   /* untagged, before a new response or the end of the caller's speech */
+    assert(read_all(&got, &flushed) == 0);
+    line(id, ev_speech("i9"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i9\"}");
+    line(id, cavd(9000));   /* the next reply, with no response.created */
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* A call, start to confirmed end, whichever save and load hooks the image links (test_muse_voice_call's linkage
+ * test reads which ran). */
+static void saved_hooks_link(void)
+{
+    int64_t id = live_call();
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in, a server hold and its release (Muse switching the input) don't end the caller's speech: no
+ * reply audio comes through until a new response starts. */
+static void device_barge_in_hold(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, ev_speech("i2"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, cavd(9000));   /* untagged: the cancelled reply's, as far as anyone can tell */
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, ev_created("resp_b"));
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* The platform quits while the session assembles an append (between taking the mic and sending it): that append never
+ * goes. */
+static void quit_mid_append(void)
+{
+    int64_t id = live_call();
+    mic(16000, 12000);
+    s_quit_on_receive = 2;   /* the second 20 ms piece: the one that completes the first 40 ms append */
+    s_now += 2000000;
+    assert(muse_voice_call_poll());
+    s_quit_on_receive = -1;
+    assert(s_quit_result_early == 0 && append_peaks(id).empty());
+    poll();
+    assert(end_calls_for(call_id_of(id)).size() == 1 && append_peaks(id).empty());
+    answer_end(end_calls_for(call_id_of(id)).at(0).id);
+    poll();
+    assert(muse_voice_call_quit(0));
+}
+
+/* After a device barge-in, a server hold stops tracking the caller's speech, but that speech's own stop after the hold
+ * still ends it: the next reply's untagged audio plays. */
+static void device_barge_in_hold_then_stop(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, ev_speech("i2"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i1\"}");   /* an older item */
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));   /* the next reply, with no response.created */
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in and a server hold, the caller starts new speech: a late stop for the older item ends nothing
+ * (no reply audio yet); the new speech's own stop does. */
+static void device_barge_in_hold_stale_stop(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, ev_speech("iA"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, ev_speech("iB"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"iA\"}");   /* late */
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"iB\"}");
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* The same with unnamed speech (no item id): its stop after the hold still lifts the fence. */
+static void device_barge_in_hold_unnamed(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"audio_start_ms\":0}");
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\"}");
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* The platform quits between two sends of one pump: nothing more of the call's mic goes, the rest of that pump's
+ * audio included, and none supplied after quit is taken; the end-call goes on the next poll. */
+static void quit_mid_pump(void)
+{
+    int64_t id = live_call();
+    mic(16000, 12000);
+    s_quit_after_sends = 1;
+    s_now += 2000000;
+    assert(muse_voice_call_poll());
+    s_quit_after_sends = -1;
+    assert(append_peaks(id).size() == 1 && s_quit_result == 0);
+    std::vector<int16_t> fresh(320, 24680);
+    for (int i = 0; i < 4; i++) {
+        assert(!muse_voice_call_audio(fresh.data(), fresh.size()));
+    }
+    poll();
+    assert(end_calls_for(call_id_of(id)).size() == 1 && append_peaks(id).size() == 1);
+    for (int p : append_peaks(id)) {
+        assert(p <= 12100);   /* none of the fresh 24680 */
+    }
+    answer_end(end_calls_for(call_id_of(id)).at(0).id);
+    poll();
+    assert(muse_voice_call_quit(0));
+}
+
+/* A device barge-in on a reply that hasn't spoken yet: none of it (its first tagged audio, its words) plays or shows
+ * after the flush; the next response plays. */
+static void device_barge_in_before_audio(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    line(id, cavd_id(9000, "pa"));   /* the cancelled reply's first audio, before the reader's ack */
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, "{\"type\":\"response.output_audio_transcript.delta\",\"event_id\":\"e\",\"delta\":\"cut off\"}");
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0);
+    poll();
+    char text[96];
+    for (muse_voice_call_ev_t ev; (ev = next_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE;) {
+        assert(ev != MUSE_VOICE_CALL_EV_REPLY);
+    }
+    line(id, ev_created("resp_b"));
+    line(id, cavd_id(9000, "pa"));   /* first heard during the fence: still the cancelled reply's */
+    assert(read_all(&got, &flushed) == 0);
+    line(id, cavd_id(9000, "pb"));
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in only the end of the caller's own speech lifts the fence: a stop for an older item doesn't. */
+static void device_barge_in_stale_stop(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    line(id, ev_speech("i2"));   /* the caller talks */
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i1\"}");   /* an older item's, late */
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* A device barge-in whose cancel can't be sent still flushes what's queued before the connection goes. */
+static void device_barge_in_send_fails(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    for (int i = 0; i < 20; i++) {
+        line(id, cavd_id(9000, "pa"));
+    }
+    s_send_fails = true;
+    muse_voice_call_barge_in();
+    s_now += 2000;
+    assert(!muse_voice_call_poll());   /* the send failed: the session drops the connection */
+    bool flushed = false;
+    std::vector<int16_t> got;
+    read_all(&got, &flushed);
+    assert(flushed && got.empty());
+    s_send_fails = false;
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in the next reply resamples as on a fresh call, bit for bit; the older stream's untagged
+ * audio from the reply barged in on never plays, even once the flush is done. */
+static void device_barge_in_resync(void)
+{
+    std::vector<std::string> next;
+    for (size_t i = 0; i < 6; i++) {
+        next.push_back(delta(tone24(960, 330, 7000, i * 960)));
+    }
+    int64_t id = live_call();
+    for (const std::string &ev : next) {
+        line(id, ev);
+    }
+    std::vector<int16_t> ref;
+    read_all(&ref);
+    assert(ref.size() == 6 * 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+
+    id = live_call();
+    for (size_t i = 0; i < 5; i++) {
+        line(id, delta(tone24(960, 440, 9000, i * 960)));
+    }
+    line(id, delta(tone24(961, 440, 9000, 5 * 960 + 37)));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, delta(tone24(960, 440, 9000, 6 * 960)));   /* the reply barged in on, late */
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0 && !flushed);
+    line(id, ev_created("resp_next"));
+    for (const std::string &ev : next) {
+        line(id, ev);
+    }
+    read_all(&got, &flushed);
+    assert(!flushed && got == ref);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* An earlier response finishing late doesn't hide the open one: a device barge-in still cancels the newer. */
+static void device_barge_in_late_done(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    line(id, ev_created("resp_b"));
+    line(id, ev_done("resp_a"));
+    size_t before = s_ops.size();
+    muse_voice_call_barge_in();
+    poll();
+    assert(cancels_since(before, id, "resp_b") == 1 && cancels_since(before, id, "resp_a") == 0);
+    line(id, ev_done("resp_b"));
+    before = s_ops.size();
+    muse_voice_call_barge_in();   /* nothing open: a flush, no cancel */
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed && cancels_since(before, id, "resp_b") == 0);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* Several provider responses in one confirmed turn (a tool continuation
  * with no alias turn): the newest takes over at once, the older one's
  * queued and trailing audio is dropped, so they never interleave. A press
@@ -3134,6 +3723,434 @@ static void hands_free_playout(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* ---- Across a restart, and the way out ---- */
+
+static bool saved_names(const std::string &call_id)
+{
+    return s_saved.find("\"call_id\":\"" + call_id + "\"") != std::string::npos;
+}
+
+static void saved_lifecycle(void)
+{
+    /* Kept from before the request until the end-call is confirmed. */
+    assert(s_saved.empty());
+    muse_voice_call_start();
+    poll();
+    int64_t id = media_id();
+    std::string call_id = call_id_of(id);
+    assert(saved_names(call_id) && s_saved.find("thread_id") == std::string::npos);
+    head(id, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id.c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    assert(saved_names(call_id) && s_saved.find("\"thread_id\":\"00000000-0000-4000-8000-000000000002\"") != std::string::npos);
+    muse_voice_call_end();
+    poll();
+    assert(saved_names(call_id));   /* sent, not answered yet */
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    /* Lost: kept with the pending cleanup, forgotten once that's confirmed. */
+    id = live_call();
+    call_id = call_id_of(id);
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(saved_names(call_id));
+    s_connected = true;
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id);
+    poll();
+    assert(s_saved.empty());
+    /* Refused (4xx): final, forgotten. */
+    id = live_call();
+    call_id = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_call_id(), 404);
+    assert(s_saved.empty());
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    /* Never admitted (the media request couldn't open): nothing kept. */
+    s_connected = true;
+    s_open_fails = true;
+    muse_voice_call_start();
+    s_now += 2000;
+    assert(!muse_voice_call_poll());
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_saved.empty());
+    s_open_fails = false;
+}
+
+static void quit_open_call(void)
+{
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    auto ends = end_calls_for(call_id);
+    assert(ends.size() == 1 && ends[0].end && !muse_voice_call_quit(0));
+    answer_end(ends[0].id);
+    poll();
+    assert(muse_voice_call_quit(0) && s_saved.empty());
+    /* No new call on the way out. */
+    muse_voice_call_start();
+    poll(5);
+    assert(count("media") == 1 && muse_voice_call_quit(0));
+    print_ops("quit_open_call");
+}
+
+static void quit_unanswered(void)
+{
+    /* No answer before the process goes: the record stays for the next start. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    muse_voice_call_quit(0);
+    poll(10);
+    assert(end_calls_for(call_id).size() == 1 && !muse_voice_call_quit(0) && saved_names(call_id));
+}
+
+static void quit_idle(void)
+{
+    /* Nothing open: at once, and a start after it ends without going. */
+    assert(muse_voice_call_quit(0));
+    muse_voice_call_start();
+    poll(5);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 0 && count("end_call") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_pending_start(void)
+{
+    /* A start not taken yet: quit doesn't call that idle, and the start ends without going. */
+    muse_voice_call_start();
+    assert(!muse_voice_call_quit(0));
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_while_connecting(void)
+{
+    /* Quit while a start's connection is made or checked: not idle, and the call is never placed. */
+    s_quit_on_connect = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_quit_result == 0 && count("media") == 0 && muse_voice_call_quit(0));
+}
+
+static void quit_while_saving(void)
+{
+    /* Quit while the platform saves the record before the request: the call is never placed, and nothing is kept. */
+    s_quit_on_save = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(s_quit_result == 0 && count("media") == 0 && s_saved.empty() && muse_voice_call_quit(0));
+}
+
+static void saved_earlier_outlives_a_later_start(void)
+{
+    /* A call whose end Muse didn't confirm keeps the platform's record until a later call is up (its admission
+     * replaced the earlier one at Muse): a restart before that still ends it. */
+    int64_t id = live_call();
+    std::string earlier = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(earlier).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(saved_names(earlier));
+    muse_voice_call_start();
+    poll();
+    if (end_calls_for(earlier).size() > 1) {   /* the earlier call's one try before the start */
+        answer_end(end_calls_for(earlier).back().id, 503);
+        poll();
+    }
+    int64_t later = media_id();
+    assert(count("media") == 2 && later != id && saved_names(earlier));   /* asked for, not up yet */
+    head(later, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(later).c_str());
+    line(later, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    assert(saved_names(call_id_of(later)));
+}
+
+/* A later call coming up replaces an earlier, unconfirmed call's record in one write: at no point is neither kept, so a
+ * restart between the two still ends one of them. */
+static void saved_replaced_in_one_write(void)
+{
+    int64_t id = live_call();
+    std::string earlier = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(earlier).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(saved_names(earlier));
+    muse_voice_call_start();
+    poll();
+    if (end_calls_for(earlier).size() > 1) {
+        answer_end(end_calls_for(earlier).back().id, 503);
+        poll();
+    }
+    int64_t later = media_id();
+    head(later, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(later).c_str());
+    s_save_log.clear();
+    line(later, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    assert(!s_save_log.empty() && saved_names(call_id_of(later)));
+    for (const std::string &rec : s_save_log) {
+        assert(!rec.empty());   /* never forgotten on the way from one to the other */
+    }
+}
+
+static void saved_earlier_kept_when_later_drops(void)
+{
+    /* The connection goes while a later call is asked for but not up: the earlier, unconfirmed call keeps the
+     * platform's record (the later one has none), so a restart still ends it. */
+    int64_t id = live_call();
+    std::string earlier = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(earlier).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    muse_voice_call_start();
+    poll();
+    if (end_calls_for(earlier).size() > 1) {
+        answer_end(end_calls_for(earlier).back().id, 503);
+        poll();
+    }
+    assert(count("media") == 2);
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(saved_names(earlier));
+}
+
+static void quit_after_cleanup_gives_up(void)
+{
+    /* Quit while an unconfirmed call's end-call is retried: once its tries run out it's dropped unconfirmed, so quit
+     * says false. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(!muse_voice_call_quit(0));
+    s_connected = true;
+    for (int i = 0; i < 60 && !s_saved.empty(); i++) {
+        poll(1, 6 * 1000000LL);
+        for (const op_t &e : end_calls_for(call_id)) {
+            if (is_open(e.id)) answer_end(e.id, 503);
+        }
+    }
+    poll(3, 1000000);
+    assert(s_saved.empty() && end_calls_for(call_id).size() == 4 && !muse_voice_call_quit(0));   /* its own, 3 tries */
+}
+
+static void quit_budget(void)
+{
+    /* Quit never waits past its budget: quit(1) asks for 1 ms at most, and quit(20), whose waits each run 0.9 ms
+     * long, asks only for what's left after each. */
+    live_call();
+    s_max_delay = 0;
+    assert(!muse_voice_call_quit(1));
+    assert(s_max_delay <= 1);
+    s_delay_takes_time = true;
+    int64_t t0 = s_now;
+    assert(!muse_voice_call_quit(20));
+    s_delay_takes_time = false;
+    assert(s_now - t0 <= 20 * 1000 + 900);
+}
+
+static void quit_while_a_start_waits(void)
+{
+    /* Quit while a call ends and a new start waits for it: the start ends at once, and the ending call's own end is
+     * never told as the new start's. */
+    int64_t id = live_call();
+    muse_voice_call_end();
+    poll();
+    muse_voice_call_start();
+    poll();
+    assert(!muse_voice_call_quit(0));
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    serve_ending(id);
+    poll();
+    char text[96];
+    assert(next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE);
+}
+
+static void device_barge_in_turn_then_stop(void)
+{
+    /* After a device barge-in the caller's turn (turn_started for its item) ends its speech before the stop: the
+     * fence lifts there, and the next reply plays with no response.created. */
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    line(id, ev_speech("i2"));
+    read_all(nullptr, &flushed);
+    line(id, ev_turn("s2", "i2"));
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+static void quit_refused(void)
+{
+    /* Muse refuses the end-call (403): not sent again, and not confirmed either, so quit says false. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 403);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(!muse_voice_call_quit(0) && end_calls_for(call_id).size() == 1);
+}
+
+static void hang_up_while_saving(void)
+{
+    /* A hang-up while the platform saves the record before the request: the call is never placed, nothing kept. */
+    s_end_on_save = true;
+    muse_voice_call_start();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 0 && s_saved.empty() && !muse_voice_call_busy());
+}
+
+static void quit_after_restore(void)
+{
+    /* A call kept from before a restart is something left to end: quit says so before the first poll, and ends it. */
+    assert(!muse_voice_call_quit(0));
+    poll(1, 1000000);
+    assert(count("end_call") == 1 && !muse_voice_call_quit(0));
+    answer_end(end_call_id());
+    poll();
+    assert(muse_voice_call_quit(0) && s_saved.empty());
+}
+
+static void quit_unconfirmed(void)
+{
+    /* Muse doesn't confirm the end-call: false, the call kept for the next start. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(!muse_voice_call_quit(0) && saved_names(call_id));
+}
+
+static void saved_crash(void)
+{
+    /* The process dies mid-call: no end-call; the record is left. */
+    int64_t id = live_call();
+    printf("{\"call_id\":\"%s\"}\n", call_id_of(id).c_str());
+    assert(count("end_call") == 0 && !s_saved.empty());
+    /* Saved once the call is up, its start by the server's Date (this clock was never set): October 2026. */
+    size_t at = s_saved.find("\"started_ms\":");
+    assert(at != std::string::npos && atoll(s_saved.c_str() + at + 13) >= 1790000000000LL);
+}
+
+static void saved_restart(void)
+{
+    /* The next start ends the kept call once the session is up, before a new call. */
+    s_connected = false;
+    poll(3, 1000000);
+    assert(count("end_call") == 0);
+    s_connected = true;
+    poll(1, 1000000);   /* looked again within a second */
+    assert(count("end_call") == 1);
+    muse_voice_call_start();   /* waits for that try */
+    poll();
+    assert(count("media") == 0);
+    answer_end(end_call_id());
+    poll();
+    int64_t id = media_id();
+    assert(count("media") == 1 && saved_names(call_id_of(id)));
+    head(id, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    print_ops("saved_restart");
+}
+
+static void saved_restart_bounded(void)
+{
+    /* Unconfirmed every time: three tries, then it's forgotten. */
+    poll();
+    for (int i = 0; i < 3; i++) {
+        assert(count("end_call") == i + 1);
+        answer_end(end_call_id(), 503);
+        poll(1, 6 * 1000000LL);
+    }
+    poll(30, 1000000);
+    assert(count("end_call") == 3 && s_saves == 1 && s_saved.empty());
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
+static void saved_nothing(void)
+{
+    poll(30, 1000000);
+    assert(count("end_call") == 0 && s_saves == 0);
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
+static void saved_overlong(void)
+{
+    /* The load hook reported more than it had room for: no end-call from it, and the record is forgotten. */
+    poll(30, 1000000);
+    assert(count("end_call") == 0);
+    muse_session_call_wake();   /* (no call: the harness expects the session woken) */
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -3156,7 +4173,20 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, saved_lifecycle, quit_open_call,
+                                    quit_unanswered, quit_idle, saved_crash, saved_restart, saved_restart_bounded,
+                                    saved_nothing, device_barge_in,
+                                    device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
+                                    quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
+                                    quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
+                                    saved_earlier_outlives_a_later_start,
+                                    device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
+                                    saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
+                                    quit_while_a_start_waits, device_barge_in_turn_then_stop,
+                                    register_gate, register_hang_up, hook_max, hook_idle,
+                                    saved_replaced_in_one_write, device_barge_in_hold, quit_mid_pump,
+                                    saved_hooks_link, quit_mid_append, device_barge_in_hold_then_stop,
+                                    device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

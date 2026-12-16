@@ -203,6 +203,11 @@ class Working:
 
 
 @dataclass(frozen=True)
+class InputSuppressed:
+    """The server suppressed the current caller input."""
+
+
+@dataclass(frozen=True)
 class PlaybackFlushed:
     """Delivered audio that was still queued or playing was discarded.
     ``response_ids`` names the responses it belonged to, in playback order."""
@@ -211,7 +216,7 @@ class PlaybackFlushed:
 
 
 VoiceEvent = Union[ResponseStarted, TranscriptDelta, TranscriptDone, ResponseDone,
-                   AudioChunk, Working, PlaybackFlushed]
+                   AudioChunk, Working, InputSuppressed, PlaybackFlushed]
 
 
 @dataclass(frozen=True)
@@ -582,6 +587,7 @@ class VoiceCall:
                 if self._on_event is not None and isinstance(event.get("transcript"), str):
                     self._words(TranscriptDone(self._response_id, event["transcript"]))
             was_holding = self._reply_gate.holding
+            previous_item = self._reply_gate.item
             self._reply_gate.event(event)
             self._apply_reply_flush()
             if was_holding and not self._reply_gate.holding:
@@ -594,6 +600,10 @@ class VoiceCall:
                         else:
                             self._emit(held.event)
                 self._clear_waiting()
+            # The gate clears the current item only on a matching suppression.
+            if (kind == "hatch.voice.input_suppressed" and self._on_event is not None
+                    and previous_item is not None and self._reply_gate.item is None):
+                self._emit(InputSuppressed())
             pcm = audio_from_event(event)
             if pcm:
                 # Validated zero keepalives may arrive before readiness. Drop

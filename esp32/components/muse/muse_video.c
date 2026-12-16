@@ -118,8 +118,9 @@ static const char *TAG = "muse_video";
  * too (h264bsdSetMaxReferences). */
 #define VIDEO_MAX_REFS 4
 /* PSRAM kept free past what a stream's decoders take (muse_video_admit.h):
- * the reserve the avatar paths keep, halved. A stream that can't fit ends
- * with a reason instead of failing mid-allocation. */
+ * the floor the avatar clip path keeps, and half the still avatar paths'
+ * 1 MiB reserve. A stream that can't fit ends with a reason instead of
+ * failing mid-allocation. */
 #define VIDEO_RESERVE (512 * 1024)
 #define BIG_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 /* 3 KB overflowed on the Waveshare 1.75C's BLE video build (s3-video) when

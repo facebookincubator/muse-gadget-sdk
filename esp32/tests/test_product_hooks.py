@@ -240,7 +240,8 @@ endif()
         source = (ROOT / "main/noise_control.cpp").read_text()
         functions = "\n".join(function_source(source, signature) for signature in (
             "static void add_command(", "static void add_register_metadata_string(",
-            "static char *build_register_json(", "static void queue_result(",
+            "static void add_register_boot(", "static char *build_register_json(",
+            "static void queue_result(",
         ))
         invoke = function_source(source, "static void handle_invoke_request(")
         def include_block(macro):
