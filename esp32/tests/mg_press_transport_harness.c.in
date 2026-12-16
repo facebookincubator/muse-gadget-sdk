@@ -540,6 +540,72 @@ static void four_levels(void)
     puts("PASS four levels: four stop_mics waiting at once each keep their capture level");
 }
 
+static void held_take_after_match(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full) when the client proves itself again, so A is held with a
+     * staleness bound. The client drops Data and a held live turn B begins; the new proof matches while B is held, so
+     * A may go; B is then taken. No bound is left: once Data is back and A drains, capture C runs past A's old bound. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p) && mg_proto_output_waiting(&p));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_held_turn_begin(&p, 0));
+    p.proof.state = MG_PROOF_MATCHED;   /* the new proof matches while B is held */
+    p.ptt_enabled = true;
+    mg_proto_capture_pump(&p);
+    mg_proto_held_turn_take(&p, NULL, 0);   /* B goes (a mute) */
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUAS"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(p.live && !strcmp(heard_from(0), "DLUASDL"));
+    stop(&p);
+    puts("PASS held turn taken after a match: no bound is left once the earlier output may go");
+}
+
+static void held_take_challenge_during(void)
+{
+    static mg_proto_t p;
+    /* Proven capture A's audio and stop_mic wait (Data full); the client drops Data and a held live turn B begins;
+     * then the client proves itself again, so A is held for the proof. B is taken: A keeps the staleness bound the
+     * challenge gave it, and once that passes A is discarded, its stop_mic owed. */
+    init(&p);
+    g_p = &p;
+    p.ops.proof_key = proof_key;
+    p.ops.proof_clear = proof_clear;
+    p.ops.random = proof_random;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120) && mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    assert(mg_proto_held_turn_begin(&p, 0));
+    uint8_t challenge[2 + MG_TOKEN_PROOF_NONCE_LEN] = { mg_command_token_proof, mg_token_proof_challenge };
+    mg_proto_write(&p, MG_CH_CONTROL, challenge, sizeof(challenge));
+    assert(!mg_proto_proof_matched(&p));
+    mg_proto_held_turn_take(&p, NULL, 0);
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    block_data = false;
+    clock_now += MG_OUTPUT_STALE_MS;
+    mg_proto_capture_pump(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !data && !mg_proto_capture_pending(&p));
+    stop(&p);
+    puts("PASS held turn taken, challenge during it: the earlier output keeps the bound the challenge gave it");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -690,6 +756,8 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "held_take_challenge_during", held_take_challenge_during },
+        { "held_take_after_match", held_take_after_match },
         { "held_take_no_foreign_deadline", held_take_no_foreign_deadline },
         { "four_levels", four_levels },
         { "held_take_keeps_stale", held_take_keeps_stale },

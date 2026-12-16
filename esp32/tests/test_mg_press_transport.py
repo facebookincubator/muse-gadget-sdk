@@ -124,6 +124,14 @@ class PressTransport(unittest.TestCase):
     def test_four_waiting_ends_keep_their_capture_levels(self) -> None:
         self.run_case("four_levels", "four levels: four stop_mics waiting at once each keep their capture level")
 
+    def test_a_held_turn_taken_after_a_match_leaves_no_bound(self) -> None:
+        self.run_case("held_take_after_match", "held turn taken after a match: no bound is left once the earlier output "
+                      "may go")
+
+    def test_a_held_turn_taken_after_a_challenge_leaves_the_earlier_bound(self) -> None:
+        self.run_case("held_take_challenge_during", "held turn taken, challenge during it: the earlier output keeps the "
+                      "bound the challenge gave it")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
