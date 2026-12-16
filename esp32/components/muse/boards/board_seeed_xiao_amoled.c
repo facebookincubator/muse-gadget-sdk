@@ -91,6 +91,7 @@
 #include "muse_lcd_bands.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded */
 #include "muse_mem.h"
+#include "muse_press_order.h"
 #include "muse_state.h"
 
 static const char *TAG = "board";
@@ -208,6 +209,9 @@ static uint8_t s_lcd_level = LCD_LEVEL_BOOT;
 static bool s_lcd_asleep;
 static uint16_t s_keys;            /* debounced EXP_KEY_* down */
 static uint8_t s_key_stable;       /* samples the keys have read changed */
+/* The showing read before each key's last sample that read it up with its
+ * debounced state up (muse_press_order.h). */
+static uint32_t s_enter_up_seq, s_back_up_seq;
 static TaskHandle_t s_waiter;      /* the input task, woken out of wait_buttons() */
 
 static esp_err_t exp_write(uint8_t reg, uint16_t v)
@@ -778,31 +782,45 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 }
 
 /* ENTER talks and BACK is aux, both read through the expander and debounced
- * like muse_gpio_button_poll(). */
+ * like muse_gpio_button_poll(): each press counts from its own key's last
+ * sample that read it up with its debounced state up, the showing read before
+ * the sample. A failed read keeps that evidence. */
 static unsigned poll_buttons(void)
 {
+    uint32_t seq = muse_link_prompt_seq();
     uint16_t in;
     if (exp_read(&in) != ESP_OK) {
         return 0;
     }
     uint16_t raw = ~in & EXP_KEYS;
+    unsigned ev = 0;
     if (raw == s_keys) {
         s_key_stable = 0;
-        return 0;
+    } else if (++s_key_stable >= DEBOUNCE_SAMPLES || (raw && muse_state_asleep())) {
+        /* Asleep, a press is what woke the input task: it counts on its first sample. */
+        s_key_stable = 0;
+        uint16_t changed = raw ^ s_keys;
+        s_keys = raw;
+        if (changed & EXP_KEY_ENTER) {
+            bool down = raw & EXP_KEY_ENTER;
+            if (down) {
+                muse_input_press_seen_up(s_enter_up_seq);
+            }
+            ev |= muse_input_press_seen_for(down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE);
+        }
+        if (changed & EXP_KEY_BACK) {
+            bool down = raw & EXP_KEY_BACK;
+            if (down) {
+                muse_input_press_seen_up(s_back_up_seq);
+            }
+            ev |= muse_input_press_seen_for(down ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE);
+        }
     }
-    /* Asleep, a press is what woke the input task: it counts on its first sample. */
-    if (++s_key_stable < DEBOUNCE_SAMPLES && !(raw && muse_state_asleep())) {
-        return 0;
+    if (!(s_keys & EXP_KEY_ENTER) && !(raw & EXP_KEY_ENTER)) {
+        s_enter_up_seq = seq;
     }
-    s_key_stable = 0;
-    uint16_t changed = raw ^ s_keys;
-    s_keys = raw;
-    unsigned ev = 0;
-    if (changed & EXP_KEY_ENTER) {
-        ev |= raw & EXP_KEY_ENTER ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
-    }
-    if (changed & EXP_KEY_BACK) {
-        ev |= raw & EXP_KEY_BACK ? MUSE_BTN_AUX_PRESS : MUSE_BTN_AUX_RELEASE;
+    if (!(s_keys & EXP_KEY_BACK) && !(raw & EXP_KEY_BACK)) {
+        s_back_up_seq = seq;
     }
     return ev;
 }

@@ -2842,6 +2842,47 @@ static void settling_key(void) {
     per_pin = false;
 }
 
+/* The Seeed XIAO AMOLED's ENTER and BACK, read through its expander and debounced together: each press counts from its
+ * own key's last sample read up with its debounced state up. ENTER pressed just before the prompt (down at the
+ * arming's read, its edge three polls later) confirms nothing and never talks; let go and pressed again, it confirms. */
+static void xa_reset(void) {
+    reset();
+    board.poll_buttons = xa_poll;
+    xa_in = 0xffff; xa_fail = false; xa_keys = 0; xa_key_stable = 0; xa_enter_up_seq = xa_back_up_seq = 0;
+    for (int i = 0; i < 5; i++) ab_poll_once();
+}
+static void xiao_keys(void) {
+    xa_reset();
+    xa_in &= ~EXP_KEY_ENTER;                      /* ENTER pressed just before the prompt */
+    prompt(1000);                                 /* the arming's read: ENTER down, not debounced yet */
+    for (int i = 0; i < 3; i++) ab_poll_once();   /* its edge lands after the arming */
+    assert(!confirms && pending && !downs);
+    xa_in |= EXP_KEY_ENTER;                       /* let go */
+    for (int i = 0; i < 4; i++) ab_poll_once();
+    assert(!confirms && pending && !downs);
+    xa_in &= ~EXP_KEY_ENTER;                      /* pressed again, after the prompt */
+    for (int i = 0; i < 3; i++) ab_poll_once();
+    assert(confirms == 1 && !pending && !downs);
+}
+/* A failed expander read keeps each key's evidence: BACK last read up before the prompt, the arming's read and the
+ * next fail, and BACK is pressed meanwhile: its press counts from before the prompt and confirms nothing; let go and
+ * pressed again once reads work, it confirms. */
+static void xiao_key_failed_read(void) {
+    xa_reset();
+    xa_fail = true;
+    prompt(1000);                                 /* the arming's read fails */
+    xa_in &= ~EXP_KEY_BACK;                       /* BACK pressed */
+    ab_poll_once();                               /* fails too */
+    xa_fail = false;
+    for (int i = 0; i < 3; i++) ab_poll_once();   /* BACK's edge */
+    assert(!confirms && pending);
+    xa_in |= EXP_KEY_BACK;
+    for (int i = 0; i < 4; i++) ab_poll_once();
+    xa_in &= ~EXP_KEY_BACK;
+    for (int i = 0; i < 3; i++) ab_poll_once();
+    assert(confirms == 1 && !pending);
+}
+
 #if CONFIG_MUSE_BOARD_ESP_VOCAT_1_2
 /* The ESP-VoCat's CST816S touch, read after its interrupt (board_echoear.c through muse_touch.c's read). Lifted at
  * start (display_start's read) with no interrupt since, the prompt's arming read needs no bus read and the first tap
@@ -3029,6 +3070,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "talk_handoff")) talk_handoff();
     else if (!strcmp(argv[1], "cp_go_space")) cp_go_and_space_one_poll();
     else if (!strcmp(argv[1], "settling_key")) settling_key();
+    else if (!strcmp(argv[1], "xiao_keys")) xiao_keys();
+    else if (!strcmp(argv[1], "xiao_key_failed_read")) xiao_key_failed_read();
     else if (!strcmp(argv[1], "tap_confirm_boards")) tap_confirm_boards();
     else if (!strcmp(argv[1], "jc_touch")) jc_touch();
     else if (!strcmp(argv[1], "jc_reports")) jc_reports();
@@ -3399,6 +3442,24 @@ S216_FAKES = r'''
 /* The S3 2.16: KEY3 and BOOT on GPIO, PWR on the AXP2101's latch (muse_pmu.c's read above); both KEY3 and PWR talk. */
 static muse_gpio_button_t s216_key, s216_boot;
 static int muse_pmu_set_key_shutdown(bool on) { (void)on; return ESP_OK; }
+'''
+
+XIAO_KEY_FAKES = r'''
+/* The Seeed XIAO AMOLED: ENTER (talk) and BACK (aux) on its PCA9535 expander, active low, read in one transfer and
+ * debounced together (board_seeed_xiao_amoled.c's poll_buttons, below). */
+#ifndef BIT
+#define BIT(n) (1u << (n))
+#endif
+static uint16_t xa_in = 0xffff;   /* the expander's inputs: a key down reads 0 */
+static bool xa_fail;              /* its read fails */
+static uint16_t xa_keys;
+static uint8_t xa_key_stable;
+static uint32_t xa_enter_up_seq, xa_back_up_seq;
+static int xa_exp_read(uint16_t *v) {
+    if (xa_fail) return -1;
+    *v = xa_in;
+    return ESP_OK;
+}
 '''
 
 AI_PASSPORT_FAKES = r'''
@@ -4367,6 +4428,15 @@ class PairingFreshPress(unittest.TestCase):
         s216_names = {"s_key": "s216_key", "s_boot": "s216_boot", "poll_buttons": "s216_poll"}
         code += S216_FAKES + re.sub(r"\b(s_key|s_boot|poll_buttons)\b", lambda m: s216_names[m[1]],
                                     block(s216, "static unsigned poll_buttons(void)", "\nstatic void wait_buttons("))
+        xiao = (MUSE / "boards/board_seeed_xiao_amoled.c").read_text()
+        xiao_names = {"s_keys": "xa_keys", "s_key_stable": "xa_key_stable", "s_enter_up_seq": "xa_enter_up_seq",
+                      "s_back_up_seq": "xa_back_up_seq", "exp_read": "xa_exp_read", "poll_buttons": "xa_poll",
+                      "DEBOUNCE_SAMPLES": "XA_DEBOUNCE_SAMPLES"}
+        code += XIAO_KEY_FAKES + "\n".join(
+            re.findall(r"^#define (?:EXP_KEY_ENTER|EXP_KEY_BACK|EXP_KEYS|DEBOUNCE_SAMPLES)\b.*", xiao, re.M)).replace(
+            "DEBOUNCE_SAMPLES", "XA_DEBOUNCE_SAMPLES") + "\n"
+        code += re.sub(r"\b(" + "|".join(xiao_names) + r")\b", lambda m: xiao_names[m[1]],
+                       block(xiao, "static unsigned poll_buttons(void)", "\n/*\n * Display paused"))
         jc = (MUSE / "boards/board_guition_jc3248w535.c").read_text()
         jc_names = {"s_tp": "s_jc_tp", "LCD_W": "JC_LCD_W", "LCD_H": "JC_LCD_H", "TOUCH_GAP_US": "JC_GAP_US",
                     "touch_read": "jc_touch_read"}
@@ -4677,6 +4747,10 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_a_key_still_debouncing_holds_back_no_other_keys_press(self):
         self.run_case("settling_key")
+
+    def test_xiao_amoled_keys_count_from_their_own_last_debounced_up_read(self):
+        self.run_case("xiao_keys")
+        self.run_case("xiao_key_failed_read")
 
     def test_lilygo_175_s3_143_and_lcd128_a_touch_on_confirm_is_never_a_talk_press(self):
         self.run_case("tap_confirm_boards")
