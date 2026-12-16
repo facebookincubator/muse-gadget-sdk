@@ -62,6 +62,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "daily_wake.h"
 #include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
@@ -2902,6 +2903,9 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_command();   // every command, built-in ones too (daily_wake.h)
+#endif
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {

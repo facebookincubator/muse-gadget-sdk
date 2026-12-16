@@ -1,0 +1,23 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The reTerminal E1002 for a once-a-morning Muse update: it deep-sleeps
+# outside a morning window and keeps the panel's picture through the sleep.
+# Load after sdkconfig.reterminal-e1002 (tools/board.sh reterminal-e1002-daily).
+# The window (default 06:45-07:20), time zone (default UTC) and buttons are
+# CONFIG_HOMEHUB_DAILY_WAKE_* (main/Kconfig.projbuild, main/daily_wake.h): set
+# the time zone to yours with menuconfig or your own overlay.
+CONFIG_HOMEHUB_DAILY_WAKE=y
+# Muse's guide for a board that is offline most of the day.
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/reterminal-e1002-daily.md"

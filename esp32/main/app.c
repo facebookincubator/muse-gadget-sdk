@@ -84,6 +84,7 @@
 #include "noise_tunnel.h"
 #include "led_status.h"
 #include "session_image.h"
+#include "daily_wake.h"
 #include "mg_face.h"
 #include "button.h"
 #include "tunnel_netif.h"
@@ -253,6 +254,11 @@ static atomic_uint s_revoked_setup_gen;   // s_setup_gen when the token was refu
 static uint64_t s_refused_refresh_digest;
 // A boot's unpair that couldn't finish: writes held, the app task tries its erase again (run_deferred_resets()).
 static atomic_bool s_boot_unpair_pending = ATOMIC_VAR_INIT(false);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// Resets under way (a server unpair's worker, the app loop's deferred ones):
+// with the queued ones above, what app_reset_pending() keeps the board up for.
+static atomic_int s_resets_running = ATOMIC_VAR_INIT(0);
+#endif
 // A failed setup left the network it joined (on_provision): Link's heartbeat
 // rejoins the saved networks (link_keep_wifi), as Muse's keeper does.
 static __attribute__((unused)) atomic_bool s_link_wifi_left = ATOMIC_VAR_INIT(false);
@@ -438,6 +444,18 @@ static void auth_lock_take(void) {
 static void auth_lock_give(void) {
     if (s_auth_lock) xSemaphoreGive(s_auth_lock);
 }
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake holds this lock into its deep sleep, so a
+// device-token refresh never loses its rotated refresh token to the sleep.
+bool app_auth_claim(void) {
+    return !s_auth_lock || xSemaphoreTake(s_auth_lock, 0) == pdTRUE;
+}
+
+void app_auth_release(void) {
+    auth_lock_give();
+}
+#endif
 
 // Count one refusal of freshly-obtained VM credentials and widen the floor
 // between refresh attempts accordingly: 1m/2m/4m/8m/16m/30m, each up to a
@@ -1923,9 +1941,10 @@ static bool store_token_pair_unlocked(const char *access_token,
 // mgcommands.h), from the response's expires_in (the access token's
 // lifetime): now + expires_in while the wall clock is set, else the
 // response's Date + expires_in (the server's clock, used for nothing else),
-// else 0, none (and none without expires_in). Nothing on the gadget runs
-// SNTP: the clock is set only by a phone's set_unix_time (components/muse,
-// muse_clock).
+// else 0, none (and none without expires_in). The clock is set by a phone's
+// set_unix_time (components/muse, muse_clock), by device-key auth's SNTP, and
+// on the daily-wake profile by its own SNTP and the server's Date
+// (daily_wake.c).
 #define WALL_CLOCK_SET_AFTER 1704067200LL  // 2024-01-01: anything earlier was never set
 static uint64_t access_expires_from(int64_t expires_in_s, int64_t server_date_s) {
     if (expires_in_s <= 0) return 0;
@@ -2934,6 +2953,14 @@ static esp_err_t running_image_rollback_pending(bool *pending) {
     }
     return ESP_OK;
 }
+
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake never deep-sleeps while the bootloader could
+// still roll the running image back, nor when that can't be told.
+esp_err_t app_image_rollback_pending(bool *pending) {
+    return running_image_rollback_pending(pending);
+}
+#endif
 
 // Commits the running image before a BLE setup stores credentials on it, if
 // the bootloader could still roll it back, and refuses the setup when that
@@ -4016,10 +4043,26 @@ static void discover_end(void) {
     atomic_store_explicit(&s_discover_running, false, memory_order_release);
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: the daily wake takes the scan slot into its deep sleep, so a
+// device.discover that outlasts its command minute isn't cut short.
+bool app_discover_claim(void) {
+    return discover_try_begin();
+}
+
+void app_discover_release(void) {
+    discover_end();
+}
+#endif
+
 static void discover_task(void *arg) {
     discover_task_args_t *args = (discover_task_args_t *)arg;
     ESP_LOGI(TAG, "starting network discovery scan");
     cJSON *result = net_discovery_run(args->params);
+    // A scan can outlast its command's minute: restart the daily wake's
+    // after-command minute here, before the slot opens to its sleep, so the
+    // board stays up to send the reply.
+    daily_wake_command();
     // The scan's sockets are closed: a scan sent once this result arrives can run.
     discover_end();
     cJSON *wrapper = result ? cJSON_CreateObject() : NULL;
@@ -4056,6 +4099,13 @@ static bool start_discover_task(discover_task_args_t *args) {
         || xTaskCreateWithCaps(discover_task, "discover", 8192, args, 4, NULL,
                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS;
 }
+#endif
+#if CONFIG_HOMEHUB_DAILY_WAKE && !CONFIG_HOMEHUB_TUNNEL
+bool app_discover_claim(void) {
+    return true;
+}
+
+void app_discover_release(void) {}
 #endif
 
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
@@ -4239,6 +4289,27 @@ static bool reset_setup_from_control(const char *source,
     return reset_setup_checked(source, scope, NULL, NULL, true);
 }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// daily_wake.h: a reset the app loop's next tick would run keeps the board up.
+// Outside the tunnel's code: a daily build without the tunnel needs it too.
+bool app_reset_pending(void) {
+    return atomic_load_explicit(&s_setup_reset_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_unpair_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_boot_unpair_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_resets_running, memory_order_acquire) > 0;
+}
+#endif
+
+// A reset starts (+1) or has been tried (-1): see s_resets_running.
+static void note_reset_running(int delta) {
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    atomic_fetch_add_explicit(&s_resets_running, delta, memory_order_acq_rel);
+#else
+    (void)delta;
+#endif
+}
+
 // The resets handed to the app task, on each tick of either loop (the BLE-only gadget's and app_run's): a factory
 // reset first, which covers everything below; then a boot's unpair that couldn't finish (writes held until it, and no
 // saved network joined); then an unpair, which covers a revoked token's. A revoked token's is for the pair it refused:
@@ -4261,6 +4332,7 @@ static void run_deferred_resets(void) {
     bool revoked = !boot_unpair && atomic_exchange_explicit(&s_token_revoked_reset_pending, false,
                                                             memory_order_acq_rel);
     if (!factory_reset && !boot_unpair && !unpair && !revoked) return;
+    note_reset_running(1);   // the flags taken above are off until it's done or queued again
     bool done;
     if (factory_reset) {
         done = reset_setup_from_control("deferred setup reset", SETUP_RESET_UNPAIR);
@@ -4321,11 +4393,13 @@ static void run_deferred_resets(void) {
             s_refused_refresh_digest = 0;
             unreadable = 0;
         }
+        note_reset_running(-1);
         return;
     }
     if (factory_reset) atomic_store_explicit(&s_setup_reset_pending, true, memory_order_release);
     if (unpair) atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
     if (revoked) atomic_store_explicit(&s_token_revoked_reset_pending, true, memory_order_release);
+    note_reset_running(-1);
     failures++;
     wait = failures < 7 ? (1u << (failures - 1)) - 1 : DEFERRED_RESET_MAX_WAIT;   // 0, 1, 3, ... 63, then 64
     ESP_LOGE(TAG, "a deferred reset didn't go through (%u); trying again in %u heartbeat ticks", failures, wait + 1);
@@ -5481,7 +5555,9 @@ static void on_button_long_press(void) {
     // In SAFE mode the 5 s hold restarts normally (the user's way out
     // without USB); otherwise it resets setup.
     if (muse_bootguard_leave_safe("button held")) return;
+    note_reset_running(1);   // under way while it waits for the operation gate, too
     reset_setup_from_control("button long-press", SETUP_RESET_UNPAIR);
+    note_reset_running(-1);
 }
 
 #if !CONFIG_MUSE_ENABLED
@@ -6317,12 +6393,14 @@ static void on_device_auth_failure(noise_device_key_auth_result_t result) {
     if (result == NOISE_DEVICE_KEY_AUTH_REJECTED) refresh_after_device_rejection();
 }
 
+// Counted as running (note_reset_running) from before its start until it has tried.
 static void ws_unpaired_task(void *arg) {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(300));
     if (!reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_UNPAIR)) {
         atomic_store_explicit(&s_unpair_pending, true, memory_order_release);   // not erased: the app task tries again
     }
+    note_reset_running(-1);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
@@ -6334,15 +6412,21 @@ static void ws_unpaired_task(void *arg) {
 static void on_ble_session_status(const char *status) {
     if (strcmp(status, "ws_unpaired") != 0) return;
     ESP_LOGW(TAG, "server sent node.unpaired over the relay — clearing credentials and restarting");
+    note_reset_running(1);
     if (xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL) != pdPASS) {
         // On the session's task: a reset inline would wait for that task.
         ESP_LOGE(TAG, "server unpair worker unavailable; deferring reset");
         atomic_store_explicit(&s_unpair_pending, true, memory_order_release);   // an unpair, its Wi-Fi with it
+        note_reset_running(-1);
     }
 }
 #endif
 
 static void on_ws_control_status(const char *status) {
+    // A server unpair counts as running from here, before anything that can
+    // wait (the BLE status below), until its worker has tried it.
+    bool unpaired = strcmp(status, "ws_unpaired") == 0;
+    if (unpaired) note_reset_running(1);
     ble_server_send_status(status);
     ui_set_status(status);
     if (strcmp(status, "ws_connected") == 0) {
@@ -6380,6 +6464,7 @@ static void on_ws_control_status(const char *status) {
             // would make noise_ctrl_disconnect() wait for its own task to exit.
             ESP_LOGE(TAG, "server unpair worker unavailable; deferring reset");
             atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
+            note_reset_running(-1);
         }
     } else if (strcmp(status, "ws_auth_failed") == 0
                || strcmp(status, "ws_refresh_needed") == 0) {
@@ -6798,6 +6883,7 @@ void app_run(void) {
     // ble_server.c refuses a setup with an ssid and the app sets up token-only.
     link_pairing_set_gadget(muse_bootguard_mode() == MUSE_BOOT_SAFE ? LINK_WIFI_NONE : LINK_WIFI_OPTIONAL, true);
 #endif
+    daily_wake_boot();   // why it woke, before the panel decides whether to redraw
     vm_api_set_sdk_token(identity_sdk_token());
 #if CONFIG_GADGET_SDK_TOKEN_CONSOLE && !CONFIG_MUSE_ENABLED
     // Muse boards' own console takes the command (muse_glue_start).
@@ -7138,6 +7224,7 @@ void app_run(void) {
     CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
     reterminal_battery_init();
 #endif
+    daily_wake_start();
 
     // A held setup (config_hold_setup()) goes the set-up way: no setup window, the recovery BLE up as when set up.
     if (!setup_complete && !config_setup_held()) {
