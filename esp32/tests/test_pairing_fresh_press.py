@@ -4340,10 +4340,11 @@ class PairingFreshPress(unittest.TestCase):
         sw = (MUSE / "boards/board_m5stack_stopwatch.c").read_text()
         code += "\n".join(re.findall(r"^#define (?:LCD_RES|TP_REG_POINTS|TP_REG_NO_AUTO_SLEEP)\b.*", sw, re.M)).replace(
             "LCD_RES", "SW_LCD_RES") + "\n"
+        code += "static int s_geom;\n"
         code += re.sub(r"\b(reg_read|reg_write|s_tp|LCD_RES)\b",
                        lambda m: {"reg_read": "sw_reg_read", "reg_write": "sw_reg_write", "s_tp": "s_sw_tp",
                                   "LCD_RES": "SW_LCD_RES"}[m[1]],
-                       block(sw, "#define TP_LOST_READS", "\n/* As on the Waveshare 1.75C")).replace(
+                       block(sw, "#define TP_LOST_READS", "\n/* The CO5300 turns its own addressing")).replace(
             "static void tp_read(", "static void sw_touch_read(", 1)
         report = (MUSE / "boards/muse_lcd_touch_report.h").read_text()
         code += "\n" + re.sub(r"\b(esp_lcd_touch_read_data|esp_lcd_touch_get_data|esp_lcd_touch_point_data_t|"

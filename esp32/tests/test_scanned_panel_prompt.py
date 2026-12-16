@@ -193,7 +193,7 @@ class ScannedPanelPromptTest(unittest.TestCase):
         count = _between(board, "static volatile uint32_t s_scans;", "static const uint8_t s_bayer[64]")
         ui = (MUSE / "muse_ui.c").read_text()
         state = _between(ui, "typedef enum {\n    PROMPT_FRAME_NONE,", "/* The update card is armed")
-        frame = _between(ui, "static void on_prompt_frame(lv_event_t *e)", "/* This touch went down on Confirm")
+        frame = _between(ui, "static void on_prompt_frame(lv_event_t *e)", "/* Confirm takes a tap")
         src = (HARNESS.replace("@BOARD_HOOK@", hook).replace("@TE_PROBE@", probe).replace("@COUNT@", count)
                .replace("@PROMPT_STATE@", state).replace("@ON_PROMPT_FRAME@", frame))
         if main is not None:

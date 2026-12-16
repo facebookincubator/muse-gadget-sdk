@@ -169,7 +169,8 @@ class BackGesture(unittest.TestCase):
         if not cc or not shutil.which(cc[0]):
             self.skipTest("C compiler unavailable")
         ui = (MUSE / "muse_ui.c").read_text()
-        code = (HARNESS + block(ui, "static void swipe_sample(void);", "/* How long the UI has been idle")
+        code = (HARNESS + block(ui, "static void swipe_sample(void);", "/* Every pointer that's down,")
+                + block(ui, "/* ---- a swipe that starts on a control", "/* How long the UI has been idle")
                 + block(ui, "static void on_any_press(lv_event_t *e)", "#if CONFIG_MUSE_BOARD_WXM_WG1200\n/* A swipe down")
                 + CASES)
         with tempfile.TemporaryDirectory() as d:

@@ -84,7 +84,9 @@ class OneTapOnConfirmPairsAndATapElsewhereDoesNothing(unittest.TestCase):
                     len("static pair_ok_t s_pair_ok;")],
                  ui[ui.index("#if CONFIG_MUSE_MIRROR\nstatic lv_indev_t *s_mirror_pointer;"):
                     ui.index("static atomic_bool s_card_shown;")],
-                 ui[ui.index("static bool s_ok_down;\nstatic uint32_t s_ok_seq;"):ui.index("static void set_pair_ok(")]]
+                 ui[ui.index("static bool s_ok_down;\nstatic uint32_t s_ok_seq;"):
+                    ui.index("/* A card that asks for a press")],
+                 ui[ui.index("static void on_pair_ok(lv_event_t *e)"):ui.index("static void set_pair_ok(")]]
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
