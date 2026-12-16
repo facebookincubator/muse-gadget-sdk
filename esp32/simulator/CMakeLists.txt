@@ -449,8 +449,9 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_confirm_disc_keypad COMMAND muse_confirm_disc_test keypad)
+    add_test(NAME muse_confirm_disc_stuck COMMAND muse_confirm_disc_test stuck)
     add_test(NAME muse_confirm_disc_keypad_no_call COMMAND muse_confirm_disc_no_call_test keypad)
-    set_tests_properties(muse_confirm_disc_keypad muse_confirm_disc_keypad_no_call PROPERTIES
+    set_tests_properties(muse_confirm_disc_keypad muse_confirm_disc_keypad_no_call muse_confirm_disc_stuck PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
 
     add_executable(muse_options_ui_test tests/options_ui_harness.c ${caption_sources})

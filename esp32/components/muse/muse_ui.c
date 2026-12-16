@@ -2885,7 +2885,8 @@ static void on_any_release(lv_event_t *e)
 
 /* Every pointer that's down, the panel's or the mirror's, ends its press with no click when it lifts (LVGL holds a
  * press on what it touched first, whatever came over it since). LVGL sends that lift no RELEASED, so the touch's
- * own tracking ends here (on_any_release's). A fresh touch isn't affected. */
+ * own tracking ends here (on_any_release's), all but its contact time: a stuck panel stays stuck (ui_inactive_ms
+ * sees the lift). A fresh touch isn't affected. */
 static void drop_held_touch(void)
 {
     bool any = false;
@@ -2896,7 +2897,6 @@ static void drop_held_touch(void)
         }
     }
     if (any) {
-        s_press_us = 0;
         s_swipe.down = false;
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
         muse_call_touch_lost();
@@ -2974,6 +2974,13 @@ static void on_swipe_click(lv_event_t *e)
 static uint32_t ui_inactive_ms(void)
 {
     uint32_t idle = lv_display_get_inactive_time(NULL);
+    bool down = false;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        down |= lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED;
+    }
+    if (!down) {
+        s_press_us = 0;   /* a dropped touch lifted (LVGL sends that lift no RELEASED) */
+    }
     int64_t since = s_press_us;
     if (since) {
         int64_t held = (esp_timer_get_time() - since) / 1000;

@@ -238,6 +238,27 @@ static void keypad_touch(void)
     puts("PASS keypad touch");
 }
 
+/* A finger stuck on the panel when a card comes and goes: the card ends its press, but the contact still counts as
+ * stuck past STUCK_PRESS_MS, so the menu can still close (LVGL counts every sample of it as activity). */
+static void stuck_touch(void)
+{
+    chrome();
+    frame_tick(NULL);
+    touch(2, s_h / 2, true);
+    touch(2, s_h / 2, true);
+    sim_services_set_link_state(MUSE_LINK_CONFIRM);
+    chrome();
+    assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    sim_time_advance_us((int64_t)(STUCK_PRESS_MS + 5000) * 1000);
+    touch(2, s_h / 2, true);   /* still down: LVGL counts the sample as activity */
+    assert(ui_inactive_ms() >= 4000);
+    touch(2, s_h / 2, false);
+    assert(ui_inactive_ms() < 4000);   /* lifted: no longer stuck */
+    puts("PASS stuck touch");
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -258,6 +279,10 @@ int main(int argc, char **argv)
     lv_obj_update_layout(lv_screen_active());
     if (argc == 2 && !strcmp(argv[1], "keypad")) {
         keypad_touch();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "stuck")) {
+        stuck_touch();
         return 0;
     }
     int x, y;
@@ -478,7 +503,8 @@ int main(int argc, char **argv)
         sim_services_set_link_state(MUSE_LINK_CONFIRM);
         chrome();
         assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
-        assert(!s_press_us && !s_swipe.down);   /* the touch's tracking ends with it: LVGL sends its lift no RELEASED */
+        assert(!s_swipe.down);   /* the touch's tracking ends with it (LVGL sends its lift no RELEASED), all but its
+                                    contact time (a stuck panel stays stuck) */
         shown = top_shown();
         (from_mirror ? mirror_touch : touch)(x, y, false);
         assert(top_shown() == shown);
