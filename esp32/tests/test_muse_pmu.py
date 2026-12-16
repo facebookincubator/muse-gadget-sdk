@@ -140,6 +140,42 @@ class PowerKeyTalkBoards(unittest.TestCase):
     def board(self, name):
         return (MUSE / "boards" / name).read_text()
 
+    def test_waveshare_18_standby(self):
+        source = self.board("board_waveshare_s3_18.c")
+        self.assertIn(".wait_buttons = wait_buttons,", source)
+        self.build_and_run("s3_18", defines(source, r"PMU_KEY_EVERY|PMU_REST_MS") + r'''
+static muse_gpio_button_t s_boot;
+static unsigned pmu_tick;
+static int waited;
+static void muse_gpio_buttons_wait(muse_gpio_button_t *const *buttons, int n, int ms) {
+    assert(n == 1 && buttons[0] == &s_boot);
+    waited = ms;
+}
+''' + functions(source, "poll_buttons")[0] + "\n" + functions(source, "wait_buttons")[0] + r'''
+int main(void) {
+    /* Awake, still poll the PMU every other tick. */
+    assert(!poll_buttons());
+    s_pmu_key = MUSE_PMU_KEY_PRESS;
+    assert(!poll_buttons());
+    assert(poll_buttons() == MUSE_BTN_AUX_PRESS);
+
+    /* A wait ends the skip. Even an early BOOT wake must drain PWR. */
+    wait_buttons(10000);
+    assert(waited == 200);
+    s_boot.next = MUSE_BTN_TALK_PRESS;
+    s_pmu_key = MUSE_PMU_KEY_RELEASE;
+    assert(poll_buttons() == (MUSE_BTN_TALK_PRESS | MUSE_BTN_AUX_RELEASE));
+
+    /* Keep shorter deadlines and both edges of a short press. */
+    wait_buttons(15);
+    assert(waited == 15);
+    s_pmu_key = MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE;
+    assert(poll_buttons() == (MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE));
+    wait_buttons(1000);
+    assert(waited == 200 && !poll_buttons());
+}
+''')
+
     def test_waveshare_175c_pwr(self):
         source = self.board("board_waveshare_s3_175c.c")
         polls = functions(source, "poll_buttons")
