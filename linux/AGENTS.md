@@ -250,20 +250,20 @@ never has a command's parameters, output or error message.
   service sends `POST /vm/wake` with `{"vm_id": ...}` and the device token
   (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
   still the one the session ran with and the service isn't stopping, at most
-  once every 30 s, then reconnects on its usual backoff. A refused wake (401,
-  403) or one the API has no wake for (404) is logged once and waits 10
-  minutes before the next. A limited wake (429, or a 503 with a
-  `Retry-After`) waits its `Retry-After` (delta-seconds, or an HTTP-date
-  counted from the response's `Date`, else from this clock once it's set), at
-  least 30 s and at most an hour; a 429 without one waits twice the last such
-  wait (60 s, 120 s, ... up to an hour), until the API answers a wake with a
-  2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff growing). Every
-  one of these waits runs up to a quarter longer at random, as on the ESP32.
-  They are one owner's and one VM's: another owner (paired over the last with
-  the service running) or another VM starts afresh, and an answer that lands
-  once the pairing has changed holds nothing off. None of these is ever taken
-  for a rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM
-  wake").
+  once every 30 s whichever VM, then reconnects on its usual backoff. A
+  refused wake (401, 403) or one the API has no wake for (404) is logged once
+  and holds that VM's next wake off for 10 minutes. A limited wake (429, or a
+  503 with a `Retry-After`) waits its `Retry-After` (delta-seconds, or an
+  HTTP-date counted from the response's `Date`, else from this clock once it's
+  set), at least 30 s and at most an hour; a 429 without one waits twice the
+  last such wait (60 s, 120 s, ... up to an hour), until the API answers a
+  wake with a 2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff
+  growing). Every one of these waits runs up to a quarter longer at random, as
+  on the ESP32. Each VM keeps its own holds while the service moves to another
+  and back. All of it is one owner's: another owner (paired over the last with
+  the service running) starts afresh, and an answer that lands once the
+  pairing has changed holds nothing off. None of these is ever taken for a
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake").
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a

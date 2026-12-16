@@ -1225,7 +1225,8 @@ static void test_wake_is_never_retried(void) {
     static const struct { int status; const char *retry_after; int rc; long want; } cases[] = {
         {401, "1", VM_API_ERR_AUTH, -1}, {403, "1", VM_API_ERR_AUTH, -1}, {404, "1", VM_API_ERR_NOT_FOUND, -1},
         {429, "1", VM_API_ERR_LIMITED, 1}, {429, NULL, VM_API_ERR_LIMITED, -1}, {500, "1", VM_API_ERR_FAILED, -1},
-        {503, "1", VM_API_ERR_LIMITED, 1}, {503, NULL, VM_API_ERR_FAILED, -1}, {502, "1", VM_API_ERR_FAILED, -1},
+        {503, "1", VM_API_ERR_LIMITED, 1}, {503, NULL, VM_API_ERR_FAILED, -1}, {503, "soon", VM_API_ERR_FAILED, -1},
+        {429, "soon", VM_API_ERR_LIMITED, -1}, {502, "1", VM_API_ERR_FAILED, -1},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fake_reset();
@@ -1284,6 +1285,23 @@ static void test_wake_answer_with_a_cut_short_body_still_counts(void) {
     fake_queue_error(ESP_FAIL, 500);
     CHECK(vm_api_wake_vm("access", "vm-1", &retry_after_s) == VM_API_ERR_FAILED, "cut-short 500");
     CHECK(g_request_count == 1 && g_delay_count == 0, "a cut-short wake was retried");
+}
+
+// Under a caller's budget a wake, as every other call, doesn't start with under 2 s left.
+static void test_a_budget_bounds_the_wake(void) {
+    fake_reset();
+    vm_api_budget_begin(10000);
+    g_now_us += 8500 * 1000LL;
+    int rc = vm_api_wake_vm("access", "vm-1", NULL);
+    vm_api_budget_end();
+    CHECK(rc == VM_API_ERR_FAILED && g_request_count == 0, "spent budget: rc=%d requests=%d", rc, g_request_count);
+    fake_reset();
+    fake_queue_response(200, "{}");
+    vm_api_budget_begin(10000);
+    g_now_us += 7500 * 1000LL;
+    rc = vm_api_wake_vm("access", "vm-1", NULL);
+    vm_api_budget_end();
+    CHECK(rc == 0 && g_request_count == 1, "budget left: rc=%d requests=%d", rc, g_request_count);
 }
 
 // A wake follows a redirect only when it keeps the method and body (307, 308), within the origin, as the Linux
@@ -1607,6 +1625,7 @@ int main(void) {
     RUN_TEST(test_wake_answer_with_a_cut_short_body_still_counts);
     RUN_TEST(test_wake_long_delta_retry_after);
     RUN_TEST(test_wake_follows_only_method_keeping_redirects);
+    RUN_TEST(test_a_budget_bounds_the_wake);
     RUN_TEST(test_wake_bad_inputs_do_not_send_http);
     RUN_TEST(test_fetch_vms_rejects_bad_json_shapes);
     RUN_TEST(test_set_base_url_changes_fetch_target);

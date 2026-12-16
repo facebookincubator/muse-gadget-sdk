@@ -638,6 +638,10 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
 int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_after_s) {
     if (retry_after_s) *retry_after_s = -1;
     if (!access_token || !*access_token || !vm_id || !*vm_id) return VM_API_ERR_FAILED;
+    if (budget_left_ms() < MIN_REQUEST_MS) {   // as every other call: none starts past the caller's budget
+        ESP_LOGW(TAG, "no time left in the caller's budget for a wake");
+        return VM_API_ERR_FAILED;
+    }
 
     char *auth_header = make_bearer(access_token);
     if (!auth_header) return VM_API_ERR_FAILED;
@@ -665,15 +669,17 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
     if (rc == VM_API_ERR_FAILED && !status) status = resp.heard_status;
     if (rc == VM_API_ERR_FAILED && status >= 200 && status < 300) rc = 0;
     if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
-    // A limit (429), or an outage that says when to come back (503 with a Retry-After): the next wake waits for it.
-    bool says_when = resp.retry_after_delta >= 0 || resp.retry_after[0];
-    if (rc == VM_API_ERR_FAILED && (status == 429 || (status == 503 && says_when))) {
+    // A limit (429), or an outage that says when to come back (503 with a Retry-After that reads): the next wake
+    // waits for it.
+    long after = -1;
+    if (rc == VM_API_ERR_FAILED && (status == 429 || status == 503)) {
         struct timeval tv;
         int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;
-        if (retry_after_s) {
-            *retry_after_s = resp.retry_after_delta >= 0 ? resp.retry_after_delta
-                                                         : vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
-        }
+        after = resp.retry_after_delta >= 0 ? resp.retry_after_delta
+                                            : vm_api_retry_after_s(resp.retry_after, resp.date_s, now_s);
+    }
+    if (rc == VM_API_ERR_FAILED && (status == 429 || (status == 503 && after >= 0))) {
+        if (retry_after_s) *retry_after_s = after;
         return VM_API_ERR_LIMITED;
     }
     if (rc == VM_API_ERR_FAILED && status == 404) return VM_API_ERR_NOT_FOUND;

@@ -84,8 +84,20 @@ WAKE_LIMITED_MAX_S = 3600.0
 _wake_jitter = random.random
 
 
+WAKE_HOLD_VMS = 16   # the VMs whose wake holds are kept at once (a pairing has few)
+
+
 def _jittered(seconds: float) -> float:
     return seconds + seconds / 4 * _wake_jitter()
+
+
+@dataclass
+class _WakeHold:
+    """One VM's wake hold (``Service._start_wake``)."""
+    until: float = float("-inf")   # no wake of this VM before (time.monotonic())
+    backoff: float = 0.0           # its last limited wait without a Retry-After (0: none since an answer)
+    refusal_logged: bool = False
+    missing_logged: bool = False
 
 
 def select_vm(vms: list[dict], preferred_vm_id: object = None) -> dict | None:
@@ -142,12 +154,10 @@ class Service:
     guide: str | None = field(default_factory=device_guide.default_guide)
     _stop: asyncio.Event = field(default_factory=asyncio.Event)
     _last_refresh_attempt: float = float("-inf")
-    _next_wake: float = float("-inf")
+    _next_wake: float = float("-inf")   # no wake of any VM before (the 30 s floor)
     _wake_task: asyncio.Task | None = None
-    _wake_refusal_logged: bool = False
-    _wake_missing_logged: bool = False
-    _wake_backoff: float = 0.0   # the last limited wait without a Retry-After (0: none since an answer)
-    _wake_key: object = None   # whose wakes, of which VM, the state above is: another owner's or VM's start afresh
+    _wake_holds: dict = field(default_factory=dict)   # VM id -> _WakeHold
+    _wake_owner: object = None   # whose wakes the floor and holds are: another owner's start afresh
     _sdk_token_change_warned: bool = False
     _current: LinkSession | None = None
     _owner: object = None   # config.pairing_owner() of the pairing _current runs with
@@ -364,66 +374,82 @@ class Service:
 
     def _start_wake(self, vm: dict, pairing: dict, api: str) -> None:
         """Ask the Muse API to wake the VM the edge couldn't reach, without waiting for the answer: the reconnect's
-        backoff runs meanwhile. At most once per WAKE_INTERVAL_S, WAKE_REFUSED_INTERVAL_S after a refusal or a 404,
-        and after a limit (429) its Retry-After or the growing backoff (``_limited_wait``)."""
-        key = (config.pairing_owner(pairing), muse_api.vm_session_id(vm))
-        if key != self._wake_key:   # another owner's or VM's limits and holds were never this one's
-            self._wake_key = key
+        backoff runs meanwhile. At most once per WAKE_INTERVAL_S, whichever VM; for one VM, WAKE_REFUSED_INTERVAL_S
+        after a refusal or a 404, and after a limit (429) its Retry-After or the growing backoff (``_limited_wait``).
+        The floor and the holds are one owner's: another owner's start afresh."""
+        owner = config.pairing_owner(pairing)
+        if owner != self._wake_owner:   # another owner's limits and holds were never this one's
+            self._wake_owner = owner
             self._next_wake = float("-inf")
-            self._wake_backoff = 0.0
-            self._wake_refusal_logged = self._wake_missing_logged = False
+            self._wake_holds = {}
         now = time.monotonic()
-        if now < self._next_wake or (self._wake_task is not None and not self._wake_task.done()):
+        if now < self._wake_due(muse_api.vm_session_id(vm)) or (
+                self._wake_task is not None and not self._wake_task.done()):
             return
         self._next_wake = now + _jittered(WAKE_INTERVAL_S)
-        self._wake_task = asyncio.ensure_future(self._wake(vm, pairing, api, key))
+        self._wake_task = asyncio.ensure_future(self._wake(vm, pairing, api, owner))
 
-    async def _wake(self, vm: dict, pairing: dict, api: str, key: object = None) -> None:
-        owner = config.pairing_owner(pairing)
-        if key is None:
-            key = (owner, muse_api.vm_session_id(vm))
+    def _wake_hold(self, vm_id: str) -> _WakeHold:
+        hold = self._wake_holds.get(vm_id)
+        if hold is None:
+            if len(self._wake_holds) >= WAKE_HOLD_VMS:   # the one whose hold ended first makes room
+                del self._wake_holds[min(self._wake_holds, key=lambda k: self._wake_holds[k].until)]
+            hold = self._wake_holds[vm_id] = _WakeHold()
+        return hold
+
+    def _wake_due(self, vm_id: str) -> float:
+        """When the next wake of this VM may go (time.monotonic())."""
+        return max(self._next_wake, self._wake_hold(vm_id).until)
+
+    async def _wake(self, vm: dict, pairing: dict, api: str, owner: object = None) -> None:
+        if owner is None:
+            owner = config.pairing_owner(pairing)
+        vm_id = muse_api.vm_session_id(vm)
 
         def send() -> tuple[muse_api.WakeAnswer, bool] | None:
             # Never for a pairing removed or replaced since the session ended, nor once the service is stopping (a
             # cancelled wake's worker thread runs on).
             if self._stop.is_set() or not config.pairing_is(owner):
                 return None
-            answer = muse_api.wake_vm(pairing["access_token"], muse_api.vm_session_id(vm), api)
+            answer = muse_api.wake_vm(pairing["access_token"], vm_id, api)
             return answer, config.pairing_is(owner)
 
         sent = await asyncio.to_thread(send)
-        if sent is None or not sent[1] or key != self._wake_key:
-            return   # another owner's or VM's wake by now: its answer holds nothing off for them
+        if sent is None or not sent[1] or owner != self._wake_owner:
+            return   # another owner's wake by now: its answer holds nothing off for them
         answer = sent[0]
         status = answer.status
+        hold = self._wake_hold(vm_id)
+        hold.until = float("-inf")   # this answer decides the VM's next hold
         # None of these leaves anything to the device token: only fetch_vms decides that.
         if status == 429 or (status == 503 and answer.retry_after is not None):
-            wait = self._limited_wait(answer.retry_after)
-            self._next_wake = time.monotonic() + _jittered(wait)
+            wait = self._limited_wait(hold, answer.retry_after)
+            hold.until = time.monotonic() + _jittered(wait)
             log.warning("the Muse API limited VM wakes (HTTP %d); the next in %d s or later", status, round(wait))
             return
         if status is not None and (200 <= status < 300 or status in (401, 403, 404)):
-            self._wake_backoff = 0.0   # the API's word on the wake: the limit is over (other answers say nothing)
+            hold.backoff = 0.0   # the API's word on the wake: the limit is over (other answers say nothing)
         if status in (401, 403, 404):
-            self._next_wake = time.monotonic() + _jittered(WAKE_REFUSED_INTERVAL_S)
-            if status == 404 and not self._wake_missing_logged:
-                self._wake_missing_logged = True
+            hold.until = time.monotonic() + _jittered(WAKE_REFUSED_INTERVAL_S)
+            if status == 404 and not hold.missing_logged:
+                hold.missing_logged = True
                 log.warning("the Muse API has no wake for this device's Muse (HTTP 404); opening the Muse app wakes it")
-            elif status != 404 and not self._wake_refusal_logged:
-                self._wake_refusal_logged = True
+            elif status != 404 and not hold.refusal_logged:
+                hold.refusal_logged = True
                 log.warning("the Muse API didn't let this device wake its Muse (HTTP %d); "
                             "opening the Muse app wakes it", status)
         elif status is not None:
             log.info("asked the Muse API to wake the VM: HTTP %d", status)
 
-    def _limited_wait(self, retry_after: float | None) -> float:
+    @staticmethod
+    def _limited_wait(hold: _WakeHold, retry_after: float | None) -> float:
         """How long a limited wake (429, or 503 with a Retry-After) holds the next off, before its jitter: its
         Retry-After, at least WAKE_INTERVAL_S and at most WAKE_LIMITED_MAX_S; without one, twice the last such wait
         (the first: twice the floor)."""
         if retry_after is not None:
             return min(max(retry_after, WAKE_INTERVAL_S), WAKE_LIMITED_MAX_S)
-        self._wake_backoff = min((self._wake_backoff or WAKE_INTERVAL_S) * 2, WAKE_LIMITED_MAX_S)
-        return self._wake_backoff
+        hold.backoff = min((hold.backoff or WAKE_INTERVAL_S) * 2, WAKE_LIMITED_MAX_S)
+        return hold.backoff
 
     def _warn_if_sdk_token_changed(self, pairing: dict) -> None:
         """Muse records a device's SDK token only when it pairs, so a token set
