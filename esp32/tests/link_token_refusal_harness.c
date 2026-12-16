@@ -529,7 +529,8 @@ static bool owner_data_late_owed(void) { return s_late_owed; }
 static int s_early_sweeps;
 static bool s_early_sweep_fails;
 static bool owner_data_sweep_early(void) { s_early_sweeps++; return !s_early_sweep_fails; }
-static __attribute__((unused)) void owner_data_sweep_before_answer(void) {}
+static bool s_sweep_fails;   // what was written back since the forget not all erased before auth_ok
+static __attribute__((unused)) bool owner_data_sweep_before_answer(void) { return !s_sweep_fails; }
 // A first Link setup forgets what was set by hand before it, on every image (owner_change_forget in app.c, its own
 // test test_link_reset_forgets_pairings.py): here the hand-set Muse account is the "hand_token" key. On the Wi-Fi
 // build, at the commit: its credentials staged and its VM checked, before its marker; no owner before it owes a
@@ -895,6 +896,24 @@ static void revoked_refresh_unpairs_and_forgets_wifi(void) {
     CHECK(has("setup_complete") && !strcmp(value_of("refresh_token"), "refresh-new"),
           "re-pair did not take");
     expect_wifi_kept("re-pair after revocation");
+}
+
+// An owner change's setup (its restart owed) whose sweep of what was written back since the wipe fails: no auth_ok. The
+// commit reports failure, so the caller fails the setup (the restart would sweep again, taking what the new owner's
+// phone wrote after its answer).
+static void a_setup_whose_last_sweep_fails_sends_no_auth_ok(void) {
+    paired_device();
+    reset_counters();
+    s_ble_connected = true;
+    CHECK(config_clear_setup_complete() && config_mark_setup_staged(), "a setup staged on the unset gadget");
+    CHECK(accept_pairing_credentials("access-new", "refresh-new", "user2"), "its pair");
+    s_files_closed = true;   // an owner change: the restart is owed
+    s_sweep_fails = true;
+    int oks = s_auth_oks;
+    CHECK(!complete_setup_and_stop_ble("provision", 7), "the last sweep failed: reported complete");
+    CHECK(s_auth_oks == oks, "auth_ok went out before the last sweep held");
+    s_sweep_fails = s_files_closed = false;
+    s_ble_connected = false;
 }
 
 // While a re-setup's prompt is open the stored token is still the committed pairing's: its refusal unpairs it as any
@@ -3159,6 +3178,7 @@ int main(void) {
     (void)noise_ctrl_is_running;
     (void)muse_restart_soon_after;
     revoked_refresh_unpairs_and_forgets_wifi();
+    a_setup_whose_last_sweep_fails_sends_no_auth_ok();
     revoked_behind_a_resetup_prompt();
     revoked_while_a_wifi_write_is_under_way();
     a_revoked_tokens_unpair_is_tried_again();

@@ -407,7 +407,13 @@ static void ble_server_send_pairing_status(const char *s, uint32_t g) { assert(g
 static void stop_setup_ble(const char *why) { (void)why; stops++; }
 /* The passcode lock goes with a completed setup (app.c), and the clips with their mark. */
 static int passcode_forgets;
-static bool passcode_forget(const char *why) { (void)why; passcode_forgets++; (void)config_erase_key("mg_q_forget"); return true; }
+static bool passcode_forget_fails;   /* a record (the passcode's, the face's) wasn't erased */
+static bool passcode_forget(const char *why) {
+    (void)why;
+    passcode_forgets++;
+    (void)config_erase_key("mg_q_forget");
+    return !passcode_forget_fails;
+}
 static bool s_owner_wipe_retire;   /* app.c: the mark retires once the cleanup is verified */
 /* A setup's owner change: the records, apps, bonds and hand-set Muse account (app.c: owner_change_forget()). */
 static int owner_forgets, owned_forgets;
@@ -443,7 +449,8 @@ static void restart_after_setup_reset(void) { restarts++; restart_events = neven
 /* An owner change's sweep of what was written back (owner_data.h): before the new owner's auth_ok, so what its phone
  * writes once it has it outlives the restart. */
 static int swept_before_answer = -1;   /* events out when it ran; -1: it didn't */
-static void owner_data_sweep_before_answer(void) { swept_before_answer = nevents; }
+static bool sweep_fails;   /* what the last owner's settings wrote back wasn't all erased */
+static bool owner_data_sweep_before_answer(void) { swept_before_answer = nevents; return !sweep_fails; }
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
 static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #ifndef pdMS_TO_TICKS
@@ -452,7 +459,8 @@ static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 static void vTaskDelay(unsigned ticks) { (void)ticks; }
 /* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
 static bool s_owner_wipe_replayed;
-static bool muse_passcode_store_clean(void) { return true; }
+static bool passcode_dirty;   /* the passcode store's save still pending (or failed) */
+static bool muse_passcode_store_clean(void) { return !passcode_dirty; }
 static void owner_wipe_retire(void) {
 @RETIRE@
 }
@@ -494,7 +502,7 @@ static void reset(void) {
     session_valid = true;
     stops = setup_changes = fresh = nevents = disconnects = passcode_forgets = owner_forgets = owned_forgets = owner_wipes = updates_kept = 0;
     swept_before_answer = -1;
-    owner_forget_fails = false;
+    owner_forget_fails = sweep_fails = passcode_forget_fails = passcode_dirty = false;
     files_close = restart_owed = false;
     restarts = restart_events = 0;
     tokens_held = false;
@@ -715,6 +723,20 @@ int main(void) {
     assert(config_set_str("owner_wipe", "1"));
     run();
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+    /* A first setup whose late part (a passcode set by hand, the face) wasn't erased after its commit, or whose
+     * passcode save didn't finish: no mark carries that to a boot, so no auth_ok either. */
+    reset();
+    passcode_forget_fails = true;
+    run();
+    passcode_forget_fails = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+#if CONFIG_MUSE_ENABLED
+    reset();
+    passcode_dirty = true;
+    run();
+    passcode_dirty = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
+#endif
     /* The owner change: the gadget restarts once auth_ok is out, before the new owner uses it, its operation gate kept
      * until then (true). A first setup runs on (set_up_first). */
     /* The gate reads the marker once and keeps that reading: one that fails on a later read still opens the journal. */
@@ -728,6 +750,15 @@ int main(void) {
     assert(provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
     assert(swept_before_answer == 0);   /* before auth_ok: the restart doesn't take what the new phone wrote since */
+    /* What the last owner's settings wrote back since the wipe not all erased by that sweep: no auth_ok. The setup
+     * fails unpaired, as a commit whose cleanup didn't finish does (the restart would sweep again and take what the
+     * new phone wrote after its answer). */
+    set_up_first(LINK_WIFI_OPTIONAL);
+    assert(provision_gate(10));
+    sweep_fails = true;
+    assert(!provision_token_only_with_gate_held("second-access", "second-refresh", "", "", "", "", NULL, "", 10));
+    sweep_fails = false;
+    assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && !config_setup_complete());
     /* A boot's replay of a cut-short owner change: the restart comes once its mark is retired, never while the
      * cleanup still fails (it would restart in a loop). */
     reset();
@@ -1708,6 +1739,8 @@ class LinkGadgetSetupTest(unittest.TestCase):
         fail_restore = _between(app, "#if CONFIG_MUSE_GADGET_BLE_AUDIO\n    // Setting a set-up gadget up again (its",
                                 "    // The operation gate still belongs")
         basic = VECTORS["vectors"][0]
+        sweep = "static bool sweep_before_answer(uint32_t session_generation)"
+        endpoints += sweep + " {" + _function_body(app, sweep) + "}\n"
         source = (TOKEN_ONLY.replace("static bool provision_token_only_with_gate_held(",
                                      endpoints + "static bool provision_token_only_with_gate_held(", 1)
                   .replace("@COMMIT@", commit).replace("@TOKEN_ONLY@", token_only)

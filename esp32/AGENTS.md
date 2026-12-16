@@ -818,7 +818,8 @@ the saved voice notes and the latest reply too, before the new one can be read
 `device.reset_vm` leave nothing of the last VM's session to resume after a nap.
 A re-setup sweeps what was written back before its `auth_ok`, not at its
 restart, so what the new owner's phone writes meanwhile stays
-(`owner_data_sweep_before_answer()`), and a boot that finishes an owner change a
+(`owner_data_sweep_before_answer()`; a sweep that doesn't finish sends no
+`auth_ok`: the setup fails and unpairs, as a commit whose cleanup didn't), and a boot that finishes an owner change a
 power cut stopped with the gadget unpaired sweeps what was written back before
 the cut, the Wi-Fi copies included (`owner_data_sweep_early()`). Settings' "Forget paired
 phones" erases NimBLE's NVS namespace with its store, address records included
@@ -1623,9 +1624,15 @@ its constants.
   failed setup's rollback, at once or at boot, erases both marks before it
   closes the journal (`config_reprovision_rollback()`; one it can't erase
   leaves the journal open): the owner who keeps the gadget keeps all of it.
-  A token update's journal says it is one (`rp_token`), so its rollback, at
-  once or at boot, leaves the marks an earlier owner change still owes. A
-  first setup's `auth_ok` waits for both marks too, unpairing the same way; a
+  So no re-setup begins beside marks an earlier owner change still owes (or
+  can't be read): it answers `error_storage` until boot has done that
+  cleanup (`config_reprovision_begin()`). A token update's journal says it is
+  one (`rp_token`), so its rollback, at once or at boot, leaves the marks an
+  earlier owner change still owes, and that boot does the cleanup they owe
+  (boot reads them after the journal's recovery, owed whenever it's closed);
+  a tag that can't be read leaves the journal open. A first setup's
+  `auth_ok` waits for both marks too, and for its late part (the passcode
+  and face records, the passcode's save), unpairing the same way; a
   setup that ends unpaired ends the last setup's VM session and token proof
   at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a

@@ -1799,13 +1799,17 @@ static bool commit_setup(void) {
     bool saved = true;
 #endif
     if (resetup && links && forgot && saved) (void)config_erase_key(OWNER_WIPE_KEY);
+    // A first setup's late part (a passcode set by hand, the face) has no mark to carry it to a boot: its records not
+    // erased, or the passcode's save not done, fail it the same way.
+    bool late_left = !resetup && !(forgot && saved);
     // A mark still there (an owner change's, a first setup's included when a boot couldn't finish it, or the clips'):
     // no auth_ok. A restart would finish the cleanup with no phone to keep, taking the new phone's bond and what it
     // saved, or forget the clips recorded since, so the setup fails, unpaired (setup_fail_for_session()).
     bool wipe_left = config_key_lookup(OWNER_WIPE_KEY) != CONFIG_KEY_NOT_FOUND;
-    if (wipe_left || config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND) {
+    if (wipe_left || late_left || config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND) {
         ESP_LOGE(TAG, "set up, but the cleanup before it didn't finish (%s): unpairing",
-                 !wipe_left ? "the clips or their mark" : !resetup ? "an earlier owner change's"
+                 late_left ? (!forgot ? "the passcode or face records" : "the passcode's save")
+                 : !wipe_left ? "the clips or their mark" : !resetup ? "an earlier owner change's"
                  : !links ? "the bonds or owner data" : !forgot ? "the passcode or face records"
                  : !saved ? "the passcode's save" : "the owner change's mark");
         s_owner_change_unfinished = true;
@@ -1860,8 +1864,12 @@ static bool complete_setup_and_stop_ble(const char *reason, uint32_t session_gen
             return false;
         }
         // An owner change restarts once auth_ok is out (owner_data_restart_owed()): what was written back since its
-        // wipe goes before that answer, so what the new owner's phone writes meanwhile stays.
-        if (owner_data_restart_owed()) owner_data_sweep_before_answer();
+        // wipe goes before that answer, so what the new owner's phone writes meanwhile stays. Not all erased: no
+        // auth_ok (the caller fails the setup).
+        if (owner_data_restart_owed() && !owner_data_sweep_before_answer()) {
+            ESP_LOGE(TAG, "set up, but what the last owner's settings wrote back wasn't all erased");
+            return false;
+        }
         ble_server_send_pairing_status("auth_ok", session_generation);
     } else if (!config_mark_setup_complete()) {
         ESP_LOGW(TAG, "failed to mark setup complete");
@@ -2925,6 +2933,18 @@ static bool store_device_key_binding(const device_key_binding_t *device_key) {
 }
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
+// A gadget setup's owner change, committed: what the last owner's settings wrote back since its wipe goes before
+// auth_ok (owner_data_sweep_before_answer()). Not all erased: no auth_ok. The setup fails as a commit whose cleanup
+// didn't finish does (commit_setup()), unpaired, since the restart would sweep again and take what the new owner's
+// phone wrote after its answer. False: it failed (setup_fail_for_session() ran).
+static bool sweep_before_answer(uint32_t session_generation) {
+    if (!owner_data_restart_owed() || owner_data_sweep_before_answer()) return true;
+    ESP_LOGE(TAG, "set up, but what the last owner's settings wrote back wasn't all erased: unpairing");
+    s_owner_change_unfinished = true;
+    setup_fail_for_session("storage", "error_storage", "", session_generation);
+    return false;
+}
+
 // Token-only provisioning on a gadget (no ssid): the token pair, the proof
 // key and both setup markers in one commit under this provisioning session,
 // auth_ok only once that commit holds, and no Wi-Fi, VM or wifi_* status.
@@ -2993,7 +3013,7 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     session_tokens_release();  // the old setup's device session has ended
     // An owner change's sweep of what was written back goes now, not at the restart: what the new owner's phone
     // writes once it has auth_ok stays (owner_data_sweep_before_answer()).
-    if (owner_data_restart_owed()) owner_data_sweep_before_answer();
+    if (!sweep_before_answer(session_generation)) return false;
     ble_server_send_pairing_status("auth_ok", session_generation);
     // Link setup advertising stops; musegadgets advertising goes on.
     stop_setup_ble("token-only provision");
@@ -3355,7 +3375,7 @@ static void on_provision(const char *ssid, const char *password,
     led_status_set_state(LED_STATE_AUTH_OK);
     mg_glue_setup_changed();
     session_tokens_release();  // the old setup's device session has ended
-    if (owner_data_restart_owed()) owner_data_sweep_before_answer();   // as token-only provisioning does
+    if (!sweep_before_answer(session_generation)) goto done;   // as token-only provisioning does
     ble_server_send_pairing_status("auth_ok", session_generation);
     stop_setup_ble("provision");
     (void)complete_setup_and_stop_ble;   // the flow without gadget support
@@ -6636,21 +6656,22 @@ void app_run(void) {
     // A re-provisioning cut short by a power loss left the old setup aside:
     // put it back before anything reads the setup (with its clips).
     // A failed restore leaves the marker, so boot erases the clips.
-    // An owner change whose cleanup a power cut stopped (OWNER_WIPE_KEY): due if its setup committed (no journal
-    // left open); a setup rolled back here never changed hands.
-    config_key_lookup_t wipe_mark = config_key_lookup(OWNER_WIPE_KEY);
-    if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);   // a read that failed: again
-    bool owner_wipe = wipe_mark != CONFIG_KEY_NOT_FOUND;   // a mark it still can't read is owed
-    // Put back, the setup erased the marks its commit wrote first (config_reprovision_rollback()): it never changed
-    // hands.
     bool rolled_back;
     (void)recover_cut_resetup(&rolled_back);
-    if (owner_wipe && !rolled_back) {
+    // Then an owner change whose cleanup a power cut stopped (OWNER_WIPE_KEY), and its clips' mark (below): read once
+    // the journal is put back, and owed whenever it's known closed, whichever journal that recovery closed. A re-setup
+    // put back erased the marks its commit wrote (config_reprovision_rollback()), and none begins beside owed ones
+    // (config_reprovision_begin()); a token update put back leaves an earlier owner change's, still owed now. A
+    // journal still open, or unread: any mark stays for a boot that can tell.
+    bool journal_closed = config_reprovision_state() == CONFIG_JOURNAL_CLOSED;
+    config_key_lookup_t wipe_mark = journal_closed ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;
+    if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);   // a read that failed: again
+    if (wipe_mark != CONFIG_KEY_NOT_FOUND) {   // a mark it still can't read is owed
         // Now, before Wi-Fi, BLE or SAFE mode let anyone use the gadget: the cleanup's mark retires once the passcode
         // store is clean too (owner_wipe_retire(), retried by the tick loops once Muse is up).
         s_owner_wipe_due = true;
         owner_wipe_replay();
-    }   // else put back, or the journal couldn't be read or put back: any mark stays for a boot that can tell
+    }
     muse_boot_mark("reprovision");   /* flash work before BLE: its own mark in the boot's marks line */
 #endif
 
@@ -6674,9 +6695,10 @@ void app_run(void) {
     mg_glue_start();
     // A setup committed but cut short before the last owner's clips went:
     // they go now, before Bluetooth starts. Only once it's known committed
-    // (its journal closed): with one open, or unread, the mark may be a
-    // setup's that never committed, and the clips its owner's still.
-    if (!rolled_back && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
+    // (its journal closed, read after its recovery above): with one open, or
+    // unread, the mark may be a setup's that never committed, and the clips its
+    // owner's still.
+    if (journal_closed && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
         && mg_glue_queue_forget("setup commit cut short")) {
         (void)config_erase_key("mg_q_forget");
     }

@@ -140,8 +140,8 @@ static const char *REPROVISION_OPEN_KEY = "rp_open";
 // before it closes the journal, so no cut or failed erase leaves them for boot to take for a committed owner change.
 static const char *const SETUP_COMMIT_MARKS[] = {"owner_wipe", "mg_q_forget"};
 // Beside an open journal: it's a token update's (config_set_token_pair()), whose rollback, at once or at boot, leaves
-// the marks, owed by an earlier owner change. Written before the journal opens, erased with its copies; without it (or
-// unreadable), a re-setup's.
+// the marks, owed by an earlier owner change. Written before the journal opens, erased with its copies; without it, a
+// re-setup's. One that can't be read leaves the journal open (which marks are whose is unknown).
 #define TOKEN_JOURNAL_KEY "rp_token"
 // Bumped before and after every change to the journal's marker or its copies
 // (odd while one is under way): a device key binding read that overlaps one
@@ -1223,6 +1223,18 @@ static bool reprovision_begin(bool token_update) {
         ESP_LOGE(TAG, "the last setup's rollback is still unfinished; refusing a new one");
         return false;
     }
+    // A re-setup beside an earlier owner change's marks (its cleanup still owed, or a mark that can't be read): none
+    // begins until boot has finished that cleanup. Its rollback erases the marks beside it as its own, which would take
+    // that owed cleanup with them. A token update leaves them, so it goes on.
+    for (size_t i = 0; !token_update && i < sizeof(SETUP_COMMIT_MARKS) / sizeof(SETUP_COMMIT_MARKS[0]); i++) {
+        config_key_lookup_t mark = config_key_lookup(SETUP_COMMIT_MARKS[i]);
+        if (mark == CONFIG_KEY_LOOKUP_ERROR) mark = config_key_lookup(SETUP_COMMIT_MARKS[i]);   // a read that failed: again
+        if (mark != CONFIG_KEY_NOT_FOUND) {
+            ESP_LOGE(TAG, "an earlier owner change's cleanup is still owed (%s); refusing a new setup",
+                     SETUP_COMMIT_MARKS[i]);
+            return false;
+        }
+    }
     // Copies first, the marker last: a power loss before the marker leaves
     // copies nothing restores (boot erases them). Which kind it is goes first.
     bool ok = config_erase_key(REPROVISION_OPEN_KEY)
@@ -1279,9 +1291,14 @@ static bool reprovision_rollback(void) {
     }
     atomic_store(&s_restoring_withheld, false);
     // Then a re-setup's marks, of the owner change it never committed (SETUP_COMMIT_MARKS); a token update's leaves
-    // them (TOKEN_JOURNAL_KEY, read again if a read failed; still unreadable, a re-setup's).
+    // them (TOKEN_JOURNAL_KEY, read again if a read failed). Still unreadable, which it is is unknown: the journal stays
+    // open, the marks as they are, for a retry or the next boot (never erased as a re-setup's when they may be owed).
     config_key_lookup_t token = config_key_lookup(TOKEN_JOURNAL_KEY);
     if (token == CONFIG_KEY_LOOKUP_ERROR) token = config_key_lookup(TOKEN_JOURNAL_KEY);
+    if (token == CONFIG_KEY_LOOKUP_ERROR) {
+        ESP_LOGE(TAG, "rollback: whether it's a token update can't be read; the journal stays open");
+        ok = false;
+    }
     for (size_t i = 0; ok && token != CONFIG_KEY_FOUND && i < sizeof(SETUP_COMMIT_MARKS) / sizeof(SETUP_COMMIT_MARKS[0]);
          i++) {
         if (!config_erase_key(SETUP_COMMIT_MARKS[i])) {

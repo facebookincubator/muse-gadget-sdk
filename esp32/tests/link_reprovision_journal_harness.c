@@ -55,6 +55,7 @@ static const char *s_fail_set;     // nvs_set_str of this key fails
 static const char *s_fail_erase;   // nvs_erase_key of this key fails
 static const char *s_fail_get;     // nvs_get_str of this key fails, s_fail_get_times more times
 static int s_fail_get_times;
+static bool s_fail_get_present;    // ...only while the key is there (an entry that can't be read, until erased)
 static int s_writes;
 // A power cut: the write that would be number s_cut_at never happens, and
 // control returns to the setjmp in cut_power_during().
@@ -100,6 +101,7 @@ static void reset(void) {
     memset(s_entries, 0, sizeof(s_entries));
     s_fail_set = s_fail_erase = s_fail_get = NULL;
     s_fail_get_times = 0;
+    s_fail_get_present = false;
     s_writes = 0;
     s_cut_at = 0;
 }
@@ -117,7 +119,7 @@ esp_err_t nvs_open(const char *namespace_name, nvs_open_mode_t open_mode, nvs_ha
 void nvs_close(nvs_handle_t handle) { (void)handle; }
 
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length) {
-    if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_times > 0) {
+    if (s_fail_get && !strcmp(s_fail_get, key) && s_fail_get_times > 0 && (!s_fail_get_present || find(key))) {
         s_fail_get_times--;
         return ESP_FAIL;   // a read that failed
     }
@@ -602,7 +604,57 @@ static void test_a_token_update_leaves_an_owed_owner_change(void) {
         s_fail_get = NULL;
         CHECK(get("owner_wipe") && get("mg_q_forget"), "%s, then a boot: an owed mark dropped", when);
     }
+    // Its tag unreadable (a read that fails twice): which journal it is is unknown, so the rollback leaves it open and
+    // the marks as they are, at once and at boot, never erasing them as a re-setup's; once the tag reads, it goes.
+    owed_marks();
+    s_fail_erase = "rp_open";   // the update's commit point fails: its journal stays open
+    CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000), "the update's commit failed");
+    s_fail_erase = NULL;
+    CHECK(config_reprovision_open() && get("rp_token"), "an open token-update journal");
+    s_fail_get = "rp_token";
+    s_fail_get_times = 2;
+    CHECK(!config_reprovision_rollback(), "unreadable tag: reported put back");
+    CHECK(config_reprovision_open() && get("owner_wipe") && get("mg_q_forget"), "unreadable tag: the marks went");
+    s_fail_get = "rp_token";
+    s_fail_get_times = 2;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_FAILED, "unreadable tag at boot: reported recovered");
+    CHECK(config_reprovision_open() && get("owner_wipe") && get("mg_q_forget"), "unreadable tag at boot: the marks went");
+    s_fail_get = NULL;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && !config_reprovision_open(), "the next boot");
+    CHECK(get("owner_wipe") && get("mg_q_forget"), "the next boot: an owed mark dropped");
     printf("token update beside owed marks: %d writes, a cut at each, the marks kept\n", total);
+}
+
+// A re-setup beside an earlier owner change's marks (its cleanup owed) doesn't begin: its rollback would erase them as
+// its own. Nothing is written; once boot has done that cleanup (the marks gone), one begins.
+static void test_a_resetup_waits_for_an_owed_owner_change(void) {
+    static const char *const marks[] = {"owner_wipe", "mg_q_forget"};
+    for (size_t i = 0; i <= sizeof(marks) / sizeof(marks[0]); i++) {
+        old_setup();
+        for (size_t m = 0; m < sizeof(marks) / sizeof(marks[0]); m++) {
+            if (m == i || i == sizeof(marks) / sizeof(marks[0])) put(marks[m], "1");   // one, then both
+        }
+        int before = s_writes;
+        CHECK(!config_reprovision_begin(), "began beside an owed mark (%zu)", i);
+        CHECK(s_writes == before && !get("rp_open"), "refused beside an owed mark, but wrote (%zu)", i);
+        CHECK((i == 1 || get("owner_wipe")) && (i == 0 || get("mg_q_forget")), "a mark went (%zu)", i);
+        (void)config_erase_key("owner_wipe");   // boot's cleanup, done
+        (void)config_erase_key("mg_q_forget");
+        check_old("refused");
+        CHECK(config_reprovision_begin() && config_reprovision_rollback(), "marks done: no re-setup (%zu)", i);
+    }
+    // A mark that can't be read may be owed: refused too. One read that fails is read again.
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); i++) {
+        old_setup();
+        s_fail_get = marks[i];
+        s_fail_get_times = 2;
+        CHECK(!config_reprovision_begin() && !get("rp_open"), "%s unreadable: began", marks[i]);
+        s_fail_get_times = 1;
+        CHECK(config_reprovision_begin(), "%s read again: no re-setup", marks[i]);
+        s_fail_get = NULL;
+        CHECK(config_reprovision_rollback(), "%s read again: not put back", marks[i]);
+    }
+    printf("re-setup beside an owed owner change: refused, nothing written\n");
 }
 
 int main(void) {
@@ -617,6 +669,7 @@ int main(void) {
     test_token_update();
     test_a_rolled_back_resetup_leaves_no_owner_change();
     test_a_token_update_leaves_an_owed_owner_change();
+    test_a_resetup_waits_for_an_owed_owner_change();
     printf("PASS reprovision journal\n");
     return 0;
 }
