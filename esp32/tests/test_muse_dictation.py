@@ -107,7 +107,7 @@ static int64_t now_us(void) { return s_now; }
 static int body_sends;
 static bool send_body(int64_t, const uint8_t *, size_t, bool) { body_sends++; return true; }
 /* The voice task's side: what muse_dictate_begin() and muse_hatch_chat_forget() queue. */
-static std::atomic<uint32_t> s_gen{0};
+static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
 static int posted = -1;
 static void xStreamBufferReset(void *) {}
 static void drain_out(void) {}
@@ -139,9 +139,10 @@ static void begin(bool dictate) {
     s_turn.dictate = dictate;
     s_turn.phase = P_LISTEN;
     s_turn.dict_id = 3;
+    s_turn.gen = 1;
     s_open_dict = 0;
     heard_events = done_events = fail_events = chats = resets = 0;
-    dict_publish("", false);
+    dict_reset(1);   /* muse_dictate_begin()'s hand-over */
 }
 /* s ends on a character boundary. */
 static bool whole_text(const char *s) {
@@ -232,6 +233,7 @@ int main(int argc, char **argv) {
     }
     case 7: {   /* a dictation turn opens the streaming dictation request, and its audio goes there, never into a
                  * voice note, whatever VOICE_NOTE says; a voice turn's audio still goes the VOICE_NOTE way */
+        dict_reset(5);
         dictate_begin(5);
         assert(opened == 1 && !strcmp(opened_path, "/api/voice/dictation?sample_rate_hz=24000"));
         assert(s_turn.dictate && s_turn.phase == P_LISTEN && s_turn.dict_id == 7 && s_turn.gen == 5);
@@ -280,15 +282,15 @@ int main(int argc, char **argv) {
         assert(done_events == 1 && chats == 0);
         return 0;
     }
-    case 9: {   /* a dictation that times out after the half-close cancels its stream, so none of its late lines
-                 * reach the next turn; one whose stream ended has nothing to cancel */
+    case 9: {   /* a dictation that times out after the half-close fails and cancels its stream, so none of its late
+                 * lines reach the next turn; one whose stream ended has nothing to cancel */
         begin(true);
         s_open_dict = 3;
         line("{\"type\":\"partial\",\"text\":\"abc\"}");
         s_turn.end_sent = true;
         on_dictation_end(true);   /* check_turn's final timeout */
-        assert(resets == 1 && reset_id == 3 && done_events == 1);
-        transcript_is("abc", true);
+        assert(resets == 1 && reset_id == 3 && fail_events == 1 && done_events == 0);
+        transcript_is("abc", false);
         begin(true);
         s_turn.end_sent = true;
         on_dictation_end(true);   /* the stream's own end */
@@ -341,19 +343,31 @@ int main(int argc, char **argv) {
         assert(done_events == 1 && fail_events == 0 && chats == 0);
         return 0;
     }
-    case 13: {   /* starting a dictation, or a settings change, clears the last transcript at once: a reader never
-                  * takes the last dictation's (or account's) text for the new one */
+    case 13: {   /* starting a dictation, or a settings change, clears the last transcript at once, and a line still on
+                  * its way from the last dictation (or account) doesn't bring it back */
         begin(true);
         s_turn.end_sent = true;
         line("{\"type\":\"final\",\"text\":\"old text\"}");
         on_dictation_end(true);
         transcript_is("old text", true);
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"old again\"}");
         muse_dictate_begin();
         assert(posted == CMD_DICTATE);
         transcript_is("", false);
-        dict_publish("old text", true);
+        line("{\"type\":\"final\",\"text\":\"stale\"}");   /* the last dictation's, before the new one starts */
+        transcript_is("", false);
+        s_turn = turn_t{};   /* the new dictation's turn, as dictate_begin starts it */
+        s_turn.dictate = true;
+        s_turn.phase = P_LISTEN;
+        s_turn.dict_id = 3;
+        s_turn.gen = s_gen.load();
+        line("{\"type\":\"partial\",\"text\":\"new\"}");
+        transcript_is("new", false);
         muse_hatch_chat_forget();
         assert(posted == CMD_FORGET);
+        transcript_is("", false);
+        line("{\"type\":\"partial\",\"text\":\"new words\"}");   /* before CMD_FORGET ends it */
         transcript_is("", false);
         return 0;
     }
@@ -405,7 +419,7 @@ int main(int argc, char **argv) {
     def test_a_long_dictation_keeps_its_first_kilobyte_in_whole_characters(self):
         self.run_case(8)
 
-    def test_a_timed_out_dictation_cancels_its_stream(self):
+    def test_a_timed_out_dictation_fails_and_cancels_its_stream(self):
         self.run_case(9)
 
     def test_a_failed_or_errored_stream_after_the_half_close_is_an_error(self):
@@ -417,7 +431,7 @@ int main(int argc, char **argv) {
     def test_a_final_after_the_half_close_does_not_end_the_dictation(self):
         self.run_case(12)
 
-    def test_a_new_dictation_or_a_settings_change_clears_the_last_transcript_at_once(self):
+    def test_a_new_dictation_or_a_settings_change_clears_the_transcript_and_drops_stale_lines(self):
         self.run_case(13)
 
 

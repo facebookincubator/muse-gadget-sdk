@@ -387,27 +387,46 @@ static int64_t s_option_state_us;
 #if CONFIG_MUSE_DICTATION_FIELD
 static size_t whole_chars(const char *s, size_t n);
 
-/* Dictation's transcript (muse_dictation_text): written by the session task, read from any thread, under a lock.
- * Never logged. */
+/* Dictation's transcript (muse_dictation_text): written by the session task, read from any thread, under a lock. It
+ * belongs to one dictation (its turn's gen), and only that one's lines change it: muse_dictate_begin() hands it to the
+ * new dictation and muse_hatch_chat_forget() to none, at once, so a line already on its way from the last dictation (or
+ * account) is dropped. Never logged. */
 #include <mutex>
 static std::mutex s_dict_lock;
-static uint32_t s_dict_n;   /* transcripts published (the number readers see) */
+static uint32_t s_dict_owner;   /* the dictation's gen; 0: none */
+static uint32_t s_dict_n;       /* transcripts published (the number readers see) */
 static char s_dict_text[1024];
 static bool s_dict_final;
 
-static void dict_publish(const char *text, bool final)
+static void dict_publish(uint32_t gen, const char *text, bool final)
 {
     std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
     strlcpy(s_dict_text, text ? text : "", sizeof(s_dict_text));
     s_dict_final = final;
     s_dict_n++;
 }
 
-/* The last transcript published becomes the final one: the stream ended after the half-close without a final line. */
-static void dict_settle(void)
+/* The last transcript published becomes the final one. */
+static void dict_settle(uint32_t gen)
 {
     std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
     s_dict_final = true;
+    s_dict_n++;
+}
+
+/* Clears the transcript and hands it to dictation `gen` (0: to none). Any thread. */
+static void dict_reset(uint32_t gen)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_dict_owner = gen;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
     s_dict_n++;
 }
 #endif
@@ -1884,7 +1903,7 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
                      text) >= (int)sizeof(heard)) {
             heard[whole_chars(heard, strlen(heard))] = '\0';
         }
-        dict_publish(heard, false);
+        dict_publish(s_turn.gen, heard, false);
         emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "final")) {
         if (s_turn.dict_full) {
@@ -1897,7 +1916,7 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
         }
         /* kept: a segment's final can come after the half-close, and more may follow until the stream ends */
         strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
-        dict_publish(heard, false);
+        dict_publish(s_turn.gen, heard, false);
         emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "error")) {
         char *s = cJSON_PrintUnformatted(line);
@@ -1947,8 +1966,10 @@ static void on_dictation_line(cJSON *line)
 static void on_dictation_end(bool ok)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
+    bool timed_out = false;
     if (s_turn.dictate && find_stream(s_turn.dict_id)) {
         send_reset(s_turn.dict_id);   /* timed out: the stream's late lines must not reach the next turn */
+        timed_out = true;
     }
 #endif
     s_turn.dict_id = 0;
@@ -1961,13 +1982,13 @@ static void on_dictation_end(bool ok)
     }
 #if CONFIG_MUSE_DICTATION_FIELD
     if (s_turn.dictate) {
-        if (!ok || s_turn.dict_error) {
+        if (!ok || s_turn.dict_error || timed_out) {
             turn_fail("MUSE COULDN'T LISTEN");   /* the transcript so far stays readable, not final */
             return;
         }
         /* the last transcript is the final one */
         s_turn.chat_posted = true;
-        dict_settle();
+        dict_settle(s_turn.gen);
         ESP_LOGI(TAG, "dictation: final, %u bytes", (unsigned)strlen(s_turn.dict_committed));
         emit(MUSE_HATCH_EV_DONE, nullptr);
         turn_finish();
@@ -3543,7 +3564,6 @@ static bool call_busy(void)
  * (on_dictation_line). */
 static void dictate_begin(uint32_t gen)
 {
-    dict_publish("", false);
     if (!turn_start(gen, false)) {
         return;
     }
@@ -3582,7 +3602,7 @@ static void handle(const cmd_t &cmd)
             turn_fail("SETTINGS CHANGED");
         }
 #if CONFIG_MUSE_DICTATION_FIELD
-        dict_publish("", false);   /* another account's transcript doesn't stay readable */
+        dict_reset(0);   /* another account's transcript doesn't stay readable */
 #endif
         disconnect("settings changed");
         pending_clear();
@@ -3923,7 +3943,7 @@ extern "C" void muse_hatch_chat_connect(void)
 extern "C" void muse_hatch_chat_forget(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
-    dict_publish("", false);   /* the last account's transcript isn't readable from here on */
+    dict_reset(0);   /* the last account's transcript isn't readable from here on, nor changed */
 #endif
     post(CMD_FORGET, 0);
 }
@@ -3956,8 +3976,8 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" void muse_dictate_begin(void)
 {
-    dict_publish("", false);   /* from here on, never the last dictation's transcript */
     uint32_t gen = ++s_gen;
+    dict_reset(gen);   /* from here on, never the last dictation's transcript */
     xStreamBufferReset(s_in);
     drain_out();
     post(CMD_DICTATE, gen);
