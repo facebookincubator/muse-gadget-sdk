@@ -76,8 +76,8 @@ def main():
             if PREFIX.match(comp):
                 bad.append((f, 0, comp))
                 break
-        if not CODE.search(f):
-            continue
+        if not CODE.search(f) or os.path.islink(os.path.join(root, f)):
+            continue   # (a link's own name is checked above; what it points at may be no code of the tree's)
         try:
             text = open(os.path.join(root, f), encoding="utf-8", errors="replace").read()
         except (IsADirectoryError, FileNotFoundError):

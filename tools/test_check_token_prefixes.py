@@ -76,5 +76,19 @@ class TokenPrefixes(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+class Links(unittest.TestCase):
+    def test_a_tracked_link_is_never_read(self):
+        outside = tempfile.mkdtemp(prefix="token-prefixes-outside-")
+        self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "token"), "w") as f:
+            f.write("mga_not_code_at_all\n")
+        d = repo(self, {"README.md": "\n"})
+        os.symlink(os.path.join(outside, "token"), os.path.join(d, "a.c"))
+        subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+        rc, out = check(d)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("mga_not_code_at_all", out)
+
+
 if __name__ == "__main__":
     unittest.main()
