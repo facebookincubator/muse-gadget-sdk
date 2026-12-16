@@ -3382,6 +3382,16 @@ void muse_input_wake(const char *why)
     }
 }
 
+bool muse_input_call(void)
+{
+    muse_input_event_t ev = { .type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = esp_timer_get_time() };
+    if (!s_queue || xQueueSend(s_queue, &ev, 0) != pdTRUE) {
+        return false;
+    }
+    muse_input_wake("call");   /* a voice task resting on battery reads its queue once awake */
+    return true;
+}
+
 void muse_input_keep_lit(const char *why)
 {
     (void)why;

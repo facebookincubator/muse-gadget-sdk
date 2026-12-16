@@ -355,6 +355,19 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario)
                 self.run_case('voice', scenario, board=0)
 
+    def test_a_call_asked_for_from_any_task_wakes_for_it(self):
+        self.run_case('input', 25)
+
+    def test_a_call_asked_for_waits_for_the_note_to_reach_muse(self):
+        self.run_case('voice', 92)
+
+    def test_a_call_asked_for_starts_while_the_voice_task_rests(self):
+        self.run_case('voice', 93)
+        self.run_case('voice', 93, board=0)
+
+    def test_a_hands_free_barge_in_takes_the_reply_off_the_screen(self):
+        self.run_case('voice', 94)
+
     def test_a_call_asked_for_takes_the_speaker_from_a_client(self):
         self.run_case('voice', 79, ble=1)
 

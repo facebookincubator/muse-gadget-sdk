@@ -410,7 +410,7 @@ class VoiceCallSession(unittest.TestCase):
              'quit_idle', 'saved_crash', 'saved_restart', 'saved_restart_bounded', 'saved_nothing', 'device_barge_in',
              'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
              'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore', 'hang_up_while_saving',
-             'device_barge_in_send_fails']
+             'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -712,6 +712,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_quit_while_the_record_is_saved_places_no_call(self):
         self.run_case('quit_while_saving')
+
+    def test_an_earlier_unconfirmed_call_keeps_its_record_past_a_later_unplaced_start(self):
+        self.run_case('saved_earlier_outlives_a_later_start')
 
     def test_quit_right_after_a_restore_ends_the_kept_call(self):
         saved = Path(self.tmp.name) / 'saved-quit.json'

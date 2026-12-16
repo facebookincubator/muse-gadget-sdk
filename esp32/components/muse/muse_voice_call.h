@@ -82,7 +82,8 @@ void muse_voice_call_set_talking(bool held);
 void muse_voice_call_end(void);
 /* Any task. A hands-free call: the device barges in on Muse's reply (a wake word over it, say): the open response is
  * cancelled and playback flushed as on Muse's own barge-in (muse_voice_call_read reports it); that reply's late audio
- * never plays. A push-to-talk call ignores it: a press does this. */
+ * never plays, and untagged audio (which names no response) none until a new response starts or the caller's speech
+ * ends. A push-to-talk call ignores it: a press does this. */
 void muse_voice_call_barge_in(void);
 /*
  * Mic audio for the call, 16 kHz mono, as it's captured. False if it was

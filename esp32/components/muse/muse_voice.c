@@ -592,6 +592,13 @@ static bool live_real_edge(const muse_input_event_t *ev)
  * idle loop (the newest), which starts it once that loop is done; a voice-note reply stops for it. */
 static muse_input_event_t s_call_req;
 static bool s_call_kept;
+/* A call asked for, kept or next on the queue: the voice loop doesn't rest before it. */
+static bool call_waiting(void)
+{
+    muse_input_event_t ev;
+    return s_call_kept || (xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_CALL);
+}
+
 static bool keep_call(const muse_input_event_t *ev)
 {
     if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on()) {
@@ -1128,9 +1135,11 @@ static void go_idle(const char *caption);
 /*
  * Plays Muse's reply as it arrives, with its text as the caption. Returns
  * true if interrupted by a new press. *delivered: the VM has the note.
- * opening: the caption until there's a transcript or reply.
+ * opening: the caption until there's a transcript or reply. note: a note is
+ * still going up in this turn, so a call asked for stops the reply only once
+ * the note is with Muse (a press stops it at once, as always).
  */
-static bool hatch_reply(bool *delivered, const char *opening)
+static bool hatch_reply(bool *delivered, const char *opening, bool note)
 {
     muse_wakeword_set_playback(true);   /* never trigger on Muse's own voice */
     atomic_store(&s_reply_waiting, false);
@@ -1213,7 +1222,8 @@ static bool hatch_reply(bool *delivered, const char *opening)
             return true;
         }
 #if CONFIG_MUSE_REALTIME_VOICE
-        if (s_call_kept) {   /* a call asked for: the reply stops for it, as for a press (the voice loop starts it) */
+        if (s_call_kept && (!note || *delivered)) {   /* a call asked for: the reply stops for it, as for a press (the
+                                                       * voice loop starts it), once any note is with Muse */
             ESP_LOGI(TAG, "reply interrupted by a call");
             atomic_store(&s_reply_waiting, false);
             muse_hatch_turn_cancel();
@@ -1813,7 +1823,7 @@ static bool send_held(bool asleep)
         return false;
     }
     bool delivered;
-    return hatch_reply(&delivered, "Saved note sent");
+    return hatch_reply(&delivered, "Saved note sent", false);   /* landed already */
 }
 #else
 /*
@@ -1843,7 +1853,7 @@ static bool send_held(bool quiet)
     if (fed == FED && quiet) {
         delivered = wait_landed() != MUSE_HATCH_EV_NONE;
     } else if (fed == FED) {
-        interrupted = hatch_reply(&delivered, "Sending voice note");
+        interrupted = hatch_reply(&delivered, "Sending voice note", true);
     }
     if (fed != FED || quiet) {
         muse_hatch_turn_cancel();   /* asleep, the reply is left for the app */
@@ -1952,7 +1962,7 @@ static bool finish_note(void)
             }
         }
         if (fed) {
-            interrupted = hatch_reply(&delivered, "Sending voice note");
+            interrupted = hatch_reply(&delivered, "Sending voice note", true);
         }
         if (delivered || interrupted || hands_free_off()) {
             drop_rec();   /* a hands-free note whose listening was turned off is never kept */
@@ -1973,7 +1983,7 @@ static bool finish_note(void)
 #endif
     muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
     muse_audio_chirp(0);
-    return hatch_reply(&delivered, "Sending voice note");
+    return hatch_reply(&delivered, "Sending voice note", true);
 }
 
 /*
@@ -2291,6 +2301,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (flushed) {
             caption_until = 0;
             muse_vc_gate_flush(&c.gate, now);
+            if (!ptt && c.live && !c.hung_up && !c.server_hold) {
+                muse_state_set_caption("In a call, press to hang up");   /* the reply talked over goes too */
+            }
         }
         if (n) muse_vc_gate_playout(&c.gate, out, n, now, CALL_SPEAKER_LAG_US);
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
@@ -2776,6 +2789,9 @@ static void voice_task(void *arg)
              * wake task applies playback off. */
             bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !client_playing() &&
                         !muse_wakeword_enabled();
+#if CONFIG_MUSE_REALTIME_VOICE
+            rest = rest && !call_waiting();   /* a call asked for (muse_input_call wakes this wait) starts now */
+#endif
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -2872,7 +2888,7 @@ static void voice_task(void *arg)
                 claim_audio(true);
                 atomic_store(&s_wifi_turn, true);
                 AT("a late reply");
-                pending_down = hatch_reply(&delivered, "Muse has an answer");   /* a late reply: no note to send */
+                pending_down = hatch_reply(&delivered, "Muse has an answer", false);   /* a late reply: no note */
 #if CONFIG_MUSE_REALTIME_VOICE
                 if (pending_down && s_call_kept) {   /* a call asked for goes first: a press with it starts nothing */
                     muse_input_clear_call_pending(s_press_mark);

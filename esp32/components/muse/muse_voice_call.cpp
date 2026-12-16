@@ -201,6 +201,7 @@ struct cleanup_t {
     bool active;
     char call_id[MUSE_VC_CALL_ID_MAX];
     char body[MUSE_VC_END_CALL_MAX];
+    char rec[MUSE_VC_SAVED_MAX];   /* its saved record, kept again once a later call's goes ("" none) */
     uint8_t tries;
     int64_t since_us, next_us;
 };
@@ -243,6 +244,9 @@ static char s_cancel[MUSE_VC_TURN_ID_MAX];
  * own barge-in. */
 static std::atomic<uint32_t> s_barge_req{0};
 static uint32_t s_barge_done;
+/* After a device barge-in, untagged audio (the older stream's, which names no response) can't be told from the
+ * cancelled reply's late packets: none plays until a new response starts or the caller's speech ends. */
+static bool s_untagged_fenced;
 static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
@@ -532,11 +536,17 @@ static void saved_put(void)
     }
 }
 
-/* Forgets the kept record if it's this call's. */
+/* Forgets the kept record if it's this call's. An earlier call still to be ended keeps its own record again: a later
+ * call that goes (never placed, or ended) never takes it with it. */
 static void saved_clear(const char *call_id)
 {
     if (s_saved_id[0] && !strcmp(s_saved_id, call_id)) {
         s_saved_id[0] = '\0';
+        if (s_cleanup.active && s_cleanup.rec[0] && strcmp(s_cleanup.call_id, call_id) != 0 &&
+            muse_voice_call_save(s_cleanup.rec)) {
+            strlcpy(s_saved_id, s_cleanup.call_id, sizeof(s_saved_id));
+            return;
+        }
         muse_voice_call_save(nullptr);
     }
 }
@@ -573,6 +583,7 @@ static void saved_restore(int64_t now)
     }
     c.active = true;
     c.since_us = c.next_us = now;
+    strlcpy(c.rec, rec, sizeof(c.rec));
     s_cleanup = c;
     s_idle_at.store(0);   /* a call kept from before: not idle until a poll says so */
     strlcpy(s_saved_id, c.call_id, sizeof(s_saved_id));
@@ -592,6 +603,10 @@ static void cleanup_keep(int64_t now)
         strlcpy(c.body, s_end_sent, sizeof(c.body));
     } else if (!muse_vc_end_call_body(&s_call, wall_ms(now), now, c.body, sizeof(c.body))) {
         return;
+    }
+    if (!strcmp(s_saved_id, s_call.call_id) &&
+        !muse_vc_saved_record(s_call.call_id, s_saved_started_ms, s_call.thread_id, c.rec, sizeof(c.rec))) {
+        c.rec[0] = '\0';
     }
     if (s_cleanup.active && strcmp(s_cleanup.call_id, c.call_id) != 0) {
         cleanup_drop("replaced by a later call's");
@@ -1050,6 +1065,10 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     if (!s_ptt && s_flush_req.load() != s_flush_ack.load()) {
         return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
     }
+    if (!s_ptt && s_untagged_fenced && !ev.response_id.n) {
+        ++s_retired_audio;   /* after a device barge-in: maybe the cancelled reply's */
+        return;
+    }
     muse_vc_gate_verdict_t verdict = MUSE_VC_GATE_PLAY;
     if (s_ptt) {
         verdict = muse_vc_reply_gate_audio(s_gate, &ev);
@@ -1134,6 +1153,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         return;
     }
     bool before = s_call.state == MUSE_VC_LIVE;
+    if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED || ev.kind == MUSE_VC_EV_SPEECH_STOPPED) {
+        s_untagged_fenced = false;   /* a new reply, or the caller's turn over: what comes next is the next reply */
+    }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
     switch (ev.kind) {
@@ -1312,6 +1334,7 @@ static bool pump_mic(int64_t now)
             const char *open = s_call.open_response;   /* created and not done, by id */
             ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
             take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
+            s_untagged_fenced = true;
             if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
@@ -1402,6 +1425,7 @@ static bool begin_call(uint32_t gen)
     s_duplicate_audio = s_retired_audio = s_pcm_written = 0;
     muse_vc_reply_gate_init(s_gate);
     s_barge_done = s_barge_req.load();   /* asked before this call: not for it */
+    s_untagged_fenced = false;
     if (s_ptt) {
         defer_clear();
         s_cancel[0] = '\0';

@@ -219,8 +219,10 @@ void muse_state_set_asleep(bool v) { if (sleep_state && !v) ++wakes; sleep_state
 static bool own_turn;
 void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
-bool muse_state_on_battery(void) { return false; }
-void muse_state_wait_awake(uint32_t ms) { vTaskDelay(ms); }
+static bool on_battery;   /* 93: asleep on battery, the voice task rests */
+bool muse_state_on_battery(void) { return on_battery; }
+static int rest_waits;   /* 93: the voice task resting (a few, then the run stops) */
+void muse_state_wait_awake(uint32_t ms) { vTaskDelay(ms); if(scenario==93 && ++rest_waits>3) longjmp(finish,1); }
 bool muse_settings_voice_notes(void) { return notes_mode; }
 bool muse_settings_haptics(void) { return false; }
 static bool board_echo_cancelled(void) { return true; }   /* scenarios 83-84: the board's mic is echo-cancelled */
@@ -263,7 +265,7 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
-static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89; }
+static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89 || scenario==92; }
 void muse_hatch_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
@@ -313,6 +315,11 @@ float muse_turn_progress(size_t played,int *message) {
 }
 size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     (void)ms;
+    if (scenario==92) {   /* the turn fails a few polls in, before Muse has the note */
+        static int reads;
+        if (++reads==3) { hatch_end=MUSE_HATCH_EV_ERROR; hatch_end_text="LOST CONNECTION TO MUSE"; }
+        return 0;
+    }
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
@@ -371,8 +378,11 @@ bool muse_voice_call_audio(const int16_t *p,size_t n) {
     if(frame<128) ++mic_at[frame];
     return true;
 }
+static char caption_after_flush[sizeof(caption)];   /* 94: the caption once a barge-in's flush has played out */
 size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
     *flushed=false;
+    if(scenario==94 && frame==5) *flushed=true;   /* the reply barged in on */
+    if(scenario==94 && frame==6) snprintf(caption_after_flush,sizeof(caption_after_flush),"%s",caption);
     assert(!muse_voice_ptt_call() || !held);
     if(scenario==141 && ready_event && !held && tail_reads<150) {
         ++tail_reads;
@@ -407,7 +417,7 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
     }
     if (scenario==1 && frame==11 && !hold_event) { hold_event=true; hold_status=true; return MUSE_VOICE_CALL_EV_HOLD; }
     if (scenario==1 && frame==12 && !resume_event) { resume_event=true; hold_status=false; return MUSE_VOICE_CALL_EV_RESUME; }
-    if(scenario==49 && frame==4 && !resume_event) {
+    if((scenario==49 || scenario==94) && frame==4 && !resume_event) {
         resume_event=true; snprintf(p,n,"Hi!"); return MUSE_VOICE_CALL_EV_REPLY;
     }
     if(scenario==49 && frame==6 && !hold_event) {
@@ -1274,7 +1284,7 @@ int main(int argc,char **argv) {
             hatch_end=ways[i].ev; hatch_end_text=ways[i].text;
             idle_clock_at_idle=-1;
             bool done_delivered;
-            assert(!hatch_reply(&done_delivered, "Sending voice note"));
+            assert(!hatch_reply(&done_delivered, "Sending voice note", true));
             assert(done_delivered==(ways[i].ev==MUSE_HATCH_EV_DONE));
             if (!ways[i].text[0]) {
                 /* A finished reply stays THINKING; voice_task then goes idle. */
@@ -1293,7 +1303,7 @@ int main(int argc,char **argv) {
          * 300 ms, and a press still interrupts it (147). */
         ring_script=true;
         bool received;
-        assert(hatch_reply(&received, "Sending voice note")==(scenario==146 || scenario==147));
+        assert(hatch_reply(&received, "Sending voice note", true)==(scenario==146 || scenario==147));
         assert(ring_values[0]==0); /* Clear the previous recording's value. */
         assert(ring_values[1]==.2f && ring_values[2]==.2f); /* Revised estimate can't rewind. */
         assert(ring_values[3]==.99f && ring_values[4]==.99f); /* Next message keeps the ring near completion. */
@@ -1454,7 +1464,32 @@ int main(int argc,char **argv) {
         (void)pressed;
         return 0;
     }
+    if (scenario==92) {
+        /* A call asked for while a note's end still goes up (Muse behind): the reply stops for it only once Muse
+         * has the note, so a turn that fails first keeps the note, saved to send again. With the note sent, the call
+         * stops the reply, and the note is done with. */
+        s_rec=calloc(MAX_FRAMES,sizeof(*s_rec)); s_rec_n=2*MUSE_AUDIO_RATE; s_sent=s_rec_n; s_live=s_tried=true;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        assert(keep_call(&e));
+        assert(!finish_note());
+        assert(!s_rec && s_held_count==1 && s_call_kept);
+        s_rec=calloc(MAX_FRAMES,sizeof(*s_rec)); s_rec_n=2*MUSE_AUDIO_RATE; s_sent=s_rec_n; s_live=s_tried=true;
+        script(MUSE_HATCH_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
+        assert(finish_note());
+        assert(!s_rec && s_held_count==1);
+        return 0;
+    }
 #endif
+    if (scenario==93) {
+        /* Asleep on battery with no wake word, the voice task rests: a call asked for still starts, at once. */
+        sleep_state=true; on_battery=true;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=40;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(starts==1 && !ptt_starts);
+        return 0;
+    }
     if (scenario==90) {
         /* A call asked for, then a press, while a reply plays: the call goes, and the press leaves no call mark
          * behind for the speaker button. */
@@ -1726,7 +1761,7 @@ int main(int argc,char **argv) {
     if(scenario==0) {
         push(MUSE_PTT_DOWN); push(MUSE_PTT_UP);
         bool delivered_note;
-        assert(hatch_reply(&delivered_note, "Sending voice note"));
+        assert(hatch_reply(&delivered_note, "Sending voice note", true));
         assert(queue.n==1 && queue.items[0].type==MUSE_PTT_UP);
         run_call(true,0);
         assert(starts==1 && delivered>0 && delivered<=6 && !held && !notes);
@@ -1846,11 +1881,12 @@ int main(int argc,char **argv) {
     }
     /* The scenarios the checks below cover: any other number (a typo, or a
      * case renumbered away) fails instead of passing on the generic checks. */
-    if (!((scenario>=1 && scenario<=7) || (scenario>=12 && scenario<=15) || scenario==49 || scenario==149)) {
+    if (!((scenario>=1 && scenario<=7) || (scenario>=12 && scenario<=15) || scenario==49 || scenario==94 ||
+          scenario==149)) {
         fprintf(stderr, "unknown voice scenario %d\n", scenario);
         return 2;
     }
-    run_call(scenario!=5 && scenario!=49 && scenario!=149, 0);
+    run_call(scenario!=5 && scenario!=49 && scenario!=94 && scenario!=149, 0);
     assert(starts==1 && !muse_voice_in_call() && !muse_voice_ptt_call());
     assert(level==0 && !allocations && !notes);
     if(scenario==1) {
@@ -1875,6 +1911,9 @@ int main(int argc,char **argv) {
         assert(views[4]==MUSE_VOICE_VIEW_SPEAKING && views[5]==MUSE_VOICE_VIEW_SPEAKING);
         assert(!speaker_at[4] && mic_at[4] && mic_at[5]);
         assert(views[6]==MUSE_VOICE_VIEW_LISTENING);
+    } else if(scenario==94) {
+        /* A hands-free call's barge-in flush takes the reply talked over off the screen. */
+        assert(!strcmp(caption_after_flush,"In a call, press to hang up"));
     } else if(scenario==149) {
         /* Hands-free (#278): WORKING while Muse is still on a turn, the mic open all along. */
         assert(views[3]==MUSE_VOICE_VIEW_LISTENING && views[4]==MUSE_VOICE_VIEW_WORKING);

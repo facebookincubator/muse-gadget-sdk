@@ -2560,8 +2560,8 @@ static int cancels_since(size_t from, int64_t id, const char *response)
 }
 
 /* A hands-free barge-in from the device works as Muse's own: the open response is cancelled, what's queued goes,
- * and the reply's late audio never plays, even after the next response starts; the next reply plays whether or not
- * a response.created comes first. */
+ * and the reply's late audio never plays, even after the next response starts. Untagged audio, which can't be told
+ * from the cancelled reply's, plays again once a new response starts or the caller's speech ends. */
 static void device_barge_in(void)
 {
     int64_t id = live_call();
@@ -2588,7 +2588,10 @@ static void device_barge_in(void)
     poll();
     read_all(nullptr, &flushed);
     assert(flushed);
-    line(id, cavd(9000));   /* a reply with no response.created */
+    line(id, cavd(9000));   /* untagged, before a new response or the end of the caller's speech */
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i9\"}");
+    line(id, cavd(9000));   /* the next reply, with no response.created */
     assert(read_all(&got, &flushed) == 640);
     muse_voice_call_end();
     serve_ending(id);
@@ -2616,7 +2619,8 @@ static void device_barge_in_send_fails(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
-/* After a device barge-in the next reply resamples as on a fresh call, bit for bit. */
+/* After a device barge-in the next reply resamples as on a fresh call, bit for bit; the older stream's untagged
+ * audio from the reply barged in on never plays, even once the flush is done. */
 static void device_barge_in_resync(void)
 {
     std::vector<std::string> next;
@@ -2644,11 +2648,14 @@ static void device_barge_in_resync(void)
     bool flushed = false;
     read_all(nullptr, &flushed);
     assert(flushed);
+    line(id, delta(tone24(960, 440, 9000, 6 * 960)));   /* the reply barged in on, late */
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0 && !flushed);
+    line(id, ev_created("resp_next"));
     for (const std::string &ev : next) {
         line(id, ev);
     }
-    std::vector<int16_t> got;
-    flushed = false;
     read_all(&got, &flushed);
     assert(!flushed && got == ref);
     muse_voice_call_end();
@@ -3456,6 +3463,32 @@ static void quit_while_saving(void)
     assert(s_quit_result == 0 && count("media") == 0 && s_saved.empty() && muse_voice_call_quit(0));
 }
 
+static void saved_earlier_outlives_a_later_start(void)
+{
+    /* A call whose end Muse didn't confirm keeps its record while a later start goes unplaced (a quit while that
+     * start's record is saved): after a restart it's still ended. */
+    int64_t id = live_call();
+    std::string earlier = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(earlier).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(saved_names(earlier));
+    s_quit_on_save = true;
+    muse_voice_call_start();
+    poll();
+    if (end_calls_for(earlier).size() > 1) {   /* the earlier call's one try before the start */
+        answer_end(end_calls_for(earlier).back().id, 503);
+        poll();
+    }
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(count("media") == 1 && s_quit_result == 0 && saved_names(earlier));
+}
+
 static void hang_up_while_saving(void)
 {
     /* A hang-up while the platform saves the record before the request: the call is never placed, nothing kept. */
@@ -3585,7 +3618,8 @@ int main(int argc, char **argv)
                                     saved_nothing, device_barge_in,
                                     device_barge_in_resync, device_barge_in_late_done, quit_pending_start,
                                     quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
-                                    quit_after_restore, hang_up_while_saving, device_barge_in_send_fails };
+                                    quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
+                                    saved_earlier_outlives_a_later_start };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

@@ -906,7 +906,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   restarts first, the call stays until Muse's disconnect grace runs out. A
   platform with storage can keep it from the call's start until its end is
   confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
-  start ends it the same way; `muse_voice_call_quit()` ends an open
+  start ends it the same way. The record holds one call: a later call's
+  replaces an earlier one still to be ended, and when that later call goes
+  (never placed, or ended) the earlier one's comes back. `muse_voice_call_quit()` ends an open
   call, and a start not placed yet, on the way out, and places no other. If
   Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
@@ -959,9 +961,11 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
 - A `MUSE_PTT_CALL` input event (`muse_input.h`, of the current
   `muse_input_call_epoch()`) starts a hands-free call at once, whatever the
   board's press gestures, the StopWatch's push-to-talk ones included: for a
-  device's own wake word, say. The call takes the speaker from a client's
-  playback. One that comes while the voice task is busy (a voice-note reply,
-  which stops for it as for a press, a recording, a call's tail) is kept and
+  device's own wake word, say. Ask for one with `muse_input_call()` (any
+  task), which also wakes the screen and a voice task resting on battery.
+  The call takes the speaker from a client's playback. One that comes while
+  the voice task is busy (a voice-note reply, which stops for it as for a
+  press once the note is with Muse, a recording, a call's tail) is kept and
   starts once that's done. During a call, during a phone's live call or 3 s
   after it, or in a build without live calls, it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
@@ -980,9 +984,12 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   detection can't hear the caller over its reply (a wake word over it, say):
   `muse_voice_call_barge_in()` (any task) flushes as Muse's own barge-in
   does: what's queued for the speaker goes (`muse_voice_call_read` reports
-  the flush), the reply's late audio never plays and its captions clear; then
-  it sends `response.cancel` for the open response (its `response.created`
-  id). On push-to-talk calls a press does this; the call ignores it there.
+  the flush), the reply's late audio never plays and its captions clear, on
+  the screen too; then it sends `response.cancel` for the open response (its
+  `response.created` id). Untagged audio (the older stream's, which names no
+  response) can't be told from that reply's late packets, so none plays until
+  a new response starts or the caller's speech ends. On push-to-talk calls a
+  press does this; the call ignores it there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued
   playback and explicitly ends it. The admission body's second line,
