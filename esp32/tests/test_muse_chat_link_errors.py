@@ -445,6 +445,25 @@ static void a_declined_reply_stays_declined_after_our_row(void) {
     numbered(10,"delta.message_done","q","","");
     pump(); assert(!s_turn.replied && !s_pending_count);
 }
+/* Muse's reply row keeps 980, the number it took when it started, so another message at 981 can come
+ * before its final row: emptied on purpose, that row still takes back what streamed, queued or shown. */
+static void a_late_emptied_row_after_a_newer_user_row(void) {
+    for (int shown=0; shown<2; shown++) {
+        if (shown) muse_hatch_turn_cancel();
+        begin(); release(); note_ack();
+        numbered(977,"message.user","note","","What time is it?");
+        numbered(5,"delta.message_start","reply","note","");
+        numbered(6,"delta.text_append","reply","","Draft answer");
+        numbered(7,"delta.message_done","reply","","");
+        if (shown) assert_replied("Draft answer");
+        numbered(981,"message.user","phone","","Sent from the app");
+        sub("{\"type\":\"event\",\"seq\":980,\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"reply\",\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+        numbered(8,"delta.text_append","reply",""," more");
+        numbered(9,"delta.message_done","reply","","");
+        pump(); assert(!s_pending_count && !s_turn.text[0] && !s_turn.shown[0]);
+    }
+}
 static void text_modality(void) {
     char body[MUSE_NOTE_HEAD_MAX+sizeof(MUSE_HATCH_NOTE_TAIL)];
     size_t n=muse_note_head(body,sizeof(body),muse_chat_node_id());
@@ -661,6 +680,7 @@ int main(int argc,char **argv) {
     case 30: pieces_naming_their_own_reply(); break;
     case 31: a_declined_reply_named_ours_later(); break;
     case 34: a_declined_reply_stays_declined_after_our_row(); break;
+    case 35: a_late_emptied_row_after_a_newer_user_row(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -787,3 +807,6 @@ int main(int argc,char **argv) {
 
     def test_a_declined_reply_stays_declined_after_our_row(self):
         self.run_case(34)
+
+    def test_a_late_emptied_row_after_a_newer_user_row_takes_back_the_reply(self):
+        self.run_case(35)
