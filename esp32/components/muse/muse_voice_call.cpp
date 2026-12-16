@@ -142,6 +142,7 @@ enum : uint32_t {
 struct call_ev_t {
     muse_voice_call_ev_t type;
     uint32_t gen;
+    bool local_hangup;
     char text[EV_TEXT];
 };
 
@@ -278,7 +279,7 @@ static void *big_alloc(size_t n)
 
 static void publish(void);
 
-static bool emit(muse_voice_call_ev_t type, const char *text)
+static bool emit(muse_voice_call_ev_t type, const char *text, bool local_hangup = false)
 {
     if (type == MUSE_VOICE_CALL_EV_ENDED) {
 #if CONFIG_LV_USE_SNAPSHOT
@@ -289,6 +290,7 @@ static bool emit(muse_voice_call_ev_t type, const char *text)
     }
     call_ev_t ev = {};
     ev.type = type;
+    ev.local_hangup = local_hangup;
     ev.gen = s_call_gen;
     if (text) {
         strlcpy(ev.text, text, sizeof(ev.text));
@@ -303,11 +305,12 @@ static void end_unplaced(uint32_t gen)
 {
     if (s_call.state == MUSE_VC_IDLE) {
         s_call_gen = gen;
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return;
     }
     call_ev_t ev = {};
     ev.type = MUSE_VOICE_CALL_EV_ENDED;
+    ev.local_hangup = true;
     ev.gen = gen;
     strlcpy(ev.text, muse_vc_end_caption(MUSE_VC_END_LOCAL), sizeof(ev.text));
     xQueueSend(s_events, &ev, pdMS_TO_TICKS(200));
@@ -807,7 +810,7 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         if (!s_cleanup.active || strcmp(s_cleanup.call_id, s_call.call_id) != 0) {
             saved_clear(s_call.call_id);   /* ended, or never needed ending */
         }
-        emit(MUSE_VOICE_CALL_EV_ENDED, why);
+        emit(MUSE_VOICE_CALL_EV_ENDED, why, s_call.reason == MUSE_VC_END_LOCAL);
     }
     return true;
 }
@@ -1486,7 +1489,7 @@ static bool begin_call(uint32_t gen)
     }
     if (s_end_gen.load() == gen || s_quit.load()) {
         /* Hung up, or quit, while the connection was made or checked: never place the call. */
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return true;
     }
     uint8_t rnd[16];
@@ -1549,7 +1552,7 @@ static bool begin_call(uint32_t gen)
         /* Quit, or hung up, while the platform kept the record: never place the call, and keep nothing of it. */
         saved_clear(id);
         muse_vc_call_lost(&s_call, now);
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL));
+        emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
         return true;
     }
     char path[96];
@@ -2093,12 +2096,19 @@ extern "C" size_t muse_voice_call_read_paced(int16_t *pcm, size_t frames, bool *
 
 extern "C" muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)
 {
+    return muse_voice_call_event_detail(text, cap, nullptr);
+}
+
+extern "C" muse_voice_call_ev_t muse_voice_call_event_detail(char *text, size_t cap, bool *local_hangup)
+{
+    if (local_hangup) *local_hangup = false;
     call_ev_t ev;
     while (s_events && xQueueReceive(s_events, &ev, 0) == pdTRUE) {
         if (ev.gen == s_gen.load()) {
             if (ev.type == MUSE_VOICE_CALL_EV_ENDED) {
                 v_call = v_ptt = v_talking = false;
             }
+            if (local_hangup) *local_hangup = ev.local_hangup;
             strlcpy(text, ev.text, cap);
             return ev.type;
         }

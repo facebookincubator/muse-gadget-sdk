@@ -493,9 +493,10 @@ static std::string cavd(double amplitude, double hz = 440.0)
            "\",\"format\":{\"rate\":24000,\"type\":\"\"},\"num_channels\":1,\"num_frames\":1},\"timestamp_ms\":0}";
 }
 
+static bool local_hangup;
 static muse_voice_call_ev_t next_event(char *text, size_t cap)
 {
-    return muse_voice_call_event(text, cap);
+    return muse_voice_call_event_detail(text, cap, &local_hangup);
 }
 
 static muse_voice_call_ev_t expect_event(muse_voice_call_ev_t want, char *text = nullptr)
@@ -661,7 +662,7 @@ static void happy(void)
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
-    assert(!strcmp(text, "CALL ENDED"));
+    assert(local_hangup && !strcmp(text, "CALL ENDED"));
     assert(!muse_voice_call_busy() && s_open.empty());
     print_ops("happy");
 }
@@ -782,7 +783,7 @@ static void rejected(void)
     poll_expect_drop();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
-    assert(!strcmp(text, "MUSE DIDN'T TAKE THE CALL (403)"));
+    assert(!local_hangup && !strcmp(text, "MUSE DIDN'T TAKE THE CALL (403)"));
     assert(!muse_voice_call_busy());
     print_ops("rejected");
 }
@@ -1140,6 +1141,7 @@ static void hang_up_before_start(void)
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(local_hangup);
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 
@@ -1151,6 +1153,7 @@ static void hang_up_while_connecting(void)
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(local_hangup);
     assert(s_ops.empty() && !muse_voice_call_busy());
 }
 
@@ -3834,6 +3837,7 @@ static void quit_pending_start(void)
     assert(!muse_voice_call_quit(0));
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(local_hangup);
     assert(count("media") == 0 && muse_voice_call_quit(0));
 }
 
@@ -3844,6 +3848,7 @@ static void quit_while_connecting(void)
     muse_voice_call_start();
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(local_hangup);
     assert(s_quit_result == 0 && count("media") == 0 && muse_voice_call_quit(0));
 }
 
@@ -3854,6 +3859,7 @@ static void quit_while_saving(void)
     muse_voice_call_start();
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(local_hangup);
     assert(s_quit_result == 0 && count("media") == 0 && s_saved.empty() && muse_voice_call_quit(0));
 }
 
@@ -4003,6 +4009,7 @@ static void quit_while_a_start_waits(void)
     assert(!muse_voice_call_quit(0));
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(local_hangup);
     serve_ending(id);
     poll();
     char text[96];
@@ -4055,6 +4062,7 @@ static void hang_up_while_saving(void)
     muse_voice_call_start();
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(local_hangup);
     assert(count("media") == 0 && s_saved.empty() && !muse_voice_call_busy());
 }
 

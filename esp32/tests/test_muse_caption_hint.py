@@ -335,10 +335,22 @@ int main(int argc, char **argv) {
         muse_state_set_asleep(false);
         assert(!on_set && !after_set && waiter_saw_clear == 1);
         assert(muse_state_asleep() && !(bits & BIT0));
+    } else if (test == 15) {   /* a ten-second hint expires on time and a newer caption keeps its place */
+        muse_state_set_hint_for("CALL ENDED", 10000);
+        assert(look() && strcmp(shown, "CALL ENDED") == 0);
+        later(9999);
+        assert(!look() && muse_state_hint_pending());
+        later(2);
+        assert(look() && !shown[0] && !muse_state_hint_pending());
+        muse_state_set_hint_for("Call ended", 10000);
+        later(3000);
+        muse_state_set_caption("New reply");
+        later(8000);
+        assert(look() && !strcmp(shown, "New reply"));
     } else {
         return 2;
     }
-    puts("ok");
+    printf("ok %d\n", test);
     return 0;
 }
 '''
@@ -370,9 +382,13 @@ class CaptionHint(unittest.TestCase):
     def run_case(self, n):
         out = subprocess.run([str(self.exe), str(n)], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), f"ok {n}")
 
     def test_muse_status_keeps_whole_characters_and_wakes_once_for_approval(self):
         self.run_case(9)
+
+    def test_call_hint_expires_after_ten_seconds_and_preserves_new_reply(self):
+        self.run_case(15)
 
     def test_hint_expires_once(self):
         self.run_case(0)
