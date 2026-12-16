@@ -36,7 +36,8 @@ class PressTransport(unittest.TestCase):
         voice = (MG / "mg_voice.c").read_text()
         harness = Path(cls.tmp.name) / "mg_press_transport_harness.c"
         harness.write_text(HARNESS.read_text().replace("@VOICE@", "\n\n".join(
-            function(voice, sig) for sig in ("bool mg_voice_held_begin(void)", "void mg_voice_press_refused(void)",
+            function(voice, sig) for sig in ("bool mg_voice_hold(void)", "bool mg_voice_held_begin(void)",
+                                             "void mg_voice_press_refused(void)",
                                              "bool mg_voice_begin(mg_route_t route, bool from_client)"))))
         cls.harness = build_harness(
             Path(cls.tmp.name),
@@ -83,6 +84,10 @@ class PressTransport(unittest.TestCase):
     def test_a_heard_press_whose_capture_never_began_is_closed(self) -> None:
         self.run_case("unbegun_heard", "unbegun press, heard: closed with its button_up and stop_mic; its release "
                       "sends nothing more")
+
+    def test_a_refused_press_drops_its_bench_guard(self) -> None:
+        self.run_case("refused_guard", "refused press drops its bench guard: a press refused at its button_down leaves "
+                      "no guard held")
 
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "

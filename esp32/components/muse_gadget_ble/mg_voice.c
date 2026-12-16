@@ -165,6 +165,11 @@ uint32_t mg_voice_nothing_heard(void)
     return n;
 }
 
+/* The bench guard's held turn open now was begun by the current press's mg_voice_hold (before its button_down):
+ * that press's to drop when its button_down is refused or its capture can't begin. Until its turn ends (mg_voice_end)
+ * or its refusal or failed begin uses it. */
+static atomic_bool s_gate_began;
+
 bool mg_voice_hold(void)
 {
     uint8_t db = s_minrise_db;
@@ -173,6 +178,7 @@ bool mg_voice_hold(void)
     }
     mg_lock();
     bool ok = mg_proto_turn_hold(mg_proto_get(), db);
+    atomic_store(&s_gate_began, ok);
     mg_unlock();
     if (ok) {
         ESP_LOGI(TAG, "ptt: held until it rises %u dB over its floor (ptt.minrise)", (unsigned)db);
@@ -193,11 +199,18 @@ static atomic_bool s_held_began;
 
 void mg_voice_press_refused(void)
 {
-    if (!mg_active() || !atomic_exchange(&s_held_began, false)) {
-        return;   /* no held live turn of its own (an earlier press's stays whole; the bench guard's begins later) */
+    bool gate = atomic_exchange(&s_gate_began, false);
+    bool held = atomic_exchange(&s_held_began, false);
+    if (!mg_active() || (!gate && !held)) {
+        return;   /* no held turn of its own: an earlier press's stays whole */
     }
     mg_lock();
-    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* the held live turn this press began: nothing of it went */
+    if (gate) {
+        mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's turn this press began: none of it goes */
+    }
+    if (held) {
+        mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* the held live turn this press began: nothing of it went */
+    }
     mg_unlock();
 }
 
@@ -444,7 +457,9 @@ bool mg_voice_begin(mg_route_t route, bool from_client)
          * heard of it is closed (its release then sends nothing). */
         mg_proto_press_unbegun(mg_proto_get());
     }
-    mg_proto_turn_drop(mg_proto_get(), false);   /* a held turn that couldn't start: none of it goes */
+    if (atomic_exchange(&s_gate_began, false)) {
+        mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's turn this press began: none of it goes */
+    }
     if (atomic_exchange(&s_held_began, false)) {
         mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor the held live turn this press began */
     }
@@ -671,6 +686,7 @@ static void end_live(mg_route_t route, bool keep);
 void mg_voice_end(bool keep)
 {
     atomic_store(&s_held_began, false);   /* the press's turn is over: a held turn it began is no later press's */
+    atomic_store(&s_gate_began, false);
     mg_route_t route = s_route;
     if (route == MG_ROUTE_QUEUE) {
         s_clip_len += mg_encoder_flush(s_enc, s_clip + s_clip_len, s_clip_cap - s_clip_len);

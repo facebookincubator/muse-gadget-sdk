@@ -192,6 +192,9 @@ static mg_capture_req_t s_req;
 static mg_capture_req_t *mg_capture_req(void) { return &s_req; }
 static bool s_dropped __attribute__((unused)), s_queued __attribute__((unused)), s_gate __attribute__((unused));
 static atomic_bool s_held_began __attribute__((unused));   /* (mg_voice.c's, where its calls read it) */
+static atomic_bool s_gate_began __attribute__((unused));
+static uint8_t s_minrise_db = 6;   /* ptt.minrise: the bench guard on */
+bool mg_voice_hold(void);
 bool mg_voice_held_begin(void);
 void mg_voice_press_refused(void);
 bool mg_voice_begin(mg_route_t route, bool from_client);
@@ -292,6 +295,24 @@ static void unbegun_heard(void)
     stop(&p);
     puts("PASS unbegun press, heard: closed with its button_up and stop_mic; its release sends nothing more");
 }
+
+static void refused_guard(void)
+{
+    static mg_proto_t p;
+    /* The bench guard (ptt.minrise) holds a BLE press's turn from before its button_down (mg_voice_hold). A press whose
+     * button_down is refused (an earlier turn's controls fill the queue) leaves no guard behind to trap what follows. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX);
+    assert(mg_voice_hold() && p.capq.gate);
+    assert(!mg_proto_gesture(&p, mg_gesture_button_down));
+    mg_voice_press_refused();
+    assert(!p.capq.gate && p.capq.nctl == MG_CAPQ_CTL_MAX);
+    stop(&p);
+    puts("PASS refused press drops its bench guard: a press refused at its button_down leaves no guard held");
+}
+
 
 static void proof_answer(void)
 {
@@ -442,6 +463,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "refused_guard", refused_guard },
     };
     assert(argc == 2);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
