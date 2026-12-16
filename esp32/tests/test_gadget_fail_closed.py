@@ -304,7 +304,8 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertIn("config_key_lookup_t wipe_mark = marks_count ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;", run)
         # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
         # left by a setup that never committed, with recovery pending, never erases the current owner's.
-        self.assertIn('if (marks_count && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND', run)
+        self.assertIn('config_key_lookup_t clips_mark = marks_count ? config_key_lookup("mg_q_forget") : CONFIG_KEY_NOT_FOUND;',
+                      run)
         # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
         due = run[run.index("if (wipe_mark != CONFIG_KEY_NOT_FOUND) {"):]
         self.assertLess(due.index("s_owner_wipe_due = true;"), due.index("owner_wipe_replay();"))

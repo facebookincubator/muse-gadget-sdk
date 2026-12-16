@@ -127,6 +127,25 @@ int main(void) {
               cut, total, replays, clip_forgets);
     }
 
+    /* A token update cut with no cleanup owed, a mark's read failing once at boot: read again, nothing wiped (the clips
+     * and passcode are the owner's still). */
+    static const char *const once[] = {"owner_wipe", "mg_q_forget"};
+    for (size_t i = 0; i < 2; i++) {
+        old_setup();
+        s_cut_at = s_writes + 2;
+        if (setjmp(s_cut) == 0) {
+            (void)config_set_token_pair("new-access", "new-refresh", 1793860000);
+            CHECK(false, "token update: no power cut");
+        }
+        s_cut_at = 0;
+        s_fail_get = once[i];
+        s_fail_get_times = 1;
+        boot();
+        s_fail_get = NULL;
+        CHECK(replays == 0 && clip_forgets == 0, "no marks, %s read failing once: replays=%d clips=%d", once[i],
+              replays, clip_forgets);
+    }
+
     /* A re-setup cut at each write before its commit (its marks are written there): put back, nobody's cleanup. */
     old_setup();
     before = s_writes;

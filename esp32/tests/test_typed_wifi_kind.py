@@ -172,21 +172,20 @@ int main(void) {
     g_was_pass = "";   /* its password can't be read: nothing saved over it */
     EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved secured, password unread: not saved open");
     g_was_pass = "saved-secret";
-    /* Saved with a kind this build can't name, with a password: the password stays (a secured network by it), never
-     * saved open; one with no password saves as before (open). */
+    /* Saved with a kind this build can't name (never joined): left as it is without a password, never open and never
+     * a guessed kind carrying its password; a password given saves it anew. */
     g_unknown_saved = true;
-    EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
-           "saved with an unnamed kind and a password: kept, not open");
-    g_load_fails = true;   /* the list's read fails: nothing saved over it */
-    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, list unread: not open");
-    g_load_fails = false;
-    g_partial = true;   /* its own password's read fails (the rest reads): nothing saved over it either */
-    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, password unread: not open");
-    g_partial = false;
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind and a password: left as it is");
     g_was_pass = "";
-    EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OPEN && !g_saved_pass[0], "saved with an unnamed kind, no password");
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, no password: left as it is");
     g_was_pass = "saved-secret";
+    EXPECT(typed("new-secret", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "new-secret"),
+           "saved with an unnamed kind, a password given: saved anew");
     g_unknown_saved = false;
+    /* Saved as secured, its own password's read failing while the rest of the list reads: nothing saved over it. */
+    g_partial = true;
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved secured, password read failing: not saved open");
+    g_partial = false;
     // A network saved as OWE stays OWE, whatever open access point the scan
     // list shows by its name.
     g_was = WIFI_KNOWN_AUTH_OWE;

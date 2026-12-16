@@ -5797,14 +5797,18 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         ESP_LOGW(TAG, "the saved Wi-Fi networks can't be read: not saving another");
         return;
     }
-    // None for a network saved with a password keeps it: picked again from a scan (where an open access point showing
-    // its name lists as saved too) or typed without one, it never becomes an open network any access point with that
-    // name could answer as. Saving it open takes forgetting it first. Saved as secured (WPA2, WPA3), its kind stays
-    // too, and a password that can't be read saves nothing; saved with a kind this build can't name, a password
-    // there is kept the same way (one with none saves as before).
+    // None for a network saved as secured (WPA2, WPA3) keeps its saved password and kind: picked again from a scan
+    // (where an open access point showing its name lists as saved too) or typed without one, it never becomes an open
+    // network any access point with that name could answer as, and a password that can't be read saves nothing.
+    // Saving it open takes forgetting it first. One saved with a kind this build can't name (never joined) is left as
+    // it is: neither open nor a guessed kind with its password; a password given saves it anew.
+    if (!pass[0] && saved_there && saved == WIFI_KNOWN_AUTH_UNKNOWN) {
+        ESP_LOGW(TAG, "a saved network of a kind this build can't name: not changed without a password");
+        return;
+    }
     bool secured = saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE;
     char kept[WIFI_KNOWN_PASS_MAX + 1] = "";
-    if (!pass[0] && saved_there && (secured || saved == WIFI_KNOWN_AUTH_UNKNOWN)) {
+    if (!pass[0] && saved_there && secured) {
         // The whole list, read whole (wifi_known_snapshot(): none when part of it can't be read), so an entry whose
         // password's read failed never passes for one saved without a password.
         wifi_known_list_t *list = wifi_known_snapshot();
@@ -5814,14 +5818,14 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
             if (listed) snprintf(kept, sizeof(kept), "%s", list->nets[i].password);
         }
         wifi_known_drop(list);
-        if (!listed || (!kept[0] && secured)) {
-            ESP_LOGW(TAG, "a saved network's password can't be read: not saving it open");
+        if (!listed || !kept[0]) {
+            ESP_LOGW(TAG, "a saved secured network's password can't be read: not saving it open");
             return;
         }
-        if (kept[0]) pass = kept;
+        pass = kept;
     }
     wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, pass[0] != '\0');
-    wifi_known_auth_t kind = kept[0] && secured ? saved   // its kind too: what a scan heard by its name never changes it
+    wifi_known_auth_t kind = kept[0] ? saved   // its saved kind too: what a scan heard under its name never changes it
                              : pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE
                                             ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
                              : saved == WIFI_KNOWN_AUTH_OWE || heard == WIFI_KNOWN_AUTH_OWE ? WIFI_KNOWN_AUTH_OWE
@@ -6725,7 +6729,9 @@ void app_run(void) {
     // (its recovery above says the marks count): with one open, or unread, the
     // mark may be a setup's that never committed, and the clips its owner's
     // still; after a re-setup put back, none is left to read.
-    if (marks_count && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
+    config_key_lookup_t clips_mark = marks_count ? config_key_lookup("mg_q_forget") : CONFIG_KEY_NOT_FOUND;
+    if (clips_mark == CONFIG_KEY_LOOKUP_ERROR) clips_mark = config_key_lookup("mg_q_forget");   // failed: again
+    if (clips_mark != CONFIG_KEY_NOT_FOUND   // a mark it still can't read is owed, as the wipe's above
         && mg_glue_queue_forget("setup commit cut short")) {
         (void)config_erase_key("mg_q_forget");
     }

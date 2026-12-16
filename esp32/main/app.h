@@ -67,8 +67,9 @@ bool app_resetup_open(void);
 
 // Remembers a Wi-Fi network first among the saved ones (hidden: it doesn't
 // broadcast its name), or with an empty ssid forgets them all. No password
-// for one saved with a password keeps it (a secured one its kind too): it's
-// never saved open (forgetting it first does that).
+// for one saved as secured keeps its saved password and kind: it's never
+// saved open (forgetting it first does that); one saved with a kind this
+// build can't name is left as it is.
 void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden);
 // Forgets one saved network; the next takes its place if it was first.
 bool app_wifi_forget(const char *ssid);
