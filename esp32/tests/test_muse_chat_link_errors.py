@@ -413,6 +413,16 @@ static void a_named_reply_after_another_clients_row(void) {
     numbered(7,"delta.message_done","r","","");
     assert_replied("Noon");
 }
+/* How Muse answers on the main chat: text pieces name the reply itself (linux/tests/test_send_and_wait.py). */
+static void pieces_naming_their_own_reply(void) {
+    begin(); release(); note_ack();
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.text_append","r","r","Noon");
+    numbered(7,"delta.message_done","r","","");
+    numbered(978,"message.assistant","r","note","Noon");
+    assert_replied("Noon");
+}
 /* A reply declined after another client's row is still ours when its finished row names the note. */
 static void a_declined_reply_named_ours_later(void) {
     begin(); release(); note_ack();
@@ -648,6 +658,7 @@ int main(int argc,char **argv) {
     case 27: another_clients_reply_before_the_ack(); break;
     case 28: own_row_and_reply_before_the_ack(); break;
     case 29: a_named_reply_after_another_clients_row(); break;
+    case 30: pieces_naming_their_own_reply(); break;
     case 31: a_declined_reply_named_ours_later(); break;
     case 34: a_declined_reply_stays_declined_after_our_row(); break;
     default: return 2;
@@ -767,6 +778,9 @@ int main(int argc,char **argv) {
 
     def test_a_named_reply_after_another_clients_row_keeps_its_pieces(self):
         self.run_case(29)
+
+    def test_pieces_naming_their_own_reply_are_its_text(self):
+        self.run_case(30)
 
     def test_a_declined_reply_named_ours_later_is_the_reply(self):
         self.run_case(31)

@@ -230,7 +230,7 @@ static void valid_parents() {
     assert(s_turn.nmsgs == 4);
     for (int i = 0; i < s_turn.nmsgs; i++) assert(s_turn.msgs[i].done);
     cJSON *payload = cJSON_Parse("{\"parent_message_id\":\"elsewhere\"}");
-    assert(bind_msg("fallback", payload) == -1);
+    assert(bind_msg("fallback", payload, false) == -1);
     cJSON_Delete(payload);
     event("message.assistant", "fallback", "", "Wrong final");
     assert(s_turn.nmsgs == 4);
@@ -908,16 +908,31 @@ static void a_start_named_ours_before_the_ack() {
     ack_note();
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
-/* Our own user row and the reply's start can come before the ack names our message: the reply is ours. */
+/* Our own user row and the reply's start can come before the ack names our message: its pieces wait, and its
+ * finished row naming our message is the reply. */
 static void own_user_row_before_the_ack() {
     unacked();
     numbered("message.user", "note", "", 977, "content", "What time is it?");
     numbered("delta.message_start", "r", "", 5, "text", "");
     numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    assert(s_turn.nmsgs == 0);
     ack_note();
     numbered("delta.text_append", "r", "", 7, "text", " now");
     numbered("delta.message_done", "r", "", 8, "text", "");
-    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done && s_turn.msgs[0].len == 8);
+    numbered("message.assistant", "r", "note", 978, "content", "Noon now");
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+}
+/* Another client's reply streaming before the ack shows nothing, then or after. */
+static void another_clients_text_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    assert(s_turn.nmsgs == 0);
 }
 /* A replay of our user row after another client's isn't the newest row: that client's answer stays its own. */
 static void replayed_own_row_after_another_clients() {
@@ -1835,6 +1850,7 @@ int main(int argc, char **argv) {
     case 107: a_start_named_ours_before_the_ack(); break;
     case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
     case 109: a_declined_reply_stays_declined_after_our_row(); break;
+    case 110: another_clients_text_before_the_ack(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -2144,6 +2160,9 @@ int main(int argc, char **argv) {
 
     def test_a_declined_reply_stays_declined_after_our_row(self):
         self.run_case(109)
+
+    def test_another_clients_text_before_the_ack_never_shows(self):
+        self.run_case(110)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)

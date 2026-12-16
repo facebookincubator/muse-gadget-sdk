@@ -1971,7 +1971,7 @@ static bool foreign_row(const char *id)
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
-static int bind_msg(const char *id, cJSON *payload)
+static int bind_msg(const char *id, cJSON *payload, bool row)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
@@ -2002,6 +2002,12 @@ static int bind_msg(const char *id, cJSON *payload)
         return -1;
     }
     if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
+        return -1;
+    }
+    if (parentless && !row && !s_turn.acked && s_turn.user_row[0]) {
+        /* Before the ack nobody knows whose that row is, and its pieces would show at once: they wait for the
+         * finished row, as before rows had their own numbering. */
+        muse_chat_reject(&s_turn.declined, id);
         return -1;
     }
     if (parentless && foreign_row(s_turn.user_row)) {
@@ -2839,7 +2845,7 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
         return;
     }
-    int i = id ? bind_msg(id, payload) : -1;
+    int i = id ? bind_msg(id, payload, full) : -1;
     if (i < 0) {
         return;
     }

@@ -448,8 +448,9 @@ static void subscription_event(void)
     if (user) {
         strlcpy(s_user_row, s_row.msg, sizeof(s_user_row));
     } else {
-        /* A stream's pieces carry its start's request, and one naming none is judged (against the ACK, when it
-         * comes) by the user row before its start. */
+        /* A piece naming its own message names no request. A stream's pieces carry its start's request, and
+         * one naming none is judged (against the ACK, when it comes) by the user row before its start. */
+        if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = 0;
         bool streaming = !strcmp(s_row.msg, s_delta.msg);
         if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
         strlcpy(s_row.after, streaming ? s_delta.after : s_user_row, sizeof(s_row.after));
