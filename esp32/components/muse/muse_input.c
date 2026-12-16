@@ -2743,6 +2743,13 @@ static bool console_command(char *line, bool whole)
     }
 #endif
     if (!strcmp(line, "status")) {
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+        /* The wake word opt-in, for the web flasher's Device settings (wake.on and wake.off change it). */
+        /* The saved setting: an off that couldn't be saved shows as still on, so the flasher says it wasn't. */
+        const char *wake_word = muse_settings_wakeword_saved() ? ",\"wake_word\":true" : ",\"wake_word\":false";
+#else
+        const char *wake_word = "";
+#endif
         size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
         if (json) {
@@ -2757,11 +2764,11 @@ static bool console_command(char *line, bool whole)
 #else
             const char *ble_only = "false";
 #endif
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s}\n",
-                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies);
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s,\"ble_only\":%s,\"replies\":%s%s}\n",
+                   muse_board->name, CHAT_OVER_SERIAL, json, ble_only, replies, wake_word);
 #else
-            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s}\n", muse_board->name,
-                   CHAT_OVER_SERIAL, json);
+            printf("@status {\"board\":\"%s\",\"chat\":%s,\"device\":%s%s}\n", muse_board->name,
+                   CHAT_OVER_SERIAL, json, wake_word);
 #endif
             fflush(stdout);
             free(json);

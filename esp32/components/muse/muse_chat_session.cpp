@@ -214,6 +214,8 @@ struct ev_t {
 static QueueHandle_t s_cmds, s_events;
 static StreamBufferHandle_t s_in, s_out;
 static std::atomic<uint32_t> s_gen{0};
+/* The guard of the note muse_hatch_turn_begin() started (muse_hatch_turn_guard), NULL for none. */
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 static std::atomic<bool> s_resting{false};
 
 /* ---- Connection ---- */
@@ -1770,15 +1772,31 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 }
 #endif
 
+/* Whether the note may send its next part: false once it's cancelled (the generation moves: a press, a mute, the next
+ * turn) or its guard says no (muse_hatch_turn_guard: a hands-free note's listening turned off). It stops there, and
+ * its request is reset (by that cancel's command, or here for the guard), so Muse never gets the note, even with
+ * parts still queued behind a slow upload. */
+static bool note_goes_on(void)
+{
+    if (s_gen.load() != s_turn.gen) {
+        return false;   /* cancelled, or the next turn asked for: the mic's audio is no longer this note's, and that
+                         * turn's own command ends this one */
+    }
+    bool (*wanted)(void) = s_turn_guard.load();
+    if (wanted && !wanted()) {
+        turn_fail("LISTENING TURNED OFF");   /* the voice task hears why its note ended */
+        return false;
+    }
+    return true;
+}
+
 /* Moves the mic into the note request; on release, sends the rest and waits for the reply. */
 static bool record_note(void)
 {
     for (;;) {
-#if CONFIG_MUSE_DICTATION_FIELD
-        if (s_turn.gen != s_gen.load()) {
-            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this note's */
+        if (!note_goes_on()) {
+            return true;
         }
-#endif
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1798,6 +1816,9 @@ static bool record_note(void)
         }
     }
     if (!s_turn.end_requested && s_turn.pcm_bytes < NOTE_MAX_BYTES) {
+        return true;
+    }
+    if (!note_goes_on()) {
         return true;
     }
     mark(M_RELEASE);
@@ -4551,6 +4572,7 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_RESEND_NOTES
     s_last_fail = MUSE_CHAT_FAIL_NONE;
 #endif
+    s_turn_guard = nullptr;   /* each note's own: a saved one's resend has none */
     uint32_t gen = ++s_gen;
     xStreamBufferReset(s_in);
     drain_out();
@@ -4604,6 +4626,11 @@ extern "C" size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, 
 extern "C" void muse_hatch_turn_end(void)
 {
     post(CMD_END, s_gen.load());
+}
+
+extern "C" void muse_hatch_turn_guard(bool (*wanted)(void))
+{
+    s_turn_guard = wanted;
 }
 
 extern "C" void muse_hatch_turn_cancel(void)

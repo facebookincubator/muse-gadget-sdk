@@ -45,3 +45,12 @@ CONFIG_SPIRAM_MODE_QUAD=n
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Hands-free "Hey Muse" (components/muse_wakeword), compiled in but off until
+# someone turns it on over USB (wake.on, or the web flasher's Device
+# settings). ExecuTorch at the project's -O2 (its -Os makes inference about 40%
+# slower), its own logging off, and the model's weights read from flash, as
+# in devices/sdkconfig.muse-wakeword.
+CONFIG_MUSE_WAKEWORD_ENABLE=y
+# CONFIG_ET_OPTIMIZE_SIZE is not set
+# CONFIG_ET_ENABLE_LOGGING is not set
+# CONFIG_ESPNN_DELEGATE_CONSTANTS_TO_PSRAM is not set

@@ -65,6 +65,7 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
 endif()
 
 set(GADGET_REQUIRES
+    muse_wakeword   # empty unless MUSE_WAKEWORD_ENABLE (wake_word.c)
     nvs_flash
     network_proxy
     muse_restart
@@ -222,6 +223,12 @@ if(CONFIG_HOMEHUB_VOICE)
         "voice_player.c"
     )
     include("voice_board_select.cmake")
+    if(CONFIG_MUSE_WAKEWORD_ENABLE AND NOT CONFIG_MUSE_ENABLED)
+        # "Hey Muse" on the Link voice path: the runner and session helpers
+        # come from components/muse_wakeword (it registers empty when the
+        # wake word is off, so the requirement below is always safe).
+        list(APPEND GADGET_SRCS "wake_word.c")
+    endif()
 endif()
 
 idf_component_register(

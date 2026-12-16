@@ -789,6 +789,12 @@ bool muse_settings_wakeword_on(void)
     return s_wakeword_on;
 }
 
+bool muse_settings_wakeword_saved(void)
+{
+    uint8_t v = 0;
+    return s_nvs && nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD, &v) == ESP_OK && v;
+}
+
 void muse_settings_set_wakeword_on(bool on)
 {
     s_wakeword_on = on;

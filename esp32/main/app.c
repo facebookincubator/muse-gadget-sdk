@@ -98,6 +98,11 @@
 #include "link_events.h"
 #if CONFIG_HOMEHUB_VOICE
 #include "voice.h"
+#include "voice_muse_chat.h"
+#endif
+#if CONFIG_HOMEHUB_VOICE && CONFIG_MUSE_WAKEWORD_ENABLE && !CONFIG_MUSE_ENABLED
+#include "muse_wakeword_glue.h"   // the opt-in API (wakeword.disable), from wake_word.c on this path
+#include "wake_word.h"            // wake_word_disable(): an off that couldn't be saved
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
 #include "sensecap_sensors.h"
@@ -1765,6 +1770,17 @@ static bool finish_staged_commit(const char *why) {
 }
 #endif
 
+// A new pairing, committed. The voice path's view of it goes along now, not at
+// the next press or restart, so "Hey Muse" listening (which waits for it)
+// arms after a first setup without one. On this task: it reads NVS, which the
+// voice task's PSRAM stack can't.
+static void setup_committed(void) {
+    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);
+#if CONFIG_HOMEHUB_VOICE
+    voice_hatch_refresh();
+#endif
+}
+
 // Runs under the pairing lock (link_pairing_commit_provisioning). The setup
 // marker goes last, so a power cut midway leaves a partial setup that boot
 // recovery erases; token-only setup writes its Wi-Fi-skipped marker first so
@@ -1846,7 +1862,7 @@ static bool commit_setup(void) {
         ESP_LOGI(TAG, "node id is now %s", identity_node_id());
         noise_ctrl_set_node_id(identity_node_id());
     }
-    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);   // a new pairing
+    setup_committed();
     return true;
 #else
     // The setup's credentials are staged (on_provision) and its VM checked where the board checks one: what was set
@@ -1856,7 +1872,7 @@ static bool commit_setup(void) {
     // fails the setup.
     if (!config_mark_setup_committing()) return false;
     if (!finish_staged_commit("Link setup")) return false;
-    atomic_fetch_add_explicit(&s_setup_gen, 1, memory_order_acq_rel);   // a new pairing
+    setup_committed();
     return true;
 #endif
 }
@@ -4842,7 +4858,16 @@ static cJSON *wg1200_notify_command(cJSON *params) {
  * choice (Settings, the quick menu, serial), so no remote command can make
  * the gadget start sending audio. */
 static cJSON *wakeword_disable_command(void) {
+#if CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
+    // Off at once either way; one that wasn't saved comes back at the next
+    // restart, so it isn't reported as done.
+    if (!wake_word_disable()) {
+        return command_error("not_saved", "listening is off now, but the setting couldn't be saved: it comes back "
+                                          "on at the next restart");
+    }
+#else
     muse_wakeword_set_enabled(false);
+#endif
     muse_wakeword_status_t st;
     muse_wakeword_status(&st);
     cJSON *result = cJSON_CreateObject();

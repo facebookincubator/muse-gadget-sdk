@@ -1224,8 +1224,25 @@ bool muse_hatch_ready(void)
     return s_events && muse_link_hatch_linked() && muse_wifi_connected() && muse_link_req_ready();
 }
 
+/* muse_hatch_turn_guard(): here the note goes up on the voice task as it's recorded, and the guard is asked before
+ * each part, as Muse's session does. */
+static bool (*s_guard)(void);
+
+void muse_hatch_turn_guard(bool (*wanted)(void))
+{
+    s_guard = wanted;
+}
+
+static bool guard_says_no(void)
+{
+    if (!s_guard || s_guard()) return false;
+    fail("LISTENING TURNED OFF");
+    return true;
+}
+
 void muse_hatch_turn_begin(void)
 {
+    s_guard = NULL;
     end_turn();
     xQueueReset(s_events);
     memset(&s_turn, 0, sizeof(s_turn));
@@ -1260,7 +1277,7 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
         s_turn.stage_len += take;
         p += take;
         n -= take;
-        if (s_turn.stage_len == STAGE_BYTES && !send_stage(false)) {
+        if (s_turn.stage_len == STAGE_BYTES && !guard_says_no() && !send_stage(false)) {
             fail("CAN'T KEEP UP");
         }
     }
@@ -1271,6 +1288,9 @@ void muse_hatch_turn_end(void)
     if (s_turn.phase != T_TALKING) {
         /* Failed while recording: that error went to the recording caption. */
         emit(MUSE_HATCH_EV_ERROR, s_turn.error[0] ? s_turn.error : "CAN'T REACH MUSE");
+        return;
+    }
+    if (guard_says_no()) {
         return;
     }
     /* Subscribe only after recording: keep inbound reply traffic out of the

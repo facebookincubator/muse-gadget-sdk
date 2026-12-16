@@ -284,8 +284,9 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
 static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89 || scenario==92; }
+static bool (*turn_guard)(void);
 void muse_hatch_turn_begin(void) {
-    ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
+    ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE; turn_guard=NULL;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
     if(toggle_records() || (scenario>=160 && scenario<=163) || unit_note()) return;
     if(scenario>=20) longjmp(finish,2);
@@ -303,6 +304,8 @@ size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
     (void)ms; muse_hatch_turn_audio(p,n); return n;
 }
 void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
+/* muse_hatch_turn_guard: what the session asks before each part (turn_guard, above) */
+void muse_hatch_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
 bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90) && !late_replies++; }
@@ -1127,6 +1130,24 @@ int main(int argc,char **argv) {
         finish_note();
         assert(note_frames==0 && turn_ends==0 && turn_cancels==1 && s_rec==NULL && s_held_count==0);
 #endif
+        free(s_pre); return 0;
+    }
+    if(scenario==205) {
+        /* A hands-free note going up: Muse's session asks its guard before each part (test_muse_voice_note).
+         * Listening on, it says yes; turned off, even once the note's end is queued, no, so nothing more goes.
+         * A note a finger has taken over is the button's: yes again. */
+        muse_input_event_t e={.type=MUSE_PTT_DOWN,.synthetic=true,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        assert(got_event(MUSE_PTT_DOWN) && s_press_synthetic);
+        go_live();
+        assert(notes==1 && turn_guard && turn_guard());
+        turn_wanted=false;
+        assert(!turn_guard());
+        /* A finger takes it over (got_event's takeover). */
+        muse_input_event_t up={.type=MUSE_PTT_DOWN,.synthetic=false,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&up,0);
+        (void)got_event(MUSE_PTT_UP);
+        assert(!s_press_synthetic && turn_guard());
         free(s_pre); return 0;
     }
     if(scenario==203) {

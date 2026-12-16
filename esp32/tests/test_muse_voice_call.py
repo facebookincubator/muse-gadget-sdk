@@ -1005,9 +1005,56 @@ class VoicePeCallLoop(unittest.TestCase):
                 str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'), str(mg / 'mg_route.c'),
                 str(JSON_SRC / 'cJSON.c'), '-lm', '-o', str(cls.ble_binary)]])
 
+        # With "Hey Muse" (the reSpeaker XVF3800's build): main/wake_word.c and the listen around it, with a
+        # 2 s hands-free limit.
+        ww = ROOT / 'components/muse_wakeword'
+        cls.wake_binary = Path(cls.tmp.name) / 'voice_pe_wake'
+        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+                '-Wno-unused-variable', '-DCONFIG_MUSE_WAKEWORD_ENABLE=1',
+                '-DCONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS=2500', '-DCONFIG_MUSE_WAKEWORD_END_SILENCE_MS=700',
+                '-DCONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS=2000', '-DCONFIG_HOMEHUB_WAKE_SPEECH_RMS=512',
+                '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Test board"',
+                '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES / 'wake'), '-I', str(FAKES), '-I', str(JSON_SRC),
+                '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE), '-I', str(ww / 'include'),
+                str(TESTS / 'voice_pe_call_harness.c'), str(ROOT / 'main/wake_word.c'), str(ww / 'muse_wakeword_core.c'),
+                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm', '-o', str(cls.wake_binary)]])
+
     def run_case(self, case, binary=None):
         result = subprocess.run([str(binary or self.binary), str(case)], capture_output=True, text=True, env=ENV)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_hands_free_wait_with_no_press_is_idle_and_a_failed_mic_backs_off(self):
+        # A 1 s wait with nothing in it came back as an error, and the voice task slept 200 ms
+        # before the next one, holding up a push-to-talk press.
+        self.run_case(20, self.wake_binary)
+
+    def test_turning_listening_off_drops_the_note_at_once_even_if_on_again(self):
+        self.run_case(21, self.wake_binary)
+        self.run_case(22, self.wake_binary)
+        self.run_case(28, self.wake_binary)   # after its end was queued: the note's guard says no
+
+    def test_a_press_while_the_wake_waits_for_speech_is_a_turn_of_its_own(self):
+        self.run_case(29, self.wake_binary)
+        self.run_case(30, self.wake_binary)   # a tap there is still a tap: none of the wake's audio
+        self.run_case(31, self.wake_binary)   # a press during the read that hears speech wins too
+
+    def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
+        self.run_case(23, self.wake_binary)
+
+    def test_a_hands_free_note_stops_at_its_own_limit(self):
+        self.run_case(24, self.wake_binary)
+
+    def test_the_ring_shows_listening_only_while_it_listens(self):
+        self.run_case(25, self.wake_binary)
+
+    def test_wake_off_that_isnt_saved_says_so_and_status_reads_the_saved_setting(self):
+        out = self.run_case(26, self.wake_binary)
+        self.assertIn("@wake error: the setting couldn't be saved\n", out)
+        # Listening is off now, but the saved setting (what the next boot does) is still on: status says so.
+        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
+        out = self.run_case(27, self.wake_binary)
+        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
 
     def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
         self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in

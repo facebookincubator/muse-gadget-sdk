@@ -62,6 +62,7 @@ FUNCTIONS = (
     "static bool setup_unpair_keeping_network(",
     "static void setup_fail_for_session(",
     "static bool finish_staged_commit(",
+    "static void setup_committed(",
     "static bool commit_setup(",
     "static void stop_setup_ble(",
     "static bool complete_setup_and_stop_ble(",
