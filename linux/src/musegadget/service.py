@@ -45,7 +45,7 @@ from musegadget.link_client import (
     DEFAULT_MODEL_ID, DEFAULT_MODEL_NAME, MAX_CONCURRENT_INVOKES, DeviceDescription, HttpStreamError,
     LinkSession, Outcome, acknowledgement, check_image, check_model,
 )
-from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids
+from musegadget.muse_turn import MuseTurn, _acknowledged_message_ids, _bare_message_id
 
 log = logging.getLogger(__name__)
 
@@ -812,8 +812,10 @@ class _ReplyReader:
             return
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         parent = parent if isinstance(parent, str) else None
-        if (self.after_note or parent in self.user_ids or message_id in self.turn.replies
-                or parent in self.turn.replies):
+        # A reply taken is one message whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
+        taken = {_bare_message_id(key) for key in self.turn.replies}
+        if (self.after_note or parent in self.user_ids or _bare_message_id(message_id) in taken
+                or _bare_message_id(parent) in taken):
             self.turn.feed(event)
 
 

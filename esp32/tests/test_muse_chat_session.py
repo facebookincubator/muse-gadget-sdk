@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """Exercise production PSRAM reply handlers and turn completion with host-side event sinks."""
+import json
 import os
 import re
 from pathlib import Path
@@ -1387,6 +1388,68 @@ static void unreadable_transcript_entry_keeps_the_reply() {
         R"("content":"Draft answer"}]})");
     assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
 }
+/* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, in a spoken turn: prints
+ * each message's text and whether it's done. */
+static void reply_text_vector() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    static char line[16384];
+    while (fgets(line, sizeof(line), stdin)) {
+        cJSON *event = cJSON_Parse(line);
+        assert(event);
+        on_event(event);
+        cJSON_Delete(event);
+    }
+    cJSON *replies = cJSON_CreateArray();
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        cJSON *reply = cJSON_CreateObject();
+        cJSON_AddStringToObject(reply, "text", s_turn.texts + i * TEXT_MAX);
+        cJSON_AddBoolToObject(reply, "done", s_turn.msgs[i].done);
+        cJSON_AddItemToArray(replies, reply);
+    }
+    char *json = cJSON_PrintUnformatted(replies);
+    printf("REPLIES %s\n", json);
+    cJSON_free(json);
+    cJSON_Delete(replies);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A row naming the picker's message by its canonical id ("assistant-msg-<id>") empties it: the question from its text
+ * goes. */
+static void canonical_row_clears_a_picker_question() {
+    muse_options_clear();
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    streamed("pick", "Draft question?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && !strcmp(q.question, "Draft question?"));
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":""}})");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && !q.question[0]);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
+}
+/* A picker's answer chosen, then its message's row naming it by the canonical id with the same widget: one message,
+ * one question, and the answer stays. */
+static void canonical_row_keeps_a_pickers_answer() {
+    muse_options_clear();
+    begin();
+    streamed("pick", "Pick one?");
+    row("delta.message_done", "pick", CHOICES);
+    muse_options_t q;
+    assert(muse_options_snapshot(&q) && muse_options_request(q.generation, 1));
+    uint32_t generation = q.generation;
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"id":"assistant-msg-pick",)"
+                              R"("reply_to_message_id":"note","display_text":"Pick one?",)" CHOICES "}}");
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    assert(muse_options_snapshot(&q) && q.generation == generation && q.status == MUSE_OPTIONS_QUEUED && q.selected == 1);
+}
 /* A held reply's row not ready yet (an empty display_text, display_text_ready false) says nothing: it still plays. */
 static void unready_row_keeps_a_held_reply() {
     detach();
@@ -1491,6 +1554,19 @@ static void replaced_reply_emptied_reloads_a_copy() {
     muse_review_snapshot(nullptr, 0, &after);
     assert(after.withdrawn != before.withdrawn && !strcmp(reviewed(), "Next answer"));
 }
+/* A reply shown from a copy, two newer turns stored since, emptied after: the copy is told to reload. */
+static void shown_reply_emptied_after_two_newer_turns_reloads_a_copy() {
+    assert(muse_review_init() == 0);
+    char shown[64];
+    muse_review_snapshot_t before, after;
+    muse_review_store_reply(muse_review_turn(), "a", "Draft answer", false);
+    muse_review_snapshot(shown, sizeof(shown), &before);
+    muse_review_store_reply(muse_review_turn(), "b", "Next answer", false);
+    muse_review_store_reply(muse_review_turn(), "c", "Third answer", false);
+    muse_review_drop("a");
+    muse_review_snapshot(nullptr, 0, &after);
+    assert(!strcmp(shown, "Draft answer") && after.withdrawn != before.withdrawn);
+}
 /* ...also when a reply came after it while the copy was full (that one was never kept). */
 static void dropped_cut_short_reply_leaves_room_after_a_lost_one() {
     assert(muse_review_init() == 0);
@@ -1572,6 +1648,9 @@ int main(int argc, char **argv) {
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
     case 93: stale_live_done_keeps_a_restored_message(); break;
     case 94: stale_live_done_keeps_a_restored_question(); break;
+    case 96: reply_text_vector(); break;
+    case 97: canonical_row_clears_a_picker_question(); break;
+    case 99: canonical_row_keeps_a_pickers_answer(); break;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     case 54: emptied_reply_is_not_reviewed(); break;
     case 59: later_emptied_reply_is_unstored(); break;
@@ -1582,6 +1661,7 @@ int main(int argc, char **argv) {
     case 78: emptied_during_the_next_turn_is_unreviewed(); break;
     case 88: replaced_reply_emptied_reloads_a_copy(); break;
     case 95: dropped_cut_short_reply_leaves_room_after_a_lost_one(); break;
+    case 98: shown_reply_emptied_after_two_newer_turns_reloads_a_copy(); break;
 #endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
@@ -2097,6 +2177,30 @@ int main(int argc, char **argv) {
 
     def test_a_dropped_cut_short_reply_leaves_room_after_a_lost_one(self):
         self.run_case(95, watcher=True)
+
+    def test_replies_show_the_shared_reply_text_vectors(self):
+        # protocols/test-vectors/reply-text-v1.json: the Linux client and the Home Link chat replay the same cases.
+        cases = json.loads((ROOT.parent / 'protocols/test-vectors/reply-text-v1.json').read_text())['cases']
+        for case in cases:
+            with self.subTest(case['name']), tempfile.TemporaryFile('w+') as events:
+                events.write(''.join(json.dumps({'type': 'event', **item}) + '\n' for item in case['events']))
+                events.seek(0)
+                result = subprocess.run([str(self.binary), '96'], stdin=events, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                line = [text for text in result.stdout.splitlines() if text.startswith('REPLIES ')][-1]
+                replies = json.loads(line[len('REPLIES '):])
+                self.assertEqual([reply['text'] for reply in replies], case['replies'])
+                self.assertTrue(all(reply['done'] for reply in replies))
+
+    def test_a_canonical_row_emptying_the_pickers_message_clears_its_question(self):
+        self.run_case(97)
+
+    def test_a_canonical_row_repeating_the_pickers_widget_keeps_its_answer(self):
+        self.run_case(99)
+
+    def test_latest_reply_reloads_a_shown_reply_emptied_after_two_newer_turns(self):
+        result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):

@@ -48,6 +48,10 @@ static int s_nparts;
 /* The messages of the replies the last fresh store replaced: a copy shown from before may still hold one. */
 static char s_replaced[REVIEW_PARTS][80];
 static int s_nreplaced;
+/* The messages of the replies in the last copy handed out (muse_review_snapshot() with out): a screen still showing it
+ * holds them, however many turns stored since. */
+static char s_copied[REVIEW_PARTS][80];
+static int s_ncopied;
 static int s_page, s_pages;   /* s_pages: 0 until the text is paged */
 
 esp_err_t muse_review_init(void)
@@ -139,12 +143,20 @@ void muse_review_drop(const char *message)
 {
     if (!s_lock || !message || !message[0]) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool held = false;   /* not kept any more, but a copy shown may still read it: reload */
     for (int i = 0; i < s_nreplaced; i++) {
         if (!strcmp(s_replaced[i], message)) {
             s_replaced[i][0] = '\0';
-            s_withdrawn++;   /* not kept any more, but a copy shown may still read it: reload */
+            held = true;
         }
     }
+    for (int i = 0; i < s_ncopied; i++) {
+        if (!strcmp(s_copied[i], message)) {
+            s_copied[i][0] = '\0';
+            held = true;
+        }
+    }
+    if (held) s_withdrawn++;
     for (int i = 0; s_text && s_have_turn && i < s_nparts; i++) {
         if (strcmp(s_parts[i].message, message)) continue;
         bool shortened = s_parts[i].shortened;
@@ -180,7 +192,7 @@ void muse_review_forget(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_text) memset(s_text, 0, REVIEW_CAP);
     s_have_turn = s_active = s_shortened = s_failed = false;
-    s_page = s_pages = 0;
+    s_page = s_pages = s_ncopied = 0;
     s_content_version++;
     s_version++;
     s_first_turn = s_next_turn + 1;
@@ -207,7 +219,11 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     snapshot->available = s_text && s_text[0];
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;
-    if (out && cap && snapshot->available) strlcpy(out, s_text, cap);
+    if (out && cap && snapshot->available) {
+        strlcpy(out, s_text, cap);
+        for (int i = 0; i < s_nparts; i++) strlcpy(s_copied[i], s_parts[i].message, sizeof(s_copied[i]));
+        s_ncopied = s_nparts;
+    }
     xSemaphoreGive(s_lock);
 }
 

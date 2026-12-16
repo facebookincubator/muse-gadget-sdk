@@ -2134,7 +2134,9 @@ static void withdrawn_forget(const char *id)
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
-    return parent ? parent : cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    if (!parent) parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    const char *key = muse_chat_message_key(parent);   /* one message whichever form names it */
+    return key ? key : parent;
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
@@ -2481,7 +2483,8 @@ static void add_reply_text(int i, const char *text)
     show_reply_start(m);   /* ignored once the speech starts */
 }
 
-static const char *msg_id(cJSON *payload, cJSON *event)
+/* The event's message id as Muse sent it (a picker's answer names its message so). */
+static const char *wire_msg_id(cJSON *payload, cJSON *event)
 {
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "message_id"));
     if (!id || !id[0]) {
@@ -2491,6 +2494,12 @@ static const char *msg_id(cJSON *payload, cJSON *event)
         id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "id"));
     }
     return id && id[0] ? id : nullptr;
+}
+
+/* The message the event is about, by the id it's known by whichever form names it (muse_chat_message_key()). */
+static const char *msg_id(cJSON *payload, cJSON *event)
+{
+    return muse_chat_message_key(wire_msg_id(payload, event));
 }
 
 /* True for Muse's status events, updating *busy when they say. */
@@ -2573,12 +2582,12 @@ static bool reply_block(cJSON *block)
     return type && !strcmp(type, "text") && text && text[0] && !(to && !strcasecmp(to, "commentary"));
 }
 
-/* The transcript's assistant message with this id, even one with no reply text,
+/* The transcript's assistant message with this id (the last, should it have two), even one with no reply text,
  * so another message isn't read in its place. Only when its messages carry no
  * ids: the last one with reply text. */
 static cJSON *reply_row(cJSON *rows, const char *id)
 {
-    cJSON *row, *block, *last = nullptr;
+    cJSON *row, *block, *last = nullptr, *own_row = nullptr;
     bool ids = false;
     cJSON_ArrayForEach(row, rows) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(row, "role"));
@@ -2586,8 +2595,11 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         const char *own = cJSON_GetStringValue(cJSON_GetObjectItem(row, "id"));
         if (own && own[0]) {
             ids = true;
-            if (!strncmp(own, "assistant-msg-", 14)) own += 14;
-            if (id && !strcmp(own, id)) return row;
+            own = muse_chat_message_key(own);   /* id is one too */
+            if (id && own && !strcmp(own, id)) {
+                own_row = row;
+                continue;
+            }
         }
         bool text = false;
         cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2595,7 +2607,7 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         }
         if (text) last = row;
     }
-    return ids ? nullptr : last;
+    return own_row ? own_row : ids ? nullptr : last;
 }
 
 /* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
@@ -2885,7 +2897,7 @@ static void on_event(cJSON *line)
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
-        if (muse_options_receive_message(payload, id, text) && s_turn.text) {
+        if (muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {

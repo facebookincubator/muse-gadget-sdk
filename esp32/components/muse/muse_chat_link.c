@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_log.h"
@@ -146,8 +147,8 @@ static struct {
     uint8_t *stage;                     /* PCM waiting for the next chunk */
     size_t stage_len;
     char *chunk;
-    char note_id[80], parent_id[80], seen[2][80];
-    size_t seen_from[2], seen_to[2];    /* each seen message's span in text, with the separator before it */
+    char note_id[80], parent_id[80], seen[LINK_IDS][80];
+    size_t seen_from[LINK_IDS], seen_to[LINK_IDS];   /* each shown message's span in text, its separator included */
     unsigned seen_count;
     int64_t t_end, t_reply, t_show;
     bool heard, replied;
@@ -274,6 +275,156 @@ static bool read_string(scan_t *s, char *out, size_t cap)
     return true;
 }
 
+static bool skip_value(scan_t *s);
+static bool read_field(scan_t *s, char *out, size_t cap);
+
+/* Reads a message id at s into out, cut to fit: the id it's known by whichever form names it (muse_chat_message_key();
+ * the canonical prefix alone stays as it is), so both forms of a long id are cut alike. Anything else is skipped. */
+static bool read_id(scan_t *s, char *out, size_t cap)
+{
+    char id[80 + sizeof(MUSE_CHAT_ROW_PREFIX) - 1];
+    if (s->p >= s->end || *s->p != '"') {
+        return skip_value(s);
+    }
+    if (!read_field(s, id, sizeof(id))) {
+        return false;
+    }
+    const char *key = muse_chat_message_key(id);
+    strlcpy(out, key ? key : id, cap);
+    return true;
+}
+
+/* Reads the object at s, calling field() for each member with s at its value; field() steps over the value. */
+static bool each_member(scan_t *s, bool (*field)(scan_t *s, const char *key, void *ctx), void *ctx)
+{
+    if (!expect(s, '{')) {
+        return false;
+    }
+    if (expect(s, '}')) {
+        return true;
+    }
+    do {
+        char key[16];
+        skip_ws(s);
+        if (!read_field(s, key, sizeof(key)) || !expect(s, ':')) {
+            return false;
+        }
+        skip_ws(s);
+        if (!field(s, key, ctx)) {
+            return false;
+        }
+    } while (expect(s, ','));
+    return expect(s, '}');
+}
+
+/* A transcript text block: its type and recipient, and where its text is. */
+typedef struct {
+    char type[8], to[16];
+    scan_t text;
+} block_t;
+
+static bool block_field(scan_t *s, const char *key, void *ctx)
+{
+    block_t *b = ctx;
+    bool string = s->p < s->end && *s->p == '"';
+    if (string && !strcmp(key, "type")) return read_field(s, b->type, sizeof(b->type));
+    if (string && !strcmp(key, "recipient")) return read_field(s, b->to, sizeof(b->to));
+    if (string && !strcmp(key, "text")) b->text = *s;
+    return skip_value(s);
+}
+
+/* A row's content list (at s): its reply text blocks, never commentary, one line each, into out (NULL: only checks
+ * it can be read). False when it isn't a list, which says nothing. */
+static bool read_blocks(scan_t s, char *out, size_t cap)
+{
+    if (!expect(&s, '[')) {
+        return false;
+    }
+    if (out) out[0] = '\0';
+    if (expect(&s, ']')) {
+        return true;
+    }
+    do {
+        block_t b = {0};
+        skip_ws(&s);
+        if (s.p < s.end && *s.p != '{' ? !skip_value(&s) : !each_member(&s, block_field, &b)) {
+            return false;
+        }
+        if (!out || strcmp(b.type, "text") || !b.text.p || !strcasecmp(b.to, "commentary")) continue;
+        size_t used = strlen(out);
+        bool separated = used && used + 1 < cap;
+        if (separated) {
+            out[used++] = '\n';
+        }
+        read_field(&b.text, out + used, cap - used);   /* read once already */
+        if (separated && !out[used]) {
+            out[used - 1] = '\0';   /* an empty block adds nothing */
+        }
+    } while (expect(&s, ','));
+    return expect(&s, ']');
+}
+
+/* One transcript row: its role and id, and where its content is. */
+typedef struct {
+    char role[16], id[80];
+    scan_t content;
+    bool own;           /* names the message (the field() context sets it once role and id are read) */
+} trow_t;
+
+static bool trow_field(scan_t *s, const char *key, void *ctx)
+{
+    trow_t *t = ctx;
+    bool string = s->p < s->end && *s->p == '"';
+    if (string && !strcmp(key, "role")) return read_field(s, t->role, sizeof(t->role));
+    if (string && !strcmp(key, "id")) return read_id(s, t->id, sizeof(t->id));
+    if (!strcmp(key, "content")) t->content = *s;
+    return skip_value(s);
+}
+
+typedef struct {
+    const char *msg;
+    bool found;         /* the message's own row: the last one counts */
+    scan_t content;     /* its content, if it has any */
+} transcript_t;
+
+static bool transcript_field(scan_t *s, const char *key, void *ctx)
+{
+    transcript_t *t = ctx;
+    if (strcmp(key, "messages") || s->p >= s->end || *s->p != '[') return skip_value(s);
+    s->p++;
+    if (expect(s, ']')) return true;
+    do {
+        trow_t row = {0};
+        skip_ws(s);
+        if (s->p < s->end && *s->p != '{' ? !skip_value(s) : !each_member(s, trow_field, &row)) {
+            return false;
+        }
+        /* Only the message's own row (either form of its id names it), even one with no reply text, so another
+         * message's text is never read in its place. */
+        if (!strcmp(row.role, "assistant") && muse_chat_message_key(row.id) && !strcmp(row.id, t->msg)) {
+            t->found = true;
+            t->content = row.content;
+        }
+    } while (expect(s, ','));
+    return expect(s, ']');
+}
+
+/* The transcript at s for r's message: a transcript string as it is, else its own row's reply text ("" for a row with
+ * none: emptied on purpose). False, with r->text as it was, when there's no row of the message it can read. */
+static bool read_transcript(scan_t s, row_t *r)
+{
+    skip_ws(&s);
+    if (s.p < s.end && *s.p == '"') {
+        return read_field(&s, r->text, sizeof(r->text));
+    }
+    transcript_t t = { .msg = r->msg };
+    if (s.p >= s.end || *s.p != '{' || !each_member(&s, transcript_field, &t) || !t.found || !t.content.p ||
+        !read_blocks(t.content, NULL, 0)) {
+        return false;   /* no row of the message it can read */
+    }
+    return read_blocks(t.content, r->text, sizeof(r->text));
+}
+
 /* Steps over one value: a string, number, literal, or a whole object or array. */
 static bool skip_value(scan_t *s)
 {
@@ -323,6 +474,7 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
     }
     unsigned text_rank = 0;
     bool have_id = false, have_parent = false;
+    scan_t transcript = {0};
     do {
         char key[24];
         skip_ws(s);
@@ -345,13 +497,16 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
         } else if (!strcmp(key, "display_text_ready")) {
             r->ready = s->p < s->end && *s->p == 't';
             ok = skip_value(s);
+        } else if (!strcmp(key, "transcript")) {
+            transcript = *s;
+            ok = skip_value(s);
         } else if (payload && (!strcmp(key, "event_name") || !strcmp(key, "event"))) {
             ok = read_field(s, r->event, sizeof(r->event));
         } else if (!strcmp(key, "message_id") || (!have_id && !strcmp(key, "id"))) {
-            ok = read_field(s, r->msg, sizeof(r->msg));
+            ok = read_id(s, r->msg, sizeof(r->msg));
             have_id |= string && !strcmp(key, "message_id");
         } else if (!strcmp(key, "reply_to_message_id") || (!have_parent && !strcmp(key, "parent_message_id"))) {
-            ok = read_field(s, r->reply_to, sizeof(r->reply_to));
+            ok = read_id(s, r->reply_to, sizeof(r->reply_to));
             have_parent |= string && !strcmp(key, "reply_to_message_id");
         } else if (!strcmp(key, "display_text") || !strcmp(key, "content") || !strcmp(key, "text")) {
             unsigned rank = !strcmp(key, "display_text") ? 3 : !strcmp(key, "content") ? 2 : 1;
@@ -365,7 +520,15 @@ static bool parse_row(scan_t *s, row_t *r, scan_t *payload)
             return false;
         }
     } while (expect(s, ','));
-    return expect(s, '}');
+    if (!expect(s, '}')) {
+        return false;
+    }
+    /* A reply without display_text: the transcript says; content stands in only when it has no row for the message. */
+    bool final = !strcmp(r->event, "message.assistant") || !strcmp(r->event, "delta.message_done");
+    if (transcript.p && text_rank < 3 && final && read_transcript(transcript, r)) {
+        r->emptied = !r->text[0];
+    }
+    return true;
 }
 
 static bool parse_event(const char *data, size_t len)
@@ -415,6 +578,7 @@ static void subscription_event(void)
                                                                                                      : &s_last_seq;
     if (s_row.seq && s_row.seq <= *last) return;
     if (s_row.seq) *last = s_row.seq;
+    if (!muse_chat_message_key(s_row.msg)) return;   /* names no message (the canonical prefix alone names none) */
     bool append = !strcmp(s_row.event, "delta.text_append");
     bool start = !strcmp(s_row.event, "delta.message_start");
     bool done = !strcmp(s_row.event, "delta.message_done");
@@ -435,6 +599,8 @@ static void subscription_event(void)
         return;
     }
     if (!done && !s_row.ready) return;
+    /* Once its final went to the voice task, only the message's row changes it: a live done after is a stale copy. */
+    if (done && id_in(s_queued, s_row.msg)) return;
     if (s_row.emptied && !user) {
         id_add(s_gone, s_row.msg);
     } else if (full && s_row.text[0]) {
@@ -712,8 +878,46 @@ static void on_ack(void)
     emit(MUSE_HATCH_EV_SENT, NULL);
 }
 
+/* Shown message k's text leaves the reply, with its separator, and the message is forgotten. */
+static void forget_seen(unsigned k)
+{
+    size_t len = strlen(s_turn.text), from = s_turn.seen_from[k], to = s_turn.seen_to[k];
+    if (from > to || to > len) from = to = len;   /* no span it can find: nothing of the reply goes */
+    if (!from && to < len && s_turn.text[to] == ' ') to++;   /* first: the next one's separator goes instead */
+    memmove(s_turn.text + from, s_turn.text + to, len - to + 1);
+    size_t cut = to - from;
+    for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
+        /* What follows moves back by what went (the next one's separator, when the first went with the one after). */
+        s_turn.seen_from[j - 1] = s_turn.seen_from[j] > cut ? s_turn.seen_from[j] - cut : 0;
+        s_turn.seen_to[j - 1] = s_turn.seen_to[j] > cut ? s_turn.seen_to[j] - cut : 0;
+        memcpy(s_turn.seen[j - 1], s_turn.seen[j], sizeof(s_turn.seen[0]));
+    }
+    s_turn.seen_count--;
+}
+
+/* Other text for shown message k (rows are upserted by id): in place of what it showed, the rest as it was. A
+ * correction longer than the room left is cut on a character. */
+static void replace_seen(unsigned k, const char *text)
+{
+    size_t len = strlen(s_turn.text), to = s_turn.seen_to[k];
+    size_t from = s_turn.seen_from[k] + (s_turn.seen_from[k] ? 1 : 0);   /* after its separator */
+    if (from > to || to > len) return;
+    size_t add = strlen(text), room = TEXT_MAX - 1 - (len - (to - from));
+    if (add > room) {
+        add = room;
+        while (add && ((unsigned char)text[add] & 0xc0) == 0x80) add--;
+    }
+    memmove(s_turn.text + from + add, s_turn.text + to, len - to + 1);
+    memcpy(s_turn.text + from, text, add);
+    for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
+        s_turn.seen_from[j] = s_turn.seen_from[j] - to + from + add;
+        s_turn.seen_to[j] = s_turn.seen_to[j] - to + from + add;
+    }
+    s_turn.seen_to[k] = from + add;
+}
+
 /* A shown message emptied on purpose by its row: its text leaves the reply (and the review copy), and the caption
- * shows what's left, or nothing. Only the last two messages shown are known apart. */
+ * shows what's left, or nothing. Every message whose text the reply holds is known apart (the latest LINK_IDS). */
 static void retract(const char *msg)
 {
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
@@ -721,18 +925,10 @@ static void retract(const char *msg)
 #endif
     for (unsigned k = 0; k < s_turn.seen_count; k++) {
         if (strcmp(msg, s_turn.seen[k])) continue;
-        size_t len = strlen(s_turn.text), from = s_turn.seen_from[k], to = s_turn.seen_to[k];
-        if (from > to || to > len) return;
-        if (!from && to < len && s_turn.text[to] == ' ') to++;   /* first: the next one's separator goes instead */
-        memmove(s_turn.text + from, s_turn.text + to, len - to + 1);
-        for (unsigned j = k + 1; j < s_turn.seen_count; j++) {
-            s_turn.seen_from[j - 1] = s_turn.seen_from[j] - (to - from);
-            s_turn.seen_to[j - 1] = s_turn.seen_to[j] - (to - from);
-            if (!from && j == k + 1) s_turn.seen_from[j - 1] = 0;
-            memcpy(s_turn.seen[j - 1], s_turn.seen[j], sizeof(s_turn.seen[0]));
-        }
-        s_turn.seen_count--;
-        ESP_LOGI(TAG, "reply %s emptied by its row: %u chars taken back", msg, (unsigned)(to - from));
+        if (s_turn.seen_from[k] > s_turn.seen_to[k] || s_turn.seen_to[k] > strlen(s_turn.text)) return;
+        ESP_LOGI(TAG, "reply %s emptied by its row: %u chars taken back", msg,
+                 (unsigned)(s_turn.seen_to[k] - s_turn.seen_from[k]));
+        forget_seen(k);
         s_turn.shown[0] = '\0';
         if (!s_turn.text[0]) emit(MUSE_HATCH_EV_REPLY, "");
         return;
@@ -779,21 +975,31 @@ static void on_row(row_t *r)
             (from <= to && to - from == strlen(r->text) && !strncmp(s_turn.text + from, r->text, to - from))) {
             return;   /* the same text again, or a live done's stand-in after what was shown */
         }
-        retract(r->msg);   /* other text for it (rows are upserted by id): in place of what was shown */
-        break;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+        muse_review_drop(r->msg);
+        muse_review_store_reply(s_turn.review, r->msg, r->text, false);
+#endif
+        replace_seen(i, r->text);   /* other text for it (rows are upserted by id): in place of what was shown */
+        ESP_LOGI(TAG, "reply %s replaced by its row", r->msg);
+        s_turn.shown[0] = '\0';
+        s_turn.t_reply = esp_timer_get_time();
+        return;
     }
     if (r->text[0]) {
-        if (s_turn.seen_count == 2) {
-            memcpy(s_turn.seen[0], s_turn.seen[1], sizeof(s_turn.seen[0]));
-            s_turn.seen_from[0] = s_turn.seen_from[1];
-            s_turn.seen_to[0] = s_turn.seen_to[1];
-            s_turn.seen_count = 1;
+        if (s_turn.seen_count == LINK_IDS) {
+            forget_seen(0);   /* the oldest message's text goes with it: whatever the reply holds can be taken back */
         }
-        s_turn.seen_from[s_turn.seen_count] = strlen(s_turn.text);
+        size_t at = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
+        size_t from = strlen(s_turn.text);
         text_append(s_turn.text, sizeof(s_turn.text), r->text);
-        s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
-        strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
+        if (strlen(s_turn.text) == from) {
+            s_turn.text[at] = '\0';   /* none of it fit (the reply is full): not shown, so nothing to take back */
+        } else {
+            s_turn.seen_from[s_turn.seen_count] = at;
+            s_turn.seen_to[s_turn.seen_count] = strlen(s_turn.text);
+            strlcpy(s_turn.seen[s_turn.seen_count++], r->msg, sizeof(s_turn.seen[0]));
+        }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif

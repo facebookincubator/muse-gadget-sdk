@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Compile the entire low-memory chat implementation against a fake Link transport."""
+import json
 import os
 from pathlib import Path
 import re
@@ -521,6 +522,62 @@ static void row_without_text_after_the_shown_row(void) {
     sub("{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"a\",\"reply_to_message_id\":\"note\"}}\n");
     pump(); assert(!strcmp(s_turn.text,"Final answer"));
 }
+/* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, the voice task looking after
+ * each: prints the reply's text. */
+static void reply_text_vector(void) {
+    begin(); release(); note_ack();
+    static char line[16384];
+    while (fgets(line,sizeof(line),stdin)) { sub(line); pump(); }
+    printf("REPLY %s\n",s_turn.text);
+}
+/* A shown reply's row with other text (rows are upserted by id) shows it in the reply where the first text was. */
+static void corrected_row_keeps_its_place(void) {
+    begin(); release(); note_ack();
+    final("a","note","one"); pump(); final("b","note","two"); assert_replied("one two");
+    final("a","note","ONE"); pump(); assert(!strcmp(s_turn.text,"ONE two"));
+}
+/* The reply holds only text it can take back: past the messages it tracks, the oldest leaves with its text. */
+static void reply_holds_only_text_it_can_take_back(void) {
+    begin(); release(); note_ack();
+    char id[4], text[8];
+    for (int i = 1; i <= LINK_IDS + 1; i++) {
+        snprintf(id,sizeof(id),"m%d",i); snprintf(text,sizeof(text),"T%d",i);
+        final(id,"note",text); pump();
+    }
+    assert(!strcmp(s_turn.text,"T2 T3 T4 T5 T6 T7 T8 T9"));
+    final("m2","note",""); pump(); assert(!strcmp(s_turn.text,"T3 T4 T5 T6 T7 T8 T9"));
+    muse_hatch_turn_cancel();
+    /* A message none of which fit a full reply isn't held: what's held after it still comes back right. */
+    begin(); release(); note_ack();
+    static char full[TEXT_MAX]; memset(full,'a',TEXT_MAX-1); full[TEXT_MAX-1]='\0';
+    final("a","note",full); pump(); final("b","note","x"); pump(); assert(!strcmp(s_turn.text,full));
+    final("a","note",""); pump(); final("c","note","two"); pump(); final("b","note","one"); pump();
+    assert(!strcmp(s_turn.text,"two one"));
+    final("c","note",""); pump(); assert(!strcmp(s_turn.text,"one"));
+}
+/* A transcript reply longer than the caption keeps whole characters at its end. */
+static void transcript_reply_cut_on_a_whole_character(void) {
+    begin(); release(); note_ack();
+    static char line[4096], first[TEXT_MAX];
+    memset(first,'a',TEXT_MAX-3); first[TEXT_MAX-3]='\0';   /* then a two-byte character fills the caption */
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"message_id\":\"r\","
+             "\"reply_to_message_id\":\"note\",\"transcript\":{\"messages\":[{\"id\":\"assistant-msg-r\",\"role\":\"assistant\","
+             "\"content\":[{\"type\":\"text\",\"text\":\"%s\\u00e9\"},{\"type\":\"text\",\"text\":\"x\"}]}]}}}\n",first);
+    sub(line); pump();
+    size_t n=strlen(s_turn.text);
+    assert(n==TEXT_MAX-1 && !strncmp(s_turn.text,first,TEXT_MAX-3) && !strcmp(s_turn.text+TEXT_MAX-3,"\xc3\xa9"));
+}
+/* A long id named by its canonical row (the id's prefixed form longer than the reply's id buffer) is the same
+ * message: its row empties the reply. */
+static void long_id_canonical_row_empties_its_reply(void) {
+    begin(); release(); note_ack();
+    char id[71], line[512];
+    memset(id,'m',70); id[70]='\0';
+    final(id,"note","One"); assert_replied("One");
+    snprintf(line,sizeof(line),"{\"type\":\"event\",\"event\":\"message.assistant\",\"payload\":{\"id\":\"assistant-msg-%s\","
+             "\"reply_to_message_id\":\"note\",\"display_text\":\"\"}}\n",id);
+    sub(line); pump(); assert(!s_turn.text[0]);
+}
 /* With the reply text full, a message that added nothing takes nothing back of the one before. */
 static void emptied_row_at_a_full_reply(void) {
     begin(); release(); note_ack();
@@ -552,6 +609,11 @@ int main(int argc,char **argv) {
     case 18: emptied_then_corrected_before_a_poll(); break;
     case 19: user_row_with_a_lower_persisted_sequence(); break;
     case 20: caption_lookup_after_a_take_back(); break;
+    case 40: reply_text_vector(); break;
+    case 41: corrected_row_keeps_its_place(); break;
+    case 42: reply_holds_only_text_it_can_take_back(); break;
+    case 43: transcript_reply_cut_on_a_whole_character(); break;
+    case 44: long_id_canonical_row_empties_its_reply(); break;
     case 21: live_done_after_the_shown_row(); break;
     case 22: take_back_kept_under_queue_pressure(); break;
     case 23: two_take_backs_and_a_final_before_a_poll(); break;
@@ -649,6 +711,31 @@ int main(int argc,char **argv) {
 
     def test_the_caption_lookup_shows_nothing_after_a_take_back(self):
         self.run_case(20)
+
+    def test_the_reply_shows_the_shared_reply_text_vectors(self):
+        # protocols/test-vectors/reply-text-v1.json: the Linux client and the full chat replay the same cases; this
+        # one caption shows their non-empty texts in order.
+        cases = json.loads((ROOT.parent / 'protocols/test-vectors/reply-text-v1.json').read_text())['cases']
+        for case in cases:
+            with self.subTest(case['name']), tempfile.TemporaryFile('w+') as events:
+                events.write(''.join(json.dumps({'type': 'event', **item}) + '\n' for item in case['events']))
+                events.seek(0)
+                result = subprocess.run([str(self.binary), '40'], stdin=events, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                line = [text for text in result.stdout.splitlines() if text.startswith('REPLY ')][-1]
+                self.assertEqual(line[len('REPLY '):], ' '.join(text for text in case['replies'] if text))
+
+    def test_a_corrected_row_shows_its_text_in_place(self):
+        self.run_case(41)
+
+    def test_the_reply_holds_only_text_it_can_take_back(self):
+        self.run_case(42)
+
+    def test_a_transcript_reply_cut_at_the_caption_keeps_whole_characters(self):
+        self.run_case(43)
+
+    def test_a_long_ids_canonical_row_empties_its_reply(self):
+        self.run_case(44)
 
     def test_a_live_done_after_the_shown_row_keeps_the_rows_text(self):
         self.run_case(21)
