@@ -115,6 +115,7 @@ struct Stream { int64_t id; std::string path; std::string bytes; bool reset; };
 static int s_conn_serial;          /* connections made so far (the current one's number) */
 static int s_refuse_chunk;         /* StartOutboundBodyChunk refuses the Nth call from now (0: never) */
 static int s_fail_flush;           /* flush_outbound fails the Nth call from now (0: never) */
+static int64_t s_slow_flush_us;    /* the next flush_outbound takes this long */
 static int s_flushes;              /* flush_outbound calls that sent */
 
 class ClientSession {
@@ -167,6 +168,8 @@ static struct { char vm_id[48]; } s_vm = { "vm-test" };
 
 static bool flush_outbound(conn_t *)
 {
+    s_now += s_slow_flush_us;
+    s_slow_flush_us = 0;
     if (s_fail_flush && !--s_fail_flush) return false;
     s_flushes++;
     return true;
@@ -619,6 +622,7 @@ static void back_to_back()
     CHECK(P.registers == 2);   /* at once, not after Link's answer */
     run(3 * MUSE_CR_REGISTER_WAIT_US / 1000);
     CHECK(s_placed && s_placed_at - s_started <= MUSE_CR_REGISTER_WAIT_US + 20000);
+    CHECK(P.asks == 1);   /* Link isn't asked again to take the node from the new call */
     /* Link's registration answered after this call's: the call registers again, once */
     int regs = P.registers;
     muse_says(framed(accept_of(2)));
@@ -802,12 +806,70 @@ static void broken_stream()
     lines_whole();
 }
 
+/* A call that replaces one still waiting for its answer waits for it from its own start; one that replaces a
+ * registered call while Link has registered again registers again and waits for that answer. */
+static void replaced()
+{
+    start_call(1);
+    pass(10);
+    pass(MUSE_CR_REGISTER_WAIT_US / 1000 - 100);
+    CHECK(!s_placed && P.registers == 1);
+    start_call(2);   /* (the first, never placed, replaced) */
+    pass(10);
+    pass(200);
+    CHECK(!s_placed);   /* past the first's bound, within its own */
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && P.registers == 1);
+    P.link_regs++;   /* Link registered again (it reconnected) ... */
+    start_call(3);   /* ... and a call replaces the registered one */
+    pass(10);
+    CHECK(!s_placed && P.registers == 2);
+    muse_says(framed(accept_of(2)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_registers_at_place == 2);
+}
+
+/* The control stream's open is slow to go out: the wait runs from the link.register, so the call still waits for
+ * its answer. */
+static void slow_open()
+{
+    s_slow_flush_us = 2 * MUSE_CR_REGISTER_WAIT_US;
+    start_call(1);
+    pass(10);
+    CHECK(P.registers == 1 && !s_placed);
+    pass(10);
+    CHECK(!s_placed);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+}
+
+/* A later result whose send fails on the connection: it's dropped in the same pass, before the call's next send. */
+static void later_send_fails()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+    P.later.push_back("{\"method\":\"link.result\",\"id\":\"l1\",\"ok\":true}");
+    s_fail_flush = 1;
+    pass(10);
+    CHECK(s_drops == 1 && !s_connected && !P.forwarded);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
         hooks, slot_reuse, [] { late_accept(false); }, [] { late_accept(true); }, error_null, reconnect,
         back_to_back, duplicates, refused_stream, partial_send, handback_before_placing, slow_connect, unreachable,
-        [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream,
+        [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
+        later_send_fails,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;

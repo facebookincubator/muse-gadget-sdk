@@ -93,6 +93,11 @@ muse_cr_hb_t muse_cr_handback_poll(muse_cr_handback_t *h, const muse_call_regist
     return MUSE_CR_HB_WAITING;
 }
 
+void muse_cr_handback_last(muse_cr_handback_t *h)
+{
+    h->tries = MUSE_CR_HANDBACK_TRIES;
+}
+
 muse_cr_answer_t muse_cr_answer(const muse_call_register_platform_t *p, const char *json, bool stream_open,
                                 muse_cr_send_t (*send)(void *ctx, const char *json), void *ctx)
 {

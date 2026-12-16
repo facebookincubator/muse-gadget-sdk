@@ -125,6 +125,9 @@ typedef enum {
 muse_cr_hb_t muse_cr_handback_start(muse_cr_handback_t *h, const muse_call_register_platform_t *p, int64_t now_us);
 /* Whether it has, asking again when a try went unanswered. Not active: DONE. */
 muse_cr_hb_t muse_cr_handback_poll(muse_cr_handback_t *h, const muse_call_register_platform_t *p, int64_t now_us);
+/* Asks no more (a new call took the node): the ask out is still watched, DONE if answered, GAVE_UP when its try
+ * ends. */
+void muse_cr_handback_last(muse_cr_handback_t *h);
 
 typedef enum {
     MUSE_CR_ANSWER_NONE,   /* nothing sent (no answer, or lost) */

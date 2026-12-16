@@ -308,6 +308,16 @@ static void handback(void)
     assert(F.asked == 2 && h.tries == 2);
     muse_cr_handback_start(&h, &s_fake, try_us + 5);
     assert(F.asked == 3 && h.tries == 1 && h.next_us == 2 * try_us + 5);
+    /* the last ask (a new call took the node): watched to the end of its try, never asked again */
+    fake_reset(9, 0);
+    muse_cr_handback_start(&h, &s_fake, 0);
+    muse_cr_handback_last(&h);
+    assert(muse_cr_handback_poll(&h, &s_fake, try_us - 1) == MUSE_CR_HB_WAITING && F.asked == 1);
+    assert(muse_cr_handback_poll(&h, &s_fake, try_us) == MUSE_CR_HB_GAVE_UP && F.asked == 1 && !h.active);
+    fake_reset(9, 1);
+    muse_cr_handback_start(&h, &s_fake, 0);
+    muse_cr_handback_last(&h);
+    assert(muse_cr_handback_poll(&h, &s_fake, 1) == MUSE_CR_HB_DONE && F.asked == 1);
     /* no platform, or no hand-back: down */
     assert(muse_cr_handback_start(&h, NULL, 0) == MUSE_CR_HB_DOWN);
     static const muse_call_register_platform_t none = { 0 };

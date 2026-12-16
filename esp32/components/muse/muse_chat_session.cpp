@@ -3547,6 +3547,9 @@ static bool cr_register(bool again)
     strlcpy(s_cr.reg_id, id, sizeof(s_cr.reg_id));
     s_cr.st = MUSE_CR_SENT;
     s_cr.sent_us = now_us();
+    if (!s_cr.wait_from) {
+        s_cr.wait_from = s_cr.sent_us;   /* the start's wait runs from its first link.register */
+    }
     s_cr.linger_until = 0;
     s_cr.link_regs = link_regs;
     s_cr.may_hold = true;
@@ -3609,7 +3612,8 @@ static bool cr_message(void *, const char *json, size_t len)
                 s_cr.close_pending = true;
             }
         } else if (s_cr.st == was) {
-            ESP_LOGI(TAG, "call: link.register %s after the call let go", accepted ? "accepted" : "refused");
+            ESP_LOGI(TAG, "call: link.register %s%s", accepted ? "accepted" : "refused",
+                     was == MUSE_CR_HANDING_BACK ? " after the call let go" : " (no longer waited for)");
         } else if (accepted) {
             ESP_LOGI(TAG, "call: registered on the voice call's connection%s: Muse's commands for the call come here",
                      was == MUSE_CR_UNANSWERED ? " (late)" : "");
@@ -3755,23 +3759,16 @@ static void cr_handback_poll(void)
     }
 }
 
-/* Each pass, connected: the wait's bound, Link taking the node back meanwhile, later results, the call's end.
- * false: a send on the connection failed (drop it). */
-static bool cr_poll(void)
+static void cr_poll_once(const muse_call_register_platform_t *p)
 {
-    const muse_call_register_platform_t *p = muse_call_register_platform();
-    if (!p) {
-        return true;
-    }
     if (s_cr.drop) {
-        s_cr.drop = false;
-        return false;
+        return;
     }
     if (s_cr.close_pending) {
         cr_close_pending();
     }
     if (!s_cr.ctrl_id && s_cr.st == MUSE_CR_NONE) {
-        return true;
+        return;
     }
     int64_t t = now_us();
     muse_cr_state_t st = muse_cr_poll(s_cr.st, s_cr.sent_us, t);
@@ -3781,11 +3778,11 @@ static bool cr_poll(void)
                  (int)(MUSE_CR_REGISTER_WAIT_US / 1000));
     }
     if (s_cr.st == MUSE_CR_HANDING_BACK) {
-        return true;   /* (cr_handback_poll) */
+        return;   /* (cr_handback_poll) */
     }
     if (!muse_voice_call_busy()) {
         cr_let_go("the call ended");
-        return true;
+        return;
     }
     cr_follow_link(p);
     for (char *later; s_cr.ctrl_id && !s_cr.close_pending && p->later && (later = p->later());) {
@@ -3796,7 +3793,20 @@ static bool cr_poll(void)
             break;
         }
     }
-    return true;
+}
+
+/* Each pass, connected: the wait's bound, Link taking the node back meanwhile, later results, the call's end.
+ * false: a send on the connection failed, this pass or earlier: drop it before anything else uses it. */
+static bool cr_poll(void)
+{
+    const muse_call_register_platform_t *p = muse_call_register_platform();
+    if (!p) {
+        return true;
+    }
+    cr_poll_once(p);
+    bool ok = !s_cr.drop;
+    s_cr.drop = false;
+    return ok;
 }
 #endif
 
@@ -4339,8 +4349,10 @@ extern "C" bool muse_session_call_register(uint32_t gen)
         s_cr.asked = false;
         s_cr.wait_from = 0;
         if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
-            s_cr.asked = true;   /* a call that replaced one: the device is still registered here */
-            s_cr.wait_from = s_cr.sent_us;
+            /* A call that replaced one: the device is still registered here, or the answer is on its way (this call
+             * waits for it, from now) */
+            s_cr.asked = true;
+            s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
         }
     }
     /* Link registering after this call did (the last call's hand-back answered late, or a reconnect): it registers
@@ -4354,19 +4366,21 @@ extern "C" bool muse_session_call_register(uint32_t gen)
     bool late = s_cr.wait_from && now_us() - s_cr.wait_from > MUSE_CR_REGISTER_WAIT_US;
     if (!s_cr.asked && !late) {
         if (s_cr.st == MUSE_CR_HANDING_BACK) {
-            /* Link still taking the last call's commands back: this call takes them at once, on the same stream */
+            /* Link still taking the last call's commands back: this call takes them at once, on the same stream, and
+             * Link isn't asked again (the ask out is still watched) */
             s_cr.st = MUSE_CR_NONE;
             s_cr.linger_until = 0;
+            muse_cr_handback_last(&s_cr.hb);
         }
         if (!ensure_connected()) {
             s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
             return false;
         }
         s_cr.asked = true;
-        if (!s_cr.wait_from) {
-            s_cr.wait_from = now_us();   /* the wait runs from the first link.register, not the connect */
-        }
         if (!cr_register(false)) {
+            if (s_cr.drop && !s_cr.wait_from) {
+                s_cr.wait_from = now_us();   /* (a send that failed: the retry is bounded too) */
+            }
             return s_cr.drop;   /* none sent: placed; a send that failed: again on the next connection */
         }
     }

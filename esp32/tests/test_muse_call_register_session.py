@@ -142,6 +142,15 @@ class CallRegisterSession(unittest.TestCase):
     def test_nothing_more_is_read_on_a_stream_whose_send_failed_part_way(self):
         self.run_mode(15)
 
+    def test_a_call_that_replaces_another_waits_from_its_own_start(self):
+        self.run_mode(16)
+
+    def test_a_slow_control_stream_open_doesnt_shorten_the_wait(self):
+        self.run_mode(17)
+
+    def test_a_failed_later_result_send_drops_the_connection_in_the_same_pass(self):
+        self.run_mode(18)
+
 
 if __name__ == '__main__':
     unittest.main()
