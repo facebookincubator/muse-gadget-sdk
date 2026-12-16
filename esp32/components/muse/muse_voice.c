@@ -938,17 +938,24 @@ static bool press_held(void)
     }
 }
 
-static bool hold_gate(bool buzz)
+/* What is left of a clip's settle (s_clip_settle), read off now, before a press's own reads count: even for a press
+ * whose hold is past already (the Watcher's wheel). A read that fails doesn't count down, so at most this many tries. */
+static void settle_clip_tail(void)
 {
-    s_settle = s_clip_settle;   /* the press is the user's: nothing of Muse's own to skip, but a clip's tail */
+    s_settle = s_clip_settle;
     s_clip_settle = 0;
-    s_pre_fill = 0;
-    muse_mic_ring_set(true);
-    /* Now, even for a press whose hold is past already (the Watcher's wheel); a read that fails doesn't count down,
-     * so at most this many tries. */
     for (int i = 0; s_settle > 0 && i < SETTLE_CHUNKS; i++) {
         idle_capture(false);
     }
+    s_settle = 0;
+}
+
+static bool hold_gate(bool buzz)
+{
+    s_settle = 0;   /* the press is the user's: nothing of Muse's own to skip, but a clip's tail */
+    s_pre_fill = 0;
+    muse_mic_ring_set(true);
+    settle_clip_tail();
     if (!press_held()) {
         s_pre_fill = 0;
         muse_mic_ring_set(false);
@@ -1675,9 +1682,10 @@ static toggle_t toggle_gate(bool barge_in)
  */
 static bool held_on_waking(void)
 {
-    s_settle = 0;   /* nothing played: no tail of Muse's own to skip */
+    s_settle = 0;   /* nothing played (the screen was dark): no tail of Muse's own to skip, but a clip's */
     s_pre_fill = 0;
     muse_mic_ring_set(true);   /* listening for this press from here */
+    settle_clip_tail();
     bool held = press_held();
     if (!held) {
         s_pre_fill = 0;
@@ -1696,6 +1704,7 @@ static bool ptt_held_on_waking(void)
     s_settle = 0;
     int64_t until = s_press_at_us + HOLD_MS * 1000LL;   /* from the press, as every other press */
     muse_mic_ring_set(true);   /* listening for this press from here */
+    settle_clip_tail();   /* a clip's, if the screen was put to sleep while it played */
     for (;;) {
         muse_input_event_t ev;
         if (s_press_input_epoch != muse_input_call_epoch()) {

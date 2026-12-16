@@ -966,7 +966,7 @@ static void count_clip_writes(void) {
 static void press_at_last_write(void) { if(writes==11) push(MUSE_PTT_DOWN); }   /* 282 */
 static void stop_clip_at_third_write(void) {
     if(writes!=3) return;
-    if(scenario==290 || scenario==280 || scenario==281) push(MUSE_PTT_DOWN);
+    if(scenario==290 || scenario==280 || scenario==281 || scenario==287) push(MUSE_PTT_DOWN);
     if(scenario==291) speaker_on=false;
     if(scenario==240) motion_quiet=true;    /* put face down */
     if(scenario==292) muse_voice_notes_forget();
@@ -1178,7 +1178,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=286)) {
+       (scenario>=264 && scenario<=269) || (scenario>=280 && scenario<=287)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1469,6 +1469,21 @@ int main(int argc,char **argv) {
             s_press_at_us=clock_us;
             int at=frame;
             assert(hold_gate(false));
+            assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));
+        } else if(scenario==287) {
+            /* The screen put to sleep while a clip plays, then a press wakes it and is held: the clip's tail and the
+             * mic's buffered reads are settled before the note's pre-roll, as for a press on an awake screen. */
+            on_write=stop_clip_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(writes==3 && !clip_queued());
+            pre_reset();
+            idle_capture(false);
+            queue.n=0;
+            s_press_at_us=clock_us;
+            int at=frame;
+            assert(held_on_waking());
             assert(s_pre_fill+SETTLE_CHUNKS-1 <= (size_t)(frame-at));
         } else if(scenario==285 || scenario==286) {
             /* After a clip: 285, the mic fails from then on and a press comes: its gate still gives up on the clip's
