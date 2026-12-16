@@ -474,6 +474,8 @@ static bool save_locked(wifi_known_list_t *list) {
     char stored[WIFI_KNOWN_PASS_MAX + 1] = {0};
     wifi_known_auth_t stored_auth;
     (void)read_first(stored_ssid, stored, sizeof(stored), &stored_auth);   // unread: unknown, which changes kind
+    // A password that can't be read reads empty: only one that isn't matches.
+    bool same_password = first->password[0] && strcmp(stored, first->password) == 0;
     wipe(stored, sizeof(stored));
     // The first network's proxy goes with the kind it was saved with. It goes
     // before anything else is written whenever it is dropped, the network
@@ -491,7 +493,12 @@ static bool save_locked(wifi_known_list_t *list) {
     // which reads as OWE, or unjoinable, without one); the new name reads as
     // unknown until its kind is there, then as that kind, joinable once its
     // password fits.
-    bool relabel = moved || stored_auth != first->auth;
+    // The same network with the same password, between two kinds that both
+    // take it (WPA2 heard as WPA3 alone once joined: app.c joined_kind()), has
+    // only its kind rewritten: a power cut leaves it joinable as one or the
+    // other, never without its password.
+    bool kind_only = !moved && secured(stored_auth) && secured(first->auth) && same_password;
+    bool relabel = (moved || stored_auth != first->auth) && !kind_only;
     bool kind_last = stored_auth == WIFI_KNOWN_AUTH_OWE || stored_auth == WIFI_KNOWN_AUTH_SAE;
     // Each write failing stops the ones after it.
     bool written = (!both || put(OTHERS_KEY, both, NULL))

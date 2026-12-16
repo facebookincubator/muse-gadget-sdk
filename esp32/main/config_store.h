@@ -296,7 +296,9 @@ typedef enum {
 } config_journal_t;
 config_journal_t config_reprovision_state(void);
 bool config_reprovision_commit(void);
-// true once no journal is open (the old values are back, or none was open).
+// true once no journal is open (the old values are back, or none was open). The marks a re-setup's commit wrote
+// before the commit point (app.c's owner_wipe and mg_q_forget) are erased too, verified, before the journal goes;
+// recover clears them the same way. A token update's journal leaves them, at once or at boot (config_set_token_pair()).
 bool config_reprovision_rollback(void);
 typedef enum {
     CONFIG_RECOVER_NONE = 0,       // no journal was open

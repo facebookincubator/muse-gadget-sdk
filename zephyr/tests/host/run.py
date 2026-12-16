@@ -65,6 +65,7 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -236,6 +237,7 @@ def main():
         failed += image_id_check()
         failed += owner_keys_check()
         failed += owner_resume_check()
+        failed += owner_forget_check()
         sys.exit(1 if failed else 0)
 
 
@@ -413,7 +415,6 @@ def owner_keys_check():
     under mg/ is looked up by name after the erase (its known[] list) unless the erase keeps it (the setup's own
     store, mg/setup..., and the unit's power-off state, mg/off). A key added later and left out of known[] fails
     here, never left to a listing alone."""
-    import re
     setup = (SRC / "mg_setup.c").read_text()
     known = set(re.findall(r'"(mg/[A-Za-z0-9_]+)"', re.search(r"known\[\] = \{([^}]*)\}", setup).group(1)))
     written = set()
@@ -431,12 +432,25 @@ def owner_resume_check():
     """main.c finishes a re-setup's owed erase of the last owner's settings right after the setup store's load, before
     anything else at boot reads or saves them (test_setup's boot() does the same)."""
     main_c = (SRC / "main.c").read_text()
-    load = main_c.find("(void)mg_setup_store_load();")
-    resume = main_c.find("mg_setup_owner_resume();", load)
-    between = main_c[load:resume] if load >= 0 and resume >= 0 else ""
-    ok = bool(between) and between.count(";") == 1
+    call = "(void)mg_setup_store_load();"
+    load = main_c.find(call)
+    resume = main_c.find("mg_setup_owner_resume()", load)
+    between = main_c[load + len(call):resume] if load >= 0 and resume >= 0 else None
+    # Only a comment, or the if that takes its result, between them.
+    ok = between is not None and re.sub(r"/\*.*?\*/", "", between, flags=re.S).strip() in ("", "if (")
     print("owner_resume: ok" if ok else "owner_resume: FAILED (main.c must call mg_setup_owner_resume() right after "
           "mg_setup_store_load())")
+    return 0 if ok else 1
+
+
+def owner_forget_check():
+    """main.c's owner forget drops the clock's offset and flags from RAM without reading back a stored copy whose erase
+    failed (test_gadget checks mg_clock_forget() itself)."""
+    main_c = (SRC / "main.c").read_text()
+    start = main_c.find("void mg_app_owner_forget(void)")
+    body = main_c[start:main_c.find("\n}\n", start)] if start >= 0 else ""
+    ok = "mg_clock_forget();" in body and "mg_clock_load();" not in body
+    print("owner_forget: ok" if ok else "owner_forget: FAILED (mg_app_owner_forget() must use mg_clock_forget())")
     return 0 if ok else 1
 
 

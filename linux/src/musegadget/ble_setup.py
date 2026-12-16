@@ -64,7 +64,11 @@ class Transport(Protocol):
 
 
 class Network(Protocol):
-    def is_online(self) -> bool: ...
+    def is_online(self) -> bool:
+        """Checks now; can take seconds. Only provisioning, on its own thread, waits on it."""
+
+    def cached_online(self) -> bool:
+        """The latest check's answer, at once, for get_device_info and wifi_scan."""
 
     def current_connection_entry(self) -> dict: ...
 
@@ -225,7 +229,7 @@ class SetupController:
             "version": self._version,
             **self._pairing.device_info(),
             "build_sha": "",
-            "network_ready": self._network.is_online(),
+            "network_ready": self._network.cached_online(),
         }
         return info
 
@@ -258,7 +262,7 @@ class SetupController:
         self.send_status("pairing_confirmed", generation)
 
     def _handle_wifi_scan(self) -> None:
-        networks = [self._network.current_connection_entry()] if self._network.is_online() else []
+        networks = [self._network.current_connection_entry()] if self._network.cached_online() else []
         self.send_encrypted_json({"type": "wifi_scan_result", "networks": networks})
 
     def _handle_provision(self, command: dict) -> None:
