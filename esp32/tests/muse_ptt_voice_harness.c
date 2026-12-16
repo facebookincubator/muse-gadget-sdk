@@ -237,7 +237,8 @@ const muse_board_t *muse_board = &voice_board;
 int muse_settings_volume(void) { return 20; }
 int muse_settings_mic_gain(void) { return 30; }
 int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
-bool muse_wifi_connected(void) { return ready; }
+static bool wifi_only;   /* 223: Wi-Fi back, Muse (the session) not in reach yet */
+bool muse_wifi_connected(void) { return ready || wifi_only; }
 static int wifi_applies;
 static bool kept_mid_wait;   /* 220: the call asked for still kept, a while into its wait */
 void muse_wifi_apply(void) { ++wifi_applies; }
@@ -469,6 +470,9 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
     if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
     if(scenario==219 && frame==7) ready=true;   /* Wi-Fi back from its nap */
+    if(scenario==222 && frame==20) { clock_us+=11000000; ready=true; }   /* the voice task busy past the wait; then back */
+    if(scenario==223 && frame==7) wifi_only=true;   /* Wi-Fi back... */
+    if(scenario==223 && frame==15) ready=true;      /* ...and Muse in reach a little later */
 #if CONFIG_MUSE_REALTIME_VOICE
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
 #endif
@@ -1506,17 +1510,20 @@ int main(int argc,char **argv) {
         assert(starts==1 && !ptt_starts);
         return 0;
     }
-    if (scenario==219 || scenario==220) {
+    if (scenario>=219 && scenario<=223 && scenario!=221) {
         /* A call asked for while Wi-Fi naps (the screen woke for it; Wi-Fi rejoins on its own): kept until Muse is in
          * reach, Wi-Fi asked to rejoin once. 219: back after a few frames: the call starts. 220: never back: dropped
-         * 10 s after it was asked, with why. */
+         * 10 s after it was asked, with why. 222: back only after the wait ran out while the voice task was busy:
+         * dropped, not started late. 223: Wi-Fi back a few frames before Muse is in reach: still kept, then started. */
         on_battery=true; ready=false;
         muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
         xQueueSend(&queue,&e,0);
-        terminate_task=true; terminate_after=scenario==219?60:900;
+        terminate_task=true; terminate_after=scenario==220?900:60;
         if(!setjmp(finish)) voice_task(NULL);
-        if(scenario==219) assert(starts==1 && !ptt_starts && wifi_applies==1 && !s_call_kept);
-        else assert(!starts && kept_mid_wait && !s_call_kept && wifi_applies==2 && !strcmp(caption,"No Wi-Fi"));
+        assert(wifi_applies==1 && !s_call_kept && !ptt_starts);
+        if(scenario==219 || scenario==223) assert(starts==1);
+        else if(scenario==220) assert(!starts && kept_mid_wait && !strcmp(caption,"No Wi-Fi"));
+        else assert(!starts && !caption[0]);
         return 0;
     }
     if (scenario==221) {

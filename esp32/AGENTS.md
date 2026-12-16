@@ -917,8 +917,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   disconnect grace, never the earlier one.
   `muse_voice_call_quit()` ends an open
   call, and a start not placed yet, on the way out, and places no other;
-  from the moment it's called none of the call's mic is taken or sent, the
-  rest of a pump already under way included;
+  from the moment it's called none of the call's mic is taken or sent, an
+  append already being assembled included;
   it's true only once every end-call is confirmed (one refused, given up
   after its tries, or an earlier call's that a later call never came up to
   replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
@@ -978,10 +978,12 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
   press once the note is with Muse, a recording, a call's tail) is kept and
-  starts once that's done. One asked for while Wi-Fi naps (low power on
-  battery) waits for Wi-Fi to rejoin, asked once, for at most 10 s from the
-  ask, with the mic shut; the lock, the ask's input epoch, a phone's call and
-  shutdown are checked again before it starts. During a call, asked during a
+  starts once that's done. One asked for while Wi-Fi is down (a nap on
+  battery) waits for Muse to be in reach, Wi-Fi asked to rejoin once and kept
+  at full power, for at most 10 s from the ask (then it's dropped, with "No
+  Wi-Fi" or "Can't reach Muse" as for a press), with the mic shut; the lock,
+  the ask's input epoch, a phone's call and shutdown are checked again before
+  it starts. During a call, asked during a
   phone's live call or 3 s after it, or in a build without live calls, it
   changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
@@ -1009,8 +1011,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   be told from the next reply's (the older stream's audio names no response,
   and a reply cut off before it spoke has no audio to retire), so no reply
   audio or words come through until a new response starts or the caller's
-  own speech ends (a stop for an older item doesn't count, nor does a server
-  hold of the input); a reply first heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
+  own speech ends (a stop for an older item doesn't count; a server hold of
+  the input doesn't end it, though that speech's own stop or turn after the
+  hold does); a reply first heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
   there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued

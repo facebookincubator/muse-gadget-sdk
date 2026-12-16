@@ -563,7 +563,8 @@ speaker don't have it, and builds without it don't change. With it on:
   hang up by itself when it says goodbye: press to end the call. If the
   connection drops mid-call, the gadget ends that call on Muse when it
   reconnects (not after a power loss or restart: Muse ends it a minute or so
-  later).
+  later, unless the platform keeps it with
+  `CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL`).
 - On the Voice PE, the mute switch hangs up, and nothing the mic picked up
   after it went on is sent.
 - Muse doesn't say hello unless you turn that on

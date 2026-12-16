@@ -1635,6 +1635,16 @@ static bool ends_speech(const muse_vc_call_t *c, const muse_vc_event_t *ev)
     return !c->speaking_item[0] || !strcmp(item, c->speaking_item);
 }
 
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item)
+{
+    char named[MUSE_VC_TURN_ID_MAX];
+    if (ev->kind != MUSE_VC_EV_SPEECH_STOPPED && ev->kind != MUSE_VC_EV_INPUT_SUPPRESSED &&
+        ev->kind != MUSE_VC_EV_TURN_STARTED) {
+        return false;
+    }
+    return item[0] && take_id(ev->item_id, named, sizeof(named)) && !strcmp(named, item);
+}
+
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us)
 {
     bool live = c->state == MUSE_VC_LIVE;

@@ -426,7 +426,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
              'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
-             'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link']
+             'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link',
+             'quit_mid_append', 'device_barge_in_hold_then_stop']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -445,16 +446,19 @@ class VoiceCallSession(unittest.TestCase):
         cls.binary = cls.build_call('call', '-DCONFIG_MUSE_ENABLED=1')
 
     @classmethod
+    def compile_call(cls, name, *config):
+        """muse_voice_call.cpp as one build configures it: its object."""
+        build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
+                '-include', str(FAKES / 'wall_clock.h'), '-c', str(MUSE / 'muse_voice_call.cpp'), '-o',
+                str(cls.out / (name + '.o'))]])
+        return cls.out / (name + '.o')
+
+    @classmethod
     def build_call(cls, name, *config):
         """muse_voice_call.cpp as one build configures it, between the fakes."""
         out = cls.out
-        build([
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, *config, *cls.INC, '-include', str(TESTS / 'host_compat.h'),
-             '-include', str(FAKES / 'wall_clock.h'), '-c',
-             str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))],
-            [*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')), str(out / 'harness.o'), '-lm', '-o',
-             str(out / name)],
-        ])
+        build([[*CXX, *SANITIZE, str(out / 'core.o'), str(cls.compile_call(name, *config)), str(out / 'harness.o'),
+                '-lm', '-o', str(out / name)]])
         return out / name
 
     def run_case(self, name, binary=None, env=None):
@@ -596,6 +600,12 @@ class VoiceCallSession(unittest.TestCase):
     def test_quit_mid_pump_stops_the_mic_at_once(self):
         self.run_case('quit_mid_pump')
 
+    def test_quit_while_an_append_is_assembled_sends_none_of_it(self):
+        self.run_case('quit_mid_append')
+
+    def test_the_speechs_own_stop_after_a_server_hold_lifts_the_barge_in_fence(self):
+        self.run_case('device_barge_in_hold_then_stop')
+
     def test_a_later_call_replaces_the_earlier_calls_record_in_one_write(self):
         self.run_case('saved_replaced_in_one_write')
 
@@ -622,10 +632,9 @@ class VoiceCallSession(unittest.TestCase):
                                             (False, True, True, False), (False, False, True, False)):
             with self.subTest(saved=saved, platform=platform):
                 name = 'linkage_%d%d' % (saved, platform)
-                build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, f'-DCONFIG_MUSE_REALTIME_VOICE_SAVED_CALL={int(saved)}',
-                        *self.INC, '-include', str(TESTS / 'host_compat.h'), '-include', str(FAKES / 'wall_clock.h'),
-                        '-c', str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))]])
-                linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')),
+                obj = self.compile_call(name, '-DCONFIG_MUSE_ENABLED=1',
+                                        f'-DCONFIG_MUSE_REALTIME_VOICE_SAVED_CALL={int(saved)}')
+                linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(obj),
                                          str(out / 'harness_elsewhere.o'),
                                          *([str(out / 'libplatform.a')] if platform else []), '-lm', '-o',
                                          str(out / name)], capture_output=True, text=True)

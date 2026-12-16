@@ -250,6 +250,8 @@ static uint32_t s_barge_done;
  * older stream's audio names no response, and a reply cut off before it spoke has no audio to retire): no reply audio
  * or words until a new response starts or the caller's speech ends. */
 static bool s_barge_fenced;
+/* The caller's speech item a server hold stopped tracking while fenced: its own stop or turn still ends it. */
+static char s_fence_item[MUSE_VC_TURN_ID_MAX];
 static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
@@ -1203,8 +1205,11 @@ static void on_line(void *ctx, const char *line, size_t len)
     }
     bool before = s_call.state == MUSE_VC_LIVE;
     bool was_speaking = s_call.speaking;
+    char was_item[MUSE_VC_TURN_ID_MAX];
+    strlcpy(was_item, s_call.speaking_item, sizeof(was_item));
     if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED) {
         s_barge_fenced = false;   /* a new reply: what comes next is the next reply */
+        s_fence_item[0] = '\0';
     }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = (!s_ptt || muse_vc_reply_gate_captions(s_gate)) && !s_barge_fenced;
@@ -1270,10 +1275,14 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
-    if (was_speaking && !s_call.speaking && ev.kind != MUSE_VC_EV_HOLD) {
-        /* the caller's speech over (its own item's stop or turn, never an older one's); a server hold only stops
-         * tracking it */
-        s_barge_fenced = false;
+    if (was_speaking && !s_call.speaking && ev.kind == MUSE_VC_EV_HOLD) {
+        strlcpy(s_fence_item, was_item, sizeof(s_fence_item));   /* a server hold only stops tracking the speech */
+    } else if (was_speaking && !s_call.speaking) {
+        s_barge_fenced = false;   /* the caller's speech over (its own item's stop or turn, never an older one's) */
+        s_fence_item[0] = '\0';
+    } else if (s_barge_fenced && s_fence_item[0] && muse_vc_event_ends_item(&ev, s_fence_item)) {
+        s_barge_fenced = false;   /* the stop or turn of the speech a hold stopped tracking */
+        s_fence_item[0] = '\0';
     }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
@@ -1363,6 +1372,12 @@ static bool pump_ptt(int64_t now)
         } else {
             break;   /* held: wait for the mic */
         }
+        if (len && end_requested()) {
+            /* Hung up, or quit, while this append was assembled: it never goes. */
+            muse_vc_uplink_discard(&s_up);
+            s_mic_len = s_mic_off = 0;
+            break;
+        }
         if (len) {
             if (!muse_session_call_send(s_media_id, reinterpret_cast<const uint8_t *>(s_append), len, false)) {
                 return false;
@@ -1390,6 +1405,7 @@ static bool pump_mic(int64_t now)
             ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
             take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
             s_barge_fenced = true;
+            s_fence_item[0] = '\0';
             if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
@@ -1429,6 +1445,12 @@ static bool pump_mic(int64_t now)
         }
         size_t len;
         s_mic_off += muse_vc_uplink_push(&s_up, s_mic + s_mic_off, s_mic_len - s_mic_off, s_append, &len);
+        if (len && end_requested()) {
+            /* Hung up, or quit, while this append was assembled: it never goes. */
+            muse_vc_uplink_discard(&s_up);
+            s_mic_len = s_mic_off = 0;
+            break;
+        }
         if (len) {
             if (!muse_session_call_send(s_media_id, reinterpret_cast<const uint8_t *>(s_append), len, false)) {
                 return false;
@@ -1486,6 +1508,7 @@ static bool begin_call(uint32_t gen)
     muse_vc_reply_gate_init(s_gate);
     s_barge_done = s_barge_req.load();   /* asked before this call: not for it */
     s_barge_fenced = false;
+    s_fence_item[0] = '\0';
     if (s_ptt) {
         defer_clear();
         s_cancel[0] = '\0';

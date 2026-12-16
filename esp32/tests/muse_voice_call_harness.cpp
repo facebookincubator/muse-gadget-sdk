@@ -94,6 +94,8 @@ size_t xStreamBufferSend(StreamBufferHandle_t s, const void *data, size_t len, T
     return n;
 }
 
+static int s_quit_on_receive = -1;   /* the platform quits (quit(0)) as the Nth stream read from now takes its audio */
+static int s_quit_result_early = -1;
 size_t xStreamBufferReceive(StreamBufferHandle_t s, void *data, size_t len, TickType_t)
 {
     size_t n = len < s->data.size() ? len : s->data.size();
@@ -101,6 +103,9 @@ size_t xStreamBufferReceive(StreamBufferHandle_t s, void *data, size_t len, Tick
         memcpy(data, s->data.data(), n);
     }
     s->data.erase(s->data.begin(), s->data.begin() + (long)n);
+    if (n && s_quit_on_receive > 0 && --s_quit_on_receive == 0) {
+        s_quit_result_early = muse_voice_call_quit(0);   /* another task, while the session assembles an append */
+    }
     return n;
 }
 
@@ -550,7 +555,7 @@ static void reset_world(void)
     s_send_fails = s_open_fails = false;
     s_reachable = s_configured = s_connected = true;
     s_end_on_connect = s_quit_on_connect = s_quit_on_save = s_end_on_save = false;
-    s_quit_after_sends = -1;
+    s_quit_after_sends = s_quit_on_receive = -1;
     char text[96];
     while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
     }
@@ -2650,6 +2655,54 @@ static void device_barge_in_hold(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* The platform quits while the session assembles an append (between taking the mic and sending it): that append never
+ * goes. */
+static void quit_mid_append(void)
+{
+    int64_t id = live_call();
+    mic(16000, 12000);
+    s_quit_on_receive = 2;   /* the second 20 ms piece: the one that completes the first 40 ms append */
+    s_now += 2000000;
+    assert(muse_voice_call_poll());
+    s_quit_on_receive = -1;
+    assert(s_quit_result_early == 0 && append_peaks(id).empty());
+    poll();
+    assert(end_calls_for(call_id_of(id)).size() == 1 && append_peaks(id).empty());
+    answer_end(end_calls_for(call_id_of(id)).at(0).id);
+    poll();
+    assert(muse_voice_call_quit(0));
+}
+
+/* After a device barge-in, a server hold stops tracking the caller's speech, but that speech's own stop after the hold
+ * still ends it: the next reply's untagged audio plays. */
+static void device_barge_in_hold_then_stop(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    assert(flushed);
+    line(id, ev_speech("i2"));
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":true}");
+    line(id, "{\"type\":\"hatch.voice.switch_input_hold\",\"event_id\":\"e\",\"held\":false}");
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i1\"}");   /* an older item */
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));   /* the next reply, with no response.created */
+    assert(read_all(&got, &flushed) == 640);
+    char text[96];
+    while (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_NONE) {
+    }
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
 /* The platform quits between two sends of one pump: nothing more of the call's mic goes, the rest of that pump's
  * audio included, and none supplied after quit is taken; the end-call goes on the next poll. */
 static void quit_mid_pump(void)
@@ -3924,7 +3977,7 @@ int main(int argc, char **argv)
                                     saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
                                     quit_while_a_start_waits, device_barge_in_turn_then_stop,
                                     saved_replaced_in_one_write, device_barge_in_hold, quit_mid_pump,
-                                    saved_hooks_link };
+                                    saved_hooks_link, quit_mid_append, device_barge_in_hold_then_stop };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

@@ -606,9 +606,10 @@ static bool live_real_edge(const muse_input_event_t *ev)
  * idle loop (the newest), which starts it once that loop is done; a voice-note reply stops for it. */
 static muse_input_event_t s_call_req;
 static bool s_call_kept;
-/* A call asked for while Wi-Fi naps waits this long from its ask for Wi-Fi to rejoin (asked once), then is dropped. */
+/* A call asked for while Wi-Fi naps waits this long from its ask for Muse to be in reach (Wi-Fi asked to rejoin once),
+ * then is dropped. */
 #define CALL_WIFI_WAIT_US (10 * 1000 * 1000)
-static bool s_call_wifi_asked;   /* the call kept for it has asked Wi-Fi to rejoin */
+static bool s_call_wifi_asked;   /* a call is kept, waiting for Wi-Fi to rejoin and Muse to be in reach */
 /* A call asked for, kept or next on the queue: the voice loop doesn't rest before it. */
 static bool call_waiting(void)
 {
@@ -2858,7 +2859,12 @@ static void voice_task(void *arg)
             /* On battery Wi-Fi rests with the codecs, and between turns dozes
              * between beacons as xiaozhi's idle does; a press wakes it fully. */
             AT("wifi power");
-            muse_wifi_power(rest ? MUSE_WIFI_REST : battery ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
+#if CONFIG_MUSE_REALTIME_VOICE
+            bool doze = battery && !s_call_wifi_asked;   /* a call waiting for Muse keeps Wi-Fi at full power */
+#else
+            bool doze = battery;
+#endif
+            muse_wifi_power(rest ? MUSE_WIFI_REST : doze ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
             if (rest) {
                 AT("resting (waits for a wake or a request)");
                 /* Wait for waking, USB power or a bench request without
@@ -2963,14 +2969,20 @@ static void voice_task(void *arg)
                     s_press_mark = 0;
                     note_press(&ev);
                     muse_wifi_power(MUSE_WIFI_FULL);
-                    if (muse_voice_call_ready()) {
+                    bool waited = s_call_wifi_asked;
+                    bool late = esp_timer_get_time() - ev.at_us >= CALL_WIFI_WAIT_US;
+                    bool wifi = muse_wifi_connected();   /* (before readiness: a rejoin in between is still kept) */
+                    if (waited && late) {
+                        /* waited its while: dropped (Muse back only now, after a busy spell, too: why not, then) */
+                        go_idle(muse_voice_call_ready() ? "" : not_ready_reason());
+                    } else if (muse_voice_call_ready()) {
                         claim_audio(true);   /* the speaker is the call's: a client's playback stops (the loop releases it) */
                         run_call(false, 0);
-                    } else if (!muse_wifi_connected() && esp_timer_get_time() - ev.at_us < CALL_WIFI_WAIT_US) {
-                        /* Wi-Fi napping (the screen woke for it; it rejoins on its own): kept, and checked again each
-                         * pass (its epoch, the lock, a phone's call, shutdown) until Muse is in reach; the mic stays
-                         * shut meanwhile */
-                        if (!s_call_wifi_asked) {
+                    } else if ((waited || !wifi) && !late) {
+                        /* Wi-Fi napping (the screen woke for it; it rejoins on its own), or back with Muse not in
+                         * reach yet: kept, and checked again each pass (its epoch, the lock, a phone's call, shutdown)
+                         * until Muse is in reach; the mic stays shut meanwhile */
+                        if (!waited) {
                             s_call_wifi_asked = true;
                             muse_wifi_apply();
                         }
@@ -2978,7 +2990,7 @@ static void voice_task(void *arg)
                         s_call_kept = true;
                         continue;
                     } else {
-                        if (!muse_wifi_connected()) muse_wifi_apply();
+                        if (!wifi) muse_wifi_apply();
                         go_idle(not_ready_reason());
                     }
                     pre_reset();

@@ -383,7 +383,7 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 85, board=0)
 
     def test_a_call_asked_for_while_wifi_naps_waits_for_it_bounded(self):
-        for scenario in (219, 220):
+        for scenario in (219, 220, 222, 223):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario)
 
