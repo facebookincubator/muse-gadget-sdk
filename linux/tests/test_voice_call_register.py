@@ -353,6 +353,35 @@ def test_a_reclaim_takes_the_device_back_but_never_from_a_newer_call(paired, mon
         service.stop()
 
 
+def test_a_gone_call_s_commands_still_waiting_for_a_slot_never_start(paired, monkeypatch):
+    # Four slow commands fill the slots and a fifth waits; the call goes. The four finish (and answer on the
+    # service's session), the fifth never starts.
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    try:
+        call = Channel(paired.socket)
+        call.send({"type": "holding"})
+        for n in range(5):
+            call.send({"type": "invoke", "message": {"method": "link.invoke", "id": f"inv-{n}",
+                                                      "command": "slow.task"}})
+        call.sync()
+        deadline = time.monotonic() + 5
+        while len(service.commands) < 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert service.commands == ["slow.task"] * 4
+        call.close()
+        service.next_main(3, method="link.register")   # it held the device: the service takes it back
+        service.release.set()
+        answered = {service.next_main(5, method="link.result")[1]["id"] for _ in range(4)}
+        assert answered == {f"inv-{n}" for n in range(4)}
+        with pytest.raises(queue.Empty):
+            service.next_main(1, method="link.result")
+        assert service.commands == ["slow.task"] * 4
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

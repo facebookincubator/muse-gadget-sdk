@@ -691,7 +691,8 @@ class Service:
         handed over before the channel closed, goes on this session; one handed over goes nowhere else. Only the call
         that registered last hands the device back, on request or by closing the channel without having handed it
         back (its process was killed): this session registers again then. A reclaim registers again too, unless a
-        call registered after this one.
+        call registered after this one. Commands of the call still waiting for a slot when its channel closes never
+        start, as a session's don't once it has gone.
         """
         def record(value):
             writer.write(json.dumps(value).encode() + b"\n")
@@ -726,8 +727,9 @@ class Service:
         held_at: list[int] = []   # the _holding count this call's link.register made, once it said so
 
         async def run(message: dict) -> None:
+            # A command still waiting for a slot when the call goes never starts (one already running finishes).
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
-                                        slots=self._invoke_slots, guard=lambda: self._acts_for(owner))
+                                        slots=self._invoke_slots, guard=lambda: not closed and self._acts_for(owner))
             if reply is None or self._removed(owner):
                 return   # not run, or finished after the Muse removed the device: answered nowhere
             if closed or writer.is_closing():

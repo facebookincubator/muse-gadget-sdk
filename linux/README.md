@@ -133,8 +133,8 @@ permissions. If it can use sudo, so can Muse.
 
 The service runs at most four commands at once, including commands still running
 from a disconnected session. Disconnecting does not stop a command that already
-started; it keeps its slot until it returns. Queued commands from the old session
-are cancelled. Results from that session are not resent after reconnecting, and
+started; it keeps its slot until it returns. Queued commands from the old session,
+or from a voice call that has ended, are cancelled. Results from that session are not resent after reconnecting, and
 the service does not automatically retry those commands.
 
 Ask Muse things like:
