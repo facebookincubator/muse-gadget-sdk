@@ -415,7 +415,8 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if(scenario==141 && frame==2) push(MUSE_PTT_UP);
     if(scenario==217 && frame==7) { muse_voice_notes_forget(); ready=true; }   /* another account, then Muse in reach */
     if(scenario==217 && frame==30) push(MUSE_PTT_UP);
-    if(scenario==252 && frame==app_client_stops_at) app_client_ends();
+    if((scenario==252 || scenario==260) && frame==app_client_stops_at) app_client_ends();
+    if(scenario==261 && frame==app_client_stops_at) mode=MUSE_MODE_IDLE;   /* the phone's turn ends */
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     if(scenario==188 && (frame==2 || frame==5 || frame==8)) {   /* a hands-free turn whose backlog overload lost */
         int16_t seed[MUSE_AUDIO_CHUNK]={0};
@@ -609,6 +610,7 @@ bool mg_voice_capture_requested(void) { return false; }
 static bool client_playing;   /* a client's stream_audio open on the speaker */
 static int claims_over_client;   /* mg_voice_claim ends a client's open stream */
 void mg_voice_claim(bool claim) { if (claim && client_playing) ++claims_over_client; }
+bool mg_voice_claim_idle(void) { if (client_playing) return false; mg_voice_claim(true); return true; }
 /* The bench guard (ptt.minrise) off: its protocol is test_mg_ble's mg_proto_harness test_minrise. */
 bool mg_voice_hold(void) { return false; }
 bool mg_voice_turn_dropped(void) { return false; }
@@ -642,7 +644,11 @@ void mg_voice_claim_turn(bool on) {
 static void reply_tick(void) { if (reply_on && !barge_on && !turn_on) reply_pos += 320; }
 static bool client_audible;   /* ...and audio in it playing (mg_play_audible); unset: the same as open */
 static bool audible_set;
-bool mg_voice_playing(void) { return client_playing; }
+static bool client_opens_after_check;   /* 260: a client's reply opens just after the voice task looked */
+bool mg_voice_playing(void) {
+    if (client_opens_after_check) { client_opens_after_check = false; client_playing = true; return false; }
+    return client_playing;
+}
 bool mg_voice_audible(void) { return audible_set ? client_audible : client_playing; }
 bool mg_voice_client_reports_state(void) { return true; }
 bool mg_voice_client_linked(void) { return client_ready || client_linked; }
@@ -698,7 +704,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -762,6 +768,31 @@ int main(int argc,char **argv) {
             writes=0;
             play_tone();
             assert(writes>=2);
+        } else if(scenario==260) {
+            /* A client's reply opening between the voice task's look and its claim: the claim doesn't end it, and
+             * the sound plays once it has. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            client_opens_after_check=true;
+            app_client_stops_at=frame+10;
+            on_write=app_first_write;
+            terminate_task=true; terminate_after=frame+40;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(!claims_over_client && app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
+#else
+            assert(0);
+#endif
+        } else if(scenario==261) {
+            /* A phone's turn shows Muse thinking: a sound already queued waits for it to end. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            mode=MUSE_MODE_THINKING;
+            app_client_stops_at=frame+10;
+            on_write=app_first_write;
+            terminate_task=true; terminate_after=frame+40;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL;
+            assert(app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
         } else {
             /* A client's reply starting after the app's sound was taken: the sound waits for it to end, never
              * claiming the speaker from it (which would end it). */

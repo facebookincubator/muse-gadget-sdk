@@ -345,6 +345,22 @@ void mg_voice_claim(bool claim)
     mg_play_kick();
 }
 
+bool mg_voice_claim_idle(void)
+{
+    if (!mg_active()) {
+        return true;
+    }
+    mg_lock();
+    mg_proto_t *p = mg_proto_get();
+    bool idle = !(p->cfg.play && mg_play_active(p->cfg.play));
+    if (idle) {
+        mg_proto_claim_audio(p, true);
+    }
+    mg_unlock();
+    mg_play_kick();
+    return idle;
+}
+
 bool mg_voice_playing(void)
 {
     if (!mg_active()) {

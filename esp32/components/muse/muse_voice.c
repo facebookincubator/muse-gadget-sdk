@@ -2615,6 +2615,18 @@ static void claim_audio(bool claim)
 {
     set_claim(claim ? 1 : 0);
 }
+/* The device's own sound only while no client's reply plays (an app's): checked and claimed in one step. */
+static bool claim_idle(void)
+{
+    if (s_claim != 1) {
+        set_claim(0);
+        if (!mg_voice_claim_idle()) {
+            return false;
+        }
+        s_claim = 1;
+    }
+    return true;
+}
 static void claim_turn(void)
 {
     s_barge_owed = false;   /* the turn ends the press's pause (mg_proto_claim_turn) */
@@ -2626,6 +2638,7 @@ static void claim_turn(void)
 #define client_playing() mg_voice_playing()
 #else
 #define claim_audio(claim) ((void)0)
+#define claim_idle() true
 static void claim_turn(void)
 {
     s_barge_owed = false;
@@ -2647,6 +2660,13 @@ static void note_toggled(bool on)
 }
 
 #if CONFIG_CAPABILITIES_REGISTRY
+/* Muse listens, thinks or speaks (its face says so, a phone's turn too). */
+static bool muse_busy(void)
+{
+    muse_mode_t mode = muse_state_mode(NULL);
+    return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING;
+}
+
 /* Muse's own work goes before an app's sound: a late reply or an options turn
  * waiting, or a client asking for the mic. */
 static bool muse_first(void)
@@ -2881,15 +2901,17 @@ static void voice_task(void *arg)
                 continue;
             }
 #if CONFIG_CAPABILITIES_REGISTRY
-            /* An app's sound waits for Muse's own work and, as it claims the
-             * speaker (which ends a client's stream), for a client's reply to
-             * end. */
-            bool app_sound = app_sound_waiting() && !muse_first() && !client_playing();
+            /* An app's sound waits while Muse is busy or its own work waits,
+             * and for a client's reply to end: it claims the speaker only
+             * while none plays (a claim ends a client's stream). */
+            bool app_sound = app_sound_waiting() && !muse_busy() && !muse_first() && !client_playing();
 #else
             bool app_sound = false;
 #endif
-            if (s_chirp || s_mp3test || s_loopback || app_sound) {
+            if (s_chirp || s_mp3test || s_loopback) {
                 claim_audio(true);
+            } else if (app_sound && !claim_idle()) {
+                app_sound = false;   /* a client's reply started since the check: the sound waits for it */
             }
             if (s_chirp) {
                 s_chirp = false;
@@ -3269,9 +3291,7 @@ void muse_voice_request_chirp(void)
 /* Muse has the speaker, or is about to: no app sound now. */
 static bool speaker_taken(void)
 {
-    muse_mode_t mode = muse_state_mode(NULL);
-    return mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING ||
-           muse_voice_wifi_busy() || call_pending() || call_on() || client_playing() || muse_first();
+    return muse_busy() || muse_voice_wifi_busy() || call_pending() || call_on() || client_playing() || muse_first();
 }
 
 int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
