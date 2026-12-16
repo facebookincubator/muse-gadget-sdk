@@ -332,7 +332,10 @@ never has a command's parameters, output or error message.
   runs the commands that come there (its account, drop-ins, `Service` subclass
   and command slots); the call answers on its stream once the service has
   handed the answer over. An answer none of which went there goes on the
-  service's session; one handed over goes nowhere else. At the end, before the
+  service's session; one handed over goes nowhere else. Each command that came
+  there gets one answer: one the service took stays the service's to answer
+  when the call loses its local connection, and one still waiting for a slot
+  when the call goes never starts (the service answers it with an error). At the end, before the
   connection closes, the service registers again (`LinkSession.reregister()`,
   asked 3 times 1 s apart while unanswered), then the call closes its stream
   0.5 s later. A stream or connection that ends first has the service register

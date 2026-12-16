@@ -30,7 +30,9 @@ while the service is connected for this pairing, a call (:func:`register`):
 * passes each ``link.invoke`` that comes on that stream to the service, which runs it as it runs its own, and
   answers on the stream once the service has handed the answer over. An answer none of which went on the stream
   (the stream or connection was gone) goes back to the service, which sends it on its own session; one whose send
-  started goes nowhere else (Muse may have it, or part of it), even when the call ends before saying how it went;
+  started goes nowhere else (Muse may have it, or part of it), even when the call ends before saying how it went. An
+  invoke the service took is the service's to answer: when the call loses its connection to the service, the call
+  doesn't answer it too;
 * when the call ends (:meth:`CallRegistration.close`), asks the service to register again (``HAND_BACK_TRIES``
   times, ``HAND_BACK_RETRY_S`` apart, while unanswered), and once it has, ``LINGER_S`` later, closes the stream. A
   stream or connection that ends first has the service register again at once. A call that ends without either
@@ -288,8 +290,9 @@ class CallRegistration:
             reply = await future if from_service else None
         finally:
             self._results.pop(invoke_id, None)
+        if reply is None and from_service:
+            return   # the local connection was lost: the service answers it on its own session, as it would any
         if reply is None:
-            from_service = False
             reply = {"method": "link.result", "id": invoke_id, "ok": False, "error": NO_SERVICE_ERROR}
         answering = asyncio.current_task()
         self._answering.add(answering)
@@ -363,7 +366,8 @@ class CallRegistration:
             if not self._closed:
                 log.warning("lost the device's service during the call (%s)", type(exc).__name__)
         finally:
-            self._channel_open = False
+            # Closed both ways, so the service sees it at once: it answers what it took on, and takes the device back.
+            self._close_channel()
             for future in list(self._results.values()):
                 self._resolve(future, None)
             for claim in list(self._claims.values()):

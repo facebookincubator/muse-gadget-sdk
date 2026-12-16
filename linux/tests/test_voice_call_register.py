@@ -48,6 +48,7 @@ from test_voice_call import TONE, cavd, line
 COMMANDS = {
     "lamp.on": {"description": "Turn on the lamp", "required": {}, "optional": {}},
     "slow.task": {"description": "Take a while", "required": {}, "optional": {}},
+    "long.answer": {"description": "Answer at length", "required": {}, "optional": {}},
 }
 
 
@@ -79,6 +80,8 @@ class ServiceThread:
         self.commands.append(name)
         if name == "slow.task":
             assert self.release.wait(10)
+        if name == "long.answer":
+            return {"ok": True, "payload": {"text": "x" * 100_000}}
         return {"ok": True, "payload": {"command": name, "params": params}}
 
     async def connect(self) -> Pipe:
@@ -380,7 +383,7 @@ def test_a_reclaim_takes_the_device_back_but_never_from_a_newer_call(paired, mon
 
 def test_a_gone_call_s_commands_still_waiting_for_a_slot_never_start(paired, monkeypatch):
     # Four slow commands fill the slots and a fifth waits; the call goes. The four finish (and answer on the
-    # service's session), the fifth never starts.
+    # service's session), the fifth never starts: the service answers it with an error instead.
     service = ServiceThread(paired.socket)
     monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
     service.start()
@@ -398,11 +401,48 @@ def test_a_gone_call_s_commands_still_waiting_for_a_slot_never_start(paired, mon
         call.close()
         service.next_main(3, method="link.register")   # it held the device: the service takes it back
         service.release.set()
-        answered = {service.next_main(5, method="link.result")[1]["id"] for _ in range(4)}
-        assert answered == {f"inv-{n}" for n in range(4)}
+        answers = {}
+        for _ in range(5):
+            result = service.next_main(5, method="link.result")[1]
+            answers[result["id"]] = result
+        # The four ran; the fifth never started, and the service says so (once: the call is gone).
+        assert {n: answers[f"inv-{n}"]["ok"] for n in range(5)} == {0: True, 1: True, 2: True, 3: True, 4: False}
+        assert answers["inv-4"]["error"] == service_module.CALL_GONE_ERROR
         with pytest.raises(queue.Empty):
             service.next_main(1, method="link.result")
         assert service.commands == ["slow.task"] * 4
+    finally:
+        service.stop()
+
+
+def test_a_command_whose_answer_the_call_cannot_take_from_the_service_is_answered_once(paired, monkeypatch):
+    # The service's answer is over the call's local line limit: the call loses its connection to the service, which
+    # answers on its own session. The call doesn't answer it too. (Found by c0e74de7.)
+    from musegadget import call_register
+
+    monkeypatch.setattr(call_register, "MAX_LOCAL_LINE", 64 * 1024)
+    service = ServiceThread(paired.socket)
+    on_stream = []
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        await call.send_message(control, {"method": "link.invoke", "id": "long", "command": "long.answer"})
+        _, answer = await asyncio.to_thread(service.next_main, 5, ident="long")
+        assert answer["ok"] is True
+        await call.hang_up(media)
+        while True:
+            frame = await call.frame(control)
+            if frame.kind == "reset":
+                break
+            on_stream.extend(call.decoders[control].feed(frame.value.data))
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert not any(m.get("id") == "long" for m in on_stream)
+        with pytest.raises(queue.Empty):
+            service.next_main(1, ident="long")
     finally:
         service.stop()
 

@@ -63,6 +63,7 @@ MAX_LOCAL_REQUEST = 4 * 1024 * 1024  # room for a 2 MiB image in base64
 MAX_WAIT_S = 600
 REPLY_POLL_S = 0.5
 CLEANUP_S = 2.0
+CALL_GONE_ERROR = "the voice call ended before the command started"
 MAX_HELD_EVENTS = 64
 MAX_HELD_TEXT_BYTES = 64 * 1024
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -730,6 +731,9 @@ class Service:
             # A command still waiting for a slot when the call goes never starts (one already running finishes).
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
                                         slots=self._invoke_slots, guard=lambda: not closed and self._acts_for(owner))
+            if reply is None and closed and message.get("id") and self._acts_for(owner):
+                # Not started because the call went: it's still this service's to answer (the call never does).
+                reply = {"method": "link.result", "id": message["id"], "ok": False, "error": CALL_GONE_ERROR}
             if reply is None or self._removed(owner):
                 return   # not run, or finished after the Muse removed the device: answered nowhere
             if closed or writer.is_closing():
