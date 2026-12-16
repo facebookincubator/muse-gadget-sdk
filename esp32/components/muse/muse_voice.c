@@ -398,6 +398,7 @@ static unsigned s_clip_owner;
 static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
+static uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, so one playing isn't put back after it */
 #define CLIP_FOR_CLIENT_REPLY "client reply"
 /* With the seconds left: each change is a fresh caption, which a home that shows one only briefly keeps up. */
 #define CAPTION_SOUND "Playing a sound from Muse (%u s)"
@@ -409,6 +410,7 @@ static void clip_drop(const char *why)
     taskENTER_CRITICAL(&s_clip_mux);
     int16_t *clip = s_clip;
     s_clip = NULL;
+    s_clip_drops++;   /* and one playing now doesn't go on after a reply */
     taskEXIT_CRITICAL(&s_clip_mux);
     if (clip) {
         ESP_LOGI(TAG, "sound.play: dropped for %s", why);
@@ -2954,15 +2956,16 @@ static void play_clip(void)
     uint32_t token = s_clip_token;
     s_clip = NULL;
     s_clip_playing = pcm != NULL;
+    uint32_t drops = s_clip_drops;
     taskEXIT_CRITICAL(&s_clip_mux);
     if (!pcm) {
         return;
     }
-    /* A sound never plays unseen: it wakes a dark screen, as a late reply does, and says what it is until it
-     * ends (muse_voice_reply_holds_panel holds the screen lit meanwhile). */
-    if (muse_state_asleep()) {
-        muse_state_set_asleep(false);
-    }
+    /* A sound never plays unseen: it wakes a dark screen as a phone's volume change does, and says what it is
+     * until it ends, the caption kept a moment after so a short one shows (muse_voice_reply_holds_panel holds
+     * the screen lit meanwhile). */
+    muse_input_wake("a sound from Muse");
+    char shown[48] = "";
     unsigned left_s = 0;
     const char *stop = NULL;
     size_t played = from;
@@ -2971,7 +2974,8 @@ static void play_clip(void)
         unsigned left = (unsigned)((n - played + MUSE_AUDIO_RATE - 1) / MUSE_AUDIO_RATE);
         if (left != left_s) {
             left_s = left;
-            muse_state_set_caption(CAPTION_SOUND, left);
+            snprintf(shown, sizeof(shown), CAPTION_SOUND, left);
+            muse_state_set_caption("%s", shown);
         }
         size_t chunk = n - played < MUSE_AUDIO_CHUNK ? n - played : MUSE_AUDIO_CHUNK;
         if (muse_audio_write(pcm + played, chunk) != ESP_OK) {
@@ -2986,11 +2990,14 @@ static void play_clip(void)
         muse_audio_write_drop();   /* stopped: not even the chain's last 2 ms of it */
     }
     muse_wakeword_set_playback(false);
-    muse_state_set_caption("%s", "");
-    /* A reply goes first, and the sound goes on from here once it has played. */
+    if (shown[0]) {
+        muse_state_set_hint(shown);   /* expires: up long enough to render, even for a short one */
+    }
+    /* A reply goes first, and the sound goes on from here once it has played, unless it was stopped for good
+     * meanwhile. */
     bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY));
     taskENTER_CRITICAL(&s_clip_mux);
-    if (resume && !s_clip && atomic_load(&s_notes_owner) == owner) {
+    if (resume && !s_clip && s_clip_drops == drops && atomic_load(&s_notes_owner) == owner) {
         s_clip = pcm;
         s_clip_at = played;
         pcm = NULL;

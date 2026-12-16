@@ -246,6 +246,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_press_in_a_realtime_call_stops_a_waiting_clip(self):
         self.run_case('voice', 245, board=1, realtime=1)
 
+    def test_a_press_as_a_clip_hands_over_to_a_reply_stops_it_for_good(self):
+        self.run_case('voice', 247, board=1, realtime=0)
+
     def test_a_talk_press_stops_a_waiting_clip_at_the_press(self):
         self.run_case('voice', 249, board=1, realtime=1)
 

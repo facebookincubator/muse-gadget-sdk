@@ -227,7 +227,8 @@ void muse_state_nudge(void) { nudges++; }
 void muse_state_make_happy(void) {}
 bool muse_state_asleep(void) { return sleep_state; }
 static int wakes;
-void xTaskNotifyGive(TaskHandle_t t) { (void)t; }   /* muse_input_wake nudging the input task */
+static int input_nudges;
+void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++input_nudges; }   /* muse_input_wake nudging the input task */
 void muse_state_set_asleep(bool v) { if (sleep_state && !v) ++wakes; sleep_state=v; }
 static bool own_turn;
 void muse_state_set_own_turn(bool v) { own_turn=v; }
@@ -273,7 +274,12 @@ void muse_audio_selftest(void) {}
 void muse_audio_chirp(int v) { (void)v; }
 static int write_ends, write_drops;
 void muse_audio_write_end(void) { ++write_ends; }   /* the speech chain's tail (hatch_reply, a clip) */
-void muse_audio_write_drop(void) { ++write_drops; }   /* ...dropped (a clip cut off) */
+/* 247: the talk key pressed (as the input task posts it) as a clip drops its tail to hand over to a reply. */
+static bool press_at_handover;
+void muse_audio_write_drop(void) {   /* ...dropped (a clip cut off) */
+    ++write_drops;
+    if (press_at_handover) { press_at_handover = false; muse_voice_talk_pressed(); }
+}
 static int loopbacks, loopbacks_claimed;
 static bool loopback_claimed(void);
 void muse_audio_loopback_test(int v) { (void)v; ++loopbacks; loopbacks_claimed += loopback_claimed(); }
@@ -1351,6 +1357,15 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==247) {
+            /* A press while a clip hands over to a reply (taken off the slot, not yet put back) stops it for good. */
+            on_write=muse_reply_at_third_write;
+            press_at_handover=true;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(writes==3 && write_drops==1 && !clip_queued() && !muse_voice_clip_pending());
+            queue.n=0;
         } else if(scenario==249) {
             /* A talk press, as the input task posts it: a clip waiting stops for good at once, whichever loop
              * takes the press (a call's, its last audio's, a reply's). */
@@ -1378,7 +1393,7 @@ int main(int argc,char **argv) {
             on_write=count_caption_changes;
             play_clip();
             on_write=NULL;
-            assert(caption_changes==3 && !strcmp(last_caption,"Playing a sound from Muse (1 s)") && !caption[0]);
+            assert(caption_changes==3 && !strcmp(last_caption,"Playing a sound from Muse (1 s)"));
         } else if(scenario==243) {
             /* A clip waiting for a session that has ended (a reconnect while a client's reply holds the speaker)
              * frees the slot at once: the next session's sound isn't refused for it. */
@@ -1406,13 +1421,17 @@ int main(int argc,char **argv) {
             /* A clip that starts on a dark screen wakes it, as a late reply does, says what's playing and holds the
              * screen lit until it ends; then the caption goes and the usual timeout runs. */
             sleep_state=true;
+            s_input=(TaskHandle_t)0x1;   /* the input task, waiting on its buttons with the display paused */
+            input_nudges=0;
             on_write=clip_shown_check;
             assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             terminate_task=true; terminate_after=frame+30;
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
             assert(writes==11 && write_ends==1 && !clip_queued() && wakes==1 && shown_writes==11);
-            assert(!muse_voice_reply_holds_panel() && !caption[0]);
+            assert(input_nudges==1);   /* told at once, so the display resumes for it */
+            s_input=NULL;
+            assert(!muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse (1 s)"));   /* a hint now */
         } else if(scenario==241) {
             /* Muse's late reply stops the clip at its third chunk, and the talk key is tapped while the reply
              * plays: the clip doesn't go on after the user's turn, nor ever. */
