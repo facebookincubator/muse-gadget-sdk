@@ -212,7 +212,10 @@ static bool s_have_binding=true,loaded,working;static unsigned attempts,cache_wa
 static int64_t clock_us,next_cache;
 static bool busy(void) {return working;}
 static int64_t esp_timer_get_time(void) {return clock_us;}
-static bool cache_load(void) {attempts++;return attempts>failures;}
+static unsigned yields,yields_ended,loads;
+static void motion_yield_begin(void) {assert(yields==yields_ended);yields++;}   /* the clip worker steps aside */
+static void motion_yield_end(void) {yields_ended++;assert(yields_ended==yields);}
+static bool cache_load(void) {assert(yields==yields_ended+1);loads++;attempts++;return attempts>failures;}
 static void step(void) {
 '''+block+r'''
 }
@@ -225,6 +228,7 @@ int main(void) {
  loaded=false;attempts=0;failures=1000;next_cache=clock_us=0;cache_wait=1;
  for(int i=0;i<20;i++){step();assert(!loaded && cache_wait<=60 && next_cache-clock_us<=60000000);clock_us=next_cache;}
  unsigned before=attempts;working=true;step();assert(attempts==before);working=false;s_have_binding=false;step();assert(attempts==before);
+ assert(yields==loads && yields_ended==loads);   /* each load, and only a load, with the worker stepped aside */
 }
 '''
         self.compile_run(code)
