@@ -45,11 +45,17 @@ class Dictation(unittest.TestCase):
         store_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index("/* Dictation's transcript"))
         store = source[store_at:source.index('static std::atomic<bool> s_incoming{false};')]
         end = source.index('static void on_dictation_end(')
-        lines = source[source.index('static void on_dictation_line('):source.index('\n}\n', end) + 3]
+        lines_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index('static void on_dictate_line('))
+        lines = source[lines_at:source.index('\n}\n', end) + 3]
         read_at = source.index('extern "C" uint32_t muse_dictation_text(')
         read = source[read_at:source.index('\n}\n', read_at) + 3]
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
+        wc_at = source.index('static size_t whole_chars(const char *s, size_t n)\n{')
+        whole = source[wc_at:source.index('\n}\n', wc_at) + 3]
+        resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
+        pump_at = source.index('static bool pump_mic(void)')
+        pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
         start_at = source.rindex('#if CONFIG_MUSE_DICTATION_FIELD', 0, source.index('static void dictate_begin(uint32_t gen)'))
         start = source[start_at:source.index('static void handle(const cmd_t &cmd)', start_at)]
         code = r'''
@@ -75,6 +81,26 @@ static void emit(muse_hatch_ev_t type, const char *) {
 static void turn_finish() { s_turn.phase = P_IDLE; s_turn.dict_id = 0; }
 static void turn_fail(const char *) { fail_events++; turn_finish(); }
 static void post_chat(const char *) { chats++; s_turn.chat_posted = true; }
+/* The dictation stream: open while s_open_dict names it (a stream that ended is gone). */
+static int64_t s_open_dict;
+static int resets;
+static int64_t reset_id;
+static void *find_stream(int64_t id) { return id && id == s_open_dict ? &s_open_dict : nullptr; }
+static bool send_reset(int64_t id) { resets++; reset_id = id; s_open_dict = 0; return true; }
+/* pump_mic's side: the mic's stream buffer, the clock and the request body. */
+static void *s_in;
+static int16_t s_mic[1600];
+static size_t s_mic_left;
+static size_t xStreamBufferReceive(void *, void *buf, size_t cap, int) {
+    size_t n = cap < s_mic_left * 2 ? cap : s_mic_left * 2;
+    memcpy(buf, s_mic, n);
+    s_mic_left -= n / 2;
+    return n;
+}
+static int64_t s_now;
+static int64_t now_us(void) { return s_now; }
+static int body_sends;
+static bool send_body(int64_t, const uint8_t *, size_t, bool) { body_sends++; return true; }
 /* The session's side of a dictation turn's start: the stream it opens, and what carries its audio. */
 static bool started_ok = true;
 static int opened, notes, pumps, disconnects;
@@ -90,7 +116,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + store + lines + read + start + r'''
+''' + resampling + whole + store + lines + read + start + pump + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -102,8 +128,20 @@ static void begin(bool dictate) {
     s_turn.dictate = dictate;
     s_turn.phase = P_LISTEN;
     s_turn.dict_id = 3;
-    heard_events = done_events = fail_events = chats = 0;
+    s_open_dict = 0;
+    heard_events = done_events = fail_events = chats = resets = 0;
     dict_publish("", false);
+}
+/* s ends on a character boundary. */
+static bool whole_text(const char *s) {
+    size_t n = strlen(s), i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len = c < 0x80 ? 1 : c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 0;
+        if (!len || i + len > n) return false;
+        i += len;
+    }
+    return true;
 }
 static void transcript_is(const char *want, bool want_final) {
     char out[1024];
@@ -191,6 +229,79 @@ int main(int argc, char **argv) {
         assert(opened == 1 && !disconnects);
         return 0;
     }
+    case 8: {   /* a dictation past 1 KB keeps its first 1023 bytes in whole characters: nothing in the middle is lost,
+                 * and later speech isn't added */
+        begin(true);
+        char seg[300] = "", prev[1024] = "", got[1024];
+        for (int i = 0; i < 125; i++) strcat(seg, "\xc3\xa9");   /* 250 bytes of 2-byte characters */
+        char json[400];
+        snprintf(json, sizeof(json), "{\"type\":\"final\",\"text\":\"%s\"}", seg);
+        char partial[400];
+        snprintf(partial, sizeof(partial), "{\"type\":\"partial\",\"text\":\"%s\"}", seg);
+        bool final = true;
+        for (int i = 0; i < 6; i++) {
+            if (i == 4) {   /* a partial across the limit is cut on a character too */
+                line(partial);
+                muse_dictation_text(got, sizeof(got), &final);
+                assert(!final && whole_text(got) && !strncmp(got, prev, strlen(prev)) && strlen(got) <= 1023);
+            }
+            line(json);
+            muse_dictation_text(got, sizeof(got), &final);
+            assert(!final && whole_text(got) && !strncmp(got, prev, strlen(prev)) && strlen(got) <= 1023);
+            strcpy(prev, got);
+        }
+        assert(strlen(prev) >= 1021);
+        line("{\"type\":\"partial\",\"text\":\"more\"}");
+        transcript_is(prev, false);
+        s_turn.end_sent = true;
+        line("{\"type\":\"final\",\"text\":\"the end\"}");
+        transcript_is(prev, true);
+        assert(done_events == 1 && chats == 0);
+        return 0;
+    }
+    case 9: {   /* a dictation that times out after the half-close cancels its stream, so none of its late lines
+                 * reach the next turn; one whose stream ended has nothing to cancel */
+        begin(true);
+        s_open_dict = 3;
+        line("{\"type\":\"partial\",\"text\":\"abc\"}");
+        s_turn.end_sent = true;
+        on_dictation_end(true);   /* check_turn's final timeout */
+        assert(resets == 1 && reset_id == 3 && done_events == 1);
+        transcript_is("abc", true);
+        begin(true);
+        s_turn.end_sent = true;
+        on_dictation_end(true);   /* the stream's own end */
+        assert(resets == 0 && done_events == 1);
+        return 0;
+    }
+    case 10: {   /* a stream that fails after the half-close, or that reported an error, ends the dictation with
+                  * ERROR, its transcript not final */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"abc\"}");
+        s_turn.end_sent = true;
+        on_dictation_end(false);
+        assert(fail_events == 1 && done_events == 0);
+        transcript_is("abc", false);
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"xyz\"}");
+        line("{\"type\":\"error\",\"message\":\"asr unavailable\"}");
+        s_turn.end_sent = true;
+        on_dictation_end(true);
+        assert(fail_events == 1 && done_events == 0);
+        transcript_is("xyz", false);
+        return 0;
+    }
+    case 11: {   /* audio ahead of real time waits for the next poll: pump_mic reports nothing failed */
+        s_turn = turn_t{};
+        s_turn.dict_id = 3;
+        s_turn.phase = P_LISTEN;
+        s_turn.start_us = s_now = 0;
+        s_turn.sent24 = 2 * DICT_RATE;   /* two seconds sent at the start */
+        s_mic_left = 1600;
+        resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
+        assert(real_pump_mic() && body_sends == 0 && s_mic_left == 1600);
+        return 0;
+    }
     default: return 2;
     }
 }
@@ -235,6 +346,18 @@ int main(int argc, char **argv) {
 
     def test_a_dictation_turn_streams_to_dictation_whatever_the_voice_note_mode(self):
         self.run_case(7)
+
+    def test_a_long_dictation_keeps_its_first_kilobyte_in_whole_characters(self):
+        self.run_case(8)
+
+    def test_a_timed_out_dictation_cancels_its_stream(self):
+        self.run_case(9)
+
+    def test_a_failed_or_errored_stream_after_the_half_close_is_an_error(self):
+        self.run_case(10)
+
+    def test_audio_ahead_of_real_time_is_not_a_send_failure(self):
+        self.run_case(11)
 
 
 if __name__ == '__main__':

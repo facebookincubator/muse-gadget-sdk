@@ -95,14 +95,15 @@ void muse_hatch_turn_cancel(void);
  * is sent to the chat. While it runs, MUSE_HATCH_EV_HEARD says the transcript
  * changed (its text is only the caption's tail: read the whole transcript with
  * muse_dictation_text()); MUSE_HATCH_EV_DONE ends it with the final
- * transcript in place, MUSE_HATCH_EV_ERROR if it failed. Cancel with
+ * transcript in place, MUSE_HATCH_EV_ERROR if it failed. Events can be lost
+ * if they aren't read; the transcript's final flag is what counts. Cancel with
  * muse_hatch_turn_cancel(). One turn at a time: not during a voice turn.
  */
 void muse_dictate_begin(void);
 /* The dictation's whole transcript so far (cumulative: it replaces what came
- * before), cut to cap-1 bytes on a character boundary. Returns a sequence
- * number that changes with each new transcript (0: none yet); *final: this is
- * the final one. Any thread. */
+ * before; up to 1023 bytes, later speech isn't added), cut to cap-1 bytes on a
+ * character boundary. Returns a sequence number that changes with each new
+ * transcript (0: none yet); *final: this is the final one. Any thread. */
 uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
 
 /*
