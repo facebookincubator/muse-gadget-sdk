@@ -911,6 +911,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   XVF3800, adds `"screen": false` to the admission record. A build with a
   screen leaves the key out; nothing sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
+  With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
+  the quiet and length limits below, for each call
+  (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`).
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the
@@ -941,7 +944,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
-  `CONFIG_MUSE_REALTIME_VOICE_MAX_S`. Held input, a caller mid-sentence (until
+  `CONFIG_MUSE_REALTIME_VOICE_MAX_S` (with the hooks, that call's limits,
+  within the same ranges). Held input, a caller mid-sentence (until
   that speech item's own stop) and a turn Muse is still working on aren't idle;
   silent keepalive audio is. Turns are tracked by `submission_message_id` and
   input `item_id`: a `turn_settled` retires its submission and the earlier ones

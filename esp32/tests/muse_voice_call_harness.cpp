@@ -162,6 +162,26 @@ const char *muse_voice_call_device_id(void)
     return "gadget-00a1b2";
 }
 
+/* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
+ * for the greeting, HARNESS_IDLE_S / HARNESS_MAX_S set the call's limits; unset, the settings. */
+bool muse_voice_call_greeting(void)
+{
+    const char *g = getenv("HARNESS_GREETING");
+    return g && g[0] == '1';
+}
+
+int muse_voice_call_idle_s(void)
+{
+    const char *g = getenv("HARNESS_IDLE_S");
+    return g ? atoi(g) : 0;
+}
+
+int muse_voice_call_max_s(void)
+{
+    const char *g = getenv("HARNESS_MAX_S");
+    return g ? atoi(g) : 0;
+}
+
 /* ---- The session ---- */
 
 struct op_t {
@@ -1257,6 +1277,66 @@ static void hold_race(void)
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* When the call must end (HARNESS_END_S, in seconds), with the limits the firmware's hooks gave it. */
+static int64_t harness_end_us(void)
+{
+    const char *e = getenv("HARNESS_END_S");
+    int64_t end = e ? atoll(e) * 1000000LL : 0;
+    assert(end > 0);
+    return end;
+}
+
+/* The clock's step between polls: HARNESS_STEP_MS, else a 40 ms frame (long limits take bigger steps). */
+static int64_t harness_step_us(void)
+{
+    const char *e = getenv("HARNESS_STEP_MS");
+    return (e ? atoll(e) : 40) * 1000LL;
+}
+
+/* HARNESS_MAX_S: the firmware's length limit for this call. The caller talks on, and the call ends on its time limit
+ * at HARNESS_END_S. */
+static void hook_max(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"item_id\":\"i\"}");
+    while (!count("end_call")) {
+        mic(640);
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL TIME LIMIT"));
+}
+
+/* HARNESS_IDLE_S: the firmware's quiet limit for this call. Keepalive silence keeps it up until HARNESS_END_S, when it
+ * ends all quiet. */
+static void hook_idle(void)
+{
+    int64_t end = harness_end_us(), step = harness_step_us();
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    while (!count("end_call")) {
+        line(id, cavd(0));
+        read_all();
+        s_now += step;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < end + 2000000LL);
+    }
+    assert(s_now - t0 > end - 2000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
 }
 
 static void long_speech(void)
@@ -3882,7 +3962,7 @@ int main(int argc, char **argv)
                                     device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
                                     saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget,
                                     quit_while_a_start_waits, device_barge_in_turn_then_stop,
-                                    register_gate, register_hang_up };
+                                    register_gate, register_hang_up, hook_max, hook_idle };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
