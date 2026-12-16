@@ -592,6 +592,7 @@ struct ble_store_value_sec {
     uint8_t csrk_present : 1;
     unsigned authenticated : 1;
     uint8_t sc : 1;
+    uint32_t sign_counter;
     int key;   /* ltk[0] */
 };
 union ble_store_key { struct ble_store_key_sec sec; };
@@ -973,8 +974,9 @@ int main(void)
     connect('F', false);   /* and one whose keys come under another bond's identity */
     r = pair_as(true, 15, 'A');
     printf("another bond's identity: %s; %s\n", RESULT[r], keys());
-    connect('A', true);   /* a bond rewritten with its own keys (a signed write's counter) */
-    printf("same keys again: rc %d; %s\n", store_write(BLE_STORE_OBJ_TYPE_PEER_SEC, 'A', 1), keys());
+    connect('E', false);   /* a bond's own keys again, from another link: nothing written (no reorder) */
+    int rc = store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, 'A', 1);
+    printf("same keys again: rc %d; %s\n", rc, keys());
     nbonds = ncccds = 0;
     connect('A', true);
     pair(true, 1);
