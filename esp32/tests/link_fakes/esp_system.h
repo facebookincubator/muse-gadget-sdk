@@ -35,5 +35,9 @@ typedef enum {
     ESP_RST_CPU_LOCKUP,
 } esp_reset_reason_t;
 
+typedef int esp_err_t;
+typedef void (*shutdown_handler_t)(void);
+
 esp_reset_reason_t esp_reset_reason(void);
 void esp_restart(void);
+esp_err_t esp_register_shutdown_handler(shutdown_handler_t handler);

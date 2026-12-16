@@ -23,6 +23,32 @@
 #include "frontend.h"
 #include "frontend_util.h"
 
+/* FrontendPopulateState(), step for step, with the one allocation it doesn't
+ * check (the filterbank's work buffer, which FrontendReset() then zeroes)
+ * checked: if that one alone failed, it would write through NULL. */
+static int populate_state(const struct FrontendConfig *config, struct FrontendState *state, int sample_rate)
+{
+    memset(state, 0, sizeof(*state));
+    if (!WindowPopulateState(&config->window, &state->window, sample_rate)
+        || !FftPopulateState(&state->fft, state->window.size)
+        || !FilterbankPopulateState(&config->filterbank, &state->filterbank, sample_rate, state->fft.fft_size / 2 + 1)
+        || state->filterbank.work == NULL
+        || !NoiseReductionPopulateState(&config->noise_reduction, &state->noise_reduction,
+                                        state->filterbank.num_channels)) {
+        return 0;
+    }
+    /* MostSignificantBit32() (the library's private bits.h): 32 less the leading zeros. */
+    int input_correction_bits = (32 - __builtin_clz((uint32_t)state->fft.fft_size)) - 1 - (kFilterbankBits / 2);
+    if (!PcanGainControlPopulateState(&config->pcan_gain_control, &state->pcan_gain_control,
+                                      state->noise_reduction.estimate, state->filterbank.num_channels,
+                                      state->noise_reduction.smoothing_bits, input_correction_bits)
+        || !LogScalePopulateState(&config->log_scale, &state->log_scale)) {
+        return 0;
+    }
+    FrontendReset(state);
+    return 1;
+}
+
 struct ww_frontend {
     struct FrontendState state;
 };
@@ -51,7 +77,7 @@ ww_frontend_t *ww_frontend_create(void)
     if (frontend == NULL) {
         return NULL;
     }
-    if (!FrontendPopulateState(&config, &frontend->state, 16000)) {
+    if (!populate_state(&config, &frontend->state, 16000)) {
         /* It stops at the first failed allocation and keeps the earlier
          * ones; it zeroes the state first, so freeing all of it is safe. */
         FrontendFreeStateContents(&frontend->state);

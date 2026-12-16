@@ -371,6 +371,19 @@ static inline bool hands_free_off(void)
     return false;
 #endif
 }
+
+/* The hands-free note going up (go_live), for Muse's session, which asks
+ * wake_note_wanted() before each part on its own task: whether it's still the
+ * wake's (a finger hasn't taken it over), and its press's disable generation. */
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+static atomic_bool s_guard_wake_owned;
+static atomic_uint s_guard_disables;
+
+static bool wake_note_wanted(void)
+{
+    return !atomic_load(&s_guard_wake_owned) || muse_wakeword_turn_wanted(atomic_load(&s_guard_disables));
+}
+#endif
 static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
@@ -606,6 +619,27 @@ static bool live_real_edge(const muse_input_event_t *ev)
  * idle loop (the newest), which starts it once that loop is done; a voice-note reply stops for it. */
 static muse_input_event_t s_call_req;
 static bool s_call_kept;
+/* A call asked for while Wi-Fi naps waits this long from its ask for Muse to be in reach (Wi-Fi asked to rejoin once),
+ * then is dropped. */
+#define CALL_WIFI_WAIT_US (10 * 1000 * 1000)
+static bool s_call_wifi_asked;   /* a call is kept, waiting for Wi-Fi to rejoin and Muse to be in reach */
+/* Wi-Fi that can come back by itself (not switched off, a network saved, not given up on): worth a call's wait. */
+static bool wifi_can_rejoin(void)
+{
+    muse_wifi_status_t st;
+    muse_wifi_status(&st);
+    return st.state != MUSE_WIFI_OFF && st.state != MUSE_WIFI_NO_NETWORK && st.state != MUSE_WIFI_FAILED;
+}
+/* A talk press waiting behind a call kept for Wi-Fi: the press is what the user wants now. Further asks for a call
+ * meanwhile are the same call, and a release with no turn is left over: both taken off the queue. */
+static bool press_next(void)
+{
+    muse_input_event_t ev;
+    while (xQueuePeek(s_queue, &ev, 0) == pdTRUE && (ev.type == MUSE_PTT_CALL || ev.type == MUSE_PTT_UP)) {
+        xQueueReceive(s_queue, &ev, 0);
+    }
+    return xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_DOWN;
+}
 /* A call asked for, kept or next on the queue: the voice loop doesn't rest before it. */
 static bool call_waiting(void)
 {
@@ -663,6 +697,7 @@ static bool got_event(muse_ptt_t type)
              * the button's, ended by the finger's release, and a synthetic
              * release (endpointing that raced the press) no longer counts. */
             s_press_synthetic = false;
+            atomic_store(&s_guard_wake_owned, false);   /* its upload no longer asks about listening */
         }
         if (ev.type == type && edge_counts(&ev, type)) {
 #else
@@ -923,6 +958,16 @@ static void go_live(void)
 {
     if (hands_free_off()) return;
     muse_hatch_turn_begin();
+    /* A hands-free note goes up only while listening is on (or a finger has
+     * taken it over): turned off, the session sends no more of it, even once
+     * its end is queued. */
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+    if (s_press_synthetic) {
+        atomic_store(&s_guard_disables, s_press_disables);
+        atomic_store(&s_guard_wake_owned, true);
+        muse_hatch_turn_guard(wake_note_wanted);
+    }
+#endif
     s_live = s_tried = true;
     s_sent = 0;
     feed_live();
@@ -1383,13 +1428,19 @@ __attribute__((unused)) static void make_happy(void)   /* unused without musegad
     muse_state_make_happy();
 }
 
-static void go_idle(const char *caption)
+static void go_idle_for(const char *caption, uint32_t hint_ms)
 {
     muse_state_poke();   /* the reading clock starts when the turn ends, not at the press (#286) */
     muse_state_set_progress(0);
     set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("%s", caption);
+    if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
+    else muse_state_set_caption("%s", caption);
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
+}
+
+static void go_idle(const char *caption)
+{
+    go_idle_for(caption, 0);
 }
 
 /* Errors and status stay up; a press too short to count only needs a hint,
@@ -2055,10 +2106,10 @@ static bool can_record(void)
 /* Full duplex's talker gate (muse_vc_talk_frame): off by default. An echo canceller whose double-talk suppression
  * leaves a talker only a few dB over Muse's residue defeats any level gate, while the ungated uplink (the converge
  * hold alone) lets Muse's voice detection hear the caller; the gate is for echo paths that keep a talker clear. */
-static bool s_duplex_gate;
+static atomic_bool s_duplex_gate;   /* (set from any task) */
 void muse_voice_set_duplex_gate(bool on)
 {
-    s_duplex_gate = on;
+    atomic_store(&s_duplex_gate, on);
 }
 
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -2068,6 +2119,7 @@ void muse_voice_set_duplex_gate(bool on)
 #define CALL_TAIL_US 300000
 #define CALL_AEC_CONVERGE_US 1000000   /* full duplex: the mic shut while the echo canceller converges on a new reply */
 #define CALL_DUPLEX_DUCK_Q8 8          /* full duplex, the talker gate on: the residue at 8/256 (-30 dB) */
+#define CALL_ENDED_HINT_MS 10000
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
 #define CALL_RELEASE_US 120000            /* bounded capture lag, as for voice notes */
 
@@ -2168,7 +2220,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_gate_init(&c.gate, duplex, ptt ? 0 : CALL_TAIL_US);
     if (duplex) muse_vc_gate_set_converge(&c.gate, CALL_AEC_CONVERGE_US);
     muse_vc_talk_reset(&c.talk);
-    bool ended = false;
+    bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
 #if CONFIG_LV_USE_SNAPSHOT
     int64_t last_write = 0, longest_write_gap = 0;
@@ -2194,7 +2246,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
     /* One mode line per call, once the mode is known (software echo cancellation started or not). */
     if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
-                         (int)(CALL_AEC_CONVERGE_US / 1000), s_duplex_gate ? ", talker gate on" : "");
+                         (int)(CALL_AEC_CONVERGE_US / 1000), atomic_load(&s_duplex_gate) ? ", talker gate on" : "");
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
 #endif
@@ -2217,7 +2269,7 @@ static void run_call(bool ptt, size_t waking_chunks)
         call_input(&c);   /* UP permits the last syllable; DOWN invalidates this read */
         int64_t now = esp_timer_get_time();
         muse_voice_call_ev_t ev;
-        while ((ev = muse_voice_call_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE) {
+        while ((ev = muse_voice_call_event_detail(text, sizeof(text), &local_hangup)) != MUSE_VOICE_CALL_EV_NONE) {
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
@@ -2269,7 +2321,8 @@ static void run_call(bool ptt, size_t waking_chunks)
                    !aec &&
 #endif
                    muse_vc_gate_mic_open(&c.gate, now);
-        if (s_duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
+        bool duplex_gate = atomic_load(&s_duplex_gate);
+        if (duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
             /* Full duplex while Muse talks: only a talker over the canceller's residue goes up in full; the residue
              * is attenuated so the server's voice detection never cancels the reply on Muse's own voice. The reply's
              * first second, while the gate holds the mic, teaches the residue's coupling. */
@@ -2278,7 +2331,7 @@ static void run_call(bool ptt, size_t waking_chunks)
             if (mic && !talker) {
                 for (size_t i = 0; i < MUSE_AUDIO_CHUNK; i++) s_chunk[i] = (int16_t)((s_chunk[i] * CALL_DUPLEX_DUCK_Q8) / 256);
             }
-        } else if (s_duplex_gate && c.gate.full_duplex && !muse_vc_gate_audible(&c.gate, now)) {
+        } else if (duplex_gate && c.gate.full_duplex && !muse_vc_gate_audible(&c.gate, now)) {
             /* Muse stopped (a sentence's pause or the reply's end): its next words start attenuated again, and the
              * log says what the talker gate saw */
             int fr, pa;
@@ -2331,6 +2384,7 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (flushed) {
             caption_until = 0;
             muse_vc_gate_flush(&c.gate, now);
+            muse_vc_talk_barge(&c.talk, now);   /* the caller talked over the reply: in full through its tail */
             if (!ptt && c.live && !c.hung_up && !c.server_hold) {
                 muse_state_set_caption("In a call, press to hang up");   /* the reply talked over goes too */
             }
@@ -2432,7 +2486,13 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
     muse_state_set_level(0);
     s_monitor_db = -100.0f;
-    if (!atomic_load(&s_shutdown)) go_idle(ended && text[0] ? text : "Call ended");
+    if (!atomic_load(&s_shutdown)) {
+        const char *caption = ended && text[0] ? text : "Call ended";
+        /* A local hang-up may time out before the terminal event arrives.
+         * If it did arrive, its reason wins over the button and display text. */
+        bool transient = ended ? local_hangup : c.hung_up;
+        go_idle_for(caption, transient ? CALL_ENDED_HINT_MS : 0);
+    }
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
 }
@@ -2853,7 +2913,12 @@ static void voice_task(void *arg)
             /* On battery Wi-Fi rests with the codecs, and between turns dozes
              * between beacons as xiaozhi's idle does; a press wakes it fully. */
             AT("wifi power");
-            muse_wifi_power(rest ? MUSE_WIFI_REST : battery ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
+#if CONFIG_MUSE_REALTIME_VOICE
+            bool doze = battery && !s_call_wifi_asked;   /* a call waiting for Muse keeps Wi-Fi at full power */
+#else
+            bool doze = battery;
+#endif
+            muse_wifi_power(rest ? MUSE_WIFI_REST : doze ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
             if (rest) {
                 AT("resting (waits for a wake or a request)");
                 /* Wait for waking, USB power or a bench request without
@@ -2958,15 +3023,38 @@ static void voice_task(void *arg)
                     s_press_mark = 0;
                     note_press(&ev);
                     muse_wifi_power(MUSE_WIFI_FULL);
-                    if (muse_voice_call_ready()) {
+                    bool waited = s_call_wifi_asked;
+                    bool press = waited && press_next();   /* (first: asks behind it are this call's, late or not) */
+                    bool late = esp_timer_get_time() - ev.at_us >= CALL_WIFI_WAIT_US;
+                    bool wifi = muse_wifi_connected();   /* (before readiness: a rejoin in between is still kept) */
+                    if (waited && (late || press)) {
+                        /* waited its while, or a talk press came meanwhile (it goes next): dropped (Muse back only
+                         * now, after a busy spell, too: why not, then) */
+                        go_idle(muse_voice_call_ready() ? "" : not_ready_reason());
+                    } else if (muse_voice_call_ready()) {
                         claim_audio(true);   /* the speaker is the call's: a client's playback stops (the loop releases it) */
                         run_call(false, 0);
+                    } else if ((waited || (!wifi && wifi_can_rejoin())) && !late) {
+                        /* Wi-Fi napping (the screen woke for it; it rejoins on its own), or back with Muse not in
+                         * reach yet: kept, and checked again each pass (its epoch, the lock, a phone's call, shutdown,
+                         * a talk press) until Muse is in reach; the mic stays shut meanwhile */
+                        if (!waited) {
+                            s_call_wifi_asked = true;
+                            muse_wifi_apply();
+                            muse_state_set_caption("%s", CAPTION_CONNECTING);
+                        }
+                        s_call_req = ev;
+                        s_call_kept = true;
+                        continue;
                     } else {
-                        if (!muse_wifi_connected()) muse_wifi_apply();
+                        if (!wifi) muse_wifi_apply();
                         go_idle(not_ready_reason());
                     }
                     pre_reset();
+                } else if (s_call_wifi_asked) {
+                    go_idle("");   /* dropped while it waited (locked, a phone's call, a stale epoch): not connecting */
                 }
+                s_call_wifi_asked = false;   /* started, or dropped */
                 continue;
             }
 #endif

@@ -26,7 +26,7 @@ import time
 
 from musegadget import config
 from musegadget.link_client import acknowledgement, printable
-from musegadget.muse_turn import (AgentStatus, MuseTurn, Reply, _acknowledged_message_ids,
+from musegadget.muse_turn import (AgentStatus, MuseTurn, Reply, _acknowledged_message_ids, _bare_message_id,
                                  _strip_controls, _update_reply)
 from musegadget.terminal_chat_ui import PlainDisplay, TerminalDisplay
 
@@ -141,6 +141,10 @@ class LiveReplies:
             return ""
         identifier = payload.get("message_id") or event.get("message_id") or payload.get("id")
         if not isinstance(identifier, str) or not identifier or len(identifier) > 512:
+            return ""
+        # One message whichever form names it: the canonical rows' "assistant-msg-" prefix or not.
+        identifier = _bare_message_id(identifier)
+        if identifier is None:
             return ""
         previous = self.messages.pop(identifier, Reply(identifier))
         reply = _update_reply(previous, name, payload)

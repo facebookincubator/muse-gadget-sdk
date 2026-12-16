@@ -42,9 +42,17 @@ static void open_options(lv_event_t *e)
     muse_state_poke();
 }
 
-static void outside_clicked(lv_event_t *e)
+/* A tap on the dimmed area outside the panel folds the picker to its Options control, for the question shown
+ * when the finger went down: a question that came up since keeps its picker open at the lift. */
+static uint32_t s_outside_press_generation;
+static void outside_touch(lv_event_t *e)
 {
     if (lv_event_get_target(e) != s_overlay) return;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        s_outside_press_generation = s_view->generation;
+        return;
+    }
+    if (s_view->generation != s_outside_press_generation) return;
     s_expanded = false;
     muse_state_poke();
 }
@@ -112,7 +120,8 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     muse_theme_set_style_bg_color(s_overlay, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_70, 0);
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(s_overlay, outside_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_CLICKED, NULL);
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     s_panel = lv_obj_create(s_overlay);
     int panel_w = width * 78 / 100, panel_h = height * 72 / 100;

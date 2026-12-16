@@ -18,7 +18,8 @@ and the kind the phone's scan list shows.
 Runs app.c's real app_wifi_set_credentials() against fakes of the saved
 networks and the last scan: a password is a secured network (WPA3 where it was
 saved so or the scan list shows it so); none is an open network, or an OWE one
-where it was saved so or the scan list shows it so. The person's change ends a
+where it was saved so or the scan list shows it so; none for a network saved as
+secured keeps its saved password, never saving it open. The person's change ends a
 Wi-Fi trial (wifi_known.h), so a revert never undoes it. A setup's network is
 saved not hidden where the cached scan shows it, else with its visibility not
 known (remember_joined_wifi()).
@@ -76,10 +77,12 @@ static wifi_known_auth_t wifi_mgr_heard_network_auth(const char *ssid, bool with
     if (g_heard_open) return WIFI_KNOWN_AUTH_OPEN;
     return g_heard_wpa3 ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_UNKNOWN;
 }
+static bool g_unknown_saved;   /* saved, with a kind this build can't name */
+static bool g_load_fails;      /* the list's read fails after the lookup found it (wifi_known_load: none) */
 static bool wifi_known_lookup(const char *ssid, bool *found, wifi_known_auth_t *auth) {
     (void)ssid;
-    *found = g_was != WIFI_KNOWN_AUTH_UNKNOWN;
-    *auth = g_was;
+    *found = g_was != WIFI_KNOWN_AUTH_UNKNOWN || g_unknown_saved;
+    *auth = g_unknown_saved ? WIFI_KNOWN_AUTH_UNKNOWN : g_was;
     return !g_lookup_fails;
 }
 static int g_saved_hidden;
@@ -91,6 +94,33 @@ static bool wifi_known_remember(const char *ssid, const char *pass, wifi_known_a
     return true;
 }
 static void wifi_known_forget_all(void) {}
+/* The saved list, as wifi_known.h has it: "net" with its password, when it's saved. */
+#define WIFI_KNOWN_PASS_MAX 64
+typedef struct { char ssid[33]; char password[WIFI_KNOWN_PASS_MAX + 1]; wifi_known_auth_t auth; } wifi_known_net_t;
+typedef struct { int count; wifi_known_net_t nets[8]; } wifi_known_list_t;
+static const char *g_was_pass = "saved-secret";
+static bool g_partial;   /* its password's read fails: wifi_known_load() keeps the entry, password empty */
+static __attribute__((unused)) int wifi_known_load(wifi_known_list_t *list) {
+    memset(list, 0, sizeof(*list));
+    if ((g_was == WIFI_KNOWN_AUTH_UNKNOWN && !g_unknown_saved) || g_lookup_fails || g_load_fails) return 0;
+    snprintf(list->nets[0].ssid, sizeof(list->nets[0].ssid), "net");
+    snprintf(list->nets[0].password, sizeof(list->nets[0].password), "%s", g_partial ? "" : g_was_pass);
+    list->nets[0].auth = g_unknown_saved ? WIFI_KNOWN_AUTH_UNKNOWN : g_was;
+    list->count = 1;
+    return 1;
+}
+static void wifi_known_wipe(wifi_known_list_t *list) { memset(list, 0, sizeof(*list)); }
+/* As wifi_known.c's: the list read whole, or none (part of it unread). */
+static __attribute__((unused)) wifi_known_list_t *wifi_known_snapshot(void) {
+    if (g_lookup_fails || g_load_fails || g_partial) return NULL;
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (list) (void)wifi_known_load(list);
+    return list;
+}
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) {
+    if (list) { wifi_known_wipe(list); free(list); }
+}
+static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
@@ -125,6 +155,37 @@ int main(void) {
     EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_SAE, "saved WPA3: stays WPA3");
     g_was = WIFI_KNOWN_AUTH_PSK;
     EXPECT(typed("secret", false, false) == WIFI_KNOWN_AUTH_PSK, "saved WPA2: secured");
+    // A network saved as secured, picked again with no password (an open access
+    // point under its name, which the Settings list shows as saved, or typed
+    // without one): its saved password and kind stay, never saved open.
+    g_was = WIFI_KNOWN_AUTH_PSK;
+    EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
+           "saved WPA2, an open one picked: stays WPA2 with its password");
+    g_was = WIFI_KNOWN_AUTH_SAE;
+    EXPECT(typed(NULL, false, false) == WIFI_KNOWN_AUTH_SAE && !strcmp(g_saved_pass, "saved-secret"),
+           "saved WPA3, typed with none: stays WPA3 with its password");
+    g_was = WIFI_KNOWN_AUTH_PSK;   /* only a WPA3 access point heard under its name: still WPA2 */
+    g_heard_wpa3 = true;
+    EXPECT(typed("", false, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
+           "saved WPA2, WPA3 heard: stays WPA2");
+    g_heard_wpa3 = false;
+    g_was_pass = "";   /* its password can't be read: nothing saved over it */
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved secured, password unread: not saved open");
+    g_was_pass = "saved-secret";
+    /* Saved with a kind this build can't name (never joined): left as it is without a password, never open and never
+     * a guessed kind carrying its password; a password given saves it anew. */
+    g_unknown_saved = true;
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind and a password: left as it is");
+    g_was_pass = "";
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, no password: left as it is");
+    g_was_pass = "saved-secret";
+    EXPECT(typed("new-secret", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "new-secret"),
+           "saved with an unnamed kind, a password given: saved anew");
+    g_unknown_saved = false;
+    /* Saved as secured, its own password's read failing while the rest of the list reads: nothing saved over it. */
+    g_partial = true;
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved secured, password read failing: not saved open");
+    g_partial = false;
     // A network saved as OWE stays OWE, whatever open access point the scan
     // list shows by its name.
     g_was = WIFI_KNOWN_AUTH_OWE;

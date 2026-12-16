@@ -12,6 +12,9 @@
 #if CONFIG_MUSE_PIXEL_AVATAR
 #include "muse_pixel_avatar.h"
 #include "muse_avatar.h"
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+#include "muse_avatar_motion.h"
+#endif
 #include "muse_state.h"
 #include "muse_settings.h"
 #include "muse_voice.h"
@@ -284,6 +287,28 @@ static void say_no_pack(const char *why) {
 }
 /* *absent: no pack of this owner's to load (no file, another owner's, a
  * damaged one), as against a failure that may pass (the mount, memory). */
+/* A clip playing holds PSRAM below what a pack load or upload keeps free: it
+ * steps aside for one when that makes the room, never for one that can't fit
+ * either way. */
+static bool clip_aside(size_t need) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if(muse_avatar_motion_frees(need)) {
+        muse_avatar_motion_yield(true);
+        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<need)muse_avatar_motion_drop_frame();   /* its kept frame too */
+        return true;
+    }
+#else
+    (void)need;
+#endif
+    return false;
+}
+static void clip_back(bool aside) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if(aside)muse_avatar_motion_yield(false);
+#else
+    (void)aside;
+#endif
+}
 static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
     *absent=false;
     if(!muse_avatar_files_mount())return NULL;
@@ -298,6 +323,7 @@ static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
     bool ok=header_ok && !memcmp(header+8,owner,32);
     size_t size=ok?get32(header+40):0;
     ok=ok && size>=64 && size<=MUSE_PIXEL_PACK_MAX;
+    bool aside=ok && clip_aside(size+RESERVE);   /* this pack's own size */
     bool room=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=size+RESERVE;
     uint8_t *bytes=ok && room?heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
     bool read=false;
@@ -307,6 +333,7 @@ static model_t *cache_load_locked(const uint8_t owner[32],bool *absent) {
         io=ferror(f);
         read=!io && got==size && extra==EOF && get32(header+44)==muse_pixel_pack_crc(bytes,size);
     }
+    clip_back(aside);
     muse_pixel_pack_t pack;bool valid=read && muse_pixel_pack_parse(bytes,size,&pack);
     fclose(f);files_done();model_t *model=valid?new_model(bytes,size,owner):NULL;
     *absent=!io && (!ok || (bytes && !valid));
@@ -692,6 +719,7 @@ static void status(void) {
         atomic_load(&s_selected)?"true":"false",matching?"true":"false",atomic_load(&s_status),width,height,colors,bytes,revision,atomic_load(&s_cache_loads),atomic_load(&s_installs),uploading);
 }
 static bool begin(size_t size,const uint8_t source[32]) {
+    bool aside=size<=MUSE_PIXEL_PACK_MAX && clip_aside(size+RESERVE+1);
     upload_lock();upload_release();
     portENTER_CRITICAL(&s_guard);
     bool ok=!s_clear_pending && s_have_owner && s_have_identity && pixel_source() && !memcmp(source,s_identity,32);
@@ -712,6 +740,7 @@ static bool begin(size_t size,const uint8_t source[32]) {
     ok=ok && s_upload;
     if(ok) {s_upload_size=size;s_upload_deadline=esp_timer_get_time()+30000000;atomic_store(&s_uploading,true);}
     upload_unlock();
+    clip_back(aside);
 #if PIXEL_WORKER_PARKS
     /* The worker may have parked since this command's demand(): started again for the upload's
      * expiry (a run still suspending is reaped by a kick a moment later). */

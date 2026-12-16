@@ -62,6 +62,7 @@
 extern "C" {
 #include "cJSON.h"
 #include "config_store.h"
+#include "daily_wake.h"
 #include "identity.h"
 #include "led_status.h"
 #include "muse_bootguard.h"
@@ -2902,6 +2903,9 @@ static void handle_invoke_request(
     }
 
     ESP_LOGI(TAG, "invoke request: command=%s", command);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    daily_wake_command();   // every command, built-in ones too (daily_wake.h)
+#endif
 
 #ifdef PRODUCT_CONTROL_INVOKE
     if (PRODUCT_CONTROL_INVOKE(command, cmd_params, session_generation, request_id)) {
@@ -3464,9 +3468,11 @@ static bool dispatch_inbound_frame(const DecodedServiceFrame &frame, identity_fe
             copy_reset_reason(frame.reset.reason, reason, sizeof(reason));
             ESP_LOGW(TAG, "server reset tunnel stream: code=%d reason=\"%s\"",
                      (int)frame.reset.code, reason);
+            // The reason is the server's text: shown in device.health,
+            // never saved to NVS with the connectivity history.
             char why[TUNNEL_FAILURE_MAX];
             snprintf(why, sizeof(why), "server reset stream, code=%d%s%s",
-                     (int)frame.reset.code, reason[0] ? ": " : "", reason);
+                     (int)frame.reset.code, reason[0] ? LINK_EVENTS_RAM_ONLY ": " : "", reason);
             noise_tunnel_on_server_drop(why);
         } else {
             ESP_LOGW(TAG, "server reset stream %lld",

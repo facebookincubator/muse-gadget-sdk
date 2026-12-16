@@ -1,0 +1,151 @@
+{
+  "description": "The text each reply of one request shows after a sequence of Muse chat events (each line is {\"type\": \"event\", \"event\": ..., \"payload\": ...}, answering the acknowledged user message \"note\"). A message's public text is display_text when it is a string; else its transcript: a transcript string, or the message's own row's non-commentary text blocks (the last own row, should it have two); content only when the transcript has no row for the message, and an empty content says nothing. An empty display_text or transcript (an own row with no reply text) empties the reply on purpose. Once a reply is done, only its row (message.assistant, upserted by id) changes it, a done reply with no text included: a live done event after that changes nothing, nor does a row not ready yet (display_text_ready false). A piece naming its own message as its parent continues a message already taken, and is otherwise skipped. A message id and its canonical transcript form \"assistant-msg-<id>\" name the same message; the prefix alone names none. replies lists each message's text in the order first seen, an emptied one as \"\"; every reply is done. A client showing one caption shows the non-empty texts in that order. The Linux client (linux/tests/test_muse_turn.py, linux/tests/test_terminal_chat.py) and the ESP32 full chat (esp32/tests/test_muse_chat_session.py) and Home Link chat (esp32/tests/test_muse_chat_link_errors.py) replay it.",
+  "cases": [
+    {
+      "name": "an own row holding only commentary empties a streamed reply; content never stands in",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Draft"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "A hidden aside", "recipient": "commentary"}]}]}, "content": "A hidden aside"}}
+      ],
+      "replies": [""]
+    },
+    {
+      "name": "an own row with no blocks empties a streamed reply beside content",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Draft"}},
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": []}]}, "content": "Raw content"}}
+      ],
+      "replies": [""]
+    },
+    {
+      "name": "an empty transcript string empties a streamed reply",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Draft"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "transcript": ""}}
+      ],
+      "replies": [""]
+    },
+    {
+      "name": "an empty content says nothing: what streamed stays",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Draft"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "content": ""}}
+      ],
+      "replies": ["Draft"]
+    },
+    {
+      "name": "the own row's text outranks content",
+      "events": [
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "transcript": {"messages": [{"id": "assistant-msg-r0", "role": "assistant", "content": [{"type": "text", "text": "Earlier answer"}]}, {"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Final answer"}]}]}, "content": "Raw content"}}
+      ],
+      "replies": ["Final answer"]
+    },
+    {
+      "name": "of two own rows, the last one counts",
+      "events": [
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "transcript": {"messages": [{"id": "r1", "role": "assistant", "content": [{"type": "text", "text": "Old answer"}]}, {"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "New answer"}]}]}}}
+      ],
+      "replies": ["New answer"]
+    },
+    {
+      "name": "a live done after a row emptied the reply doesn't bring it back",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Draft"}},
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "display_text": ""}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "content": "Draft"}}
+      ],
+      "replies": [""]
+    },
+    {
+      "name": "an empty live done after the row's text doesn't empty it",
+      "events": [
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "display_text": "Published"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "display_text": ""}}
+      ],
+      "replies": ["Published"]
+    },
+    {
+      "name": "a row not ready yet changes nothing of a done reply",
+      "events": [
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "display_text": "Hello"}},
+        {"event": "message.assistant", "payload": {"message_id": "r1", "reply_to_message_id": "note", "display_text": "", "display_text_ready": false}}
+      ],
+      "replies": ["Hello"]
+    },
+    {
+      "name": "a done naming a streamed reply by its canonical id finishes that reply",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Hello"}},
+        {"event": "delta.message_done", "payload": {"id": "assistant-msg-r1", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Hello"}]}]}}}
+      ],
+      "replies": ["Hello"]
+    },
+    {
+      "name": "a row gives its text to a reply whose done carried none",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1"}},
+        {"event": "message.assistant", "payload": {"id": "assistant-msg-r1", "reply_to_message_id": "note", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
+    },
+    {
+      "name": "a reply whose pieces name itself as their parent",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "Fo"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "ur."}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
+    },
+    {
+      "name": "a first piece naming its own message as its parent, then the message's canonical row",
+      "events": [
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "parent_message_id": "r1", "text": "Four."}},
+        {"event": "message.assistant", "payload": {"id": "assistant-msg-r1", "reply_to_message_id": "note", "display_text": "Four."}}
+      ],
+      "replies": ["Four."]
+    },
+    {
+      "name": "an event and its row both named by the canonical id read the row's text",
+      "events": [
+        {"event": "delta.message_done", "payload": {"reply_to_message_id": "note", "id": "assistant-msg-r1", "transcript": {"messages": [{"id": "assistant-msg-r1", "role": "assistant", "content": [{"type": "text", "text": "Public answer"}]}]}}}
+      ],
+      "replies": ["Public answer"]
+    },
+    {
+      "name": "a row naming a finished reply by its canonical id empties that reply",
+      "events": [
+        {"event": "delta.message_start", "payload": {"message_id": "r1", "reply_to_message_id": "note"}},
+        {"event": "delta.text_append", "payload": {"message_id": "r1", "text": "Hello"}},
+        {"event": "delta.message_done", "payload": {"message_id": "r1"}},
+        {"event": "message.assistant", "payload": {"reply_to_message_id": "note", "id": "assistant-msg-r1", "display_text": ""}}
+      ],
+      "replies": [""]
+    },
+    {
+      "name": "emptying the first of three replies takes only its text",
+      "events": [
+        {"event": "message.assistant", "payload": {"message_id": "a", "reply_to_message_id": "note", "display_text": "One"}},
+        {"event": "message.assistant", "payload": {"message_id": "b", "reply_to_message_id": "note", "display_text": "Two"}},
+        {"event": "message.assistant", "payload": {"message_id": "c", "reply_to_message_id": "note", "display_text": "Three"}},
+        {"event": "message.assistant", "payload": {"message_id": "a", "reply_to_message_id": "note", "display_text": ""}}
+      ],
+      "replies": ["", "Two", "Three"]
+    },
+    {
+      "name": "the canonical prefix alone names no message",
+      "events": [
+        {"event": "delta.message_done", "payload": {"message_id": "assistant-msg-", "reply_to_message_id": "note", "transcript": {"messages": [{"id": "assistant-msg-", "role": "assistant", "content": [{"type": "text", "text": "Stray text"}]}]}}}
+      ],
+      "replies": []
+    }
+  ]
+}

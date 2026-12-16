@@ -1230,8 +1230,9 @@ class _ReplyReader:
             return
         parent = payload.get("reply_to_message_id") or payload.get("parent_message_id")
         parent = parent if isinstance(parent, str) else None
-        if (self.after_note or parent in self.user_ids or message_id in self.turn.replies
-                or parent in self.turn.replies):
+        # A reply taken is one message whichever form names it (the canonical rows' "assistant-msg-" prefix or not).
+        if (self.after_note or parent in self.user_ids or self.turn._reply_key(message_id) is not None
+                or self.turn._reply_key(parent) is not None):
             self.turn.feed(event)
 
 

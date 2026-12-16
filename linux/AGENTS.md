@@ -665,6 +665,16 @@ run_command=...)` is one encrypted session with a Muse VM.
   `streamed`, `done` and `bound`, which is true when the reply is known to
   answer this request. Both texts have their control characters removed,
   except tab and newline.
+- A reply's final text is its `display_text`; without one, its transcript: a
+  transcript string, or the message's own row's reply text, never commentary;
+  `content` only when the transcript has no row for the message (an empty
+  `content` says nothing). An empty `display_text` or transcript (an own row
+  with no reply text) is Muse emptying the reply on purpose: its `text` is
+  `""`. Once a reply is done, only its row (`message.assistant`) changes it: a
+  live `delta.message_done` after that changes nothing, nor does a row with
+  `display_text_ready: false`, which only shows a draft of a reply under way
+  and never empties one. These are the ESP32 clients' rules too
+  (`../protocols/test-vectors/reply-text-v1.json`, which all of them replay).
 - `complete(now)` says when Muse is done answering. `settled(now)` says when
   Muse finished the task, every reply is done and the grace period passed.
   Pass a `time.monotonic()` value as `now`.
@@ -672,8 +682,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   ignore_parentless_until=0.0)` follows a request on the chat `session_id`.
   Set `owns_chat` when the gadget owns that chat. Its acknowledgement must
   then confirm the same `session_id` and `is_thread: true`.
-- `replies` maps each answer's message ID to its latest `Reply`.
-  `abandon_reply(message_id)` stops waiting for one reply.
+- `replies` maps each answer's message ID to its latest `Reply`. A message's
+  id and the `assistant-msg-<id>` its canonical transcript rows name it by
+  are one message, kept under the id first seen; the prefix alone names none.
+  A piece naming its own message as its parent continues a reply already
+  taken (on a chat the gadget owns, it can start one), and is otherwise
+  skipped: the message's later events decide whose it is.
+  `abandon_reply(message_id)` stops waiting for one reply, named either way.
 - `acknowledge(response, follow_up=True)` binds one more user message to the
   request. Call `expect_follow_up()` before you send it. Until that
   acknowledgement arrives, the turn is neither complete nor settled.
