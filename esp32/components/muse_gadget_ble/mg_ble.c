@@ -3860,9 +3860,13 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
  * refused, and that phone pairs without a bond. Either would replace another phone's keys in RAM only
  * (ble_store_nvs.c persists by count), and a later delete would then erase the wrong phone's NVS record. A bond is
  * replaced only once session_repeat_pairing deleted it. A rewrite with the same keys writes nothing (it would only
- * renumber the record in RAM, which NVS never takes, with the same result); one that moves a signed write's counter
- * on goes on (these builds distribute no signing keys). */
+ * renumber the record in RAM, which NVS never takes, with the same result), and one that moves a signed write's
+ * counter on is refused: NVS would never take it either (the signed write fails; these builds ask for no signing
+ * keys, though NimBLE keeps any a peer sends). A write that reaches RAM but not NVS (NVS full) leaves them disagreeing
+ * until the next restart reloads RAM from NVS; until then no bond is deleted (session_repeat_pairing), since a delete
+ * by count would erase the wrong record. */
 static ble_store_write_fn *s_store_write;
+static bool s_store_unsynced;   /* a record in RAM that NVS didn't take (host task only) */
 
 static bool same_keys(const struct ble_store_value_sec *a, const struct ble_store_value_sec *b)
 {
@@ -3882,15 +3886,23 @@ static int session_store_write(int obj_type, const union ble_store_value *val)
             return BLE_HS_EINVAL;
         }
         if (ble_hs_cfg.store_read_cb && ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0) {
-            if (!same_keys(&cur.sec, &val->sec)) {
+            if (!same_keys(&cur.sec, &val->sec) || cur.sec.sign_counter != val->sec.sign_counter) {
                 return BLE_HS_EINVAL;
             }
-            if (cur.sec.sign_counter == val->sec.sign_counter) {
-                return 0;
-            }
+            return 0;
         }
     }
-    return s_store_write(obj_type, val);
+    int rc = s_store_write(obj_type, val);
+    if (rc != 0 && !s_store_unsynced && ble_hs_cfg.store_read_cb) {
+        union ble_store_key key;
+        union ble_store_value cur;
+        ble_store_key_from_value(obj_type, &key, val);
+        if (ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0) {
+            s_store_unsynced = true;   /* kept in RAM, refused by NVS (ble_store_config adds first, then persists) */
+            ESP_LOGW(TAG, "a bond record NVS couldn't take: no bond is replaced until the next restart");
+        }
+    }
+    return rc;
 }
 
 /* Over whatever write callback the store has now: the host's start (ble_hs_pvcy_set_default_irk) runs
@@ -3914,7 +3926,10 @@ static int session_repeat_pairing(const struct ble_gap_repeat_pairing *rp)
     bool owner = rp->conn_handle == s_conn && mg_proto_owner_ok(&s_proto);
     mg_unlock();
     struct ble_gap_conn_desc d;
-    if (rp->new_bonding && owner && ble_gap_conn_find(rp->conn_handle, &d) == 0 &&
+    if (rp->new_bonding && owner && s_store_unsynced) {
+        ESP_LOGW(TAG, "repeat pairing refused: RAM and NVS disagree on the bonds until the next restart");
+    }
+    if (rp->new_bonding && owner && !s_store_unsynced && ble_gap_conn_find(rp->conn_handle, &d) == 0 &&
         ble_addr_cmp(&d.peer_id_addr, BLE_ADDR_ANY) != 0 &&   /* deleting BLE_ADDR_ANY deletes every bond */
         ble_store_util_delete_peer(&d.peer_id_addr) == 0) {
         return BLE_GAP_REPEAT_PAIRING_RETRY;

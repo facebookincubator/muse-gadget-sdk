@@ -597,6 +597,14 @@ struct ble_store_value_sec {
 };
 union ble_store_key { struct ble_store_key_sec sec; };
 union ble_store_value { struct ble_store_value_sec sec; };
+#define ESP_LOGW(tag, ...) ((void)(tag))
+static const char *TAG __attribute__((unused)) = "mg.ble";
+static void ble_store_key_from_value(int t, union ble_store_key *k, const union ble_store_value *v)
+{
+    (void)t;
+    memset(k, 0, sizeof(*k));
+    k->sec.peer_addr = v->sec.peer_addr;
+}
 struct ble_store_status_event {
     int event_code;
     union {
@@ -642,15 +650,41 @@ static bool mg_proto_owner_ok(const mg_proto_t *p) { (void)p; return owner; }
 
 /* The bond store: each bond (both sides' keys) oldest first, as status_rr's oldest goes first; CCCDs; an NVS that
  * can be full (ble_store_config adds the record in RAM, then ble_store_nvs.c's persist answers BLE_HS_ESTORE_CAP).
- * Phone '*' is on the all-zero public address, which ble_store_config takes as a wildcard (BLE_ADDR_ANY): it finds
- * the oldest bond, and deleting it deletes them all. */
-static struct { char peer; int key; bool nvs; } bonds[8];
-static int nbonds;
+ * NVS keeps its own records and persists by count, as ble_store_nvs.c does: a RAM count above NVS's appends RAM's
+ * newest record, below it deletes the first NVS record equal to no RAM record, equal writes nothing (a record changed
+ * in RAM alone stays as it was in NVS). Phone '*' is on the all-zero public address, which ble_store_config takes as
+ * a wildcard (BLE_ADDR_ANY): it finds the oldest bond, and deleting it deletes them all. */
+static struct { char peer; int key; } bonds[8], nvs_rec[8];
+static int nbonds, nnvs;
 static struct { char peer; uint16_t handle; } cccds[32];
 static int ncccds;
-static bool nvs_full;
 static char overflow_peer;
 static int spins;
+
+static bool nvs_full;
+
+static int persist(void)
+{
+    if (nnvs < nbonds) {
+        if (nvs_full) {
+            return BLE_HS_ESTORE_CAP;
+        }
+        nvs_rec[nnvs++] = bonds[nbonds - 1];
+    } else if (nnvs > nbonds) {
+        for (int n = 0; n < nnvs; n++) {
+            bool in_ram = false;
+            for (int i = 0; i < nbonds; i++) {
+                in_ram |= nvs_rec[n].peer == bonds[i].peer && nvs_rec[n].key == bonds[i].key;
+            }
+            if (!in_ram) {
+                memmove(&nvs_rec[n], &nvs_rec[n + 1], sizeof(nvs_rec[0]) * (size_t)(nnvs - n - 1));
+                nnvs--;
+                break;
+            }
+        }
+    }
+    return 0;
+}
 
 static int bond_find(char peer)
 {
@@ -668,13 +702,14 @@ static int bond_find(char peer)
 static void bond_delete(char peer)
 {
     if (peer == '*') {
-        nbonds = ncccds = 0;
+        nbonds = ncccds = nnvs = 0;
         return;
     }
     int i = bond_find(peer);
     if (i >= 0) {
         memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
         nbonds--;
+        (void)persist();
     }
     for (int k = 0; k < ncccds;) {
         if (cccds[k].peer == peer) {
@@ -696,23 +731,16 @@ static int store_write_cb(int type, char peer, int v)
             }
             i = nbonds++;
             bonds[i].peer = peer;
-            bonds[i].nvs = false;
         } else if (type == BLE_STORE_OBJ_TYPE_OUR_SEC) {
             /* rewritten: the newest bond now (bond_count) */
             int key = bonds[i].key;
-            bool nvs = bonds[i].nvs;
             memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
             i = nbonds - 1;
             bonds[i].peer = peer;
             bonds[i].key = key;
-            bonds[i].nvs = nvs;
         }
         bonds[i].key = v;
-        if (nvs_full) {
-            return BLE_HS_ESTORE_CAP;
-        }
-        bonds[i].nvs = true;
-        return 0;
+        return persist();
     }
     if (type == BLE_STORE_OBJ_TYPE_CCCD) {
         for (int k = 0; k < ncccds; k++) {
@@ -910,13 +938,34 @@ static void connect(char who, bool proven)
     (void)gap(&ev);
 }
 
+static bool in_nvs(int i)
+{
+    for (int n = 0; n < nnvs; n++) {
+        if (nvs_rec[n].peer == bonds[i].peer && nvs_rec[n].key == bonds[i].key) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static const char *keys(void)
 {
     static char out[64];
     size_t o = 0;
     for (int i = 0; i < nbonds; i++) {
         o += (size_t)snprintf(out + o, sizeof(out) - o, "%s%c%d%s", i ? " " : "", bonds[i].peer, bonds[i].key,
-                              bonds[i].nvs ? "" : "*");
+                              in_nvs(i) ? "" : "*");
+    }
+    out[o] = 0;
+    return out;
+}
+
+static const char *nvs_keys(void)
+{
+    static char out[64];
+    size_t o = 0;
+    for (int n = 0; n < nnvs; n++) {
+        o += (size_t)snprintf(out + o, sizeof(out) - o, "%s%c%d", n ? " " : "", nvs_rec[n].peer, nvs_rec[n].key);
     }
     out[o] = 0;
     return out;
@@ -931,13 +980,13 @@ int main(void)
     int r;
     bonds[0].peer = 'Z';   /* a bond from before the restart, and a link whose pairing runs before its CONNECT */
     bonds[0].key = 9;
-    bonds[0].nvs = true;
-    nbonds = 1;
+    nvs_rec[0] = bonds[0];
+    nbonds = nnvs = 1;
     phone = 'E';
     s_conn = CONN;
     r = pair_as(true, 16, 'Z');
     printf("before the first connect, another bond's identity: %s; %s\n", RESULT[r], keys());
-    nbonds = 0;
+    nbonds = nnvs = 0;
     connect('A', true);
     pair(true, 1);
     connect('B', true);
@@ -977,7 +1026,11 @@ int main(void)
     connect('E', false);   /* a bond's own keys again, from another link: nothing written (no reorder) */
     int rc = store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, 'A', 1);
     printf("same keys again: rc %d; %s\n", rc, keys());
-    nbonds = ncccds = 0;
+    union ble_store_value moved = { .sec = { .peer_addr = peer_addr('A'), .ltk = { 1 }, .ltk_present = 1,
+                                             .sign_counter = 1, .key = 1 } };
+    rc = ble_hs_cfg.store_write_cb(BLE_STORE_OBJ_TYPE_PEER_SEC, &moved);   /* a signed write's counter, RAM only */
+    printf("a counter moved on: rc %d; %s\n", rc, keys());
+    nbonds = ncccds = nnvs = 0;
     connect('A', true);
     pair(true, 1);
     connect('B', true);
@@ -986,6 +1039,10 @@ int main(void)
     connect('C', true);
     r = pair(true, 3);
     printf("nvs full: %s; %s; spins %d\n", RESULT[r], keys(), spins);
+    nvs_full = false;   /* room again, before any restart: RAM still holds C, NVS doesn't */
+    connect('B', true);
+    r = pair(true, 22);
+    printf("room again, B pairs again after the proof: %s; %s; nvs %s\n", RESULT[r], keys(), nvs_keys());
     return 0;
 }
 """
@@ -1002,7 +1059,9 @@ all-zero address, repeat pairing: ignored; A1 B12
 all-zero identity: paired; A1 B12
 another bond's identity: paired; A1 B12
 same keys again: rc 0; A1 B12
+a counter moved on: rc 3; A1 B12
 nvs full: paired; A1 B2 C3*; spins 0
+room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
 """
 
     def test_no_phone_loses_its_bond(self) -> None:
@@ -1036,8 +1095,9 @@ nvs full: paired; A1 B2 C3*; spins 0
         # doesn't bond or comes before the token proof is ignored; once proven, B's old bond and its subscriptions go
         # and its new keys are the newest bond; a phone on the all-zero address (the store's wildcard) is neither
         # taken for a bonded phone nor allowed to delete one, and keys a new phone distributes under that address or
-        # another bond's identity replace no bond (the phone pairs without one), while a bond's rewrite with its own
-        # keys goes on; a full NVS gives up at once.
+        # another bond's identity replace no bond (the phone pairs without one), a bond's rewrite with its own keys
+        # writes nothing and one that moves its counter is refused; a full NVS gives up at once, and while RAM holds a
+        # bond NVS didn't take no bond is replaced (a delete by count would erase the wrong NVS record).
         self.assertEqual(r.stdout, self.EXPECTED)
         # NimBLE's own repeat-pairing deletion (it deletes the bond without asking the session) doesn't build.
         with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
