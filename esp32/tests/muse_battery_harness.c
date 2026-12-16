@@ -320,6 +320,15 @@ int main(void)
                 fclose(f);
             }
             printf("lowbat %d\n", (int)there);
+        } else if (!strcmp(line, "posinit")) {
+            /* A board's reading written positionally the way it always could be: 3 %, 3250 mV, not charging, on
+             * USB (the fields after usb left as zero). */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+            muse_power_t p = { 3, 3250, false, true };
+#pragma GCC diagnostic pop
+            printf("posinit usb %d charging %d battery %d\n", (int)p.usb, (int)p.charging,
+                   (int)muse_power_real_battery(&p));
         } else if (!strcmp(line, "level")) {
             printf("level %d\n", (int)muse_battery_low_level());
         } else if (!strcmp(line, "j") || !strncmp(line, "j ", 2)) {

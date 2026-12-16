@@ -186,6 +186,12 @@ class LowBatteryTest(HarnessCase):
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
 
+    def test_a_positional_power_reading_keeps_its_meaning(self) -> None:
+        # muse_power_t's fields keep their order: a board's positional {pct, mv, charging, usb} still means USB,
+        # not charging, so never a battery a voltage cutoff could act on.
+        lines = [l for l in self.run_harness_raw("posinit") if l.startswith("posinit")]
+        self.assertEqual(lines, ["posinit usb 1 charging 0 battery 0"])
+
     def test_gauge_shutdown_needs_good_readings_strictly_below(self) -> None:
         # A board that trusts its gauge (battery_shutdown_below_pct 5): five readings in a row under 5 %.
         ev = self.events("lowpct 5", *["p 0 4 3600"] * 5, "level")

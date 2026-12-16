@@ -44,11 +44,6 @@ typedef enum {
 typedef struct {
     int battery_pct;   /* -1 when no battery is connected, or when battery_pct_unknown */
     int battery_mv;    /* 0 when the board can't measure it */
-    /* A battery is connected but this reading has no percentage for it
-     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
-     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
-     * elsewhere. */
-    bool battery_pct_unknown;
     bool charging;
     bool usb;
     /* The charger reports charge done (its done or termination status), on
@@ -62,6 +57,11 @@ typedef struct {
     bool has_temp;
     int temp_c;
     int remaining_mah, full_mah;
+    /* A battery is connected but this reading has no percentage for it
+     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
+     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
+     * elsewhere. Last, so a board's positional reading keeps its meaning. */
+    bool battery_pct_unknown;
 } muse_power_t;
 
 void muse_state_init(void);
