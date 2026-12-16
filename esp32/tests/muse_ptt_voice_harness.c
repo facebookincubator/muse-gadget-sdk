@@ -246,6 +246,8 @@ void muse_wifi_status(muse_wifi_status_t *s) {
 }
 static int wifi_applies;
 static bool kept_mid_wait;   /* 220: the call asked for still kept, a while into its wait */
+static int64_t call_asked_us;   /* 229 */
+static bool dup_sent;
 void muse_wifi_apply(void) { ++wifi_applies; }
 void muse_wifi_power(muse_wifi_power_t p) { (void)p; }
 bool muse_hatch_ready(void) { return ready; }
@@ -485,8 +487,17 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if((scenario==224 || scenario==226) && frame==8) push(MUSE_PTT_UP);
     if(scenario==226 && frame==10) ready=true;   /* Muse back: the call must not start in the press's place */
     if(scenario==227 && frame==10) pass_locked=true;   /* locked while the call waits */
+    if(scenario==228 && frame==5) { push(MUSE_PTT_UP); push(MUSE_PTT_DOWN); }   /* a leftover release, then a press */
+    if(scenario==228 && frame==8) push(MUSE_PTT_UP);
+    if(scenario==228 && frame==10) ready=true;
+    if(scenario==229 && !dup_sent && clock_us-call_asked_us>=9900000) {   /* another ask just before the wait ends */
+        muse_input_event_t c={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&c,0); dup_sent=true;
+        clock_us+=200000;   /* the voice task busy a moment: it next looks after the wait ran out */
+    }
+    if(scenario==229 && clock_us-call_asked_us>=10500000) ready=true;   /* Muse back just after it */
 #if CONFIG_MUSE_REALTIME_VOICE
-    if((scenario==224 || scenario==225 || scenario==226 || scenario==227) && frame==15) kept_mid_wait=s_call_kept;
+    if(scenario>=224 && scenario<=228 && frame==15) kept_mid_wait=s_call_kept;
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
@@ -1525,10 +1536,21 @@ int main(int argc,char **argv) {
         assert(starts==1 && !ptt_starts);
         return 0;
     }
-    if (scenario>=224 && scenario<=227 && scenario!=225) {
+    if (scenario==229) {
+        /* Another ask for the call just before its wait ends is the same call: dropped with it, and not started when
+         * Muse comes back just after. */
+        on_battery=true; ready=false; call_asked_us=clock_us;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=900;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(dup_sent && ready && !starts && !s_call_kept && wifi_applies==1);
+        return 0;
+    }
+    if (scenario>=224 && scenario<=228 && scenario!=225) {
         /* A call asked for while Wi-Fi is down. 224: a talk press while it waits: the call is dropped and the press
          * goes next. 226: the same behind a second ask for the call, Muse back after: no call in the press's place.
-         * 227: locked while it waits: dropped, "Connecting" gone. */
+         * 227: locked while it waits: dropped, "Connecting" gone. 228: a press behind a leftover release still wins. */
         on_battery=true; ready=false;
         muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
         xQueueSend(&queue,&e,0);

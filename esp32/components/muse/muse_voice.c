@@ -618,11 +618,11 @@ static bool wifi_can_rejoin(void)
     return st.state != MUSE_WIFI_OFF && st.state != MUSE_WIFI_NO_NETWORK && st.state != MUSE_WIFI_FAILED;
 }
 /* A talk press waiting behind a call kept for Wi-Fi: the press is what the user wants now. Further asks for a call
- * meanwhile are the same call: taken off the queue. */
+ * meanwhile are the same call, and a release with no turn is left over: both taken off the queue. */
 static bool press_next(void)
 {
     muse_input_event_t ev;
-    while (xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_CALL) {
+    while (xQueuePeek(s_queue, &ev, 0) == pdTRUE && (ev.type == MUSE_PTT_CALL || ev.type == MUSE_PTT_UP)) {
         xQueueReceive(s_queue, &ev, 0);
     }
     return xQueuePeek(s_queue, &ev, 0) == pdTRUE && ev.type == MUSE_PTT_DOWN;
@@ -2987,9 +2987,10 @@ static void voice_task(void *arg)
                     note_press(&ev);
                     muse_wifi_power(MUSE_WIFI_FULL);
                     bool waited = s_call_wifi_asked;
+                    bool press = waited && press_next();   /* (first: asks behind it are this call's, late or not) */
                     bool late = esp_timer_get_time() - ev.at_us >= CALL_WIFI_WAIT_US;
                     bool wifi = muse_wifi_connected();   /* (before readiness: a rejoin in between is still kept) */
-                    if (waited && (late || press_next())) {
+                    if (waited && (late || press)) {
                         /* waited its while, or a talk press came meanwhile (it goes next): dropped (Muse back only
                          * now, after a busy spell, too: why not, then) */
                         go_idle(muse_voice_call_ready() ? "" : not_ready_reason());

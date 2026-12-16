@@ -984,8 +984,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   once and kept
   at full power, with the mic shut, for at most 10 s from the ask; the lock,
   the ask's input epoch, a phone's call and shutdown are checked again before
-  it starts (another ask meanwhile is the same call). A talk press meanwhile
-  drops it (the press goes next), and so does
+  it starts (another ask meanwhile is the same call, and a release with no
+  turn is left over). A talk press meanwhile drops it (the press goes next),
+  and so does
   the 10 s running out (with "No Wi-Fi" or "Can't reach Muse" as for a press,
   nothing if Muse came back only after that). During a call, asked during a
   phone's live call or 3 s after it, or in a build without live calls, it
