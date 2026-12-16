@@ -307,6 +307,7 @@ class CallRegistration:
             async for data in self._stream:
                 for message in decoder.feed(data):
                     self._on_control(message)
+                decoder.check()   # a bad frame after them still ends the stream, once they have counted
             log.info("the call's control stream ended")
         except HTTPStatusError as exc:
             log.warning("%s refused on the call's connection: HTTP %d", CONTROL_PATH, exc.status)

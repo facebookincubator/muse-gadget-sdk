@@ -628,6 +628,54 @@ def test_a_call_stops_at_once_when_another_call_hears_muse_remove_the_device(pai
         service.stop()
 
 
+def test_a_removal_followed_by_a_bad_frame_in_the_same_chunk_still_stops_the_call(paired, monkeypatch):
+    # Muse's link.unpaired and then a length over the limit, in one body chunk on the call's control stream: the
+    # removal is complete, so it counts (the call stops, and the service hears of it) before the bad frame ends the
+    # stream.
+    service = ServiceThread(paired.socket)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        await call.admit()
+        await call.vm.send_frame(ServiceFrame.body_chunk(control, BodyChunk(
+            data=encode_message({"event": "link.unpaired"}) + b"\xff\xff\xff\xff")))
+
+    try:
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert time.monotonic() - started < 10   # it stopped, rather than running to its timeouts
+        assert service._service._removed_owners   # and nothing more acts for the pairing in the service
+    finally:
+        service.stop()
+
+
+def test_a_bad_frame_after_a_command_runs_the_command_and_ends_the_control_stream_at_once(paired, monkeypatch):
+    # A command and then a length over the limit, in one chunk: the command runs, and the broken stream ends at once,
+    # so the device is handed back then (not when the call hangs up).
+    service = ServiceThread(paired.socket)
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        await call.vm.send_frame(ServiceFrame.body_chunk(control, BodyChunk(
+            data=encode_message({"method": "link.invoke", "id": "inv-1", "command": "lamp.on"}) + b"\xff\xff\xff\xff")))
+        await asyncio.to_thread(service.next_main, 5, method="link.register")   # handed back, the call still on
+        await call.hang_up(media)
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert service.commands == ["lamp.on"]
+    finally:
+        service.stop()
+
+
 def test_a_removal_the_device_cannot_record_stops_the_service_acting_for_the_pairing(paired, monkeypatch):
     # The state directory can't be changed: after a call hears Muse remove the device, the service's own session
     # for the pairing ends, nothing is routed to it, and it doesn't connect again for it.
