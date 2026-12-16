@@ -231,9 +231,14 @@ static int bench_volume(void) {
  * (CONFIG_MUSE_BRIGHTNESS_FLOOR: a screen still readable at 1%); a saved choice under 10 boots as saved there. */
 static int brightness_floor(void) {
 #if CONFIG_MUSE_BRIGHTNESS_FLOOR
-    muse_settings_set_brightness_min(1);
-    assert(muse_settings_brightness_min()==1);
-    assert(muse_settings_init()==ESP_OK);
+    muse_settings_set_brightness_min(5);   /* the device's floor, before init */
+    assert(muse_settings_brightness_min()==5);
+    bright=3;   /* saved under it: boots at the floor */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==5);
+    muse_settings_set_brightness(3);
+    assert(muse_settings_brightness()==5 && bright==5);
+    muse_settings_set_brightness_min(1);   /* a screen readable at 1% */
+    assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==5);
     muse_settings_set_brightness(3);
     assert(muse_settings_brightness()==3 && bright==3);
     muse_settings_set_brightness(0);
@@ -242,6 +247,8 @@ static int brightness_floor(void) {
     assert(muse_settings_init()==ESP_OK && muse_settings_brightness()==3);
     muse_settings_set_brightness_min(0);
     assert(muse_settings_brightness_min()==1);
+    muse_settings_set_brightness_min(200);
+    assert(muse_settings_brightness_min()==100);
 #else
     assert(muse_settings_brightness_min()==10);
     assert(muse_settings_init()==ESP_OK);

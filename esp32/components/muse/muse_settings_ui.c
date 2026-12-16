@@ -2093,7 +2093,8 @@ static void build_sleep_page(lv_obj_t *tile)
     s_sleep = page(tile, "Display", true, &list);
     s_sleep_shown = -1;
     if (!muse_board->epaper) {
-        s_bright_sl = slider(list, "Brightness", 10, 100, muse_settings_brightness(), &s_bright_val, on_bright);
+        s_bright_sl = slider(list, "Brightness", muse_settings_brightness_min(), 100, muse_settings_brightness(), &s_bright_val,
+                             on_bright);
         set_val(s_bright_val, "%d%%", muse_settings_brightness());
         text_size_row(list);
     }
