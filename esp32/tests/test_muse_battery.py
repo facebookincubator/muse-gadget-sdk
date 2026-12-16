@@ -186,6 +186,14 @@ class LowBatteryTest(HarnessCase):
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
 
+    def test_a_ui_with_the_plain_low_battery_hook_still_gets_its_warnings(self) -> None:
+        # A UI that defines only muse_ui_notify_low_battery(), as it always could, builds and gets every warning;
+        # its power-off carries no caption token.
+        binary = build_harness(Path(self.tmp.name) / "void_hook", "MUSE_TEST_VOID_LOWBAT_HOOK")
+        ev = [l for l in self.run_harness_raw("lowpct 5", *["p 0 4 3600"] * 5, binary=binary)
+              if l.startswith(("@ui.", "@poweroff"))]
+        self.assertEqual(ev[-2:], ["@ui.lowbat 4 3", "@poweroff (no caption token)"])
+
     def test_a_positional_power_reading_keeps_its_meaning(self) -> None:
         # muse_power_t's fields keep their order: a board's positional {pct, mv, charging, usb} still means USB,
         # not charging, so never a battery a voltage cutoff could act on.

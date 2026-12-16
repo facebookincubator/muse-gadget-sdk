@@ -36,6 +36,7 @@ LEFT = {
     'muse_lcd_bands_video_met': 'muse_lcd_bands.c, linked for the band driver the board uses; boards without it '
                                 'have no video timing to report',
     'muse_ui_notify_low_battery': 'muse_home.c, linked by the UI for the home; builds without a home show nothing',
+    'muse_ui_notify_low_battery_owned': 'the same (muse_home.c); without a home it falls back to the plain hook',
     'muse_ptest_board_stop': 'each power-test board file, linked for the board functions with no default',
     'muse_ptest_board_run_active': 'the same',
     'muse_ptest_board_charging_supported': 'the same',

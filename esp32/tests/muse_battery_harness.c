@@ -49,16 +49,28 @@
 #include "esp_pm.h"
 #include "esp_system.h"
 
-/* Built in, for its RTC memory (s_saved). */
+/* Built in, for its RTC memory (s_saved). The UI's low-battery hook is the harness's: the token-returning one, or
+ * with MUSE_TEST_VOID_LOWBAT_HOOK only the plain one a UI could always define (muse_battery.c's own adapter then
+ * calls it). */
 #define MUSE_BATTERY_HOST_HOOKS 1
+#ifndef MUSE_TEST_VOID_LOWBAT_HOOK
+#define MUSE_BATTERY_HOST_OWNED_HOOK 1
+#endif
 #include "muse_battery.c"
 
 /* Low battery: what the UI and the input task are told. */
-uint32_t muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
+#ifdef MUSE_TEST_VOID_LOWBAT_HOOK
+void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
+{
+    printf("@ui.lowbat %d %d\n", pct, (int)level);
+}
+#else
+uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level)
 {
     printf("@ui.lowbat %d %d\n", pct, (int)level);
     return level == MUSE_BATTERY_LEVEL_CRITICAL ? 7 : 0;   /* the warning's caption token */
 }
+#endif
 
 static bool s_nap;   /* "nap 1": as if on battery (a bench nap) */
 void muse_input_request_low_battery_off(uint32_t caption)

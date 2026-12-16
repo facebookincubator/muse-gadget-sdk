@@ -64,7 +64,7 @@ int64_t muse_battery_reading_us(void);
  * discharge), and at the board's shutdown cutoff (muse_board_t
  * .battery_shutdown_mv, or .battery_shutdown_below_pct by the gauge;
  * MUSE_BATTERY_SHUTDOWN_READINGS readings in a row) a
- * clean power-off: muse_ui_notify_low_battery(CRITICAL), a marker in NVS
+ * clean power-off: muse_ui_notify_low_battery_owned(CRITICAL), a marker in NVS
  * that the next boot logs ("boot: after a low-battery shutdown"), then the
  * board's power-off through muse_input_request_low_battery_off() (settings
  * are already saved as they change).
@@ -89,10 +89,14 @@ void muse_battery_call_off(const char *why);
 muse_battery_level_t muse_battery_low_level(void);   /* the level now, for the battery icon */
 /* The UI's hook (weak no-op here; the UI defines it): called from the input
  * task when the level changes, WARN10 once per discharge, CRITICAL just
- * before the power-off. pct is the battery percentage. Don't block. Returns
- * the token of the caption it set for CRITICAL (muse_state_set_caption_owned),
- * which the power-off takes back if it's called off; 0: none. */
-uint32_t muse_ui_notify_low_battery(int pct, muse_battery_level_t level);
+ * before the power-off. pct is the battery percentage. Don't block. */
+void muse_ui_notify_low_battery(int pct, muse_battery_level_t level);
+/* The same, for a UI whose CRITICAL caption a called-off power-off takes
+ * back: returns that caption's token (muse_state_set_caption_owned); 0: none.
+ * This is what the battery policy calls; its weak default calls
+ * muse_ui_notify_low_battery() and returns 0, so a UI with only that hook
+ * works as before. */
+uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level);
 
 /* From the input task: every battery reading, with muse_state_on_battery(),
  * which ">nap" sets on USB so the bench can measure; and the screen and CPU

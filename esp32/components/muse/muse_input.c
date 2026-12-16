@@ -359,7 +359,7 @@ void muse_input_clear_call_pending(uint32_t mark)
 static bool s_cpu_low;      /* display stopped and the CPU allowed to sleep */
 static volatile bool s_power_off_requested;
 static volatile bool s_low_battery_off_requested;   /* muse_board_t.power_off_low_battery's turn */
-static uint32_t s_low_caption;   /* the shutdown warning's caption token (muse_ui_notify_low_battery) */
+static uint32_t s_low_caption;   /* the shutdown warning's caption token (muse_ui_notify_low_battery_owned) */
 static volatile bool s_restart_requested;
 static volatile bool s_power_off_armed;   /* the console's power.off=N: at s_power_off_at */
 static volatile TickType_t s_power_off_at;

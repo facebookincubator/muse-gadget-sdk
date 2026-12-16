@@ -462,10 +462,18 @@ static muse_battery_thresholds_t s_low_thresholds;
 void muse_input_request_low_battery_off(uint32_t caption);
 
 #ifndef MUSE_BATTERY_HOST_HOOKS   /* the host harness defines its own */
-__attribute__((weak)) uint32_t muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
+__attribute__((weak)) void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
 {
     (void)pct;
     (void)level;
+}
+#endif
+
+#ifndef MUSE_BATTERY_HOST_OWNED_HOOK
+/* A UI that defines only the plain hook: it gets every warning, and no caption token. */
+__attribute__((weak)) uint32_t muse_ui_notify_low_battery_owned(int pct, muse_battery_level_t level)
+{
+    muse_ui_notify_low_battery(pct, level);
     return 0;
 }
 #endif
@@ -562,7 +570,7 @@ static void check_low(const muse_power_t *p)
         }
         s_low.toasted = true;
     }
-    uint32_t caption = muse_ui_notify_low_battery(p->battery_pct, now);
+    uint32_t caption = muse_ui_notify_low_battery_owned(p->battery_pct, now);
     if (now == MUSE_BATTERY_LEVEL_CRITICAL) {
         char mv[24] = "voltage unavailable";   /* not measured: a gauge-only cutoff needs none */
         if (p->battery_mv > 0) {

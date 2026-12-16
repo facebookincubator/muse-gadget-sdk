@@ -183,7 +183,7 @@ void muse_input_request_power_off(void);
 /* The same for a confirmed low battery (muse_battery.c): through the board's
  * power_off_low_battery where it has one, which goes on only while the
  * battery is still low (muse_battery_recheck). caption: the token of the
- * shutdown warning (muse_ui_notify_low_battery), cleared if it's called off
+ * shutdown warning (muse_ui_notify_low_battery_owned), cleared if it's called off
  * while still on show; 0: none. */
 void muse_input_request_low_battery_off(uint32_t caption);
 
