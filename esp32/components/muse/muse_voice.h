@@ -109,6 +109,8 @@ bool muse_voice_clip_muted(void);
 /* The speaker setting or face-down quiet changed (their listeners call it): muted now, a clip waiting to play or
  * to go on after a reply is stopped for good, as one playing is. Any task. */
 void muse_voice_clip_mute_changed(void);
+/* A phone's Live call starting (muse_call.c): a sound asked for before it is stale, and goes for good. Any task. */
+void muse_voice_clip_call_started(void);
 /* A clip queued or playing: another would need PSRAM beside it. Any task. */
 bool muse_voice_clip_pending(void);
 /* Whether a clip's token (its session, say) is still current: checked before each chunk, so it must not block. */
@@ -123,10 +125,11 @@ typedef enum {
 } muse_voice_clip_t;
 /* Queues a decoded 16 kHz mono clip for owner while fence(token) holds, taking it on QUEUED. The voice task
  * plays it at the current volume once it and a client's reply are idle and no reply from Muse waits, however
- * long a reply holds the speaker. A client's reply or one from Muse stops it, and it goes on from there after
- * that reply; a talk press, a call starting, a client's capture, a mute, an owner change, a failed fence, a
- * shutdown or a failed write stops it for good. One queued once a call is under way waits the call out. Playing,
- * it wakes a dark screen and says so in the caption, holding the screen lit until it ends. */
+ * long a reply holds the speaker. A client's reply, one from Muse or a call asked for stops it, and it goes on
+ * from there after; a talk press, a call starting (a hands-free one or a phone's), a client's capture, a mute, an
+ * owner change, a failed fence, a shutdown or a failed write stops it for good. One queued once a call is under
+ * way waits the call out. Playing, it wakes a dark screen and holds it lit until it ends, with the home's sound
+ * icon up (muse_voice_sound_playing). */
 muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, muse_voice_clip_fence_t fence,
                                           uint32_t token);
 #endif

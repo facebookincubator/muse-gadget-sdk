@@ -400,7 +400,7 @@ static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
 static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, the one playing's too */
 #define CLIP_FOR_CLIENT_REPLY "client reply"
-/* With the seconds left: each change is a fresh caption, which a home that shows one only briefly keeps up. */
+#define CLIP_FOR_CALL "a call asked for"   /* waits: one that starts drops it (run_call, muse_voice_clip_call_started) */
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
 /* A talk press, a mute or a call starting stops a sound for good: one waiting to go on after a reply too, not
@@ -2937,6 +2937,18 @@ static void note_toggled(bool on)
 
 #if CONFIG_MUSE_SOUND_PLAY
 /* Why a playing clip stops before its end, or NULL. A talk press is left queued for the loop. */
+/* A call asked for, connecting or on (a hands-free one, or a phone's Live call): a sound waits for it, and goes for
+ * good only once one starts (run_call(), muse_voice_clip_call_started()). */
+static bool clip_call_waits(void)
+{
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (call_waiting()) {
+        return true;
+    }
+#endif
+    return call_pending() || call_on();
+}
+
 static const char *clip_stop(unsigned owner, muse_voice_clip_fence_t fence, uint32_t token)
 {
     if (atomic_load(&s_shutdown)) {
@@ -2951,7 +2963,15 @@ static const char *clip_stop(unsigned owner, muse_voice_clip_fence_t fence, uint
     if (muse_voice_clip_muted()) {
         return "muted";
     }
+    if (clip_call_waits()) {
+        return CLIP_FOR_CALL;
+    }
     if (press_waiting()) {
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (s_call_kept) {
+            return CLIP_FOR_CALL;   /* a call asked for behind other input: it decides first */
+        }
+#endif
         return "talk press";
     }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -3016,7 +3036,8 @@ static void play_clip(void)
     muse_wakeword_set_playback(false);
     /* A reply goes first, and the sound goes on from here once it has played, unless it was stopped for good
      * meanwhile. */
-    bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY));
+    bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY) ||
+                                         !strcmp(stop, CLIP_FOR_CALL));
     taskENTER_CRITICAL(&s_clip_mux);
     if (resume && !s_clip && s_clip_drops == drops && atomic_load(&s_notes_owner) == owner) {
         s_clip = pcm;
@@ -3152,7 +3173,7 @@ static void voice_task(void *arg)
 #if CONFIG_MUSE_SOUND_PLAY
             /* After the bench sounds, which play under the claim taken above: the clip's check releases it. A
              * reply goes first (Muse's below); the clip waits for a pass with none. */
-            if (clip_queued() && !muse_hatch_reply_waiting() && claim_for_clip()) {
+            if (clip_queued() && !muse_hatch_reply_waiting() && !clip_call_waits() && claim_for_clip()) {
                 play_clip();
                 claim_audio(false);   /* a client's reply held for it plays now, not after the next read */
                 pre_reset();
@@ -3607,6 +3628,11 @@ unsigned muse_voice_owner(void)
 bool muse_voice_clip_muted(void)
 {
     return muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()) || muse_motion_quiet();
+}
+
+void muse_voice_clip_call_started(void)
+{
+    clip_drop_for_call();
 }
 
 void muse_voice_clip_mute_changed(void)

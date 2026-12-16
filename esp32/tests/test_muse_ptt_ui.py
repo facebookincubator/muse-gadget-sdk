@@ -256,6 +256,20 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, board=1, realtime=1, ble=1)
 
+    def test_a_call_asked_for_that_cant_start_leaves_a_waiting_clip(self):
+        # On an idle speaker: the call decides first, and the sound plays whole after it (268).
+        self.run_case('voice', 268, board=1, realtime=1, ble=1)
+
+    def test_a_phone_live_call_starting_drops_the_sound(self):
+        # The hook stops a playing clip for good and drops a waiting one (269); muse_call.c calls it as a call
+        # really starts (connecting or live), not when one is only asked for.
+        self.run_case('voice', 269, board=1, realtime=0)
+        call = (MUSE / 'muse_call.c').read_text()
+        start = call.index('static void set_phase(')
+        body = call[start:call.index('\n}\n', start)]
+        starts = body.index('if (starts) {')
+        self.assertIn('muse_voice_clip_call_started();', body[starts:body.index('}', starts)])
+
     def test_a_capture_and_a_late_reply_in_one_chunk_take_the_capture_first(self):
         self.run_case('voice', 263, board=1, realtime=0, ble=1)
 

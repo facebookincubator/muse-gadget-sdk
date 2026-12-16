@@ -19,6 +19,10 @@
  */
 #include "muse_call.h"
 #include "muse_call_at.h"
+#include "sdkconfig.h"
+#if CONFIG_MUSE_SOUND_PLAY
+#include "muse_voice.h"
+#endif
 #include "muse_subs.h"
 
 #include <stdatomic.h>
@@ -171,6 +175,9 @@ static void set_phase(muse_call_phase_t phase)
             }
         }
         if (starts) {
+#if CONFIG_MUSE_SOUND_PLAY
+            muse_voice_clip_call_started();   /* a sound asked for before the call is stale by its end */
+#endif
             s_close_gen = 0;         /* a new call: an older call's pending close is void */
             s_check_volume = true;   /* NVS writes: not here on the BLE worker */
             s_hinted = false;

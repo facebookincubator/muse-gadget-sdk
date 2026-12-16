@@ -956,6 +956,8 @@ static void clip_shown_check(void) {
 }
 /* 241: the clip's writes counted apart from the rest (the tap's own sounds); Muse's reply at its third. */
 static int clip_writes;
+/* 269: a phone's Live call starts as the clip plays its third chunk. */
+static void phone_call_starts_at_third_write(void) { if(writes==3) muse_voice_clip_call_started(); }
 static void count_clip_writes(void) {
     if(!s_clip_playing) return;
     if(++clip_writes==3) reply_waiting=true;
@@ -1175,7 +1177,7 @@ int main(int argc,char **argv) {
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
     if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257 || scenario==259 || scenario==263 ||
-       (scenario>=264 && scenario<=267)) {
+       (scenario>=264 && scenario<=269)) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1418,9 +1420,33 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
-        } else if(scenario>=264 && scenario<=267) {
+        } else if(scenario==269) {
+            /* A phone's Live call starting (muse_call.c's hook) while a clip plays stops it for good at the next
+             * chunk, and drops one waiting too. */
+            on_write=phone_call_starts_at_third_write;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            play_clip();
+            on_write=NULL;
+            assert(writes==3 && write_drops==1 && !write_ends && !clip_queued() && !muse_voice_clip_pending());
+            assert(muse_voice_request_clip(clip_pcm(n),n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            muse_voice_clip_call_started();
+            assert(!clip_queued() && !muse_voice_clip_pending());
+        } else if(scenario>=264 && scenario<=268) {
 #if CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_MUSE_REALTIME_VOICE
-            if(scenario==267) {
+            if(scenario==268) {
+                /* A clip waiting on an idle speaker with a hands-free call asked for that can't start (Muse out of
+                 * reach): the call decides first, and the sound then plays whole, never taken for a talk press. */
+                on_write=count_call_clip_writes;
+                assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+                muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+                xQueueSend(&queue,&e,0);
+                ready=false;
+                terminate_task=true; terminate_after=frame+60;
+                if(!setjmp(finish)) voice_task(NULL);
+                terminate_task=false; on_write=NULL;
+                assert(!starts && !s_call_kept && clip_writes==11 && write_ends==1);
+                assert(!clip_queued() && !muse_voice_clip_pending());
+            } else if(scenario==267) {
                 /* A sound queued once the call is under way wasn't waiting when it started: it still waits the
                  * call out, and plays whole after it. */
                 during_call_pcm=pcm; during_call_n=n; during_call_owner=owner;
@@ -1463,7 +1489,9 @@ int main(int argc,char **argv) {
                 terminate_task=true; terminate_after=frame+60;
                 if(!setjmp(finish)) voice_task(NULL);
                 terminate_task=false; on_read=NULL; on_write=NULL;
-                assert(idle_refusals>0 && !s_call_kept);   /* the clip really was behind the reply */
+                /* The clip really was behind the reply (266: refused while it played, once the call that couldn't
+                 * start was decided; 264: the call goes first, before the clip ever asks for the speaker). */
+                assert((idle_refusals>0 || scenario==264) && !s_call_kept);
                 if(scenario==264) {
                     assert(starts==1 && !ptt_starts && ended_event && claimed_at_start==1 && !clip_queued_at_start);
                     assert(claim_aborts==1 && !clip_writes && !write_ends);
