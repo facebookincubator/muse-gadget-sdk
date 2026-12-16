@@ -664,6 +664,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   either. This doesn't change the call's idle tracking. No `Working(False)`
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
+- `InputSuppressed()` reports `hatch.voice.input_suppressed` only when
+  the reply gate clears the current caller item. Ignore stale, duplicate
+  and invalid IDs. The event has no payload.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
   or playing, was discarded: a barge-in, the caller talking over the reply, a
   continuation replacing it, or the call ending. `response_ids` names the

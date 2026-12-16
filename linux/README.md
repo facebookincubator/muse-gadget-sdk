@@ -213,6 +213,11 @@ not that cancellation, preempts the server's speech model. A delayed background
 reply without lineage after a confirmed turn cannot be distinguished from that
 turn's continuation.
 
+With `VoiceCall(..., on_event=callback)`, the callback receives
+`InputSuppressed()` once when the server explicitly suppresses the current
+caller input. This can happen for background speech. The event carries no
+audio, transcript or identifier. Silence and timeouts alone never trigger it.
+
 The client validates HTTP success and call readiness before uploading audio.
 It handles both continuous audio and legacy audio-delta records, ignores unknown
 events, and never treats a cancelled response or a settled turn as call EOF.
