@@ -384,9 +384,9 @@ class VoiceCallSession(unittest.TestCase):
         ])
         return out / name
 
-    def run_case(self, name, binary=None):
+    def run_case(self, name, binary=None, env=None):
         result = subprocess.run([str(binary or self.binary), str(self.CASES.index(name))], capture_output=True,
-                                text=True, env=ENV)
+                                text=True, env={**ENV, **(env or {})})
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         return [json.loads(line) for line in result.stdout.splitlines()]
 
