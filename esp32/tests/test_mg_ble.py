@@ -860,6 +860,16 @@ int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_stor
     return 0;
 }
 
+/* A delete whose NVS erase failed after the store took the record out of RAM: gone from RAM, still in NVS. */
+static void bond_forget_in_ram(char peer)
+{
+    int i = bond_find(peer);
+    if (i >= 0) {
+        memmove(&bonds[i], &bonds[i + 1], sizeof(bonds[0]) * (size_t)(nbonds - i - 1));
+        nbonds--;
+    }
+}
+
 int ble_store_util_delete_peer(const ble_addr_t *a)
 {
     if (delete_fails) {
@@ -993,6 +1003,9 @@ int main(int argc, char **argv)
         int again = pair(true, 24);
         printf("a failed delete, then B pairs again after the proof: %s, then %s; %s\n", RESULT[r], RESULT[again],
                keys());
+        bond_forget_in_ram('B');   /* B gone from RAM, not from NVS: its next pairing isn't a repeat pairing */
+        r = pair(true, 25);
+        printf("then B pairs as a new phone: %s; %s; nvs %s\n", RESULT[r], keys(), nvs_keys());
         return 0;
     }
     bonds[0].peer = 'Z';   /* a bond from before the restart, and a link whose pairing runs before its CONNECT */
@@ -1122,7 +1135,8 @@ room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
         self.assertEqual(r.stdout, self.EXPECTED)
         self.assertEqual(failed_delete.stdout,
                          "host bonding=1 policy=1\n"
-                         "a failed delete, then B pairs again after the proof: ignored, then ignored; A1 B2\n")
+                         "a failed delete, then B pairs again after the proof: ignored, then ignored; A1 B2\n"
+                         "then B pairs as a new phone: paired; A1; nvs A1 B2\n")
         # NimBLE's own repeat-pairing deletion (it deletes the bond without asking the session) doesn't build.
         with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
             Path(d, "d.c").write_text(src)

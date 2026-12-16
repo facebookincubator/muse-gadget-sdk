@@ -3864,7 +3864,7 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
  * counter on is refused: NVS would never take it either (the signed write fails; these builds ask for no signing
  * keys, though NimBLE keeps any a peer sends). A write that reaches RAM but not NVS (NVS full) leaves them disagreeing
  * until the next restart reloads RAM from NVS, as does a delete that fails; until then no bond is deleted
- * (session_repeat_pairing), since a delete by count would erase the wrong record. */
+ * (session_repeat_pairing) or written, since a delete or a write by count would land on the wrong record. */
 static ble_store_write_fn *s_store_write;
 static bool s_store_unsynced;   /* a record in RAM that NVS didn't take (host task only) */
 
@@ -3879,6 +3879,9 @@ static bool same_keys(const struct ble_store_value_sec *a, const struct ble_stor
 static int session_store_write(int obj_type, const union ble_store_value *val)
 {
     if (obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC || obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        if (s_store_unsynced) {
+            return BLE_HS_EINVAL;   /* RAM and NVS disagree until the next restart: the phone pairs without a bond */
+        }
         /* The store's own read: ble_store_write already holds the host lock ble_store_read takes. */
         union ble_store_key key = { .sec = { .peer_addr = val->sec.peer_addr } };
         union ble_store_value cur;
