@@ -3851,20 +3851,22 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
 }
 
 /* Bond writes (ble_hs_cfg.store_write_cb, over the store's own): keys a pairing distributes under the all-zero public
- * address, which the store reads as "any bond", or under the identity of a bond already here are refused, and that
- * phone pairs without a bond. Either would replace another phone's keys in RAM only (ble_store_nvs.c persists by
- * count), and a later delete would then erase the wrong phone's NVS record. A bond is replaced only once
- * session_repeat_pairing deleted it. */
+ * address, which the store reads as "any bond", or under the identity of a bond already here with other keys are
+ * refused, and that phone pairs without a bond. Either would replace another phone's keys in RAM only
+ * (ble_store_nvs.c persists by count), and a later delete would then erase the wrong phone's NVS record. A bond is
+ * replaced only once session_repeat_pairing deleted it; a rewrite with the same keys (a signed write's counter) goes
+ * on. */
 static ble_store_write_fn *s_store_write;
 
 static int session_store_write(int obj_type, const union ble_store_value *val)
 {
     if (obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC || obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
-        struct ble_store_key_sec key = { .peer_addr = val->sec.peer_addr };
-        struct ble_store_value_sec cur;
-        int found = obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC ? ble_store_read_our_sec(&key, &cur)
-                                                           : ble_store_read_peer_sec(&key, &cur);
-        if (ble_addr_cmp(&key.peer_addr, BLE_ADDR_ANY) == 0 || found == 0) {
+        /* The store's own read: ble_store_write already holds the host lock ble_store_read takes. */
+        union ble_store_key key = { .sec = { .peer_addr = val->sec.peer_addr } };
+        union ble_store_value cur;
+        bool other_keys = ble_hs_cfg.store_read_cb && ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0 &&
+                          memcmp(cur.sec.ltk, val->sec.ltk, sizeof(cur.sec.ltk)) != 0;
+        if (ble_addr_cmp(&key.sec.peer_addr, BLE_ADDR_ANY) == 0 || other_keys) {
             return BLE_HS_EINVAL;
         }
     }
