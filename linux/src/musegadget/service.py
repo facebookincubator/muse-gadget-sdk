@@ -682,13 +682,16 @@ class Service:
         ``{"type": "holding"}`` (its link.register went), ``{"type": "released"}`` (it doesn't hold the device after
         all), ``{"type": "unpaired"}`` (Muse removed the device on its stream), ``{"type": "invoke", "message"}`` (a
         link.invoke Muse sent on the call's connection), ``{"type": "sending", "id"}`` and
-        ``{"type": "answered", "id", "sent"}``, and ``{"type": "hand_back", "ask"}``.
+        ``{"type": "answered", "id", "sent"}``, ``{"type": "hand_back", "ask"}``, and ``{"type": "reclaim", "ask"}``
+        (Muse may have given the call's connection the device after it was handed back), answered with
+        ``{"type": "reclaimed", "ask", "ok"}``.
 
         The commands run as this session's do, while the pairing is the one it runs with. A result goes on the call's
         stream only once handed over (``sending`` → ``send``); one the call says it didn't send, or that was never
         handed over before the channel closed, goes on this session; one handed over goes nowhere else. Only the call
         that registered last hands the device back, on request or by closing the channel without having handed it
-        back (its process was killed): this session registers again then.
+        back (its process was killed): this session registers again then. A reclaim registers again too, unless a
+        call registered after this one.
         """
         def record(value):
             writer.write(json.dumps(value).encode() + b"\n")
@@ -720,6 +723,7 @@ class Service:
         commands: set[asyncio.Task] = set()
         hand_backs: set[asyncio.Task] = set()
         closed = False
+        held_at: list[int] = []   # the _holding count this call's link.register made, once it said so
 
         async def run(message: dict) -> None:
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
@@ -749,6 +753,22 @@ class Service:
                 release()
             if not closed:
                 record({"type": "handed_back", "ask": ask, "ok": ok})
+
+        async def reclaim(ask: object) -> None:
+            # Muse may have given the device to the call's connection after it was handed back (its link.register
+            # answered late, or never): register again, unless a call registered after this one (it holds it).
+            ok = True
+            if held_at and not self._removed(owner) and self._holding == held_at[-1]:
+                ok = False
+                for _ in range(HAND_BACK_TRIES):
+                    if await self._register_again(unless_newer=held_at[-1]):
+                        ok = True
+                        break
+                    if self._holding != held_at[-1]:
+                        ok = True
+                        break
+            if not closed:
+                record({"type": "reclaimed", "ask": ask, "ok": ok})
 
         record({"type": "register", "params": session.device.register_params()})
         log.info("a voice call takes this device's commands on its own connection")
@@ -780,6 +800,7 @@ class Service:
                     release()
                     self._call_holders.append(call)
                     self._holding += 1
+                    held_at.append(self._holding)
                 elif kind == "released":
                     # Muse refused it, so the device stays where it was; if an older call ceded to this one meanwhile
                     # and has gone, nothing holds it now.
@@ -798,6 +819,10 @@ class Service:
                     release()
                 elif kind == "hand_back":
                     task = asyncio.ensure_future(hand_back(message.get("ask")))
+                    hand_backs.add(task)
+                    task.add_done_callback(hand_backs.discard)
+                elif kind == "reclaim":
+                    task = asyncio.ensure_future(reclaim(message.get("ask")))
                     hand_backs.add(task)
                     task.add_done_callback(hand_backs.discard)
         except Exception as exc:

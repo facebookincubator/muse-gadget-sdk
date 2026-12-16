@@ -303,6 +303,56 @@ def test_a_call_goes_ahead_when_its_registration_is_refused_or_unanswered(paired
         service.stop()
 
 
+def test_a_late_acceptance_after_the_hand_back_has_the_service_register_again(paired, monkeypatch):
+    # Muse answers the call's link.register only once the call has handed the device back (in its linger): the
+    # call's connection holds it again, so once the call's stream has closed the service registers once more.
+    service = ServiceThread(paired.socket)
+    accepted = []
+
+    async def script(call):
+        control, register = await call.take_control()
+        media = await call.admit()   # placed unanswered
+        await call.hang_up(media)
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, lambda: service.next_main(method="link.register"))   # the hand-back
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        accepted.append(time.monotonic())
+        assert (await call.frame(control)).kind == "reset"
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        again, _ = service.next_main(3, method="link.register")
+        assert again > accepted[0]
+    finally:
+        service.stop()
+
+
+def test_a_reclaim_takes_the_device_back_but_never_from_a_newer_call(paired, monkeypatch):
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    try:
+        call = Channel(paired.socket)
+        call.send({"type": "holding"})
+        call.send({"type": "hand_back", "ask": 1})
+        assert call.read() == {"type": "handed_back", "ask": 1, "ok": True}
+        service.next_main(3, method="link.register")
+        call.send({"type": "reclaim", "ask": 2})   # Muse gave this call's connection the device after all
+        assert call.read() == {"type": "reclaimed", "ask": 2, "ok": True}
+        service.next_main(3, method="link.register")
+        newer = Channel(paired.socket)
+        newer.send({"type": "holding"})
+        newer.sync()
+        call.send({"type": "reclaim", "ask": 3})   # a newer call registered since: it holds the device
+        assert call.read() == {"type": "reclaimed", "ask": 3, "ok": True}
+        with pytest.raises(queue.Empty):
+            service.next_main(1, method="link.register")
+        call.close()
+        newer.close()
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []
