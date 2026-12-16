@@ -3850,6 +3850,27 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
     }
 }
 
+/* Bond writes (ble_hs_cfg.store_write_cb, over the store's own): keys a pairing distributes under the all-zero public
+ * address, which the store reads as "any bond", or under the identity of a bond already here are refused, and that
+ * phone pairs without a bond. Either would replace another phone's keys in RAM only (ble_store_nvs.c persists by
+ * count), and a later delete would then erase the wrong phone's NVS record. A bond is replaced only once
+ * session_repeat_pairing deleted it. */
+static ble_store_write_fn *s_store_write;
+
+static int session_store_write(int obj_type, const union ble_store_value *val)
+{
+    if (obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC || obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        struct ble_store_key_sec key = { .peer_addr = val->sec.peer_addr };
+        struct ble_store_value_sec cur;
+        int found = obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC ? ble_store_read_our_sec(&key, &cur)
+                                                           : ble_store_read_peer_sec(&key, &cur);
+        if (ble_addr_cmp(&key.peer_addr, BLE_ADDR_ANY) == 0 || found == 0) {
+            return BLE_HS_EINVAL;
+        }
+    }
+    return s_store_write(obj_type, val);
+}
+
 /* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE
  * retries the pairing only when the new pairing bonds and this connection may change the gadget (mg_proto_owner_ok:
  * once set up, its token proof matched, as for a power off or an update). Otherwise the bond stays and NimBLE
@@ -3891,6 +3912,10 @@ void mg_ble_configure_host(void)
     ble_hs_cfg.store_status_cb = session_store_status;   /* never evicts a bond */
     if (!ble_hs_cfg.store_read_cb) {
         ble_store_config_init();
+    }
+    if (ble_hs_cfg.store_write_cb && ble_hs_cfg.store_write_cb != session_store_write) {
+        s_store_write = ble_hs_cfg.store_write_cb;
+        ble_hs_cfg.store_write_cb = session_store_write;   /* no bond replaced but by a repeat pairing */
     }
 #endif
 }

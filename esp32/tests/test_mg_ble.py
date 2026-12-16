@@ -546,6 +546,7 @@ class BondingInBleOnlyBuilds(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #define BLE_HS_EALREADY 2
+#define BLE_HS_EINVAL 3
 #define BLE_HS_ENOENT 5
 #define BLE_HS_ENOTCONN 7
 #define BLE_HS_ENOTSUP 8
@@ -577,7 +578,8 @@ static inline int ble_addr_cmp(const ble_addr_t *a, const ble_addr_t *b)
     int type_diff = a->type - b->type;
     return type_diff != 0 ? type_diff : memcmp(a->val, b->val, sizeof(a->val));
 }
-union ble_store_value;
+struct ble_store_value_sec { ble_addr_t peer_addr; int key; };
+union ble_store_value { struct ble_store_value_sec sec; };
 struct ble_store_status_event {
     int event_code;
     union {
@@ -587,9 +589,11 @@ struct ble_store_status_event {
 };
 typedef int ble_store_status_fn(struct ble_store_status_event *event, void *arg);
 typedef int ble_store_read_fn(int obj_type, const void *key, void *dst);
+typedef int ble_store_write_fn(int obj_type, const union ble_store_value *val);
 static struct {
     uint8_t sm_io_cap, sm_bonding, sm_mitm, sm_sc, sm_our_key_dist, sm_their_key_dist;
     ble_store_read_fn *store_read_cb;
+    ble_store_write_fn *store_write_cb;
     ble_store_status_fn *store_status_cb;
     void *store_status_arg;
 } ble_hs_cfg;
@@ -608,7 +612,6 @@ struct ble_gap_event {
     };
 };
 struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
-struct ble_store_value_sec { ble_addr_t peer_addr; int key; };
 
 /* The gadget's side: one connection (CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1), its phone, and whether it may change the
  * gadget (mg_proto_owner_ok). */
@@ -711,11 +714,28 @@ static int store_write_cb(int type, char peer, int v)
     return 0;
 }
 
-/* ble_store_write: an overflow goes to the status callback (none: BLE_HS_ENOTSUP), and 0 means try again. */
+static ble_addr_t peer_addr(char peer)
+{
+    ble_addr_t a = { 0, { 0 } };
+    a.val[0] = peer == '*' ? 0 : (uint8_t)peer;
+    return a;
+}
+
+static char addr_peer(const ble_addr_t *a);
+
+/* ble_store_config_write, as ble_store_config_init installs it. */
+static int config_write(int type, const union ble_store_value *val)
+{
+    return store_write_cb(type, addr_peer(&val->sec.peer_addr), val->sec.key);
+}
+
+/* ble_store_write: through ble_hs_cfg.store_write_cb; an overflow goes to the status callback (none:
+ * BLE_HS_ENOTSUP), and 0 means try again. */
 static int store_write(int type, char peer, int v)
 {
     for (int tries = 0; tries < 64; tries++) {
-        int rc = store_write_cb(type, peer, v);
+        union ble_store_value val = { .sec = { peer_addr(peer), v } };
+        int rc = type == BLE_STORE_OBJ_TYPE_CCCD ? store_write_cb(type, peer, v) : ble_hs_cfg.store_write_cb(type, &val);
         if (rc != BLE_HS_ESTORE_CAP) {
             return rc;
         }
@@ -775,6 +795,12 @@ static char addr_peer(const ble_addr_t *a)
     return ble_addr_cmp(a, BLE_ADDR_ANY) == 0 ? '*' : (char)a->val[0];
 }
 
+int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v);
+int ble_store_read_our_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v)
+{
+    return ble_store_read_peer_sec(key, v);   /* both sides' keys are one bond here */
+}
+
 int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v)
 {
     int i = bond_find(addr_peer(&key->peer_addr));
@@ -794,7 +820,7 @@ int ble_store_util_delete_peer(const ble_addr_t *a)
 
 static int store_read(int t, const void *k, void *d) { (void)t; (void)k; (void)d; return 0; }
 @TOP@
-void ble_store_config_init(void) { ble_hs_cfg.store_read_cb = store_read; }
+void ble_store_config_init(void) { ble_hs_cfg.store_read_cb = store_read; ble_hs_cfg.store_write_cb = config_write; }
 @POLICY@
 @CONFIGURE@
 static int gap(struct ble_gap_event *ev)
@@ -811,7 +837,11 @@ static int gap(struct ble_gap_event *ev)
 enum { PAIRED, REFUSED, IGNORED };
 static const char *const RESULT[] = { "paired", "refused", "ignored" };
 
-static int pair(bool wants_bond, int key)
+static int pair_as(bool wants_bond, int key, char identity);
+static int pair(bool wants_bond, int key) { return pair_as(wants_bond, key, phone); }
+
+/* identity: the identity address the phone distributes with its keys (ble_sm_persist_keys stores them under it). */
+static int pair_as(bool wants_bond, int key, char identity)
 {
     if (nbonds >= MAX_BONDS) {
         struct ble_store_status_event e = { .event_code = BLE_STORE_EVENT_FULL };
@@ -833,8 +863,8 @@ static int pair(bool wants_bond, int key)
         }
     }
     if (bonding) {
-        (void)store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, phone, key);
-        (void)store_write(BLE_STORE_OBJ_TYPE_PEER_SEC, phone, key);
+        (void)store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, identity, key);
+        (void)store_write(BLE_STORE_OBJ_TYPE_PEER_SEC, identity, key);
     }
     return PAIRED;
 }
@@ -901,6 +931,12 @@ int main(void)
     bond_delete('C');
     r = pair(true, 13);
     printf("all-zero address, repeat pairing: %s; %s\n", RESULT[r], keys());
+    connect('E', false);   /* a new phone (Just Works bonds anyone) whose keys come under the all-zero identity */
+    r = pair_as(true, 14, '*');
+    printf("all-zero identity: %s; %s\n", RESULT[r], keys());
+    connect('F', false);   /* and one whose keys come under another bond's identity */
+    r = pair_as(true, 15, 'A');
+    printf("another bond's identity: %s; %s\n", RESULT[r], keys());
     nbonds = ncccds = 0;
     connect('A', true);
     pair(true, 1);
@@ -922,6 +958,8 @@ repeat pairing, before the token proof: ignored; A1 B2 C3
 repeat pairing, proven: paired; A1 C3 B12; cccds 5
 all-zero address, table full: refused; A1 C3 B12
 all-zero address, repeat pairing: ignored; A1 B12
+all-zero identity: paired; A1 B12
+another bond's identity: paired; A1 B12
 nvs full: paired; A1 B2 C3*; spins 0
 """
 
@@ -953,7 +991,8 @@ nvs full: paired; A1 B2 C3*; spins 0
         # refused at its Pairing Request, the ninth CCCD gets Insufficient Resources (0x11), a repeat pairing that
         # doesn't bond or comes before the token proof is ignored; once proven, B's old bond and its subscriptions go
         # and its new keys are the newest bond; a phone on the all-zero address (the store's wildcard) is neither
-        # taken for a bonded phone nor allowed to delete one; a full NVS gives up at once.
+        # taken for a bonded phone nor allowed to delete one, and keys a new phone distributes under that address or
+        # another bond's identity replace no bond (the phone pairs without one); a full NVS gives up at once.
         self.assertEqual(r.stdout, self.EXPECTED)
 
 
