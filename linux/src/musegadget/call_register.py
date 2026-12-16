@@ -48,8 +48,9 @@ while the service is connected for this pairing, a call (:func:`register`):
   and the pairing is forgotten once the service has heard. It tells the service on the channel and over a
   connection of its own (``{"op": "revoke"}``), so not through the channel alone: the service runs and answers
   nothing more for that pairing, ends its own session for it and tells every other call for it
-  (``{"type": "revoked"}``), which stops as this one does, all even while the pairing can't be removed from disk. A
-  call that can't reach the service stops anyway.
+  (``{"type": "revoked"}``), even one it lends no commands to (whose channel stays open for this), which stops as
+  this one does, all even while the pairing can't be removed from disk. A call that can't reach the service stops
+  anyway.
 
 Without a service connected for this pairing nothing could run the commands, so the call registers nothing, as
 before, and there is nothing to hand back when it ends.
@@ -205,7 +206,10 @@ class CallRegistration:
             error = reply.get("error") if isinstance(reply, dict) else None
             log.info("the device's service can't take the call's commands (%s); the call registers no device",
                      printable(error) if isinstance(error, str) else "no answer")
-            self._close_channel()
+            if isinstance(error, str):
+                self._spawn(self._read_channel())   # the channel stays only to hear of a removal
+            else:
+                self._close_channel()
             return
         self._spawn(self._read_channel())
         if self._placed:

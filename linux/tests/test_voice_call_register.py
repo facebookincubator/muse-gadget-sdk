@@ -757,6 +757,43 @@ def test_the_service_hears_of_a_removal_before_the_call_forgets_the_pairing(pair
         service.stop()
 
 
+def test_a_call_the_service_lends_no_commands_still_hears_of_a_removal(paired, monkeypatch):
+    # A call on the device's other VM gets no commands from the service, but stops at once when another call hears
+    # Muse remove the device; and a call opened after the removal is told at once (the pairing stays on disk).
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+    admitted = threading.Event()
+
+    def another_call_hears_it():
+        assert admitted.wait(10)
+        time.sleep(0.2)
+        seen["reply"] = revoke(paired.socket)
+
+    remover = threading.Thread(target=another_call_hears_it, daemon=True)
+
+    async def script(call):
+        await call.admit()   # no registration: placed without one
+        admitted.set()
+
+    try:
+        remover.start()
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script, vm_id="other") != 0
+        assert time.monotonic() - started < 10   # not left running to its idle timeout
+        remover.join(5)
+        assert seen["reply"] == {"ok": True}
+        later = Channel(paired.socket)
+        assert (later.reply["type"], later.read()) == ("error", {"type": "revoked"})
+        later.close()
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

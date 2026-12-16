@@ -723,7 +723,8 @@ class Service:
 
         The call opens it with ``{"op": "call", "vm_id", "node_id", "owner"}``: the VM its own session is connected to,
         and the node and pairing owner it calls for, which must be this session's. To the call:
-        ``{"type": "register", "params": ...}`` (this session's registration) or ``{"type": "error"}``, then
+        ``{"type": "register", "params": ...}`` (this session's registration) or ``{"type": "error"}`` (no commands
+        for it, but for its own account the channel stays open to say ``{"type": "revoked"}``), then
         ``{"type": "result", "id", "result"}`` for each command (``{"type": "elsewhere", "id"}`` for one too long for
         the channel, answered on this session instead), ``{"type": "revoked"}`` (the Muse removed the device: the
         call stops at once), ``{"type": "send", "id", "ok"}`` (a result handed over,
@@ -754,12 +755,13 @@ class Service:
             return True
 
         session = self._routable()
-        if _peer_uid(writer) != os.geteuid():
+        own_account = _peer_uid(writer) == os.geteuid()
+        if not own_account:
             refusal = "only the service's own account can place calls for the device"
+        elif self._removed(request.get("owner")) or self._removed(self._owner):
+            refusal = "the Muse removed this device"
         elif session is None:
             refusal = "not connected to the Muse"
-        elif self._removed(self._owner):
-            refusal = "the Muse removed this device"
         elif request.get("vm_id") != self._vm_id:
             refusal = "connected to another of the device's Muse VMs"
         elif request.get("owner") != self._owner or request.get("node_id") != session.device.node_id:
@@ -768,6 +770,12 @@ class Service:
             refusal = None
         if refusal is not None:
             record({"type": "error", "error": refusal})
+            if own_account and self._removed(request.get("owner")):
+                record({"type": "revoked"})   # the call stops too
+            elif own_account and request.get("owner") is not None:
+                # No commands for it, but it still hears of a removal for its pairing.
+                await self._listen_for_removal(request.get("owner"), reader, writer, record)
+                return
             try:
                 await asyncio.wait_for(writer.drain(), LOCAL_WRITE_TIMEOUT_S)
             finally:
@@ -950,6 +958,21 @@ class Service:
             await session.send(reply)
         except Exception as exc:
             log.warning("could not answer a command from a voice call: %s", type(exc).__name__)
+
+    async def _listen_for_removal(self, owner: object, reader, writer, record) -> None:
+        """A call this service lends no commands to keeps its channel only to hear of a removal for its pairing
+        (``{"type": "revoked"}``); nothing it sends counts."""
+        listener = object()
+        self._call_channels[listener] = (owner, lambda: writer.is_closing() or record({"type": "revoked"}))
+        try:
+            await asyncio.wait_for(writer.drain(), LOCAL_WRITE_TIMEOUT_S)
+            while await reader.readline():
+                pass
+        except (OSError, ValueError, asyncio.TimeoutError):
+            pass
+        finally:
+            self._call_channels.pop(listener, None)
+            writer.close()
 
     def _local_revoke(self, request: dict, writer) -> dict:
         """``{"op": "revoke", "owner"}``: a voice call heard the Muse remove the device (``call_register``). Only for

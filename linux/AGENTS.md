@@ -358,7 +358,9 @@ never has a command's parameters, output or error message.
   loop. The service then runs and answers
   nothing more for that pairing, ends its own session for it, routes nothing to
   it and doesn't connect for it again, and tells every other call for it
-  (`{"type": "revoked"}`), which stops at once too (its audio, its commands and
+  (`{"type": "revoked"}`), including one it lends no commands to (for its own
+  account a refused channel stays open for this) and one opened after the
+  removal, which stops at once too (its audio, its commands and
   a video call still starting). All of it holds while the pairing can't be
   removed from disk, until the service restarts; a call that can't reach the
   service stops anyway. The service's own session hearing `link.unpaired` does
