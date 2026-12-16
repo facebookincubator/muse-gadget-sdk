@@ -937,7 +937,7 @@ if MUSE_REALTIME_VOICE
         default n
 
     config MUSE_REALTIME_VOICE_CALL_HOOKS
-        bool "The firmware decides each call's greeting and limits"
+        bool "The firmware decides each call's greeting, limits and hands-free start"
         default n
         help
             Each call asks the firmware's muse_voice_call_greeting(),
@@ -946,7 +946,11 @@ if MUSE_REALTIME_VOICE
             first, and that call's quiet and length limits (0: the setting
             above). The firmware defines all three, in any of its files;
             there are no defaults, so an image without them fails to link.
-            Off, every call takes the settings and nothing asks for them.
+            A push-to-talk press that starts a call also asks
+            muse_voice_call_handsfree() (muse_voice.h) whether to start it
+            hands-free instead; the firmware defines it too, with no
+            default. Off, every call takes the settings and nothing asks
+            for them.
 
     config MUSE_REALTIME_VOICE_SAVED_CALL
         bool "The platform keeps a call to end across a restart"

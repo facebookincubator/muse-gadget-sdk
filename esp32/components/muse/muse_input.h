@@ -52,6 +52,10 @@ typedef struct {
     uint32_t epoch;   /* a dropped call edge invalidates this and all older gestures */
     uint32_t mark;    /* DOWN: its pending-call mark (muse_input_clear_call_pending), or 0 */
     int64_t at_us;    /* when the edge was seen (esp_timer): the hold threshold counts from the press */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    bool touch;   /* DOWN: from the screen or a touch pad, where a press may turn out a swipe (never a hands-free
+                   * start, muse_voice_call_handsfree()) */
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     bool synthetic;   /* posted by the wake word glue, not a finger: an
                        * intentional hold, ended by endpointing, and a real

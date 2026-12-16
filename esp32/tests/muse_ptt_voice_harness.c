@@ -87,6 +87,12 @@ void muse_f2_print_result(void) {}
 struct test_queue { muse_input_event_t items[64]; int n; } queue;
 static int ptt_starts;   /* push-to-talk calls among starts */
 static int scenario, frame, starts, ends, allocations, notes, writes, delivered, tail_reads;
+static int free_starts, older_frames;   /* calls started hands-free; audio from before the press */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+/* The firmware's muse_voice_call_handsfree() (muse_ptt_handsfree_hook.c): its answer, and how often it was asked. */
+bool harness_handsfree;
+int harness_handsfree_asks;
+#endif
 static int64_t clock_us;
 /* main's scenarios carried here are numbered 100 + theirs (141-149, 164-169, 185-215). */
 static float ring_values[32];   /* the reply's progress ring, scripted (143-147, #334) */
@@ -308,7 +314,7 @@ void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finis
 void muse_hatch_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 static int late_replies;   /* 87, 88: one late reply waits at the start */
-bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90) && !late_replies++; }
+bool muse_hatch_incoming(void) { return (scenario==87 || scenario==88 || scenario==90 || scenario==52) && !late_replies++; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
 static muse_hatch_ev_t hatch_end = MUSE_HATCH_EV_NONE;
 static const char *hatch_end_text = "";
@@ -344,7 +350,11 @@ size_t muse_hatch_turn_read(int16_t *p,size_t n,int ms) {
     if (!ring_script) return 0;
     if (reply_step++<5) { for(size_t i=0;i<n;i++) p[i]=100; return n; }
     if (scenario==146) push(MUSE_PTT_DOWN);
-    else if (scenario>=87 && scenario<=90) {
+    else if (scenario==52) {   /* a waking tap (100 ms) on the talk key while a late reply plays */
+        static int tapped;
+        if (!tapped++) { post(MUSE_PTT_DOWN,true); up_at_us=clock_us+100000; }
+        else if (tapped > 20) hatch_end=MUSE_HATCH_EV_DONE;
+    } else if (scenario>=87 && scenario<=90) {
         /* a call asked for mid-reply (88: of an older input epoch; 90: a press right after it); the reply would end
          * a while later */
         static int after_call;
@@ -365,7 +375,7 @@ static int claimed_at_start __attribute__((unused));   /* calls started with the
 #if CONFIG_MUSE_REALTIME_VOICE
 static int pending_at_ready = -1;
 bool muse_voice_call_ready(void) { pending_at_ready = (atomic_load(&s_call_pending)!=0); return ready; }
-void muse_voice_call_start(void) { ++starts; held=false; claimed_at_start += speaker_claimed; }
+void muse_voice_call_start(void) { ++starts; ++free_starts; held=false; claimed_at_start += speaker_claimed; }
 void muse_voice_call_start_ptt(void) {
     ++starts; ++ptt_starts; held=true;
     if(scenario==33) overflow_input(MUSE_PTT_UP);
@@ -391,8 +401,10 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
     assert(n==MUSE_AUDIO_CHUNK);
     if(frame<128) mic_p0[frame]=p[0];
+    if (p[0] != 100+frame) ++older_frames;
     if (scenario==84 || scenario==221) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
-    else if (scenario<41 || scenario>43) assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));   /* 41-43: the pre-roll's earlier frames */
+    else if ((scenario<41 || scenario>43) && scenario!=47 && scenario!=48)   /* 41-43, 47-48: the pre-roll's earlier frames */
+        assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));
     if (muse_voice_ptt_call()) assert(held&&!need_end&&!hold_status);
     if(fail_accept) return false;
     accepted_at[delivered++]=clock_us;
@@ -1455,6 +1467,57 @@ int main(int argc,char **argv) {
         assert(talked == (scenario != 42));
         return 0;
     }
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    if (scenario>=46 && scenario<=48) {
+        /* The firmware's muse_voice_call_handsfree() at a press that starts a call, as in 41 (a dark panel's
+         * talk key held 400 ms, captured while held): 46 it says yes, and the call is hands-free: no holding to
+         * talk, the press's release doesn't end it, and none of the pre-roll goes (each frame sent is the one
+         * just read). 47 it says no: push-to-talk, as without it, the pre-roll first. 48 it would say yes, but the
+         * gadget is locked by the time the press is decided: not asked, push-to-talk as without it (no "Unlock to
+         * call" keypad either). */
+        harness_handsfree = scenario != 47;
+        pass_locked = scenario == 48;
+        clock_us = 1000000;
+        first_read_us = 200000;
+        up_at_us = clock_us + 400000;
+        post(MUSE_PTT_DOWN, true);   /* the press that woke the screen */
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        assert(outcome == 1 && harness_handsfree_asks == (scenario != 48) && starts == 1 && !call_keypads);
+        if (scenario == 46) assert(free_starts == 1 && !ptt_starts && !talk_edges && !ends && !older_frames && delivered);
+        else assert(ptt_starts == 1 && !free_starts && older_frames);
+        return 0;
+    }
+    if (scenario==52) {
+        /* A waking tap that interrupts a late reply: its hold was never measured, so the hook isn't asked and
+         * no hands-free call opens the mic (the firmware would say yes); push-to-talk, as without the hook. */
+        harness_handsfree = true;
+        ring_script = true;
+        terminate_task = true; terminate_after = 60;
+        if (!setjmp(finish)) voice_task(NULL);
+        assert(!harness_handsfree_asks && !free_starts);
+        return 0;
+    }
+    if (scenario>=53 && scenario<=54) {
+        /* A press on a lit screen (not a waking one), the firmware saying yes: 53 from the screen (posted at its
+         * touch-down, before it can tell a hold from a swipe): not asked, push-to-talk, its release ending the
+         * talk; 54 the talk key's: hands-free, its release not ending the call. */
+        harness_handsfree = true;
+        clock_us = 1000000;
+        up_at_us = clock_us + (scenario == 53 ? 100000 : 400000);
+        s_post_touch = scenario == 53;
+        post(MUSE_PTT_DOWN, false);
+        s_post_touch = false;
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        assert(outcome == 1 && starts == 1);
+        if (scenario == 53) assert(!harness_handsfree_asks && ptt_starts == 1 && !free_starts);
+        else assert(harness_handsfree_asks == 1 && free_starts == 1 && !ptt_starts && !ends && !older_frames && delivered);
+        return 0;
+    }
+#endif
     if (scenario>=20 && scenario<=21) {
         notes_mode=scenario==21; terminate_task=true; push(MUSE_PTT_DOWN);
         /* A note is held past the hold threshold; the realtime call starts at the press. */

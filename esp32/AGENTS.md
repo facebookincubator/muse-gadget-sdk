@@ -921,7 +921,9 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   the quiet and length limits below, for each call
   (`muse_voice_call_greeting()`, `_idle_s()`, `_max_s()`): it defines all
   three, in any of its files, and an image without them fails to link (no
-  defaults).
+  defaults). It also decides whether a push-to-talk press starts its call
+  hands-free (`muse_voice_call_handsfree()`, `muse_voice.h`), defined the same
+  way, with no default.
 - Every way out of a call sends `POST /voice/end-call` while the connection
   is up: closing the media alone doesn't end a call. Server policy may also
   end a call before the client's own limits. If the connection drops instead, the
