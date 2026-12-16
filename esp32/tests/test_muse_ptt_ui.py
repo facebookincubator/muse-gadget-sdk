@@ -221,6 +221,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_sound_tail_isnt_a_press_pre_roll(self):
         self.run_case('voice', 273, board=1, realtime=0)
 
+    def test_an_apps_sound_settle_gives_way_to_a_failing_mic(self):
+        self.run_case('voice', 274, board=1, realtime=0)
+
     def test_an_apps_sound_stops_at_once_for_a_phones_call(self):
         # The harness has no phone call (CONFIG_MUSE_GADGET_BLE_LIVE_CALL off): the chunk check names the call's
         # states, as the next-buffer check does.

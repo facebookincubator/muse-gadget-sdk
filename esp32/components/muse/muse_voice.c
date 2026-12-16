@@ -866,8 +866,10 @@ static bool hold_gate(bool buzz)
     s_sound_settle = 0;
     s_pre_fill = 0;
     muse_mic_ring_set(true);
-    while (s_settle > 0) {
-        idle_capture(false);   /* now, even for a press whose hold is past already (the Watcher's wheel) */
+    /* Now, even for a press whose hold is past already (the Watcher's wheel); a read that fails doesn't count down,
+     * so at most this many tries. */
+    for (int i = 0; s_settle > 0 && i < SETTLE_CHUNKS; i++) {
+        idle_capture(false);
     }
     if (!press_held()) {
         s_pre_fill = 0;
