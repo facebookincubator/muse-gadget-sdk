@@ -71,7 +71,7 @@ class TokenPrefixes(unittest.TestCase):
         rc, out = check(repo(self, {"src/a.c": 'const char *t = "mgst_fake-token"; /* mgr_refresh in a comment */\n'
                                                "// mga_access too\nint mcumgr_params;\n",
                               "tools/a.py": 'TOKEN = "mga_example"  # mgr_example\nmcumgr_params = 1\n',
-                              "README.md": "A device token looks like `mga_example`; set `mgst_dir=/tmp/x`.\n",
+                              "README.md": "A device token looks like `mga_example`.\n\n    mgst_dir=/tmp/x\n",
                               "protocols/test-vectors/v.py": "mga_vector = 1\n"}))
         self.assertEqual(rc, 0, out)
 
