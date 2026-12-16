@@ -2864,6 +2864,18 @@ static bool app_sound_yields(void)
     return muse_first() || muse_busy() || phone_turn_coming() || call_pending() || call_on();
 }
 
+/* What stops an app's sound at its next chunk, the rest of it playing after: a phone's turn coming, or a client
+ * asking for the mic (whose stop could come before the buffer ends). */
+static bool app_sound_cut(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+    if (mg_voice_capture_requested()) {
+        return true;
+    }
+#endif
+    return phone_turn_coming();
+}
+
 /* A press or a call asked for waiting for the voice loop, on its queue or kept (keep_call): an app's sound stops for
  * it at once. */
 static bool input_waiting(void)
@@ -2919,8 +2931,8 @@ static void play_tone(void)
         taskEXIT_CRITICAL(&s_tone_lock);
         total = total < 2 * FADE ? 2 * FADE : total;
         float from = level;
-        /* (a phone's turn coming cuts it at the next chunk too, as it does an app's buffer) */
-        for (int done = 0; done < total && !s_tone && !s_tone_cut && !input_waiting() && !phone_turn_coming();) {
+        /* (a phone's turn coming or a client's capture cuts it at the next chunk too, as it does an app's buffer) */
+        for (int done = 0; done < total && !s_tone && !s_tone_cut && !input_waiting() && !app_sound_cut();) {
             int n = total - done < MUSE_AUDIO_CHUNK ? total - done : MUSE_AUDIO_CHUNK;
             for (int i = 0; i < n; i++, done++) {
                 float up = from + (1.0f - from) * done / FADE, down = (float)(total - 1 - done) / FADE;
@@ -2983,8 +2995,8 @@ static void play_sound(void)
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
         if (press) {
             drop_sounds();
-        } else if (s_sounds && !(yield && !s_sound[0].at) && !phone_turn_coming()) {
-            /* (a phone's turn coming stops it at once, mid-buffer: the rest plays after it) */
+        } else if (s_sounds && !(yield && !s_sound[0].at) && !app_sound_cut()) {
+            /* (a phone's turn coming or a client's capture stops it at once, mid-buffer: the rest plays after it) */
             sound_t *s = &s_sound[0];
             n = s->frames - s->at < MUSE_AUDIO_CHUNK ? s->frames - s->at : MUSE_AUDIO_CHUNK;
             memcpy(buf, s->pcm + s->at, n * sizeof(int16_t));   /* the app's copy may go once done() runs */

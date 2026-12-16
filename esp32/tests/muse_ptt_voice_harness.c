@@ -665,7 +665,8 @@ void mg_voice_end(bool keep) {
     }
     ++mg_ends; mg_order_add('E');
 }
-bool mg_voice_capture_requested(void) { return false; }
+static bool capture_requested;   /* 272: a client asks for the mic during an app's sound */
+bool mg_voice_capture_requested(void) { return capture_requested; }
 static bool client_playing;   /* a client's stream_audio open on the speaker */
 static int claims_over_client;   /* mg_voice_claim ends a client's open stream */
 void mg_voice_claim(bool claim) { speaker_claimed = claim; if (claim && client_playing) ++claims_over_client; }
@@ -753,6 +754,7 @@ static void call_kept_at_first_write(void) {   /* 271 */
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void phone_thinks_at_first_write(void) { if(writes==1) muse_voice_assistant_state(mg_assistant_state_thinking); }
+static void capture_asked_at_first_write(void) { capture_requested=true; }   /* 272: from the sound's first write */
 static void phone_thinks_at_second_write(void) { if(writes==2) muse_voice_assistant_state(mg_assistant_state_thinking); }
 /* 264: the phone thinks during a tone, as the app asks for the next (one taken just before). */
 static void phone_thinks_at_a_glide(void) {
@@ -786,7 +788,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266 || scenario==270 || scenario==271) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266 || (scenario>=270 && scenario<=272)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -862,6 +864,28 @@ int main(int argc,char **argv) {
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
             assert(!claims_over_client && app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
+#else
+            assert(0);
+#endif
+        } else if(scenario==272) {
+            /* A client asking for the mic during an app's buffer, then a tone: each stops at its next chunk, so the
+             * capture starts before the client could stop asking; the buffer goes on from there afterwards. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=capture_asked_at_first_write;
+            play_sound();
+            assert(app_dones==0 && s_sounds==1 && s_sound[0].at==MUSE_AUDIO_CHUNK);
+            capture_requested=false;
+            on_write=NULL;
+            play_sound();
+            assert(app_dones==1 && app_played && s_sounds==0);
+            int at=writes;
+            assert(muse_voice_request_tone(440,2000,50));
+            on_write=capture_asked_at_first_write;
+            play_tone();
+            on_write=NULL;
+            assert(writes-at<=3);   /* the 2 s tone would be 100 writes */
+            capture_requested=false;
 #else
             assert(0);
 #endif

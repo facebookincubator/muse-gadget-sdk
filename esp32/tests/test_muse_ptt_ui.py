@@ -215,6 +215,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_long_tone_stops_at_once_for_a_phones_coming_turn(self):
         self.run_case('voice', 270, board=1, realtime=0, ble=1)
 
+    def test_an_apps_sound_stops_at_once_for_a_clients_capture(self):
+        self.run_case('voice', 272, board=1, realtime=0, ble=1)
+
     def test_an_apps_sound_stops_for_a_call_asked_for(self):
         self.run_case('voice', 271, board=1, realtime=1, ble=1)
 

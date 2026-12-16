@@ -190,6 +190,9 @@ GADGET_EXPORT(on_start) void on_start(void)
 
     pose(0, 0, EASE_LINEAR);
     load = file_read("pfft.raw", 0, pfft, sizeof pfft);
+    if (load < 0) {
+        ui_set_text(caption, P_TEXT, "No pfft.raw");   /* refused at once (offline, no permission): no EV_DONE */
+    }
 }
 
 GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b)
