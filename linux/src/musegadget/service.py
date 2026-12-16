@@ -411,8 +411,8 @@ class Service:
 
         def send() -> tuple[muse_api.WakeAnswer, bool] | None:
             # Never for a pairing removed or replaced since the session ended, nor once the service is stopping (a
-            # cancelled wake's worker thread runs on).
-            if self._stop.is_set() or not config.pairing_is(owner):
+            # cancelled wake's worker thread runs on): the last checks before sending.
+            if not config.pairing_is(owner) or self._stop.is_set():
                 return None
             answer = muse_api.wake_vm(pairing["access_token"], vm_id, api)
             return answer, config.pairing_is(owner)

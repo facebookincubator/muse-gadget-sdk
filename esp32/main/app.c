@@ -2656,8 +2656,10 @@ static void schedule_vm_auth_refresh(void) {
 #define VM_WAKE_INTERVAL_US         (30LL * 1000000LL)
 #define VM_WAKE_REFUSED_INTERVAL_US (10LL * 60 * 1000000LL)
 #define VM_WAKE_LIMITED_MAX_US      (60LL * 60 * 1000000LL)
-// The vm_api budget a wake holds the operation gate under, a refused one's fetch_vms and refresh included
-// (vm_api_budget_begin()): the gate's non-blocking takers (an unpair, an update, a rejoin) skip no longer.
+// The vm_api budget a refused wake's fetch_vms, refresh and second wake run under, from its answer
+// (vm_api_budget_begin()): none of them starts past it, so the gate's non-blocking takers (an unpair, an update, a
+// rejoin) aren't held off by a chain of them. The first wake isn't under it: a slow refusal leaves the check its
+// whole budget.
 #define VM_WAKE_BUDGET_MS 10000
 
 // One wake hold per VM a pairing can list (VM_API_MAX_VMS): a VM past those
@@ -2741,7 +2743,6 @@ static void vm_wake_task(void *arg) {
     bool have_operation_gate = false;
     if (s_operation_gate) have_operation_gate = operation_gate_take(0, "VM wake");
     if (!s_operation_gate || have_operation_gate) {
-        if (have_operation_gate) vm_api_budget_begin(VM_WAKE_BUDGET_MS);
         char vm_id[128];
         char *access = noise_ctrl_is_running() && noise_ctrl_copy_vm_id(vm_id, sizeof(vm_id))
                        ? load_token("access_token") : NULL;
@@ -2753,7 +2754,9 @@ static void vm_wake_task(void *arg) {
             long retry_after_s = -1;
             int rc = vm_api_wake_vm(access, vm_id, &retry_after_s);
             if (rc == VM_API_ERR_AUTH && have_operation_gate) {
+                vm_api_budget_begin(VM_WAKE_BUDGET_MS);
                 rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);
+                vm_api_budget_end();
             }
             // Another pairing's by now: its answer holds nothing off for it.
             if (atomic_load(&s_setup_gen) != s_vm_wake_for_setup) hold = NULL;
@@ -2777,10 +2780,7 @@ static void vm_wake_task(void *arg) {
             }
         }
         free(access);
-        if (have_operation_gate) {
-            vm_api_budget_end();
-            operation_gate_give();
-        }
+        if (have_operation_gate) operation_gate_give();
     }
     atomic_store(&s_vm_wake_pending, false);
     stack_monitor_record(NULL);

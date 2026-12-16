@@ -366,11 +366,13 @@ static int s_wake_rc, s_wakes;
 static long s_wake_retry_after_s = -1;   // a limited wake's Retry-After (-1: none)
 static bool s_wake_changes_pairing;      // the pairing changes while the wake is out (a setup, an unpair)
 static char s_wake_tokens[4][32];
+static uint32_t s_wake_budgets_ms[4];   // the vm_api budget each wake went under (0: none)
 int vm_api_wake_vm(const char *access, const char *vm_id, long *retry_after_s) {
     CHECK(!strcmp(vm_id, s_session_vm), "woke %s, not the session's %s", vm_id, s_session_vm);
     CHECK(retry_after_s != NULL, "no room for a Retry-After");
     *retry_after_s = -1;
     if (s_wakes < 4) snprintf(s_wake_tokens[s_wakes], sizeof(s_wake_tokens[0]), "%s", access);
+    if (s_wakes < 4) s_wake_budgets_ms[s_wakes] = s_budget_ms;
     s_wakes++;
     if (s_wake_changes_pairing) atomic_fetch_add(&s_setup_gen, 1);
     if (s_expired_access && !strcmp(access, s_expired_access)) return VM_API_ERR_AUTH;
@@ -3154,6 +3156,11 @@ static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void
     CHECK(s_wakes == 2 && !strcmp(s_wake_tokens[0], "access-1") && !strcmp(s_wake_tokens[1], "access-2"),
           "expired: %d wakes (%s, %s)", s_wakes, s_wake_tokens[0], s_wakes > 1 ? s_wake_tokens[1] : "-");
     CHECK(s_refreshes == 1 && !strcmp(value_of("access_token"), "access-2"), "expired: the token wasn't refreshed");
+    // The first wake goes under no budget, so however slowly its refusal comes, the check after it (fetch_vms, a
+    // refresh, the second wake) has the whole budget, ended with it.
+    CHECK(s_wake_budgets_ms[0] == 0 && s_wake_budgets_ms[1] == VM_WAKE_BUDGET_MS && s_fetch_budget_ms == VM_WAKE_BUDGET_MS
+          && s_budget_ms == 0, "expired: budgets %u, %u, fetch %u, after %u", (unsigned)s_wake_budgets_ms[0],
+          (unsigned)s_wake_budgets_ms[1], (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
     CHECK(wake_due() == s_now + VM_WAKE_INTERVAL_US && !cur_hold()->refusal_logged
           && !logged("refused to wake"), "expired: held off as a refusal");
     CHECK(s_gate_takes - takes == 1 && s_gate_gives - gives == 1, "expired: the operation gate kept");
@@ -3170,14 +3177,15 @@ static void a_wake_refused_for_an_expired_token_goes_again_with_a_fresh_one(void
     CHECK(wake_due() == s_now + VM_WAKE_REFUSED_INTERVAL_US && cur_hold()->refusal_logged
           && logged("refused to wake"), "fresh refused: not held off");
 
-    // A working token refused: a refusal, without a refresh or a second wake. The fetch_vms the refusal runs, like
-    // the whole wake, is under the wake's vm_api budget, ended with it: the operation gate's other takers skip no
-    // longer than that.
+    // A working token refused: a refusal, without a refresh or a second wake. The fetch_vms the refusal runs is under
+    // the wake's vm_api budget from the refusal on, ended with it; the wake itself wasn't, so a slow refusal still
+    // gets its check, and its hold.
     paired_device();
     s_wake_rc = VM_API_ERR_AUTH;
     s_fetch_budget_ms = 0;
     on_vm_unreachable();
-    CHECK(s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0, "refused: budget %u during, %u after",
+    CHECK(s_wake_budgets_ms[0] == 0 && s_fetch_budget_ms == VM_WAKE_BUDGET_MS && s_budget_ms == 0,
+          "refused: budget %u for the wake, %u for its check, %u after", (unsigned)s_wake_budgets_ms[0],
           (unsigned)s_fetch_budget_ms, (unsigned)s_budget_ms);
     CHECK(s_wakes == 1 && s_fetches == 1 && s_refreshes == 0,
           "working refused: %d wakes, %d fetches, %d refreshes", s_wakes, s_fetches, s_refreshes);

@@ -1411,6 +1411,27 @@ def test_wake_jitter_spreads_every_wait_up_to_a_quarter(paired_device, monkeypat
     assert asyncio.run(scenario()) == [37.5, 75.0, 125.0, 750.0]
 
 
+def test_a_wake_stopped_while_its_pairing_is_checked_is_never_sent(paired_device, monkeypatch):
+    # The service stopping while the worker thread reads the pairing: the stop is the last thing checked.
+    woken = []
+    monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or muse_api.WakeAnswer(200))
+    vm = {"vm_id": "vm-1", "vm_name": "muse", "vm_auth_token": "vm-token"}
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        real_pairing_is = config.pairing_is
+
+        def pairing_is(owner):
+            service._stop.set()
+            return real_pairing_is(owner)
+
+        monkeypatch.setattr(config, "pairing_is", pairing_is)
+        await service._wake(vm, config.load_json(config.PAIRING_FILE), "https://api.example")
+
+    asyncio.run(scenario())
+    assert woken == []
+
+
 def test_a_wake_cancelled_at_stop_is_never_sent(paired_device, monkeypatch):
     woken = []
     monkeypatch.setattr(muse_api, "wake_vm", lambda *args: woken.append(args) or muse_api.WakeAnswer(200))
