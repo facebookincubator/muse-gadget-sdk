@@ -2590,6 +2590,8 @@ static void device_barge_in(void)
     assert(flushed);
     line(id, cavd(9000));   /* untagged, before a new response or the end of the caller's speech */
     assert(read_all(&got, &flushed) == 0);
+    line(id, ev_speech("i9"));
+    read_all(nullptr, &flushed);
     line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i9\"}");
     line(id, cavd(9000));   /* the next reply, with no response.created */
     assert(read_all(&got, &flushed) == 640);
@@ -2620,7 +2622,33 @@ static void device_barge_in_before_audio(void)
         assert(ev != MUSE_VOICE_CALL_EV_REPLY);
     }
     line(id, ev_created("resp_b"));
+    line(id, cavd_id(9000, "pa"));   /* first heard during the fence: still the cancelled reply's */
+    assert(read_all(&got, &flushed) == 0);
     line(id, cavd_id(9000, "pb"));
+    assert(read_all(&got, &flushed) == 640);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+/* After a device barge-in only the end of the caller's own speech lifts the fence: a stop for an older item doesn't. */
+static void device_barge_in_stale_stop(void)
+{
+    int64_t id = live_call();
+    line(id, ev_created("resp_a"));
+    muse_voice_call_barge_in();
+    poll();
+    bool flushed = false;
+    read_all(nullptr, &flushed);
+    line(id, ev_speech("i2"));   /* the caller talks */
+    read_all(nullptr, &flushed);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i1\"}");   /* an older item's, late */
+    line(id, cavd(9000));
+    std::vector<int16_t> got;
+    flushed = false;
+    assert(read_all(&got, &flushed) == 0);
+    line(id, "{\"type\":\"input_audio_buffer.speech_stopped\",\"event_id\":\"e\",\"item_id\":\"i2\"}");
+    line(id, cavd(9000));
     assert(read_all(&got, &flushed) == 640);
     muse_voice_call_end();
     serve_ending(id);
@@ -3494,8 +3522,8 @@ static void quit_while_saving(void)
 
 static void saved_earlier_outlives_a_later_start(void)
 {
-    /* A call whose end Muse didn't confirm keeps its record while a later start goes unplaced (a quit while that
-     * start's record is saved): after a restart it's still ended. */
+    /* A call whose end Muse didn't confirm keeps the platform's record until a later call is up (its admission
+     * replaced the earlier one at Muse): a restart before that still ends it. */
     int64_t id = live_call();
     std::string earlier = call_id_of(id);
     muse_voice_call_end();
@@ -3507,15 +3535,37 @@ static void saved_earlier_outlives_a_later_start(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
     poll();
     assert(saved_names(earlier));
-    s_quit_on_save = true;
     muse_voice_call_start();
     poll();
     if (end_calls_for(earlier).size() > 1) {   /* the earlier call's one try before the start */
         answer_end(end_calls_for(earlier).back().id, 503);
         poll();
     }
+    int64_t later = media_id();
+    assert(count("media") == 2 && later != id && saved_names(earlier));   /* asked for, not up yet */
+    head(later, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(later).c_str());
+    line(later, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    assert(saved_names(call_id_of(later)));
+}
+
+static void quit_refused(void)
+{
+    /* Muse refuses the end-call (403): not sent again, and not confirmed either, so quit says false. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    assert(!muse_voice_call_quit(0));
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 403);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
-    assert(count("media") == 1 && s_quit_result == 0 && saved_names(earlier));
+    poll();
+    assert(!muse_voice_call_quit(0) && end_calls_for(call_id).size() == 1);
 }
 
 static void hang_up_while_saving(void)
@@ -3649,7 +3699,7 @@ int main(int argc, char **argv)
                                     quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
                                     quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
                                     saved_earlier_outlives_a_later_start,
-                                    device_barge_in_before_audio };
+                                    device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

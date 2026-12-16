@@ -86,6 +86,14 @@ __attribute__((unused)) static bool call_on(void)
      * app-driven turn, as before. */
     return muse_call_active() || muse_call_ended_within(3000);
 }
+/* call_on() as of at_us: a request made then, read now (a hands-free call asked for). */
+__attribute__((unused)) static bool call_on_at(int64_t at_us)
+{
+    int64_t age_ms = (esp_timer_get_time() - at_us) / 1000;
+    if (age_ms < 0) age_ms = 0;
+    if (age_ms > 3600000) age_ms = 3600000;
+    return muse_call_active() || muse_call_ended_within(3000 + (int)age_ms);
+}
 #else
 __attribute__((unused)) static bool call_pending(void)
 {
@@ -93,6 +101,11 @@ __attribute__((unused)) static bool call_pending(void)
 }
 __attribute__((unused)) static bool call_on(void)
 {
+    return false;
+}
+__attribute__((unused)) static bool call_on_at(int64_t at_us)
+{
+    (void)at_us;
     return false;
 }
 #endif
@@ -612,8 +625,9 @@ static bool call_locked(void)
 
 static bool keep_call(const muse_input_event_t *ev)
 {
-    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on() || call_locked()) {
-        return false;   /* (a stale one, one during a phone's call, or a locked gadget's: dropped as the idle loop does) */
+    if (ev->type != MUSE_PTT_CALL || ev->epoch != muse_input_call_epoch() || call_on_at(ev->at_us) ||
+        call_locked()) {
+        return false;   /* (stale, asked in a phone's call, or locked: dropped as the idle loop drops it) */
     }
     s_call_req = *ev;
     s_call_kept = true;
@@ -2317,7 +2331,10 @@ static void run_call(bool ptt, size_t waking_chunks)
                 muse_state_set_caption("In a call, press to hang up");   /* the reply talked over goes too */
             }
         }
-        if (n) muse_vc_gate_playout(&c.gate, out, n, now, CALL_SPEAKER_LAG_US);
+        /* Full duplex: a muted speaker leaves no echo to converge on, so it holds the mic shut for none (half duplex
+         * keeps the mic shut while Muse talks, as it always has). */
+        bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
+        if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
@@ -2931,7 +2948,8 @@ static void voice_task(void *arg)
                 /* A hands-free call asked for outright (muse_input.h): the mic open for the whole call, whatever
                  * the board's gestures (push-to-talk calls included). */
                 /* Not during a phone's call (or just after it): that call owns the mic. */
-                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown) && !call_on() && !call_locked()) {
+                if (ev.epoch == muse_input_call_epoch() && !atomic_load(&s_shutdown) && !call_on_at(ev.at_us) &&
+                    !call_locked()) {
                     s_press_input_epoch = ev.epoch;
                     s_press_mark = 0;
                     note_press(&ev);

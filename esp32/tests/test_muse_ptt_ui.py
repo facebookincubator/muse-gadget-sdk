@@ -365,6 +365,9 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 93)
         self.run_case('voice', 93, board=0)
 
+    def test_a_muted_echo_cancelled_call_keeps_the_mic_open_through_a_reply(self):
+        self.run_case('voice', 96)
+
     def test_a_call_asked_for_on_a_locked_gadget_asks_for_the_passcode(self):
         self.run_case('voice', 95)
 

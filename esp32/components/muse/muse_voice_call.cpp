@@ -213,6 +213,7 @@ static uint32_t s_gate_started, s_gate_done;  /* the start that waited for a cle
 static char s_saved_id[MUSE_VC_CALL_ID_MAX];  /* the call the platform keeps ("" none) */
 static int64_t s_saved_started_ms;
 static std::atomic<bool> s_quit{false}, s_quit_done{false}, s_quit_clean{false};   /* muse_voice_call_quit */
+static std::atomic<bool> s_quit_refused{false};   /* since the quit, Muse refused an end-call (4xx): not confirmed */
 /* The newest start taken + 1 while nothing is open, kept, starting or sending an end-call, as of the last poll; 0
  * otherwise. Equal to s_gen + 1: every start published so far is done with. */
 static std::atomic<uint32_t> s_idle_at{1};
@@ -1067,6 +1068,7 @@ static void play(const muse_vc_event_t &ev, int64_t now)
         return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
     }
     if (!s_ptt && s_barge_fenced) {
+        muse_vc_gate_retire(s_gate, ev.response_id);   /* a reply first heard now is the cancelled one: never plays */
         ++s_retired_audio;   /* after a device barge-in: maybe the cancelled reply's */
         return;
     }
@@ -1154,8 +1156,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         return;
     }
     bool before = s_call.state == MUSE_VC_LIVE;
-    if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED || ev.kind == MUSE_VC_EV_SPEECH_STOPPED) {
-        s_barge_fenced = false;   /* a new reply, or the caller's turn over: what comes next is the next reply */
+    bool was_speaking = s_call.speaking;
+    if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED) {
+        s_barge_fenced = false;   /* a new reply: what comes next is the next reply */
     }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = (!s_ptt || muse_vc_reply_gate_captions(s_gate)) && !s_barge_fenced;
@@ -1221,6 +1224,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
+    if (ev.kind == MUSE_VC_EV_SPEECH_STOPPED && was_speaking && !s_call.speaking) {
+        s_barge_fenced = false;   /* the caller's turn over (its own item's stop, never an older one's) */
+    }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
     if (s_ptt && before && s_call.state == MUSE_VC_LIVE) {
@@ -1417,7 +1423,12 @@ static bool begin_call(uint32_t gen)
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
     s_saved_started_ms = wall_ms(now);
-    saved_put();   /* before the request: Muse may hold the call from here on */
+    /* Before the request: Muse may hold the call from here on. An earlier call still to be ended keeps the record
+     * until this one is up instead (ACT_READY: its admission replaced that call at Muse), never this unplaced one's
+     * in its place. */
+    if (!s_cleanup.active) {
+        saved_put();
+    }
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);
     muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);
     muse_vc_uplink_init(&s_up);
@@ -1623,7 +1634,7 @@ bool muse_voice_call_poll(void)
          * kept for the next start (one Muse didn't confirm). */
         bool settled = s_call.state == MUSE_VC_IDLE ||
                        (s_call.state == MUSE_VC_ENDING && !s_call.end_call_pending && !s_call.end_call_open);
-        s_quit_clean.store(!s_cleanup.active);
+        s_quit_clean.store(!s_cleanup.active && !s_quit_refused.load());
         s_quit_done.store(settled && !s_cleanup_id && !s_pending_gen && s_gen.load() == s_taken_gen);
     }
     return ok;
@@ -1712,6 +1723,9 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
         if (s_end_final) {
             saved_clear(s_call.call_id);
         }
+        if (!confirmed && s_end_final && s_quit.load()) {
+            s_quit_refused = true;
+        }
         if (!confirmed) {
             ESP_LOGW(TAG, "end-call not confirmed (HTTP %d)", status);
             s_drop = true;
@@ -1723,6 +1737,7 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
         if (ok && status >= 200 && status < 300 && end_call_confirmed(s_cleanup_ans, s_cleanup_len)) {
             cleanup_drop("confirmed ended");
         } else if (status >= 400 && status < 500) {
+            if (s_quit.load()) s_quit_refused = true;
             cleanup_drop("end-call refused; not retried");
         } else {
             cleanup_failed(now_us(), "not confirmed");
@@ -1791,14 +1806,15 @@ extern "C" bool muse_voice_call_quit(int wait_ms)
     }
     s_quit.store(true);   /* from here on the session places no call */
     if (s_idle_at.load() == s_gen.load() + 1) {
-        return true;   /* nothing open or kept, and every start so far done with */
+        return !s_quit_refused.load();   /* nothing open or kept, and every start so far done with */
     }
-    muse_session_call_wake();
+    muse_session_call_wake();   /* never blocks: a full command queue wakes the session anyway */
+    int64_t deadline = now_us() + (int64_t)(wait_ms > 0 ? wait_ms : 0) * 1000;
     for (int waited = 0;; waited += 10) {
         if (s_quit_done.load()) {
             return s_quit_clean.load();
         }
-        if (waited >= wait_ms) {
+        if (waited >= wait_ms || now_us() >= deadline) {
             return false;
         }
         vTaskDelay(pdMS_TO_TICKS(10));

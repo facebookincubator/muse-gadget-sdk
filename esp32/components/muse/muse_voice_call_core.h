@@ -399,6 +399,9 @@ void muse_vc_reply_gate_press(muse_vc_reply_gate_t *g);
 /* What to do with an audio event's PCM. HOLD: keep it until the wait ends:
  * then it plays if muse_vc_reply_gate_playing, else it's dropped. */
 bool muse_vc_hands_free_audio(muse_vc_reply_gate_t *g, muse_vc_span_t id, bool audible);
+/* Hands-free, after a device barge-in: the provider reply this audio names (none: nothing) is the cancelled one's;
+ * it never plays, then or later. */
+void muse_vc_gate_retire(muse_vc_reply_gate_t *g, muse_vc_span_t id);
 muse_vc_gate_verdict_t muse_vc_reply_gate_audio(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);
 /* Speech start, turn start, input suppression, response.created. */
 void muse_vc_reply_gate_event(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev);

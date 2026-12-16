@@ -221,6 +221,8 @@ void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
 static bool on_battery;   /* 93: asleep on battery, the voice task rests */
 bool muse_state_on_battery(void) { return on_battery; }
+static bool speaker_off;   /* 96: the speaker setting off */
+bool muse_settings_speaker_on(void) { return !speaker_off; }
 static bool pass_locked;   /* 95: the passcode lock on */
 static int call_keypads;
 bool muse_passcode_locked(void) { return pass_locked; }
@@ -398,7 +400,7 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
         for(size_t i=0;i<n;i++) p[i]=25000;
         return n;
     }
-    if (scenario>=82 && scenario<=84 && frame>=10 && frame<100) {   /* Muse talks from frame 10 to 99 */
+    if (((scenario>=82 && scenario<=84) || scenario==96) && frame>=10 && frame<100) {   /* Muse talks, frames 10-99 */
         for(size_t i=0;i<n;i++) p[i]=25000;
         return n;
     }
@@ -439,7 +441,8 @@ muse_voice_call_ev_t muse_voice_call_event(char *p,size_t n) {
     if (scenario>=12 && scenario<=14 && frame==4 && !ended_event) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
-    if (!ended_event && ((need_end && scenario!=7) || (frame>=(scenario==1?22:scenario>=82 && scenario<=84?120:16) && scenario!=7) ||
+    if (!ended_event && ((need_end && scenario!=7) ||
+                         (frame>=(scenario==1?22:(scenario>=82 && scenario<=84) || scenario==96?120:16) && scenario!=7) ||
                          (scenario==3 && frame==2))) {
         ended_event=true; snprintf(p,n,"CALL ENDED"); return MUSE_VOICE_CALL_EV_ENDED;
     }
@@ -1585,6 +1588,19 @@ int main(int argc,char **argv) {
                 assert(mic_p0[f]==(scenario==84 ? (100+f)*8/256 : 100+f));
         }
         assert(mic_at[112] && mic_p0[112]==212);   /* Muse quiet again: open, full level */
+        return 0;
+    }
+    if (scenario==96) {
+        /* An echo-cancelled board with the speaker off: Muse's reply leaves no echo to converge on, so the mic stays
+         * open, full level, all through it. */
+        voice_board.echo_cancelled=board_echo_cancelled;
+        speaker_off=true;
+        muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+        xQueueSend(&queue,&e,0);
+        terminate_task=true; terminate_after=125;
+        if(!setjmp(finish)) voice_task(NULL);
+        assert(starts==1 && !ptt_starts && ended_event && full_duplex_lines==1);
+        for(int f=10;f<100;f++) assert(mic_at[f] && mic_p0[f]==100+f);
         return 0;
     }
     if (scenario==37) {

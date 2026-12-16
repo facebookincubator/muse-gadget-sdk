@@ -906,11 +906,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   restarts first, the call stays until Muse's disconnect grace runs out. A
   platform with storage can keep it from the call's start until its end is
   confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
-  start ends it the same way. The record holds one call: a later call's
-  replaces an earlier one still to be ended, and when that later call goes
-  (never placed, or ended) the earlier one's comes back. `muse_voice_call_quit()` ends an open
-  call, and a start not placed yet, on the way out, and places no other. If
-  Muse doesn't confirm the end-call
+  start ends it the same way. The record holds one call: an earlier call
+  still to be ended keeps it until a later call is up (its admission
+  replaced the earlier one at Muse), so a power loss before then leaves the
+  later call to Muse's disconnect grace, never the earlier one.
+  `muse_voice_call_quit()` ends an open
+  call, and a start not placed yet, on the way out, and places no other;
+  it's true only once every end-call is confirmed (a refused one isn't
+  sent again, and isn't confirmed either). If Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at
@@ -967,8 +970,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a
   press once the note is with Muse, a recording, a call's tail) is kept and
-  starts once that's done. During a call, during a phone's live call or 3 s
-  after it, or in a build without live calls, it changes nothing.
+  starts once that's done. During a call, asked during a phone's live call
+  or 3 s after it, or in a build without live calls, it changes nothing.
 - Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up. A full-UI board whose own audio path cancels the echo
@@ -977,7 +980,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   Muse's voice detection barges in. The mic is shut only for the first second
   of a reply that starts after 3 s of quiet (a shorter reply: until it has
   played), while the canceller converges (a barge-in's flush opens it at
-  once), and the call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  once; with the speaker off there's no echo, so it stays open), and the
+  call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear.
@@ -991,7 +995,8 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   be told from the next reply's (the older stream's audio names no response,
   and a reply cut off before it spoke has no audio to retire), so no reply
   audio or words come through until a new response starts or the caller's
-  speech ends. On push-to-talk calls a press does this; the call ignores it
+  own speech ends (a stop for an older item doesn't count); a reply first
+  heard meanwhile never plays. On push-to-talk calls a press does this; the call ignores it
   there.
 - The VM must accept calls from the gadget's credentials. A `session_control`
   stop on this call's realtime stream ends the call: the client drains queued

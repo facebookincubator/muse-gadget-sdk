@@ -1288,6 +1288,22 @@ bool muse_vc_hands_free_audio(muse_vc_reply_gate_t *g, muse_vc_span_t raw, bool 
     return gate_add(g, id, GATE_PLAYING);
 }
 
+void muse_vc_gate_retire(muse_vc_reply_gate_t *g, muse_vc_span_t raw)
+{
+    char id[MUSE_VC_TURN_ID_MAX];
+    if (!raw.n || !take_id(raw, id, sizeof(id))) return;
+    muse_vc_gate_id_t *known = gate_find(g, id);
+    if (known) {
+        known->state = GATE_STALE;
+        return;
+    }
+    if (g->n_ids == MUSE_VC_GATE_IDS) {   /* the oldest goes, as muse_vc_hands_free_audio evicts */
+        memmove(g->ids, g->ids + 1, (g->n_ids - 1) * sizeof(g->ids[0]));
+        --g->n_ids;
+    }
+    gate_add(g, id, GATE_STALE);
+}
+
 muse_vc_gate_verdict_t muse_vc_reply_gate_audio(muse_vc_reply_gate_t *g, const muse_vc_event_t *ev)
 {
     char id[MUSE_VC_TURN_ID_MAX];

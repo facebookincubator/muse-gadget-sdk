@@ -144,9 +144,10 @@ const char *muse_voice_call_device_id(void);
 
 /* Any task, on the way out: ends an open call (its end-call over the live
  * session), and a start not placed yet, and places no other, waiting up to
- * wait_ms for Muse to answer. True once nothing is left to end; false while
- * the end-call waits, or if Muse didn't confirm it (it's kept for the next
- * start, and in the platform's saved record). */
+ * wait_ms for Muse to answer, never blocking past it. True once nothing is
+ * left to end; false while the end-call waits, or if Muse didn't confirm it
+ * (unconfirmed: kept for the next start, and in the platform's saved record;
+ * refused, 4xx: not sent again). */
 bool muse_voice_call_quit(int wait_ms);
 
 #ifdef __cplusplus
