@@ -666,6 +666,39 @@ def test_a_removal_the_device_cannot_record_stops_the_service_acting_for_the_pai
         service.stop()
 
 
+def test_a_call_s_queued_commands_never_start_once_it_hangs_up(paired, monkeypatch):
+    # Muse ends the call (its stop) but holds the media stream open while the call drains it: a command waiting for
+    # a slot when the call hung up doesn't start when one frees during the drain.
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        media = await call.admit()
+        for n in range(5):
+            await call.send_message(control, {"method": "link.invoke", "id": f"inv-{n}", "command": "slow.task"})
+        deadline = time.monotonic() + 5
+        while len(service.commands) < 4 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        await chunk(call.vm, media, line({"type": "conversation.item.added", "item": {
+            "type": "session_control", "name": "stop", "call_id": "synthetic-control", "arguments": "{}"}}))
+        end = await call.request()
+        assert end.value.path == "/voice/end-call"
+        await response(call.vm, end.stream_id, b'{"ok":true,"result":{"ok":true}}', end=True)
+        await asyncio.sleep(0.3)   # draining the media stream, still open
+        service.release.set()
+        await asyncio.sleep(0.5)
+        seen["commands"] = list(service.commands)
+        await chunk(call.vm, media, end=True)
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) == 0
+        assert seen["commands"] == ["slow.task"] * 4
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

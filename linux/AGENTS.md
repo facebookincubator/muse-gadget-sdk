@@ -336,8 +336,9 @@ never has a command's parameters, output or error message.
   service's session; one handed over goes nowhere else. Each command that came
   there gets one answer: one the service took stays the service's to answer
   when the call loses its local connection, and one still waiting for a slot
-  when the call ends (`{"type": "ended"}`, before its hand-back) or goes never
-  starts (the service answers it with an error). At the end, before the
+  when the call hangs up (`{"type": "ended"}`, through the call's `on_ending`,
+  before its end-call and the drain of its media) or goes never starts (the
+  service answers it with an error). At the end, before the
   connection closes, the service registers again (`LinkSession.reregister()`,
   asked 3 times 1 s apart while unanswered), then the call closes its stream
   0.5 s later. A stream or connection that ends first has the service register
@@ -685,6 +686,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   exception it raises ends the call. Without `on_event` no events are built.
   Raised outside `barge_in()`, `KeyboardInterrupt` and `SystemExit` can stop
   the event loop, as asyncio lets them, before the explicit end-call.
+- `VoiceCall(..., on_ending=callback)` (and `VideoCall`) calls `callback()`
+  once, when the call starts to end, before its end-call request; an
+  exception it raises is logged.
 - If `barge_in()`'s flush fails, it still sends `response.cancel` for the open
   response, and `run()` raises the failure after cleanup. Once `run()` has
   started shutting down, `barge_in()` raises the failure itself. If `run()` is

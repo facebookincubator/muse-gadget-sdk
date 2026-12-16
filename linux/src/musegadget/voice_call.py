@@ -231,6 +231,14 @@ def _stall_seconds(room: int) -> float:
     return room / (SAMPLE_RATE * 2) + FRAME_SECONDS
 
 
+def _call_ending(on_ending: Optional[Callable[[], None]]) -> None:
+    if on_ending is not None:
+        try:
+            on_ending()
+        except Exception as exc:
+            log.warning("could not say the call is ending (%s)", type(exc).__name__)
+
+
 class VoiceCall:
     def __init__(self, session, *, device_id: str, thread_id: str | None = None,
                  half_duplex: bool = True,
@@ -240,10 +248,11 @@ class VoiceCall:
                  speech_timeout: float | None = None,
                  speech_after_bytes: int = 0,
                  on_event: Optional[Callable[[VoiceEvent], None]] = None,
-                 screen: bool = False) -> None:
+                 screen: bool = False, on_ending: Optional[Callable[[], None]] = None) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
         self.session, self.device_id = session, device_id
+        self._on_ending = on_ending   # called once the call starts to end, before its end-call and drain
         self.thread_id = thread_id
         self.screen = screen
         self.session_id: str | None = None  # learned from this fresh call's readiness
@@ -1109,6 +1118,8 @@ class VoiceCall:
             await asyncio.sleep(min(0.1, self.idle_timeout, self.overall_timeout))
 
     async def _cleanup(self) -> None:
+        _call_ending(self._on_ending)
+
         async def finish():
             try:
                 if self._admission_sent:

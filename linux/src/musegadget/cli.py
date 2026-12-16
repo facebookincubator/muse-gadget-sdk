@@ -281,9 +281,11 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             # connection when it admits the call (call_register).
             registration = await call_register.register(
                 session, config.socket_path(), vm_id=muse_api.vm_session_id(vm), owner=owner, on_unpaired=unpaired)
+            # At hang-up, before the end-call and the drain: none of the call's commands waiting for a slot starts.
             options = dict(device_id=node_id, thread_id=args.thread_id,
                            half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
-                           idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout)
+                           idle_timeout=args.idle_timeout, overall_timeout=args.overall_timeout,
+                           on_ending=registration.ending)
             if video is None:
                 if detector is not None:
                     # A false wake opens a call too: one that hears no speech

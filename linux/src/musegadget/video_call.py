@@ -44,7 +44,7 @@ from musegadget.rtc.media import MediaSession
 from musegadget.rtc.opus import ensure_available as ensure_opus
 from musegadget.voice_audio import Pcm48To24, _upsample24_to_48
 from musegadget.voice_call import (CATCH_UP_RATE, FRAME_BYTES, MAX_PLAYBACK_BYTES, READY_TIMEOUT_S,
-                                   SAMPLE_RATE, SETTLE_SECONDS, pcm_rms, positive_seconds)
+                                   SAMPLE_RATE, SETTLE_SECONDS, _call_ending, pcm_rms, positive_seconds)
 
 log = logging.getLogger(__name__)
 FRAME_48K_BYTES = 1920  # 20 ms of mono 48 kHz PCM16
@@ -79,10 +79,11 @@ class VideoCall:
     def __init__(self, session, *, device_id: str, video_output, thread_id: str | None = None,
                  half_duplex: bool = True, mic_threshold: int = 0, idle_timeout: float = 45,
                  overall_timeout: float = 300, ready_timeout: float = READY_TIMEOUT_S,
-                 cleanup_timeout: float = 10, media_timeout: float = 10) -> None:
+                 cleanup_timeout: float = 10, media_timeout: float = 10, on_ending=None) -> None:
         if not 0 <= mic_threshold <= 32767:
             raise ValueError("mic threshold must be between 0 and 32767")
         self.session, self.device_id, self.video_output = session, device_id, video_output
+        self._on_ending = on_ending   # called once the call starts to end, before its end-call
         self.thread_id = thread_id
         self.half_duplex, self.mic_threshold = half_duplex, mic_threshold
         self.idle_timeout = positive_seconds(idle_timeout)
@@ -354,6 +355,7 @@ class VideoCall:
             await asyncio.sleep(WATCH_SECONDS)
 
     async def _cleanup(self) -> None:
+        _call_ending(self._on_ending)
         try:
             if self.media is not None:
                 await self.media.close()
