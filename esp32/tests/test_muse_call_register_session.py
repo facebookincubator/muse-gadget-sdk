@@ -163,6 +163,15 @@ class CallRegisterSession(unittest.TestCase):
     def test_a_stream_closed_with_its_register_unanswered_asks_link_once_more(self):
         self.run_mode(22)
 
+    def test_a_connection_lost_while_its_register_is_unanswered_asks_link_once_more(self):
+        self.run_mode(23)
+
+    def test_a_stream_ended_while_its_register_is_unanswered_asks_link_once_more(self):
+        self.run_mode(24)
+
+    def test_a_call_starting_as_a_hand_back_try_falls_due_doesnt_ask_link_again(self):
+        self.run_mode(25)
+
 
 if __name__ == '__main__':
     unittest.main()

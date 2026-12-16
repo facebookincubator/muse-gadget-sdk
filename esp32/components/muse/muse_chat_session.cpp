@@ -3415,6 +3415,12 @@ static struct {
     muse_cr_decoder_t dec;
 } s_cr;
 
+/* The control stream may hold the node: a link.register on it Muse took, or may yet (still unanswered). */
+static bool cr_holds(void)
+{
+    return s_cr.may_hold || s_cr.reg_id[0];
+}
+
 /* One control message on the stream. Once part of one may have gone and the rest can't, the stream is no use
  * (it closes) and, when the connection failed, neither is that (it's dropped), as after any failed send. */
 static muse_cr_send_t cr_send(const char *json)
@@ -3568,7 +3574,7 @@ static bool cr_register(bool again)
  * once, when the stream holds nothing or Link can't). */
 static void cr_let_go(const char *why)
 {
-    if (!s_cr.may_hold) {
+    if (!cr_holds()) {
         cr_close();
         return;
     }
@@ -3582,7 +3588,7 @@ static void cr_let_go(const char *why)
 /* A close asked for while a message was read, or after a broken send: never inside muse_cr_feed. */
 static void cr_close_pending(void)
 {
-    bool held = s_cr.may_hold;
+    bool held = cr_holds();
     cr_close();
     if (held) {
         cr_hand_back("the call's control stream closed");   /* (afresh: an earlier ask may predate this stream's) */
@@ -3661,7 +3667,7 @@ static void cr_data(ConstByteSpan data)
 static bool cr_stream_end(stream_t *s, bool ok)
 {
     (void)s;
-    bool held = s_cr.may_hold;
+    bool held = cr_holds();
     bool waiting = s_cr.st == MUSE_CR_SENT;
     cr_forget();
     if (held) {
@@ -3679,7 +3685,7 @@ static bool cr_stream_end(stream_t *s, bool ok)
 static void cr_connection_gone(void)
 {
     const muse_call_register_platform_t *p = muse_call_register_platform();
-    bool held = p && s_cr.may_hold;
+    bool held = p && cr_holds();
     s_cr.ctrl_id = 0;   /* (its slot went with the others) */
     s_cr.st = MUSE_CR_NONE;
     s_cr.reg_id[0] = '\0';
@@ -3758,9 +3764,9 @@ static void cr_handback_poll(void)
         }
     }
     if (s_cr.st == MUSE_CR_HANDING_BACK && s_cr.linger_until && t >= s_cr.linger_until) {
-        bool pending = s_cr.reg_id[0];   /* a link.register here still unanswered: Muse may take it after Link's */
+        bool held = cr_holds();   /* (a link.register here still unanswered: Muse may take it after Link's) */
         cr_close();
-        if (pending) {
+        if (held) {
             cr_hand_back("the call's control stream closed with its link.register unanswered");
         }
     }
@@ -4363,6 +4369,13 @@ extern "C" bool muse_session_call_register(uint32_t gen)
             s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
         }
     }
+    if (!s_cr.asked && s_cr.st == MUSE_CR_HANDING_BACK) {
+        /* Link still taking the last call's commands back: this call takes them at once, on the same stream, and
+         * Link isn't asked again (the ask out is still watched) */
+        s_cr.st = MUSE_CR_NONE;
+        s_cr.linger_until = 0;
+        muse_cr_handback_last(&s_cr.hb);
+    }
     /* Link registering after this call did (the last call's hand-back answered late, or a reconnect): it registers
      * again before it's placed. A hand-back already answered is done with before this call registers. */
     cr_handback_poll();
@@ -4373,13 +4386,6 @@ extern "C" bool muse_session_call_register(uint32_t gen)
     }
     bool late = s_cr.wait_from && now_us() - s_cr.wait_from > MUSE_CR_REGISTER_WAIT_US;
     if (!s_cr.asked && !late) {
-        if (s_cr.st == MUSE_CR_HANDING_BACK) {
-            /* Link still taking the last call's commands back: this call takes them at once, on the same stream, and
-             * Link isn't asked again (the ask out is still watched) */
-            s_cr.st = MUSE_CR_NONE;
-            s_cr.linger_until = 0;
-            muse_cr_handback_last(&s_cr.hb);
-        }
         if (!ensure_connected()) {
             s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
             return false;
@@ -4394,6 +4400,7 @@ extern "C" bool muse_session_call_register(uint32_t gen)
             }
             return s_cr.drop;   /* none sent: placed; a send that failed: again on the next connection */
         }
+        muse_cr_handback_last(&s_cr.hb);   /* (one for a lost connection: this call takes the node instead) */
     }
     return !muse_cr_settled(s_cr.st, s_cr.wait_from, now_us());
 }

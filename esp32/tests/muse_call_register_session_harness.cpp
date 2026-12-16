@@ -938,6 +938,42 @@ static void unanswered_at_close()
     CHECK(P.asks == 2);
 }
 
+/* A call that ends with its link.register unanswered, Link answers the hand-back, and the connection (or the
+ * stream) goes during the linger: Link is asked once more. */
+static void unanswered_then_gone(bool connection)
+{
+    start_call(1);
+    pass(10);
+    end_call();
+    pass(10);
+    link_answers();
+    pass(10);
+    CHECK(P.asks == 1 && control_slot());   /* lingering */
+    if (connection) {
+        drop_connection("test: the network went");
+    } else {
+        CHECK(stream_end(control_slot(), true));
+    }
+    CHECK(P.asks == 2);
+}
+
+/* A new call starts just as the last call's hand-back is due to ask Link again: it isn't asked again. */
+static void takeover_at_retry()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 1);
+    s_now += MUSE_CR_HANDBACK_TRY_US - 10000;
+    start_call(2);
+    pass(10);   /* (the try is due now) */
+    CHECK(P.asks == 1 && P.registers == 2 && control_slot());
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
@@ -945,6 +981,7 @@ int main(int argc, char **argv)
         back_to_back, duplicates, refused_stream, partial_send, handback_before_placing, slow_connect, unreachable,
         [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
         later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send, unanswered_at_close,
+        [] { unanswered_then_gone(true); }, [] { unanswered_then_gone(false); }, takeover_at_retry,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;
