@@ -1604,6 +1604,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         // first), else writes stay held and the whole unpair is queued (the owner data's record, its own, the erase).
         // (A failed setup's own clean-up keeps its scope for the next try instead: config_clear_failed_setup().)
         if ((forgot || committed) && config_owner_reset_recorded()) {
+            (void)link_events_forget_owner();   // nor the connectivity history saved again by the restart
             restart_after_setup_reset();
         } else {
             // A committed setup never stays set up meanwhile: its marker goes, so a restart before the queued unpair
@@ -6646,6 +6647,7 @@ void app_run(void) {
     }
     muse_boot_mark("nvs");
     link_events_restore();
+    config_store_set_make_room(link_events_make_room);   // the history gives a setting its room
     owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
     wifi_known_init();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO

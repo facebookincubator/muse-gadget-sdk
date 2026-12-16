@@ -211,6 +211,11 @@ static const char *const DEVICE_KEY_KEPT_KEYS[] = {
 enum { BINDING_KEY, BINDING_KEY_ID, BINDING_VM_ID, BINDING_VM_KIND };
 
 static bool s_nvs_encrypted = false;
+static config_make_room_t s_make_room = NULL;
+
+void config_store_set_make_room(config_make_room_t make_room) {
+    s_make_room = make_room;
+}
 // Owner reset is serialized by the app's operation gate/auth lock. This latch
 // also refuses new credentials and keyless fallback after a failed reset,
 // until the durable intent has been completed (or verified absent at boot).
@@ -433,6 +438,12 @@ static esp_err_t write_str(const char *key, const char *value) {
         return err;
     }
     err = nvs_set_str(h, key, value);
+    // A string goes on one page: diagnostics give a setting their room rather than keep it out (a token
+    // pair that can't be written is erased).
+    if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE && s_make_room && s_make_room()) {
+        ESP_LOGW(TAG, "set %s: no room until the diagnostics gave theirs; again", key);
+        err = nvs_set_str(h, key, value);
+    }
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }

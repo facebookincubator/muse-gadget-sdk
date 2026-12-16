@@ -781,24 +781,77 @@ static void run_retry(const char *path, int writes) {
     nvs_save(path);
 }
 
-// Whatever the failure and the cut left reads back oldest first, no event
-// twice.
+// Reads back exactly n=first..last, oldest first.
+static void expect_saved_run(int first, int last, const char *when) {
+    cJSON *root = events_json();
+    cJSON *events = cJSON_GetObjectItem(root, "events");
+    CHECK(count(events) == last - first + 1, "%s: %d events, want n=%d..%d", when, count(events), first, last);
+    for (int i = 0; i < count(events); i++) {
+        const char *n = strstr(at(events, i), "n=");
+        CHECK(n && atoi(n + 2) == first + i, "%s: event %d is %s, want n=%d", when, i, at(events, i), first + i);
+    }
+    cJSON_Delete(root);
+}
+
+// The failed slot is written again on the retry: n=0, n=1, then n=2.. as far
+// as the cut let it, the newest 16 of them.
 static void run_retry_reload(const char *path, int writes) {
     nvs_load(path);
     CHECK(link_events_init(), "init failed");
     link_events_restore();
-    cJSON *root = events_json();
-    cJSON *events = cJSON_GetObjectItem(root, "events");
-    CHECK(count(events) >= 2, "after a retry cut at %d: %d events", writes, count(events));
-    int last = -1;
-    for (int i = 0; i < count(events); i++) {
-        const char *n = strstr(at(events, i), "n=");
-        CHECK(n, "after a retry cut at %d, event %d: %s", writes, i, at(events, i));
-        int value = atoi(n + 2);
-        CHECK(value > last, "after a retry cut at %d, event %d (n=%d) comes after n=%d", writes, i, value, last);
-        last = value;
+    char when[48];
+    snprintf(when, sizeof(when), "after a retry cut at %d", writes);
+    int last = 1 + writes;
+    expect_saved_run(last - 15 > 0 ? last - 15 : 0, last, when);
+}
+
+// The same with no event between the failure and the retry: all 16 saved.
+static void run_retry_same(const char *path) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    for (int i = 0; i < 16; i++) {
+        g_now_us = (i + 1) * SEC;
+        link_events_record(LINK_EVENT_WIFI_UP, "n=%d", i);
     }
-    cJSON_Delete(root);
+    g_nvs_writes_left = 2;
+    tick_at(300 * SEC, false);
+    g_nvs_writes_left = -1;
+    tick_at(360 * SEC, false);
+    nvs_save(path);
+}
+
+static void run_retry_same_reload(const char *path) {
+    nvs_load(path);
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    expect_saved_run(0, 15, "a retry with nothing new");
+}
+
+// A setting with no room gets the history's: erased, and nothing more saved
+// this boot, offline or at a restart.
+static void run_make_room(const char *path) {
+    nvs_load(path);
+    CHECK(g_nvs_count > 0, "nothing saved to give");
+    CHECK(link_events_init(), "init failed");
+    g_now_us = 1 * SEC;
+    link_events_record(LINK_EVENT_BOOT, "reset=power_on");
+    link_events_restore();
+    CHECK(link_events_make_room() && g_nvs_count == 0, "%zu keys left after making room", g_nvs_count);
+    g_now_us = 100 * SEC;
+    link_events_record(LINK_EVENT_WIFI_DOWN, "esp-idf reason=201 rssi=-80");
+    tick_at(1 * SEC, false);
+    tick_at(400 * SEC, false);
+    tick_at(500 * SEC, false);
+    g_shutdown();
+    CHECK(g_nvs_count == 0, "saved again after making room");
+    CHECK(!link_events_make_room(), "nothing left to give, yet it said it freed some");
+}
+
+// A namespace never written has nothing to give, and isn't created to say so.
+static void run_make_room_blank(void) {
+    CHECK(link_events_init(), "init failed");
+    link_events_restore();
+    CHECK(!link_events_make_room() && g_nvs_rw_opens == 0, "a blank namespace was opened to write");
 }
 
 // A boot whose restore couldn't read the store (no memory to read it into, or
@@ -869,12 +922,16 @@ int main(int argc, char **argv) {
         else if (strcmp(mode, "ram_only") == 0) run_ram_only();
         else if (strcmp(mode, "forget_failures") == 0) run_forget_failures();
         else if (strcmp(mode, "shutdown_after_reconnect") == 0) run_shutdown_after_reconnect();
+        else if (strcmp(mode, "make_room_blank") == 0) run_make_room_blank();
         else if (!path) CHECK(false, "%s needs an NVS file", mode);
         else if (strcmp(mode, "forget_no_psram") == 0) run_forget_no_psram(path);
         else if (strcmp(mode, "cut") == 0) run_cut(path, writes);
         else if (strcmp(mode, "cut_reload") == 0) run_cut_reload(path, writes);
         else if (strcmp(mode, "retry") == 0) run_retry(path, writes);
         else if (strcmp(mode, "retry_reload") == 0) run_retry_reload(path, writes);
+        else if (strcmp(mode, "retry_same") == 0) run_retry_same(path);
+        else if (strcmp(mode, "retry_same_reload") == 0) run_retry_same_reload(path);
+        else if (strcmp(mode, "make_room") == 0) run_make_room(path);
         else if (strcmp(mode, "restore_no_memory") == 0) run_restore_unreadable(path, true);
         else if (strcmp(mode, "restore_open_fails") == 0) run_restore_unreadable(path, false);
         else if (strcmp(mode, "boot1") == 0) run_boot1(path);

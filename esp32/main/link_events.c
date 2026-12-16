@@ -321,9 +321,11 @@ static bool copy_event(uint32_t seq, link_event_t *out) {
 // the slot after the last one written and numbered one more. A power cut
 // partway leaves the slots written so far, still in order. NVS writes each
 // slot as it goes (its commit undoes nothing), so a failure counts the events
-// written before it as saved and moves past the slot it failed on: the next
-// save goes on from there, and never writes a number behind one already in a
-// slot. Caller holds s_store_lock.
+// written before it as saved and leaves the slot it failed on, with its
+// number, to the next save: that one goes on from there, writing that slot
+// again (the same number, whatever the failed write left), so no number is
+// written behind one already in a slot and no slot is skipped. Caller holds
+// s_store_lock.
 static void save_pending_locked(void) {
     if (!s_store_enabled || s_erase_owed) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -357,7 +359,7 @@ static void save_pending_locked(void) {
         memset(&rec, 0, sizeof(rec));
         rec.version = STORE_VERSION;
         rec.kind = (uint8_t)ev.kind;
-        rec.seq = store_seq++;
+        rec.seq = store_seq;
         rec.at_s = (uint32_t)(ev.at_us / 1000000);
         if (ev.earlier) {
             rec.unix_s = ev.unix_s;
@@ -372,8 +374,11 @@ static void save_pending_locked(void) {
         char key[4];
         slot_key(key, next);
         err = nvs_set_blob(h, key, &rec, offsetof(stored_event_t, detail) + detail_len + 1);
-        next = (uint8_t)((next + 1) % LINK_EVENTS_PERSIST_MAX);
-        if (err == ESP_OK) saved_through = seq + 1;
+        if (err == ESP_OK) {
+            next = (uint8_t)((next + 1) % LINK_EVENTS_PERSIST_MAX);
+            store_seq++;
+            saved_through = seq + 1;
+        }
     }
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
@@ -468,6 +473,21 @@ static void save_on_shutdown(void) {
     }
     if (s_offline_saving && !changed) save_pending_locked();
     xSemaphoreGive(s_store_lock);
+}
+
+bool link_events_make_room(void) {
+    if (s_store_lock) xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    s_store_enabled = false;   // nothing more is saved this boot
+    nvs_handle_t h;
+    bool present = nvs_open(STORE_NAMESPACE, NVS_READONLY, &h) == ESP_OK;
+    if (present) nvs_close(h);
+    bool freed = present && erase_namespace_locked();
+    if (s_store_lock) xSemaphoreGive(s_store_lock);
+    if (present) {
+        ESP_LOGW(TAG, "a setting needed the room: the saved connectivity history %s, and nothing more is saved "
+                      "this boot", freed ? "is erased" : "couldn't be erased");
+    }
+    return freed;
 }
 
 bool link_events_forget_owner(void) {

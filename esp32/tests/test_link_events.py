@@ -91,12 +91,23 @@ class LinkEventsHarnessTest(unittest.TestCase):
                 self.run_harness("cut_reload", nvs, str(writes))
 
     def test_a_retry_after_a_failed_save_keeps_the_order(self) -> None:
-        # The first save fails at its third slot write; the retry, two events later, is cut after 0..16 writes.
-        for writes in (0, 1, 2, 13, 16):
+        # The first save fails at its third slot write; the retry, two events later, is cut after 0..16 writes:
+        # exactly the newest 16 written come back, none missing, none out of order.
+        for writes in (0, 1, 2, 13, 14, 15, 16):
             with self.subTest(writes=writes):
                 nvs = str(self.tmpdir / f"retry{writes}.txt")
                 self.run_harness("retry", nvs, str(writes))
                 self.run_harness("retry_reload", nvs, str(writes))
+        # With nothing new before the retry, all 16.
+        nvs = str(self.tmpdir / "retry_same.txt")
+        self.run_harness("retry_same", nvs)
+        self.run_harness("retry_same_reload", nvs)
+
+    def test_a_setting_without_room_gets_the_historys(self) -> None:
+        nvs = str(self.tmpdir / "make_room.txt")
+        self.run_harness("boot1", nvs)
+        self.run_harness("make_room", nvs)
+        self.run_harness("make_room_blank")
 
     def test_a_store_that_cant_be_read_is_left_alone(self) -> None:
         for mode in ("restore_no_memory", "restore_open_fails"):

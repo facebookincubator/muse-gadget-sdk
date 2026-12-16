@@ -91,6 +91,10 @@ void link_events_persist_tick(bool online);
 // later tick's erase goes through.
 bool link_events_forget_owner(void);
 
+// For a setting NVS has no room for (config_store_set_make_room()): erases the
+// saved history and saves nothing more this boot. True: it erased something.
+bool link_events_make_room(void);
+
 // Records an event with the current DMA headroom. Callable from any task (not
 // ISRs); never logs.
 void link_events_record(link_event_kind_t kind, const char *fmt, ...)
