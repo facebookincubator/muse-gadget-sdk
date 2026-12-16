@@ -399,9 +399,10 @@ static muse_voice_clip_fence_t s_clip_fence;
 static uint32_t s_clip_token;
 static volatile bool s_clip_playing;
 static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, the one playing's too */
-#define CLIP_FOR_CLIENT_REPLY "client reply"
-#define CLIP_FOR_CALL "a call asked for"   /* waits: one that starts drops it (run_call, muse_voice_clip_call_started) */
-#define CLIP_FOR_MUSE_REPLY "reply from Muse"
+/* The stops a clip goes on after, told apart by identity (clip_stop returns these very arrays), not by their text. */
+static const char CLIP_FOR_CLIENT_REPLY[] = "client reply";
+static const char CLIP_FOR_CALL[] = "a call asked for";   /* waits: one that starts drops it (run_call, muse_voice_clip_call_started) */
+static const char CLIP_FOR_MUSE_REPLY[] = "reply from Muse";
 #define clip_queued() (s_clip != NULL)
 /* A talk press, a mute or a call starting stops a sound for good: one waiting to go on after a reply too, not
  * only one playing. */
@@ -3051,8 +3052,7 @@ static void play_clip(void)
     muse_wakeword_set_playback(false);
     /* A reply goes first, and the sound goes on from here once it has played, unless it was stopped for good
      * meanwhile. */
-    bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY) ||
-                                         !strcmp(stop, CLIP_FOR_CALL));
+    bool resume = played < n && (stop == CLIP_FOR_CLIENT_REPLY || stop == CLIP_FOR_MUSE_REPLY || stop == CLIP_FOR_CALL);
     if (played) {
         s_clip_settle = SETTLE_CHUNKS;   /* a press now, or in its last chunk: its pre-roll waits for this */
     }
