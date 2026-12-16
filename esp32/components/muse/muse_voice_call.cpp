@@ -1317,10 +1317,12 @@ static bool begin_call(uint32_t gen)
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
-    {   /* this call's limits (the firmware's, else the settings) */
+    {   /* this call's limits: the firmware's, within the settings' ranges, else the settings */
         int idle_s = muse_voice_call_idle_s(), max_s = muse_voice_call_max_s();
-        s_call.limits.idle_us = (idle_s > 0 ? idle_s : CONFIG_MUSE_REALTIME_VOICE_IDLE_S) * 1000000LL;
-        s_call.limits.max_us = (max_s > 0 ? max_s : CONFIG_MUSE_REALTIME_VOICE_MAX_S) * 1000000LL;
+        idle_s = idle_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_IDLE_S : idle_s < 15 ? 15 : idle_s > 1800 ? 1800 : idle_s;
+        max_s = max_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_MAX_S : max_s < 60 ? 60 : max_s > 7200 ? 7200 : max_s;
+        s_call.limits.idle_us = idle_s * 1000000LL;
+        s_call.limits.max_us = max_s * 1000000LL;
     }
 #endif
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);

@@ -1153,10 +1153,27 @@ static void hold_race(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
-/* HARNESS_MAX_S=30: the firmware's limit for this call. The caller talks on, and the call ends on its time limit at
- * 30 s, not the setting's 900. */
+/* When the call must end (HARNESS_END_S, in seconds), with the limits the firmware's hooks gave it. */
+static int64_t harness_end_us(void)
+{
+    const char *e = getenv("HARNESS_END_S");
+    int64_t end = e ? atoll(e) * 1000000LL : 0;
+    assert(end > 0);
+    return end;
+}
+
+/* The clock's step between polls: HARNESS_STEP_MS, else a 40 ms frame (long limits take bigger steps). */
+static int64_t harness_step_us(void)
+{
+    const char *e = getenv("HARNESS_STEP_MS");
+    return (e ? atoll(e) : 40) * 1000LL;
+}
+
+/* HARNESS_MAX_S: the firmware's length limit for this call. The caller talks on, and the call ends on its time limit
+ * at HARNESS_END_S. */
 static void hook_max(void)
 {
+    int64_t end = harness_end_us(), step = harness_step_us();
     int64_t id = live_call();
     int64_t t0 = s_now;
     line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"item_id\":\"i\"}");
@@ -1164,31 +1181,32 @@ static void hook_max(void)
         mic(640);
         line(id, cavd(0));
         read_all();
-        s_now += 40000;
+        s_now += step;
         assert(muse_voice_call_poll());
-        assert(s_now - t0 < 32000000LL);
+        assert(s_now - t0 < end + 2000000LL);
     }
-    assert(s_now - t0 > 28000000LL);
+    assert(s_now - t0 > end - 2000000LL);
     serve_ending(id);
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
     assert(!strcmp(text, "CALL TIME LIMIT"));
 }
 
-/* HARNESS_IDLE_S=90: the firmware's quiet limit for this call. Keepalive silence past the setting's 45 s keeps it up;
- * it ends all quiet at 90 s. */
+/* HARNESS_IDLE_S: the firmware's quiet limit for this call. Keepalive silence keeps it up until HARNESS_END_S, when it
+ * ends all quiet. */
 static void hook_idle(void)
 {
+    int64_t end = harness_end_us(), step = harness_step_us();
     int64_t id = live_call();
     int64_t t0 = s_now;
     while (!count("end_call")) {
         line(id, cavd(0));
         read_all();
-        s_now += 40000;
+        s_now += step;
         assert(muse_voice_call_poll());
-        assert(s_now - t0 < 92000000LL);
+        assert(s_now - t0 < end + 2000000LL);
     }
-    assert(s_now - t0 > 88000000LL);
+    assert(s_now - t0 > end - 2000000LL);
     serve_ending(id);
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
