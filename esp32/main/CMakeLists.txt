@@ -187,11 +187,6 @@ if(CONFIG_MUSE_GATT_DBHASH)
     list(APPEND GADGET_SRCS "gatt_dbhash.c" "gatt_dbhash_core.c")
 endif()
 
-# One global TJpgDec per image, the ROM's, for everything built against
-# rom/tjpgd.h: checked from here, so a product's build is checked too, at
-# configure time and on the linked image (cmake/rom_tjpgd.cmake).
-include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
-
 # image_fetch.c: the P4 has no JPEG decoder in ROM, so it uses the peripheral.
 # Kconfig is not loaded yet when requirements expand.
 if(IDF_TARGET STREQUAL "esp32p4")
@@ -242,6 +237,11 @@ if(control_component)
         "PRODUCT_CONTROL_EXTENSION_HEADER=\"${control_header}\""
         "PRODUCT_CONTROL_EXTENSION_IMPL=\"${control_impl}\"")
 endif()
+
+# One global TJpgDec per image, the ROM's, for everything built against
+# rom/tjpgd.h: checked from here, so a product's build is checked too, at
+# configure time and on the linked image (cmake/rom_tjpgd.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/rom_tjpgd.cmake")
 
 # device.guide's Markdown, embedded as muse_device_guide_md (NUL-terminated).
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/device_guide.cmake")
