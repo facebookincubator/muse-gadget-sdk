@@ -437,6 +437,21 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_confirm_disc_round_412 COMMAND muse_confirm_disc_test 412 412 1)
     set_tests_properties(muse_confirm_disc muse_confirm_disc_round_466 muse_confirm_disc_round_412 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
+    # The same UI built as for a board without Live calls, whose frames check the cards without the call's tick.
+    add_executable(muse_confirm_disc_no_call_test tests/confirm_disc_harness.c ${caption_sources})
+    target_compile_definitions(muse_confirm_disc_no_call_test PRIVATE CONFIRM_NO_LIVE_CALL=1)
+    target_include_directories(muse_confirm_disc_no_call_test BEFORE PRIVATE tests/confirm_fakes)
+    target_include_directories(muse_confirm_disc_no_call_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_confirm_disc_no_call_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_confirm_disc_no_call_test PRIVATE ${caption_compile_options})
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_confirm_disc_no_call_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_confirm_disc_keypad COMMAND muse_confirm_disc_test keypad)
+    add_test(NAME muse_confirm_disc_keypad_no_call COMMAND muse_confirm_disc_no_call_test keypad)
+    set_tests_properties(muse_confirm_disc_keypad muse_confirm_disc_keypad_no_call PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
 
     add_executable(muse_options_ui_test tests/options_ui_harness.c ${caption_sources})
     target_include_directories(muse_options_ui_test PRIVATE ${caption_includes})

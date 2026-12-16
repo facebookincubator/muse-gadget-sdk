@@ -50,6 +50,10 @@ static bool touch_real = true;   /* the touch is a finger's, not a bench press *
 static bool test_touch_real(void) { return touch_real; }
 #define muse_link_confirm_key_press test_confirm_key_press   /* the setup prompt's confirm, counted */
 #define muse_touch_real test_touch_real
+#ifdef CONFIRM_NO_LIVE_CALL   /* a board without Live calls (the simulator's sdkconfig has them) */
+#include "sdkconfig.h"
+#undef CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+#endif
 #include "../../components/muse/muse_ui.c"
 #undef muse_touch_real
 #undef muse_link_confirm_key_press
@@ -204,6 +208,24 @@ static void elsewhere(int *x, int *y)
     assert(!lv_area_is_point_on(&a, &(lv_point_t){*x, *y}, 0));
 }
 
+/* The passcode keypad comes up (Settings' "Set a passcode") and a finger goes down on it before the chrome's next
+ * 4 Hz pass: that pass ends nothing, since only a touch held from before the keypad came up presses nothing on it. */
+static void keypad_touch(void)
+{
+    chrome();   /* the chrome's pass now: the next is a second away */
+    frame_tick(NULL);
+    muse_passcode_ui_flow(MUSE_PASS_FLOW_SETUP, NULL);
+    assert(muse_passcode_ui_covering());
+    frame_tick(NULL);
+    touch(s_w / 2, s_h / 2, true);
+    touch(s_w / 2, s_h / 2, true);
+    assert(s_press_us && s_swipe.down);
+    chrome();
+    assert(s_press_us && s_swipe.down);   /* still the keypad's touch */
+    touch(s_w / 2, s_h / 2, false);
+    puts("PASS keypad touch");
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -222,6 +244,10 @@ int main(int argc, char **argv)
     muse_state_set_asleep(false);
     lv_indev_set_read_cb(s_indev, read_touch);
     lv_obj_update_layout(lv_screen_active());
+    if (argc == 2 && !strcmp(argv[1], "keypad")) {
+        keypad_touch();
+        return 0;
+    }
     int x, y;
 
     /* A first setup and a re-setup alike: the prompt (link confirm) puts the disc up; a tap on it confirms once, a

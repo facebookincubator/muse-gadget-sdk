@@ -50,6 +50,7 @@ static void muse_home_bench_tick(void) {}   /* the "Bench" mark */
 static bool image_held_off(void) { return false; }
 static void update_chrome(float now) { (void)now; }
 static void update_card_wake(void) {}   /* test_muse_ptt_ui */
+static void sync_card(void) {}   /* the cards and the keypad: test_pairing_fresh_press, confirm_disc */
 static void volume_watch(void) {}   /* The outside volume overlay */
 static void volume_hint_sync(void) {}
 static bool muse_menu_tick(float now) { (void)now; return false; }

@@ -4493,8 +4493,8 @@ static void frame_tick_body(void)
     }
 #endif
     update_chrome(now);
+    sync_card();   /* a keypad opened since: a touch held from before it presses nothing on it */
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
-    sync_card();   /* a keypad opened since */
     muse_call_tick();
     muse_subs_tick();   /* a Live call's subtitles without video */
 #endif
