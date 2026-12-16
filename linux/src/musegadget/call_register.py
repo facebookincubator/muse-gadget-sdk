@@ -183,7 +183,6 @@ class CallRegistration:
 
     async def _register(self, socket_path: Path, wait: float) -> None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + wait
         self._answer = loop.create_future()
         try:
             self._reader, self._writer = await asyncio.wait_for(
@@ -199,7 +198,9 @@ class CallRegistration:
         self._channel_open = True
         self._write({"op": "call", "vm_id": self._vm_id, "node_id": self._session.device.node_id,
                      "owner": self._owner})
-        line = await asyncio.wait_for(self._reader.readline(), max(deadline - loop.time(), 0))
+        # Not bounded by the call's wait: past it the call goes ahead without registering (_placed), but a late
+        # answer still opens the channel's reader, so a removal reaches the call.
+        line = await self._reader.readline()
         reply = json.loads(line) if line else None
         params = reply.get("params") if isinstance(reply, dict) and reply.get("type") == "register" else None
         if not isinstance(params, dict):

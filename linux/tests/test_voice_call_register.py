@@ -898,6 +898,47 @@ def test_a_removal_before_a_duplicate_response_head_still_stops_the_call(paired,
         service.stop()
 
 
+def test_a_call_whose_service_answers_after_the_wait_still_hears_of_a_removal(paired, monkeypatch):
+    # The service is slow to answer the call's channel: the call goes ahead without registering, and still stops
+    # when another call hears Muse remove the device.
+    service = ServiceThread(paired.socket)
+    seen = {}
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+    slow = service_module.Service._local_call
+
+    async def slow_local_call(self, request, reader, writer):
+        await asyncio.sleep(2)   # past the call's 1.5 s
+        await slow(self, request, reader, writer)
+
+    monkeypatch.setattr(service_module.Service, "_local_call", slow_local_call)
+    admitted = threading.Event()
+
+    def another_call_hears_it():
+        assert admitted.wait(10)
+        time.sleep(1.5)   # the late answer has come
+        seen["reply"] = revoke(paired.socket)
+
+    remover = threading.Thread(target=another_call_hears_it, daemon=True)
+
+    async def script(call):
+        await call.admit()   # placed without registering: no control stream first
+        admitted.set()
+
+    try:
+        remover.start()
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert time.monotonic() - started < 15   # not left running to its idle timeout
+        remover.join(5)
+        assert seen["reply"] == {"ok": True}
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []
