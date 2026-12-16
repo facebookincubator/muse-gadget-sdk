@@ -314,6 +314,50 @@ static void refused_guard(void)
 }
 
 
+static void unbegun_released(void)
+{
+    static mg_proto_t p;
+    /* Eleven controls of an earlier turn wait; a press's button_down takes the last opening slot and its release
+     * comes before its capture starts (its up in a close slot); then its capture can't start: neither goes, so the
+     * client hears nothing of it. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_gesture(&p, mg_gesture_button_up));
+    assert(p.capq.nctl == MG_CAPQ_CTL_MAX + 1);
+    assert(!mg_voice_begin(MG_ROUTE_BLE, false));
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, released first: its button_down and button_up both go unsent");
+}
+
+
+static void unbegun_no_orphan_up(void)
+{
+    static mg_proto_t p;
+    /* An earlier whole press waits in the queue (the stack refusing everything); a new press's button_down is queued
+     * and its capture can't start, so that button_down goes; its release then finds only the earlier press's
+     * button_down, already closed by its own button_up, and sends nothing. */
+    init(&p);
+    g_p = &p;
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));
+    mg_proto_live_end(&p, true);
+    pad_gestures(&p, MG_CAPQ_CTL_MAX - 1);
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && !mg_voice_begin(MG_ROUTE_BLE, false));
+    assert(!mg_proto_gesture(&p, mg_gesture_button_up));   /* its release */
+    blocked = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLUS") && !p.wire_held && !p.wire_open);
+    stop(&p);
+    puts("PASS unbegun press, no orphan up: its release finds no open button_down and sends nothing");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -463,6 +507,8 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "unbegun_no_orphan_up", unbegun_no_orphan_up },
+        { "unbegun_released", unbegun_released },
         { "refused_guard", refused_guard },
     };
     assert(argc == 2);

@@ -89,6 +89,14 @@ class PressTransport(unittest.TestCase):
         self.run_case("refused_guard", "refused press drops its bench guard: a press refused at its button_down leaves "
                       "no guard held")
 
+    def test_a_press_released_before_its_capture_failed_sends_nothing(self) -> None:
+        self.run_case("unbegun_released", "unbegun press, released first: its button_down and button_up both go "
+                      "unsent")
+
+    def test_a_release_after_an_unbegun_press_sends_no_orphan_up(self) -> None:
+        self.run_case("unbegun_no_orphan_up", "unbegun press, no orphan up: its release finds no open button_down and "
+                      "sends nothing")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")

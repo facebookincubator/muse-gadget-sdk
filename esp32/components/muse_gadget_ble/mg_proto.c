@@ -5561,6 +5561,11 @@ static bool can_capture(const mg_proto_t *p)
     return mg_proto_ready(p) || (p->connected && p->capq.held_turn);
 }
 
+static bool ctl_gesture(const mg_capq_ctl_t *c, uint8_t gesture)
+{
+    return c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == gesture;
+}
+
 /* One gesture out: at once when nothing of a capture's control waits (mgcommands.h): ahead of held audio and queued
  * replies, so a release is heard when it happens. Behind a gesture, change_data_type or end still queued, owed ends,
  * or when the stack refuses it, it waits in the capture's outbox in order (and governs what follows), never lost. */
@@ -5583,11 +5588,16 @@ bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
         /* No button_up alone: with no button_down held on the wire or waiting to go, this release's press is closed
          * already (the device sent its up itself: a token clear, a new setup, a given-up close), or a new link never
          * heard it. */
-        bool down_waits = false;
-        for (unsigned i = 0; i < p->capq.nctl; i++) {
+        bool down_waits = false;   /* the last press queued is still open: its button_down without its up */
+        for (unsigned i = p->capq.nctl; i-- > 0;) {
             const mg_capq_ctl_t *c = &p->capq.ctl[i];
-            down_waits = down_waits || (c->len == 2 && c->msg[0] == mg_command_gesture &&
-                                        c->msg[1] == mg_gesture_button_down);
+            if (ctl_gesture(c, mg_gesture_button_up)) {
+                break;
+            }
+            if (ctl_gesture(c, mg_gesture_button_down)) {
+                down_waits = true;
+                break;
+            }
         }
         if (!down_waits) {
             return false;
@@ -5599,16 +5609,21 @@ bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
 void mg_proto_press_unbegun(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
-    if (q->nctl) {
-        /* Queued (nothing of the press goes ahead of what waits before it): its button_down is the last control,
-         * since its capture queued nothing; unsent, it owes nothing. */
-        const mg_capq_ctl_t *c = &q->ctl[q->nctl - 1];
-        if (c->len == 2 && c->msg[0] == mg_command_gesture && c->msg[1] == mg_gesture_button_down) {
-            q->nctl--;
-        }
+    /* Its capture queued nothing, so the press's own controls are the last ones: its button_down, and its button_up
+     * if its release came first. */
+    unsigned n = q->nctl;
+    bool up = n && ctl_gesture(&q->ctl[n - 1], mg_gesture_button_up);
+    unsigned k = n - up;
+    if (k && ctl_gesture(&q->ctl[k - 1], mg_gesture_button_down)) {
+        q->nctl = (uint8_t)(k - 1);   /* still waiting: both go unsent, nothing owed */
         return;
     }
-    owe_heard_ends(p);   /* it went at once: closed, as the device closes a press itself */
+    if (up && n == 1) {
+        q->nctl = 0;   /* its button_down went at once and its button_up waits: it goes as an owed end, with the stop */
+    }
+    if (!q->nctl) {
+        owe_heard_ends(p);   /* it went at once: closed, as the device closes a press itself */
+    }
 }
 
 bool mg_proto_live_begin(mg_proto_t *p, uint8_t codec)

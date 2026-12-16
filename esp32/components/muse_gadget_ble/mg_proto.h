@@ -1073,9 +1073,10 @@ void mg_proto_report_battery(mg_proto_t *p);
  * capture's outbox sends nothing (false): the client never hears an up alone. */
 bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture);
 /* The device's press, its button_down taken, whose capture never began (mg_proto_live_begin_fmt refused, or the
- * encoder couldn't open): that button_down goes unsent if it still waits last in the capture's outbox (nothing is
- * owed for it); if the client heard it, its button_up and, for an utterance, its stop_mic are owed as ends the
- * device sends itself. Its release then sends nothing (mg_proto_gesture: no button_up alone). */
+ * encoder couldn't open): that button_down, and its button_up if its release came first, go unsent if they still
+ * wait last in the capture's outbox (nothing is owed for them); if the client heard it, its button_up and, for an
+ * utterance, its stop_mic are owed as ends the device sends itself. A release after that sends nothing
+ * (mg_proto_gesture: no button_up without an open button_down). */
 void mg_proto_press_unbegun(mg_proto_t *p);
 /* A press the device detected, from src (mg_press_src.h). A physical one opens start_mic for MG_PRESS_WINDOW_MS;
  * any other source does nothing. */
