@@ -82,6 +82,12 @@ bool wifi_known_forget(const char *ssid);
 // Forgets every network, and any trial.
 bool wifi_known_forget_all(void);
 
+// Forgets every network but ssid, which stays as saved (its password, kind,
+// proxy, whether it's hidden), and any trial: what was saved before has
+// nothing to go back to. False when ssid isn't saved, the list can't all be
+// read, or a step isn't stored.
+bool wifi_known_keep_only(const char *ssid);
+
 // Clears the passwords from a list before it goes out of scope.
 void wifi_known_wipe(wifi_known_list_t *list);
 

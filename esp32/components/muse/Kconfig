@@ -250,6 +250,18 @@ menu "Muse"
             bool "Seeed XIAO ESP32-S3 1.47 Touch Display (PDM mic, no speaker)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_205
+            bool "Seeed XIAO AMOLED Display, 2.05\" 368x448 module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_175
+            bool "Seeed XIAO AMOLED Display, 1.75\" 466x466 round module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
+        config MUSE_BOARD_SEEED_XIAO_AMOLED_216
+            bool "Seeed XIAO AMOLED Display, 2.16\" 480x480 square module (experimental)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_M5STACK_CORES3
             bool "M5Stack CoreS3 (ESP32-S3, 320x240 touch LCD, speaker and microphones)"
             depends on IDF_TARGET_ESP32S3
@@ -402,6 +414,9 @@ menu "Muse"
         default "m5stack_triviapod" if MUSE_BOARD_M5STACK_TRIVIAPOD
         default "seeed_wio_tracker_l2" if MUSE_BOARD_SEEED_WIO_TRACKER_L2
         default "seeed_xiao_s3_147" if MUSE_BOARD_SEEED_XIAO_S3_147
+        default "seeed_xiao_amoled_205" if MUSE_BOARD_SEEED_XIAO_AMOLED_205
+        default "seeed_xiao_amoled_175" if MUSE_BOARD_SEEED_XIAO_AMOLED_175
+        default "seeed_xiao_amoled_216" if MUSE_BOARD_SEEED_XIAO_AMOLED_216
         default "m5stack_cores3" if MUSE_BOARD_M5STACK_CORES3
         default "m5stack_cores3lite" if MUSE_BOARD_M5STACK_CORES3LITE
         default "m5stack_stackchan" if MUSE_BOARD_M5STACK_STACKCHAN
@@ -547,20 +562,20 @@ menu "Muse"
             lacks. Small screens, whose captions are two lines of 8 px
             text, show a reply with CJK in it one 16 px line at a time.
             Call subtitles fall back to it too. Takes about 1.2 MB of
-            flash and no RAM. Without it those characters show as boxes,
+            flash. Without it those characters show as boxes,
             and the subtitles' capabilities say Latin-1 only, so a client
             sends no CJK.
 
     config MUSE_CJK_FONT_NOTO
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
-        depends on MUSE_CJK_FONT
+        depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
         default n
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
             1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
             rarer characters and Korean show as boxes. Takes about 910 KB of
-            flash, against about 1.2 MB.
+            flash, against about 1.2 MB. E-paper boards draw Unifont only.
 
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"

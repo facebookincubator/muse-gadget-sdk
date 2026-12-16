@@ -267,7 +267,9 @@ test("messages and errors follow the language after they're made", () => {
 
 test("status labels are translated; unknown fields keep their names", ja(() => {
   const rows = statusRows({ board: "B", device: { brightness: 80, hatch: { token: true } }, constructor: 1 });
-  assert.deepEqual(rows, [["ボード", "B"], ["明るさ（%）", "80"], ["Muse認証情報の設定有無", "true"], ["constructor", "1"]]);
+  assert.deepEqual(rows, [["ボード", "B"], ["明るさ（%）", "80"], ["Muse認証情報の設定有無", "設定済み"], ["constructor", "1"]]);
+  assert.deepEqual(statusRows({ device: { hatch: { token: false } } }), [["Muse認証情報の設定有無", "未設定"]]);
+  assert.deepEqual(statusRows({ device: { hatch: { token: "mgst_secret" } } }), [["Muse認証情報の設定有無", "設定済み"]]);
 }));
 
 test("board notes become bold and code elements, and markup stays text", () => {

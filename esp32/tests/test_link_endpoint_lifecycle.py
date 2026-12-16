@@ -134,21 +134,35 @@ static bool config_set_str(const char *key, const char *value) {
     return true;
 }
 static bool config_erase_key(const char *key) { return config_set_str(key, ""); }
+static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
 static bool config_get_str(const char *key, char *value, size_t cap) {
+    if (!strcmp(key, "setup_wifi")) {   /* the Wi-Fi skip mark */
+        snprintf(value, cap, "%s", skipped ? "skipped" : "");
+        return skipped;
+    }
     int index = key_index(key);
     if (booting && index != 0) assert(checked_setup && complete && provisioned);
     snprintf(value, cap, "%s", stored[index]);
     return stored[index][0] != '\0';
 }
-static bool config_setup_complete(void) { checked_setup = true; return complete; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    checked_setup = true;
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (complete) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 /* Tokens a boot leaves the gadget unset with go unused until the next boot (config_store.h). */
 static bool withheld;
 static void config_withhold_credentials(void) { withheld = true; }
 static bool config_credentials_withheld(void) { return withheld; }
 static bool config_is_provisioned(void) { return provisioned && !withheld; }
 static bool config_mark_setup_complete(void) { complete = true; return true; }
-static bool skipped;   /* a gadget's token-only setup: Wi-Fi skipped */
-static bool config_wifi_skipped(void) { return skipped; }
+
 /* A community build (identity.h); config_key_lookup() finds node_id whenever provisioned. */
 static bool identity_unstored_id_usable(void) { return false; }
 static bool config_clear_setup(void) {
@@ -182,6 +196,12 @@ static bool owner_data_forget(const char *why, bool forget_wifi) {   /* test_own
 static bool boot_forget_owner(const char *why) {
     return owner_data_forget(why, true) && config_unpair();
 }
+/* A boot that left the last owner's unpair for later, which a setup finishes first (app.c, run by
+ * test_link_token_refusal.py): none here. */
+static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+static __attribute__((unused)) bool setup_unpair_keeping_network(const char *ssid) { (void)ssid; return true; }
+static __attribute__((unused)) void wifi_known_drop(void *list) { (void)list; }
+static __attribute__((unused)) bool forget_owner_live(bool keep_phone) { (void)keep_phone; return true; }
 /* A setup boot can't use as stored (app.c, behaviour run by test_link_token_refusal.py). */
 @UNUSABLE@
 /* A late part a power cut stopped (app.c boot_finish_late(), run by test_link_token_refusal.py). */
@@ -205,10 +225,14 @@ static bool finish_staged_commit(const char *why) { (void)why; return false; }
 static bool owner_data_restart_owed(void) { return false; }
 static void restart_after_setup_reset(void) {}
 #define GADGET_PROOF 0   /* app.c's: a Wi-Fi build here (no token proof key) */
-static int config_key_lookup(const char *key) {
+static config_key_lookup_t config_key_lookup(const char *key) {
     if (!strcmp(key, SETUP_STAGED_KEY)) return CONFIG_KEY_NOT_FOUND;   /* a Wi-Fi setup's staged mark: none here */
+    if (!strcmp(key, "ssid")) return stored[0][0] ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
+    if (!strcmp(key, "setup_wifi")) return skipped ? CONFIG_KEY_FOUND : CONFIG_KEY_NOT_FOUND;
     return provisioned ? 1 : CONFIG_KEY_NOT_FOUND;
 }
+/* app.c's: a boot key read once. */
+@GONE@
 static void forget_vm_session(void) { disconnects++; }
 void diagnostic_log_clear(void) {
     assert(disconnects > log_clears);
@@ -445,6 +469,10 @@ int main(void) {
         unusable = re.search(r"^typedef enum \{[^}]*\} unusable_setup_t;$", app, re.MULTILINE).group(0)
         signature = "static unusable_setup_t unusable_setup_at_boot(const char *why)"
         harness = harness.replace("@UNUSABLE@", unusable + "\n" + signature + " {" + _function_body(app, signature) + "}\n")
+        boot_key = "static config_key_lookup_t boot_key(const char *key, char *value, size_t cap)"
+        reading = "static config_setup_t boot_setup_reading(void)"
+        harness = harness.replace("@GONE@", boot_key + " {" + _function_body(app, boot_key) + "}\n"
+                                  + reading + " {" + _function_body(app, reading) + "}\n")
         harness = harness.replace("@PRODUCTION@", production)
         harness = harness.replace("@PROVISION@", provision).replace("@BOOT@", boot)
         with tempfile.TemporaryDirectory() as directory:

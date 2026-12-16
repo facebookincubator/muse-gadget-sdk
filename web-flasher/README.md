@@ -41,6 +41,9 @@ against the registry's integrity), update `THIRD_PARTY_LICENSES.md` from that
 release's `package-lock.json`, and recheck `flasher-hooks.js` against the new
 dialog and the dialog module's name in `page.js`, which loads it with the page
 (so a page left open across a deploy or rollback never needs it from the site).
+`page.js` holds the board list from the button's `navigator.serial.requestPort()`
+until it has handled the dialog's `closed` event, or the port failed to open before
+any dialog: recheck that the new button still asks, opens and fires `closed` that way.
 
 The M5Stack AtomS3 + Atomic Voice Base profile is experimental. It uses the
 AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.
@@ -56,7 +59,10 @@ NVS, answers `@sdk_token ok` and restarts with it; NVS survives updates from
 the page, so it's needed once per gadget. The firmware side is
 `esp32/main/sdk_token_console.h`: Muse boards take the command on their own
 console, other boards on the console UART and the chip's USB Serial/JTAG
-port. It's serial-only, so it can't be set over BLE.
+port. It's serial-only, so it can't be set over BLE. The token goes only to
+the port picked for **Send token to gadget**. When the gadget stays silent
+there, the page asks to pick its other port: a multi-channel bridge such as
+the SenseCAP Watcher's CH342 shows two.
 
 The page keeps the token only until the tab closes, unless the maker ticks
 **Remember this token on this computer**
@@ -120,7 +126,13 @@ partition table). The manifest's parts are named by their content
 installer's downloads stops the install instead of mixing builds. The minimum
 is the one in the manifest the installer installs; Connect & install stays off until the selected board's manifest has
 loaded with it (a manifest that takes over 20 seconds fails like a missing
-one), and with no minimum nothing is erased or written. It doesn't
+one), and with no minimum nothing is erased or written. The board list, and
+Connect & install with it, are off from the moment Connect & install (or its Try
+Again) asks for a port until the installer's dialog has closed and the page is
+done with the port (the version read back and the token sent); the board list is
+also off while Send token or Check version holds a port. So one install runs at a
+time, and a port is installed, paced and checked as the board it was picked for.
+It doesn't
 check PSRAM: esptool only sees PSRAM inside the chip's package, and some boards
 have it beside the chip.
 
@@ -139,8 +151,11 @@ go one at a time, and a failed one shows what the gadget has instead.
   firmware's ranges; never Wi-Fi, pairing or token commands. The SDK token goes
   only through the token step above.
 - The status shows whether the gadget has a Muse credential, never the
-  credential, plus its Wi-Fi network name and IP address. The page draws
-  what the gadget sends as text and keeps none of it.
+  credential, plus its Wi-Fi network name and IP address. A field named for a
+  secret by the rule the log's masking uses (`SECRET_KEY_PATTERN`: a token,
+  secret, password, passphrase or PSK, or a named key such as `device_key`),
+  at any depth, shows only whether it's set. The page draws what the gadget
+  sends as text and keeps none of it.
 - It picks the port and paces writes like the token step, from the selected
   board. Changing the board closes its port. While it holds a port, or is
   still closing one, Connect & install, Send token and Check version are off

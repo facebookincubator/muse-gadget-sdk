@@ -22,20 +22,23 @@ import { parseVersionLine } from "./flasher-core.js";
 import { LocalizedError } from "./i18n.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The error to show, with the browser's reason (its message or name, without the final full stop) as {error} and `reason`.
+const failure = (key, e) => {
+  const reason = (e?.message || e?.name || String(e)).replace(/\.$/, "");
+  return Object.assign(new LocalizedError(key, { error: reason }), { reason });
+};
 
-// Resolves to { version, source } or null if the gadget didn't say within
-// timeoutMs (or `signal` aborted). open: open the port first (and close it
-// after), with EN and BOOT left alone as sdk-token.js does; otherwise the
-// port is already open and stays open. onLine(line) sees every console line.
-// A write still pending at the deadline is a stalled port: onWriteTimeout(error)
-// hears it at once, and the call throws that error once the write settles.
-// Opening retries an InvalidStateError for up to openTimeoutMs while the port
-// is still closing (both streams gone), as sdk-token.js does.
+// Resolves to { version, source }, or null if the gadget didn't say within timeoutMs (or `signal` aborted).
+// open: open the port first, EN and BOOT left alone, and close it after, retrying an InvalidStateError for up to
+// openTimeoutMs while it's still closing; with open: false the port is already open and stays open.
+// onLine(line) sees every console line. A port that can't be opened or read rejects with why, unless a version
+// came in first. onReadError(error) hears a failed read at once, and onWriteTimeout(error) a write still pending
+// at the deadline; either way the call rejects with that error only once the pending write has settled.
 export async function readGadgetVersion(
   port,
   {
     open = true, timeoutMs = 20000, askEveryMs = 2000, firstAskMs = 300, openTimeoutMs = 3000, openRetryMs = 100,
-    signal, onLine, onWriteTimeout,
+    signal, onLine, onWriteTimeout, onReadError,
   } = {},
 ) {
   if (open) {
@@ -53,7 +56,7 @@ export async function readGadgetVersion(
           await sleep(Math.min(openRetryMs, remaining));
           continue;
         }
-        throw new Error(`Couldn't open the port (${e.message}).`);
+        throw failure(e.name === "SecurityError" ? "version.openDenied" : "version.openFailed", e);
       }
     }
     await port.setSignals({ dataTerminalReady: false, requestToSend: false }).catch(() => {});
@@ -64,11 +67,14 @@ export async function readGadgetVersion(
     reader = port.readable.getReader();
   } catch (e) {
     if (open) await port.close().catch(() => {});
-    throw new Error(`Couldn't read the port (${e.message}).`);
+    throw failure("version.readFailed", e);
   }
   const onAbort = () => reader.cancel().catch(() => {});
   signal?.addEventListener("abort", onAbort);
 
+  let readError = null;
+  let readFailed;
+  const readFailure = new Promise((resolve) => { readFailed = resolve; });
   const reading = (async () => {
     const decoder = new TextDecoder();
     let text = "";
@@ -85,12 +91,17 @@ export async function readGadgetVersion(
       }
       if (text.length > 4096) text = text.slice(-4096);   // no newline: a stuck stream
     }
-  })().catch(() => {});
+  })().catch((e) => {
+    readError = failure("version.readFailed", e);
+    if (found) return;   // a version came in: a stuck write still gets its deadline
+    readFailed();
+    onReadError?.(readError);
+  });
 
   try {
     const deadline = Date.now() + timeoutMs;
     let ask = Date.now() + firstAskMs;
-    while (!found && !signal?.aborted && Date.now() < deadline) {
+    while (!found && !readError && !signal?.aborted && Date.now() < deadline) {
       if (Date.now() >= ask) {
         const writer = port.writable.getWriter();
         let timer;
@@ -100,6 +111,8 @@ export async function readGadgetVersion(
           write = writer.write(new TextEncoder().encode("\n>version\n"));
           const finished = await Promise.race([
             write.then(() => true),
+            // A read that fails ends the wait; the write still settles below.
+            readFailure.then(() => true),
             new Promise((resolve) => {
               timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
               stop = () => resolve(false);
@@ -133,5 +146,6 @@ export async function readGadgetVersion(
     reader.releaseLock();
     if (open) await port.close().catch(() => {});
   }
+  if (!found && readError) throw readError;
   return found;
 }

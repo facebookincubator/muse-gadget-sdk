@@ -97,13 +97,16 @@ typedef struct {
      * always this pair's setup's. Not set: the seal reads K through ops.proof_key. */
     uint8_t proof_k[32];
     bool proof_k_set;
+    /* Set with credentials() false: the device holds a credential it couldn't read whole now (a read error, or
+     * one held by a re-setup), so nothing can be checked against it. */
+    bool unreadable;
 } mg_session_creds_t;
 
 typedef struct {
     void *ctx;
     /* One Control notification; false if it couldn't go now. */
     bool (*notify)(void *ctx, const uint8_t *d, size_t n);
-    /* Fills the credential; false if the device holds no token. */
+    /* Fills the credential; false if the device holds no token, or none it can read now (c->unreadable). */
     bool (*credentials)(void *ctx, mg_session_creds_t *c);
     /* Stores a refreshed pair, both in one commit; false if it wasn't saved.
      * Called from mg_session_commit() with cfg.store_later. */

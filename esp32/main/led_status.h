@@ -75,8 +75,9 @@ bool led_status_display_round(void);
 bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels);
 // The image is complete: e-paper refreshes now, and returns once it has
 // (a second or two in black and white, about 30 s in six colours). LCDs have
-// shown each draw already.
-void led_status_draw_done(void);
+// shown each draw already. False when the screen couldn't show it (a failed
+// e-paper refresh).
+bool led_status_draw_done(void);
 
 #if CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
 // Commit a decoded image or discard its staged pixels on fetch failure.

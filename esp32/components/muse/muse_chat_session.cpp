@@ -1492,6 +1492,13 @@ static void turn_begin(uint32_t gen)
         return;
     }
     if (VOICE_NOTE) {
+        char node[MUSE_NOTE_HEAD_MAX];
+        if (!muse_chat_node_field(node, sizeof(node), muse_chat_node_id())) {
+            /* No node to name: nothing went out, so the turn fails and the connection (and a question waiting for
+             * its answer) stays. */
+            turn_fail("CAN'T REACH MUSE");
+            return;
+        }
         if (!open_note()) {
             disconnect("chat open failed");
             turn_fail("CAN'T REACH MUSE");
@@ -1709,13 +1716,32 @@ static bool record_note(void)
  * parts, since each frame has to fit SCRATCH. A spoken turn names the device
  * (MUSE_CHAT_SPOKEN_DEVICE); a typed one doesn't.
  */
+/* A picker answer that never went out: ready to give again, never "check the Muse app". */
+static void option_unsent(const char *why)
+{
+    if (!s_option_sending) return;
+    muse_options_result(s_option_send->generation, MUSE_OPTIONS_READY, false, why);
+    s_option_sending = false;
+}
+
 static void send_chat(const char *text, const char *modality, bool spoken, cJSON *provided = nullptr)
 {
     s_turn.chat_posted = true;
-    cJSON *body = provided ? provided : cJSON_CreateObject();
-    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h). */
+    /* The gadget's node at the top level, never chat_context (muse_chat_priv.h); none (""): no turn goes. */
     const char *node = muse_chat_node_id();
-    cJSON_AddStringToObject(body, "node_id", node ? node : "");
+    if (!node || !node[0]) {
+        cJSON_Delete(provided);
+        option_unsent("Muse isn't reachable yet. Try again.");
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    cJSON *body = provided ? provided : cJSON_CreateObject();
+    if (!body || !cJSON_AddStringToObject(body, "node_id", node)) {   // never a body without its node
+        cJSON_Delete(body);
+        option_unsent("Out of memory. Try again.");
+        turn_fail("OUT OF MEMORY");
+        return;
+    }
     if (!provided) {
         cJSON_AddStringToObject(body, "message", text);
         cJSON_AddStringToObject(body, "output_modality", modality);

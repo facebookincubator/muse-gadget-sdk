@@ -53,6 +53,10 @@ RETAINED_SECTION = (
 
 
 class LinkErrorReportHarnessTest(unittest.TestCase):
+    # A product with its own crash-report component subclasses this test and
+    # names that component's source here.
+    IMPLEMENTATION = ROOT / "main" / "error_report.c"
+
     def test_crash_summary_across_boots(self) -> None:
         cc = shlex.split(os.environ.get("CC", "cc"))
         if not cc or shutil.which(cc[0]) is None:
@@ -68,7 +72,7 @@ class LinkErrorReportHarnessTest(unittest.TestCase):
                     "-I", str(ROOT / "tests" / "link_fakes"),
                     "-I", str(ROOT / "main"),
                     str(ROOT / "tests" / "link_error_report_harness.c"),
-                    str(ROOT / "main" / "error_report.c"),
+                    str(self.IMPLEMENTATION),
                     str(ROOT / "tests" / "link_fakes" / "cJSON.c"),
                     "-o", str(binary),
                 ],
@@ -186,6 +190,7 @@ static void queue_failed_reset(setup_reset_scope_t scope) {
     if (scope == SETUP_RESET_UNPAIR) atomic_store(&s_unpair_pending, true);
 }
 static void setup_stage_set(const char *s) { (void)s; }
+static void config_release_setup_hold(void) {}   /* config_store.c's: no hold here */
 /* Every unpair forgets the Wi-Fi driver's and Muse's copies of the network too (forget_wifi). */
 static bool owner_data_forget_making_room(const char *s, bool forget_wifi, bool b) { (void)s; (void)b; assert(forget_wifi); return true; }
 static void ui_set_status(const char *s) { (void)s; }
