@@ -1932,13 +1932,13 @@ static void on_gain(lv_event_t *e)
 
 static void on_bright(lv_event_t *e)
 {
-    drag_lost(e, s_bright_sl, muse_settings_brightness());   /* the preview ends at the saved level */
+    bool lost = drag_lost(e, s_bright_sl, muse_settings_brightness());
     int v = lv_slider_get_value(s_bright_sl);
     set_val(s_bright_val, "%d%%", v);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
         muse_settings_set_brightness(v);
     } else {
-        muse_ui_preview_brightness(v);
+        muse_ui_preview_brightness(lost ? -1 : v);   /* lost: the preview ends, the screen's own level as it is */
     }
 }
 

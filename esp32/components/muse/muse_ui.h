@@ -75,7 +75,8 @@ void muse_ui_show_face(void);
 void muse_ui_cards_changed(void);
 /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
 void muse_ui_set_swipe_enabled(bool enabled);
-/* Temporarily applies a brightness while a slider is dragged. */
+/* Temporarily applies a brightness while a slider is dragged; < 0 ends the preview without writing the panel (the
+ * screen's own level returns with its next lit frame, so a dark screen stays dark). */
 void muse_ui_preview_brightness(int pct);
 /* Whether this screen's replies follow the Text size setting: a bigger
  * screen's reading page, or a small one's full-screen reply. */

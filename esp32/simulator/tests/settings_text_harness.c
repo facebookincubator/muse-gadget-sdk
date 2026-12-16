@@ -696,7 +696,8 @@ int main(int argc, char **argv)
         lv_obj_send_event(s_bright_sl, LV_EVENT_VALUE_CHANGED, NULL);
         assert(previewed == 20 && !strcmp(lv_label_get_text(s_bright_val), "20%"));
         lv_obj_send_event(s_bright_sl, LV_EVENT_PRESS_LOST, NULL);
-        assert(lv_slider_get_value(s_bright_sl) == 60 && !strcmp(lv_label_get_text(s_bright_val), "60%") && previewed == 60);
+        /* The preview ends without a panel write of its own (a screen gone dark meanwhile stays dark). */
+        assert(lv_slider_get_value(s_bright_sl) == 60 && !strcmp(lv_label_get_text(s_bright_val), "60%") && previewed == -1);
         lv_slider_set_value(s_text_sl, MUSE_TEXT_LARGE, LV_ANIM_OFF);
         lv_obj_send_event(s_text_sl, LV_EVENT_VALUE_CHANGED, NULL);
         assert(!strcmp(lv_label_get_text(s_text_val), "Large"));

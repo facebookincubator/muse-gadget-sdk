@@ -4837,8 +4837,10 @@ bool muse_ui_text_size_applies(void)
 
 void muse_ui_preview_brightness(int pct)
 {
-    s_preview_brightness = pct;
-    apply_brightness(pct);
+    s_preview_brightness = pct < 0 ? -1 : pct;
+    if (pct >= 0) {
+        apply_brightness(pct);
+    }
 }
 
 bool muse_ui_image_size(int *w, int *h)
