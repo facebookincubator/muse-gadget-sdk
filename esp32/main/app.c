@@ -2625,6 +2625,94 @@ static void schedule_vm_auth_refresh(void) {
     }
 }
 
+// ---- VM wake ---------------------------------------------------------------
+//
+// A suspended VM has no route at the edge, so every connect to it fails until
+// something wakes it. The Muse app wakes it before connecting; a gadget that is
+// the VM's only client has to ask itself. At most one wake per
+// VM_WAKE_INTERVAL_US, since the reconnects while the VM resumes fail too, and
+// per VM_WAKE_REFUSED_INTERVAL_US once the API has refused one: asking every
+// 30 s would change nothing.
+#define VM_WAKE_INTERVAL_US         (30LL * 1000000LL)
+#define VM_WAKE_REFUSED_INTERVAL_US (10LL * 60 * 1000000LL)
+
+// Claimed by on_vm_unreachable() and released by its task; the statics below
+// are touched only by whoever holds it. Not the auth lock: the session task must
+// not wait out a token refresh.
+static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
+static int64_t s_vm_wake_due_us;
+static bool s_vm_wake_refusal_logged;
+
+// A refused wake may only mean the stored access token expired: it's refreshed
+// when a request is refused, and the session reconnects without fetch_vms.
+// fetch_vms judges it, refreshing it on a 401; with a new token the wake goes
+// once more. VM_API_ERR_AUTH only for a token fetch_vms has just accepted.
+static int vm_wake_refused_with_gate_held(char **access, const char *vm_id) {
+    vm_info_t vms[VM_API_MAX_VMS];
+    int count = fetch_vms_with_refresh_with_gate_held(vms, VM_API_MAX_VMS);
+    if (count < 0) return VM_API_ERR_FAILED;   // no answer, or the token's own trouble: not the wake's
+    vm_list_free(vms, count);
+    char *now = load_token("access_token");
+    if (!now) return VM_API_ERR_FAILED;
+    if (strcmp(now, *access) == 0) {   // the token works: the wake itself was refused
+        free(now);
+        return VM_API_ERR_AUTH;
+    }
+    free(*access);
+    *access = now;
+    return vm_api_wake_vm(*access, vm_id);
+}
+
+// Holds the operation gate for the whole wake, as the credential refresh does,
+// and skips it when another operation has it: the token, the VM and the API
+// base the wake goes to are then one setup's, never a setup's being replaced.
+static void vm_wake_task(void *arg) {
+    (void)arg;
+    bool have_operation_gate = false;
+    if (s_operation_gate) have_operation_gate = operation_gate_take(0, "VM wake");
+    if (!s_operation_gate || have_operation_gate) {
+        char vm_id[128];
+        char *access = noise_ctrl_is_running() && noise_ctrl_copy_vm_id(vm_id, sizeof(vm_id))
+                       ? load_token("access_token") : NULL;
+        if (access) {
+            ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);
+            int rc = vm_api_wake_vm(access, vm_id);
+            if (rc == VM_API_ERR_AUTH && have_operation_gate) rc = vm_wake_refused_with_gate_held(&access, vm_id);
+            free(access);
+            // Not a refused token (only fetch_vms says that): leave the pairing be.
+            if (rc == VM_API_ERR_AUTH) {
+                s_vm_wake_due_us = esp_timer_get_time() + jittered_us(VM_WAKE_REFUSED_INTERVAL_US);
+                if (!s_vm_wake_refusal_logged) {
+                    s_vm_wake_refusal_logged = true;
+                    ESP_LOGW(TAG, "the API refused to wake the VM; opening the Muse app wakes it");
+                }
+            }
+        }
+        if (have_operation_gate) operation_gate_give();
+    }
+    atomic_store(&s_vm_wake_pending, false);
+    stack_monitor_record(NULL);
+    helper_task_delete(NULL);
+}
+
+// On the session task (noise_ctrl_set_vm_unreachable_cb()): never blocks.
+static void on_vm_unreachable(void) {
+    bool idle = false;
+    if (!atomic_compare_exchange_strong(&s_vm_wake_pending, &idle, true)) return;
+    int64_t now = esp_timer_get_time();
+    if (now < s_vm_wake_due_us) {
+        atomic_store(&s_vm_wake_pending, false);
+        return;
+    }
+    s_vm_wake_due_us = now + jittered_us(VM_WAKE_INTERVAL_US);
+    // Its stack in PSRAM on boards short of internal RAM, like the VM list's
+    // (helper_task.h).
+    if (helper_task_create(vm_wake_task, "vm_wake", 8192, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "failed to start the VM wake task");
+        atomic_store(&s_vm_wake_pending, false);
+    }
+}
+
 // ---- BLE callbacks ---------------------------------------------------------
 
 static void ble_ota_status(const ota_event_t *ev, void *user);
@@ -6649,6 +6737,7 @@ void app_run(void) {
     noise_ctrl_init(identity_node_id(), identity_ble_name(), on_ws_control_status);
     noise_ctrl_set_command_cb(on_ws_command);
     noise_ctrl_set_agent_name_cb(led_status_set_title);
+    noise_ctrl_set_vm_unreachable_cb(on_vm_unreachable);
     mg_face_start();   // the avatar face: reads its picture over this session
     heap_snapshot("after noise_ctrl_init");
 #if CONFIG_HOMEHUB_BLE_COMMANDS

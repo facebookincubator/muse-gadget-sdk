@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
-| `muse_api.py` | `fetch_vms` and device token refresh |
+| `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
@@ -237,10 +237,18 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
+- A 5xx from the edge on the upgrade (a 502, say) means it couldn't reach the
+  VM: a suspended VM has no route until something wakes it, and `fetch_vms`
+  doesn't. The session ends `Outcome.UNREACHABLE` and the service sends
+  `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
+  still the one the session ran with, at most once every 30 s, then reconnects
+  on its usual backoff. A refused wake (401, 403) is logged once, waits 10
+  minutes before the next and is never taken for a rejected token.
+- `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
-  refresh only on a 307 or 308. Any other redirect fails the request, which
+  refresh or a wake only on a 307 or 308. Any other redirect fails the request, which
   the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
   Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
@@ -504,7 +512,7 @@ listed here. Everything else is internal and can change.
                     guide=Path("guide.md").read_text())
   ```
 - `link_client.Outcome` says how a session ended: `CLOSED`, `AUTH_REJECTED`, `FORBIDDEN`,
-  `UNPAIRED` or `STOPPED`.
+  `UNREACHABLE`, `UNPAIRED` or `STOPPED`.
 
 ### LinkSession
 
