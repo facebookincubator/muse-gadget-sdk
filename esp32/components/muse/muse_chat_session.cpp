@@ -308,7 +308,7 @@ struct turn_t {
     bool dictate;            /* dictation into a field: the transcript is the result, no chat */
     bool dict_error;         /* its stream reported an error */
     bool dict_full;          /* its transcript is full: nothing more is added */
-    char dict_committed[1024];   /* its finals before the half-close: the transcript so far */
+    char dict_committed[1024];   /* its finals so far: the transcript without the partial */
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
@@ -418,6 +418,15 @@ static void dict_settle(uint32_t gen)
     }
     s_dict_final = true;
     s_dict_n++;
+}
+
+/* The turn number when settings last changed (muse_hatch_chat_forget): a dictation asked for at or before it is
+ * the last account's, and never starts. */
+static std::atomic<uint32_t> s_forget_gen{0};
+
+static bool dictation_current(uint32_t gen)
+{
+    return gen == s_gen.load() && gen > s_forget_gen.load();
 }
 
 /* Stops every dictation changing the transcript, which stays as it is (a cancel). Any thread. */
@@ -1736,6 +1745,11 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 static bool record_note(void)
 {
     for (;;) {
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this note's */
+        }
+#endif
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1743,6 +1757,11 @@ static bool record_note(void)
         if (!got) {
             break;
         }
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        }
+#endif
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
         if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
@@ -1932,9 +1951,8 @@ static void on_dictate_line(cJSON *line, const char *type, const char *text)
         dict_publish(s_turn.gen, heard, false);
         emit(MUSE_HATCH_EV_HEARD, heard);
     } else if (!strcmp(type, "error")) {
-        char *s = cJSON_PrintUnformatted(line);
-        ESP_LOGW(TAG, "dictation: %s", s ? s : "error");
-        cJSON_free(s);
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(line, "code"));
+        ESP_LOGW(TAG, "dictation: error %s", code ? code : "(no code)");   /* the code only: its message may quote speech */
         s_turn.dict_error = true;   /* the dictation fails when its stream ends */
     }
 }
@@ -2002,7 +2020,7 @@ static void on_dictation_end(bool ok)
         /* the last transcript is the final one */
         s_turn.chat_posted = true;
         dict_settle(s_turn.gen);
-        ESP_LOGI(TAG, "dictation: final, %u bytes", (unsigned)strlen(s_turn.dict_committed));
+        ESP_LOGI(TAG, "dictation: done");
         emit(MUSE_HATCH_EV_DONE, nullptr);
         turn_finish();
         return;
@@ -3616,6 +3634,18 @@ static bool listen_pump(void)
     }
     return VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
 }
+
+/* CMD_DICTATE: starts the dictation if it is still the one asked for last and not from before a settings change;
+ * one from before it ends with an error, so its caller isn't left waiting. */
+static void dictate_cmd(uint32_t gen)
+{
+    if (dictation_current(gen)) {
+        dictate_begin(gen);
+    } else if (gen == s_gen.load() && s_turn.phase == P_IDLE) {
+        s_turn.gen = gen;
+        emit(MUSE_HATCH_EV_ERROR, "SETTINGS CHANGED");
+    }
+}
 #endif
 
 static void handle(const cmd_t &cmd)
@@ -3650,9 +3680,7 @@ static void handle(const cmd_t &cmd)
         break;
 #if CONFIG_MUSE_DICTATION_FIELD
     case CMD_DICTATE:
-        if (cmd.gen == s_gen.load()) {
-            dictate_begin(cmd.gen);
-        }
+        dictate_cmd(cmd.gen);
         break;
 #endif
     case CMD_END:
@@ -3971,8 +3999,8 @@ extern "C" void muse_hatch_chat_connect(void)
 extern "C" void muse_hatch_chat_forget(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
-    ++s_gen;         /* the last account's queued turns, their audio and events are stale from here on */
-    dict_reset(0);   /* nor is its transcript readable, or changed */
+    s_forget_gen = s_gen.load();   /* a dictation asked for before this never opens on the next account */
+    dict_reset(0);                 /* nor is the last account's transcript readable, or changed */
 #endif
     post(CMD_FORGET, 0);
 }

@@ -61,6 +61,8 @@ class Dictation(unittest.TestCase):
         resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
         pump_at = source.index('static bool pump_mic(void)')
         pump = source[pump_at:source.index('\n}\n', pump_at) + 3].replace('pump_mic(', 'real_pump_mic(')
+        note_at = source.index('static bool record_note(void)')
+        note = source[note_at:source.index('\n}\n', note_at) + 3].replace('record_note(', 'real_record_note(')
         cmds_at = source.index('enum cmd_type_t')
         cmds_end = source.index('struct cmd_t {', cmds_at)
         cmds = source[cmds_at:source.index('};\n', cmds_end) + 3]
@@ -85,10 +87,11 @@ class Dictation(unittest.TestCase):
 #define ESP_LOGW(...) ((void)0)
 ''' + constants + cmds + types + kinds + stream + r'''
 static turn_t s_turn;
-static int heard_events, done_events, fail_events, chats;
+static int heard_events, done_events, fail_events, chats, error_events;
 static void emit(muse_hatch_ev_t type, const char *) {
     if (type == MUSE_HATCH_EV_HEARD) heard_events++;
     if (type == MUSE_HATCH_EV_DONE) done_events++;
+    if (type == MUSE_HATCH_EV_ERROR) error_events++;
 }
 static void turn_finish() { s_turn.phase = P_IDLE; s_turn.dict_id = 0; }
 static void turn_fail(const char *) { fail_events++; turn_finish(); }
@@ -102,7 +105,7 @@ static bool send_reset(int64_t id) { resets++; reset_id = id; s_open_dict = 0; r
 static std::atomic<uint32_t> s_gen{100};   /* past the cases' own turn gens */
 /* pump_mic's side: the mic's stream buffer, the clock and the request body. */
 static void *s_in;
-static int16_t s_mic[1600];
+static int16_t s_mic[8000];
 static size_t s_mic_left;
 static size_t xStreamBufferReceive(void *, void *buf, size_t cap, int) {
     size_t n = cap < s_mic_left * 2 ? cap : s_mic_left * 2;
@@ -134,6 +137,17 @@ static int xQueueSend(void *, const void *item, int) {
     posted = static_cast<const cmd_t *>(item)->type;
     return pdTRUE;
 }
+/* record_note's side: a voice note's parts. */
+enum mark_t : uint8_t { M_RELEASE, M_SENT };
+static void mark(mark_t) {}
+static int note_sends;
+static bool revoke_in_note;   /* a cancel or the next turn asked for while a note part's write blocks */
+static bool send_note_part(bool) {
+    note_sends++;
+    s_turn.note_len = 0;
+    if (revoke_in_note) s_gen++;
+    return true;
+}
 /* The session's side of a dictation turn's start: the stream it opens, and what carries its audio. */
 static bool started_ok = true;
 static int opened, notes, pumps, disconnects;
@@ -149,7 +163,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + resampling + whole + store + lines + dse + read + start + pump + api + forget + cancel + r'''
+''' + resampling + whole + store + lines + dse + read + start + pump + note + api + forget + cancel + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -393,7 +407,7 @@ int main(int argc, char **argv) {
         transcript_is("new", false);
         uint32_t before = s_gen.load();
         muse_hatch_chat_forget();
-        assert(posted == CMD_FORGET && s_gen.load() != before);   /* the last account's queued turns are stale */
+        assert(posted == CMD_FORGET && s_gen.load() == before);   /* not renumbered: a running turn's error arrives */
         transcript_is("", false);
         line("{\"type\":\"partial\",\"text\":\"new words\"}");   /* before CMD_FORGET ends it */
         transcript_is("", false);
@@ -454,6 +468,32 @@ int main(int argc, char **argv) {
         s_turn.end_requested = true;
         assert(real_pump_mic() && body_sends == 1 && s_mic_left == 1600 && !s_turn.end_sent);
         revoke_in_send = false;
+        return 0;
+    }
+    case 17: {   /* a voice note's pump in a dictation build takes no more mic audio once a cancel or the next turn is
+                  * asked for while a part's write blocks, and sends no last part */
+        static uint8_t note_buf[NOTE_PART_BYTES + 16];
+        s_turn = turn_t{};
+        s_turn.note = note_buf;
+        s_turn.phase = P_LISTEN;
+        s_turn.gen = s_gen.load();
+        s_mic_left = NOTE_PART_BYTES / 2 + 800;
+        revoke_in_note = true;
+        assert(real_record_note() && note_sends == 1 && s_mic_left == 800);
+        s_turn.end_requested = true;
+        assert(real_record_note() && note_sends == 1 && s_mic_left == 800 && s_turn.phase == P_LISTEN);
+        return 0;
+    }
+    case 18: {   /* a dictation asked for before a settings change never opens on the next account: it ends with an
+                  * error; one asked for after it opens */
+        s_turn = turn_t{};
+        uint32_t asked = s_gen.load();
+        muse_hatch_chat_forget();
+        dictate_cmd(asked);
+        assert(opened == 0 && error_events == 1);
+        assert(muse_dictate_begin());
+        dictate_cmd(s_gen.load());
+        assert(opened == 1 && error_events == 1);
         return 0;
     }
     default: return 2;
@@ -527,6 +567,12 @@ int main(int argc, char **argv) {
 
     def test_the_pump_takes_no_more_mic_audio_once_revoked_mid_send(self):
         self.run_case(16)
+
+    def test_a_voice_notes_pump_takes_no_more_mic_audio_once_revoked_mid_send(self):
+        self.run_case(17)
+
+    def test_a_dictation_asked_for_before_a_settings_change_never_opens(self):
+        self.run_case(18)
 
 
 if __name__ == '__main__':

@@ -99,7 +99,8 @@ void muse_hatch_turn_cancel(void);
  * if they aren't read; the transcript's final flag is what counts. Cancel with
  * muse_hatch_turn_cancel(). One turn at a time: not during a voice turn.
  * False if the session couldn't take it (its queue stayed full): nothing
- * starts.
+ * starts, and the last transcript is gone. Voice task only, like
+ * muse_hatch_turn_begin().
  */
 bool muse_dictate_begin(void);
 /* The dictation's whole transcript so far (cumulative: it replaces what came
