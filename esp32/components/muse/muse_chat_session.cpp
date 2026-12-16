@@ -885,7 +885,8 @@ static noise_device_key_auth_result_t device_handshake(conn_t *c, noise_device_k
     return result;
 }
 
-static bool flush_outbound(conn_t *c)
+/* wrote (may be NULL): set once any of it may have gone on the socket. */
+static bool flush_outbound(conn_t *c, bool *wrote = nullptr)
 {
     while (c->session->HasOutboundWebSocketPayload()) {
         auto r = c->session->WriteNextOutboundWebSocketPayload(
@@ -893,6 +894,9 @@ static bool flush_outbound(conn_t *c)
         if (!r.ok()) {
             ESP_LOGE(TAG, "send prepare failed: %s", r.status().str());
             return false;
+        }
+        if (wrote) {
+            *wrote = true;
         }
         if (!ws_send_binary(c->tls, c->ws, r.size())) {
             ESP_LOGE(TAG, "send failed (%u bytes)", (unsigned)r.size());
@@ -3430,9 +3434,10 @@ static muse_cr_send_t cr_send(const char *json)
             sent = off ? MUSE_CR_SEND_BROKEN : MUSE_CR_SEND_UNSENT;
             break;
         }
-        if (!flush_outbound(&s_conn)) {
+        bool wrote = false;
+        if (!flush_outbound(&s_conn, &wrote)) {
             s_cr.drop = true;
-            sent = MUSE_CR_SEND_BROKEN;
+            sent = off || wrote ? MUSE_CR_SEND_BROKEN : MUSE_CR_SEND_UNSENT;
             break;
         }
     }
@@ -3579,8 +3584,8 @@ static void cr_close_pending(void)
 {
     bool held = s_cr.may_hold;
     cr_close();
-    if (held && !s_cr.hb.active) {
-        cr_hand_back("the call's control stream closed");
+    if (held) {
+        cr_hand_back("the call's control stream closed");   /* (afresh: an earlier ask may predate this stream's) */
     }
 }
 
@@ -3661,9 +3666,7 @@ static bool cr_stream_end(stream_t *s, bool ok)
     cr_forget();
     if (held) {
         ESP_LOGW(TAG, "call: the call's control stream %s", ok ? "closed" : "failed");
-        if (!s_cr.hb.active) {
-            cr_hand_back("the control stream went");
-        }
+        cr_hand_back("the control stream went");   /* (afresh: an earlier ask may predate this stream's) */
     }
     if (waiting) {
         s_cr.st = MUSE_CR_REFUSED;   /* the call it waited for goes on */
@@ -3687,8 +3690,8 @@ static void cr_connection_gone(void)
     s_cr.drop = false;
     s_cr.asked = false;   /* a start still waiting registers again on the next connection */
     muse_cr_decoder_reset(&s_cr.dec);
-    if (held && !s_cr.hb.active) {
-        cr_hand_back("the connection went during the call");
+    if (held) {
+        cr_hand_back("the connection went during the call");   /* (afresh, as above) */
     }
 }
 
@@ -3771,7 +3774,8 @@ static void cr_poll_once(const muse_call_register_platform_t *p)
         return;
     }
     int64_t t = now_us();
-    muse_cr_state_t st = muse_cr_poll(s_cr.st, s_cr.sent_us, t);
+    /* (not before the start's own wait: a call that replaced one waits from its own start) */
+    muse_cr_state_t st = muse_cr_poll(s_cr.st, s_cr.wait_from > s_cr.sent_us ? s_cr.wait_from : s_cr.sent_us, t);
     if (st != s_cr.st) {
         s_cr.st = st;
         ESP_LOGW(TAG, "call: link.register not answered in %d ms: the call goes on, the commands stay with Link",
@@ -4375,6 +4379,9 @@ extern "C" bool muse_session_call_register(uint32_t gen)
         if (!ensure_connected()) {
             s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
             return false;
+        }
+        if (s_cr.wait_from && now_us() - s_cr.wait_from > MUSE_CR_REGISTER_WAIT_US) {
+            return false;   /* reconnected after the wait: placed on this connection as it is */
         }
         s_cr.asked = true;
         if (!cr_register(false)) {

@@ -114,7 +114,8 @@ struct Result {
 struct Stream { int64_t id; std::string path; std::string bytes; bool reset; };
 static int s_conn_serial;          /* connections made so far (the current one's number) */
 static int s_refuse_chunk;         /* StartOutboundBodyChunk refuses the Nth call from now (0: never) */
-static int s_fail_flush;           /* flush_outbound fails the Nth call from now (0: never) */
+static int s_fail_flush;           /* flush_outbound fails the Nth call from now, part of it written (0: never) */
+static int s_fail_flush_unwritten; /* flush_outbound fails the Nth call from now, before writing (0: never) */
 static int64_t s_slow_flush_us;    /* the next flush_outbound takes this long */
 static int s_flushes;              /* flush_outbound calls that sent */
 
@@ -166,10 +167,12 @@ static conn_t s_conn;
 static bool s_connected;
 static struct { char vm_id[48]; } s_vm = { "vm-test" };
 
-static bool flush_outbound(conn_t *)
+static bool flush_outbound(conn_t *, bool *wrote = nullptr)
 {
     s_now += s_slow_flush_us;
     s_slow_flush_us = 0;
+    if (s_fail_flush_unwritten && !--s_fail_flush_unwritten) return false;
+    if (wrote) *wrote = true;
     if (s_fail_flush && !--s_fail_flush) return false;
     s_flushes++;
     return true;
@@ -817,6 +820,8 @@ static void replaced()
     start_call(2);   /* (the first, never placed, replaced) */
     pass(10);
     pass(200);
+    pass(10);
+    pass(10);
     CHECK(!s_placed);   /* past the first's bound, within its own */
     muse_says(framed(accept_of(1)));
     pass(10);
@@ -863,13 +868,64 @@ static void later_send_fails()
     CHECK(s_drops == 1 && !s_connected && !P.forwarded);
 }
 
+/* Link slow to take the last call's commands back; a new call registers, then its control stream goes: Link is
+ * asked afresh (the earlier ask may have been answered before the new call's registration). */
+static void stream_lost_during_handback()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    end_call();
+    pass(10);
+    CHECK(P.asks == 1);
+    start_call(2);
+    pass(10);
+    muse_says(framed(accept_of(2)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && P.asks == 1);
+    CHECK(stream_end(control_slot(), true));
+    CHECK(P.asks == 2);
+}
+
+/* The connection drops during the wait and the new one is made only after the wait: the call is placed on it
+ * without registering again. */
+static void late_reconnect()
+{
+    start_call(1);
+    pass(10);
+    pass(MUSE_CR_REGISTER_WAIT_US / 1000 - 400);
+    drop_connection("test: the network went");
+    s_connect_us = 800000;
+    pass(10);
+    CHECK(s_placed && s_conn_serial == 2 && P.registers == 1 && !control() && s_connected);
+}
+
+/* A command's answer whose send fails before any of it was written: Link's session sends it, and the connection is
+ * dropped. */
+static void unwritten_send()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+    s_fail_flush_unwritten = 1;
+    muse_says(framed("{\"type\":\"req\",\"id\":\"i1\",\"method\":\"link.invoke\",\"command\":\"test.echo\"}"));
+    pass(10);
+    CHECK(P.invokes == 1 && P.forwarded == 1 && s_drops == 1 && !s_connected);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
         hooks, slot_reuse, [] { late_accept(false); }, [] { late_accept(true); }, error_null, reconnect,
         back_to_back, duplicates, refused_stream, partial_send, handback_before_placing, slow_connect, unreachable,
         [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
-        later_send_fails,
+        later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;

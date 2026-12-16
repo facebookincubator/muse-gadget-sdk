@@ -151,6 +151,15 @@ class CallRegisterSession(unittest.TestCase):
     def test_a_failed_later_result_send_drops_the_connection_in_the_same_pass(self):
         self.run_mode(18)
 
+    def test_a_stream_lost_during_an_older_hand_back_asks_link_afresh(self):
+        self.run_mode(19)
+
+    def test_a_reconnect_after_the_wait_places_the_call_without_registering(self):
+        self.run_mode(20)
+
+    def test_an_answer_whose_send_failed_before_writing_goes_through_link(self):
+        self.run_mode(21)
+
 
 if __name__ == '__main__':
     unittest.main()
