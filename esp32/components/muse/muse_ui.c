@@ -2893,6 +2893,9 @@ static void drop_held_touch(void)
     if (any) {
         s_press_us = 0;
         s_swipe.down = false;
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        muse_call_touch_lost();
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         s_swipe_eligible = false;   /* no weather card from a swipe that never lifted */
 #endif

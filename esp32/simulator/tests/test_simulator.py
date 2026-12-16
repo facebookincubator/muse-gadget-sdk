@@ -183,6 +183,17 @@ def check_held_touch(binary: Path, tmp: Path) -> None:
     assert "@label Resetting...\n" in tapped, f"two taps on Reset pairing didn't reset\n{tapped}"
 
 
+def check_call_wake_tap(binary: Path, tmp: Path) -> None:
+    """In a Live call, a finger held on the face as the screen goes dark, lifted, then a tap that wakes it: the tap
+    changes no volume (it doesn't end a swipe begun by the held finger). A swipe up the face does."""
+    call = "paired=true\ncall=asked\ncall=live\nadvance=600\n"
+    woke = scenario_out(binary, tmp, None, call + "stroke=200,300\nadvance=200\nasleep=true\nadvance=300\nstroke=up\n"
+                        "advance=200\ntap=200,200\nadvance=400\ndump=1\n")
+    assert "@settings_writes 0\n" in woke, f"a wake tap after a held finger changed the volume\n{woke}"
+    swiped = scenario_out(binary, tmp, None, call + "stroke=200,300;200,250;200,200;up\nadvance=400\ndump=1\n")
+    assert "@settings_writes 0\n" not in swiped, f"a swipe up changed no volume\n{swiped}"
+
+
 def check_left_page_controls(binary: Path, tmp: Path) -> None:
     """Back from Settings > Bluetooth frees the page: its Reset pairing is no control to press any more. A
     sanitizer build fills freed memory, so a control still pointing into the page fails the run."""
@@ -217,6 +228,7 @@ def main() -> None:
         check_rotation_hold(binary, tmp_path)
         check_held_touch(binary, tmp_path)
         check_left_page_controls(binary, tmp_path)
+        check_call_wake_tap(binary, tmp_path)
 
         # Showing shutdown must not lock subsequent preview state selections.
         after_off = tmp_path / "after-off.txt"
