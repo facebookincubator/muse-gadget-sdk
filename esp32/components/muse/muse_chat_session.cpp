@@ -282,6 +282,7 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
+    bool foreign;            /* taken for ours, it named another's request later: not this note's reply */
     /* Bound before the ack: the request a piece of it named, else the user row it followed (judged at the ack). */
     char named[80], after[80];
     tts_t tts;
@@ -2010,13 +2011,8 @@ static int bind_msg(const char *id, cJSON *payload)
          * it binds. */
         msg_t &m = s_turn.msgs[i];
         ESP_LOGI(TAG, "message %s names another request: not this note's reply", m.id);
-        if (m.len || m.tts != TTS_NONE) {
-            empty_done_message(i);
-        }
-        m.done = true;
-        if (i == s_turn.nmsgs - 1 && m.tts == TTS_NONE) {
-            s_turn.nmsgs--;   /* the last one: gone, so the turn still waits for its reply */
-        }
+        empty_done_message(i);   /* its slot stays (a typed reader keeps its index), counted for nothing */
+        m.done = m.foreign = true;
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
@@ -3233,7 +3229,11 @@ static void check_turn(void)
         return;
     }
     bool text = s_turn.text;
-    bool complete = s_turn.nmsgs > 0;
+    int ours = 0;   /* messages that are this note's reply (not another's taken for it first) */
+    for (int i = 0; i < s_turn.nmsgs; i++) {
+        ours += !s_turn.msgs[i].foreign;
+    }
+    bool complete = ours > 0;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         if (!s_turn.msgs[i].done || s_turn.msgs[i].tts == TTS_QUEUED || s_turn.msgs[i].tts == TTS_ACTIVE) {
             complete = false;
@@ -3243,7 +3243,7 @@ static void check_turn(void)
     if (t - s_turn.start_us > (text ? TEXT_TURN_CAP_US : TURN_CAP_US)) {
         ESP_LOGW(TAG, "turn hit the time cap");
         /* A voice turn that waited out the cap on a busy agent got no reply at all. */
-        if (!text && !s_turn.nmsgs) {
+        if (!text && !ours) {
             turn_fail("NO REPLY FROM MUSE");
             return;
         }
@@ -3251,7 +3251,7 @@ static void check_turn(void)
         turn_done(complete && !s_turn.agent_busy);
         return;
     }
-    if (!s_turn.nmsgs) {
+    if (!ours) {
         /* Muse says it's still on it: say so, and play its reply when it comes. */
         if (!text && s_turn.acked && s_turn.agent_busy && s_incoming_used && t - s_turn.chat_us > DETACH_US) {
             turn_detach();

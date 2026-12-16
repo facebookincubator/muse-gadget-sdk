@@ -465,6 +465,27 @@ static void text_append(char *out, size_t cap, const char *text)
 }
 
 /* Called with the receive lock held; never waits on the voice task. */
+/* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
+ * whatever it showed of it. */
+static void take_back(const char *msg)
+{
+    for (unsigned i = 0; i < s_pending_count; i++) {
+        if (!strcmp(s_pending[i].msg, msg)) {
+            memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
+            s_pending_count--;
+            break;
+        }
+    }
+    for (unsigned i = 0; i < s_retract_count; i++) {
+        if (!strcmp(s_retract[i], msg)) return;
+    }
+    if (s_retract_count == LINK_IDS) {
+        memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
+        s_retract_count--;
+    }
+    strlcpy(s_retract[s_retract_count++], msg, sizeof(s_retract[0]));
+}
+
 static void subscription_event(void)
 {
     bool full = !strcmp(s_row.event, "message.assistant");
@@ -493,7 +514,11 @@ static void subscription_event(void)
         }
         strlcpy(s_row.after, after, sizeof(s_row.after));
     }
-    if (!related(&s_row)) return;
+    if (!related(&s_row)) {
+        /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
+        return;
+    }
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
     if (start || append) {
         if (strcmp(s_delta.msg, s_row.msg)) {
@@ -535,22 +560,7 @@ static void subscription_event(void)
     if (!s_row.text[0]) {
         /* Nothing to show. An emptied row of a message whose final went to the voice task: that final goes if it's
          * still waiting, and the voice task takes back whatever it showed of it. */
-        if (!s_row.emptied || user || !id_in(s_queued, s_row.msg)) return;
-        for (unsigned i = 0; i < s_pending_count; i++) {
-            if (!strcmp(s_pending[i].msg, s_row.msg)) {
-                memmove(&s_pending[i], &s_pending[i + 1], (s_pending_count - i - 1) * sizeof(s_pending[0]));
-                s_pending_count--;
-                break;
-            }
-        }
-        for (unsigned i = 0; i < s_retract_count; i++) {
-            if (!strcmp(s_retract[i], s_row.msg)) return;
-        }
-        if (s_retract_count == LINK_IDS) {
-            memmove(s_retract[0], s_retract[1], sizeof(s_retract[0]) * (LINK_IDS - 1));
-            s_retract_count--;
-        }
-        strlcpy(s_retract[s_retract_count++], s_row.msg, sizeof(s_retract[0]));
+        if (s_row.emptied && !user && id_in(s_queued, s_row.msg)) take_back(s_row.msg);
         return;
     } else if (!user) {
         id_add(s_queued, s_row.msg);

@@ -1001,9 +1001,39 @@ static void a_provisional_reply_named_anothers_later() {
     numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].len);
     numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
-    assert(s_turn.nmsgs == 0);
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].foreign && !s_turn.msgs[0].len);
     numbered("delta.text_append", "r", "", 7, "text", " more");
-    assert(s_turn.nmsgs == 0);
+    assert(s_turn.nmsgs == 1 && !s_turn.msgs[0].len);
+}
+/* The same with the reply's done first and its pacing under way: once that's over, the turn still waits for the
+ * note's own reply. */
+static void a_provisional_reply_paced_then_named_anothers() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 7, "text", "");
+    s_turn.msgs[0].tts = TTS_ACTIVE;   /* its caption pacing under way */
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    s_turn.agent_busy = false;
+    clock_us += 60 * 1000000LL;
+    s_turn.chat_us = s_turn.last_event_us = s_turn.last_content_us = clock_us - 10 * 1000000LL;
+    check_turn();
+    assert(s_turn.phase == P_WAIT_REPLY && !done_events);
+}
+/* A typed turn: the reply after another client's, taken for ours first, has its own index on the console. */
+static void a_typed_reply_after_a_rejected_one_keeps_its_own_index() {
+    begin(true);
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    numbered("message.assistant", "r2", "note", 979, "content", "Noon");
+    assert(s_turn.nmsgs == 2 && !strcmp(s_turn.msgs[1].id, "r2") && s_turn.msgs[1].done);   /* index 1, not 0 again */
 }
 /* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
 static void a_reply_bound_before_a_user_row_goes_on() {
@@ -1985,6 +2015,8 @@ int main(int argc, char **argv) {
     case 119: another_clients_textless_finished_row_before_the_ack(); break;
     case 120: a_held_reply_emptied_before_the_ack(); break;
     case 121: a_provisional_reply_named_anothers_later(); break;
+    case 122: a_provisional_reply_paced_then_named_anothers(); break;
+    case 123: a_typed_reply_after_a_rejected_one_keeps_its_own_index(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2324,6 +2356,12 @@ int main(int argc, char **argv) {
 
     def test_a_provisional_reply_named_anothers_later_isnt_ours(self):
         self.run_case(121)
+
+    def test_a_provisional_reply_paced_then_named_anothers_doesnt_end_the_turn(self):
+        self.run_case(122)
+
+    def test_a_typed_reply_after_a_rejected_one_keeps_its_own_index(self):
+        self.run_case(123)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)

@@ -447,6 +447,19 @@ static void a_shown_parentless_reply_emptied_after_another_clients_row(void) {
     numbered(983,"message.user","phone","","Sent from the app");
     final("a","",""); pump(); assert(!strcmp(s_turn.text,"Second"));
 }
+/* After the ACK: another client's row, ours, a reply naming no request finished (taken for ours), then its row naming
+ * the other client's message: the final queued for the voice task goes, and nothing is shown. */
+static void a_finished_provisional_reply_named_anothers_later(void) {
+    begin(); release(); note_ack();
+    numbered(976,"message.user","phone","","Sent from the app");
+    numbered(977,"message.user","note","","What time is it?");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.text_append","a","a","Phone answer");
+    numbered(7,"delta.message_done","a","","");
+    numbered(978,"message.assistant","a","phone","Phone answer");
+    pump();
+    assert(!s_turn.replied);
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -739,6 +752,7 @@ int main(int argc,char **argv) {
     case 38: a_replaced_stream_keeps_the_request_it_named(); break;
     case 39: a_shown_reply_emptied_after_another_clients_row(); break;
     case 40: a_shown_parentless_reply_emptied_after_another_clients_row(); break;
+    case 41: a_finished_provisional_reply_named_anothers_later(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -883,3 +897,6 @@ int main(int argc,char **argv) {
 
     def test_a_shown_parentless_reply_emptied_after_another_clients_row_is_taken_back(self):
         self.run_case(40)
+
+    def test_a_finished_provisional_reply_named_anothers_later_isnt_shown(self):
+        self.run_case(41)
