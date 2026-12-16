@@ -16,9 +16,9 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The light variant when it is a valid URL, else the dark one. */
+/* The dark variant (the avatar on black, as the screen around it) when it is a valid URL, else the light one. */
 const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
-    static const char *const appearances[] = {"light", "dark"};
+    static const char *const appearances[] = {"dark", "light"};
     for (size_t i = 0; i < sizeof(appearances) / sizeof(appearances[0]); i++) {
         const cJSON *url = cJSON_GetObjectItemCaseSensitive(urls, appearances[i]);
         if (cJSON_IsString(url) && avatar_identity_url_ok(url->valuestring, cap)) return url->valuestring;
