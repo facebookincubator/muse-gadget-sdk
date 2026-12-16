@@ -2074,7 +2074,10 @@ static void take_ack(cJSON *obj)
         const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
         const char *id = msg_id(payload, line);
         int m = id ? find_msg(id) : -1;
-        if (m < 0 || !s_turn.msgs[m].done) {   /* a finished row that came meanwhile has the whole of it */
+        /* A finished row that came meanwhile has the whole of it, unless it had no text (emptied on purpose aside);
+         * one whose piece didn't fit is declined whole, so no half of it binds unfinished. */
+        bool whole = m >= 0 && s_turn.msgs[m].done && (s_turn.msgs[m].len || s_turn.msgs[m].emptied);
+        if (!whole && !(id && muse_chat_is_rejected(&s_turn.declined, id))) {
             strlcpy(s_turn.user_row, s_turn.held_after[i], sizeof(s_turn.user_row));
             on_message(event, payload, line);
         }

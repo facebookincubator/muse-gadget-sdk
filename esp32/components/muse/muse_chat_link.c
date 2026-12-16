@@ -467,7 +467,11 @@ static void subscription_event(void)
         if (!strcmp(s_row.reply_to, s_row.msg)) s_row.reply_to[0] = 0;
         bool streaming = !strcmp(s_row.msg, s_delta.msg);
         if (streaming && !s_row.reply_to[0]) strlcpy(s_row.reply_to, s_delta.reply_to, sizeof(s_row.reply_to));
-        strlcpy(s_row.after, streaming ? s_delta.after : s_user_row, sizeof(s_row.after));
+        const char *after = streaming ? s_delta.after : s_user_row;
+        for (int i = 0; !streaming && s_row.msg[0] && i < 2; i++) {
+            if (!strcmp(s_row.msg, s_displaced[i].msg)) after = s_displaced[i].after;   /* a stream a newer one replaced */
+        }
+        strlcpy(s_row.after, after, sizeof(s_row.after));
     }
     if (!related(&s_row)) return;
     if ((start || append) && id_in(s_gone, s_row.msg)) return;   /* emptied on purpose: its pieces don't count */
@@ -758,16 +762,16 @@ static void on_ack(void)
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     strlcpy(s_note_id, s_turn.note_id, sizeof(s_note_id));
     strlcpy(s_parent_id, s_turn.parent_id, sizeof(s_parent_id));
+    for (int i = 0; i < 2; i++) {   /* first: a finished row of one is judged by its decline too */
+        if (s_displaced[i].msg[0] && s_displaced[i].after[0] && !ours(s_displaced[i].after)) decline(s_displaced[i].msg);
+    }
+    memset(s_displaced, 0, sizeof(s_displaced));
     unsigned kept = 0;
     for (unsigned i = 0; i < s_pending_count; i++) {
         if (related(&s_pending[i])) s_pending[kept++] = s_pending[i];
     }
     s_pending_count = kept;
     if (!related(&s_delta)) memset(&s_delta, 0, sizeof(s_delta));
-    for (int i = 0; i < 2; i++) {
-        if (s_displaced[i].msg[0] && s_displaced[i].after[0] && !ours(s_displaced[i].after)) decline(s_displaced[i].msg);
-    }
-    memset(s_displaced, 0, sizeof(s_displaced));
     xSemaphoreGive(s_rx_lock);
     s_turn.phase = T_REPLY;
     emit(MUSE_HATCH_EV_SENT, NULL);

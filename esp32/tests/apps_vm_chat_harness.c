@@ -248,6 +248,24 @@ static void test_rows_and_live_events_numbered_apart(void)
     free(row);
 }
 
+/* A reply streamed after a newer user row, then its ready row with display_text left empty: the draft goes. */
+static void test_an_emptied_row_takes_back_the_draft(void)
+{
+    chat_row_t *row = malloc(sizeof(*row));
+    chat_store_t *s = new_store();
+    chat_store_connected(s);
+    told_reset();
+    feed_lines(s, row,
+               "{\"event\":\"message.user\",\"payload\":{\"display_text\":\"What time is it?\",\"message_id\":\"u1\"},\"seq\":977,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.message_start\",\"payload\":{\"message_id\":\"m1\"},\"seq\":5,\"type\":\"event\"}\n"
+               "{\"event\":\"delta.text_append\",\"payload\":{\"message_id\":\"m1\",\"text\":\"Draft\"},\"seq\":6,\"type\":\"event\"}\n"
+               "{\"event\":\"message.assistant\",\"payload\":{\"display_text\":\"\",\"display_text_ready\":true,\"message_id\":\"m1\"},\"seq\":978,\"type\":\"event\"}\n",
+               0);
+    CHECK(!strcmp(text_of(s, 2), ""), "the emptied reply shows nothing: %s", text_of(s, 2));
+    free(s);
+    free(row);
+}
+
 /* The parser reads a line longer than any buffer it has: a 4 KB text cut on a
  * character, the rest of the line still read. */
 static void test_long_text(void)
@@ -405,6 +423,7 @@ int main(void)
 {
     test_subscription();
     test_rows_and_live_events_numbered_apart();
+    test_an_emptied_row_takes_back_the_draft();
     test_long_text();
     test_eviction();
     test_history();

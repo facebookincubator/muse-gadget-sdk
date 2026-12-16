@@ -902,8 +902,10 @@ static void chat_apply(chat_store_t *s, const chat_row_t *r, bool history)
         }
         return;
     }
-    bool changed = r->text_len && chat_set_text(m, r->text, r->text_len, r->text_cut);
     bool ready = done_ev || r->ready != 0;   /* message.assistant before its text is ready isn't final */
+    /* A ready row's display_text left empty takes back what streamed; one with no text at all leaves it. */
+    bool emptied = final && ready && r->text_rank == 3 && !r->text_len;
+    bool changed = (r->text_len || emptied) && chat_set_text(m, r->text, r->text_len, r->text_cut);
     if (ready && (!m->done || changed)) {
         m->done = true;
         tell(s, GADGET_CHAT_DONE, m->id);

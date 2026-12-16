@@ -407,6 +407,19 @@ static void two_foreign_starts_before_the_ack(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* The same, the older one finishing before the ACK too: still another's. */
+static void a_replaced_foreign_stream_finished_before_the_ack(void) {
+    begin(); release();
+    numbered(981,"message.user","phone","","Sent from the app");
+    numbered(5,"delta.message_start","a","","");
+    numbered(6,"delta.message_start","b","","");
+    numbered(982,"message.user","note","","What time is it?");
+    numbered(7,"delta.text_append","a","","Phone answer");
+    numbered(8,"delta.message_done","a","","");
+    note_ack();
+    pump();
+    assert(!s_turn.replied);
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -695,6 +708,7 @@ int main(int argc,char **argv) {
     case 34: a_declined_reply_stays_declined_after_our_row(); break;
     case 35: a_late_emptied_row_after_a_newer_user_row(); break;
     case 36: two_foreign_starts_before_the_ack(); break;
+    case 37: a_replaced_foreign_stream_finished_before_the_ack(); break;
     default: return 2;
     }
     muse_hatch_turn_cancel();
@@ -827,3 +841,6 @@ int main(int argc,char **argv) {
 
     def test_two_foreign_starts_before_the_ack_stay_anothers(self):
         self.run_case(36)
+
+    def test_a_replaced_foreign_stream_finished_before_the_ack_stays_anothers(self):
+        self.run_case(37)

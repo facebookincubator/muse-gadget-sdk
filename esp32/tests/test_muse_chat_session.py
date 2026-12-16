@@ -968,6 +968,28 @@ static void a_finished_row_before_the_ack_after_held_text() {
     ack_note();
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
 }
+/* Our reply's finished row before the ack carries no text: the pieces held before it are its text. */
+static void a_textless_finished_row_before_the_ack_after_held_text() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    numbered("delta.text_append", "r", "note", 6, "text", "Noon");
+    numbered("message.assistant", "r", "note", 978, "activity_code", "");
+    ack_note();
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+}
+/* More of our reply's pieces before the ack than are held: none binds half-finished, and its finished row shows it. */
+static void more_pieces_before_the_ack_than_held() {
+    unacked();
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "note", 5, "text", "");
+    for (int i = 0; i < 15; i++) numbered("delta.text_append", "r", "note", 6 + i, "text", "x");
+    numbered("delta.message_done", "r", "note", 21, "text", "");
+    ack_note();
+    assert(s_turn.nmsgs == 0);
+    numbered("message.assistant", "r", "note", 978, "content", "Noon");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len == 4);
+}
 /* Before the ack: another client's row, its reply, then our row. The held reply is judged by the row it followed. */
 static void a_held_reply_judged_by_the_row_it_followed() {
     unacked();
@@ -1909,6 +1931,8 @@ int main(int argc, char **argv) {
     case 110: another_clients_text_before_the_ack(); break;
     case 114: a_finished_row_before_the_ack_after_held_text(); break;
     case 115: a_held_reply_judged_by_the_row_it_followed(); break;
+    case 116: a_textless_finished_row_before_the_ack_after_held_text(); break;
+    case 117: more_pieces_before_the_ack_than_held(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2230,6 +2254,12 @@ int main(int argc, char **argv) {
 
     def test_a_held_reply_is_judged_by_the_row_it_followed(self):
         self.run_case(115)
+
+    def test_a_textless_finished_row_before_the_ack_keeps_the_held_text(self):
+        self.run_case(116)
+
+    def test_more_pieces_before_the_ack_than_held_bind_none_half_finished(self):
+        self.run_case(117)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)
