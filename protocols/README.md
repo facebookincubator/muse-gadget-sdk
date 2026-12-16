@@ -245,25 +245,31 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   setup names, never a guess: each target records it with the credentials
   (ESP32 and Linux the id itself, with K in the commit; Zephyr and the
   portable setup library a flag naming its form, `FLAG_GADGET_NODE`, and
-  `MGLS_CRED_GADGET_NODE` or `MGLS_CRED_OWN_NODE` (the board's own id): a
-  Zephyr record from before its flag names
-  `homelink-<id>`, a portable one names none, since versions before the
-  flag stored either id), and it stays in use until the device is set up again: a
+  `MGLS_CRED_GADGET_NODE` or `MGLS_CRED_OWN_NODE` (the board's own id)),
+  and it stays in use until the device is set up again: a
   gadget set up earlier with `homelink-<id>` keeps it, and its next
   `provision_v2` that commits, a re-provisioning included, gives it
   `gadget-<id>`. A stored id is never renamed, and one that can't be read is
   never taken for none: no device token goes out (a mint, a refresh,
-  `link.register`) until it reads. Credentials with no record of their id
-  (ESP32 and Linux setups from before ids were stored, whose tokens were
-  issued for `homelink-<id>`; portable sets from before the flag) are never
-  used, under a guessed id or another: ESP32 firmware clears them at boot
-  once an update still to be verified is kept (until then they're unused;
-  Home Link firmware, whose id they are, keeps them), the Linux client
-  refuses them, a portable board erases them, and the device is set up
-  again. Every target follows the same rule (an id is used only where the
-  stored setup names it), so a record that's missing it or can't be read
-  fails closed into a new setup rather than a token used under an id it
-  wasn't issued for. Apps pass the id through. A credentials-only gadget registers no
+  `link.register`) until it reads. That is the one rule on every target; where
+  the record names no id, the device is set up again once:
+  - **Zephyr:** every record names its form. The flag has been in the record
+    since the first Zephyr gadget, clear for a `homelink-<id>` setup, so one
+    set up before gadgets offered `gadget-<id>` keeps working as
+    `homelink-<id>`.
+  - **ESP32 and Linux:** setups from before ids were stored record none (their
+    tokens were issued for `homelink-<id>`, which no record says). ESP32
+    firmware clears them at boot once an update still to be verified is kept
+    (until then they're unused), and the Linux client refuses them. Home Link
+    firmware, whose own id that is, keeps them.
+  - **Portable setup library:** a version 1 record names none, since versions
+    before the flag stored either form, so the board erases it: every board
+    set up before version 2 is set up again once.
+
+  A record that reads but names no id fails closed into a new setup, never a
+  token used under an id it wasn't issued for. One that can't be read is not
+  that: it erases nothing and sends no device token until it reads, as above.
+  Apps pass the id through. A credentials-only gadget registers no
   node. `device_info.model` stays `"hatch_link"`, Link setup's literal.
 - **Setting up again (re-provisioning).** The setup service stays after
   setup, and a set-up gadget takes a new setup at any time, on a new
@@ -278,17 +284,26 @@ firmware, the public ESP32 Wi-Fi builds and the Linux reference
   made with the old K on a live musegadgets connection no longer counts. A
   setup that fails or is abandoned before the commit (a refused
   `provision_v2`, a storage error, a timeout, a disconnect, a power loss)
-  leaves the old token pair and K, and the gadget stays set up. Nothing has
+  leaves the old token pair and K, and the gadget stays set up. On an ESP32
+  gadget, one that commits but can't finish erasing what the last owner left
+  beside the setup answers `error_storage` too: their pair is gone by then, so
+  the gadget unpairs rather than keep a setup the app was told wasn't stored
+  (if even the unpair can't be stored yet, it's held and finished before
+  anything else is saved). Nothing has
   to be forgotten, reset or cleared first; hold-to-reset and clear (the
   token proof's, or the sealed session's on a device that declares
   `mg_session_cap_sealed_clear`) still work. ESP32 gadgets keep the old
   setup aside in a journal until the commit (`config_store.h`), Zephyr
-  gadgets in a second slot. A session whose `provision_v2`
+  gadgets in a second slot. A Zephyr gadget whose commit holds but can't
+  finish erasing the last owner's settings answers `error_storage` and
+  unpairs, ending that session; while their settings, or the set itself,
+  can't be erased it keeps the new set with that erase owed, and saves
+  neither settings nor the clock until it's done. A session whose `provision_v2`
   committed (`auth_ok` went out) is used up: another `provision_v2` on it
   gets `error_pairing_confirm_required` and changes nothing, so every setup,
   first or again, takes a new `pairing_client_hello` and a new confirmation. An
-  attempt that failed committed nothing, and its session may try again where
-  the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
+  attempt that failed keeps nothing of itself, and its session may try again
+  where the gadget keeps it (after `wifi_failed`, or a refused `provision_v2`).
 - **The press.** `pairing_policy` is always `confirm_press`. Setup and
   re-setup are confirmed by one press on the unit: one press of the confirm
   key named on the screen or in the docs ("Press <key> to pair"), or on

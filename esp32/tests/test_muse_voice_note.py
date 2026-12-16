@@ -324,7 +324,7 @@ class HatchVoiceNote(NoteRequestAssertions, unittest.TestCase):
 
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
-        note = source[source.index('static bool send_note_part('):source.index('static void send_chat(')]
+        note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
         code = r'''
 #include <cstdint>
 #include <cstdio>
@@ -538,7 +538,7 @@ class HatchPhotoNote(unittest.TestCase):
 
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
-        note = source[source.index('static bool send_note_part('):source.index('static void send_chat(')]
+        note = source[source.index('static bool send_note_part('):source.index('static void option_unsent(')]
         driver = HATCH_DRIVER[:HATCH_DRIVER.index('static char sent[')] + HATCH_DRIVER[
             HATCH_DRIVER.index('static int64_t open_stream('):]
         sent = 'static char sent[1 << 20];\nstatic size_t sent_len, part_len[256], nparts;\nstatic bool part_end[256];\n'

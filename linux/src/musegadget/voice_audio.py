@@ -30,6 +30,9 @@ from pathlib import Path
 
 from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
 
+# What LiveAudio queues for its sound device before write() refuses more.
+PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
+
 
 class WavAudio:
     def __init__(self, input_path, output_path) -> None:
@@ -178,6 +181,8 @@ class LiveAudio:
     playback. frames() and write() always speak 24 kHz.
     """
 
+    queue_bytes = PLAYBACK_QUEUE_BYTES  # what write() queues before it refuses more
+
     def __init__(self) -> None:
         try:
             import sounddevice
@@ -306,6 +311,14 @@ class LiveAudio:
             except queue.Empty:
                 await asyncio.sleep(0.01)
 
+    @property
+    def queued_bytes(self) -> int:
+        """The bytes awaiting the device callback now, as write() returns them."""
+        if not self._output_stream.active:
+            raise OSError("audio device stopped")
+        with self._playback_lock:
+            return self._playback_bytes
+
     def write(self, pcm: bytes) -> int:
         """Queue PCM and return the number of bytes awaiting the device callback."""
         if not pcm or len(pcm) > FRAME_BYTES or len(pcm) % 2:
@@ -313,7 +326,7 @@ class LiveAudio:
         if not self._output_stream.active:
             raise OSError("audio device stopped")
         with self._playback_lock:
-            if self._playback_bytes + len(pcm) > 8 * FRAME_BYTES:
+            if self._playback_bytes + len(pcm) > PLAYBACK_QUEUE_BYTES:
                 raise OSError("audio device playback queue full")
             self._playback.append(pcm)
             self._playback_bytes += len(pcm)

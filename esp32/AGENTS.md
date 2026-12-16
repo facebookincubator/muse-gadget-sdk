@@ -96,6 +96,9 @@ before adding a feature to one.
 | M5Stack TriviaPOD (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-triviapod` | `tools/muse/board.sh build triviapod` |
 | Seeed Wio Tracker L2 (IPS, experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2` | `tools/muse/board.sh build l2` |
 | Seeed XIAO ESP32-S3 1.47 Touch Display | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-s3-147` | `tools/muse/board.sh build xiao147` |
+| Seeed XIAO AMOLED Display, 2.05" module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-205` | `tools/muse/board.sh build xiao-amoled-205` |
+| Seeed XIAO AMOLED Display, 1.75" round module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-175` | `tools/muse/board.sh build xiao-amoled-175` |
+| Seeed XIAO AMOLED Display, 2.16" square module (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-xiao-amoled-216` | `tools/muse/board.sh build xiao-amoled-216` |
 | M5Stack CoreS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3` | `tools/muse/board.sh build cores3` |
 | M5Stack CoreS3 Lite | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cores3lite` | `tools/muse/board.sh build cores3lite` |
 | M5Stack Stack-Chan | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stackchan` | `tools/muse/board.sh build stackchan` |
@@ -205,7 +208,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -360,6 +363,7 @@ flash size and status backend.
    | Hint | Board |
    |---|---|
    | `yellow top-left` (with live calls and on the Muse Gadgets BLE builds) or `blue top-right` (the Wi-Fi build; `top-right` or `yellow` on older firmware) | M5Stack StopWatch or TriviaPOD — tell them apart by the `muse: board:` line a reset logs |
+   | `enter` | Seeed XIAO AMOLED 2.05, 1.75 or 2.16: the `muse: board:` line a reset logs tells them apart |
    | `USR1` | Seeed XIAO ESP32-S3 1.47 Touch Display |
    | `power` | M5Stack CoreS3, CoreS3 Lite |
    | `M`, `R`, `L` or `Q` | ALIENTEK ATK-DNESP32S3-BOX2 |
@@ -623,11 +627,39 @@ stored no id holds tokens for `homelink-XXXXXX`: it goes by no id (none of
 its tokens goes out), is unpaired at boot as an unpair does it
 (`boot_forget_owner()`, its saved Wi-Fi with it; an update still to be
 verified is kept first, or the unpair waits for the next boot and that boot
-runs unset, its tokens withheld) and must be set up again (`main/identity.h`,
+runs unset, its tokens withheld; a Wi-Fi setup on that boot keeps the update,
+then finishes the unpair before it stores anything, every saved network but
+the one it joined going with it (`setup_unpair_keeping_network()`), and
+restarts once its `auth_ok` is out) and must be set up again (`main/identity.h`,
 `tests/test_link_token_refusal.py`, `tests/test_link_gadget_setup.py`). A
-gadget set up without its proof key goes the same way, in the same decision.
+gadget set up without its proof key goes the same way, in the same decision,
+but its whole setup goes, Wi-Fi with it (a setup from before ids had neither
+field, so on a Muse Gadgets build that's the case).
 A stored id that can't be read is never taken for none: no mint, refresh or
-`link.register` goes out until it reads (`tests/test_link_node_id.py`). Firmware for Muse's own Home Link product
+VM list under the device's credentials, no chat turn and no `link.register`
+goes out until it reads (`tests/test_link_node_id.py`); a Muse token set by
+hand still lists its own VMs. Nor does boot clear a setup for a saved
+network, or a Wi-Fi skip mark, that can't be read: only one verifiably gone
+counts. Nor is a pair from before the marker taken as set up on a network
+that can't be read: that boot holds it, as an unreadable marker is held, and
+the next boot decides (`tests/test_link_token_refusal.py`).
+The setup marker reads as set up, unset or unknown (`config_setup_state()`):
+one that can't be read is neither. A boot that reads it unknown holds the
+setup (`config_hold_setup()`) until the restart: everything kept, its tokens
+withheld; no setup window or setup advertising, no hello or provisioning
+taken (`error_pairing_unavailable`, `error_storage`), no talk-key confirm,
+no Wi-Fi trial verdict or trial cleanup; and the store itself refuses what
+would decide it (pairing erase, owner reset record, marker, token pair, a
+recorded owner wipe), so no path erases on it but the owner's own reset,
+which lifts the hold first; a marker that
+reads back as anything but "1" counts as unknown, and so does a token-only
+scope a boot can't read; a gadget's BLE comes up as when set up, so the boot
+guard finds it reachable. The owner's reset still works (one that can't
+verify its erase is retried at the next boot, as ever); the next boot
+decides. What only an unset device does asks `config_setup_unset()`, what
+only a set-up one does asks `config_setup_complete()`
+(`tests/test_link_token_refusal.py`, `tests/test_ble_server.py`). A deferred unpair keeps its
+setup marker, so while it reads that boot opens no setup window and says none. Firmware for Muse's own Home Link product
 offers `homelink-XXXXXX` instead and keeps such credentials
 (`docs/product-integration.md`). It uses
 **community pairing v5**, so the phone app must support v5
@@ -760,8 +792,9 @@ all of this too, on every image (a Link image's leftovers would otherwise reach
 a later Muse one, which prefers a hand-set account), keeping the setting-up
 phone's bond, at the setup's commit, just before its marker. The Wi-Fi build
 stages what the setup stores first (`SETUP_STAGED_KEY`: a boot drops staged
-credentials, never taking them for a pair from older firmware,
-`main/setup_boot.h`) and checks the VM where the board checks one (a crash
+credentials, never taking them for a pair from older firmware, and one that
+finds them beside a setup marker finishes the unpair of the owner they went
+over, `main/setup_boot.h`) and checks the VM where the board checks one (a crash
 report from before the setup goes just before that check, on every build that
 checks), so a setup
 that fails anywhere before its commit (a captive portal, refused tokens, an
@@ -1492,10 +1525,22 @@ its constants.
   `auth_ok` is out. The owner change's mark
   (`owner_wipe`, written before the commit point) is retired only once the
   face record's erase, the passcode store and the server's erase are
-  verified (`owner_wipe_retire()`); until then the next boot does the
-  cleanup again, every bond included, before Wi-Fi, BLE or SAFE mode let
-  anyone use the gadget. A failed setup erases the mark with
-  its rollback: the owner who keeps the gadget keeps all of it. The session that committed is used up (`s_consumed_session`):
+  verified (`commit_setup()`), and `auth_ok` waits for it and for the
+  clips' `mg_q_forget`: a commit whose cleanup doesn't finish answers
+  `error_storage` and unpairs, the last owner's things going as at any
+  unpair (the old setup is gone by then; the marks carry what's left of its
+  cleanup to the next boot; an unpair that can't be stored is queued with
+  the setup marker erased). A power cut before the cleanup
+  leaves the mark, and the next boot does the cleanup again, every bond
+  included, before Wi-Fi, BLE or SAFE mode let anyone use the gadget. A
+  failed setup's rollback, at once or at boot, erases both marks before it
+  closes the journal (`config_reprovision_rollback()`; one it can't erase
+  leaves the journal open): the owner who keeps the gadget keeps all of it.
+  A token update's journal says it is one (`rp_token`), so its rollback, at
+  once or at boot, leaves the marks an earlier owner change still owes. A
+  first setup's `auth_ok` waits for both marks too, unpairing the same way; a
+  setup that ends unpaired ends the last setup's VM session and token proof
+  at once. The session that committed is used up (`s_consumed_session`):
   another `provision_v2` on it gets `error_pairing_confirm_required`, so a
   new setup takes a new hello and press; a failed attempt's session may
   retry. Re-provisioning ignores `ota_url` (logged; `ble_server.c`). An abandoned setup on a set-up
@@ -3231,7 +3276,9 @@ For app authoring and the guide to send Muse, see
   `components/muse_restart/muse_crashrec.c`'s, after the crash record). Anything added to the report
   must stay within that document's "What it must never carry". It needs the
   stock panic handler, so it is unavailable with
-  `CONFIG_ESP_PANIC_HANDLER_IRAM`. A BLE-only gadget sends it over the device
+  `CONFIG_ESP_PANIC_HANDLER_IRAM`. An enclosing project can name its own
+  implementation of `main/error_report.h` in `PRODUCT_ERROR_REPORT_COMPONENT`
+  (`docs/product-integration.md`). A BLE-only gadget sends it over the device
   session, under the same rule: after the VM confirmed its registration.
 - The support log (`main/diagnostic_log.c`) and the Nordic UART log mirror
   take their lines from one ESP log hook, `components/log_tee`: it formats

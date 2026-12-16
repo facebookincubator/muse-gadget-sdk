@@ -238,7 +238,8 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
 }
 
 // Each draw is shown at once.
-void led_status_draw_done(void) {
+bool led_status_draw_done(void) {
+    return true;
 }
 
 void led_status_show_animation(void) {

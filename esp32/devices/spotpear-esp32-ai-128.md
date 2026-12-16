@@ -78,8 +78,9 @@ when switching firmware. Do not publish full-flash dumps, NVS or SDK tokens.
 ## Voice-note controls
 
 Hold BOOT while speaking, then release it to send a voice note. Recording
-also stops at the normal 15-second limit. Replies appear as Japanese captions;
-no TTS is included. Live calls remain disabled in this profile.
+also stops at the normal 15-second limit. Replies appear as captions
+(Japanese ones need the CJK font, below); no TTS is included. Live calls
+remain disabled in this profile.
 
 Local speaker loopback was audible on 2026-10-30 at volume 70. Standard
 voice-note replies intentionally use silent PCM for caption timing, so the
@@ -87,11 +88,12 @@ SPEAKING label alone does not indicate generated speech.
 
 ## Japanese captions
 
-The profile enables CONFIG_MUSE_CJK_FONT with the bundled 16 px GNU Unifont
+Japanese captions are opt-in: add `CONFIG_MUSE_CJK_FONT=y`
+([CJK captions](README.md#cjk-captions)) for the bundled 16 px GNU Unifont
 fallback. It includes Japanese punctuation, hiragana, katakana and BMP CJK
-ideographs. The optional Noto Sans SC subset is left off to avoid its reduced
-kanji coverage. On this 240 x 240 screen the SDK switches Japanese captions
-to its larger CJK caption layout. Readable Japanese
+ideographs. Leave `CONFIG_MUSE_CJK_FONT_NOTO` off: the Noto Sans SC subset has
+fewer kanji. With the font on, this 240 x 240 screen switches Japanese captions
+to the larger CJK caption layout. Readable Japanese
 voice-note replies were verified on the physical screen. Following the Waveshare LCD128
 layout, captions sit near the bottom, 34 px above the screen edge, in a
 160 px wide band. The avatar is reduced to 128 px and moved up by 25 px,

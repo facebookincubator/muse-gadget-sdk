@@ -171,7 +171,16 @@ static bool g_connected = true;   /* Wi-Fi up after the join */
 static bool g_set_up;             /* a set-up gadget set up again: its old setup stays on failure */
 static bool wifi_mgr_is_connected(void) { return g_connected; }
 static __attribute__((unused)) void wifi_mgr_disconnect(void) { ev("wifi_disconnect"); }
-static __attribute__((unused)) bool config_setup_complete(void) { return g_set_up; }
+/* config_store.h's reading of the marker (config_setup_t): this harness's, or unknown while held or marker_unknown. */
+typedef enum { CONFIG_SETUP_UNSET, CONFIG_SETUP_DONE, CONFIG_SETUP_UNKNOWN } config_setup_t;
+static bool setup_held, marker_unknown;
+__attribute__((unused)) static config_setup_t config_setup_state(void) {
+    return setup_held || marker_unknown ? CONFIG_SETUP_UNKNOWN : (g_set_up) ? CONFIG_SETUP_DONE : CONFIG_SETUP_UNSET;
+}
+__attribute__((unused)) static bool config_setup_complete(void) { return config_setup_state() == CONFIG_SETUP_DONE; }
+__attribute__((unused)) static bool config_setup_unset(void) { return config_setup_state() == CONFIG_SETUP_UNSET; }
+__attribute__((unused)) static bool config_setup_held(void) { return setup_held; }
+__attribute__((unused)) static void config_hold_setup(void) { setup_held = true; }
 /* app.c's: a setup's network out on trial (save_setup_wifi() to done:). */
 static __attribute__((unused)) bool s_setup_wifi_out, s_setup_wifi_owed_before, s_setup_wifi_owed_now;
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason, uint32_t g) {
@@ -184,6 +193,17 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
     snprintf(e, sizeof(e), "reason:%s", reason);
     ev(e);
 }
+/* A boot that left the last owner's unpair for later, which a setup finishes first (app.c): none here
+ * (test_link_token_refusal.py runs it). */
+static __attribute__((unused)) bool s_owner_unpair_deferred, s_setup_unpaired_owner;
+static __attribute__((unused)) bool config_unpair(void) { ev("unpair"); return true; }
+static __attribute__((unused)) bool setup_unpair_keeping_network(const char *ssid) {
+    (void)ssid; ev("unpair"); return true;
+}
+static __attribute__((unused)) bool owner_data_forget_making_room(const char *why, bool forget_wifi, bool locks_held) {
+    (void)why; (void)forget_wifi; (void)locks_held; return true;
+}
+static __attribute__((unused)) bool forget_owner_live(bool keep_phone) { (void)keep_phone; ev("forget_owner_live"); return true; }
 static bool config_set_str(const char *key, const char *value) {
     (void)value;
     char e[48];
@@ -360,7 +380,13 @@ static bool connect_preferred_vm_with_gate_held(uint32_t g) {
     if (g_vm_ok || (g_asks && g_answered)) g_answer_us = g_clock_us;
     return g_vm_ok;
 }
+/* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
+static bool owner_data_restart_owed(void) { return false; }
+static __attribute__((unused)) void owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); }
+static void vTaskDelay(TickType_t t) { (void)t; }
+static void restart_after_setup_reset(void) { ev("restart"); }
 #endif
+static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 /* A gadget set up again commits through its journal (app.c's gadget_commit_*,
  * config_store.h), with no VM check before it. */
@@ -375,15 +401,7 @@ static bool provision_token_only_with_gate_held(const char *a, const char *r, co
 }
 static uint32_t s_consumed_session;
 static struct { bool attempted, have_key; } s_gadget_commit;
-#if !PAIR_THEN_RESTART
-/* An owner change restarts after auth_ok (app.c owner_data_restart_owed()); none happens here. */
-static bool owner_data_restart_owed(void) { return false; }
-static __attribute__((unused)) void owner_data_sweep_before_answer(void) { ev("sweep_before_answer"); }
-static void vTaskDelay(TickType_t t) { (void)t; }
-static void restart_after_setup_reset(void) { ev("restart"); }
-#endif
 static bool reprovision_begin_holding_session_tokens(void) { ev("journal_open"); return true; }
-static void ble_server_disconnect_pairing_session(uint32_t g) { (void)g; ev("drop_session"); }
 static bool gadget_commit_prepare(bool token_only, const char *a, const char *r) {
     (void)token_only; (void)a; (void)r;
     s_gadget_commit.have_key = true;
@@ -730,8 +748,10 @@ class SetupOtaRoundTest(unittest.TestCase):
         cases = []
         for complete, provisioned, wifi, absent, override, muse, pending, skipped, gadget, staged in itertools.product(
                 (0, 1), repeat=10):
-            if not complete and staged:
-                expected = "SETUP_BOOT_CLEAR_PARTIAL"   # a Wi-Fi setup that hadn't committed: never promoted
+            if staged:
+                # A Wi-Fi setup that hadn't committed: never promoted. Beside the marker it went over a last owner's
+                # setup whose unpair hadn't finished: that unpair is finished, the staged pair with it.
+                expected = "SETUP_BOOT_FINISH_UNPAIR" if complete else "SETUP_BOOT_CLEAR_PARTIAL"
             elif not complete and provisioned and pending and not skipped:
                 expected = "SETUP_BOOT_CLEAR_OTA_ROUND"   # a token-only setup never runs one
             elif complete and not provisioned and absent:
@@ -764,6 +784,8 @@ class SetupOtaRoundTest(unittest.TestCase):
         cases.append("    // A Wi-Fi setup's staged tokens and network, cut short: dropped, never a legacy pair.")
         cases.append("    assert(setup_boot_action(0, 1, 1, 0, 0, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
         cases.append("    assert(setup_boot_action(0, 1, 1, 0, 1, 0, 0, 0, 0, 1) == SETUP_BOOT_CLEAR_PARTIAL);")
+        cases.append("    // The same staged over a last owner's setup (its marker still there): never kept with their data.")
+        cases.append("    assert(setup_boot_action(1, 1, 1, 0, 0, 0, 0, 0, 0, 1) == SETUP_BOOT_FINISH_UNPAIR);")
         source = ("#include <assert.h>\n#include <stdio.h>\n#include \"setup_boot.h\"\n"
                   "int main(void) {\n" + "\n".join(cases)
                   + "\n    printf(\"boot decision: all checks passed\\n\");\n    return 0;\n}\n")
@@ -773,7 +795,8 @@ class SetupOtaRoundTest(unittest.TestCase):
         run = function_source(APP.read_text(), "void app_run(void)")
         decide = run.index("setup_boot_action_t boot_action = setup_boot_action(setup_complete, provisioned, have_wifi,")
         self.assertIn("atomic_load(&s_ota_pending_verify), wifi_skipped, GADGET_PROOF,", run[decide:decide + 500])
-        self.assertIn("staged == CONFIG_KEY_FOUND && !commit_owed);", run[decide:decide + 600])
+        self.assertIn("setup_complete ? staged_over_owner", run[decide:decide + 600])
+        self.assertIn(": staged == CONFIG_KEY_FOUND && !commit_owed);", run[decide:decide + 700])
         self.assertIn("switch (boot_action) {", run[decide:])
         self.assertLess(run.index("atomic_store(&s_ota_pending_verify, true);"), decide)
         ota_round = run[run.index("case SETUP_BOOT_CLEAR_OTA_ROUND:"):]

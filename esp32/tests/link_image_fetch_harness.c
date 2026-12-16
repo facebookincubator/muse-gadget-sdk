@@ -571,10 +571,14 @@ void daily_wake_command(void) {
 }
 #endif
 
-void led_status_draw_done(void) {
+static bool g_draw_ok = true;   // what the screen's refresh does
+
+bool led_status_draw_done(void) {
 #if CONFIG_HOMEHUB_DAILY_WAKE
     if ((g_rows_drawn || g_jpeg_pixels) && !g_refresh_skipped) g_shown = g_refresh_fails ? -1 : 1;
+    if (g_refresh_fails) return false;   // as the panel's draw_done() reports it
 #endif
+    return g_draw_ok;
 }
 
 static int g_gray_begins, g_gray_refreshes, g_status_restores;
@@ -866,7 +870,7 @@ static void test_daily_wake_draws(void) {
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     g_refresh_fails = false;
-    expect_failure("display refresh failed");
+    expect_failure("refresh failed");
     CHECK(strcmp(g_result.code, "display_failed") == 0, "code %s", g_result.code);
     CHECK(g_wake_drawn == 0, "a failed refresh ended the wait");
 
@@ -1186,8 +1190,25 @@ static void test_gray_refresh_result(void) {
     }
 }
 
+// A colour image whose e-paper refresh fails says so, and the status comes back;
+// after a download that broke off too (i == 2), which stays its error.
+static void test_refresh_result(void) {
+    for (int i = 0; i < 3; ++i) {
+        reset_server();
+        add_response((response_t){.status = 200, .body_len = 4 * ROW_BYTES + (i == 2)});
+        g_status_restores = 0;
+        g_draw_ok = i == 0;
+        fetch("https://host/img");
+        CHECK(g_result.ok == (i == 0), "wrong result for case %d", i);
+        CHECK(g_status_restores == (i != 0), "case %d: status restored %d times", i, g_status_restores);
+        if (i) CHECK((strcmp(g_result.code, "display_failed") == 0) == (i == 1), "case %d: code %s", i, g_result.code);
+    }
+    g_draw_ok = true;
+}
+
 int main(void) {
     test_gray_refresh_result();
+    test_refresh_result();
     test_a_url_that_isnt_https_is_refused();
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();

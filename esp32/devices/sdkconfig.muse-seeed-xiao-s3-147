@@ -46,7 +46,6 @@ CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 CONFIG_LV_FONT_MONTSERRAT_12=y
-CONFIG_MUSE_CJK_FONT=y
 # PDM microphone only: the board has no speaker. No battery/IMU/SD yet.
 # Use local reflashing while this new board profile is being validated.
 CONFIG_HOMEHUB_OTA_ENABLED=n

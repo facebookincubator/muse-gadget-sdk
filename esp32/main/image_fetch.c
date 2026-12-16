@@ -901,20 +901,26 @@ static void fetch_task(void *arg) {
 #endif
         {
 #if !CONFIG_HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
-            // Show what arrived, even if the download broke off.
-            led_status_draw_done();
+            // Show what arrived, even if the download broke off. A refresh that
+            // fails (e-paper) brings the status back, and says so if nothing
+            // else failed first.
+            if (!led_status_draw_done()) {
+                led_status_show_animation();
+                if (!fail) {
+                    result.code = "display_failed";
+                    fail = "refresh failed";
+                }
+            }
 #endif
         }
 #if CONFIG_HOMEHUB_DAILY_WAKE
         // Only a whole image the panel really shows ends the daily wake's
         // wait: rows from a download that broke off don't (Muse retries). A
-        // whole one the panel didn't show is reported, so Muse retries that too.
+        // failed refresh is reported above; one the status screen took over
+        // is reported here, so Muse retries that too.
         int shown = led_status_take_shown();
         if (shown > 0 && !fail) {
             daily_wake_drawn();
-        } else if (shown < 0 && !fail) {
-            result.code = "display_failed";
-            fail = "display refresh failed";
         } else if (shown == 0 && !fail && result.height > 0) {
             // Rows were drawn but the image didn't stay: the status screen
             // took the panel during the download or the refresh.

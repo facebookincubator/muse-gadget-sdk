@@ -36,7 +36,3 @@ CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=n
 
 # Use standard hold-to-record voice notes with text replies.
 CONFIG_MUSE_REALTIME_VOICE=n
-
-# Japanese captions: Unifont covers kana and the full BMP CJK ideograph range.
-CONFIG_MUSE_CJK_FONT=y
-CONFIG_MUSE_CJK_FONT_NOTO=n
