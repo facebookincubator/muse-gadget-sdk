@@ -352,16 +352,17 @@ never has a command's parameters, output or error message.
   the call answers an invoke whose id is over 256 bytes with an error itself,
   and an answer too long for the channel goes on the service's session.
   `link.unpaired` on the call's stream ends the call at once (nothing more
-  goes) and forgets the pairing as the service would, and the call says so
-  over a connection of its own (`{"op": "revoke"}`, answered once the service
-  has taken it), not only on its channel. The service then runs and answers
+  goes) and forgets the pairing as the service would, once it has said so,
+  on its channel and over a connection of its own (`{"op": "revoke"}`,
+  answered once the service has taken it); the forgetting runs off the event
+  loop. The service then runs and answers
   nothing more for that pairing, ends its own session for it, routes nothing to
   it and doesn't connect for it again, and tells every other call for it
   (`{"type": "revoked"}`), which stops at once too (its audio, its commands and
   a video call still starting). All of it holds while the pairing can't be
   removed from disk, until the service restarts; a call that can't reach the
   service stops anyway. The service's own session hearing `link.unpaired` does
-  the same. Without a service connected for the pairing nothing could run the
+  the same, before the session's teardown (`LinkSession(on_unpaired=...)`). Without a service connected for the pairing nothing could run the
   commands: the call registers nothing and has nothing to hand back. Tests
   point `MUSEGADGET_SOCKET` away from the machine's own service
   (`tests/conftest.py`).
@@ -604,6 +605,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
   media) asks that before each send.
+- `on_unpaired`, optional, is called at once when Muse removes the device
+  (`link.unpaired`), before the session's teardown; `run()` then returns
+  `Outcome.UNPAIRED`.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session

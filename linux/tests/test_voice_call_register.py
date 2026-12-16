@@ -733,6 +733,30 @@ def test_a_call_s_queued_commands_never_start_once_muse_stops_it(paired, monkeyp
         service.stop()
 
 
+def test_the_service_hears_of_a_removal_before_the_call_forgets_the_pairing(paired, monkeypatch):
+    # Forgetting can wait (the owner lock, a slow disk): by then nothing acts for the pairing in the service already.
+    service = ServiceThread(paired.socket)
+    removed_when_forgetting = []
+
+    def forget_owner(*args, **kwargs):
+        removed_when_forgetting.append(list(service._service._removed_owners))
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", forget_owner)
+
+    async def script(call):
+        control, register = await call.take_control()
+        await call.send_message(control, {"type": "res", "id": register["id"], "ok": True})
+        await call.admit()
+        await call.send_message(control, {"event": "link.unpaired"})
+
+    try:
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert removed_when_forgetting and removed_when_forgetting[0]
+    finally:
+        service.stop()
+
+
 def test_a_late_answer_after_hang_up_goes_once_on_the_services_session(paired, monkeypatch):
     service = ServiceThread(paired.socket)
     calls = []

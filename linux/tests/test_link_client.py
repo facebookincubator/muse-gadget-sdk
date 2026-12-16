@@ -151,6 +151,26 @@ def make_session(run_command, connect_log: list, **options):
     return session, FakeVm(vm_ws)
 
 
+def test_a_removal_is_acted_on_before_the_session_tears_down():
+    # on_unpaired runs as link.unpaired arrives, while the session still runs (before its teardown and its outcome).
+    async def scenario():
+        heard = []
+        session, vm = make_session(lambda *args: {"ok": True}, [],
+                                   on_unpaired=lambda: heard.append(session.registered.is_set()))
+        stop = asyncio.Event()
+        task = asyncio.ensure_future(session.run(stop))
+        await vm.handshake()
+        await vm.accept_control_stream()
+        register = await vm.next_message()
+        await vm.send_message({"type": "res", "id": register["id"], "ok": True})
+        await session.registered.wait()
+        await vm.send_message({"type": "evt", "event": "link.unpaired"})
+        assert await asyncio.wait_for(task, 2) is Outcome.UNPAIRED
+        assert heard == [True]
+
+    asyncio.run(scenario())
+
+
 def test_register_invoke_result_and_unpair():
     async def scenario():
         calls, connects = [], []

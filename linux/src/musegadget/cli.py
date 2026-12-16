@@ -267,10 +267,26 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             owner_guard=lambda: not removed and config.pairing_is(owner),
         )
 
+        registered = asyncio.get_running_loop().create_future()   # this call's CallRegistration
+        forgetting = []
+
         def unpaired():
             removed.append(True)
             stop.set()   # the call ends now, even one sending nothing while Muse holds the caller's input
-            _forget_owner(owner)
+            forgetting.append(asyncio.ensure_future(forget_once_reported()))
+
+        async def forget_once_reported():
+            # The service hears of the removal first, then the pairing goes, off the event loop (it may wait for the
+            # owner lock).
+            try:
+                registration = await asyncio.wait_for(asyncio.shield(registered), call_register.REGISTER_WAIT_S + 1)
+                await registration.removal_reported()
+            except asyncio.TimeoutError:
+                pass
+            try:
+                await asyncio.to_thread(_forget_owner, owner)
+            except Exception as exc:
+                log.warning("could not forget the pairing: %s", type(exc).__name__)
 
         stop = asyncio.Event()
         connection = asyncio.create_task(session.run(stop))
@@ -281,6 +297,7 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
             # connection when it admits the call (call_register).
             registration = await call_register.register(
                 session, config.socket_path(), vm_id=muse_api.vm_session_id(vm), owner=owner, on_unpaired=unpaired)
+            registered.set_result(registration)
             # At hang-up, before the end-call and the drain: none of the call's commands waiting for a slot starts.
             options = dict(device_id=node_id, thread_id=args.thread_id,
                            half_duplex=not args.full_duplex, mic_threshold=args.mic_threshold,
@@ -318,6 +335,8 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
                     await registration.close()   # hands the device back before the connection closes
                 except asyncio.CancelledError as exc:
                     interrupted = exc
+            if forgetting:
+                await asyncio.wait(forgetting, timeout=10)
             stop.set()
             try:
                 await asyncio.wait_for(connection, 3)

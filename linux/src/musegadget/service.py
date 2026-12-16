@@ -328,6 +328,8 @@ class Service:
             invoke_slots=self._invoke_slots,
             # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
             owner_guard=lambda: self._acts_for(owner),
+            # The removal holds here, and every voice call for the pairing hears of it, before the session's teardown.
+            on_unpaired=lambda: self._revoke(owner),
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()

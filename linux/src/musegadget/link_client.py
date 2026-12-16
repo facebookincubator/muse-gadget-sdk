@@ -234,6 +234,7 @@ class LinkSession:
         app_id: str | None = None,
         register_device: bool = True,
         owner_guard: Callable[[], bool] | None = None,
+        on_unpaired: Callable[[], None] | None = None,
     ) -> None:
         self._url = noise_url(noise_host, vm_id, app_id)
         self._register_device = register_device
@@ -243,6 +244,7 @@ class LinkSession:
         # slot or a worker while the pairing changed. What sends outside the session (a video call's media) asks
         # owned() before each send.
         self._owner_guard = owner_guard
+        self._on_unpaired = on_unpaired   # called at once on link.unpaired, before the session's teardown
         self._transport_ready = asyncio.Event()
         self._token = vm_auth_token
         self._device = device
@@ -941,6 +943,11 @@ class LinkSession:
         event = message.get("event")
         if event in ("link.unpaired", "node.unpaired"):
             log.warning("the Muse removed this device")
+            if self._on_unpaired is not None:
+                try:
+                    self._on_unpaired()
+                except Exception as exc:
+                    log.warning("could not act on the removal (%s)", type(exc).__name__)
             return Outcome.UNPAIRED
         if message.get("method") == "link.invoke":
             task = asyncio.ensure_future(self._invoke(message))

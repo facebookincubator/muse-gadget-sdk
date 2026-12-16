@@ -45,10 +45,11 @@ while the service is connected for this pairing, a call (:func:`register`):
   Muse never answered it, the call asks the same once its stream has closed. The service does unless a call
   registered after this one.
 * stops at once when Muse removes the device on that stream: nothing more of the call goes, nothing is handed back,
-  and the pairing is forgotten. It tells the service over a connection of its own (``{"op": "revoke"}``), so not
-  through the channel alone: the service runs and answers nothing more for that pairing, ends its own session for
-  it and tells every other call for it (``{"type": "revoked"}``), which stops as this one does, all even while the
-  pairing can't be removed from disk. A call that can't reach the service stops anyway.
+  and the pairing is forgotten once the service has heard. It tells the service on the channel and over a
+  connection of its own (``{"op": "revoke"}``), so not through the channel alone: the service runs and answers
+  nothing more for that pairing, ends its own session for it and tells every other call for it
+  (``{"type": "revoked"}``), which stops as this one does, all even while the pairing can't be removed from disk. A
+  call that can't reach the service stops anyway.
 
 Without a service connected for this pairing nothing could run the commands, so the call registers nothing, as
 before, and there is nothing to hand back when it ends.
@@ -97,8 +98,8 @@ async def register(session: LinkSession, socket_path: Path, *, vm_id: str, owner
     ``vm_id`` is the VM the call's session is connected to (``muse_api.vm_session_id()``) and ``owner`` its pairing's
     owner (``config.pairing_owner()``): only a service connected to the same VM, for the same pairing and node, lends
     its commands. ``on_unpaired`` runs when Muse removes the device on the call's stream (which, while the call holds
-    the device, is where Muse says so) or the service says it did on another connection: it should stop the call and
-    forget the pairing, as the service does."""
+    the device, is where Muse says so) or the service says it did on another connection: it should stop the call at
+    once, and forget the pairing, as the service does, once ``removal_reported()`` has returned."""
     registration = CallRegistration(session, vm_id=vm_id, owner=owner, on_unpaired=on_unpaired)
     registration._socket_path = socket_path
     task = asyncio.ensure_future(registration._register(socket_path, wait))
@@ -251,11 +252,12 @@ class CallRegistration:
                 self._spawn(self._invoke(message))
         elif message.get("event") in ("link.unpaired", "node.unpaired") and not self._unpaired:
             log.warning("the Muse removed this device")
-            self._removed()
+            # The service hears first, before anything here can wait (on_unpaired's forgetting the pairing waits for
+            # removal_reported()): on the channel, and over a connection of its own, so not on the channel alone. It
+            # stops acting for the pairing and tells every other call for it.
             self._write({"type": "unpaired"})
-            # Over a connection of its own, so it doesn't depend on this call's channel: the service stops acting for
-            # the pairing and tells every other call for it.
             self._revoke_task = asyncio.ensure_future(self._tell_service_removed())
+            self._removed()
 
     def _removed(self) -> None:
         # Terminal: no command after it runs or is answered, and nothing is handed back (the device is gone). The
@@ -267,6 +269,11 @@ class CallRegistration:
                 self._on_unpaired()
             except Exception as exc:
                 log.warning("could not forget the pairing: %s", type(exc).__name__)
+
+    async def removal_reported(self) -> None:
+        """Once the service has heard of the Muse removing the device from this call (or couldn't be told)."""
+        if self._revoke_task is not None:
+            await asyncio.wait({self._revoke_task}, timeout=2 * REVOKE_WAIT_S)
 
     async def _tell_service_removed(self) -> None:
         """``{"op": "revoke"}`` to the service, acknowledged once nothing more acts for the pairing there."""
