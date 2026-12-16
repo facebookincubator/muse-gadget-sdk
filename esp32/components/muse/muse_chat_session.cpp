@@ -5155,6 +5155,9 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
 {
     *pcm_out = nullptr;
     *truncated = false;
+    if (cap > SIZE_MAX / sizeof(int16_t)) {
+        return 0;   /* more samples than memory holds: its size would wrap */
+    }
     if (len >= 128 && !memcmp(mp3_start + len - 128, "TAG", 3)) {
         len -= 128;   /* an ID3v1 tag at the end: not audio, and it hides the last frame's end */
     }

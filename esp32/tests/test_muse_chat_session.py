@@ -3445,6 +3445,9 @@ int main(int argc, char **argv) {
     got = mp3_decode_buf(with_id3v1, len + 128, big, &pcm, &cut);
     assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
     free(pcm);
+    /* A cap whose bytes wrap: nothing, rather than a buffer too small. */
+    got = mp3_decode_buf(mp3, len, SIZE_MAX / 2 + 2, &pcm, &cut);
+    assert(!got && !pcm);
     /* One sample short, and a cap inside a frame: what fits, cut. */
     const size_t caps[] = {n - 1, n / 2 + 7, 1};
     for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {

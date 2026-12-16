@@ -470,6 +470,9 @@ void muse_voice_shutdown(int wait_ms)
     /* Input-task callers publish only this signal. The voice task owns the
      * core's capture state and calls end from call_input(), never here. */
     atomic_store(&s_shutdown, true);
+#if CONFIG_MUSE_SOUND_PLAY
+    clip_drop("shutdown");   /* for good: not after a power-off that didn't happen either */
+#endif
     int64_t until = esp_timer_get_time() + (int64_t)wait_ms * 1000;
     while (muse_voice_in_call() && esp_timer_get_time() < until) {
         vTaskDelay(pdMS_TO_TICKS(20));
