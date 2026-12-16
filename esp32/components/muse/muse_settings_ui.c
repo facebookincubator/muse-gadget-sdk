@@ -329,6 +329,8 @@ static int s_sleep_shown = -1;
 static const char *const CHARGED_NAMES[] = { "Always", "Never" };
 static lv_obj_t *s_chg_checks[2], *s_chg_rows[2];
 static int s_chg_shown = -1;
+/* Display > Sleep now, hidden while USB keeps the screen on (muse_board_t.screen_on_external_power). */
+static lv_obj_t *s_sleep_now;
 
 /* Battery page. */
 static lv_obj_t *s_batt_status, *s_batt_level, *s_batt_drain, *s_batt_full, *s_batt_off, *s_batt_slept, *s_batt_wakes,
@@ -2072,6 +2074,12 @@ static void on_charged_choice(lv_event_t *e)
 static void on_sleep_now(lv_event_t *e)
 {
     (void)e;
+    if (muse_board->screen_on_external_power) {
+        if (!muse_state_sleep_unless_usb()) {
+            tick_sleep();   /* USB came since the row was drawn: it keeps the screen on, and the row goes */
+        }
+        return;
+    }
     muse_state_set_asleep(true);
 }
 
@@ -2097,15 +2105,16 @@ static void build_sleep_page(lv_obj_t *tile)
         set_val(s_bright_val, "%d%%", muse_settings_brightness());
         text_size_row(list);
     }
-    note(list, "Screen timeout");
+    bool usb_on = muse_board->screen_on_external_power;   /* USB keeps it on: the timeout is battery's */
+    note(list, usb_on ? "Screen timeout on battery" : "Screen timeout");
     for (int i = 0; i < SLEEP_COUNT; i++) {
         s_sleep_rows[i] = row(list, NULL, SLEEP_NAMES[i], &s_sleep_checks[i], on_sleep_choice,
                               (void *)(intptr_t)i);
         muse_theme_set_style_text_color(s_sleep_checks[i], lv_color_hex(COLOR_ACCENT), 0);
     }
-    button(list, LV_SYMBOL_EYE_CLOSE "  Sleep now", COLOR_ACCENT, on_sleep_now, NULL);
+    s_sleep_now = button(list, LV_SYMBOL_EYE_CLOSE "  Sleep now", COLOR_ACCENT, on_sleep_now, NULL);
     s_chg_shown = -1;
-    if (muse_board->charged != MUSE_CHARGED_NONE) {
+    if (muse_board->charged != MUSE_CHARGED_NONE && !usb_on) {
         note(list, "Sleep when charged");
         for (int i = 0; i < 2; i++) {
             s_chg_rows[i] = row(list, NULL, CHARGED_NAMES[i], &s_chg_checks[i], on_charged_choice, (void *)(intptr_t)i);
@@ -2115,7 +2124,8 @@ static void build_sleep_page(lv_obj_t *tile)
                        ? "Never keeps a lit screen on from when the charger reports full until USB is unplugged."
                        : "Never keeps a lit screen on while USB is in and the battery is at 90% or more.");
     }
-    note(list, "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.");
+    note(list, usb_on ? "On USB the screen stays on, charging or charged. Tap the screen, press a button or plug in USB to wake."
+                      : "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.");
 #if CONFIG_MUSE_MOTION_GESTURES
     switch_row(list, "Lift to wake", muse_settings_lift_wake(), on_lift_sw);
     switch_row(list, "Face-down quiet", muse_settings_face_down_quiet(), on_face_quiet_sw);
@@ -2148,6 +2158,10 @@ static void tick_sleep(void)
         }
     }
     s_sleep_shown = cur;
+    bool held_on = muse_board->screen_on_external_power && muse_input_charged_hold();
+    if (s_sleep_now && lv_obj_has_flag(s_sleep_now, LV_OBJ_FLAG_HIDDEN) != held_on) {
+        lv_obj_set_flag(s_sleep_now, LV_OBJ_FLAG_HIDDEN, held_on);
+    }
     if (muse_board->charged == MUSE_CHARGED_NONE || !s_chg_checks[0]) {
         return;
     }
@@ -2506,19 +2520,26 @@ static void tick_battery(void)
         snprintf(t, sizeof(t), T("%d min"), m);
     }
     if (!b.started) {
-        strlcpy(buf, T(p.battery_pct < 0 ? "No battery" : "Unplug USB to start measuring."), sizeof(buf));
+        strlcpy(buf, T(p.battery_pct < 0 && !p.battery_pct_unknown ? "No battery" : "Unplug USB to start measuring."),
+                sizeof(buf));
     } else {
         snprintf(buf, sizeof(buf), T(b.running ? "On battery for %s" : "Last run: %s on battery"), t);
     }
     set_text(s_batt_status, buf);
 
-    if (p.battery_pct < 0) {
+    if (p.battery_pct < 0 && !p.battery_pct_unknown) {
         strlcpy(buf, T("None"), sizeof(buf));
-    } else if (p.battery_mv) {
-        snprintf(buf, sizeof(buf), "%s%d%%  %d.%02d V", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct,
-                 p.battery_mv / 1000, p.battery_mv % 1000 / 10);
     } else {
-        snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
+        char pct[16] = "-";   /* a battery whose percentage the reading lacks */
+        if (p.battery_pct >= 0) {
+            snprintf(pct, sizeof(pct), "%d%%", p.battery_pct);
+        }
+        if (p.battery_mv) {
+            snprintf(buf, sizeof(buf), "%s%s  %d.%02d V", p.charging ? LV_SYMBOL_CHARGE " " : "", pct,
+                     p.battery_mv / 1000, p.battery_mv % 1000 / 10);
+        } else {
+            snprintf(buf, sizeof(buf), "%s%s", p.charging ? LV_SYMBOL_CHARGE " " : "", pct);
+        }
     }
     set_text(s_batt_level, buf);
 
@@ -3630,8 +3651,10 @@ static void tick_home(void)
 
     muse_power_t p = muse_state_power();
     char buf[96];
-    if (p.battery_pct < 0) {
+    if (p.battery_pct < 0 && !p.battery_pct_unknown) {
         strlcpy(buf, "USB", sizeof(buf));
+    } else if (p.battery_pct < 0) {
+        snprintf(buf, sizeof(buf), "%s-", p.charging ? LV_SYMBOL_CHARGE " " : "");   /* its percentage unread */
     } else {
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }

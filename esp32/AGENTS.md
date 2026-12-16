@@ -3673,7 +3673,15 @@ For app authoring and the guide to send Muse, see
   switching to Never on a gadget already charged holds at once, even while
   the charger tops up; the setting only decides whether it holds. A USB plug-in is a wake. The passcode's "screen stays on"
   (5 min idle lock) follows that hold or the timeout Never.
-  Input scenario 20 in `tests/test_muse_ptt_ui.py` covers it.
+  Input scenario 20 in `tests/test_muse_ptt_ui.py` covers it. A board with
+  `muse_board_t.screen_on_external_power` (the Stack-Chan) keeps the screen
+  on whenever the latest reading (a regular one, or a low-battery
+  power-off's recheck) shows USB, charged or not (a failed read holds
+  nothing; nor does a bench nap's as-if battery): a dark one lights,
+  Sleep when charged is hidden, and so is Sleep now while it holds (its
+  click goes to sleep only through `muse_state_sleep_unless_usb()`, checked
+  and set under the lock the USB readings take: `muse_state_usb_hold()`). Its timeout counts on battery, from the reading that
+  first shows the unplug (input scenario 41).
 - The panel during a turn (`muse_input.c` `check_sleep`): a turn the
   gadget started (its talk press; `muse_state_own_turn()`) keeps the panel
   lit through thinking and responding until done, and the sleep timer starts

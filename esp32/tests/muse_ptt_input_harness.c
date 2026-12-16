@@ -48,12 +48,23 @@ void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
 static bool reply_hold;   /* A client's stream_audio reaching the speaker, or subtitles' band on screen */
 bool muse_voice_reply_holds_panel(void) { return reply_hold; }
+/* The owned caption and its conditional replace, as muse_state.c's (tested with it in test_muse_caption_hint):
+ * any other caption, the same text or a hint too, ends the owner's claim. */
+static uint32_t caption_owner, caption_owners;
 void muse_state_set_caption(const char *fmt,...) {
-    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap); caption_owner=0;
 }
-void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
+void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); caption_owner=0; }
 bool muse_state_hint_pending(void) { return false; }
 bool muse_state_caption(char *p,size_t n,uint32_t *v) { (void)v; snprintf(p,n,"%s",caption); return true; }
+uint32_t muse_state_set_caption_owned(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
+    return caption_owner=++caption_owners;
+}
+bool muse_state_replace_caption(uint32_t token, const char *text) {
+    if (!token || token != caption_owner) return false;
+    snprintf(caption,sizeof(caption),"%s",text); caption_owner=0; return true;
+}
 bool muse_voice_in_call(void) { return call; }
 bool muse_voice_ptt_enabled(void) { return CONFIG_MUSE_BOARD_M5STACK_STOPWATCH && CONFIG_MUSE_REALTIME_VOICE && !notes_mode; }
 bool muse_voice_resting(void) { return false; }
@@ -64,7 +75,8 @@ void muse_voice_talk_pressed(void) { ++talk_presses; }   /* the barge-in pause a
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 bool muse_ui_has_hold_region(void) { return false; }
 void muse_voice_shutdown(int ms) { assert(ms==3000); ++shutdown; call=false; }
-void muse_voice_cancel_shutdown(void) { assert(powered_off); }
+static int cancels;
+void muse_voice_cancel_shutdown(void) { assert(shutdown > cancels); ++cancels; }   /* undoes a shutdown */
 bool muse_wifi_connected(void) { return true; }
 void muse_wifi_apply(void) {}
 bool muse_console_host(void) { return true; }
@@ -105,7 +117,9 @@ bool muse_passcode_locked(void) { return locked; }
 bool muse_passcode_locked_at_press(void) { locked |= lapse_due; lapse_due = false; return locked; }
 void muse_passcode_request_keypad(muse_pass_why_t why) { assert(why==MUSE_PASS_WHY_TALK || why==MUSE_PASS_WHY_CALL); ++keypads; }
 void muse_menu_key(muse_menu_key_t key) { selected=key; }
-static esp_err_t board_off(void) { assert(shutdown==1); ++powered_off; return ESP_FAIL; }
+static int runs_ended;   /* muse_battery_recheck's answers that end a run, and muse_battery_call_off (below) */
+static int runs_ended_at_off = -1;   /* how many had ended by the board's power_off */
+static esp_err_t board_off(void) { assert(shutdown==1); ++powered_off; runs_ended_at_off=runs_ended; return ESP_FAIL; }
 /* A two-button board with AUX (every board but the StopWatch), and the
  * StopWatch as it ships: talk, speaker and red POWER, each its own control. */
 static esp_err_t board_mic(void) { return ESP_OK; }
@@ -124,17 +138,67 @@ static const muse_board_t display_board={.touch=true,.talk_button="boot",.power_
 /* No touch: the aux button opens the menu (the AIPI). */
 static const muse_board_t keys_board={.talk_button="bottom right",.aux_button="bottom left",.power_off=board_off,
     .mic_init=board_mic};
+/* A board with its own low-battery cut (muse_board_t.power_off_low_battery): the readings its power-off
+ * takes before the goodbye and after it, and the battery policy's answer for a confirmed shutdown
+ * (muse_battery_recheck: a 5 % cutoff, called off at 6 %). */
+static muse_power_t fresh[2];
+static bool fresh_failed[2];
+static int fresh_n, low_offs;
+static esp_err_t fresh_read(muse_power_t *p) {
+    int i=fresh_n<2 ? fresh_n : 1; ++fresh_n;
+    if(fresh_failed[i]) return ESP_FAIL;
+    *p=fresh[i]; return ESP_OK;
+}
+bool muse_battery_recheck(const muse_power_t *p) {
+    bool low=p && !p->usb && p->battery_pct>=0 && p->battery_pct<6;
+    runs_ended+=!low; return low;
+}
+void muse_battery_call_off(const char *why) { (void)why; ++runs_ended; }
+/* Its cut, which returns: cut_err, ESP_FAIL for one that failed (a write, a motion task that didn't stop) or
+ * ESP_ERR_INVALID_STATE for one its own check refused (USB, the battery no longer low). */
+static const char *cut_caption;   /* another task's caption landing while the cut runs */
+static esp_err_t cut_err = ESP_FAIL;
+static esp_err_t board_low_off(void) {
+    assert(shutdown==1); ++low_offs;
+    if (cut_caption) muse_state_set_caption("%s", cut_caption);
+    return cut_err;
+}
+static const muse_board_t low_board={.touch=true,.talk_button="power",.power_off=board_off,.mic_init=board_mic,
+    .read_power=fresh_read,.power_off_low_battery=board_low_off,.battery_shutdown_below_pct=5};
+/* A board whose screen USB keeps on (muse_board_t.screen_on_external_power), its charger reporting done, and
+ * a low-battery cut of its own. */
+static const muse_board_t usb_on_board={.touch=true,.talk_button="power",.power_off=board_off,.mic_init=board_mic,
+    .charged=MUSE_CHARGED_DONE,.screen_on_external_power=true,.read_power=fresh_read,
+    .power_off_low_battery=board_low_off,.battery_shutdown_below_pct=5};
 const muse_board_t *muse_board=&board;
 static muse_power_t pw(bool usb, int pct, bool done) { return (muse_power_t){.usb=usb,.battery_pct=pct,.charge_done=done}; }
+/* A confirmed low battery's power-off, as muse_battery.c asks for it: the UI's warning (its caption token),
+ * then the request. */
+static void low_off_asked(void) {
+    muse_input_request_low_battery_off(muse_state_set_caption_owned("Battery empty, turning off"));
+    s_low_battery_off_requested=false;
+}
+static void low_off(muse_power_t before, bool before_ok, muse_power_t after, bool after_ok) {
+    fresh[0]=before; fresh_failed[0]=!before_ok; fresh[1]=after; fresh_failed[1]=!after_ok;
+    fresh_n=shutdown=cancels=powered_off=low_offs=runs_ended=0; mode=MUSE_MODE_SPEAKING;
+    low_off_asked();
+    shut_down(true);
+}
 static void reading(bool usb, int pct, bool done) { muse_power_t p=pw(usb,pct,done); note_power(&p,true); }
 
 /* What one poll of the input task reaches (input_poll): quiet, on battery, nothing else under way. */
 void esp_restart(void) { assert(0); }
 const char *muse_audio_lock_holder(void) { return NULL; }
-void muse_battery_note_power(const muse_power_t *p, bool on) { (void)p; (void)on; }
+/* The battery meter's reading (its log and flash): what USB hold the screen saw by then. */
+static int hold_at_meter = -1;
+void muse_battery_note_power(const muse_power_t *p, bool on) { (void)p; (void)on; hold_at_meter=muse_input_charged_hold(); }
 void muse_battery_note_state(bool screen_off, bool resting) { (void)screen_off; (void)resting; }
 void muse_state_set_as_if_battery(bool on) { (void)on; }
-void muse_state_set_power(const muse_power_t *p) { (void)p; }
+/* muse_state's latest-reading USB and the hold it gives: on_battery true with USB stands for a bench nap. */
+static bool state_usb;
+void muse_state_set_power(const muse_power_t *p) { state_usb=p->usb; }
+void muse_state_set_power_unknown(void) { state_usb=false; }
+bool muse_state_usb_hold(void) { return state_usb && !on_battery; }
 uint32_t muse_voice_quiet_ms(void) { return 0; }
 const char *muse_voice_where(uint32_t *ms) { if (ms) *ms = 0; return "idle"; }
 bool muse_link_confirm_dismiss(void) { return false; }
@@ -429,6 +493,83 @@ int main(int argc,char **argv) {
         /* Locked: "Unlock to call" on a woken screen, as a call press, and nothing asked. */
         queue_full=false; locked=true; asleep=true;
         assert(!muse_input_call() && queue.n==1 && keypads==1 && !asleep);
+    } else if(scenario==40) {
+        /* A confirmed low battery (muse_input_request_low_battery_off): the board's own cut where it has one,
+         * only while a fresh reading before the goodbye and after it is still low. */
+        muse_board=&low_board; muse_input_request_low_battery_off(0);
+        assert(s_low_battery_off_requested && !s_power_off_requested);
+        muse_board=&board; s_low_battery_off_requested=false; muse_input_request_low_battery_off(0);
+        assert(s_power_off_requested && !s_low_battery_off_requested);   /* none of its own: its power_off */
+        s_power_off_requested=false; muse_board=&low_board;
+        muse_power_t low=pw(false,4,false), usb=pw(true,4,false), back=pw(false,6,false);
+        /* Low both times: the board's cut, here refused, and back as after any failed one, the run ended. */
+        low_off(low,true,low,true);
+        assert(fresh_n==2 && shutdown==1 && low_offs==1 && !powered_off && cancels==1 && runs_ended==1);
+        assert(mode==MUSE_MODE_IDLE && !strcmp(caption,"Couldn't power off"));   /* in place of its "Goodbye!" */
+        cut_caption="NO REPLY FROM MUSE"; low_off(low,true,low,true); cut_caption=NULL;
+        assert(low_offs==1 && !strcmp(caption,"NO REPLY FROM MUSE"));   /* a newer caption stays */
+        /* Refused by the cut's own check: called off as at the rechecks, its "Goodbye!" gone, the run ended. */
+        cut_err=ESP_ERR_INVALID_STATE; low_off(low,true,low,true);
+        assert(low_offs==1 && cancels==1 && runs_ended==1 && mode==MUSE_MODE_IDLE && !caption[0]);
+        cut_caption="NO REPLY FROM MUSE"; low_off(low,true,low,true); cut_caption=NULL; cut_err=ESP_FAIL;
+        assert(low_offs==1 && !strcmp(caption,"NO REPLY FROM MUSE"));   /* a newer caption stays */
+        /* USB, the gauge back at 6 % or a failed read before the goodbye: nothing ends, and the warning goes. */
+        muse_power_t before[]={usb,back,low};
+        for(int i=0;i<3;i++) {
+            low_off(before[i],i<2,low,true);
+            assert(fresh_n==1 && !shutdown && !low_offs && !powered_off && mode==MUSE_MODE_SPEAKING && !caption[0]);
+        }
+        /* ...but a caption set since (a turn's) stays, even the same text written again. */
+        low_off_asked(); muse_state_set_caption("LISTENING"); fresh[0]=usb; fresh_n=0; shut_down(true);
+        assert(fresh_n==1 && !strcmp(caption,"LISTENING"));
+        low_off_asked(); muse_state_set_caption("Battery empty, turning off"); fresh_n=0; shut_down(true);
+        assert(fresh_n==1 && !strcmp(caption,"Battery empty, turning off"));
+        /* ...after it: what the goodbye ended comes back, its "Goodbye!" goes, and nothing is cut. */
+        for(int i=0;i<2;i++) {
+            low_off(low,true,i ? low : usb,!i);
+            assert(fresh_n==2 && shutdown==1 && cancels==1 && !low_offs && !powered_off && mode==MUSE_MODE_IDLE);
+            assert(!caption[0]);
+        }
+        /* A person's power-off takes the board's power_off, with no rechecks. */
+        fresh_n=shutdown=cancels=0; power_off(); assert(powered_off==1 && !fresh_n && !low_offs);
+    } else if(scenario==41) {
+        /* USB keeps this board's screen on, by the latest reading (power_sample), except as if on battery (a
+         * bench nap), after a failed read (unknown power) or while it powers off. */
+        muse_board=&usb_on_board; sleep_when_charged=true; on_battery=false; asleep=true;
+        fresh[0]=fresh[1]=pw(true,50,false); fresh_n=0;
+        power_sample(); on_battery=true; check_sleep(); assert(asleep && !muse_input_charged_hold());
+        on_battery=false; fresh_failed[1]=true; power_sample();
+        check_sleep(); assert(asleep && !muse_input_charged_hold());
+        fresh_failed[1]=false; power_sample(); assert(hold_at_meter==1);   /* held before the meter's work */
+        mode=MUSE_MODE_OFF; check_sleep(); assert(asleep);
+        mode=MUSE_MODE_IDLE; check_sleep(); assert(!asleep && muse_input_charged_hold());
+        /* Unplugged while a pairing prompt shows, well past the timeout, the prompt then going (the link
+         * dropped): the battery timeout (120 s here) runs from the reading that showed the unplug. */
+        link_state=MUSE_LINK_CONFIRM; check_sleep(); clock_us+=200000000; check_sleep();
+        on_battery=true; fresh[1]=pw(false,50,false); power_sample();
+        assert(!muse_input_charged_hold() && hold_at_meter==0);
+        clock_us+=1000000; link_state=MUSE_LINK_ONLINE;
+        check_sleep(); assert(!asleep);
+        clock_us+=118000000; check_sleep(); assert(!asleep);
+        clock_us+=2000000; check_sleep(); assert(asleep);
+        /* A low-battery power-off's recheck that finds USB: held at once, before the next regular reading;
+         * one that fails: unknown, no hold. Neither counts as a reading of the battery meter's. */
+        asleep=false; hold_at_meter=-1; on_battery=false;
+        low_off(pw(true,4,false),true,pw(false,4,false),true);
+        assert(fresh_n==1 && muse_input_charged_hold() && hold_at_meter==-1);
+        low_off(pw(true,4,false),false,pw(false,4,false),true);
+        assert(fresh_n==1 && !muse_input_charged_hold() && hold_at_meter==-1);
+    } else if(scenario==42) {
+        /* A person's power-off and a low-battery one asked for in one poll: the person's goes, the low-battery
+         * one's run of readings (and its marker) ended before it. A board with no low-battery cut of its own:
+         * its power_off, as before. */
+        muse_board=&low_board; s_power_off_requested=true; s_low_battery_off_requested=true;
+        power_requests();
+        assert(powered_off==1 && shutdown==1 && !fresh_n && !low_offs && runs_ended==1 && runs_ended_at_off==1);
+        assert(!s_power_off_requested && !s_low_battery_off_requested);
+        muse_board=&board; shutdown=powered_off=cancels=runs_ended=0;
+        muse_input_request_low_battery_off(0); power_requests();
+        assert(powered_off==1 && !runs_ended);
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
         return 2;
