@@ -89,6 +89,7 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_MAX 3\n'
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
+                f'#define CONFIG_MUSE_BRIGHTNESS_FLOOR {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n')
             ui = (MUSE / 'muse_ui.c').read_text()
 
@@ -494,6 +495,11 @@ class StopWatchPTT(unittest.TestCase):
         # restore from NVS notifies nothing; the word's grammar and answers (muse_vol_word.h).
         for board, realtime in ((1, 1), (0, 1)):
             self.run_case('settings', 3, board=board, realtime=realtime)
+
+    def test_brightness_floor_is_10_unless_the_device_sets_its_own(self):
+        # The StopWatch build here has CONFIG_MUSE_BRIGHTNESS_FLOOR and sets 1; the others keep 10.
+        for board, realtime in ((1, 1), (0, 1), (1, 0)):
+            self.run_case('settings', 4, board=board, realtime=realtime)
 
     def test_legacy_aux_sleep_wake_double_and_long_press(self):
         for scenario in (1, 2, 3):

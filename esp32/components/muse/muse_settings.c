@@ -73,6 +73,12 @@ static struct {
 };
 
 static SemaphoreHandle_t s_lock;
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+static int s_brightness_min = 10;   /* muse_settings_set_brightness_min */
+#define BRIGHTNESS_MIN s_brightness_min
+#else
+#define BRIGHTNESS_MIN 10
+#endif
 /* StopWatch samples this at the next press, never during an active call. */
 static atomic_bool s_voice_notes;
 #if CONFIG_MUSE_MOTION_GESTURES
@@ -259,7 +265,7 @@ esp_err_t muse_settings_init(void)
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
-    s.brightness = clampi(s.brightness, 10, 100);
+    s.brightness = clampi(s.brightness, BRIGHTNESS_MIN, 100);
     ESP_LOGI(TAG, "vol %d%s, mic %d dB, bright %d, sleep %ds, wifi %s (%s), ble %s, muse %s",
              s.volume, s.speaker_on ? "" : " (speaker off)", s.mic_gain, s.brightness, s.sleep_s, s.wifi_on ? "on" : "off",
              "network saved by Link", s.ble_on ? "on" : "off", s.token[0] ? "token set" : "no token");
@@ -581,9 +587,18 @@ void muse_settings_set_mic_gain(int db)
     notify(MUSE_SETTING_MIC_GAIN);
 }
 
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+void muse_settings_set_brightness_min(int pct)
+{
+    s_brightness_min = clampi(pct, 1, 100);
+}
+
+int muse_settings_brightness_min(void) { return s_brightness_min; }
+#endif
+
 void muse_settings_set_brightness(int pct)
 {
-    s.brightness = clampi(pct, 10, 100);
+    s.brightness = clampi(pct, BRIGHTNESS_MIN, 100);
     save_u8("bright", s.brightness);
     notify(MUSE_SETTING_BRIGHTNESS);
 }
