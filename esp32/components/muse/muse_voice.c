@@ -1875,6 +1875,8 @@ static bool held_due(void)
     was_ready = ready;
     return ready && now >= s_next_send_us;
 }
+#else
+static bool held_due(void) { return false; }   /* no saved notes here: none comes due */
 #endif
 
 /*
@@ -2801,7 +2803,8 @@ static void play_sound(void)
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
         if (press) {
             drop_sounds();
-        } else if (s_sounds && !(yield && !s_sound[0].at)) {
+        } else if (s_sounds && !(yield && !s_sound[0].at) && !phone_turn_coming()) {
+            /* (a phone's turn coming stops it at once, mid-buffer: the rest plays after it) */
             sound_t *s = &s_sound[0];
             n = s->frames - s->at < MUSE_AUDIO_CHUNK ? s->frames - s->at : MUSE_AUDIO_CHUNK;
             memcpy(buf, s->pcm + s->at, n * sizeof(int16_t));   /* the app's copy may go once done() runs */

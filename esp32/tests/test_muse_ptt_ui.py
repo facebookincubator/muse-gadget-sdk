@@ -89,7 +89,7 @@ class StopWatchPTT(unittest.TestCase):
                 '#define CONFIG_MUSE_RESEND_NOTES_KB 1024\n'
                 '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n'
                 f'#define CONFIG_MUSE_GADGET_BLE_AUDIO {ble}\n'
-                f'#define CONFIG_CAPABILITIES_REGISTRY {int(board == 1)}\n')
+                f'#define CONFIG_CAPABILITIES_REGISTRY {int(board in (1, 2))}\n')   # 2: apps without Hatch
             ui = (MUSE / 'muse_ui.c').read_text()
 
             def function(name):
@@ -201,6 +201,9 @@ class StopWatchPTT(unittest.TestCase):
 
     def test_an_apps_sound_never_claims_from_a_reply_opening_at_the_claim(self):
         self.run_case('voice', 260, board=1, realtime=0, ble=1)
+
+    def test_an_apps_buffer_stops_at_once_for_a_phones_coming_turn(self):
+        self.run_case('voice', 266, board=1, realtime=0, ble=1)
 
     def test_an_apps_next_buffer_waits_for_a_saved_note_due(self):
         self.run_case('voice', 265, board=1, realtime=0)
