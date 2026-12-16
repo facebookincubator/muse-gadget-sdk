@@ -5797,6 +5797,26 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         ESP_LOGW(TAG, "the saved Wi-Fi networks can't be read: not saving another");
         return;
     }
+    // None for a network saved as secured (WPA2, WPA3) keeps its saved password: picked again from a scan (where an
+    // open access point showing its name lists as saved too) or typed without one, it never becomes an open network
+    // any access point with that name could answer as. Saving it open takes forgetting it first.
+    char kept[WIFI_KNOWN_PASS_MAX + 1] = "";
+    if (!pass[0] && saved_there && (saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE)) {
+        wifi_known_list_t *list = malloc(sizeof(*list));
+        int n = list ? wifi_known_load(list) : 0;
+        for (int i = 0; i < n && !kept[0]; i++) {
+            if (!strcmp(list->nets[i].ssid, ssid)) snprintf(kept, sizeof(kept), "%s", list->nets[i].password);
+        }
+        if (list) {
+            wifi_known_wipe(list);
+            free(list);
+        }
+        if (!kept[0]) {
+            ESP_LOGW(TAG, "a saved secured network's password can't be read: not saving it open");
+            return;
+        }
+        pass = kept;
+    }
     wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, pass[0] != '\0');
     wifi_known_auth_t kind = pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE
                                             ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
@@ -5808,7 +5828,9 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
     // takes broadcasts the name (join_saved_network()): another one showing
     // the name in a scan says nothing of a hidden one under it.
     int visibility = hidden ? 1 : saved_there ? -1 : WIFI_KNOWN_HIDDEN_UNKNOWN;
-    if (!wifi_known_remember(ssid, pass, kind, visibility)) {
+    bool remembered = wifi_known_remember(ssid, pass, kind, visibility);
+    memset(kept, 0, sizeof(kept));
+    if (!remembered) {
         ESP_LOGW(TAG, "failed to save wifi network");
     } else {
         // The person's own change ends a trial: a revert never undoes it.
