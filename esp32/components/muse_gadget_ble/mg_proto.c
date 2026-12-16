@@ -3222,10 +3222,6 @@ void mg_proto_video_tick(mg_proto_t *p)
     if (!p->video.active || !p->connected) {
         return;
     }
-    if (!credit_room(p)) {
-        p->video.credit_wait = true;
-        return;
-    }
     uint32_t since = now_ms(p) - p->video.update_ms;
     uint32_t avail = muse_vstream_available(p->cfg.vstream);
     uint32_t got = muse_vstream_received(p->cfg.vstream) - p->video.update_recv;
@@ -3243,6 +3239,10 @@ void mg_proto_video_tick(mg_proto_t *p)
      * earlier stream's can match an empty new one's. */
     bool news = avail != p->video.update_avail || got || shown || !p->video.granted;
     bool ui = p->video.content == mg_video_content_ui;
+    if (!credit_room(p)) {
+        p->video.credit_wait = news;   /* owed only for news: a still picture with nothing new owes nothing */
+        return;
+    }
     if (!ui && since >= MG_VIDEO_KEEPALIVE_MS) {
         p->video.credit_wait = !video_send_update(p);   /* a camera stream: at least every 250 ms, news or not */
         return;

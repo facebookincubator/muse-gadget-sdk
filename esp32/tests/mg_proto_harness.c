@@ -9366,6 +9366,11 @@ static void test_ui_credit_waits_for_room(void)
     now += 100;
     mg_proto_video_tick(&p);   /* nothing new: nothing sent, nothing owed */
     CHECK(video_updates() == 0 && !mg_proto_video_credit_waiting(&p));
+    credit_room_ok = false;
+    now += 5;
+    mg_proto_video_tick(&p);   /* nor with no room */
+    credit_room_ok = true;
+    CHECK(video_updates() == 0 && !mg_proto_video_credit_waiting(&p));
 
     /* A frame comes and is credited; the decoder takes it once the picture is still, and its report makes the
      * freed room owed until a tick sends it. */
