@@ -203,8 +203,12 @@ static bool available;
 bool reterminal_battery_read(int *mv, int *pct) {
     reads++; *mv=3800; *pct=60; return available;
 }
-struct muse_power_t {int battery_pct, battery_mv; bool charging, usb;};
-muse_power_t muse_state_power() {return {77,4000,true,true};}
+struct muse_power_t {int battery_pct, battery_mv; bool charging, usb, battery_pct_unknown;};
+static bool gauge_off;   /* a battery there, its percentage unread: voltage and charger still read */
+muse_power_t muse_state_power() {
+    if (gauge_off) return {-1,3700,true,false,true};
+    return {77,4000,true,true,false};
+}
 cJSON *metrics_for_test() {
     cJSON *metrics = cJSON_CreateObject();
 ''' + block + r'''
@@ -221,6 +225,13 @@ int main() {
 #if CONFIG_MUSE_ENABLED
         assert(reads==0 && pct->valueint==77 && mv->valueint==4000);
         assert(cJSON_IsTrue(charging) && cJSON_IsTrue(usb));
+        gauge_off=true;
+        cJSON *u=metrics_for_test();
+        assert(cJSON_IsNull(cJSON_GetObjectItem(u,"battery_pct")));   /* only the percentage unknown */
+        assert(cJSON_GetObjectItem(u,"battery_mv")->valueint==3700);
+        assert(cJSON_IsTrue(cJSON_GetObjectItem(u,"charging")) && cJSON_IsFalse(cJSON_GetObjectItem(u,"usb_power")));
+        cJSON_Delete(u);
+        gauge_off=false;
 #elif CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6 || \
     CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
         assert(reads==1);

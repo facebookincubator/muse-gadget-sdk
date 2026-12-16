@@ -2709,8 +2709,11 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     cJSON *charging = nullptr, *usb_power = nullptr;
 #if CONFIG_MUSE_ENABLED
     muse_power_t power = muse_state_power();
-    if (power.battery_pct >= 0) {
-        battery_pct = cJSON_CreateNumber(power.battery_pct);
+    if (power.battery_pct >= 0 || power.battery_pct_unknown) {
+        // A battery: each field it measured (with its percentage unread, the voltage and charger still are).
+        if (power.battery_pct >= 0) {
+            battery_pct = cJSON_CreateNumber(power.battery_pct);
+        }
         if (power.battery_mv > 0) {
             battery_mv = cJSON_CreateNumber(power.battery_mv);
         }
