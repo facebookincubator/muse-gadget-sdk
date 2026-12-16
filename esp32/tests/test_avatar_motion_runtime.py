@@ -94,6 +94,7 @@ bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 /* Scenarios 10, 11 and 13-15 count every byte against a fixed PSRAM total. */
 static pthread_mutex_t heap_lock=PTHREAD_MUTEX_INITIALIZER;
 static const muse_avatar_image_t *pinned;   /* 15: a reader holding a frame (a console export) */
+static int64_t released_at,shown_after;static unsigned frames_at_release;
 static void *counted_alloc(size_t bytes,bool zero) {
     size_t *head=malloc(bytes+sizeof(size_t));if(!head)return NULL;*head=bytes;
     if(zero)memset(head+1,0,bytes);
@@ -141,7 +142,10 @@ void vTaskDelay(TickType_t ticks) {
     if(scenario==14) {nap();if(!pthread_equal(pthread_self(),worker_thread))return;}   /* the uploader's waits: real time only */
     clock_us+=(int64_t)ticks*1000;
     if(scenario==15 && !pinned && atomic_load(&s_frames)==3)pinned=muse_avatar_motion_acquire();
-    if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=3) {muse_avatar_release(pinned);pinned=NULL;phase=2;}
+    if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=4) {
+        muse_avatar_release(pinned);pinned=NULL;phase=2;released_at=clock_us;frames_at_release=atomic_load(&s_frames);
+    }
+    if(scenario==15 && released_at && !shown_after && atomic_load(&s_frames)>frames_at_release)shown_after=clock_us;
     if(scenario==10 && phase==1 && atomic_load(&s_frames)>=9) {atomic_store(&s_want,MUSE_CLIP_WORKING);phase=2;}
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
@@ -224,15 +228,21 @@ int main(int argc,char **argv) {
      * no pack reload, and free PSRAM never dips under the 512 KiB reserve. */
     if(scenario==10) {assert(atomic_load(&s_frames)>=14 && opens>=3 && !atomic_load(&s_failed) && heap_min_free>=512*1024 && !allocations);}
     if(scenario==13) {
-        /* Yielded with too little room even so: the kept frame goes too, the still shows, and the 8 KB identity
-         * request fits above sync's 1 MiB reserve. */
-        assert(muse_avatar_motion_yield(true));
+        /* Yielded, the kept frame alone leaves sync's 8 KB identity request short of its 1 MiB reserve: sync
+         * asks for that frame too, the still shows, and the request fits. Not while playing. */
+        assert(muse_avatar_motion_yield(true) && s_frame && heap_caps_get_free_size(0)<1024*1024+8192);
+        assert(muse_avatar_motion_drop_frame());
         assert(!muse_avatar_motion_acquire() && !allocations && heap_caps_get_free_size(0)>1024*1024+8192);
+        assert(!muse_avatar_motion_drop_frame());
         assert(muse_avatar_motion_yield(false) && muse_avatar_motion_yield(false));phase=2;start_worker();
         assert(atomic_load(&s_frames)>=6 && !allocations);
     }
-    /* A reader pinning a frame: no third frame under the floor; pictures resume once it lets go. */
-    if(scenario==15) {assert(atomic_load(&s_frames)>=10 && atomic_load(&s_skipped)>=3 && heap_min_free>=512*1024 && !allocations);}
+    /* A reader pinning a frame: no third frame under the floor; the skipped slots pass on time, so pictures
+     * resume within a frame or two of it letting go, not after the time those slots would have taken. */
+    if(scenario==15) {
+        assert(atomic_load(&s_frames)>=10 && atomic_load(&s_skipped)>=4 && heap_min_free>=512*1024 && !allocations);
+        assert(shown_after && shown_after-released_at<=2*(1000000/16));   /* the test pack plays at 16 fps */
+    }
     if(scenario==11) {
         /* Yielded: decoder, pack and scratch released, one frame retained, and
          * sync's 8 KB identity request fits above its 1 MiB reserve again. */

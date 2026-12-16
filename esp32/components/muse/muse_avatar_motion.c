@@ -35,10 +35,6 @@
  * old fixed 768 KiB margin never fit there, so clips played only in the seconds
  * after boot. */
 #define RESERVE (512*1024)
-/* What sync needs free to work while a clip yields to it: the still avatar
- * paths' 1 MiB reserve (avatar_sync.c AVATAR_RESERVE) and room for its
- * requests (avatar_request.c, 8 KiB a chunk, its 16 KiB workspace). */
-#define SYNC_ROOM (1024*1024+64*1024)
 /* How long a pause keeps the decoder and pack: briefly for a trip to Settings,
  * longer during a voice call, whose listening and speaking pauses come between
  * short working turns that reloading the pack from flash would miss. */
@@ -134,11 +130,15 @@ bool muse_avatar_motion_yield(bool yield) {
     /* The worker checks between pictures and in its pauses; a decode in
      * flight finishes first. Bounded: sync proceeds either way. */
     for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
-    bool stopped=!atomic_load(&s_running);
-    /* The frame it keeps can be what leaves sync short of its reserve: then
-     * that goes too, and the still avatar shows until playback resumes. */
-    if(stopped && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<SYNC_ROOM) publish(NULL);
-    return stopped;
+    return !atomic_load(&s_running);
+}
+bool muse_avatar_motion_drop_frame(void) {
+    /* Only while a yield holds the worker off: running, it would publish its
+     * next picture at once. */
+    if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
+    portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
+    if(had)publish(NULL);
+    return had;
 }
 bool muse_avatar_motion_frees(size_t need) {
     size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -237,6 +237,7 @@ static void run(void *arg) {
             if(!bytes) {atomic_store(&s_failed,true);break;}
             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
+            if(atomic_load(&s_yields)) {yielded=true;break;}   /* asked for during the load */
         }
         int want=atomic_load(&s_want);
         int64_t now=esp_timer_get_time();
@@ -257,6 +258,7 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
+            atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
             size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
             if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) {
@@ -309,8 +311,12 @@ static void run(void *arg) {
         if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+(size_t)pack.width*pack.height*2+sizeof(frame_t)) {
             /* A reader still holds an older frame (a console export pins one
              * for its whole run), so a new one would cross the floor: keep
-             * decoding the references, and show this picture's slot later. */
-            atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
+             * decoding the references, and let this picture's slot pass as a
+             * shown one would, so the clip is on time when room comes back. */
+            atomic_fetch_add(&s_skipped,1);
+            while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip && !atomic_load(&s_yields))
+                vTaskDelay(pdMS_TO_TICKS(2));
+            due+=1000000/pack.fps;
             vTaskDelay(pdMS_TO_TICKS(1));continue;
         }
         frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
@@ -320,7 +326,7 @@ static void run(void *arg) {
         /* Keep the source timeline. The next iteration can decode an overdue
          * reference without converting it, rather than stretching the clip. */
         if(esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
-        while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
+        while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip && !atomic_load(&s_yields))
             vTaskDelay(pdMS_TO_TICKS(2));
         if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
         else release_frame(&f->view);

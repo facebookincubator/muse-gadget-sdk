@@ -28,6 +28,10 @@ bool muse_avatar_motion_yield(bool yield);
  * aren't free now: a caller that can't fit otherwise yields only then, so a
  * clip isn't stopped for what still wouldn't fit. */
 bool muse_avatar_motion_frees(size_t need);
+/* While a yield holds playback off: let go of the frame it kept on screen
+ * (the still shows until playback resumes), for a caller whose attempt that
+ * frame leaves short of room. True if there was one. */
+bool muse_avatar_motion_drop_frame(void);
 void muse_avatar_motion_status(void);
 void muse_avatar_motion_seen(uint32_t revision);
 bool muse_avatar_motion_preview(unsigned clip);

@@ -213,10 +213,20 @@ static bool s_reload;
  * WebP allocator. Keep their existing 16 KiB allowance for every attempt. */
 #define AVATAR_WORKSPACE (16u * 1024u)
 
+/* A clip yielding to sync keeps its last frame on screen. When that frame is
+ * what leaves an attempt short of room, it goes (the still shows until
+ * playback resumes) and the attempt is tried once more. */
+static bool motion_drop_frame(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    return muse_avatar_motion_drop_frame();
+#else
+    return false;
+#endif
+}
 /* pending: bytes still to be allocated outside the WebP allocator; held: bytes
  * already allocated outside it (the encoded still), which free PSRAM already
  * leaves out. Both count against the peak. */
-static size_t allocation_budget_held(size_t pending, size_t held) {
+static size_t budget_once(size_t pending, size_t held) {
     /* Only the worker allocates WebP/matte buffers; UI readers may free old
      * pinned images. Read free BEFORE live so a concurrent release cannot be
      * counted once as retained bytes and again as newly free PSRAM. */
@@ -229,6 +239,11 @@ static size_t allocation_budget_held(size_t pending, size_t held) {
         budget = live + (additional < room ? additional : room);
     }
     avatar_webp_set_budget(budget); /* zero fails closed, never an unlimited limit */
+    return budget;
+}
+static size_t allocation_budget_held(size_t pending, size_t held) {
+    size_t budget = budget_once(pending, held);
+    if (!budget && motion_drop_frame()) budget = budget_once(pending, held);
     return budget;
 }
 static size_t allocation_budget(size_t pending) { return allocation_budget_held(pending, 0); }
@@ -430,19 +445,23 @@ static bool cancelled(unsigned generation) {
 }
 
 static void *request_alloc(size_t n) {
-    size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    if (!n || free <= AVATAR_RESERVE || n > free - AVATAR_RESERVE) return NULL;
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_RESERVE) {
-        heap_caps_free(p); p = NULL;
+    for (int attempt = 0; n; attempt++) {
+        size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        if (free > AVATAR_RESERVE && n <= free - AVATAR_RESERVE) {
+            void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= AVATAR_RESERVE) return p;
+            heap_caps_free(p);
+        }
+        if (attempt || !motion_drop_frame()) break;   /* once more without a yielding clip's kept frame */
     }
-    return p;
+    return NULL;
 }
 /* Clip playback holds PSRAM down to its 512 KiB floor, below this file's
  * 1 MiB reserve: without a yield, the identity request itself is refused
  * while a clip loops and sync backs off for up to an hour. Ask the clip
  * worker to release its decoder, pack and scratch for each allocating
- * attempt; one RGB frame stays published, and playback resumes after. */
+ * attempt; one RGB frame stays published unless an attempt needs its room
+ * (motion_drop_frame), and playback resumes after. */
 static void motion_yield_begin(void) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_yield(true);
