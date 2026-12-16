@@ -96,9 +96,10 @@ uint32_t muse_ui_notify_low_battery(int pct, muse_battery_level_t level);
 
 /* From the input task: every battery reading, with muse_state_on_battery(),
  * which ">nap" sets on USB so the bench can measure; and the screen and CPU
- * state. A reading whose battery has no percentage (battery_pct_unknown)
- * keeps the last one; a run that begins without one starts over at the first
- * reading with one. */
+ * state. A run that begins without a percentage starts over at the first
+ * reading with one; a later reading without one keeps the run's last. A
+ * reading whose battery has no percentage (battery_pct_unknown) keeps the
+ * last one as the meter's reading too. */
 void muse_battery_note_power(const muse_power_t *p, bool on_battery);
 void muse_battery_note_state(bool screen_off, bool resting);
 

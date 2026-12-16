@@ -99,6 +99,7 @@ EventGroupHandle_t xEventGroupCreateStatic(StaticEventGroup_t *g) { (void)g; ret
 /* The event group's bits, kept; on_clear, on_set: another task's step, landing just before a clear or a set. */
 static unsigned bits;
 static void (*on_clear)(void), (*on_set)(void);
+static void (*after_set)(void);   /* another task's step, landing just after a set */
 unsigned xEventGroupSetBits(EventGroupHandle_t g, unsigned b) {
     (void)g;
     if (on_set) {
@@ -107,6 +108,11 @@ unsigned xEventGroupSetBits(EventGroupHandle_t g, unsigned b) {
         f();
     }
     bits |= b;
+    if (after_set) {
+        void (*f)(void) = after_set;
+        after_set = NULL;
+        f();
+    }
     return bits;
 }
 unsigned xEventGroupClearBits(EventGroupHandle_t g, unsigned b) {
@@ -128,6 +134,11 @@ static uint32_t version;
 static char shown[MUSE_CAPTION_MAX];
 static void wake(void) { muse_state_set_asleep(false); }   /* a wake, whole */
 static void sleep_now(void) { assert(muse_state_sleep_unless_usb()); }   /* Display > Sleep now, whole */
+static void sleep_whole(void) { muse_state_set_asleep(true); }   /* a sleep, whole */
+static int waiter_saw_clear = -1;
+/* A waiter of higher priority, running the moment a stale awake bit is set: its wait returns, and once it's done the
+ * bit must be clear already (the publisher that set it hasn't run its recheck yet). */
+static void waiter(void) { muse_state_wait_awake(0); waiter_saw_clear = !(bits & BIT0); }
 
 /* What the UI shows now; true if it changed since the last look. */
 static int look(void) { return muse_state_caption(shown, sizeof(shown), &version); }
@@ -347,6 +358,14 @@ int main(int argc, char **argv) {
         on_set = sleep_now;
         muse_state_set_asleep(false);
         assert(!on_set && muse_state_asleep() && !(bits & BIT0));
+    } else if (test == 14) {   /* a waiter that wakes on a stale awake bit puts it right itself */
+        muse_state_set_asleep(true);
+        assert(!(bits & BIT0));
+        on_set = sleep_whole;   /* a sleep commits and clears the bit between a wake's look and its set */
+        after_set = waiter;     /* ...and a waiter runs before the wake's publisher rechecks */
+        muse_state_set_asleep(false);
+        assert(!on_set && !after_set && waiter_saw_clear == 1);
+        assert(muse_state_asleep() && !(bits & BIT0));
     } else {
         return 2;
     }
@@ -424,6 +443,9 @@ class CaptionHint(unittest.TestCase):
 
     def test_the_awake_bit_ends_as_the_screen_is(self):
         self.run_case(13)
+
+    def test_a_waiter_woken_by_a_stale_awake_bit_puts_it_right(self):
+        self.run_case(14)
 
 
 if __name__ == "__main__":
