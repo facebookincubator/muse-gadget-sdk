@@ -33,7 +33,6 @@
 #define SOUND_MAX (64 * 1024)   /* limits.sound_bytes */
 #define SOUNDS_QUEUED 2         /* limits.sounds_queued: muse_voice_play_sound's two */
 
-static atomic_int s_queued;   /* the app's buffers the voice task holds */
 static atomic_bool s_quiet;   /* the app is stopping: no events */
 /* The app task's own count of its buffers: from snd_play until their EV_SOUND
  * is taken (SOUNDS_QUEUED at most), so there are always slots for the events. */
@@ -51,7 +50,6 @@ static atomic_uint s_done_in, s_done_out;
 static void sound_done(void *ctx, bool played, int left)
 {
     muse_apps_free(ctx);
-    atomic_fetch_sub(&s_queued, 1);
     if (atomic_load(&s_quiet)) {
         return;
     }
@@ -92,10 +90,9 @@ int32_t gadget_snd_play(wasm_exec_env_t env, const void *samples, uint32_t sampl
         return GADGET_ERR_NO_MEMORY;
     }
     memcpy(copy, samples, samples_len);   /* the app's memory needn't be aligned */
-    int queued = atomic_fetch_add(&s_queued, 1) + 1;   /* before: it may play and go at once */
-    atomic_fetch_add(&s_slots, 1);
-    if (!muse_voice_play_sound(copy, samples_len / sizeof(int16_t), sound_done, copy)) {
-        atomic_fetch_sub(&s_queued, 1);
+    atomic_fetch_add(&s_slots, 1);   /* before: it may play and go at once */
+    int queued = muse_voice_play_sound(copy, samples_len / sizeof(int16_t), sound_done, copy);
+    if (!queued) {
         atomic_fetch_sub(&s_slots, 1);
         muse_apps_free(copy);
         return GADGET_ERR_BUSY;   /* Muse has the speaker */

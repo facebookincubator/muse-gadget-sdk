@@ -16,7 +16,7 @@ VOICE_FAKE = r'''#pragma once
 #include <stddef.h>
 #include <stdint.h>
 typedef void (*muse_voice_sound_done_t)(void *ctx, bool played, int left);
-bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx);
+int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx);
 void muse_voice_stop_sound(void);
 void muse_voice_stop_tone(void);
 '''
@@ -74,13 +74,14 @@ static void finish(bool played)
     n_slots--;
     s.done(s.ctx, played, n_slots);
 }
-static int finish_then_take;   /* the voice task finishes the one playing as Muse takes the speaker */
-bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
+static int finish_then_take, finish_first;   /* the voice task finishes the one playing as the next comes (then Muse takes the speaker) */
+int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
 {
     if (finish_then_take) { finish_then_take = 0; finish(true); taken = 1; }
-    if (taken || n_slots == 2) return false;
+    if (finish_first) { finish_first = 0; finish(true); }
+    if (taken || n_slots == 2) return 0;
     slots[n_slots++] = (slot_t){pcm, frames, done, ctx};
-    return true;
+    return n_slots;
 }
 void muse_voice_stop_sound(void) { while (n_slots) finish(false); }
 static int tone_stops;
@@ -172,6 +173,10 @@ int main(int argc, char **argv)
         assert(gadget_snd_play(NULL, pcm, 320) == GADGET_ERR_BUSY);
         drain();
         assert(posts == 1 && ev_a[0] == 0 && ev_b[0] == 1);
+    } else if (test == 10) {   /* one queued as the one playing ends is all that's queued */
+        assert(gadget_snd_play(NULL, pcm, 640) == 1);
+        finish_first = 1;
+        assert(gadget_snd_play(NULL, pcm, 320) == 1);
     }
     return 0;
 }
@@ -187,7 +192,7 @@ class SoundCalls(unittest.TestCase):
                 (Path(tmp) / "fakes" / name).write_text(text)
             compile_and_run(self, tmp, "snd_calls",
                             [APPS / "muse_apps_snd.c", DEV / "capabilities_registry.c", ("harness.c", HARNESS)],
-                            [Path(tmp) / "fakes", APPS, DEV / "include"], 10)
+                            [Path(tmp) / "fakes", APPS, DEV / "include"], 11)
 
     def test_limit_matches_api_json(self):
         limits = {k: v for k, v, _ in API["limits"]}

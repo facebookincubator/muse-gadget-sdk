@@ -2690,6 +2690,10 @@ static void play_tone(void)
     muse_wakeword_set_playback(true);
     while (s_tone && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
         taskENTER_CRITICAL(&s_tone_lock);
+        if (!s_tone) {   /* stopped since */
+            taskEXIT_CRITICAL(&s_tone_lock);
+            break;
+        }
         step = 2.0f * (float)M_PI * s_tone_next.hz / MUSE_AUDIO_RATE;
         amp = app_sound_muted() ? 0 : PEAK * s_tone_next.volume / 100.0f / 1.3f;
         int total = MUSE_AUDIO_RATE * s_tone_next.ms / 1000;
@@ -2724,9 +2728,17 @@ static void play_tone(void)
     app_playing(false);
 }
 
-/* With s_sound_mutex held: cuts every app sample buffer short. */
+/* Under s_sound_mutex: the buffer whose last chunk the voice task is writing,
+ * still the app's until it's told. */
+static sound_t s_ending;
+
+/* With s_sound_mutex held: cuts every app sample buffer short, oldest first. */
 static void drop_sounds(void)
 {
+    if (s_ending.done) {
+        s_ending.done(s_ending.ctx, false, s_sounds);
+        s_ending.done = NULL;
+    }
     for (int i = 0; i < s_sounds; i++) {
         s_sound[i].done(s_sound[i].ctx, false, s_sounds - 1 - i);
     }
@@ -2750,7 +2762,7 @@ static void play_sound(void)
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
         bool yield = muse_first();
         size_t n = 0;
-        sound_t ended = { 0 };   /* its last chunk in buf: told once that's written */
+        bool ending = false;   /* a buffer's last chunk in buf: it's told once that's written */
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
         if (press) {
             drop_sounds();
@@ -2763,7 +2775,8 @@ static void play_sound(void)
             }
             s->at += n;
             if (s->at == s->frames) {
-                ended = *s;
+                s_ending = *s;
+                ending = true;
                 s_sound[0] = s_sound[1];
                 s_sounds--;
             }
@@ -2774,10 +2787,11 @@ static void play_sound(void)
         }
         bool written = muse_audio_write(buf, n) == ESP_OK;
         last = buf[n - 1];
-        if (ended.done || !written) {
+        if (ending || !written) {
             xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
-            if (ended.done) {
-                ended.done(ended.ctx, written, s_sounds);
+            if (s_ending.done) {   /* unless a stop has told it meanwhile */
+                s_ending.done(s_ending.ctx, written, s_sounds);
+                s_ending.done = NULL;
             }
             if (!written) {
                 drop_sounds();   /* the speaker isn't taking them */
@@ -3260,22 +3274,22 @@ static bool speaker_taken(void)
            muse_voice_wifi_busy() || call_pending() || call_on() || client_playing() || muse_first();
 }
 
-bool muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
+int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx)
 {
     if (!s_sound_mutex || !frames || speaker_taken()) {
-        return false;
+        return 0;
     }
     xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
-    bool ok = s_sounds < 2;
-    if (ok) {
+    int queued = 0;
+    if (s_sounds < 2) {
         s_sound[s_sounds] = (sound_t){ pcm, frames, 0, done, ctx };
-        s_sounds++;
+        queued = ++s_sounds;
     }
     xSemaphoreGive(s_sound_mutex);
-    if (ok) {
+    if (queued) {
         muse_state_nudge();
     }
-    return ok;
+    return queued;
 }
 
 void muse_voice_stop_sound(void)

@@ -674,6 +674,8 @@ static int app_dones, app_lit_writes, app_first_write_frame = -1;
 static bool app_played;
 static int app_left = -1;
 static void stop_tone_at_second_write(void) { if(writes==2) muse_voice_stop_tone(); }
+static bool stop_told;
+static void stop_during_last_write(void) { muse_voice_stop_sound(); stop_told = app_dones==1 && !app_played; }
 static void app_done(void *ctx, bool played, int left) { (void)ctx; ++app_dones; app_played = played; app_left = left; }
 /* Each of the sound's writes (the only ones here): the screen lit and held lit (250). */
 static void app_lit_check(void) {
@@ -693,7 +695,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if(scenario>=250 && scenario<=254) {
+    if((scenario>=250 && scenario<=254) || scenario==256) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -732,6 +734,13 @@ int main(int argc,char **argv) {
             play_sound();
             speaker_fails=false;
             assert(app_dones==2 && !app_played && app_left==0 && s_sounds==0);
+        } else if(scenario==256) {
+            /* A stop while a buffer's last chunk is written tells it before it returns, and only then. */
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=stop_during_last_write;
+            play_sound();
+            on_write=NULL;
+            assert(stop_told && app_dones==1 && !app_played && s_sounds==0);
         } else if(scenario==254) {
             /* A tone ends when its app stops (muse_voice_stop_tone), not when its time is up. */
             assert(muse_voice_request_tone(440,2000,50));
