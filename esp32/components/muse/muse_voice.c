@@ -3626,6 +3626,7 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
     if (!pcm || !frames || !fence || !muse_voice_clip_supported()) {
         return MUSE_VOICE_CLIP_UNSUPPORTED;
     }
+    uint32_t drops = s_clip_drops;
     if (muse_voice_clip_muted()) {
         return MUSE_VOICE_CLIP_MUTED;
     }
@@ -3647,6 +3648,17 @@ muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned 
         r = MUSE_VOICE_CLIP_QUEUED;
     }
     taskEXIT_CRITICAL(&s_clip_mux);
+    if (r == MUSE_VOICE_CLIP_QUEUED && s_clip_drops != drops && muse_voice_clip_muted()) {
+        /* Muted as it was being queued: it goes, as one already queued would. */
+        taskENTER_CRITICAL(&s_clip_mux);
+        if (s_clip == pcm) {
+            s_clip = NULL;
+            r = MUSE_VOICE_CLIP_MUTED;   /* still the caller's */
+        } else {
+            s_clip_drops++;   /* the voice task has it: it stops at its next chunk */
+        }
+        taskEXIT_CRITICAL(&s_clip_mux);
+    }
     if (r == MUSE_VOICE_CLIP_QUEUED) {
         muse_state_nudge();
     }

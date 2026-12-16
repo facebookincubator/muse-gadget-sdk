@@ -874,7 +874,11 @@ static esp_err_t clip_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_hand
     (void)spk; (void)mic; return ESP_OK;
 }
 static uint32_t clip_live = 7;   /* the session open now: the clips' fence */
-static bool clip_fence(uint32_t token) { return token==clip_live; }
+static bool mute_in_fence;   /* 257: the mute listener runs as the clip is being queued */
+static bool clip_fence(uint32_t token) {
+    if(mute_in_fence) { mute_in_fence=false; volume_pct=0; muse_voice_clip_mute_changed(); }
+    return token==clip_live;
+}
 static int first_write_frame = -1, first_write_seq = -1;
 static void note_first_write(void) {
     if(first_write_frame<0) { first_write_frame=frame; first_write_seq=++order_seq; }
@@ -1133,7 +1137,7 @@ int main(int argc,char **argv) {
     }
 #endif
 #if CONFIG_MUSE_SOUND_PLAY
-    if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255) {
+    if(((scenario>=230 && scenario<=249) || (scenario>=288 && scenario<=297)) || scenario==255 || scenario==257) {
         /* sound.play's clip: queued for the owner and session it was asked for, played whole, or stopped between
          * chunks by a talk press (left queued for the loop), a mute, an owner or session change, a shutdown, a
          * client's capture or a failed write. A whole clip ends with the speech chain's tail; a stopped one drops
@@ -1362,6 +1366,14 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==257) {
+            /* A mute while the clip is being queued: refused as muted, never left waiting to play once unmuted. */
+            mute_in_fence=true;
+            assert(muse_voice_request_clip(pcm,n,owner,clip_fence,7)==MUSE_VOICE_CLIP_MUTED);
+            assert(!clip_queued() && !muse_voice_clip_pending());
+            volume_pct=20;
+            play_clip();
+            assert(!writes);
         } else if(scenario==255) {
             /* A mute undone before the chunk it came in has played stops the clip for good. */
             on_write=mute_blip_in_third_write;
