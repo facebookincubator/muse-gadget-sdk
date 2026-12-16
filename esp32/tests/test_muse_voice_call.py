@@ -635,18 +635,19 @@ class VoiceCallSession(unittest.TestCase):
         # nothing else needs, are linked and asked at the call's admission; without them the image doesn't link.
         # Off, nothing asks for them.
         out = self.out
-        (out / 'firmware_hooks.c').write_text(
-            '#include <stdbool.h>\n#include <stdio.h>\n'
-            'bool muse_voice_call_greeting(void) { fputs("firmware greeting\\n", stderr); return false; }\n'
-            'int muse_voice_call_idle_s(void) { fputs("firmware idle\\n", stderr); return 0; }\n'
-            'int muse_voice_call_max_s(void) { fputs("firmware max\\n", stderr); return 0; }\n')
-        build([
-            [*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(out / 'firmware_hooks.c'), '-o',
-             str(out / 'firmware_hooks.o')],
-            ['ar', 'rcs', str(out / 'libfirmware.a'), str(out / 'firmware_hooks.o')],
-            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_CALL_HOOKS_ELSEWHERE', *self.INC, '-c',
-             str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_hooks_elsewhere.o')],
-        ])
+        hooks = {'greeting': 'bool muse_voice_call_greeting(void) { fputs("firmware greeting\\n", stderr); '
+                             'return false; }\n',
+                 'idle': 'int muse_voice_call_idle_s(void) { fputs("firmware idle\\n", stderr); return 0; }\n',
+                 'max': 'int muse_voice_call_max_s(void) { fputs("firmware max\\n", stderr); return 0; }\n'}
+        steps = []
+        for hook, body in hooks.items():   # one archive member each: none is pulled in by another
+            (out / f'firmware_{hook}.c').write_text('#include <stdbool.h>\n#include <stdio.h>\n' + body)
+            steps.append([*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(out / f'firmware_{hook}.c'), '-o',
+                          str(out / f'firmware_{hook}.o')])
+        build([*steps,
+               ['ar', 'rcs', str(out / 'libfirmware.a'), *(str(out / f'firmware_{hook}.o') for hook in hooks)],
+               [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_CALL_HOOKS_ELSEWHERE', *self.INC, '-c',
+                str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_hooks_elsewhere.o')]])
         for hooks in (True, False):
             name = 'hooks_link_%d' % hooks
             build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DCONFIG_MUSE_ENABLED=1',
@@ -662,7 +663,8 @@ class VoiceCallSession(unittest.TestCase):
                                              str(binary)], capture_output=True, text=True)
                     if hooks and not firmware:
                         self.assertNotEqual(linked.returncode, 0, 'linked without the firmware\'s hooks')
-                        self.assertIn('muse_voice_call_greeting', linked.stderr)
+                        for symbol in ('muse_voice_call_greeting', 'muse_voice_call_idle_s', 'muse_voice_call_max_s'):
+                            self.assertIn(symbol, linked.stderr)
                         continue
                     self.assertEqual(linked.returncode, 0, linked.stderr[-2000:])
                     result = subprocess.run([str(binary), str(self.CASES.index('happy'))], capture_output=True,
