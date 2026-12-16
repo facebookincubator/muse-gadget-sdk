@@ -103,7 +103,9 @@ void muse_dictate_begin(void);
 /* The dictation's whole transcript so far (cumulative: it replaces what came
  * before; up to 1023 bytes, later speech isn't added), cut to cap-1 bytes on a
  * character boundary. Returns a sequence number that changes with each new
- * transcript (0: none yet); *final: this is the final one. Any thread. */
+ * transcript, and when a dictation starts (it starts empty) or a settings
+ * change clears it (0: never written); *final: this is the final one. A
+ * cancelled dictation's transcript stays as it was. Any thread. */
 uint32_t muse_dictation_text(char *out, size_t cap, bool *final);
 
 /*

@@ -50,6 +50,12 @@ class Dictation(unittest.TestCase):
         read = source[read_at:source.index('\n}\n', read_at) + 3]
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
+        stream_at = source.index('struct stream_t {')
+        stream = source[stream_at:source.index('};\n', stream_at) + 3]
+        dse_at = source.index('static void dict_stream_end(')
+        dse = source[dse_at:source.index('\n}\n', dse_at) + 3]
+        cancel_at = source.index('extern "C" void muse_hatch_turn_cancel(void)')
+        cancel = source[cancel_at:source.index('\n}\n', cancel_at) + 3]
         wc_at = source.index('static size_t whole_chars(const char *s, size_t n)\n{')
         whole = source[wc_at:source.index('\n}\n', wc_at) + 3]
         resampling = source[source.index('/* ---- Resampling ---- */'):source.index('/* ---- Turn: dictation ---- */')]
@@ -76,7 +82,7 @@ class Dictation(unittest.TestCase):
 #include "muse_chat_priv.h"
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
-''' + constants + cmds + types + kinds + r'''
+''' + constants + cmds + types + kinds + stream + r'''
 static turn_t s_turn;
 static int heard_events, done_events, fail_events, chats;
 static void emit(muse_hatch_ev_t type, const char *) {
@@ -127,7 +133,7 @@ static int64_t open_stream(kind_t kind, const char *method, const char *path, co
 static void disconnect(const char *) { disconnects++; }
 static bool record_note() { notes++; return true; }
 static bool pump_mic() { pumps++; return true; }
-''' + resampling + whole + store + lines + read + start + pump + api + forget + r'''
+''' + resampling + whole + store + lines + dse + read + start + pump + api + forget + cancel + r'''
 static void line(const char *json) {
     cJSON *j = cJSON_Parse(json);
     assert(j);
@@ -371,6 +377,34 @@ int main(int argc, char **argv) {
         transcript_is("", false);
         return 0;
     }
+    case 14: {   /* a stream that ends without a 2xx answer (a redirect, say) is an error, not a transcript */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"abc\"}");
+        s_turn.end_sent = true;
+        stream_t s{};
+        s.status = 302;
+        dict_stream_end(&s, true);
+        assert(fail_events == 1 && done_events == 0);
+        transcript_is("abc", false);
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"abc\"}");
+        s_turn.end_sent = true;
+        s.status = 200;
+        dict_stream_end(&s, true);
+        assert(fail_events == 0 && done_events == 1);
+        transcript_is("abc", true);
+        return 0;
+    }
+    case 15: {   /* a cancelled dictation's transcript stays as it was: its stream's end on the way can't finish it */
+        begin(true);
+        line("{\"type\":\"partial\",\"text\":\"abc\"}");
+        s_turn.end_sent = true;
+        muse_hatch_turn_cancel();
+        assert(posted == CMD_CANCEL);
+        on_dictation_end(true);   /* before CMD_CANCEL is handled */
+        transcript_is("abc", false);
+        return 0;
+    }
     default: return 2;
     }
 }
@@ -433,6 +467,12 @@ int main(int argc, char **argv) {
 
     def test_a_new_dictation_or_a_settings_change_clears_the_transcript_and_drops_stale_lines(self):
         self.run_case(13)
+
+    def test_a_stream_without_a_2xx_answer_is_an_error(self):
+        self.run_case(14)
+
+    def test_a_cancelled_dictation_is_never_finished(self):
+        self.run_case(15)
 
 
 if __name__ == '__main__':

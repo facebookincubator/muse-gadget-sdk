@@ -420,6 +420,13 @@ static void dict_settle(uint32_t gen)
     s_dict_n++;
 }
 
+/* Stops every dictation changing the transcript, which stays as it is (a cancel). Any thread. */
+static void dict_release(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_dict_owner = 0;
+}
+
 /* Clears the transcript and hands it to dictation `gen` (0: to none). Any thread. */
 static void dict_reset(uint32_t gen)
 {
@@ -3318,6 +3325,14 @@ static void stream_data(stream_t *s, ConstByteSpan data)
     }
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* A dictation's stream ended: its transcript stands only after a 2xx answer. */
+static void dict_stream_end(const stream_t *s, bool ok)
+{
+    on_dictation_end(ok && s->status / 100 == 2);
+}
+#endif
+
 /* Returns false when the connection has to go. */
 static bool stream_end(stream_t *s, bool ok)
 {
@@ -3327,6 +3342,12 @@ static bool stream_end(stream_t *s, bool ok)
         return false;
     case K_DICT:
         close_stream(s);
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.dictate) {
+            dict_stream_end(s, ok);
+            break;
+        }
+#endif
         on_dictation_end(ok);
         break;
     case K_CHAT:
@@ -3601,9 +3622,6 @@ static void handle(const cmd_t &cmd)
         if (s_turn.phase != P_IDLE) {
             turn_fail("SETTINGS CHANGED");
         }
-#if CONFIG_MUSE_DICTATION_FIELD
-        dict_reset(0);   /* another account's transcript doesn't stay readable */
-#endif
         disconnect("settings changed");
         pending_clear();
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
@@ -4024,6 +4042,9 @@ extern "C" void muse_hatch_turn_end(void)
 
 extern "C" void muse_hatch_turn_cancel(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_release();   /* a cancelled dictation's lines on their way can't finish its transcript */
+#endif
     uint32_t gen = s_gen.load();
     ++s_gen;
     post(CMD_CANCEL, gen);
