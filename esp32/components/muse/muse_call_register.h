@@ -22,8 +22,8 @@
  * device's commands for the call, and Muse's commands during the call go there. The voice session's call runs on its
  * own connection, not Link's, so before the call starts the session opens POST /api/gadget/control there and sends
  * Link's own link.register (same node, commands and metadata), and waits for the answer, at most
- * MUSE_CR_REGISTER_WAIT_US: registered then, the call lists the device's commands. While the call runs it answers the
- * link.invoke frames that come there.
+ * MUSE_CR_REGISTER_WAIT_US from the start's first link.register: registered then, the call lists the device's
+ * commands. While the call runs it answers the link.invoke frames that come there.
  *
  * Muse keeps the newest registration of a node, says nothing to the connection it took the node from, and drops the
  * node with the stream or connection that holds it. So, both ways:
@@ -34,8 +34,10 @@
  *    MUSE_CR_HANDBACK_TRIES, MUSE_CR_HANDBACK_TRY_US apart); once it is, the control stream stays open
  *    MUSE_CR_LINGER_US more, for a command Muse sent here before Link took the node back, then closes.
  *  - When the call's control stream or connection goes first, Link's own session registers again at once, with the
- *    same retries (the node is offline until it does). An answer the call's connection can no longer carry goes
- *    through Link's own session (forward).
+ *    same retries (the node is offline until it does). An answer none of which went on the call's stream goes
+ *    through Link's own session (forward); one part of which may have gone goes nowhere else.
+ *  - A call that starts while Link is still taking the last call's commands back registers at once, on the same
+ *    stream; if Link's registration is answered after it, the call registers again.
  * Registration failing, refused or unanswered never stops the call: it goes on with the commands on Link's session.
  *
  * The platform owns the commands (muse_call_register_set_platform). Without one, as on every ESP32 board here, calls
@@ -130,11 +132,19 @@ typedef enum {
     MUSE_CR_ANSWER_LINK,   /* through Link's own session (forward) */
 } muse_cr_answer_t;
 
+/* How one message went on the call's control stream. */
+typedef enum {
+    MUSE_CR_SEND_OK,       /* all of it */
+    MUSE_CR_SEND_UNSENT,   /* none of it */
+    MUSE_CR_SEND_BROKEN,   /* part of it may have gone: the stream is no use any more */
+} muse_cr_send_t;
+
 /* Sends one answer (link.result) to a command that came on the call's connection: on the call's control stream
- * (send(ctx, json), false when the stream or connection is gone), else through Link's own session. Muse takes one
- * answer from any of the device's connections, so it goes once, one way. */
+ * (send(ctx, json)) while it's open, else through Link's own session if none of it went on the stream. Muse takes
+ * one answer from any of the device's connections, so it goes at most once: never through Link after part of it may
+ * have gone on the stream. */
 muse_cr_answer_t muse_cr_answer(const muse_call_register_platform_t *p, const char *json, bool stream_open,
-                                bool (*send)(void *ctx, const char *json), void *ctx);
+                                muse_cr_send_t (*send)(void *ctx, const char *json), void *ctx);
 
 typedef enum {
     MUSE_CR_MSG_OTHER,      /* nothing for the call (an unknown message, a result for someone else) */
@@ -145,21 +155,25 @@ typedef enum {
     MUSE_CR_MSG_BAD,        /* not a JSON object */
 } muse_cr_msg_t;
 
-/* What one control message is. reg_id: the link.register in flight ("" none). code (may be NULL) gets a refusal's
- * error code, printable ASCII, cut to code_cap. */
+/* What one control message is. reg_id: the link.register in flight ("" none). An answer is refused when it carries an
+ * "error" that isn't null or false, or "ok": false (as Link's own session reads its register answer). code (may be
+ * NULL) gets a refusal's error code, printable ASCII, cut to code_cap. */
 muse_cr_msg_t muse_cr_classify(const char *json, size_t len, const char *reg_id, char *code, size_t code_cap);
 
 /* The control stream's framing: each message a little-endian u32 length, then that much JSON. */
 typedef struct {
     uint8_t *buf;
     size_t len, cap;
+    bool stopped;   /* fn asked for no more messages */
 } muse_cr_decoder_t;
 
-/* Feeds stream bytes, calling fn for each whole message (a zero-length one is skipped). false: a message over
- * MUSE_CR_MSG_MAX, or no memory (the stream is no use any more). */
+/* Feeds stream bytes, calling fn for each whole message (a zero-length one is skipped). fn returns false to stop: no
+ * more messages are read, of these bytes or any fed later, until muse_cr_decoder_reset. fn must not reset or free
+ * the decoder itself (stop, then reset once muse_cr_feed returns). false: a message over MUSE_CR_MSG_MAX, or no
+ * memory (the stream is no use any more). */
 bool muse_cr_feed(muse_cr_decoder_t *d, const uint8_t *data, size_t len,
-                  void (*fn)(void *ctx, const char *json, size_t len), void *ctx);
-void muse_cr_decoder_reset(muse_cr_decoder_t *d);   /* frees its buffer */
+                  bool (*fn)(void *ctx, const char *json, size_t len), void *ctx);
+void muse_cr_decoder_reset(muse_cr_decoder_t *d);   /* frees its buffer, and reads again */
 
 /* One message framed for the stream (malloc'd, *out_len bytes), or NULL. */
 uint8_t *muse_cr_frame(const char *json, size_t *out_len);

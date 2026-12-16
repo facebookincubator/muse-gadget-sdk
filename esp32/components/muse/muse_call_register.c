@@ -94,13 +94,17 @@ muse_cr_hb_t muse_cr_handback_poll(muse_cr_handback_t *h, const muse_call_regist
 }
 
 muse_cr_answer_t muse_cr_answer(const muse_call_register_platform_t *p, const char *json, bool stream_open,
-                                bool (*send)(void *ctx, const char *json), void *ctx)
+                                muse_cr_send_t (*send)(void *ctx, const char *json), void *ctx)
 {
     if (!json) {
         return MUSE_CR_ANSWER_NONE;
     }
-    if (stream_open && send(ctx, json)) {
+    muse_cr_send_t sent = stream_open ? send(ctx, json) : MUSE_CR_SEND_UNSENT;
+    if (sent == MUSE_CR_SEND_OK) {
         return MUSE_CR_ANSWER_CALL;
+    }
+    if (sent == MUSE_CR_SEND_BROKEN) {
+        return MUSE_CR_ANSWER_NONE;   /* (Muse may have it: never a second one) */
     }
     return p && p->forward && p->forward(json) ? MUSE_CR_ANSWER_LINK : MUSE_CR_ANSWER_NONE;
 }
@@ -136,7 +140,8 @@ muse_cr_msg_t muse_cr_classify(const char *json, size_t len, const char *reg_id,
     muse_cr_msg_t kind = MUSE_CR_MSG_OTHER;
     if (!method && cJSON_IsString(id) && reg_id && reg_id[0] && !strcmp(id->valuestring, reg_id)) {
         const cJSON *err = cJSON_GetObjectItemCaseSensitive(m, "error");
-        bool refused = err || cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(m, "ok"));
+        bool refused = (err && !cJSON_IsNull(err) && !cJSON_IsFalse(err)) ||
+                       cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(m, "ok"));
         if (refused) {
             copy_code(err, code, code_cap);
         }
@@ -152,8 +157,11 @@ muse_cr_msg_t muse_cr_classify(const char *json, size_t len, const char *reg_id,
 }
 
 bool muse_cr_feed(muse_cr_decoder_t *d, const uint8_t *data, size_t len,
-                  void (*fn)(void *ctx, const char *json, size_t len), void *ctx)
+                  bool (*fn)(void *ctx, const char *json, size_t len), void *ctx)
 {
+    if (d->stopped) {
+        return true;   /* (nothing more is read until the decoder is reset) */
+    }
     if (len > MUSE_CR_MSG_MAX + 4 - d->len) {
         /* more than one message can be waiting: take what fits, a whole message at a time */
         while (len) {
@@ -164,6 +172,9 @@ bool muse_cr_feed(muse_cr_decoder_t *d, const uint8_t *data, size_t len,
             take = take < len ? take : len;
             if (!muse_cr_feed(d, data, take, fn, ctx)) {
                 return false;
+            }
+            if (d->stopped) {
+                return true;
             }
             data += take;
             len -= take;
@@ -198,8 +209,13 @@ bool muse_cr_feed(muse_cr_decoder_t *d, const uint8_t *data, size_t len,
             /* NUL-terminated in place for the parser (the next length's first byte, restored after) */
             uint8_t keep = p[4 + n];
             d->buf[off + 4 + n] = '\0';
-            fn(ctx, (const char *)p + 4, n);
+            bool more = fn(ctx, (const char *)p + 4, n);
             d->buf[off + 4 + n] = keep;
+            if (!more) {
+                d->stopped = true;
+                d->len = 0;   /* (the rest is never read) */
+                return true;
+            }
         }
         off += 4 + n;
     }
@@ -213,6 +229,7 @@ void muse_cr_decoder_reset(muse_cr_decoder_t *d)
     free(d->buf);
     d->buf = NULL;
     d->len = d->cap = 0;
+    d->stopped = false;
 }
 
 uint8_t *muse_cr_frame(const char *json, size_t *out_len)

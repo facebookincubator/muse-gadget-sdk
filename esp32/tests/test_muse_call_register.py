@@ -73,6 +73,9 @@ class MuseCallRegister(unittest.TestCase):
     def test_an_answer_goes_once_on_the_calls_stream_else_through_links_session(self):
         self.run_mode(5)
 
+    def test_a_handler_that_asks_for_no_more_stops_the_feed_until_the_reset(self):
+        self.run_mode(6)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -28,13 +28,16 @@ static char s_got[8][MUSE_CR_MSG_MAX + 1];
 static size_t s_got_len[8];
 static int s_n;
 
-static void got(void *ctx, const char *json, size_t len)
+static int s_stop_at;   /* got() asks for no more after this many messages (0: never) */
+
+static bool got(void *ctx, const char *json, size_t len)
 {
     (void)ctx;
     assert(s_n < 8);
     assert(json[len] == '\0');   /* NUL-terminated for the parser */
     memcpy(s_got[s_n], json, len + 1);
     s_got_len[s_n++] = len;
+    return s_n != s_stop_at;
 }
 
 static size_t put(uint8_t *out, const char *json, size_t n)
@@ -101,6 +104,44 @@ static void bounds(void)
     free(largest);
 }
 
+static void stop(void)
+{
+    /* the handler asks for no more after the first of three messages in one feed: the others, and anything fed
+     * later, are never read; the buffer is whole for the reset afterwards */
+    uint8_t stream[3 * 64];
+    size_t n = 0;
+    const char *m[] = { "{\"id\":\"r1\"}", "{\"method\":\"link.invoke\",\"id\":\"i\"}", "{\"x\":1}" };
+    for (int i = 0; i < 3; i++) n += put(stream + n, m[i], strlen(m[i]));
+    for (int whole = 0; whole < 2; whole++) {
+        muse_cr_decoder_t d = { 0 };
+        s_n = 0, s_stop_at = 1;
+        if (whole) {
+            assert(muse_cr_feed(&d, stream, n, got, NULL));
+        } else {
+            for (size_t i = 0; i < n; i++) assert(muse_cr_feed(&d, stream + i, 1, got, NULL));
+        }
+        assert(s_n == 1 && !strcmp(s_got[0], m[0]) && d.stopped);
+        assert(muse_cr_feed(&d, stream, n, got, NULL) && s_n == 1);   /* still stopped */
+        muse_cr_decoder_reset(&d);   /* reads again */
+        assert(!d.buf && !d.stopped);
+        s_stop_at = 0;
+        assert(muse_cr_feed(&d, stream, n, got, NULL) && s_n == 4);
+        muse_cr_decoder_reset(&d);
+    }
+    /* stopped in a feed larger than one message can be: the rest of the feed isn't read either */
+    static uint8_t big[3 * (MUSE_CR_MSG_MAX + 4)];
+    static char json[MUSE_CR_MSG_MAX + 1];
+    memset(json, ' ', MUSE_CR_MSG_MAX);
+    json[0] = '1', json[MUSE_CR_MSG_MAX] = '\0';
+    n = 0;
+    for (int i = 0; i < 3; i++) n += put(big + n, json, MUSE_CR_MSG_MAX);
+    muse_cr_decoder_t d = { 0 };
+    s_n = 0, s_stop_at = 1;
+    assert(muse_cr_feed(&d, big, n, got, NULL) && s_n == 1 && d.stopped);
+    muse_cr_decoder_reset(&d);
+    s_stop_at = 0;
+}
+
 static muse_cr_msg_t kind(const char *json, const char *reg, char *code)
 {
     return muse_cr_classify(json, strlen(json), reg, code, code ? 16 : 0);
@@ -114,6 +155,13 @@ static void classify(void)
     assert(kind("{\"id\":\"r1\",\"ok\":false,\"error\":{\"code\":\"not_allowed\",\"message\":\"m\"}}", "r1", code)
            == MUSE_CR_MSG_REFUSED && !strcmp(code, "not_allowed"));
     assert(kind("{\"id\":\"r1\",\"ok\":false}", "r1", code) == MUSE_CR_MSG_REFUSED && !code[0]);
+    /* "error": null or false is no error, as Link's own session reads its register answer */
+    assert(kind("{\"id\":\"r1\",\"type\":\"res\",\"result\":{\"status\":\"registered\"},\"error\":null}", "r1", code)
+           == MUSE_CR_MSG_ACCEPTED && !code[0]);
+    assert(kind("{\"id\":\"r1\",\"type\":\"res\",\"result\":{\"status\":\"registered\"},\"error\":false}", "r1", code)
+           == MUSE_CR_MSG_ACCEPTED && !code[0]);
+    assert(kind("{\"id\":\"r1\",\"error\":null,\"ok\":false}", "r1", NULL) == MUSE_CR_MSG_REFUSED);
+    assert(kind("{\"id\":\"r1\",\"error\":0}", "r1", NULL) == MUSE_CR_MSG_REFUSED);
     /* a string code: printable ASCII only, cut to the room */
     assert(kind("{\"id\":\"r1\",\"error\":\"bad\\u0007code-that-is-long\"}", "r1", code) == MUSE_CR_MSG_REFUSED
            && !strcmp(code, "bad?code-that-i"));
@@ -168,7 +216,7 @@ static struct {
     int forwarded;      /* answers Link's own session sent */
     bool forward_ok;
     int sent;           /* answers the call's stream took */
-    bool send_ok;
+    muse_cr_send_t send;
 } F;
 
 static bool f_hand_back(unsigned *seq)
@@ -204,12 +252,12 @@ static char *f_invoke(const char *json, size_t len)
     return out;
 }
 
-static bool f_send(void *ctx, const char *json)
+static muse_cr_send_t f_send(void *ctx, const char *json)
 {
     (void)ctx;
     assert(strstr(json, "\"method\":\"link.result\""));
-    F.sent += F.send_ok;
-    return F.send_ok;
+    F.sent += F.send == MUSE_CR_SEND_OK;
+    return F.send;
 }
 
 static const muse_call_register_platform_t s_fake = {
@@ -221,7 +269,8 @@ static void fake_reset(int up_for, int answered_from)
     memset(&F, 0, sizeof(F));
     F.up_for = up_for;
     F.answered_from = answered_from;
-    F.forward_ok = F.send_ok = true;
+    F.forward_ok = true;
+    F.send = MUSE_CR_SEND_OK;
 }
 
 static void handback(void)
@@ -268,20 +317,24 @@ static void handback(void)
 static void answers(void)
 {
     const char *inv = "{\"type\":\"req\",\"id\":\"i1\",\"method\":\"link.invoke\",\"command\":\"test.echo\"}";
-    /* each answer goes once, one way: the call's stream while it takes it, else Link's own session */
+    /* each answer goes at most once, one way: the call's stream while it takes it, else Link's own session, but
+     * never Link's once part of it may have gone on the stream */
     struct {
-        bool open, send_ok, forward_ok;
+        bool open;
+        muse_cr_send_t send;
+        bool forward_ok;
         muse_cr_answer_t went;
         int sent, forwarded;
     } cases[] = {
-        { true, true, true, MUSE_CR_ANSWER_CALL, 1, 0 },    /* the call holds the node */
-        { true, false, true, MUSE_CR_ANSWER_LINK, 0, 1 },   /* its connection went as it answered */
-        { false, true, true, MUSE_CR_ANSWER_LINK, 0, 1 },   /* its stream went before */
-        { false, true, false, MUSE_CR_ANSWER_NONE, 0, 0 },  /* and Link can't: lost, sent nowhere */
+        { true, MUSE_CR_SEND_OK, true, MUSE_CR_ANSWER_CALL, 1, 0 },       /* the call holds the node */
+        { true, MUSE_CR_SEND_UNSENT, true, MUSE_CR_ANSWER_LINK, 0, 1 },   /* none of it went on the stream */
+        { true, MUSE_CR_SEND_BROKEN, true, MUSE_CR_ANSWER_NONE, 0, 0 },   /* part of it may have: nowhere else */
+        { false, MUSE_CR_SEND_OK, true, MUSE_CR_ANSWER_LINK, 0, 1 },      /* its stream went before */
+        { false, MUSE_CR_SEND_OK, false, MUSE_CR_ANSWER_NONE, 0, 0 },     /* and Link can't: lost, sent nowhere */
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         fake_reset(9, 0);
-        F.send_ok = cases[i].send_ok;
+        F.send = cases[i].send;
         F.forward_ok = cases[i].forward_ok;
         char *result = s_fake.invoke(inv, strlen(inv));
         assert(strstr(result, "\"id\":\"i1\""));
@@ -297,7 +350,7 @@ static void answers(void)
 
 int main(int argc, char **argv)
 {
-    void (*const modes[])(void) = { framing, bounds, classify, states, handback, answers };
+    void (*const modes[])(void) = { framing, bounds, classify, states, handback, answers, stop };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;
     modes[m]();
