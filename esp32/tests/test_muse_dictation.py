@@ -89,6 +89,7 @@ class Dictation(unittest.TestCase):
 static turn_t s_turn;
 static int heard_events, done_events, fail_events, chats, error_events;
 static void emit(muse_hatch_ev_t type, const char *) {
+    if (s_turn.text) return;   /* as the session's: typed turns report to the console */
     if (type == MUSE_HATCH_EV_HEARD) heard_events++;
     if (type == MUSE_HATCH_EV_DONE) done_events++;
     if (type == MUSE_HATCH_EV_ERROR) error_events++;
@@ -170,6 +171,14 @@ static void line(const char *json) {
     on_dictation_line(j);
     cJSON_Delete(j);
 }
+/* Hands the transcript to dictation `gen`, cleared, as muse_dictate_begin() does with its own number. */
+static void hand_over(uint32_t gen) {
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_dict_owner = gen;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+}
 static void begin(bool dictate) {
     s_turn = turn_t{};
     s_turn.dictate = dictate;
@@ -178,7 +187,7 @@ static void begin(bool dictate) {
     s_turn.gen = 1;
     s_open_dict = 0;
     heard_events = done_events = fail_events = chats = resets = 0;
-    dict_reset(1);   /* muse_dictate_begin()'s hand-over */
+    hand_over(1);   /* muse_dictate_begin()'s hand-over */
 }
 /* s ends on a character boundary. */
 static bool whole_text(const char *s) {
@@ -269,7 +278,7 @@ int main(int argc, char **argv) {
     }
     case 7: {   /* a dictation turn opens the streaming dictation request, and its audio goes there, never into a
                  * voice note, whatever VOICE_NOTE says; a voice turn's audio still goes the VOICE_NOTE way */
-        dict_reset(5);
+        hand_over(5);
         dictate_begin(5);
         assert(opened == 1 && !strcmp(opened_path, "/api/voice/dictation?sample_rate_hz=24000"));
         assert(s_turn.dictate && s_turn.phase == P_LISTEN && s_turn.dict_id == 7 && s_turn.gen == 5);
@@ -491,9 +500,14 @@ int main(int argc, char **argv) {
         muse_hatch_chat_forget();
         dictate_cmd(asked);
         assert(opened == 0 && error_events == 1);
+        s_turn.text = true;   /* the last turn was typed: the error still reaches the caller */
+        asked = s_gen.load();
+        muse_hatch_chat_forget();
+        dictate_cmd(asked);
+        assert(opened == 0 && error_events == 2);
         assert(muse_dictate_begin());
         dictate_cmd(s_gen.load());
-        assert(opened == 1 && error_events == 1);
+        assert(opened == 1 && error_events == 2);
         return 0;
     }
     default: return 2;

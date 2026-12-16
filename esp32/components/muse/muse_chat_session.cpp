@@ -436,11 +436,24 @@ static void dict_release(void)
     s_dict_owner = 0;
 }
 
-/* Clears the transcript and hands it to dictation `gen` (0: to none). Any thread. */
-static void dict_reset(uint32_t gen)
+/* muse_dictate_begin()'s number, and the transcript handed to it, in one step with a settings change's (dict_forget):
+ * a dictation either comes after the change and owns its transcript, or before it and never starts. */
+static uint32_t dict_begin(void)
 {
     std::lock_guard<std::mutex> hold(s_dict_lock);
+    uint32_t gen = ++s_gen;
     s_dict_owner = gen;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+    return gen;
+}
+
+static void dict_forget(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_forget_gen = s_gen.load();   /* a dictation asked for before this never opens on the next account */
+    s_dict_owner = 0;              /* nor is the last account's transcript readable, or changed */
     s_dict_text[0] = '\0';
     s_dict_final = false;
     s_dict_n++;
@@ -3643,6 +3656,7 @@ static void dictate_cmd(uint32_t gen)
         dictate_begin(gen);
     } else if (gen == s_gen.load() && s_turn.phase == P_IDLE) {
         s_turn.gen = gen;
+        s_turn.text = false;   /* (a typed turn's flag would send the error to the console) */
         emit(MUSE_HATCH_EV_ERROR, "SETTINGS CHANGED");
     }
 }
@@ -3999,8 +4013,7 @@ extern "C" void muse_hatch_chat_connect(void)
 extern "C" void muse_hatch_chat_forget(void)
 {
 #if CONFIG_MUSE_DICTATION_FIELD
-    s_forget_gen = s_gen.load();   /* a dictation asked for before this never opens on the next account */
-    dict_reset(0);                 /* nor is the last account's transcript readable, or changed */
+    dict_forget();
 #endif
     post(CMD_FORGET, 0);
 }
@@ -4033,8 +4046,7 @@ extern "C" void muse_hatch_turn_begin(void)
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" bool muse_dictate_begin(void)
 {
-    uint32_t gen = ++s_gen;
-    dict_reset(gen);   /* from here on, never the last dictation's transcript */
+    uint32_t gen = dict_begin();   /* from here on, never the last dictation's transcript */
     xStreamBufferReset(s_in);
     drain_out();
     cmd_t cmd{ CMD_DICTATE, gen, nullptr };
