@@ -423,9 +423,12 @@ each attempt, so a looping clip cannot starve it; one RGB frame stays
 published unless an attempt needs its room, when the still shows instead,
 and playback resumes after. A matte retry, a pixel pack load or upload ask
 only when that release makes their room. A pack upload stops a playing clip
-before it stages.
+before it stages. A pack that finds too little memory free to load (a voice
+note's recording holds it) is tried again later, as a decoder that can't
+start is; a missing or damaged pack stays off.
 Hidden views freeze playback. Pauses over five seconds (60 seconds during a
-voice call), sleep, and sustained voice activity release the decoder,
+voice call; at once when a video view opens), sleep, and sustained voice
+activity release the decoder,
 compressed pack, and scratch buffer while
 retaining one RGB565 frame (at most 115,200 bytes). It bridges the next warm-up,
 so returning from Settings does not briefly show the differently framed still.

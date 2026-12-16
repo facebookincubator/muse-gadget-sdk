@@ -60,6 +60,7 @@ BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,u
 TimerHandle_t xTimerCreate(const char *name,TickType_t ticks,BaseType_t repeat,void *id,void (*fn)(TimerHandle_t));
 BaseType_t xTimerStart(TimerHandle_t timer,TickType_t ticks);
 BaseType_t xTimerStop(TimerHandle_t timer,TickType_t ticks);
+bool muse_video_is_open(void);
 '''
 HARNESS = r'''
 #include <assert.h>
@@ -85,6 +86,8 @@ static uint8_t y_plane[240*240],uv_plane[120*120];
 muse_mode_t muse_state_mode(float *time) {(void)time;return mode;}
 bool muse_state_asleep(void) {return false;}
 bool muse_voice_in_call(void) {return scenario==7 || scenario==12;}
+static bool video_shown;   /* 19: the camera's view opened over the avatar */
+bool muse_video_is_open(void) {return video_shown;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
 bool muse_avatar_personal_allowed(void) {return selected==MUSE_AVATAR_PERSONAL;}
@@ -157,6 +160,7 @@ void vTaskDelay(TickType_t ticks) {
     if(!phase && atomic_load(&s_frames)==3) {
         frozen_revision=s_frame->view.revision;phase=1;pause_start=clock_us;
         if(YIELDS)atomic_fetch_add(&s_yields,1); /* sync asking, from its own task */
+        if(scenario==19)video_shown=true;
         if(scenario==16) {
             /* Playing: what it holds is the pack, scratch and decoder, and stopping it frees that and the frame
              * it keeps on screen, no more. */
@@ -178,13 +182,14 @@ void vTaskDelay(TickType_t ticks) {
          * pack and decoder are still loaded, so a working turn starts at once. */
         if(scenario==7 && clock_us-pause_start>10000000) {assert(atomic_load(&s_loaded)>0 && opens==1);mode=MUSE_MODE_IDLE;phase=3;}
     }
-    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || scenario>=12)atomic_store(&s_last_ui,clock_us);
+    if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19))atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && atomic_load(&s_frames)>=14)selected=MUSE_AVATAR_BUILTIN;
     if(YIELDS && phase>=2 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==20 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
 }
 static atomic_bool worker_go;   /* 14: the worker runs once its thread is known */
 static void *worker_main(void *arg) {(void)arg;while(!atomic_load(&worker_go))nap();void (*fn)(void *)=queued;queued=NULL;fn(NULL);return NULL;}
@@ -209,6 +214,16 @@ int main(int argc,char **argv) {
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
+    if(scenario==20) {
+        /* Too little memory to load a good pack (a voice note's recording holds it): tried again later, not
+         * failed for good; once there's room it plays. */
+        heap_total=512*1024+64;
+        start_worker();
+        assert(!atomic_load(&s_failed) && !atomic_load(&s_running) && atomic_load(&s_retry_after)>clock_us && !allocations);
+        heap_total=0;clock_us=atomic_load(&s_retry_after);start_worker();
+        assert(atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);
+        puts("PASS a pack without room is tried again");return 0;
+    }
     if(scenario==18) {
         /* A frame kept with the clip stopped (counted heap): it's room a yield can give, so a caller short of
          * that much asks for it, gets it, and one short of more doesn't ask. */
@@ -290,6 +305,8 @@ int main(int argc,char **argv) {
         assert(muse_avatar_motion_yield(false) && muse_avatar_motion_yield(false));phase=2;start_worker();
         assert(atomic_load(&s_frames)>=6 && !allocations);
     }
+    /* The camera's view over the avatar: the pack and decoder go at once, not after the 5 s hold. */
+    if(scenario==19) {assert(s_frame && atomic_load(&s_loaded)==0 && clock_us-pause_start<1000000 && opens==closes);}
     /* A call pause past the 60 s hold releases the pack and decoder. */
     if(scenario==12) {assert(s_frame && atomic_load(&s_loaded)==0 && decoded==3 && clock_us-pause_start>60000000);}
     if(scenario==4) {
@@ -374,7 +391,7 @@ def stage_motion(stage):
     pack setting is what Kconfig writes by default: nothing may depend on optimization to
     drop the built-in pack's symbols (GCC keeps them at -O0)."""
     (stage / 'fakes.h').write_text(FAKES)
-    for name in ('muse_pixel.h', 'muse_state.h', 'muse_voice.h', 'muse_vstream.h', 'esp_heap_caps.h', 'esp_timer.h',
+    for name in ('muse_pixel.h', 'muse_state.h', 'muse_voice.h', 'muse_vstream.h', 'muse_video.h', 'esp_heap_caps.h', 'esp_timer.h',
                  'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/timers.h', 'freertos/idf_additions.h'):
         path = stage / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -393,13 +410,15 @@ class AvatarMotionRuntime(unittest.TestCase):
             stage_motion(stage)
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
-            (stage / 'pack.dat').write_bytes(bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8}))
+            pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
             exe = str(stage / 'motion')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
-                *sanitizer_flags(), '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'), '-o', exe], check=True)
-            for scenario in range(19):
+                *sanitizer_flags(), '-DCONFIG_MUSE_VIDEO=1', '-I', tmp, str(stage / 'test.c'), str(MUSE / 'muse_avatar_pack.c'),
+                '-o', exe], check=True)
+            for scenario in range(21):
                 with self.subTest(scenario=scenario):
+                    (stage / 'pack.dat').write_bytes(pack)   # each starts with the pack installed (17 clears it)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 

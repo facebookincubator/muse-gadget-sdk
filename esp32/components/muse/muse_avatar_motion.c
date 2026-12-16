@@ -14,6 +14,9 @@
 #include "muse_vstream.h"
 #include "muse_state.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_VIDEO
+#include "muse_video.h"
+#endif
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -71,6 +74,14 @@ static TimerHandle_t s_upload_timer;
 static int64_t s_upload_deadline;
 static void upload_lock(void) {while(atomic_flag_test_and_set(&s_upload_guard))vTaskDelay(1);}
 static void upload_unlock(void) {atomic_flag_clear(&s_upload_guard);}
+/* A video view hides the avatar and needs its room at once: no hold for it. */
+static bool video_open(void) {
+#if CONFIG_MUSE_VIDEO
+    return muse_video_is_open();
+#else
+    return false;
+#endif
+}
 static bool voice_busy(void) {
     muse_mode_t mode=muse_state_mode(NULL);
     return muse_voice_in_call() || mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING;
@@ -149,7 +160,10 @@ bool muse_avatar_motion_frees(size_t need) {
     size_t held=atomic_load(&s_running)?atomic_load(&s_held)+atomic_load(&s_pending):0;
     return free<need && free+held+frame>=need;
 }
-static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
+/* no_room: a pack that may be good found too little memory free to load (tried
+ * again later), not a missing, foreign or damaged one. */
+static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p,bool *no_room) {
+    *no_room=false;
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
     /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
      * It has no paired-VM binding and plays whatever the current avatar, so
@@ -159,10 +173,10 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     extern const uint8_t pack_end[] asm("_binary_avatar_motion_mav_end");
     size_t size=(size_t)(pack_end-pack_start);
     (void)source;(void)binding;
-    uint8_t *data=size>96 && size<=MUSE_AVATAR_PACK_MAX &&
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
+    bool fits=size>96 && size<=MUSE_AVATAR_PACK_MAX;
+    uint8_t *data=fits && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
-    if(!data) return NULL;
+    if(!data) {*no_room=fits;return NULL;}
     memcpy(data,pack_start,size);
     if(!muse_avatar_pack_parse(data,size,data+28,p)) {heap_caps_free(data);return NULL;}
     return data;
@@ -176,6 +190,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
     if(ok) ok=fread(stored_binding,1,32,f)==32 && !memcmp(stored_binding,binding,32);
     uint8_t *data=ok && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    *no_room=ok && !data;
     ok=data && fread(data,1,size,f)==size && !ferror(f);
     fclose(f);
     if(ok) ok=muse_avatar_pack_parse(data,size,source,p);
@@ -238,8 +253,11 @@ static void run(void *arg) {
         if(wanted_epoch!=epoch) {
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
-            bytes=load_pack(source,binding,&pack);
-            if(!bytes) {atomic_store(&s_failed,true);break;}
+            bool no_room;
+            bytes=load_pack(source,binding,&pack,&no_room);
+            /* Too little room is for now (a voice note's recording, a video): tried again later, as a decoder
+             * that can't start is. A pack that isn't there or isn't good stays failed. */
+            if(!bytes) {if(no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
             if(atomic_load(&s_yields)) {yielded=true;break;}   /* asked for during the load */
@@ -254,7 +272,7 @@ static void run(void *arg) {
             if(!paused_since)paused_since=now;
             /* Freeze in place during a short trip to Settings. Retain the
              * decoder cursor, and do not expose the different still image. */
-            if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep()) {idle_stop=true;break;}
+            if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep() || video_open()) {idle_stop=true;break;}
             vTaskDelay(pdMS_TO_TICKS(40));continue;
         }
         if(paused_since)due=now;
