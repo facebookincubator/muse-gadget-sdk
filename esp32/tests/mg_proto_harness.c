@@ -7302,6 +7302,14 @@ static bool og_error_is(int i, uint8_t cmd, uint16_t code)
            cs_ctl[i].m[3] == (uint8_t)code && cs_ctl[i].m[4] == (uint8_t)(code >> 8);
 }
 
+/* The last two Control messages, from index i: the ends owed for a press the client heard (button_up, stop_mic). */
+static bool og_ends_at(int i)
+{
+    return i >= 0 && i + 2 == cs_nctl && cs_ctl[i].len == 2 && cs_ctl[i].m[0] == mg_command_gesture &&
+           cs_ctl[i].m[1] == mg_gesture_button_up && cs_ctl[i + 1].len == 1 &&
+           cs_ctl[i + 1].m[0] == mg_command_stop_mic;
+}
+
 static void test_output_proof(void)
 {
     static mg_proto_t p;
@@ -7357,25 +7365,28 @@ static void test_output_proof(void)
     mg_proto_capture_pump(&p);
     CHECK(cs_rx_len == 0 && cs_ctl_index(mg_command_change_data_type, 0) < 0 && cs_ctl_index(mg_command_stop_mic, 0) < 0);
     mg_proto_disconnect(&p);
-    /* A challenge on a gadget that lost its key (reset meanwhile): no proof can match, discarded too. */
+    /* A challenge on a gadget that lost its key (reset meanwhile): no proof can match, discarded too; the press the
+     * client heard (its button_down went) is closed after the error, with its button_up and stop_mic. */
     og_setup(&p, true, NULL);
     CHECK(og_turn(&p, 0, 5) == 5);
     proof_have_key = false;
     uint8_t cn[16];
     unhex(PROOF_VECTORS[0].cn, cn, 16);
     proof_write(&p, mg_token_proof_challenge, cn, 16);
-    CHECK(og_error_is(cs_nctl - 1, mg_command_token_proof, mg_error_code_not_found));
+    CHECK(og_error_is(cs_nctl - 3, mg_command_token_proof, mg_error_code_not_found) && og_ends_at(cs_nctl - 2));
     CHECK(!p.live && !mg_proto_capture_pending(&p) && cs_rx_len == 0 && p.capq.proof_discards == 1);
     mg_proto_disconnect(&p);
     /* A new setup committed while a turn is held (a key present: the new owner's): the last owner's audio is
-     * discarded, and the new owner's proof sends nothing of it. */
+     * discarded (the heard press closed), and the new owner's proof sends nothing of it. */
     og_setup(&p, true, NULL);
     CHECK(og_turn(&p, 0, 5) == 5 && proof_have_key);
     mg_proto_proof_reset(&p);
-    CHECK(!p.live && !mg_proto_capture_pending(&p) && cs_rx_len == 0);
+    CHECK(!p.live && !mg_proto_capture_pending(&p) && cs_rx_len == 0 && og_ends_at(cs_nctl - 2));
+    int closed = cs_nctl;
     og_prove(&p, true);
     mg_proto_capture_pump(&p);
-    CHECK(cs_rx_len == 0 && cs_ctl_index(mg_command_change_data_type, 0) < 0 && cs_ctl_index(mg_command_stop_mic, 0) < 0);
+    CHECK(cs_rx_len == 0 && cs_ctl_index(mg_command_change_data_type, 0) < 0 &&
+          cs_ctl_index(mg_command_stop_mic, closed) < 0);
     mg_proto_disconnect(&p);
     printf("output proof, proof fails: 20 held frames discarded unsent, the capture ended; no key: discarded\n");
 
@@ -7705,7 +7716,8 @@ static void test_output_proof(void)
     now += MG_OUTPUT_STALE_MS + 100;
     og_prove(&p, true);   /* the match comes too late: its first pump finds it stale */
     CHECK(cs_rx_len == 0 && p.capq.proof_stale == 1 && p.capq.proof_stale_bytes == 50 * 60 &&
-          cs_ctl_index(mg_command_change_data_type, 0) < 0 && cs_ctl_index(mg_command_stop_mic, 0) < 0);
+          cs_ctl_index(mg_command_change_data_type, 0) < 0);
+    CHECK(og_result_at(true) >= 0 && og_result_at(true) < cs_nctl - 2 && og_ends_at(cs_nctl - 2));   /* heard: closed */
     CHECK(mg_proto_take_output_note(&p, &bytes) == MG_OUT_NOTE_STALE && bytes == 50 * 60);
     mg_proto_disconnect(&p);
     /* ...the worker's 20 ms rounds discard it on their own, without a proof. */

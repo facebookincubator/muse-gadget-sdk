@@ -1,0 +1,60 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+"""The real protocol queue (mg_proto.c) for the device's talk press: owed ends, the close slots, queue capacity and
+Control's subscription. The harness (mg_press_transport_harness.c) is built once; each test runs one of its named
+cases in its own process. Synthetic data only."""
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_mg_ble import build_harness, codec_build, ROOT, MG, PROTOCOLS  # noqa: E402
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
+HARNESS = Path(__file__).with_name("mg_press_transport_harness.c")
+
+
+class PressTransport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory(prefix="mg-press-")
+        cls.addClassCleanup(cls.tmp.cleanup)
+        srcs, defs, incs = codec_build(False)
+        cls.harness = build_harness(
+            Path(cls.tmp.name),
+            [HARNESS, MG / "mg_proto.c", MG / "mg_linkpol.c", MG / "mg_session.c", MG / "mg_ui.c",
+             MG / "mg_queue.c", MG / "mg_route.c", MG / "mg_codec.c", MG / "mg_play.c", MG / "mg_resample.c",
+             ROOT / "components/muse_vstream/muse_vstream.c", ROOT / "tests/mg_token_proof_ref.c"],
+            defs, [MG, MG / "include", ROOT / "components/muse_vstream/include", PROTOCOLS, *incs],
+            extra=sanitizer_flags(), vendor=srcs)
+
+    def run_case(self, case: str, passed: str) -> None:
+        r = subprocess.run([str(self.harness), case], text=True, capture_output=True, cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"PASS {passed}", r.stdout)
+
+    def test_proof_answer(self) -> None:
+        self.run_case("proof_answer", "proof answer: kept while Control is off, where it still expires; it goes once "
+                      "Control is back")
+
+    def test_data_blip(self) -> None:
+        self.run_case("data_blip", "data blip: a turn ended with Data unsubscribed owes its up and stop once, never "
+                      "its held audio; its late release sends nothing; the next press is heard")
+
+    def test_stale_reproof(self) -> None:
+        self.run_case("stale_reproof", "stale re-proof: a heard stop_mic held past the proof's staleness bound is "
+                      "owed and goes once; a press after is heard")
+
+    def test_close_slots(self) -> None:
+        self.run_case("close_slots", "close slots: a turn's button_up and stop_mic wait in the slots kept for them; a "
+                      "new button_down and a capture start are refused while they wait; everything goes in order "
+                      "after")
+
+    def test_owed_ends_first(self) -> None:
+        self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
+                      "press's button_down")
+
+
+if __name__ == "__main__":
+    unittest.main()

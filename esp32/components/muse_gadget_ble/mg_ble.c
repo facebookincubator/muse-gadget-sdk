@@ -4401,15 +4401,17 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             s_nus_inflight = 0;
         } else {
             mg_lock();
+            bool control_on = false;
             for (int ch = 0; ch < MG_CH_COUNT; ch++) {
                 if (s_handle[ch] && h == s_handle[ch]) {
                     mg_proto_subscribe(&s_proto, (mg_ch_t)ch, on);
+                    control_on = control_on || (ch == MG_CH_CONTROL && on);
                 }
             }
             bool ready = mg_proto_ready(&s_proto);
             mg_unlock();
-            if (ready) {
-                kick();   /* an owed speaker_volume report goes at the connection's ready, from the worker */
+            if (ready || control_on) {
+                kick();   /* an owed speaker_volume report goes at the connection's ready, owed ends at Control's */
             }
         }
         break;

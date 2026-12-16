@@ -185,6 +185,17 @@ bool mg_voice_turn_dropped(void)
     return s_dropped;
 }
 
+void mg_voice_press_refused(void)
+{
+    if (!mg_active()) {
+        return;
+    }
+    mg_lock();
+    mg_proto_turn_drop(mg_proto_get(), false);   /* the bench guard's held turn (mg_voice_hold): none of it goes */
+    mg_proto_held_turn_take(mg_proto_get(), NULL, 0);   /* ...nor a held live turn, whichever press began it */
+    mg_unlock();
+}
+
 bool mg_voice_held_begin(void)
 {
     if (!mg_active()) {
@@ -588,12 +599,13 @@ bool mg_voice_audio(const int16_t *pcm, size_t frames)
             size_t out = mg_encoder_feed(s_enc, pcm, n, s_out, sizeof(s_out));
             mg_lock();
             bool live = mg_proto_live(mg_proto_get());
-            /* A new token proof's challenge turned push-to-talk off: a
-             * press's turn ends at once (device-ended: no post-roll). */
+            /* Push-to-talk went off (the client's setting, or a new token
+             * proof's challenge): this turn ends at once (device-ended: no
+             * post-roll). */
             bool cut = !s_from_client && s_route == MG_ROUTE_BLE && !mg_proto_ptt_enabled(mg_proto_get());
             mg_unlock();
             if (cut) {
-                ESP_LOGI(TAG, "push-to-talk turn ends: a new token proof turned push-to-talk off");
+                ESP_LOGI(TAG, "push-to-talk turn ends: push-to-talk is off");
                 return false;
             }
             if (!live || (out && !queue_out(out))) {
