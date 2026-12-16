@@ -573,6 +573,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_held_talk_press_ends_before_a_shutdown_waits(self):
         self.run_case('input', 43)
 
+    def test_a_screen_press_queued_during_a_called_off_shutdown_starts_nothing(self):
+        self.run_case('input', 44)
+
     def test_talk_quick_tap_wake_menu_pairing_and_lock(self):
         # Locked by the passcode, a talk press opens the keypad and is dropped.
         self.run_case('input', 7)

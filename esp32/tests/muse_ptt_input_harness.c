@@ -149,8 +149,10 @@ static const muse_board_t keys_board={.talk_button="bottom right",.aux_button="b
 static muse_power_t fresh[2];
 static bool fresh_failed[2];
 static int fresh_n, low_offs;
+static void (*recheck_hook)(int n);   /* runs at each fresh reading: what the screen saw meanwhile */
 static esp_err_t fresh_read(muse_power_t *p) {
     int i=fresh_n<2 ? fresh_n : 1; ++fresh_n;
+    if(recheck_hook) recheck_hook(i);
     if(fresh_failed[i]) return ESP_FAIL;
     *p=fresh[i]; return ESP_OK;
 }
@@ -190,6 +192,11 @@ static void low_off(muse_power_t before, bool before_ok, muse_power_t after, boo
     shut_down(true);
 }
 static void reading(bool usb, int pct, bool done) { muse_power_t p=pw(usb,pct,done); note_power(&p,true); }
+/* The screen's talk control during the goodbye (the reading after it): pressed, let go, pressed again. */
+static void tap_during_goodbye(int n) {
+    if(n==1) { muse_input_touch_talk(true); muse_input_touch_talk(false); muse_input_touch_talk(true); }
+}
+static void release_during_read(int n) { if(n==0) muse_input_touch_talk(false); }
 
 /* What one poll of the input task reaches (input_poll): quiet, on battery, nothing else under way. */
 void esp_restart(void) { assert(0); }
@@ -600,6 +607,21 @@ int main(int argc,char **argv) {
         queue.n=0; talk_button(MUSE_BTN_TALK_PRESS); assert(s_talk_down && queue.n==1);
         shutdown=cancels=powered_off=0; power_off();
         assert(powered_off==1 && ups_at_shutdown==1 && !s_talk_down && queue.items[1].type==MUSE_PTT_UP);
+    } else if(scenario==44) {
+        /* The screen's talk control tapped during a low-battery power-off's goodbye (the input task held up),
+         * then the power-off called off: the queued press starts nothing, a queued release is kept. */
+        muse_board=&low_board; mode=MUSE_MODE_IDLE;
+        fresh[0]=pw(false,4,false); fresh[1]=pw(true,4,false); fresh_failed[0]=fresh_failed[1]=false;
+        recheck_hook=tap_during_goodbye;
+        fresh_n=shutdown=cancels=0; low_off_asked(); shut_down(true);
+        assert(shutdown==1 && cancels==1);
+        unsigned left=atomic_load(&s_touch_talk_events);
+        assert(!(left & MUSE_BTN_TALK_PRESS) && (left & MUSE_BTN_TALK_RELEASE));
+        /* Called off before the goodbye (nothing held up for long): a release queued meanwhile still counts. */
+        atomic_store(&s_touch_talk_events, 0); recheck_hook=release_during_read;
+        fresh[0]=pw(true,4,false); fresh_n=shutdown=cancels=0; low_off_asked(); shut_down(true);
+        assert(!shutdown && (atomic_load(&s_touch_talk_events) & MUSE_BTN_TALK_RELEASE));
+        recheck_hook=NULL;
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
         return 2;

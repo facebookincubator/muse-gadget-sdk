@@ -440,12 +440,16 @@ static bool battery_still_low(void)
 }
 
 /* A low-battery power-off that didn't happen held this task up: the key edges
- * the board latched meanwhile are of unknown age (muse_board_t.keys_stale). */
+ * the board latched meanwhile are of unknown age (muse_board_t.keys_stale),
+ * and so are the screen's talk edges queued meanwhile: a press among them
+ * starts nothing (a turn needs a press made now), a release still ends what
+ * it ends. */
 static void low_battery_off_returned(void)
 {
     if (muse_board->keys_stale) {
         muse_board->keys_stale();
     }
+    atomic_fetch_and(&s_touch_talk_events, ~(unsigned)MUSE_BTN_TALK_PRESS);
 }
 
 static void talk_button(unsigned ev);
