@@ -990,6 +990,21 @@ static void a_held_reply_emptied_before_the_ack() {
     ack_note();
     assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].emptied && !s_turn.msgs[0].len);
 }
+/* After the ack: another client's row, then ours, then a reply naming no request (taken for ours) whose finished row
+ * names the other client's message: it isn't ours after all, and what it showed goes. */
+static void a_provisional_reply_named_anothers_later() {
+    begin();
+    s_last_seq = s_last_row_seq = s_last_user_seq = 0;
+    numbered("message.user", "phone", "", 976, "content", "Sent from the app");
+    numbered("message.user", "note", "", 977, "content", "What time is it?");
+    numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].len);
+    numbered("message.assistant", "r", "phone", 978, "content", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    assert(s_turn.nmsgs == 0);
+}
 /* Our reply bound before any user row goes on as it was after one comes, its finished row before the ack too. */
 static void a_reply_bound_before_a_user_row_goes_on() {
     unacked();
@@ -1969,6 +1984,7 @@ int main(int argc, char **argv) {
     case 118: a_reply_bound_before_a_user_row_goes_on(); break;
     case 119: another_clients_textless_finished_row_before_the_ack(); break;
     case 120: a_held_reply_emptied_before_the_ack(); break;
+    case 121: a_provisional_reply_named_anothers_later(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
     case 113: another_clients_unfinished_row_before_the_ack(); break;
@@ -2305,6 +2321,9 @@ int main(int argc, char **argv) {
 
     def test_a_held_reply_emptied_before_the_ack_ends_emptied(self):
         self.run_case(120)
+
+    def test_a_provisional_reply_named_anothers_later_isnt_ours(self):
+        self.run_case(121)
 
     def test_another_clients_named_reply_before_the_ack_never_shows(self):
         self.run_case(111)

@@ -1982,6 +1982,16 @@ static bool foreign_row(const char *id)
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
+static void empty_done_message(int i);
+
+/* Once the ack names our message: a request that is someone else's (a late turn's request includes the messages its
+ * earlier turns played). */
+static bool another_request(const char *parent)
+{
+    return s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
+           !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)));
+}
+
 static int bind_msg(const char *id, cJSON *payload)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
@@ -1995,16 +2005,29 @@ static int bind_msg(const char *id, cJSON *payload)
     if (i >= 0 && parent && parent[0] && !s_turn.acked && !s_turn.msgs[i].named[0]) {
         strlcpy(s_turn.msgs[i].named, parent, sizeof(s_turn.msgs[i].named));
     }
+    if (i >= 0 && parent && parent[0] && another_request(parent)) {
+        /* Taken for ours while it named no request, it names another's now: what it showed goes, and no more of
+         * it binds. */
+        msg_t &m = s_turn.msgs[i];
+        ESP_LOGI(TAG, "message %s names another request: not this note's reply", m.id);
+        if (m.len || m.tts != TTS_NONE) {
+            empty_done_message(i);
+        }
+        m.done = true;
+        if (i == s_turn.nmsgs - 1 && m.tts == TTS_NONE) {
+            s_turn.nmsgs--;   /* the last one: gone, so the turn still waits for its reply */
+        }
+        muse_chat_reject(&s_turn.rejected, id);
+        return -1;
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    /* Once the ack names our message, replies to anything else are someone else's
-     * (a late turn's request includes the messages its earlier turns played). */
-    if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
-        !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)))) {
+    /* Once the ack names our message, replies to anything else are someone else's. */
+    if (parent && parent[0] && another_request(parent)) {
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
