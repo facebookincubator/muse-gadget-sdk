@@ -3206,6 +3206,7 @@ void mg_proto_video_stats(mg_proto_t *p, uint16_t shown, uint16_t dropped, uint8
     p->video.shown = shown;
     p->video.dropped = dropped;
     p->video.decode_ms = decode_ms;
+    p->video.credit_wait = true;   /* the decoder freed room: owed until a tick reports it, a still picture's too */
 }
 
 /* Room in the stack for a credit (ops.credit_room): while it says no, the stream and video ticks send none, and
@@ -3238,7 +3239,9 @@ void mg_proto_video_tick(mg_proto_t *p)
      * per connection event. */
     int64_t taken = (int64_t)avail - (int64_t)p->video.update_avail + (int64_t)got;
     bool shown = p->video.shown != p->video.update_shown;
-    bool news = avail != p->video.update_avail || got || shown;
+    /* A stream whose first grant hasn't gone (the stack refused it) has news whatever the counters say: an
+     * earlier stream's can match an empty new one's. */
+    bool news = avail != p->video.update_avail || got || shown || !p->video.granted;
     bool ui = p->video.content == mg_video_content_ui;
     if (!ui && since >= MG_VIDEO_KEEPALIVE_MS) {
         p->video.credit_wait = !video_send_update(p);   /* a camera stream: at least every 250 ms, news or not */

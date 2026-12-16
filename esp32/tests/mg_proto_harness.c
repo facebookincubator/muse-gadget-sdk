@@ -9283,8 +9283,9 @@ static int video_updates(void)
  * A UI stream's credit for a frame the decoder took while the stack had no room stays owed past the still window:
  * mg_proto_video_credit_waiting says so (mg_ble keeps ticking while it does, a still picture's stream too) and the
  * first update the stack takes carries it, with no new Data or touch; one it refuses leaves it owed, the stream's
- * first too. While Control isn't subscribed it holds nothing (no update can go); once nothing is left uncredited,
- * nothing is owed.
+ * first too, after an earlier stream whose counters match. The decoder's report (mg_ble_video_freed) makes it owed
+ * until a tick reports the room. While Control isn't subscribed it holds nothing (no update can go); once nothing
+ * is left uncredited, nothing is owed.
  */
 static void test_ui_credit_waits_for_room(void)
 {
@@ -9365,8 +9366,41 @@ static void test_ui_credit_waits_for_room(void)
     now += 100;
     mg_proto_video_tick(&p);   /* nothing new: nothing sent, nothing owed */
     CHECK(video_updates() == 0 && !mg_proto_video_credit_waiting(&p));
+
+    /* A frame comes and is credited; the decoder takes it once the picture is still, and its report makes the
+     * freed room owed until a tick sends it. */
+    video_frame(&p, 1, true, au, sizeof(au), 244);
+    now += 25;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
+    clear_notes();
+    now += 1500;
+    CHECK(muse_vstream_pop(&vs, out, sizeof(out), &fr) == (int)sizeof(au));
+    mg_proto_video_stats(&p, 2, 0, 20);
+    CHECK(mg_proto_video_credit_waiting(&p));
+    now += 5;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
     write_hex(&p, MG_CH_CONTROL, "84 03 01");
     CHECK(!mg_proto_video_credit_waiting(&p));
+
+    /* A UI stream stopped before any Data, then another whose first grant the stack refuses: owed, though the
+     * counters match the first's, until a tick sends it. */
+    clear_notes();
+    now += 100;
+    write_hex(&p, MG_CH_CONTROL, "84 02 04 01 18 02 d201 03 d201 08 01");
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
+    write_hex(&p, MG_CH_CONTROL, "84 03 01");
+    now += 100;
+    notify_fails = true;
+    write_hex(&p, MG_CH_CONTROL, "84 02 04 01 18 02 d201 03 d201 08 01");
+    notify_fails = false;
+    CHECK(mg_proto_video_credit_waiting(&p));
+    clear_notes();
+    now += 25;
+    mg_proto_video_tick(&p);
+    CHECK(video_updates() == 1 && !mg_proto_video_credit_waiting(&p));
+    write_hex(&p, MG_CH_CONTROL, "84 03 01");
     mg_proto_disconnect(&p);
 
     now = saved_now;
