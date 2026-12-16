@@ -68,8 +68,10 @@ void muse_voice_call_disconnected(void);
 /* ---- The platform's, optional ---- */
 
 /* Keeps one muse_vc_saved_record() across a restart (rec NULL: forget it);
- * load returns its length, 0 if none. Weak no-ops: the ESP32 keeps it in RAM
- * only (this task's stack is in PSRAM, which flash writes can't run on). */
+ * load returns its length, 0 if none. With CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL
+ * the platform defines both, in any of its files (an image without them fails to
+ * link). Off, they're weak no-ops: the ESP32 keeps it in RAM only (this task's
+ * stack is in PSRAM, which flash writes can't run on). */
 bool muse_voice_call_save(const char *rec);
 size_t muse_voice_call_load(char *out, size_t cap);
 /* With MUSE_REALTIME_VOICE_CALL_HOOKS, asked at each call's admission: whether Muse greets first, and that call's quiet
