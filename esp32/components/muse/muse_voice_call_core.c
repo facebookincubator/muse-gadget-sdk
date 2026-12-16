@@ -1005,6 +1005,12 @@ void muse_vc_talk_quiet(muse_vc_talk_t *t)
     t->over_hist = 0;
 }
 
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us)
+{
+    t->full = true;
+    t->full_since_us = t->last_over_us = now_us;
+}
+
 bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,
                              float *coupling_db)
 {

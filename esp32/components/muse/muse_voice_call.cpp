@@ -538,6 +538,10 @@ static bool take(uint32_t acts);
 
 /* ---- Across a restart (muse_voice_call_priv.h) ---- */
 
+/* With CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL the platform defines both, in any of its files: a default here would
+ * satisfy the link, and hooks in a file nothing else needs would be left out. Off, as on every ESP32 board, the call
+ * is kept in RAM only. */
+#if !CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL
 extern "C" __attribute__((weak)) bool muse_voice_call_save(const char *rec)
 {
     (void)rec;
@@ -550,6 +554,7 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
     (void)cap;
     return 0;
 }
+#endif
 
 /* Keeps the current call's record: its id from the start, its thread once known. */
 static void saved_put(void)
@@ -763,12 +768,13 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
     }
     if (acts & MUSE_VC_ACT_READY) {
         ESP_LOGI(TAG, "call %s live after %d ms", s_call.call_id, (int)((now - s_call.start_us) / 1000));
+        /* This call's record first: it replaces an earlier call's in one write, so a restart never finds neither. */
+        s_saved_started_ms = wall_at(s_call.start_us, now);   /* the clock may have been set since it started */
+        saved_put();
         /* Admitting this call ended any earlier one of the account's on Muse's side. */
         if (s_cleanup.active && !s_cleanup_id) {
             cleanup_drop("replaced by this call");
         }
-        s_saved_started_ms = wall_at(s_call.start_us, now);   /* the clock may have been set since it started */
-        saved_put();
         muse_vc_uplink_init(&s_up);
         s_mic_len = s_mic_off = 0;
         emit(MUSE_VOICE_CALL_EV_READY, nullptr);
@@ -803,10 +809,10 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
  * where that one's audio begins. The written count is read before the
  * generation, so a start after that read began past every byte below it. */
 /* The voice task hung up the call the session has (it may not have seen
- * that yet): none of its mic goes anywhere from now on. */
+ * that yet), or the platform is quitting: none of its mic goes anywhere from now on. */
 static bool end_requested(void)
 {
-    return s_taken_gen && s_end_gen.load() == s_taken_gen;
+    return s_quit.load() || (s_taken_gen && s_end_gen.load() == s_taken_gen);
 }
 
 static uint32_t in_limit(void)
@@ -1264,8 +1270,10 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
-    if (was_speaking && !s_call.speaking) {
-        s_barge_fenced = false;   /* the caller's speech over (its own item's stop or turn, never an older one's) */
+    if (was_speaking && !s_call.speaking && ev.kind != MUSE_VC_EV_HOLD) {
+        /* the caller's speech over (its own item's stop or turn, never an older one's); a server hold only stops
+         * tracking it */
+        s_barge_fenced = false;
     }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
@@ -1952,8 +1960,8 @@ static bool status_mine(uint32_t *st)
 extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 {
     size_t bytes = frames * sizeof(int16_t);
-    if (!s_in || !v_call) {
-        return false;
+    if (!s_in || !v_call || s_quit.load()) {
+        return false;   /* (quitting: the call's mic goes nowhere) */
     }
     if (v_ptt) {
         uint32_t st;

@@ -333,6 +333,18 @@ class VoiceCallCore(unittest.TestCase):
         oks, record = run('k' * 31, 'Z' * 63)
         self.assertEqual((oks, record['device'], record['timezone']), ([True], 'k' * 31, 'Z' * 63))
 
+    def test_every_admission_field_is_in_the_protocol_doc(self):
+        # protocols/DEVICE.md, "A voice call's admission", names every field a record can carry.
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        *_, full = self.run_mode('admkind', call_id, 'gadget-00a1b2', 'room-audio', 'UTC').splitlines()
+        fields = (set(json.loads(full)) | set(json.loads(self.run_mode('admission', call_id, '', 0, 0)))) - {'type'}
+        doc = (ROOT.parent / 'protocols/DEVICE.md').read_text()
+        self.assertTrue("## A voice call's admission" in doc, 'protocols/DEVICE.md has no admission section')
+        section = doc.split("## A voice call's admission", 1)[1].split('\n## ', 1)[0]
+        self.assertIn('hatch.voice.call.start', section)
+        for field in sorted(fields):
+            self.assertIn('`%s`' % field, section, field)
+
     def test_end_call_body(self):
         wall = 1791527758123
         body = json.loads(self.run_mode('endcall', 'call-1', 'thread-1', wall, 61500))
@@ -413,7 +425,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
-             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop']
+             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
+             'saved_replaced_in_one_write', 'device_barge_in_hold', 'quit_mid_pump', 'saved_hooks_link']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -576,6 +589,55 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_device_barge_in_fence_lifts_at_the_callers_turn(self):
         self.run_case('device_barge_in_turn_then_stop')
+
+    def test_a_server_hold_after_a_device_barge_in_lets_no_reply_audio_through(self):
+        self.run_case('device_barge_in_hold')
+
+    def test_quit_mid_pump_stops_the_mic_at_once(self):
+        self.run_case('quit_mid_pump')
+
+    def test_a_later_call_replaces_the_earlier_calls_record_in_one_write(self):
+        self.run_case('saved_replaced_in_one_write')
+
+    def test_the_platforms_call_record_hooks_link_from_any_of_its_files(self):
+        # The call object as the image links it: then the platform's library. With
+        # CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL there are no defaults: the platform's save and load, alone in an
+        # archive member nothing else needs, are the ones the call uses, and without them the link fails. Off, the
+        # weak defaults satisfy the link and the platform's are left out (RAM only, as on every board here).
+        out = self.out
+        hooks = out / 'platform_hooks.c'
+        hooks.write_text('#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n'
+                         'bool muse_voice_call_save(const char *rec)\n'
+                         '{ fprintf(stderr, "platform save%s\\n", rec ? "" : " (forget)"); return true; }\n'
+                         'size_t muse_voice_call_load(char *out, size_t cap)\n'
+                         '{ (void)out; (void)cap; fputs("platform load\\n", stderr); return 0; }\n')
+        build([
+            [*CC, '-std=c11', *SANITIZE, *WARN, '-c', str(hooks), '-o', str(out / 'platform_hooks.o')],
+            ['ar', 'rcs', str(out / 'libplatform.a'), str(out / 'platform_hooks.o')],
+            [*CXX, '-std=gnu++17', *SANITIZE, *WARN, '-DMUSE_VC_HOOKS_ELSEWHERE', *self.INC, '-c',
+             str(TESTS / 'muse_voice_call_harness.cpp'), '-o', str(out / 'harness_elsewhere.o')],
+        ])
+        # (the option, the platform's library linked, links, the platform's hooks ran)
+        for saved, platform, links, ran in ((True, True, True, True), (True, False, False, None),
+                                            (False, True, True, False), (False, False, True, False)):
+            with self.subTest(saved=saved, platform=platform):
+                name = 'linkage_%d%d' % (saved, platform)
+                build([[*CXX, '-std=gnu++17', *SANITIZE, *WARN, f'-DCONFIG_MUSE_REALTIME_VOICE_SAVED_CALL={int(saved)}',
+                        *self.INC, '-include', str(TESTS / 'host_compat.h'), '-include', str(FAKES / 'wall_clock.h'),
+                        '-c', str(MUSE / 'muse_voice_call.cpp'), '-o', str(out / (name + '.o'))]])
+                linked = subprocess.run([*CXX, *SANITIZE, str(out / 'core.o'), str(out / (name + '.o')),
+                                         str(out / 'harness_elsewhere.o'),
+                                         *([str(out / 'libplatform.a')] if platform else []), '-lm', '-o',
+                                         str(out / name)], capture_output=True, text=True)
+                self.assertEqual(linked.returncode == 0, links, linked.stdout + linked.stderr)
+                if not links:   # for the missing hooks, not some other link error
+                    self.assertIn('muse_voice_call_save', linked.stdout + linked.stderr)
+                    continue
+                result = subprocess.run([str(out / name), str(self.CASES.index('saved_hooks_link'))],
+                                        capture_output=True, text=True, env=ENV)
+                self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+                self.assertEqual('platform load' in result.stderr, ran, result.stderr[-2000:])
+                self.assertEqual('platform save\n' in result.stderr, ran, result.stderr[-2000:])
 
     def test_quit_never_waits_past_its_budget(self):
         self.run_case('quit_budget')
