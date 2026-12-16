@@ -81,6 +81,8 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY {int(board == 1)}\n'
                 f'#define CONFIG_MUSE_BOARD_AI_PASSPORT {int(board == 2)}\n'
                 f'#define CONFIG_MUSE_REALTIME_VOICE {realtime}\n'
+                # The firmware's per-call hooks: the StopWatch's call build only (muse_ptt_handsfree_hook.c).
+                f'#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS {int(board == 1 and realtime == 1 and not ble)}\n'
                 f'#define CONFIG_MUSE_VOICE_NOTE_TOGGLE {int(board == 3)}\n'
                 f'#define CONFIG_MUSE_HATCH {int(board in (1, 3, 4) or realtime)}\n'
                 f'#define CONFIG_SPIRAM {int(board in (1, 3, 4) or realtime)}\n'
@@ -129,6 +131,8 @@ class StopWatchPTT(unittest.TestCase):
                     command.append('-DCONFIG_MUSE_WAKEWORD_ENABLE=1')
                 if kind == 'voice' and realtime:
                     command.append(str(MUSE / 'muse_voice_call_core.c'))
+                if kind == 'voice' and (board, realtime, ble) == (1, 1, 0):
+                    command.append(str(ROOT / 'tests/muse_ptt_handsfree_hook.c'))   # the firmware's hook
                 if ble:
                     # mg_turn() keeps a count only its log line reads; the fakes' ESP_LOGI drops it.
                     command += ['-Wno-unused-but-set-variable', '-I', str(MG / 'include'),
@@ -569,6 +573,13 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', scenario, realtime=0)
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+    def test_a_press_starts_a_handsfree_call_when_the_firmware_asks(self):
+        # muse_voice_call_handsfree() says yes: the press's call is hands-free (no holding, its release doesn't end
+        # it, no pre-roll); it says no: push-to-talk, the pre-roll first, as without the hook.
+        for scenario in (46, 47):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
 
     def test_face_and_panel_follow_audio_not_the_open_stream(self):
         # One reply stream per Live call (mgcommands.h): open and silent between

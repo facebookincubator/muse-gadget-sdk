@@ -87,6 +87,12 @@ void muse_f2_print_result(void) {}
 struct test_queue { muse_input_event_t items[64]; int n; } queue;
 static int ptt_starts;   /* push-to-talk calls among starts */
 static int scenario, frame, starts, ends, allocations, notes, writes, delivered, tail_reads;
+static int ptt_starts, free_starts, older_frames;   /* calls started push-to-talk / hands-free; audio from before */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+/* The firmware's muse_voice_call_handsfree() (muse_ptt_handsfree_hook.c): its answer, and how often it was asked. */
+bool harness_handsfree;
+int harness_handsfree_asks;
+#endif
 static int64_t clock_us;
 /* main's scenarios carried here are numbered 100 + theirs (141-149, 164-169, 185-215). */
 static float ring_values[32];   /* the reply's progress ring, scripted (143-147, #334) */
@@ -350,7 +356,7 @@ static int claimed_at_start __attribute__((unused));   /* calls started with the
 #if CONFIG_MUSE_REALTIME_VOICE
 static int pending_at_ready = -1;
 bool muse_voice_call_ready(void) { pending_at_ready = (atomic_load(&s_call_pending)!=0); return ready; }
-void muse_voice_call_start(void) { ++starts; held=false; claimed_at_start += speaker_claimed; }
+void muse_voice_call_start(void) { ++starts; ++free_starts; held=false; claimed_at_start += speaker_claimed; }
 void muse_voice_call_start_ptt(void) {
     ++starts; ++ptt_starts; held=true;
     if(scenario==33) overflow_input(MUSE_PTT_UP);
@@ -376,8 +382,10 @@ void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
 bool muse_voice_call_audio(const int16_t *p,size_t n) {
     assert(n==MUSE_AUDIO_CHUNK);
     if(frame<128) mic_p0[frame]=p[0];
+    if (p[0] != 100+frame) ++older_frames;
     if (scenario==84) assert(p[0] == 100+frame || p[0] == (100+frame)*8/256);   /* full level, or attenuated */
-    else if (scenario<41 || scenario>43) assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));   /* 41-43: the pre-roll's earlier frames */
+    else if ((scenario<41 || scenario>43) && scenario!=47)   /* 41-43, 47: the pre-roll's earlier frames */
+        assert(p[0] == (scenario==17 ? 101+delivered : 100+frame));
     if (muse_voice_ptt_call()) assert(held&&!need_end&&!hold_status);
     if(fail_accept) return false;
     accepted_at[delivered++]=clock_us;
@@ -1391,6 +1399,26 @@ int main(int argc,char **argv) {
         assert(talked == (scenario != 42));
         return 0;
     }
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    if (scenario>=46 && scenario<=47) {
+        /* The firmware's muse_voice_call_handsfree() at a press that starts a call, as in 41 (a dark panel's
+         * talk key held 400 ms, captured while held): 46 it says yes, and the call is hands-free: no holding to
+         * talk, the press's release doesn't end it, and none of the pre-roll goes (each frame sent is the one
+         * just read). 47 it says no: push-to-talk, as without it, the pre-roll first. */
+        harness_handsfree = scenario == 46;
+        clock_us = 1000000;
+        first_read_us = 200000;
+        up_at_us = clock_us + 400000;
+        post(MUSE_PTT_DOWN, true);   /* the press that woke the screen */
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        assert(outcome == 1 && harness_handsfree_asks == 1 && starts == 1);
+        if (scenario == 46) assert(free_starts == 1 && !ptt_starts && !talk_edges && !ends && !older_frames && delivered);
+        else assert(ptt_starts == 1 && !free_starts && older_frames);
+        return 0;
+    }
+#endif
     if (scenario>=20 && scenario<=21) {
         notes_mode=scenario==21; terminate_task=true; push(MUSE_PTT_DOWN);
         /* A note is held past the hold threshold; the realtime call starts at the press. */

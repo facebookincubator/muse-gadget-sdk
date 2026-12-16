@@ -944,8 +944,11 @@ if MUSE_REALTIME_VOICE
             muse_voice_call_idle_s() and muse_voice_call_max_s()
             (muse_voice_call_priv.h) at its admission: whether Muse greets
             first, and that call's quiet and length limits. The weak
-            defaults return the three settings above. Off, every call takes
-            the settings and the hooks aren't built.
+            defaults return the three settings above. A push-to-talk press
+            that starts a call also asks muse_voice_call_handsfree()
+            (muse_voice.h; weak default false) whether to start it
+            hands-free instead. Off, every call takes the settings and the
+            hooks aren't built.
 
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
         bool "Keep the mic open while Muse talks if echo is cancelled"
