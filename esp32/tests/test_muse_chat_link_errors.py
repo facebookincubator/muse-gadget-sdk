@@ -438,9 +438,12 @@ static void a_declined_reply_stays_declined_after_our_row(void) {
     begin(); release(); note_ack();
     numbered(981,"message.user","phone","","Sent from the app");
     numbered(5,"delta.message_start","r","","");
+    numbered(6,"delta.message_start","q","","");
     numbered(982,"message.user","note","","What time is it?");
-    numbered(6,"delta.text_append","r","","Phone answer");
-    numbered(7,"delta.message_done","r","","");
+    numbered(7,"delta.text_append","r","","Phone answer");
+    numbered(8,"delta.message_done","r","","");
+    numbered(9,"delta.text_append","q","","Another");
+    numbered(10,"delta.message_done","q","","");
     pump(); assert(!s_turn.replied && !s_pending_count);
 }
 /* A side chat's row, numbered on past ours, doesn't hide our next row. */

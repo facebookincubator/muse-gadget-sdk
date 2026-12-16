@@ -899,9 +899,11 @@ static void a_declined_reply_stays_declined_after_our_row() {
     s_last_seq = s_last_row_seq = s_last_user_seq = 0;
     numbered("message.user", "phone", "", 981, "content", "Sent from the app");
     numbered("delta.message_start", "r", "", 5, "text", "");
+    numbered("delta.message_start", "q", "", 6, "text", "");
     numbered("message.user", "note", "", 982, "content", "What time is it?");
-    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
-    numbered("delta.message_done", "r", "", 7, "text", "");
+    numbered("delta.text_append", "r", "", 7, "text", "Phone answer");
+    numbered("delta.message_done", "r", "", 8, "text", "");
+    numbered("delta.text_append", "q", "", 9, "text", "Another");
     assert(s_turn.nmsgs == 0);
 }
 /* Our reply started before the ack after another client's row, and its finished row named our message: kept. */
