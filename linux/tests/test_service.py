@@ -1382,7 +1382,9 @@ def test_wake_holds_are_each_vms_and_a_late_refusal_holds_nothing_off(paired_dev
         assert await wake("vm-new", WakeAnswer(404)) == 600 and len(service._wake_holds) == 1
         clock[0] += 700
         replaced = {**pairing, "refresh_token": "r2", "pairing_id": "owner-b"}
-        assert await wake("vm-2", WakeAnswer(401), lambda: config.save_json(config.PAIRING_FILE, replaced)) == 30
+        await wake("vm-2", WakeAnswer(401), lambda: config.save_json(config.PAIRING_FILE, replaced))
+        pairing = replaced   # the new owner's first wake goes at once: the late refusal was the old owner's
+        assert await wake("vm-2", WakeAnswer(200)) == 30 and woken[-2:] == ["vm-2", "vm-2"]
 
     asyncio.run(scenario())
 
@@ -1409,6 +1411,27 @@ def test_wake_jitter_spreads_every_wait_up_to_a_quarter(paired_device, monkeypat
         return waits
 
     assert asyncio.run(scenario()) == [37.5, 75.0, 125.0, 750.0]
+
+
+def test_a_pairing_read_failing_after_the_answer_keeps_its_limit(paired_device, no_wake_jitter, monkeypatch):
+    # The pairing is checked before the wake goes, never after the answer: a read that fails then (EIO) isn't a new
+    # owner, and the limit stays.
+    clock = [1000.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    def wake_vm(*args):
+        monkeypatch.setattr(config, "pairing_is", lambda owner: False)   # every read from now on fails
+        return muse_api.WakeAnswer(429, 3600.0)
+
+    monkeypatch.setattr(muse_api, "wake_vm", wake_vm)
+    vm = {"vm_id": "vm-1", "vm_name": "muse", "vm_auth_token": "vm-token"}
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        service._start_wake(vm, config.load_json(config.PAIRING_FILE), "https://api.example")
+        await asyncio.wait([service._wake_task])
+        return service._wake_due("vm-1") - clock[0]
+
+    assert asyncio.run(scenario()) == 3600
 
 
 def test_a_wake_stopped_while_its_pairing_is_checked_is_never_sent(paired_device, monkeypatch):

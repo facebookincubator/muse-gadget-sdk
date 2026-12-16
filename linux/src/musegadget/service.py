@@ -407,18 +407,18 @@ class Service:
             owner = config.pairing_owner(pairing)
         vm_id = muse_api.vm_session_id(vm)
 
-        def send() -> tuple[muse_api.WakeAnswer, bool] | None:
+        def send() -> muse_api.WakeAnswer | None:
             # Never for a pairing removed or replaced since the session ended, nor once the service is stopping (a
             # cancelled wake's worker thread runs on): the last checks before sending.
             if not config.pairing_is(owner) or self._stop.is_set():
                 return None
-            answer = muse_api.wake_vm(pairing["access_token"], vm_id, api)
-            return answer, config.pairing_is(owner)
+            return muse_api.wake_vm(pairing["access_token"], vm_id, api)
 
-        sent = await asyncio.to_thread(send)
-        if sent is None or not sent[1] or owner != self._wake_owner:
-            return   # another owner's wake by now: its answer holds nothing off for them
-        answer = sent[0]
+        answer = await asyncio.to_thread(send)
+        # Another owner's wakes by now: this answer holds nothing off for them. One that lands before the service
+        # has seen the new owner is still the old owner's, and goes with the rest of it at the new owner's first wake.
+        if answer is None or owner != self._wake_owner:
+            return
         status = answer.status
         hold = self._wake_hold(vm_id)
         hold.until = float("-inf")   # this answer decides the VM's next hold

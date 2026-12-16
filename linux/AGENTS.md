@@ -263,7 +263,11 @@ never has a command's parameters, output or error message.
   and back. All of it is one owner's: another owner (paired over the last with
   the service running) starts afresh, and an answer that lands once the
   pairing has changed holds nothing off. None of these is ever taken for a
-  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake").
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake"),
+  except that it reads only the IMF-fixdate form of an HTTP-date (the one
+  servers send), keeps holds for at most eight VMs (as many as a pairing
+  lists), and while all eight are live holds a ninth VM's wake off rather than
+  drop one.
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
