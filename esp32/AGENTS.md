@@ -874,8 +874,30 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   not from a request header, and refuses calls without one. With the option
   on, this applies to everything on that connection, voice notes and typed
   turns included.
-- The voice session never sends `link.register`: Link's own control
-  connection keeps the device's registration.
+- Muse takes the device that registered on a call's own connection as the
+  calling device: it reads that registration once, when it admits the call,
+  to list the device's commands for the call, and its commands during the
+  call go there. So where the platform owns Link's commands
+  (`muse_call_register_set_platform()`, `components/muse/muse_call_register.h`),
+  the voice session opens `POST /api/gadget/control` on its connection before
+  the call and sends Link's own `link.register` (same node, commands and
+  metadata), waits up to 1.5 s from that first `link.register` for the answer
+  (a connection dropped meanwhile: registered again on the next, within the
+  same 1.5 s), then places the call whatever it was; it answers the
+  `link.invoke` frames that come there during the call. Muse keeps the newest
+  registration and tells the connection it took the node from nothing, so
+  Link's own session does nothing when a call takes it. When the call ends
+  Link's session registers again (asked up to 3 times, 1 s apart, while
+  unanswered), and once it has, 0.5 s later, the voice session closes its
+  control stream (Muse drops the node with the stream or connection that
+  holds it). A call that starts meanwhile registers at once on the same
+  stream, and again if Link's registration is answered after it. A control
+  stream or connection that goes first has Link register again at once, the
+  same way. An answer none of which went on the stream goes through Link's
+  session; one whose send failed part way goes nowhere else (Muse may have
+  part of it), the stream closes, and a failed send drops the connection as
+  any other does. The ESP32 boards here set no platform: their calls don't
+  register, and Link's control connection keeps the registration.
 - The admission record names no device class, on any board: Muse's wearable
   class (`mcu-wearable`) drops speech it takes as not addressed to it, which
   loses a call's opening sentences (#344). Spoken turns outside calls still
