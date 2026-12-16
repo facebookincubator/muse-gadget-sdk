@@ -413,7 +413,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
              'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
              'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget',
-             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop', 'hook_max', 'hook_idle']
+             'quit_while_a_start_waits', 'device_barge_in_turn_then_stop',
+             'register_gate', 'register_hang_up', 'hook_max', 'hook_idle']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -672,6 +673,14 @@ class VoiceCallSession(unittest.TestCase):
                 self.assertEqual(json.loads(media['body'].splitlines()[0]), {
                     'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
                     'device_id': 'gadget-00a1b2', 'proactive_greeting_enabled': False, **screen})
+
+    def test_the_call_waits_for_the_devices_registration_on_its_connection(self):
+        ops = self.run_case('register_gate')
+        self.assertEqual([o['op'] for o in ops[:2]], ['register', 'media'])
+        self.assertEqual([o['op'] for o in ops].count('register'), 1)
+
+    def test_a_hang_up_while_registering_places_no_call(self):
+        self.run_case('register_hang_up')
 
     def test_session_control_stop_hangs_up_gracefully(self):
         ops = self.run_case('stop')
