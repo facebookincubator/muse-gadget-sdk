@@ -353,7 +353,7 @@ class VoiceCallSession(unittest.TestCase):
              'ptt_stop_paced_ack_only', 'ptt_stop_paced_ack_eof', 'ptt_stop_paced_eof_ack', 'ptt_stop_paced_output_only',
              'ptt_stop_no_progress_deadline', 'ptt_stop_paced_interrupts', 'hands_free_working',
              'hands_free_interrupted_settle', 'hands_free_early_media_and_keep_cap', 'long_call_captions', 'hands_free_playout', 'caption_waits_for_speaker',
-             'caption_not_utf8', 'hang_up_while_connecting']
+             'caption_not_utf8', 'hang_up_while_connecting', 'hook_max', 'hook_idle']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -640,20 +640,14 @@ class VoiceCallSession(unittest.TestCase):
         self.run_case('idle')
 
     def test_max_hook(self):
-        # A firmware's muse_voice_call_max_s() sets the call's length limit: at 30 s the call ends during the
-        # case's 50 s of speech (it hangs up on the time limit), so the case's own checks fail.
-        result = subprocess.run([str(self.binary), str(self.CASES.index('long_speech'))], capture_output=True,
-                                text=True, env={**ENV, 'HARNESS_MAX_S': '30'})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('(CALL TIME LIMIT)', result.stderr)
+        # A firmware's muse_voice_call_max_s() sets the call's length limit: at 30 s the caller's ongoing call ends
+        # on its time limit, not the setting's 900 s.
+        self.run_case('hook_max', env={'HARNESS_MAX_S': '30'})
 
     def test_idle_hook(self):
-        # A firmware's muse_voice_call_idle_s() sets the call's quiet limit: at 90 s the call outlasts the
-        # case's 46 s of keepalive silence, so its hang-up check fails.
-        result = subprocess.run([str(self.binary), str(self.CASES.index('idle'))], capture_output=True, text=True,
-                                env={**ENV, 'HARNESS_IDLE_S': '90'})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('count("end_call") == 1', result.stderr)
+        # A firmware's muse_voice_call_idle_s() sets the call's quiet limit: at 90 s the call stays up through the
+        # setting's 45 s of keepalive silence and ends all quiet at 90 s.
+        self.run_case('hook_idle', env={'HARNESS_IDLE_S': '90'})
 
     def test_server_ends_media(self):
         self.run_case('remote_end')

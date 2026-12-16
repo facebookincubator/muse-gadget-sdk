@@ -1153,6 +1153,48 @@ static void hold_race(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
+/* HARNESS_MAX_S=30: the firmware's limit for this call. The caller talks on, and the call ends on its time limit at
+ * 30 s, not the setting's 900. */
+static void hook_max(void)
+{
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    line(id, "{\"type\":\"input_audio_buffer.speech_started\",\"event_id\":\"e\",\"item_id\":\"i\"}");
+    while (!count("end_call")) {
+        mic(640);
+        line(id, cavd(0));
+        read_all();
+        s_now += 40000;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < 32000000LL);
+    }
+    assert(s_now - t0 > 28000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL TIME LIMIT"));
+}
+
+/* HARNESS_IDLE_S=90: the firmware's quiet limit for this call. Keepalive silence past the setting's 45 s keeps it up;
+ * it ends all quiet at 90 s. */
+static void hook_idle(void)
+{
+    int64_t id = live_call();
+    int64_t t0 = s_now;
+    while (!count("end_call")) {
+        line(id, cavd(0));
+        read_all();
+        s_now += 40000;
+        assert(muse_voice_call_poll());
+        assert(s_now - t0 < 92000000LL);
+    }
+    assert(s_now - t0 > 88000000LL);
+    serve_ending(id);
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CALL ENDED: ALL QUIET"));
+}
+
 static void long_speech(void)
 {
     /* The caller talks for 50 s without the server finding an end: not idle. */
@@ -3176,7 +3218,7 @@ int main(int argc, char **argv)
                                     ptt_stop_paced_eof_ack, ptt_stop_paced_output_only, ptt_stop_no_progress_deadline,
                                     ptt_stop_paced_interrupts, hands_free_working,
                                     hands_free_interrupted_settle, hands_free_early_media_and_keep_cap, long_call_captions, hands_free_playout, caption_waits_for_speaker,
-                                    caption_not_utf8, hang_up_while_connecting };
+                                    caption_not_utf8, hang_up_while_connecting, hook_max, hook_idle };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
