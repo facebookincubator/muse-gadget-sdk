@@ -3881,8 +3881,9 @@ static int session_store_write(int obj_type, const union ble_store_value *val)
     return s_store_write(obj_type, val);
 }
 
-/* Over whatever write callback the store has now: the host's start (ble_hs_pvcy_set_default_irk, before the first
- * connection) runs ble_store_config_init again, which puts the store's own back. */
+/* Over whatever write callback the store has now: the host's start (ble_hs_pvcy_set_default_irk) runs
+ * ble_store_config_init again, which puts the store's own back. Installed before the host starts, again at its sync
+ * before anything is advertised (mg_ble_host_synced), and at each connect. */
 static void session_store_guard(void)
 {
     if (ble_hs_cfg.store_write_cb && ble_hs_cfg.store_write_cb != session_store_write) {
@@ -3934,6 +3935,13 @@ void mg_ble_configure_host(void)
         ble_store_config_init();
     }
     session_store_guard();   /* no bond replaced but by a repeat pairing */
+#endif
+}
+
+void mg_ble_host_synced(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
+    session_store_guard();   /* the host's start put the store's own write callback back */
 #endif
 }
 

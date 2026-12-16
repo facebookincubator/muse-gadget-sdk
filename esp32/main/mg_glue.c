@@ -538,6 +538,7 @@ static void register_companion(void) {
         .adv_uuid128 = mg_ble_adv_uuid128(),
         .wants_advertising = mg_ble_wants_advertising,
         .stalled = mg_ble_stalled,   // a stalled worker isn't advertised
+        .on_sync = mg_ble_host_synced,
     };
     companion.adv_uuid16 = mg_ble_adv_uuid16;
     companion.adv_appearance = mg_ble_adv_appearance;

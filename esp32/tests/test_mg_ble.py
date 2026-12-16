@@ -846,6 +846,7 @@ static int store_read(int t, const union ble_store_key *k, union ble_store_value
 void ble_store_config_init(void) { ble_hs_cfg.store_read_cb = store_read; ble_hs_cfg.store_write_cb = config_write; }
 @POLICY@
 @CONFIGURE@
+@SYNCED@
 static int gap(struct ble_gap_event *ev)
 {
     (void)ev;
@@ -924,7 +925,18 @@ int main(void)
 {
     mg_ble_configure_host();
     ble_store_config_init();   /* the host's start (ble_hs_pvcy_set_default_irk) puts the store's own callbacks back */
+    mg_ble_host_synced();      /* the BLE server's sync, before anything is advertised */
     printf("host bonding=%d policy=%d\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_status_cb != NULL);
+    int r;
+    bonds[0].peer = 'Z';   /* a bond from before the restart, and a link whose pairing runs before its CONNECT */
+    bonds[0].key = 9;
+    bonds[0].nvs = true;
+    nbonds = 1;
+    phone = 'E';
+    s_conn = CONN;
+    r = pair_as(true, 16, 'Z');
+    printf("before the first connect, another bond's identity: %s; %s\n", RESULT[r], keys());
+    nbonds = 0;
     connect('A', true);
     pair(true, 1);
     connect('B', true);
@@ -932,7 +944,7 @@ int main(void)
     connect('C', true);
     pair(true, 3);
     connect('D', true);
-    int r = pair(true, 4);
+    r = pair(true, 4);
     printf("fourth phone, table full: %s; %s\n", RESULT[r], keys());
     int att = 0;
     for (int i = 0; i < 9; i++) {
@@ -977,6 +989,7 @@ int main(void)
 """
 
     EXPECTED = """host bonding=1 policy=1
+before the first connect, another bond's identity: paired; Z9
 fourth phone, table full: refused; A1 B2 C3
 ninth cccd: att 17; A1 B2 C3; cccds 8
 repeat pairing, not bonding: ignored; A1 B2 C3
@@ -1002,8 +1015,10 @@ nvs full: paired; A1 B2 C3*; spins 0
         g = ble.index("int mg_ble_gap_event(struct ble_gap_event *ev)\n{")
         block = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_HID\n", g):ble.index("#if CONFIG_MUSE_GADGET_BLE_SMP\n", g)]
         self.assertIn("BLE_GAP_EVENT_REPEAT_PAIRING", block)   # the block that answers it, whichever build
+        s = ble.index("void mg_ble_host_synced(void)\n{")
+        synced = ble[s:ble.index("\n}\n", s) + 3]
         src = (self.DRIVER.replace("@TOP@", top).replace("@POLICY@", policy).replace("@CONFIGURE@", configure)
-               .replace("@BLOCK@", block))
+               .replace("@SYNCED@", synced).replace("@BLOCK@", block))
         with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
             Path(d, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))

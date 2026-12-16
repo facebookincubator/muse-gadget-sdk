@@ -87,6 +87,8 @@ typedef struct {
     // identity stops advertising until it beats again (the SAFE identity
     // keeps advertising). May be NULL.
     bool (*stalled)(void);
+    // On the host task at each host sync, before anything is advertised. May be NULL.
+    void (*on_sync)(void);
 } ble_companion_t;
 
 // Adds a companion (NULL clears them).

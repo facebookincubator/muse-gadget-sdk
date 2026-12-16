@@ -1566,6 +1566,9 @@ static void on_sync(void) {
             ESP_LOGE(TAG, "SAFE: no random address: SAFE name on the public address, Muse GATT refused");
         }
     }
+    for (int i = 0; i < s_ncompanions; i++) {
+        if (s_companions[i].on_sync) s_companions[i].on_sync();   // before anyone can connect
+    }
     s_synced = true;
 #if CONFIG_MUSE_GATT_DBHASH
     gatt_dbhash_sync();   // the hash over the live table, before anyone can read it
