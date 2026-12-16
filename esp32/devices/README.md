@@ -635,7 +635,7 @@ The M5Stack Stack-Chan (K151) pairs the CoreS3 with a motorized pan/tilt robot
 body housing dual Feetech serial bus servos (UART1 on GPIO 6/7 at 1 Mbps), 12
 WS2812C RGB LEDs driven by a PY32L020 I2C base expander, and an integrated
 550 mAh battery. The firmware features expressive pan/tilt micro-movements
-synced with Muse's conversational states (listening, thinking, speaking) with
+synced with Muse's thinking and speaking (while it listens, the head keeps the goals it was last sent: no tilt, no nod) with
 pitch stall protection, and an on-screen mic for touch-to-talk. To preserve battery life and prevent overheating, servo holding torque
 is automatically released after ~1.4 s in idle, and the LEDs power down.
 The base battery powers the system via the M-Bus connector; ensure the base is firmly

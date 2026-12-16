@@ -45,10 +45,10 @@ This port brings Muse's conversational AI presence into a physical robot with ex
 ### 1. Expressive Head Movements & Stall Protection
 The pan/tilt servos dynamically reflect Muse's conversational state while staying within M5Stack's recommended safe range (`5°–85°` vertical; `Yaw 460`, `Pitch 690`, pitch clamped to `[636, 880]`):
 - **Idle (`MUSE_MODE_IDLE`):** Centers smoothly (`Yaw 460`, `Pitch 690`), settling into a natural neutral stance.
-- **Listening (`MUSE_MODE_LISTENING`):** Tilts slightly upward toward the user (`Pitch +25`) with gentle nodding.
+- **Listening (`MUSE_MODE_LISTENING`):** Once the motion task sees listening, it sends no new posture: the head keeps the goals it was last sent, with no tilt or nod (a move already under way finishes). That helps a held `PWR` press or on-screen hold stay under the finger: both are on the CoreS3, which is the head.
 - **Thinking (`MUSE_MODE_THINKING`):** Curious tilted head posture (`Yaw ±25`, `Pitch +20 ± 12`) simulating active contemplation.
 - **Speaking (`MUSE_MODE_SPEAKING`):** Conversational nodding and tilting modulated in real time by voice energy levels (`muse_state_level()`).
-- **Pitch Stall Protection:** Polls SCS0009 feedback (position, load, and current) during pitch motion and dynamically tightens runtime limits if a mechanical stall is detected inside the fixed window. Every goal is clamped to that window (pitch 636–880, yaw 200–720) where it is sent.
+- **Pitch Stall Protection:** Polls SCS0009 feedback (position, load, and current) during pitch motion and dynamically tightens runtime limits if a mechanical stall is detected inside the fixed window; a stall that contradicts the limit on the other side sends that one back to the fixed window, so the two never cross. Every goal is clamped to that window (pitch 636–880, yaw 200–720) where it is sent.
 
 ### 2. Auto-Torque Battery Conservation
 Feetech bus servos consume ~300–500 mA when holding PID position. To ensure long battery runtime and prevent servo heating:

@@ -337,8 +337,9 @@ static void pitch_stall_reset(void)
     s_pitch_stall.confirm_count = 0;
 }
 
-/* Check pitch servo feedback for mechanical stall; returns true if stalled and held in place. */
-static bool pitch_check_stall(int target_raw_pos)
+/* Check pitch servo feedback for mechanical stall; returns true if stalled and held in place, with *goal then
+ * the position it holds. */
+static bool pitch_check_stall(int *goal)
 {
     int current_pos = 0, load_abs = 0, current_abs = 0;
     /* Only a position inside the fixed window can become a limit, as in the
@@ -350,7 +351,7 @@ static bool pitch_check_stall(int target_raw_pos)
         return false;
     }
 
-    int target_delta = target_raw_pos - current_pos;
+    int target_delta = *goal - current_pos;
     if (abs(target_delta) < STALL_MIN_TARGET_DELTA_RAW) {
         pitch_stall_reset();
         return false;
@@ -383,13 +384,23 @@ static bool pitch_check_stall(int target_raw_pos)
         return false;
     }
 
+    /* The newest stall wins: the limit on its side moves to where it holds, and a limit on the other side
+     * that this contradicts goes back to the fixed window's. The two never cross, so they can't clamp a held
+     * goal back and forth. */
     if (dir > 0 && current_pos < s_pitch_stall.runtime_max) {
         s_pitch_stall.runtime_max = current_pos;
+        if (s_pitch_stall.runtime_min > current_pos) {
+            s_pitch_stall.runtime_min = PITCH_MIN;
+        }
     } else if (dir < 0 && current_pos > s_pitch_stall.runtime_min) {
         s_pitch_stall.runtime_min = current_pos;
+        if (s_pitch_stall.runtime_max < current_pos) {
+            s_pitch_stall.runtime_max = PITCH_MAX;
+        }
     }
     pitch_stall_reset();
     scs_write_pos(SERVO_ID_PITCH, (uint16_t)current_pos, 20, 0);
+    *goal = current_pos;
     ESP_LOGW(TAG, "Pitch stall detected at raw=%d (dir=%d, cur=%d, load=%d); clamped to [%d, %d]",
              current_pos, dir, current_abs, load_abs,
              s_pitch_stall.runtime_min, s_pitch_stall.runtime_max);
@@ -555,6 +566,7 @@ static void stackchan_motion_task(void *arg)
     uint32_t idle_settle_ticks = 0;
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
     bool low_pct = false;   /* the last percentage's verdict (20 % or less), kept across a reading without one */
+    int sent_yaw = YAW_CENTER, sent_pitch = PITCH_CENTER;   /* the goals last sent (the centring above) */
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(40)); /* 25 Hz loop */
@@ -662,10 +674,10 @@ static void stackchan_motion_task(void *arg)
                 stackchan_set_leds_rgb(0, 0, 0);
                 break;
             }
-            /* Attentive posture: tilt head slightly up towards user (higher raw = tilt up) */
-            float attentive_nod = sinf(t * 2.5f) * 6.0f;
-            target_pitch = PITCH_CENTER + 25 + (int)attentive_nod;
-            target_yaw = YAW_CENTER;
+            /* No tilt or nod: the goals last sent stay (a move already under way finishes). PWR and the screen
+             * are on the head, so this helps a held press stay under the finger. */
+            target_yaw = sent_yaw;
+            target_pitch = sent_pitch;
 
             /* Soft glowing blue LEDs indicating active listening */
             float pulse = 0.6f + 0.4f * sinf(t * 3.5f);
@@ -721,9 +733,11 @@ static void stackchan_motion_task(void *arg)
         /* Update servo positions smoothly only when torque is active and not low battery */
         if (torque_active && !low_battery && (tick % 2 == 0)) {
             scs_write_pos(SERVO_ID_YAW, (uint16_t)target_yaw, 35, 0);
-            if (!pitch_check_stall(target_pitch)) {
+            if (!pitch_check_stall(&target_pitch)) {
                 scs_write_pos(SERVO_ID_PITCH, (uint16_t)target_pitch, 35, 0);
             }
+            sent_yaw = target_yaw;
+            sent_pitch = target_pitch;   /* what went out: the goal, or a stall's hold */
         }
     }
 }

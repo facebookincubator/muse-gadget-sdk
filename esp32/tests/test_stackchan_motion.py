@@ -280,14 +280,16 @@ static void stall_outside_the_window(void) {
     s_servos_ready = true;
     s_py32_dev = (i2c_master_dev_handle_t)1;
     g_fb_pos = 600; g_fb_current = 400; g_fb_load = 700;
-    for (int i = 0; i < 6; i++) assert(!pitch_check_stall(690));
+    int goal = 690;
+    for (int i = 0; i < 6; i++) assert(!pitch_check_stall(&goal) && goal == 690);
     assert(s_pitch_stall.runtime_min == PITCH_MIN && s_pitch_stall.runtime_max == PITCH_MAX);
     assert(count(0, GOAL) == 0);
     /* Inside the window a stall still sets the limit and holds there. */
     g_fb_pos = 700;
     bool stalled = false;
-    for (int i = 0; i < 6 && !stalled; i++) stalled = pitch_check_stall(760);
-    assert(stalled && s_pitch_stall.runtime_max == 700 && s_pitch_stall.runtime_min == PITCH_MIN);
+    goal = 760;
+    for (int i = 0; i < 6 && !stalled; i++) stalled = pitch_check_stall(&goal);
+    assert(stalled && goal == 700 && s_pitch_stall.runtime_max == 700 && s_pitch_stall.runtime_min == PITCH_MIN);
     assert(g_writes[g_nwrites - 1].kind == GOAL && g_writes[g_nwrites - 1].value == 700);
 }
 
@@ -424,6 +426,82 @@ static void low_battery_kept_without_a_percentage(void) {
     assert(count(at, TORQUE) == 0 && count(at, GOAL) == 0);
 }
 
+/* The goal last sent to servo `id` before write `before`. */
+static int last_goal(int before, int id) {
+    for (int i = before - 1; i >= 0; i--) {
+        if (g_writes[i].kind == GOAL && g_writes[i].id == id) return g_writes[i].value;
+    }
+    assert(!"no goal sent");
+    return -1;
+}
+
+/* A listen of `n` loops from write `at`, held on `yaw` and `pitch`: each servo keeps getting goals, every one of
+ * them its held one, with no torque-off, and the LEDs pulse blue on every loop. Returns its torque writes (all
+ * torque-on). */
+static int held_still(int at, int n, int yaw, int pitch) {
+    int yaws = count_of(at, GOAL, SERVO_ID_YAW, yaw), pitches = count_of(at, GOAL, SERVO_ID_PITCH, pitch);
+    int leds = 0, first = -1;
+    bool pulsing = false;
+    assert(yaws >= n / 2 && pitches >= n / 2 && yaws + pitches == count(at, GOAL));
+    for (int i = at; i < g_nwrites; i++) {
+        const write_t *w = &g_writes[i];
+        assert(w->kind != TORQUE || w->value == 1);
+        if (w->kind == LED) {
+            assert((w->value >> 11) == 0 && (w->value & 0x1F) != 0);   /* RGB565: no red, some blue */
+            if (first < 0) first = w->value;
+            pulsing |= w->value != first;
+            leds++;
+        }
+    }
+    assert(leds == n && pulsing);
+    return count(at, TORQUE);
+}
+
+/* Listening holds the head still, torque on, on the goals sent last before it: the centre from a settled idle,
+ * and from a reply wherever its last sent goal left the head (not the goal its last loop computed and didn't
+ * send), for 4 s each. The fake clock moves 40 ms a loop, so a nod or tilt would show in the goals. */
+static void listening_holds_still(void) {
+    g_fake = true;
+    g_now = 1000000;
+    start();   /* idle, on USB */
+    loops(40);   /* settled: torque off */
+    g_mode = MUSE_MODE_LISTENING;
+    int at = g_nwrites;
+    loops(100);
+    assert(held_still(at, 100, YAW_CENTER, PITCH_CENTER) == 2 &&
+           count_of(at, TORQUE, SERVO_ID_YAW, 1) == 1 && count_of(at, TORQUE, SERVO_ID_PITCH, 1) == 1);
+    g_mode = MUSE_MODE_SPEAKING;
+    loops(30);
+    do { at = g_nwrites; loops(1); } while (count(at, GOAL));   /* end on a loop whose goal wasn't sent */
+    int yaw = last_goal(g_nwrites, SERVO_ID_YAW), pitch = last_goal(g_nwrites, SERVO_ID_PITCH);
+    assert(yaw != YAW_CENTER && pitch != PITCH_CENTER);   /* the reply left the head off the centre */
+    g_mode = MUSE_MODE_LISTENING;
+    at = g_nwrites;
+    loops(100);
+    assert(held_still(at, 100, yaw, pitch) == 0);   /* torque stays on */
+}
+
+/* Two stalls in opposite directions: the head stuck at 706 on its way down to the centre, then, found below that
+ * (moved by hand), stuck at 690 on its way back up, and still stuck there. A listen then keeps the second stall's
+ * hold, one pitch goal for 4 s: the limits the two stalls left neither clamp it back and forth nor drive it back
+ * into what holds the head. */
+static void listening_after_opposite_stalls(void) {
+    g_fake = true;
+    g_now = 1000000;
+    start();   /* idle, on USB: torque on while it settles at the centre */
+    g_fb_current = 400;   /* a current spike on every read: a stall wherever the head is stuck */
+    g_fb_pos = 706;
+    loops(6);
+    assert(last_goal(g_nwrites, SERVO_ID_PITCH) == 706);   /* held there */
+    g_fb_pos = 690;
+    loops(6);
+    assert(last_goal(g_nwrites, SERVO_ID_PITCH) == 690);
+    g_mode = MUSE_MODE_LISTENING;
+    int at = g_nwrites;
+    loops(100);
+    assert(held_still(at, 100, YAW_CENTER, 690) == 0);
+}
+
 /* A power-off: the motion task stops between writes, the power-off's
  * torque-off and LEDs-off are the last writes; if it fails the task carries on. */
 static void off_sequence(esp_err_t (*off)(void), esp_err_t refused) {
@@ -532,6 +610,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "idle_after_low")) idle_after_a_low_battery_release();
     else if (!strcmp(argv[1], "asleep")) asleep_writes_nothing();
     else if (!strcmp(argv[1], "gaugeless")) low_battery_kept_without_a_percentage();
+    else if (!strcmp(argv[1], "listening")) listening_holds_still();
+    else if (!strcmp(argv[1], "listening_stalls")) listening_after_opposite_stalls();
     else if (!strcmp(argv[1], "power_off")) power_off_sequence();
     else if (!strcmp(argv[1], "low_battery")) low_battery_sequence();
     else if (!strcmp(argv[1], "park")) park_interleave();
@@ -592,6 +672,12 @@ class StackChanMotionTest(unittest.TestCase):
 
     def test_a_reading_without_a_percentage_keeps_the_low_battery_guard(self):
         self.run_case("gaugeless")
+
+    def test_listening_holds_the_head_still_on_the_goals_sent_last(self):
+        self.run_case("listening")
+
+    def test_a_listen_after_opposite_stalls_keeps_one_pitch_goal(self):
+        self.run_case("listening_stalls")
 
     def test_power_off_writes_last_and_a_failed_one_resumes_motion(self):
         self.run_case("power_off")
