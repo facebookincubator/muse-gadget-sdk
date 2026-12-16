@@ -3425,6 +3425,9 @@ static bool cr_holds(void)
  * (it closes) and, when the connection failed, neither is that (it's dropped), as after any failed send. */
 static muse_cr_send_t cr_send(const char *json)
 {
+    if (s_cr.drop) {
+        return MUSE_CR_SEND_UNSENT;   /* (a send on this connection failed: nothing more goes on it) */
+    }
     size_t len = 0;
     uint8_t *framed = muse_cr_frame(json, &len);
     if (!framed) {
@@ -3598,7 +3601,7 @@ static void cr_close_pending(void)
 /* One message on the control stream; false: read no more of it (it closes). */
 static bool cr_message(void *, const char *json, size_t len)
 {
-    if (s_cr.close_pending) {
+    if (s_cr.close_pending || s_cr.drop) {
         return false;
     }
     const muse_call_register_platform_t *p = muse_call_register_platform();
@@ -3648,12 +3651,13 @@ static bool cr_message(void *, const char *json, size_t len)
     default:
         break;
     }
-    return !s_cr.close_pending;
+    return !s_cr.close_pending && !s_cr.drop;   /* (nothing more is read on a stream or connection that failed) */
 }
 
 static void cr_data(ConstByteSpan data)
 {
-    if (!s_cr.close_pending && !muse_cr_feed(&s_cr.dec, data.data(), data.size(), cr_message, nullptr)) {
+    if (!s_cr.close_pending && !s_cr.drop &&
+        !muse_cr_feed(&s_cr.dec, data.data(), data.size(), cr_message, nullptr)) {
         /* closing it drops the node from this connection: Link registers again */
         ESP_LOGW(TAG, "call: a control message too large: the call's control stream closes");
         s_cr.close_pending = true;
@@ -3701,11 +3705,11 @@ static void cr_connection_gone(void)
     }
 }
 
-/* Link registered on its own session after the call's registration (it reconnected): the call registers again, so
- * it's the newest. */
+/* Link registered on its own session after the call's registration went (it reconnected): the call registers again,
+ * so it's the newest (an unanswered one too; its wait doesn't restart). */
 static void cr_follow_link(const muse_call_register_platform_t *p)
 {
-    if (s_cr.st == MUSE_CR_OWNS && p->link_registrations && p->link_registrations() != s_cr.link_regs) {
+    if (muse_cr_held(s_cr.st) && p->link_registrations && p->link_registrations() != s_cr.link_regs) {
         ESP_LOGI(TAG, "call: Link registered again during the call: registering again on the call's connection");
         cr_register(true);
     }
@@ -4362,12 +4366,17 @@ extern "C" bool muse_session_call_register(uint32_t gen)
         s_cr.gen = gen;
         s_cr.asked = false;
         s_cr.wait_from = 0;
-        if ((s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) && ensure_connected() &&
-            (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT)) {
-            /* A call that replaced one, on a connection that still answers (checked now, so placing the call doesn't
-             * replace it): the device is still registered here, or the answer is on its way (waited for from now) */
-            s_cr.asked = true;
-            s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
+        if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
+            /* A call that replaced one: its connection is checked now, so placing the call doesn't replace it */
+            if (!ensure_connected()) {
+                s_cr.unreachable = true;   /* (begin_call() says so, without connecting again) */
+                return false;
+            }
+            if (s_cr.st == MUSE_CR_OWNS || s_cr.st == MUSE_CR_SENT) {
+                /* still registered here, or the answer on its way (waited for from now) */
+                s_cr.asked = true;
+                s_cr.wait_from = s_cr.st == MUSE_CR_SENT ? now_us() : 0;
+            }
         }
     }
     if (!s_cr.asked && s_cr.st == MUSE_CR_HANDING_BACK) {

@@ -178,6 +178,15 @@ class CallRegisterSession(unittest.TestCase):
     def test_a_call_replacing_one_on_a_stale_connection_registers_on_the_new_one(self):
         self.run_mode(27)
 
+    def test_link_registering_while_the_call_waits_has_it_register_again(self):
+        self.run_mode(28)
+
+    def test_a_failed_send_stops_reading_and_sending_on_the_connection(self):
+        self.run_mode(29)
+
+    def test_a_replacement_on_a_connection_that_cant_be_remade_is_tried_once(self):
+        self.run_mode(30)
+
 
 if __name__ == '__main__':
     unittest.main()

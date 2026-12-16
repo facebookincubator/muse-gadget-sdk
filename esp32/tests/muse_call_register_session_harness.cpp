@@ -1018,6 +1018,58 @@ static void replaced_on_stale_connection()
     CHECK(s_placed && s_reached && s_conn_serial == 2);
 }
 
+/* Link registers again (it reconnected) while the call's link.register is still unanswered: the call registers
+ * again before it's placed, within the same wait. */
+static void link_registers_while_waiting()
+{
+    start_call(1);
+    pass(10);
+    pass(300);
+    P.link_regs++;
+    pass(10);
+    CHECK(P.registers == 2 && !s_placed);
+    muse_says(framed(accept_of(2)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_registers_at_place == 2 && s_placed_at - s_started <= MUSE_CR_REGISTER_WAIT_US);
+}
+
+/* Two commands in one read; the first's answer fails before a whole frame went: it goes through Link, and nothing
+ * more is read or sent on that connection, so the second isn't run on it. */
+static void failed_send_stops_reading()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed);
+    Stream *c = control();
+    s_fail_flush_unwritten = 1;
+    muse_says(framed("{\"type\":\"req\",\"id\":\"i1\",\"method\":\"link.invoke\",\"command\":\"test.echo\"}") +
+              framed("{\"type\":\"req\",\"id\":\"i2\",\"method\":\"link.invoke\",\"command\":\"test.echo\"}"));
+    CHECK(!count(c, "link.result"));
+    pass(10);
+    CHECK(P.invokes == 1 && P.forwarded == 1 && s_drops == 1 && !s_connected);
+}
+
+/* A call that replaces a registered one on a connection gone quiet, and the new connection can't be made: one
+ * attempt, and placing the call doesn't try again. */
+static void replaced_unreachable()
+{
+    start_call(1);
+    pass(10);
+    muse_says(framed(accept_of(1)));
+    pass(10);
+    pass(10);
+    CHECK(s_placed && s_attempts == 1);
+    s_probe_replaces = true;
+    s_connect_fails = 3;
+    start_call(2);
+    pass(10);
+    CHECK(s_placed && !s_reached && s_attempts == 2 && P.registers == 1);
+}
+
 int main(int argc, char **argv)
 {
     void (*const modes[])(void) = {
@@ -1026,7 +1078,8 @@ int main(int argc, char **argv)
         [] { register_send_fails(false); }, [] { register_send_fails(true); }, broken_stream, replaced, slow_open,
         later_send_fails, stream_lost_during_handback, late_reconnect, unwritten_send, unanswered_at_close,
         [] { unanswered_then_gone(true); }, [] { unanswered_then_gone(false); }, takeover_at_retry,
-        overlapping_registrations, replaced_on_stale_connection,
+        overlapping_registrations, replaced_on_stale_connection, link_registers_while_waiting,
+        failed_send_stops_reading, replaced_unreachable,
     };
     int m = argc == 2 ? atoi(argv[1]) : -1;
     if (m < 0 || m >= (int)(sizeof(modes) / sizeof(modes[0]))) return 2;
