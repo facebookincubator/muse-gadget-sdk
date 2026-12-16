@@ -1035,7 +1035,10 @@ static void test_audible_between_replies(void)
         resync_write(&p, pcm, sizeof(pcm), 320);
         CHECK(mg_play_audible(&p));
         while (p.len) {
-            CHECK(mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US) > 0);
+            if (mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US) <= 0) {
+                CHECK(!"the reply's audio pops");
+                break;
+            }
             mg_play_set_pending(&p, 4000);   /* the trim left 4 ms: too short for a speaker chunk */
             CHECK(mg_play_audible(&p));
         }
@@ -1045,7 +1048,16 @@ static void test_audible_between_replies(void)
             us += MG_PLAY_CHUNK_US;
         }
         CHECK(us >= MG_PLAY_AUDIBLE_TAIL_US && us <= MG_PLAY_AUDIBLE_TAIL_US + 2 * MG_PLAY_CHUNK_US);
+        /* Past MG_PLAY_IDLE_US the gap is between replies: it stays not audible until the next one. */
+        while (us < MG_PLAY_IDLE_US + 10 * MG_PLAY_CHUNK_US) {
+            mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US);
+            us += MG_PLAY_CHUNK_US;
+            CHECK(!mg_play_audible(&p));
+        }
     }
+    resync_write(&p, pcm, sizeof(pcm), 320);
+    CHECK(mg_play_pop(&p, buf, sizeof(buf), MG_PLAY_CHUNK_US) > 0);
+    CHECK(p.st.idle_gaps == 2);   /* each gap was a reply boundary, not an underrun */
     mg_play_stop(&p, false);
     mg_play_release(&p);
 }
