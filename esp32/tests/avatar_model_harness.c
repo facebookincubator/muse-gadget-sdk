@@ -45,20 +45,28 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     avatar_identity_t id = {0};
 #define STILL "/api/gadget/identity/avatar?variant=base&media=image&appearance="
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* With the white matte the light still first: its white background becomes transparent. */
+#define FIRST "light"
+#define THEN "dark"
+#else
+#define FIRST "dark"
+#define THEN "light"
+#endif
     /* GET /api/gadget/identity: the still's dark URL when there is one (the avatar on black, as the screen around
      * it), and updated_ms as the revision. */
     const char *valid = "{\"ok\":true,\"result\":{\"name\":\"fixture\",\"updated_ms\":1795625000123,\"avatar\":{\"image\":{\"light\":\"" STILL "light\",\"dark\":\"" STILL "dark\"},\"future_field\":[1,2]}}}";
-    assert(parse(valid, &id) == 1 && !strcmp(id.path, STILL "dark") && !strcmp(id.revision,"1795625000123"));
+    assert(parse(valid, &id) == 1 && !strcmp(id.path, STILL FIRST) && !strcmp(id.revision,"1795625000123"));
     avatar_identity_t original = id;
     /* Not an avatar URL from the Gadget API: refused, and the last good stays. */
     assert(parse("{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"/fs/raw/x.webp\"}}}}", &id) == -1);
     assert(parse("{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"" STILL "a b\"}}}}", &id) == -1);
     assert(parse("{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":42}}}}", &id) == -1);
     assert(!memcmp(&id, &original, sizeof(id)));
-    /* A bad dark URL falls back to a good light one; a negative updated_ms
+    /* A bad first URL falls back to a good other one; a negative updated_ms
      * leaves the revision empty, and the largest exact one is kept whole. */
-    assert(parse("{\"ok\":true,\"result\":{\"updated_ms\":-5,\"avatar\":{\"image\":{\"light\":\"" STILL "light\",\"dark\":\"/fs/raw/x\"}}}}", &id) == 1 &&
-           !strcmp(id.path, STILL "light") && !id.revision[0]);
+    assert(parse("{\"ok\":true,\"result\":{\"updated_ms\":-5,\"avatar\":{\"image\":{\"" FIRST "\":\"/fs/raw/x\",\"" THEN "\":\"" STILL THEN "\"}}}}", &id) == 1 &&
+           !strcmp(id.path, STILL THEN) && !id.revision[0]);
     /* Only a light still: that one. */
     assert(parse("{\"ok\":true,\"result\":{\"avatar\":{\"image\":{\"light\":\"" STILL "light\"}}}}", &id) == 1 &&
            !strcmp(id.path, STILL "light"));
@@ -84,7 +92,7 @@ int main(int argc, char **argv) {
     assert(parse(valid,&id) == 1 && !id.etag[0]);   /* the identity names no ETag: the still's reply does */
     /* A VM that lists still renditions serves a WebP copy at a listed size: avatar sync asks for the smallest
      * that covers its 466 px decode, else the largest below it. A VM without the list gets the URL as given. */
-    assert(parse(valid, &id) == 1 && !strcmp(id.path, STILL "dark"));
+    assert(parse(valid, &id) == 1 && !strcmp(id.path, STILL FIRST));
 #define RENDITIONS(sizes, formats) "{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{\"image\":{\"light\":\"" STILL "light\"}," \
     "\"still_renditions\":{\"sizes\":" sizes ",\"formats\":" formats "}}}}"
     assert(parse(RENDITIONS("[128,256,512]", "[\"webp\",\"jpeg\"]"), &id) == 1 &&
@@ -157,7 +165,7 @@ int main(int argc, char **argv) {
     avatar_identity_t shown = id; strcpy(shown.etag, "\"shown\"");
     assert(!strcmp(avatar_identity_known_etag(&shown, true, shown.path), "\"shown\""));
     assert(!*avatar_identity_known_etag(&shown, false, shown.path));                 /* nothing on screen */
-    assert(!*avatar_identity_known_etag(&shown, true, STILL "light"));               /* another still */
+    assert(!*avatar_identity_known_etag(&shown, true, STILL THEN));                  /* another still */
     strcpy(shown.etag, "W/\"shown\""); assert(!*avatar_identity_known_etag(&shown, true, shown.path));
     shown.etag[0] = 0; assert(!*avatar_identity_known_etag(&shown, true, shown.path));
     /* Each piece's headers: Range always; only the first asks If-None-Match, with a good ETag. */
