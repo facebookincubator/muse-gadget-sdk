@@ -335,7 +335,8 @@ never has a command's parameters, output or error message.
   service's session; one handed over goes nowhere else. Each command that came
   there gets one answer: one the service took stays the service's to answer
   when the call loses its local connection, and one still waiting for a slot
-  when the call goes never starts (the service answers it with an error). At the end, before the
+  when the call ends (`{"type": "ended"}`, before its hand-back) or goes never
+  starts (the service answers it with an error). At the end, before the
   connection closes, the service registers again (`LinkSession.reregister()`,
   asked 3 times 1 s apart while unanswered), then the call closes its stream
   0.5 s later. A stream or connection that ends first has the service register

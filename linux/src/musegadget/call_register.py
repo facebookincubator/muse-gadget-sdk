@@ -432,6 +432,7 @@ class CallRegistration:
         """Hand the device back if the call's connection may hold it, then close the stream and the channel."""
         if self._closed:
             return
+        self._write({"type": "ended"})   # none of the call's commands still waiting for a slot starts now
         try:
             if self._register_task is not None and not self._register_task.done():
                 self._placed = True

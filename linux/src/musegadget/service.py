@@ -685,7 +685,8 @@ class Service:
         ``{"type": "holding"}`` (its link.register went), ``{"type": "released"}`` (it doesn't hold the device after
         all), ``{"type": "unpaired"}`` (Muse removed the device on its stream), ``{"type": "invoke", "message"}`` (a
         link.invoke Muse sent on the call's connection), ``{"type": "sending", "id"}`` and
-        ``{"type": "answered", "id", "sent"}``, ``{"type": "hand_back", "ask"}``, and ``{"type": "reclaim", "ask"}``
+        ``{"type": "answered", "id", "sent"}``, ``{"type": "ended"}`` (the call hung up: none of its commands
+        starts from then on), ``{"type": "hand_back", "ask"}``, and ``{"type": "reclaim", "ask"}``
         (Muse may have given the call's connection the device after it was handed back), answered with
         ``{"type": "reclaimed", "ask", "ok"}``.
 
@@ -695,7 +696,7 @@ class Service:
         that registered last hands the device back, on request or by closing the channel without having handed it
         back (its process was killed): this session registers again then. A reclaim registers again too, unless a
         call that registered after this one still holds the device. Commands of the call still waiting for a slot when
-        its channel closes never start, as a session's don't once it has gone (this service answers them
+        it ends or its channel closes never start, as a session's don't once it has gone (this service answers them
         with an error).
         """
         def record(value):
@@ -729,11 +730,16 @@ class Service:
         hand_backs: set[asyncio.Task] = set()
         closed = False
         held_at: list[int] = []   # the _holding count this call's link.register made, once it said so
+        ended: list[bool] = []    # the call said it ended (it may still hand back and linger)
+
+        def gone() -> bool:
+            return closed or bool(ended)
+
         async def run(message: dict) -> None:
             # A command still waiting for a slot when the call goes never starts (one already running finishes).
             reply = await answer_invoke(message, run_command=self.run_command, guide=session.device.guide,
-                                        slots=self._invoke_slots, guard=lambda: not closed and self._acts_for(owner))
-            if reply is None and closed and message.get("id") and self._acts_for(owner):
+                                        slots=self._invoke_slots, guard=lambda: not gone() and self._acts_for(owner))
+            if reply is None and gone() and message.get("id") and self._acts_for(owner):
                 # Not started because the call went: it's still this service's to answer (the call never does).
                 reply = {"method": "link.result", "id": message["id"], "ok": False, "error": CALL_GONE_ERROR}
             if reply is None or self._removed(owner):
@@ -834,6 +840,8 @@ class Service:
                     task = asyncio.ensure_future(hand_back(message.get("ask")))
                     hand_backs.add(task)
                     task.add_done_callback(hand_backs.discard)
+                elif kind == "ended":
+                    ended.append(True)   # nothing more of this call's starts
                 elif kind == "reclaim":
                     task = asyncio.ensure_future(reclaim(message.get("ask")))
                     hand_backs.add(task)

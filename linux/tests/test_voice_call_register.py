@@ -406,6 +406,37 @@ def test_a_reclaim_is_not_held_off_by_a_newer_call_muse_refused(paired, monkeypa
         service.stop()
 
 
+def test_an_ended_call_s_commands_still_waiting_for_a_slot_never_start(paired, monkeypatch):
+    # The call hung up and lingers (its channel still open): a command waiting for a slot doesn't start when one
+    # frees, and the service answers it with an error on the channel.
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    try:
+        call = Channel(paired.socket)
+        for n in range(5):
+            call.send({"type": "invoke", "message": {"method": "link.invoke", "id": f"inv-{n}",
+                                                      "command": "slow.task"}})
+        call.sync()
+        deadline = time.monotonic() + 5
+        while len(service.commands) < 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        call.send({"type": "ended"})
+        call.sync()
+        service.release.set()
+        results = {}
+        while len(results) < 5:
+            record = call.read()
+            if record.get("type") == "result":
+                results[record["id"]] = record["result"]
+        assert results["inv-4"]["ok"] is False
+        assert results["inv-4"]["error"] == service_module.CALL_GONE_ERROR
+        assert service.commands == ["slow.task"] * 4
+        call.close()
+    finally:
+        service.stop()
+
+
 def test_a_gone_call_s_commands_still_waiting_for_a_slot_never_start(paired, monkeypatch):
     # Four slow commands fill the slots and a fifth waits; the call goes. The four finish (and answer on the
     # service's session), the fifth never starts: the service answers it with an error instead.
