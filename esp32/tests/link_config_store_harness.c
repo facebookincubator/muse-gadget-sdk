@@ -150,8 +150,19 @@ esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value,
     return ESP_OK;
 }
 
+// No page with room for another string (ESP_ERR_NVS_NOT_ENOUGH_SPACE) until make_room() frees some.
+static bool s_no_room;
+static int s_make_room_calls;
+static bool s_make_room_frees;
+static bool fake_make_room(void) {
+    s_make_room_calls++;
+    if (s_make_room_frees) s_no_room = false;
+    return s_make_room_frees;
+}
+
 esp_err_t nvs_set_str(nvs_handle_t handle, const char *key, const char *value) {
     (void)handle;
+    if (s_no_room) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
     s_pending_kind = PENDING_SET;
     snprintf(s_pending_key, sizeof(s_pending_key), "%s", key);
     snprintf(s_pending_value, sizeof(s_pending_value), "%s", value);
@@ -365,6 +376,33 @@ static const char *value_of(const char *key) {
 // The device session's credentials_update: the
 // pair in one commit through the re-provisioning journal, K and node_id
 // untouched (link_reprovision_journal_harness.c cuts the power at each write).
+// A setting NVS has no room for gets what the diagnostics take (config_store_set_make_room()), once; without
+// that, or when they free nothing, it fails as before.
+static void test_a_setting_without_room_gets_the_diagnostics_room(void) {
+    fake_reset();
+    s_no_room = true;
+    CHECK(!config_set_str("ssid", "home"), "a write with no room stored");
+    config_store_set_make_room(fake_make_room);
+    s_make_room_frees = true;
+    s_make_room_calls = 0;
+    CHECK(config_set_str("ssid", "home"), "the write after the diagnostics gave their room failed");
+    CHECK(s_make_room_calls == 1 && value_of("ssid") && strcmp(value_of("ssid"), "home") == 0, "not stored once");
+    s_no_room = true;
+    s_make_room_frees = false;
+    s_make_room_calls = 0;
+    CHECK(!config_set_str("ssid", "office") && s_make_room_calls == 1, "tried again when nothing was freed");
+    CHECK(strcmp(value_of("ssid"), "home") == 0, "the old value changed");
+    // The token pair, which a failed write would leave without one.
+    s_no_room = true;
+    s_make_room_frees = true;
+    CHECK(config_set_token_pair("new-access", "new-refresh", 0), "the token pair wasn't stored");
+    char at[64], rt[64];
+    CHECK(config_get_token_pair(at, sizeof(at), rt, sizeof(rt)) && strcmp(at, "new-access") == 0
+          && strcmp(rt, "new-refresh") == 0, "the token pair reads back wrong");
+    config_store_set_make_room(NULL);
+    s_no_room = false;
+}
+
 static void test_token_pair_is_one_update(void) {
     fake_reset();
     fake_put("access_token", "old-access");
@@ -1061,6 +1099,7 @@ int main(void) {
     test_the_owner_sweep_leaves_the_pairing_to_it();
     test_erase_propagates_commit_failure();
     test_token_pair_is_one_update();
+    test_a_setting_without_room_gets_the_diagnostics_room();
     test_token_pair_reader_never_mixes_pairs();
     test_setup_clear_verifies_credentials_and_preserves_identity();
     test_pairing_clear_preserves_wifi_channel();

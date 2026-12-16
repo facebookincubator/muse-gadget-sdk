@@ -600,7 +600,8 @@ bool owner_data_restart_owed(void)
 }
 
 /* Whatever a component wrote back since the forget (a setting saved from what it held in RAM) goes, in each part this
- * run did. Its own failure changes nothing: the forget's marks, not this, carry what a power cut stopped. */
+ * run did. The forget's marks, not this, carry what a power cut stopped; false: not all erased (before a new owner's
+ * answer, that answer doesn't go: owner_data_sweep_before_answer()). */
 static bool sweep_written_back(void)
 {
     if (!atomic_load(&s_forgot)) return true;
@@ -616,10 +617,13 @@ static void sweep_at_restart(void)
     if (!atomic_load(&s_swept_for_answer)) (void)sweep_written_back();
 }
 
-void owner_data_sweep_before_answer(void)
+bool owner_data_sweep_before_answer(void)
 {
-    /* Not all erased: the restart sweeps again (the new phone's writes go with it, the last owner's never stay). */
-    if (atomic_load(&s_forgot) && sweep_written_back()) atomic_store(&s_swept_for_answer, true);
+    if (!atomic_load(&s_forgot)) return true;
+    /* Not all erased: the restart sweeps again (the last owner's never stay), so the caller sends no auth_ok. */
+    if (!sweep_written_back()) return false;
+    atomic_store(&s_swept_for_answer, true);
+    return true;
 }
 
 bool owner_data_sweep_early(void)

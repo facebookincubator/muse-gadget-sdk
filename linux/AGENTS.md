@@ -243,14 +243,31 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- A 5xx from the edge on the upgrade (a 502, say) means it couldn't reach the
+- A 502, 503 or 504 from the edge on the upgrade means it couldn't reach the
   VM: a suspended VM has no route until something wakes it, and `fetch_vms`
-  doesn't. The session ends `Outcome.UNREACHABLE` and the service sends
-  `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  doesn't. (Any other 5xx is the edge's own trouble, which no wake fixes: the
+  session fails as before.) The session ends `Outcome.UNREACHABLE` and the
+  service sends `POST /vm/wake` with `{"vm_id": ...}` and the device token
   (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
-  still the one the session ran with, at most once every 30 s, then reconnects
-  on its usual backoff. A refused wake (401, 403) is logged once, waits 10
-  minutes before the next and is never taken for a rejected token.
+  still the one the session ran with and the service isn't stopping, at most
+  once every 30 s whichever VM, then reconnects on its usual backoff. A
+  refused wake (401, 403) or one the API has no wake for (404) is logged once
+  and holds that VM's next wake off for 10 minutes. A limited wake (429, or a
+  503 with a `Retry-After`) waits its `Retry-After` (delta-seconds, or an
+  HTTP-date counted from the response's `Date`, else from this clock once it's
+  set), at least 30 s and at most an hour; a 429 without one waits twice the
+  last such wait (60 s, 120 s, ... up to an hour), until the API answers a
+  wake with a 2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff
+  growing). Every one of these waits runs up to a quarter longer at random, as
+  on the ESP32. Each VM keeps its own holds while the service moves to another
+  and back. All of it is one owner's: another owner (paired over the last with
+  the service running) starts afresh, and an answer that lands once the
+  pairing has changed holds nothing off. None of these is ever taken for a
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake"),
+  except that it reads only the IMF-fixdate form of an HTTP-date (the one
+  servers send), keeps holds for at most eight VMs (as many as a pairing
+  lists), and while all eight are live holds a ninth VM's wake off rather than
+  drop one.
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
@@ -593,6 +610,16 @@ run_command=...)` is one encrypted session with a Muse VM.
   `streamed`, `done` and `bound`, which is true when the reply is known to
   answer this request. Both texts have their control characters removed,
   except tab and newline.
+- A reply's final text is its `display_text`; without one, its transcript: a
+  transcript string, or the message's own row's reply text, never commentary;
+  `content` only when the transcript has no row for the message (an empty
+  `content` says nothing). An empty `display_text` or transcript (an own row
+  with no reply text) is Muse emptying the reply on purpose: its `text` is
+  `""`. Once a reply is done, only its row (`message.assistant`) changes it: a
+  live `delta.message_done` after that changes nothing, nor does a row with
+  `display_text_ready: false`, which only shows a draft of a reply under way
+  and never empties one. These are the ESP32 clients' rules too
+  (`../protocols/test-vectors/reply-text-v1.json`, which all of them replay).
 - `complete(now)` says when Muse is done answering. `settled(now)` says when
   Muse finished the task, every reply is done and the grace period passed.
   Pass a `time.monotonic()` value as `now`.
@@ -600,8 +627,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   ignore_parentless_until=0.0)` follows a request on the chat `session_id`.
   Set `owns_chat` when the gadget owns that chat. Its acknowledgement must
   then confirm the same `session_id` and `is_thread: true`.
-- `replies` maps each answer's message ID to its latest `Reply`.
-  `abandon_reply(message_id)` stops waiting for one reply.
+- `replies` maps each answer's message ID to its latest `Reply`. A message's
+  id and the `assistant-msg-<id>` its canonical transcript rows name it by
+  are one message, kept under the id first seen; the prefix alone names none.
+  A piece naming its own message as its parent continues a reply already
+  taken (on a chat the gadget owns, it can start one), and is otherwise
+  skipped: the message's later events decide whose it is.
+  `abandon_reply(message_id)` stops waiting for one reply, named either way.
 - `acknowledge(response, follow_up=True)` binds one more user message to the
   request. Call `expect_follow_up()` before you send it. Until that
   acknowledgement arrives, the turn is neither complete nor settled.
@@ -664,6 +696,9 @@ run_command=...)` is one encrypted session with a Muse VM.
   either. This doesn't change the call's idle tracking. No `Working(False)`
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
+- `InputSuppressed()` reports `hatch.voice.input_suppressed` only when
+  the reply gate clears the current caller item. Ignore stale, duplicate
+  and invalid IDs. The event has no payload.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
   or playing, was discarded: a barge-in, the caller talking over the reply, a
   continuation replacing it, or the call ending. `response_ids` names the

@@ -143,7 +143,8 @@ bool muse_voice_call_working(void);
 const char *muse_voice_call_device_id(void);
 
 /* Any task, on the way out: ends an open call (its end-call over the live
- * session), and a start not placed yet, and places no other, waiting up to
+ * session), and a start not placed yet, and places no other (from the call on,
+ * no mic audio is taken, and no append sent but one already going out), waiting up to
  * wait_ms for Muse to answer, never blocking past it. True once nothing is
  * left to end; false while the end-call waits, or if Muse didn't confirm it
  * (unconfirmed: kept for the next start, and in the platform's saved record;

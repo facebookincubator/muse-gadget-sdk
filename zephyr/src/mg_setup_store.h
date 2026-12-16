@@ -190,5 +190,10 @@ int mg_setup_store_clips_gone(void);
  */
 bool mg_setup_store_owner_due(void);
 int mg_setup_store_owner_gone(void);
+/* The same mark read from the commit record alone, before the store's load
+ * (mg_setup_store_load(), which also tidies the store): for what boot saves
+ * before it (mg_health_persist()). A record or listing that can't be read,
+ * or a listing that misses the record its name finds, counts as owed. */
+bool mg_setup_store_owner_due_before_load(void);
 
 #endif

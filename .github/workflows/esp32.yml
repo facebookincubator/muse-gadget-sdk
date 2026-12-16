@@ -503,6 +503,9 @@ jobs:
           - board: muse-seeed-wio-tracker-l2-cjk-noto
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-seeed-wio-tracker-l2;devices/sdkconfig.muse-cjk-noto"
+          - board: reterminal-e1002-daily
+            target: esp32s3
+            overlays: ";devices/sdkconfig.reterminal-e1002;devices/sdkconfig.reterminal-e1002-daily"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)

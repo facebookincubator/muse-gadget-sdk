@@ -66,6 +66,28 @@ The Muse apps tell gadgets from Muse's own devices by the family, never by
 - A device that doesn't set one reports the SDK's default: `muse-gadget`
   (`Muse Gadget`) on ESP32, `muse-gadget-linux` (`Linux gadget`) on Linux.
 
+## A voice call's admission
+
+A live voice call starts with an admission record, the first line of the
+call's `POST /voice/realtime` body: `hatch.voice.call.start`. Beside the call's
+id (`call_id`), `call_media_type` (`"audio"`) and
+`proactive_greeting_enabled`, it can carry:
+
+| Field | Value |
+|---|---|
+| `device_id` | The node id the device registers with Link, when it has one. |
+| `thread_id` | The Muse thread the call joins, when the client names one (the Linux client's `--thread-id`); absent otherwise. |
+| `device` | The kind of Muse client the call joins as: 1 to 31 lowercase letters, digits and hyphens (`[a-z0-9-]{1,31}`). Absent unless the platform sets one (ESP32: `muse_vc_set_admission_kind()`). |
+| `timezone` | The caller's IANA time zone, such as `America/Los_Angeles`: 1 to 63 letters, digits, `_`, `+`, `-` and `/`. Absent unless the platform sets one (either can be set without the other). |
+| `screen` | `false` from a device that draws on no screen; absent otherwise (nothing sends `true`). |
+
+No ESP32 board sets `device` or `timezone`, so their calls name no kind:
+Muse's wearable kind (`mcu-wearable`) drops speech it takes as not addressed
+to it, which loses a call's opening sentences. A platform whose calls should
+join as another kind of client sets them once, before its first call. The
+values hold only characters JSON needn't escape; a value outside these sets is
+refused and the record keeps the earlier one.
+
 ## `device.guide`
 
 An ordinary command, listed in `commands_v2` like any other. It takes no
