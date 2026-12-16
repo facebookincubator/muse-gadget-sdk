@@ -25,7 +25,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "muse_wakeword.h"
 #include "muse_wakeword_glue.h"
 #include "sdkconfig.h"
@@ -62,9 +62,15 @@ static atomic_uint s_wakes;
 // takes the value when it starts (wake_word_arm), and its wake's note goes on
 // only while it's unchanged, so off and on again still drops that note.
 static atomic_uint s_disables;
-// One change of the setting at a time (made by wake_word_init).
-static SemaphoreHandle_t s_set_lock;
-static StaticSemaphore_t s_set_lock_buf;
+// One change of the setting at a time, boot's load of it included: a lock
+// that needs no setting up, so a USB wake.off before voice starts waits too.
+static atomic_flag s_set_busy = ATOMIC_FLAG_INIT;
+static void set_lock(void) {
+    while (atomic_flag_test_and_set(&s_set_busy)) vTaskDelay(1);
+}
+static void set_unlock(void) {
+    atomic_flag_clear(&s_set_busy);
+}
 
 static atomic_uint s_arm_gen;   // set by the voice task; Muse's session reads it (muse_hatch_turn_guard)
 
@@ -79,9 +85,10 @@ static ww_sensitivity_t sensitivity(void) {
 }
 
 bool wake_word_init(void) {
-    if (!s_set_lock) s_set_lock = xSemaphoreCreateMutexStatic(&s_set_lock_buf);
+    set_lock();   // a change meanwhile comes after the load, never under it
     atomic_store(&s_enabled, muse_settings_wakeword_on());
     atomic_store(&s_loaded, true);
+    set_unlock();
     int16_t *storage = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     s_snapshot = heap_caps_malloc(PREROLL_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (!storage || !s_snapshot) {
@@ -210,6 +217,10 @@ void muse_settings_set_wakeword_on(bool on) {
     (void)store_wakeword(on);
 }
 
+bool muse_settings_wakeword_saved(void) {
+    return muse_settings_wakeword_on();   // read from NVS each time on this path
+}
+
 // ---- muse_wakeword_glue.h's opt-in API, for wake.on/wake.off, wakeword.disable and the owner reset ----
 
 // False when the change couldn't be saved. Off always takes effect at once,
@@ -237,9 +248,9 @@ static bool set_enabled_locked(bool on) {
 // One change at a time (the USB console, Muse's wakeword.disable, an owner
 // reset): what's saved and what's live never end up apart.
 static bool set_enabled(bool on) {
-    if (s_set_lock) xSemaphoreTake(s_set_lock, portMAX_DELAY);
+    set_lock();
     bool ok = set_enabled_locked(on);
-    if (s_set_lock) xSemaphoreGive(s_set_lock);
+    set_unlock();
     return ok;
 }
 
@@ -293,8 +304,9 @@ bool wake_word_console(const char *line) {
     if (!strcmp(line, "status")) {
         // What the web flasher's Device settings reads: this board's one
         // setting there is the wake word.
-        // Before boot has loaded the setting, the saved one.
-        bool on = atomic_load(&s_loaded) ? atomic_load(&s_enabled) : muse_settings_wakeword_on();
+        // The saved setting: what the next boot does (an off that couldn't
+        // be saved shows as still on).
+        bool on = muse_settings_wakeword_saved();
         printf("@status {\"board\":\"%s\",\"device\":{\"fw\":\"%s\"},\"wake_word\":%s}\n",
                CONFIG_MUSE_DEVICE_MODEL_NAME, esp_app_get_description()->version, on ? "true" : "false");
         fflush(stdout);

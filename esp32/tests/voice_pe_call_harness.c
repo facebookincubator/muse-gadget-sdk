@@ -485,6 +485,23 @@ static int wake_case(int which)
         printf("ok a press in the wait is its own turn: %d chunks\n", s_turn_audio);
         return 0;
     }
+    if (which == 31) {
+        /* The press comes during the read that hears speech: the press wins, and none of the wake's audio goes. */
+        s_on_read = button_on_read;
+        s_calls_off = true;
+        s_wake_chunk = 20;
+        s_press_at = 21;   /* the first read of the wait, which hears speech (nothing is quiet) */
+        s_lift_at = s_press_at + 5;
+        hands_free_turn();
+        assert(!s_turn_ends && !s_note_frames);
+        assert(wake_word_wait() == WAKE_WAIT_PRESS);
+        s_wake_triggered = false;
+        while (run_turn()) {
+        }
+        assert(!s_turn_ends && !s_note_frames && !s_call_starts);
+        printf("ok a press during the voiced read wins\n");
+        return 0;
+    }
     if (which == 28) {
         /* Turned off once the note's end is queued: the note's guard, which the session asks before each part
          * (test_muse_voice_note), says no from then on, so whatever is still queued doesn't go. A note that had
@@ -539,7 +556,7 @@ static int wake_case(int which)
     }
     if (which == 26) {
         /* wake.off that can't be saved stops listening now and says it wasn't saved (the next boot would
-         * listen again); the status then reports off. */
+         * listen again); the status reports the saved setting, still on. */
         s_nvs_fails = true;
         assert(wake_word_console("wake.off"));
         assert(!wake_word_enabled());
@@ -692,7 +709,7 @@ int main(int argc, char **argv)
         return 0;
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-    } else if (which >= 20 && which <= 30) {
+    } else if (which >= 20 && which <= 31) {
         return wake_case(which);
 #endif
     } else {

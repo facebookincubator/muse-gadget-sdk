@@ -105,10 +105,13 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD", full)
         self.assertIn('#define MUSE_SETTINGS_NS "muse"', read("components", "muse", "muse_owner_keys.h"))
         # On takes effect once saved, off at once (with the saving after it).
-        # One change at a time, so what's saved and what's live never end up apart.
+        # One change at a time, boot's load included, so what's saved and what's live never end up apart.
         locked = c_function(glue, "static bool set_enabled(bool on)")
-        self.assertLess(locked.index("xSemaphoreTake(s_set_lock"), locked.index("set_enabled_locked(on)"))
-        self.assertLess(locked.index("set_enabled_locked(on)"), locked.index("xSemaphoreGive(s_set_lock)"))
+        self.assertLess(locked.index("set_lock();"), locked.index("set_enabled_locked(on)"))
+        self.assertLess(locked.index("set_enabled_locked(on)"), locked.index("set_unlock();"))
+        init = c_function(glue, "bool wake_word_init(void)")
+        self.assertLess(init.index("set_lock();"), init.index("atomic_store(&s_enabled, muse_settings_wakeword_on());"))
+        self.assertLess(init.index("atomic_store(&s_loaded, true);"), init.index("set_unlock();"))
         setter = c_function(glue, "static bool set_enabled_locked(bool on)")
         self.assertIn("if (on && !atomic_load(&s_ready)) return true;", setter)
         self.assertLess(setter.index("store_wakeword(true)"), setter.index("atomic_exchange(&s_enabled, on)"))
@@ -157,7 +160,7 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertNotRegex(app, r"muse_wakeword_set_enabled\(true\)")
         # The full UI's status says it too, for the web flasher's toggle.
         muse = code(read("components", "muse", "muse_input.c"))
-        self.assertIn('muse_wakeword_enabled() ? ",\\"wake_word\\":true" : ",\\"wake_word\\":false"', muse)
+        self.assertIn('muse_settings_wakeword_saved() ? ",\\"wake_word\\":true" : ",\\"wake_word\\":false"', muse)
 
     def test_listening_arms_when_a_first_setup_commits(self):
         # The voice path's "linked" was read only at boot and at a press, so

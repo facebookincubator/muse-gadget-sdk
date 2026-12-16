@@ -2745,7 +2745,8 @@ static bool console_command(char *line, bool whole)
     if (!strcmp(line, "status")) {
 #if CONFIG_MUSE_WAKEWORD_ENABLE
         /* The wake word opt-in, for the web flasher's Device settings (wake.on and wake.off change it). */
-        const char *wake_word = muse_wakeword_enabled() ? ",\"wake_word\":true" : ",\"wake_word\":false";
+        /* The saved setting: an off that couldn't be saved shows as still on, so the flasher says it wasn't. */
+        const char *wake_word = muse_settings_wakeword_saved() ? ",\"wake_word\":true" : ",\"wake_word\":false";
 #else
         const char *wake_word = "";
 #endif

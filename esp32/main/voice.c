@@ -582,6 +582,8 @@ static bool wake_speech_follows(void) {
         int peak = 0;
         size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
         if (!got || voice_board_muted() || !wake_word_turn_wanted()) break;
+        // A press during that read wins over what it heard.
+        if (xQueuePeek(s_events, &evt, 0) == pdTRUE && evt == EVT_PRESS) break;
         wake_word_note_audio(chunk, got);
         led_status_set_level(peak / 12000.0f);
         if (wake_word_voiced(chunk, got)) {

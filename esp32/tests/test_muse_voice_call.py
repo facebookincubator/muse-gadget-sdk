@@ -723,6 +723,7 @@ class VoicePeCallLoop(unittest.TestCase):
     def test_a_press_while_the_wake_waits_for_speech_is_a_turn_of_its_own(self):
         self.run_case(29, self.wake_binary)
         self.run_case(30, self.wake_binary)   # a tap there is still a tap: none of the wake's audio
+        self.run_case(31, self.wake_binary)   # a press during the read that hears speech wins too
 
     def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
         self.run_case(23, self.wake_binary)
@@ -736,7 +737,8 @@ class VoicePeCallLoop(unittest.TestCase):
     def test_wake_off_that_isnt_saved_says_so_and_status_reads_the_saved_setting(self):
         out = self.run_case(26, self.wake_binary)
         self.assertIn("@wake error: the setting couldn't be saved\n", out)
-        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":false}\n', out)
+        # Listening is off now, but the saved setting (what the next boot does) is still on: status says so.
+        self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
         out = self.run_case(27, self.wake_binary)
         self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
 
