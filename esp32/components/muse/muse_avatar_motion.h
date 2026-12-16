@@ -24,6 +24,10 @@ void muse_avatar_motion_enable(bool enabled);
  * waits, bounded, for the worker to stop and blocks restarts until every
  * true is paired with a false. */
 bool muse_avatar_motion_yield(bool yield);
+/* Whether a playing clip yielding would leave need bytes of PSRAM free that
+ * aren't free now: a caller that can't fit otherwise yields only then, so a
+ * clip isn't stopped for what still wouldn't fit. */
+bool muse_avatar_motion_frees(size_t need);
 void muse_avatar_motion_status(void);
 void muse_avatar_motion_seen(uint32_t revision);
 bool muse_avatar_motion_preview(unsigned clip);

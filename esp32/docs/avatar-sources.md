@@ -415,10 +415,14 @@ accounting (its pictures, macroblock storage and fixed state), the RGB565
 frames still to come and the scratch copy. A loop end or a clip switch
 budgets only those additional allocations, never the scratch and published
 frame already held, and waits with the pack loaded rather than reloading it
-from flash when room is short. Avatar sync, whose allocations keep a 1 MiB
+from flash when room is short. A frame is shown only with room for it above
+the 512 KiB: a reader holding an older one (a console export) skips pictures
+rather than crossing it. Avatar sync, whose allocations keep a 1 MiB
 reserve, asks the clip worker to release the decoder, pack and scratch for
 each attempt, so a looping clip cannot starve it; one RGB frame stays
-published and playback resumes after.
+published unless sync would still be short of room, when the still shows
+instead, and playback resumes after. A matte retry asks only when that
+release makes its room. A pack upload stops a playing clip before it stages.
 Hidden views freeze playback. Pauses over five seconds (60 seconds during a
 voice call), sleep, and sustained voice activity release the decoder,
 compressed pack, and scratch buffer while

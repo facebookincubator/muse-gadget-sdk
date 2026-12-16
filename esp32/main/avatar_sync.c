@@ -453,6 +453,21 @@ static void motion_yield_end(void) {
     muse_avatar_motion_yield(false);
 #endif
 }
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* Matting the still (matte_image) takes its mask and queue at once, the
+ * matted copy only after the queue goes, past the reserve and workspace. A
+ * retry yields only when the clip's memory makes the difference: one that
+ * can't fit either way would stop the clip every minute for nothing. */
+static bool matte_yield(void) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    const image_t *image = s_image;
+    size_t count = image ? (size_t)image->view.data.width * image->view.data.height : 0;
+    return count && muse_avatar_motion_frees(count * 5 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
+#else
+    return false;
+#endif
+}
+#endif
 static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
 static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
 /* Every avatar request goes to the VM's Gadget API, and its reply keeps its ETag. */
@@ -938,7 +953,10 @@ static void worker_task(void *arg) {
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
         if(s_have_binding && s_image && s_image->matte_pending && !muse_state_asleep() && !busy() &&
            esp_timer_get_time()>=next_matte) {
-            motion_yield_begin();bool done=retry_matte(generation);motion_yield_end();
+            bool yield=matte_yield();
+            if(yield)motion_yield_begin();
+            bool done=retry_matte(generation);
+            if(yield)motion_yield_end();
             next_matte=esp_timer_get_time()+(int64_t)matte_retry*1000000;
             matte_retry=done?1:matte_retry<30?matte_retry*2:60;
         }

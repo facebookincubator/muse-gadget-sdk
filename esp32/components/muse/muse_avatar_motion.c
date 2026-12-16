@@ -35,6 +35,10 @@
  * old fixed 768 KiB margin never fit there, so clips played only in the seconds
  * after boot. */
 #define RESERVE (512*1024)
+/* What sync needs free to work while a clip yields to it: the still avatar
+ * paths' 1 MiB reserve (avatar_sync.c AVATAR_RESERVE) and room for its
+ * requests (avatar_request.c, 8 KiB a chunk, its 16 KiB workspace). */
+#define SYNC_ROOM (1024*1024+64*1024)
 /* How long a pause keeps the decoder and pack: briefly for a trip to Settings,
  * longer during a voice call, whose listening and speaking pauses come between
  * short working turns that reloading the pack from flash would miss. */
@@ -48,6 +52,7 @@ static unsigned s_epoch=1;
 static frame_t *s_frame;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_uint s_yields;
+static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
 static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
@@ -129,7 +134,15 @@ bool muse_avatar_motion_yield(bool yield) {
     /* The worker checks between pictures and in its pauses; a decode in
      * flight finishes first. Bounded: sync proceeds either way. */
     for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
-    return !atomic_load(&s_running);
+    bool stopped=!atomic_load(&s_running);
+    /* The frame it keeps can be what leaves sync short of its reserve: then
+     * that goes too, and the still avatar shows until playback resumes. */
+    if(stopped && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<SYNC_ROOM) publish(NULL);
+    return stopped;
+}
+bool muse_avatar_motion_frees(size_t need) {
+    size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    return atomic_load(&s_running) && free<need && free+atomic_load(&s_held)>=need;
 }
 static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
 #if defined(MUSE_AVATAR_BUILTIN_PACK)
@@ -175,7 +188,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
  * Budgeting the held scratch and frame again is what froze a clip after one
  * loop near the threshold: closing the decoder at the loop end freed less
  * than the recheck demanded. */
-static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch_held) {
+static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch_held,size_t *dec_out) {
     const uint8_t *data;uint32_t size,cursor=0;size_t dec=0;
     if(muse_avatar_pack_frame(pack,(unsigned)clip,&cursor,&data,&size)) {
         muse_vdec_needs_t needs;
@@ -183,6 +196,7 @@ static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch
     }
     if(!dec) dec=muse_vdec_max_bytes(pack->width,pack->height,1);
     if(dec>SIZE_MAX/2) return SIZE_MAX; /* muse_vdec_max_bytes fails closed */
+    *dec_out=dec;
     portENTER_CRITICAL(&s_guard);
     bool frame_held=s_frame && s_frame->view.data.width==pack->width && s_frame->view.data.height==pack->height;
     portEXIT_CRITICAL(&s_guard);
@@ -222,6 +236,7 @@ static void run(void *arg) {
             bytes=load_pack(source,binding,&pack);
             if(!bytes) {atomic_store(&s_failed,true);break;}
             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
+            atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
         }
         int want=atomic_load(&s_want);
         int64_t now=esp_timer_get_time();
@@ -242,8 +257,8 @@ static void run(void *arg) {
         if(want!=clip || !dec) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
-            size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL)>free_psram-RESERVE ||
+            size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
+            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) {
                 /* Keep the pack and wait briefly for room instead of
                  * exiting at once: exit reloads the pack from flash, and the
@@ -261,6 +276,7 @@ static void run(void *arg) {
             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
             if(!dec) {atomic_store(&s_failed,true);break;}
             muse_vdec_limit_refs(dec,1);
+            atomic_store(&s_held,pack.size+MUSE_AVATAR_FRAME_MAX+dec_need);
             clip=want;cursor=0;frame=0;if(different)due=0;
         }
         const uint8_t *data;uint32_t size;
@@ -290,6 +306,13 @@ static void run(void *arg) {
          * so show this one, at least every third interval, and restart the
          * timeline here. */
         if(decoded_at>due+1000000/pack.fps) due=decoded_at;
+        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+(size_t)pack.width*pack.height*2+sizeof(frame_t)) {
+            /* A reader still holds an older frame (a console export pins one
+             * for its whole run), so a new one would cross the floor: keep
+             * decoding the references, and show this picture's slot later. */
+            atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
+            vTaskDelay(pdMS_TO_TICKS(1));continue;
+        }
         frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
         if(!f) {atomic_store(&s_failed,true);break;}
         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
@@ -312,6 +335,7 @@ static void run(void *arg) {
     bool retained=current(epoch) || (yielded && !epoch && muse_avatar_personal_allowed());
     if(!retained)publish(NULL);
     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);
+    atomic_store(&s_held,0);
     atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && (idle_stop || yielded)?0:esp_timer_get_time()+(admission_failed?30000000:1000000));atomic_store(&s_running,false);
     vTaskDeleteWithCaps(NULL);
 }
@@ -364,6 +388,10 @@ static void upload_expire(TimerHandle_t timer) {
 }
 void muse_avatar_motion_install_abort(void) {upload_lock();upload_release();upload_unlock();}
 bool muse_avatar_motion_install_begin(size_t size) {
+    /* A clip playing holds the room the upload stages in: stop it first (it
+     * stays stopped while installing). */
+    bool yielded=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size+RESERVE;
+    if(yielded)muse_avatar_motion_yield(true);
     upload_lock();upload_release();
     bool ok=size>=64 && size<=MUSE_AVATAR_PACK_MAX && !voice_busy() &&
         keys(s_upload_source,s_upload_binding,&s_upload_epoch) && muse_avatar_files_mount() &&
@@ -377,7 +405,9 @@ bool muse_avatar_motion_install_begin(size_t size) {
         ok=xTimerStart(s_upload_timer,0)==pdPASS;
     }
     if(!ok)upload_release();
-    upload_unlock();return ok;
+    upload_unlock();
+    if(yielded)muse_avatar_motion_yield(false);
+    return ok;
 }
 bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size) {
     upload_lock();

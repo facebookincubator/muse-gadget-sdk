@@ -233,6 +233,42 @@ int main(void) {
 '''
         self.compile_run(code)
 
+    def test_a_matte_retry_stops_a_playing_clip_only_when_that_makes_its_room(self):
+        """A still waiting for its matte retries every minute: a clip playing steps aside only when its memory
+        makes the difference, never for a retry that can't fit either way."""
+        source=(ROOT/'main/avatar_sync.c').read_text()
+        helper=function(source,'static bool matte_yield(')
+        block=function(source,'if(s_have_binding && s_image && s_image->matte_pending')
+        code=r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#define CONFIG_MUSE_AVATAR_ANIMATIONS 1
+#define AVATAR_RESERVE (1024u*1024u)
+#define AVATAR_WORKSPACE (16u*1024u)
+typedef struct {struct {struct {int width,height;} data;} view;bool matte_pending;} image_t;
+static image_t still={{{466,466}},true},*s_image=&still;
+static bool s_have_binding=true,frees,yielded;static unsigned yields,retries,generation;
+static size_t asked;static int64_t clock_us,next_matte;static unsigned matte_retry=1;
+static bool muse_avatar_motion_frees(size_t need) {asked=need;return frees;}
+static void motion_yield_begin(void) {assert(!yielded);yielded=true;yields++;}
+static void motion_yield_end(void) {assert(yielded);yielded=false;}
+static bool muse_state_asleep(void) {return false;}
+static bool busy(void) {return false;}
+static int64_t esp_timer_get_time(void) {return clock_us;}
+static bool retry_matte(unsigned g) {(void)g;assert(yielded==frees);retries++;return false;}
+""" + helper + r"""
+static void step(void) {
+""" + block + r"""
+}
+int main(void) {
+ step();assert(retries==1 && !yields && asked==(size_t)466*466*5+sizeof(image_t)+AVATAR_RESERVE+AVATAR_WORKSPACE);
+ clock_us=next_matte;frees=true;step();assert(retries==2 && yields==1 && !yielded);
+}
+"""
+        self.compile_run(code)
+
 
 if __name__=='__main__':
     unittest.main()
