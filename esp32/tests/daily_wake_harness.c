@@ -496,6 +496,17 @@ static void test_server_clock(void) {
     CHECK(dw_use_server_clock(true, srv - 3600, srv, 0, 60000, 600));
 }
 
+// An SNTP answer alone (a forged one closing the window) decides nothing
+// until the server's Date has checked it, or hasn't come in the grace.
+static void test_clock_trusted(void) {
+    time_t srv = local(2026, 12, 1, 6, 50, 0);
+    CHECK(!dw_clock_trusted(false, 0, -1, 60000));
+    CHECK(!dw_clock_trusted(false, 0, 59999, 60000));
+    CHECK(dw_clock_trusted(false, 0, 60000, 60000));
+    CHECK(dw_clock_trusted(false, srv, 0, 60000));
+    CHECK(dw_clock_trusted(true, 0, -1, 60000));
+}
+
 int main(void) {
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
     tzset();
@@ -513,6 +524,7 @@ int main(void) {
     test_awake_near_window();
     test_draw_track();
     test_server_clock();
+    test_clock_trusted();
     test_awake_drift();
     test_awake_retained();
     if (s_failures) {

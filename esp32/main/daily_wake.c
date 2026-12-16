@@ -557,7 +557,13 @@ static void daily_wake_task(void *arg) {
         // worked out again on it.
         if (server_clock_check(now, wifi_since_ms)) clock_applied = false;
         time_t wall = 0;
-        if (s_synced && !clock_applied && clock_known(&wall)) {
+        // SNTP's clock decides only once the server's Date has checked it (or
+        // hasn't come in SNTP_GRACE_MS): until then the wake goes on as one
+        // without a clock.
+        bool trusted = !s_synced
+                       || dw_clock_trusted(s_clock_from_server, server_now(now),
+                                           wifi_since_ms ? now - wifi_since_ms : -1, SNTP_GRACE_MS);
+        if (s_synced && trusted && !clock_applied && clock_known(&wall)) {
             clock_applied = true;
             const char *by = s_clock_from_server ? "the server's Date" : "SNTP";
             if (s_why == DW_WAKE_POWER_ON) {
@@ -590,7 +596,7 @@ static void daily_wake_task(void *arg) {
         }
 
         // As above, the lock is held from the check to the sleep.
-        bool known = clock_known(&wall);
+        bool known = clock_known(&wall) && trusted;
         LOCK();
         if (!dw_awake_may_sleep(&s_awake, &s_policy, now, wall, known)) {
             UNLOCK();

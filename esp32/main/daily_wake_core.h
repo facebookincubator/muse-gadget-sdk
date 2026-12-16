@@ -136,6 +136,13 @@ bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms);
 bool dw_use_server_clock(bool synced, time_t clock, time_t server, int64_t wifi_ms, int64_t grace_ms,
                          int tolerance_s);
 
+// Whether the board's clock may decide the wake (end its wait, or send it
+// back to sleep): set from the server's Date (`from_server`), checked against
+// one (`server`, 0 none yet), or SNTP's alone once no Date has come
+// `grace_ms` after Wi-Fi came up (`wifi_ms` ago, -1 not up). An SNTP answer
+// is unauthenticated: alone, a forged one could close a morning's window.
+bool dw_clock_trusted(bool from_server, time_t server, int64_t wifi_ms, int64_t grace_ms);
+
 // Which image refresh may count as the morning's: one whose rows and refresh
 // the status screen didn't interrupt. epaper_status.c keeps one, under its lock.
 typedef struct {

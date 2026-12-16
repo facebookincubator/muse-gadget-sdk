@@ -266,6 +266,10 @@ bool dw_awake_quiet(const dw_awake_t *a, int64_t now_ms) {
     return now_ms >= a->user_until_ms && now_ms >= a->command_until_ms;
 }
 
+bool dw_clock_trusted(bool from_server, time_t server, int64_t wifi_ms, int64_t grace_ms) {
+    return from_server || server || wifi_ms >= grace_ms;
+}
+
 bool dw_use_server_clock(bool synced, time_t clock, time_t server, int64_t wifi_ms, int64_t grace_ms,
                          int tolerance_s) {
     if (!server) return false;

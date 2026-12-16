@@ -79,8 +79,29 @@ class DailyWakeWiring(unittest.TestCase):
         task = self.body(app, "static void discover_task(void *arg)")
         self.assertLess(task.index("daily_wake_command()"), task.index("discover_end()"))
         self.assertLess(task.index("discover_end()"), task.index("noise_ctrl_send_command_result("))
-        # The server's Date reaches the daily wake.
+        # The server's Date reaches the daily wake, and an SNTP clock decides
+        # nothing before it (dw_clock_trusted, host-tested): neither the
+        # clock's waits nor the sleep's length.
         self.assertIn("vm_api_on_date(", dw)
+        loop = self.body(dw, "static void daily_wake_task(void *arg)")
+        self.assertIn("dw_clock_trusted(", loop)
+        self.assertIn("if (s_synced && trusted && !clock_applied", loop)
+        self.assertIn("bool known = clock_known(&wall) && trusted;", loop)
+        # A reset under way keeps the board up as one queued does: a server
+        # unpair from its acceptance, a deferred one while it runs, and a
+        # boot's unpair until it's done.
+        pending = self.body(app, "bool app_reset_pending(void)")
+        for flag in ("s_boot_unpair_pending", "s_resets_running"):
+            self.assertIn(flag, pending)
+        starts = [m.start() for m in re.finditer(r"xTaskCreate\(ws_unpaired_task", app)]
+        self.assertTrue(starts)
+        for at in starts:
+            self.assertEqual(app.rindex("note_reset_running(1);", 0, at), app.rindex(";", 0, at) - len("note_reset_running(1)"))
+        unpaired = self.body(app, "static void ws_unpaired_task(void *arg)")
+        self.assertLess(unpaired.index("reset_setup_from_control("), unpaired.index("note_reset_running(-1)"))
+        deferred = self.body(app, "static void run_deferred_resets(void)")
+        self.assertEqual(deferred.count("note_reset_running(1)"), 1)
+        self.assertEqual(deferred.count("note_reset_running(-1)"), 2)
         # The status screen over an image: no window counts as having it, and
         # an image under way no longer counts (dw_draw_t, host-tested).
         anim = self.body(epd, "void led_status_show_animation(void)")

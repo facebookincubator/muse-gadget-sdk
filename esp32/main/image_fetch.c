@@ -921,6 +921,10 @@ static void fetch_task(void *arg) {
         int shown = led_status_take_shown();
         if (shown > 0 && !fail) {
             daily_wake_drawn();
+        } else if (shown > 0) {
+            // A download that broke off, its rows now on the panel over the
+            // last image: that image is gone, so the wake waits for another.
+            daily_wake_image_gone();
         } else if (shown == 0 && !fail && result.height > 0) {
             // Rows were drawn but the image didn't stay: the status screen
             // took the panel during the download or the refresh.

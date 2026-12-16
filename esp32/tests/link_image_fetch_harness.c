@@ -561,6 +561,13 @@ void daily_wake_drawn(void) {
     ++g_wake_drawn;
 }
 
+// The image the panel showed is gone (a broken download's rows over it).
+static int g_wake_gone;
+
+void daily_wake_image_gone(void) {
+    ++g_wake_gone;
+}
+
 // The after-command minute restarts while the download still holds its slot,
 // so the board stays up to send the result.
 static int g_wake_commands;
@@ -855,11 +862,14 @@ static void test_daily_wake_draws(void) {
     reset_vm(2500 * ROW_BYTES);
     g_drop_at = 20000;   // during the second range
     g_wake_drawn = 0;
+    g_wake_gone = 0;
     g_wake_commands = 0;
     fetch_vm("big.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
     CHECK(!g_result.ok && g_rows_drawn > 0, "a broken transfer: %s, %d rows", g_result.message, g_rows_drawn);
     CHECK(g_wake_drawn == 0, "a broken transfer ended the wait");
+    // ...and its rows went up over the last image: that one no longer counts.
+    CHECK(g_wake_gone == 1, "a broken transfer's rows left the last image counted (%d)", g_wake_gone);
 
     // A whole download the panel failed to show.
     reset_server();

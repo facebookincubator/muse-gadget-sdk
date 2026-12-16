@@ -254,6 +254,11 @@ static atomic_uint s_revoked_setup_gen;   // s_setup_gen when the token was refu
 static uint64_t s_refused_refresh_digest;
 // A boot's unpair that couldn't finish: writes held, the app task tries its erase again (run_deferred_resets()).
 static atomic_bool s_boot_unpair_pending = ATOMIC_VAR_INIT(false);
+#if CONFIG_HOMEHUB_DAILY_WAKE
+// Resets under way (a server unpair's worker, the app loop's deferred ones):
+// with the queued ones above, what app_reset_pending() keeps the board up for.
+static atomic_int s_resets_running = ATOMIC_VAR_INIT(0);
+#endif
 // A failed setup left the network it joined (on_provision): Link's heartbeat
 // rejoins the saved networks (link_keep_wifi), as Muse's keeper does.
 static __attribute__((unused)) atomic_bool s_link_wifi_left = ATOMIC_VAR_INIT(false);
@@ -4103,9 +4108,20 @@ static bool reset_setup_from_control(const char *source,
 bool app_reset_pending(void) {
     return atomic_load_explicit(&s_setup_reset_pending, memory_order_acquire)
         || atomic_load_explicit(&s_unpair_pending, memory_order_acquire)
-        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire);
+        || atomic_load_explicit(&s_token_revoked_reset_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_boot_unpair_pending, memory_order_acquire)
+        || atomic_load_explicit(&s_resets_running, memory_order_acquire) > 0;
 }
 #endif
+
+// A reset starts (+1) or has been tried (-1): see s_resets_running.
+static void note_reset_running(int delta) {
+#if CONFIG_HOMEHUB_DAILY_WAKE
+    atomic_fetch_add_explicit(&s_resets_running, delta, memory_order_acq_rel);
+#else
+    (void)delta;
+#endif
+}
 
 // The resets handed to the app task, on each tick of either loop (the BLE-only gadget's and app_run's): a factory
 // reset first, which covers everything below; then a boot's unpair that couldn't finish (writes held until it, and no
@@ -4129,6 +4145,7 @@ static void run_deferred_resets(void) {
     bool revoked = !boot_unpair && atomic_exchange_explicit(&s_token_revoked_reset_pending, false,
                                                             memory_order_acq_rel);
     if (!factory_reset && !boot_unpair && !unpair && !revoked) return;
+    note_reset_running(1);   // the flags taken above are off until it's done or queued again
     bool done;
     if (factory_reset) {
         done = reset_setup_from_control("deferred setup reset", SETUP_RESET_UNPAIR);
@@ -4189,11 +4206,13 @@ static void run_deferred_resets(void) {
             s_refused_refresh_digest = 0;
             unreadable = 0;
         }
+        note_reset_running(-1);
         return;
     }
     if (factory_reset) atomic_store_explicit(&s_setup_reset_pending, true, memory_order_release);
     if (unpair) atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
     if (revoked) atomic_store_explicit(&s_token_revoked_reset_pending, true, memory_order_release);
+    note_reset_running(-1);
     failures++;
     wait = failures < 7 ? (1u << (failures - 1)) - 1 : DEFERRED_RESET_MAX_WAIT;   // 0, 1, 3, ... 63, then 64
     ESP_LOGE(TAG, "a deferred reset didn't go through (%u); trying again in %u heartbeat ticks", failures, wait + 1);
@@ -6185,12 +6204,14 @@ static void on_device_auth_failure(noise_device_key_auth_result_t result) {
     if (result == NOISE_DEVICE_KEY_AUTH_REJECTED) refresh_after_device_rejection();
 }
 
+// Counted as running (note_reset_running) from before its start until it has tried.
 static void ws_unpaired_task(void *arg) {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(300));
     if (!reset_setup_from_control("server unpair (node.unpaired)", SETUP_RESET_UNPAIR)) {
         atomic_store_explicit(&s_unpair_pending, true, memory_order_release);   // not erased: the app task tries again
     }
+    note_reset_running(-1);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
@@ -6202,10 +6223,12 @@ static void ws_unpaired_task(void *arg) {
 static void on_ble_session_status(const char *status) {
     if (strcmp(status, "ws_unpaired") != 0) return;
     ESP_LOGW(TAG, "server sent node.unpaired over the relay — clearing credentials and restarting");
+    note_reset_running(1);
     if (xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL) != pdPASS) {
         // On the session's task: a reset inline would wait for that task.
         ESP_LOGE(TAG, "server unpair worker unavailable; deferring reset");
         atomic_store_explicit(&s_unpair_pending, true, memory_order_release);   // an unpair, its Wi-Fi with it
+        note_reset_running(-1);
     }
 }
 #endif
@@ -6242,12 +6265,14 @@ static void on_ws_control_status(const char *status) {
     } else if (strcmp(status, "ws_unpaired") == 0) {
         strcpy(s_ui_ws, "down");
         ESP_LOGW(TAG, "server sent node.unpaired — clearing credentials and restarting");
+        note_reset_running(1);
         if (xTaskCreate(ws_unpaired_task, "ws_unpair", 4096, NULL, 4, NULL)
             != pdPASS) {
             // This callback runs on the Noise control task. Resetting inline
             // would make noise_ctrl_disconnect() wait for its own task to exit.
             ESP_LOGE(TAG, "server unpair worker unavailable; deferring reset");
             atomic_store_explicit(&s_unpair_pending, true, memory_order_release);
+            note_reset_running(-1);
         }
     } else if (strcmp(status, "ws_auth_failed") == 0
                || strcmp(status, "ws_refresh_needed") == 0) {
