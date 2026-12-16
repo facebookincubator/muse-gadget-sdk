@@ -19,7 +19,7 @@ set(GADGET_SRCS
     "ble_basic.c"
     "ble_central.c"
     "ble_client.c"
-    "ble_commands.c"
+    "ble_commands_task.c"
     "ble_coex.c"
     "pipeline_bench.cpp"
     "ghash32.c"
@@ -60,6 +60,11 @@ set(GADGET_SRCS
 
 if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
+endif()
+
+# The ble.* commands, shared with the other firmwares (xplat/ble_commands).
+if(CONFIG_HOMEHUB_BLE_COMMANDS)
+    list(APPEND GADGET_SRCS "../../xplat/ble_commands/src/ble_commands.c")
 endif()
 
 set(GADGET_REQUIRES
@@ -225,7 +230,7 @@ endif()
 idf_component_register(
     SRCS ${GADGET_SRCS}
     INCLUDE_DIRS "."
-    PRIV_INCLUDE_DIRS "../avatar"
+    PRIV_INCLUDE_DIRS "../avatar" "../../xplat/ble_commands/include"
     REQUIRES ${GADGET_REQUIRES}
 )
 

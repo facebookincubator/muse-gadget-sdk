@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Runs main/ble_commands.c against a fake ble_client and fake firmware hooks.
+// Runs xplat/ble_commands against a fake ble_client and fake firmware hooks.
 
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
@@ -195,7 +195,7 @@ static double pnum(const cJSON *o, const char *k) {
 
 int main(void) {
     ble_commands_ops_t ops = {power, is_on, advertise, is_adv, adv_interval, own_addr, name,
-                              periph, set_wifi_first, wifi_first};
+                              periph, set_wifi_first, wifi_first, NULL, false, NULL, NULL};
     ble_commands_init(&ops);
     make_db();
 

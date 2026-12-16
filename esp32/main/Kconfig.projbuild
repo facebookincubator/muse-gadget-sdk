@@ -342,7 +342,7 @@ menu "ESP32 Device SDK"
             list their GATT services and characteristics, and read, write and
             subscribe to characteristics: ble.state, ble.power, ble.advertise,
             ble.scan, ble.connect, ble.disconnect, ble.discover, ble.read,
-            ble.write and ble.subscribe (main/ble_commands.c). Needs the
+            ble.write and ble.subscribe (xplat/ble_commands). Needs the
             central, observer and GATT client roles
             (tools/coexist/sdkconfig.nimble-tuned keeps them).
 
