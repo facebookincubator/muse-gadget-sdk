@@ -19,19 +19,30 @@
 #     (appl_gatt_server.c:2325-2331 vs :1083), overwriting the stack past the table.
 #   - ATT Prepare Write (opcode 0x16): a truncated PDU underflows the value length (datalen-4 as
 #     u16), and the response echoes memory far past the request (appl_att_cb +0x55e..+0x576).
+#   - ATT Find By Type Value (opcode 0x06): the search loop retries a length or content mismatch
+#     without checking whether the fetch advanced (gatt_db_api.c:1392-1423), and the fetch leaves its
+#     marker unchanged when no next handle lies in the range (:451-458), so a search whose last
+#     type-matching attribute's value mismatches refetches that attribute forever: the Bluetooth
+#     host stops responding. Any readable attribute works (type found by Read By Type first).
 #   - The authorization walk (appl_check_attr_dev_authorization, appl_service.c:995-1009) runs
 #     BEFORE the opcode dispatch and indexes the attribute table by attacker-supplied handles
 #     bounded only by 254 against the 120 attributes this firmware registers: out-of-bounds reads
 #     and an ATT-error-code oracle, plus an 8-bit counter against a 16-bit length that never
 #     terminates on a 512-byte handle list.
-# Three changes, all function-local bytes (no relocations touch them):
+# Four changes, all function-local bytes (no relocations touch them):
 #   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: dispatch-table halfword for opcode 0x0E,
 #      0x01e2 -> 0x002c, the existing unsupported-opcode answer (ATT Error, Request Not Supported).
 #      The protocol never uses Read Multiple.
 #   2. appl_gatt_server.c.obj, .text.appl_att_cb +0xcc: the same for opcode 0x16 (0x025d -> 0x002c).
 #      Long writes are refused by this firmware's GATT handler anyway (one write is one PDU), and
 #      its table's CCC descriptors never need a prepared write.
-#   3. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
+#   3. gatt_db_api.c.obj, .text.BT_gatt_db_get_range_by_type_val: the two mismatch branches
+#      (+0xc6, +0xd2: bne 0x9a) now go through a 12-byte decision at +0x1a - loop only when the
+#      fetch reported more handles in range (its 0x6b14 code, held in fp), else return 0x6b15,
+#      "no such attribute", the code the search's other exhausted paths already use. The decision
+#      lives in the bytes of the function's own NULL-argument diagnostic log (relocation-free);
+#      that path keeps its 0x6b11 return and skips only the log line (+0x18: b.n +0x24).
+#   4. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x0: the function becomes
 #      movs r0,#0; bx lr (f8b5 bdf8... -> 0020 7047): ATT-layer authorization reports nothing to
 #      enforce, which is this firmware's actual state - its table registers plain read/write
 #      permissions only (BK_GATT_PERM_READ/WRITE; the SDK's authorization bit is "not used now"),
@@ -42,30 +53,33 @@
 # bytes. A git binary delta, applied by fetch_sdk.sh like the source patches; the modified archive
 # itself is never committed or redistributed.
 diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
-index e871d497..45041b14 100755
+index e871d497..b059dc7d 100755
 --- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 +++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 @@ -1 +1 @@
 -26d15ace2a4ddc9e175e0a8fd6c557cd
-+60da4bf1841dd0872da77e0e7fdafd46
++762573fbe2a5e35abdcae124bb2eeb75
 diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
-index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..572baf88d8fc4143075bb9872e72f640aca76099 100644
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..5b9cd350148c948377aef0678b23759dbd9c8465 100644
 GIT binary patch
-delta 650
-zcmaLONl#Nz0LAe~X;sj+QUt3EUN6+5w9rT2Yk4vWhy@f-kU>!f0l@-Vz=?TCZrHG3
-zN75Zh6B72MUxfHMx?)Gdzbkg;<acs5Cv$jU&*0FTuScz@5w;97vMZI$QPQSlu99{o
-z9ZKF%@}`ovl+05yU&-4_-Z_)b_;LC5ONcr%s#`)2g@nj<#4ysQ$Ic6fT@#7ee(J=T
-zPMx@RHhus92w|G_hH<nMwENQupWEy51hjy5nG?`-TXto$pA5Tk7X|R35cg1oV%&!p
-z5AYBrC`B2{@dyHsAyI)!`0xaNRN*O}p&9`MQG;59pra097%&k*6!oz191Unh6PnS2
-z7idKr+VK({c!d}`(S>fj#vAmY7kzk(cj(6e-eV9$7{&-b;3G!y37;{BaZF$mUoeGf
-z%-}0#F^6x6V;&1w#CQBa0!vuN3Vz}je&Y}RVijvx#|AdBg>CF$H=PXc{X4$`N1EwY
+delta 725
+zcmaLUJ5Lm07{&2f7%svt2#78!`1;BU>Y_WdGYqQ&q5=Xcpz9q`?ufU=D~iY^d9w`#
+zjlocuKuBQi$rOAE`36+hR9Ff8w}8r+C%-4BIn~*inbtQj<Iggjh+|o%>6nvJNsp2#
+zN~S8QE19Nbx{?`6W-7T)$t)$amGrJi-_U%?Zp$`=Fm1<(2qP2{BKa#V%l$d;+f36n
+z5o?SuF8SQWrJRYe!2df!*mjj=%??-SWo|5x>(9v#YC-L<C#V@I$&|eKTsRl|k%xQ~
+z-~bA75QpGL5f0-Bj-nVPI0k{^kT`)-1aJ~%D90(B#u)@rfwMS=5Db_I!-9=UIH*Dd
+z=WziSQH>hZ;u7j`8CP%>^=LpNuAvFdXu);dz)iHG4ehvv+wNRA`nzjy5y$-JB0s)G
+zy9>PfdPjZruZGP+%d<Y~O+*)b%WKA9>i6wGTiaUsLVPt5#U0$mJ>16wJj5e(;4wP!
+z1W(b0ZuFoRedxyk2Js9-c#ao%iC1`y7>4l%Z}ATA@c|z(f=~F2QGCG|zG55`m~>YY
+HQ!AZ2@`@g%
 
-delta 590
-zcmWl|M=!%+0Kj4DU%P6nt@dbnX>0Gj_uhMt*4|X|#>K&{iGxJaq!*6TlbeqqK7g}>
-z#KlG8Cr_TQ+Z*MJw>n3=QPJ6j6rNJ3r0|kLkwPtnw-i27_)6g?g})R5QUpE=&G>`k
-z@xDgyetOV+tCgSUm!E5=OXGIBf-cV-pRav-#ZqiGJ8VWJ!);B|>ViT)JPjVd%vTva
-z{!OT^?@U?-GlZcGV>lxi$tda=%^1cqj`2)jB9o|RGE<n!G^R6ynapA~b7-KExy++r
-zJ_~4~nHCnZh{Y^nDa%;S3Rbd;)vRGH>sZeQHnNG$Y+)<g*v<}ivWwm9VK4jG&jAi{
-zh{GJ=D91R?2~Ki~)12Wf=Qz&=E^>*>T;VF$xXul3a*I~lxXm5za*z8w;31EA%oCpS
-QjOV=ICGGAz)7AUiA8i5Um;e9(
+delta 639
+zcmW;I$xc&Y06^gmx8l%J1kr*66h)x6`qx_!MHvJwg*rfs6D?Rr6sRDAf-;%>>Ba>c
+zb4gd$kdQ81Hh0mu;{|vH7Q_XMCM;xw^*~O(7dW}4Z%PhJ4lU?W9E(B<qZB47%u*;)
+zSfn^0MS&Ctr8p$TVJVJCVa*6zB&Au`Tu%L0%C>D$b~3+r5-Y1VePy+9VOHB(3pthg
+zMxRd`_b4^`Shd|zSiE6$8+PF}xea?oO^KvxM-h&q7$rD{QXIz#I8cUioWv=d#u-$g
+z5>8a%EY6`C=TU=N)WL-daKnR(xC8+&E<=S6^=QBqG~z0*p$XS<1I=hbE81`q?dZTQ
+z+=d^W2%rny2;vUz;vVj!2fYaCNj1C~+drtMzJ~`(tZH{hT<tPes(~MV&6*DXwEbE4
+z4w;wpfB)qTwHt|SI*dL%z(YL3V?04WB8XxDgLsM<p5ZxO;3Zz+HHPp8Z!wG!j3SPA
+k7{fT;V*(#Ai79-<Cro1opYa8=n8Q34u&8I#Uo!*$0pFb#I{*Lx
 

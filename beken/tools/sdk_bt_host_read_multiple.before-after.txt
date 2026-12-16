@@ -1,5 +1,5 @@
 Before/after disassembly of the three sites sdk_bt_host_read_multiple.patch changes in
-libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, f883140a... after; sdk_pins.sh pins the
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 553117dd... after; sdk_pins.sh pins the
 post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
 build verifies over the libs directory).
 
@@ -17,7 +17,25 @@ build verifies over the libs directory).
    After:   00b0 9d012c00 d1012c00 dc012c00 2c002c00
             00c0 fd012c00 31022c00 2c002c00 2c002c00
 
-2. appl_service.c.obj, .text.appl_check_attr_dev_authorization: called BEFORE the dispatch
+2. gatt_db_api.c.obj, .text.BT_gatt_db_get_range_by_type_val: the Find By Type Value search loop
+   (gatt_db_api.c:1392-1423) retried a length or content mismatch even when the fetch had not
+   advanced (BT_gatt_db_fetch_handle_value_pair leaves its marker unchanged when no next handle
+   lies in the range, :451-458, returning 0 instead of its 0x6b14 "more remain" code), so a search
+   whose last type match mismatches in value refetches it forever. The two mismatch branches now
+   decide on the fetch's code; the decision replaces the NULL-argument path's log call (that path
+   keeps its 0x6b11 return):
+
+   Before:  18: 4b33 ldr r3,[pc,#204]; 1a: 6e44 ldr r4,[r0,#100]; 1c: 4a33 ldr r2,[pc,#204]
+            1e: 2001 movs r0,#1;       20: 4933 ldr r1,[pc,#204]; 22: 47a0 blx r4
+            c6: d1e8 bne.n 9a          d2: d1e2 bne.n 9a
+   After:   18: e004 b.n 24            (the NULL-argument path goes straight to its 0x6b11 return)
+            1a: 455c cmp r4, fp        (fp = 0x6b14, "fetched with more in range")
+            1c: d03d beq.n 9a          (more remain: keep searching)
+            1e: f646 3415 movw r4,#0x6b15  (exhausted: no such attribute)
+            22: e001 b.n 28            (return r4)
+            c6: d1a8 bne.n 1a          d2: d1a2 bne.n 1a
+
+3. appl_service.c.obj, .text.appl_check_attr_dev_authorization: called BEFORE the dispatch
    (appl_gatt_server.c:1822 vs :1835); walks or looks up attacker-supplied 16-bit handles in the
    attribute table bounded only by 254, against the 120 attributes this firmware registers
    (out-of-bounds reads, an ATT-error-code oracle, and an 8-bit counter that never terminates on a
@@ -30,4 +48,5 @@ build verifies over the libs directory).
             2: 4770  bx lr
             (every following byte of the function is unreachable vendor code, unchanged)
 
-Every other byte of both members is unchanged (cmp -l shows exactly these bytes: four per member).
+Every other byte of the three members is unchanged (cmp -l: four bytes in each appl member,
+sixteen positions across the island and two branches in gatt_db_api.c.obj).
