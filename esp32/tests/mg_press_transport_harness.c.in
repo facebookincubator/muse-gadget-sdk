@@ -757,6 +757,26 @@ static void held_join_unbegun_stop(void)
     puts("PASS held join, unbegun: a held press's button_down is an utterance's, closed with its stop_mic");
 }
 
+static void release_ahead_of_replies(void)
+{
+    static mg_proto_t p;
+    /* A heard press with nothing of a capture waiting, and a reply waiting in the reply outbox (the stack refused it):
+     * the release goes at once, ahead of that reply, when the stack takes one notification. */
+    init(&p);
+    g_p = &p;
+    p.ptt_enabled = false;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
+    blocked = true;
+    uint8_t get[1] = { mg_command_get_settings };
+    mg_proto_write(&p, MG_CH_CONTROL, get, sizeof(get));
+    assert(p.ctlq.n);
+    blocked = false;
+    unsigned c0 = controls;
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && controls == c0 + 1 && heard[nheard - 1] == 'U');
+    stop(&p);
+    puts("PASS release ahead of replies: a release goes at once, ahead of a waiting reply");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -907,6 +927,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "release_ahead_of_replies", release_ahead_of_replies },
         { "held_join_unbegun_stop", held_join_unbegun_stop },
         { "gesture_drain_disarms", gesture_drain_disarms },
         { "unproven_down_behind_owed_up", unproven_down_behind_owed_up },

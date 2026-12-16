@@ -5613,10 +5613,16 @@ bool mg_proto_gesture(mg_proto_t *p, uint8_t gesture)
             return false;
         }
         if (!p->capq.nctl) {
-            /* Nothing of a capture waits to govern its order, and the client holds its button_down: its up goes as
-             * the ends the device sends itself do (at once, else among the replies), never held in the capture's
-             * outbox behind a proof or a subscription that a gesture-only press doesn't wait for. */
-            send_end(p, true);
+            /* Nothing of a capture waits to govern its order, and the client holds its button_down: its up goes at
+             * once, ahead of queued replies (mgcommands.h), else as the ends the device sends itself do (among the
+             * replies), never held in the capture's outbox behind a proof or a subscription that a gesture-only
+             * press doesn't wait for. */
+            uint8_t m[2] = { mg_command_gesture, mg_gesture_button_up };
+            if (!ends_owed(p) && send_control_now(p, m, sizeof(m))) {
+                wire_note(p, m, sizeof(m), p->ptt_enabled);
+            } else {
+                send_end(p, true);
+            }
             return true;
         }
         return gesture_out(p, gesture);

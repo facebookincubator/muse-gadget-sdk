@@ -155,6 +155,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("held_join_unbegun_stop", "held join, unbegun: a held press's button_down is an utterance's, "
                       "closed with its stop_mic")
 
+    def test_a_release_goes_ahead_of_a_waiting_reply(self) -> None:
+        self.run_case("release_ahead_of_replies", "release ahead of replies: a release goes at once, ahead of a "
+                      "waiting reply")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
