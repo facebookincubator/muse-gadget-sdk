@@ -171,6 +171,85 @@ class StartBehindTest(unittest.TestCase):
 
 
 
+TURN_HARNESS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define LCD_TE 38
+#define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH 1
+static int s_rows = 466;
+static int s_te_lead;
+static const char *s_te_glass;
+static bool s_te_on;
+static int s_te_gpio = -1;
+static int64_t s_now = 1000000;
+static int64_t esp_timer_get_time(void) { return s_now; }
+static void wait_until_us(int64_t t) { if (t > s_now) s_now = t; }
+static void esp_rom_delay_us(uint32_t us) { s_now += us; }
+static bool te_now(int64_t *fall, int64_t *p, int64_t *scan) { *fall = 1000000; *p = 16800; *scan = 16200; return s_te_on; }
+void muse_lcd_bands_set_te(int gpio) { s_te_gpio = gpio; s_te_on = true; }   /* the line, without its interrupt */
+%s
+%s
+%s
+%s
+int main(int argc, char **argv)
+{
+    (void)argc;
+    te_start(atoi(argv[1]));
+    /* the top band: 118 rows of 466 px, about 5.5 ms on the wire */
+    printf("%%d %%d %%d\n", s_te_on, s_te_gpio, start_behind(0, 118, 5500, 466 * 118));
+    return 0;
+}
+'''
+
+
+class TurnedScreenTest(unittest.TestCase):
+    """The StopWatch's bands are timed by the picture's rows, but MADCTL turns only the writes: a screen turned in
+    Settings > Display > Rotation keeps no tearing line and no start rule, so no band waits on the wrong scan; upright
+    keeps both. set_rotation starts it for the turn it applied (test_stopwatch_rotation runs that path)."""
+
+    @classmethod
+    def setUpClass(cls):
+        src = SOURCE.read_text()
+        board = (ROOT / "components/muse/boards/board_m5stack_stopwatch.c").read_text()
+        defines = "\n".join(re.findall(r"^#define (?:TE_BEHIND_MIN_US|TE_MARGIN_US|TE_NEXT_GAP_US|TE_WAIT_MAX_US|"
+                                       r"LCD_WIRE_FLOOR_NS_PX) .*$", src, re.M))
+        phase = re.search(r"^void muse_lcd_bands_set_te_phase\([^)]*\)\n\{.*?^\}", src, re.M | re.S).group(0)
+        body = TURN_HARNESS % (defines, phase, function(src, "start_behind"), function(board, "te_start"))
+        cls.tmp = tempfile.TemporaryDirectory()
+        c = Path(cls.tmp.name, "turn.c")
+        c.write_text(body)
+        cls.exe = Path(cls.tmp.name, "turn")
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", "-o", str(cls.exe), str(c)],
+                       check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def te_after(self, quarter_turns):
+        out = subprocess.run([str(self.exe), str(quarter_turns)], capture_output=True, text=True, check=True).stdout
+        on, gpio, start = (int(v) for v in out.split())
+        return on, gpio, start
+
+    def test_upright_times_each_band_behind_the_scan(self):
+        on, gpio, start = self.te_after(0)
+        self.assertEqual((on, gpio), (1, 38))
+        self.assertGreaterEqual(start, 0)
+
+    def test_a_turned_screen_has_no_tearing_line_or_start_rule(self):
+        for quarter_turns in (1, 2, 3):
+            self.assertEqual(self.te_after(quarter_turns), (0, -1, -1), quarter_turns)
+
+    def test_the_board_starts_it_with_the_turn_it_applied(self):
+        board = (ROOT / "components/muse/boards/board_m5stack_stopwatch.c").read_text()
+        turn = function(board, "set_rotation")
+        self.assertIn("te_start(quarter_turns);", turn)
+        self.assertIn("te_start(0);", turn)   # a failed turn stays upright
+        self.assertNotIn("te_start", function(board, "display_start"))
+
+
 RESTART_HARNESS = r"""
 #include <stdbool.h>
 #include <stdint.h>
