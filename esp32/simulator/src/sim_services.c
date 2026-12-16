@@ -320,9 +320,16 @@ bool muse_console_write(const void *buf, size_t n)
     return buf && fwrite(buf, 1, n, stdout) == n && fflush(stdout) == 0;
 }
 
+static bool s_touch_talk;
+
 void muse_input_touch_talk(bool pressed)
 {
-    (void)pressed;
+    s_touch_talk = pressed;
+}
+
+bool sim_services_touch_talk(void)
+{
+    return s_touch_talk;
 }
 
 /* The simulator has no touch reads of its own: a scripted tap was seen up as it went down. */

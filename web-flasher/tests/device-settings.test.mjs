@@ -18,7 +18,7 @@ import test from "node:test";
 
 // The browser modules, as they are (Node 22 loads them as ES modules).
 const load = (name) => import(new URL(`../${name}`, import.meta.url));
-const { DeviceSettingsSession, SETTINGS, flattenStatus, parseStatus, statusRows, validateSetting } =
+const { DeviceSettingsSession, SETTINGS, brightnessMin, flattenStatus, parseStatus, statusRows, validateSetting } =
   await load("device-settings.js");
 const { installPacedSerial } = await load("paced-serial.js");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
@@ -120,6 +120,25 @@ test("only the five settings, in range, ever reach the gadget", async (t) => {
   for (const [key, value] of bad) assert.throws(() => session.set(key, value), `${key}=${value}`);
   assert.deepEqual(port.commands, [">status"]);
   assert.equal(validateSetting("speaker", true), 1);
+});
+
+test("a gadget with its own brightness floor is read and set down to it; others keep 10", async (t) => {
+  const port = new Port();
+  port.state.device.brightness = 3;
+  port.state.device.brightness_min = 1;
+  const { session } = await connect(port);
+  t.after(() => session.close());
+  assert.equal((await session.set("brightness", 2)).device.brightness, 2);
+  assert.throws(() => session.set("brightness", 0), { code: "VALUE" });
+  assert.deepEqual(port.commands, [">status", ">brightness=2", ">status"]);
+  const status = (extra) =>
+    `@status {"board":"x","device":{"sleep":0,"brightness":3${extra},"volume":0,"mic_gain":0,"speaker":true}}`;
+  assert.equal(parseStatus(status(',"brightness_min":1')).device.brightness, 3);
+  for (const extra of ["", ',"brightness_min":0', ',"brightness_min":"1"', ',"brightness_min":5']) {
+    assert.throws(() => parseStatus(status(extra)), { code: "STATUS" }, extra);
+  }
+  assert.equal(brightnessMin(null), 10);
+  assert.match(page, /field\("brightness"\)\.min = brightnessMin\(status\)/);
 });
 
 test("a refused value isn't reported as saved", async (t) => {

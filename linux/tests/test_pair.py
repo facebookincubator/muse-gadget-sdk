@@ -18,6 +18,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -67,6 +68,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "musegadget.ble_server",
                         types.SimpleNamespace(BleServer=FakeBleServer))
     monkeypatch.setattr(pair_module, "BLE_SHUTDOWN_DELAY_S", 0)
+    monkeypatch.setattr(pair_module.network, "is_online", lambda timeout=5.0: True)  # no network in tests
     (tmp_path / config.IDENTITY_FILE).write_text(json.dumps({"mac": "02:00:00:ab:cd:ef"}))
     return tmp_path
 
@@ -162,6 +164,99 @@ def _credentials(access: str = "a"):
     return types.SimpleNamespace(
         access_token=access, refresh_token="r", username="u", noise_host="",
         api_url="https://api.example", api_url_v2="https://api.example")
+
+
+def test_setup_probes_the_network_before_it_opens_and_never_on_a_request(state, monkeypatch):
+    events = []
+    monkeypatch.setattr(pair_module.network, "is_online",
+                        lambda timeout=5.0: events.append("probe") or True)
+    handed = {}
+
+    class NetworkCapturingController(CompletingController):
+        def __init__(self, *, network, **kwargs):
+            super().__init__(**kwargs)
+            handed["network"] = network
+
+    monkeypatch.setattr(pair_module, "SetupController", NetworkCapturingController)
+    assert pair(on_open=lambda window: events.append("open"), timeout_s=60).outcome is PairOutcome.PAIRED
+    assert events == ["probe", "open"]
+    assert handed["network"].cached_online() is True
+    assert events == ["probe", "open"]  # answered from that probe
+
+
+def test_a_slow_first_probe_does_not_hold_setup_back(state, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(pair_module.network, "is_online", lambda timeout=5.0: release.wait(5))
+    monkeypatch.setattr(pair_module, "FIRST_PROBE_WAIT_S", 0.2, raising=False)
+    seen = {}
+
+    class NetworkCapturingController(SilentController):
+        def __init__(self, *, network, **kwargs):
+            super().__init__(**kwargs)
+            seen["network"] = network
+
+    def on_open(window):
+        seen["opened_after"] = time.monotonic() - start
+        seen["online_at_open"] = seen["network"].cached_online()
+
+    monkeypatch.setattr(pair_module, "SetupController", NetworkCapturingController)
+    answer = threading.Timer(2.0, release.set)  # the probe answers after 2 s
+    answer.start()
+    start = time.monotonic()
+    try:
+        assert pair(on_open=on_open, timeout_s=60).outcome is PairOutcome.WINDOW_CLOSED
+    finally:
+        release.set()
+        answer.cancel()
+    assert seen["opened_after"] < 1.0
+    assert seen["online_at_open"] is False  # offline until the probe answers
+
+
+def test_ctrl_c_while_the_first_probe_runs_closes_setup_quietly(state, monkeypatch):
+    made = []
+
+    class InterruptedNetwork(pair_module._SystemNetwork):
+        def start(self, *args):
+            made.append(self)
+            super().start(*args)
+            raise KeyboardInterrupt  # Ctrl-C while pair() waits for the first answer
+
+    monkeypatch.setattr(pair_module, "_SystemNetwork", InterruptedNetwork)
+    monkeypatch.setattr(pair_module, "SetupController", CompletingController)
+    opened = []
+    try:
+        result = pair(on_open=opened.append, timeout_s=60)
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C while the network was probed escaped pair()")
+    assert result.outcome is PairOutcome.WINDOW_CLOSED and opened == []
+    assert made[0]._stopped.is_set()  # its probe thread stops with setup
+
+
+def test_bluetooth_that_wont_turn_on_is_reported_without_probing_the_network(state, monkeypatch):
+    probes = []
+    release = threading.Event()
+
+    def slow_probe(timeout=5.0):
+        probes.append(timeout)
+        return release.wait(5)
+
+    class BlockedBleServer(FakeBleServer):
+        def open(self):
+            raise pair_module.BluetoothUnavailable("Bluetooth is turned off (rfkill soft block).")
+
+    monkeypatch.setattr(pair_module.network, "is_online", slow_probe)
+    monkeypatch.setitem(sys.modules, "musegadget.ble_server", types.SimpleNamespace(BleServer=BlockedBleServer))
+    answer = threading.Timer(2.0, release.set)
+    answer.start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(pair_module.BluetoothUnavailable):
+            pair(on_open=lambda window: None, timeout_s=60)
+    finally:
+        release.set()
+        answer.cancel()
+    assert time.monotonic() - start < 1.0
+    assert probes == []
 
 
 def test_a_new_pairing_offers_and_stores_its_node_id(state, monkeypatch):
