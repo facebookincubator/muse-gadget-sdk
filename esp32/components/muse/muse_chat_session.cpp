@@ -188,6 +188,9 @@ enum cmd_type_t : uint8_t {
 #if CONFIG_MUSE_PHOTO_NOTES
     CMD_PHOTO,
 #endif
+#if CONFIG_MUSE_DICTATION_FIELD
+    CMD_DICTATE,
+#endif
 };
 
 struct cmd_t {
@@ -304,6 +307,12 @@ struct turn_t {
     uint32_t review;         /* this turn's identity for reply review (typed turns all have gen 0) */
 #endif
     bool text;               /* typed at the console: the reply goes there, unspoken */
+#if CONFIG_MUSE_DICTATION_FIELD
+    bool dictate;            /* dictation into a field: the transcript is the result, no chat */
+    bool dict_error;         /* its stream reported an error */
+    bool dict_full;          /* its transcript is full: nothing more is added */
+    char dict_committed[1024];   /* its finals so far: the transcript without the partial */
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
     int64_t pace_us;
@@ -378,6 +387,82 @@ EXT_RAM_BSS_ATTR static pending_t s_pending;
 static muse_options_t *s_option_send, *s_option_save;
 static bool s_option_sending;
 static int64_t s_option_state_us;
+#if CONFIG_MUSE_DICTATION_FIELD
+static size_t whole_chars(const char *s, size_t n);
+
+/* Dictation's transcript (muse_dictation_text): written by the session task, read from any thread, under a lock. It
+ * belongs to one dictation (its turn's gen), and only that one's lines change it: muse_dictate_begin() hands it to the
+ * new dictation and muse_hatch_chat_forget() to none, at once, so a line already on its way from the last dictation (or
+ * account) is dropped. Never logged. */
+#include <mutex>
+static std::mutex s_dict_lock;
+static uint32_t s_dict_owner;   /* the dictation's gen; 0: none */
+static uint32_t s_dict_n;       /* transcripts published (the number readers see) */
+static char s_dict_text[1024];
+static bool s_dict_final;
+
+static void dict_publish(uint32_t gen, const char *text, bool final)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
+    strlcpy(s_dict_text, text ? text : "", sizeof(s_dict_text));
+    s_dict_final = final;
+    s_dict_n++;
+}
+
+/* The last transcript published becomes the final one. */
+static void dict_settle(uint32_t gen)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (gen != s_dict_owner) {
+        return;
+    }
+    s_dict_final = true;
+    s_dict_n++;
+}
+
+/* The turn number when settings last changed (muse_hatch_chat_forget): a dictation asked for at or before it is
+ * the last account's, and never starts. */
+static std::atomic<uint32_t> s_forget_gen{0};
+
+static bool dictation_current(uint32_t gen)
+{
+    return gen == s_gen.load() && gen > s_forget_gen.load();
+}
+
+/* Stops every dictation changing the transcript, which stays as it is (a cancel). Any thread. */
+static void dict_release(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_dict_owner = 0;
+}
+
+/* muse_dictate_begin()'s number, and the transcript handed to it, in one step with a settings change's (dict_forget):
+ * a dictation either comes after the change and owns its transcript, or before it and never starts. */
+static uint32_t dict_begin(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    uint32_t gen = ++s_gen;
+    s_dict_owner = gen;
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+    return gen;
+}
+
+static void dict_forget(void)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    s_forget_gen = s_gen.load();   /* a dictation asked for before this never opens on the next account */
+    s_dict_owner = 0;              /* nor is the last account's transcript readable, or changed */
+    s_dict_text[0] = '\0';
+    s_dict_final = false;
+    s_dict_n++;
+}
+#endif
+
 static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_hatch_incoming() */
 static std::atomic<bool> s_incoming_used{false};   /* a voice task plays them (the Voice PE's doesn't) */
 
@@ -1542,18 +1627,22 @@ static bool pump_mic(void)
 {
     static int16_t in[MIC_RATE / 50];
     static int16_t up[MIC_RATE / 50 * DICT_RATE / MIC_RATE + 4];
-    bool did = false;
     for (;;) {
         /* Never run more than a second ahead of real time: the ASR upstream drops floods. */
         double elapsed = (now_us() - s_turn.start_us) / 1e6;
         if ((s_turn.sent24 + DICT_CHUNK_BYTES / 2) / (double)DICT_RATE > 1.0 + 1.5 * elapsed) {
-            return did;
+            return true;   /* ahead of real time: the rest waits for the next poll (nothing failed) */
+        }
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this turn's */
         }
         size_t got = xStreamBufferReceive(s_in, in, sizeof(in), 0) / sizeof(int16_t);
         if (!got) {
             break;
         }
-        did = true;
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        }
         size_t n = resample(&s_turn.up, in, got, up);
         const uint8_t *p = reinterpret_cast<const uint8_t *>(up);
         size_t bytes = n * sizeof(int16_t);
@@ -1684,6 +1773,11 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 static bool record_note(void)
 {
     for (;;) {
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* a cancel or the next turn was asked for: the mic's audio is no longer this note's */
+        }
+#endif
         size_t room = NOTE_PART_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
@@ -1691,6 +1785,11 @@ static bool record_note(void)
         if (!got) {
             break;
         }
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.gen != s_gen.load()) {
+            return true;   /* asked for meanwhile: what it read may be the next turn's, and goes nowhere */
+        }
+#endif
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
         if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
@@ -1849,6 +1948,44 @@ static void text_begin(const char *text)
 }
 #endif
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* A dictation's transcript lines (dictate_begin): each cumulative transcript is published, finals are kept as
+ * segments, and the turn ends with the stream (on_dictation_end); nothing goes to the chat. The transcript keeps its
+ * first 1023 bytes, in whole characters: once a final fills it, nothing more is added. */
+static void on_dictate_line(cJSON *line, const char *type, const char *text)
+{
+    char heard[sizeof(s_turn.dict_committed)];
+    if (!strcmp(type, "partial") && text) {
+        if (s_turn.dict_full) {
+            return;
+        }
+        if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed, s_turn.dict_committed[0] ? " " : "",
+                     text) >= (int)sizeof(heard)) {
+            heard[whole_chars(heard, strlen(heard))] = '\0';
+        }
+        dict_publish(s_turn.gen, heard, false);
+        emit(MUSE_HATCH_EV_HEARD, heard);
+    } else if (!strcmp(type, "final")) {
+        if (s_turn.dict_full) {
+            return;
+        }
+        if (snprintf(heard, sizeof(heard), "%s%s%s", s_turn.dict_committed,
+                     s_turn.dict_committed[0] && text && text[0] ? " " : "", text ? text : "") >= (int)sizeof(heard)) {
+            heard[whole_chars(heard, strlen(heard))] = '\0';
+            s_turn.dict_full = true;
+        }
+        /* kept: a segment's final can come after the half-close, and more may follow until the stream ends */
+        strlcpy(s_turn.dict_committed, heard, sizeof(s_turn.dict_committed));
+        dict_publish(s_turn.gen, heard, false);
+        emit(MUSE_HATCH_EV_HEARD, heard);
+    } else if (!strcmp(type, "error")) {
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(line, "code"));
+        ESP_LOGW(TAG, "dictation: error %s", code ? code : "(no code)");   /* the code only: its message may quote speech */
+        s_turn.dict_error = true;   /* the dictation fails when its stream ends */
+    }
+}
+#endif
+
 static void on_dictation_line(cJSON *line)
 {
     const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(line, "type"));
@@ -1856,6 +1993,12 @@ static void on_dictation_line(cJSON *line)
     if (!type) {
         return;
     }
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (s_turn.dictate) {
+        on_dictate_line(line, type, text);
+        return;
+    }
+#endif
     char heard[1024];
     if (!strcmp(type, "partial") && text) {
         strlcpy(s_turn.partial, text, sizeof(s_turn.partial));
@@ -1881,6 +2024,13 @@ static void on_dictation_line(cJSON *line)
 
 static void on_dictation_end(bool ok)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    bool timed_out = false;
+    if (s_turn.dictate && find_stream(s_turn.dict_id)) {
+        send_reset(s_turn.dict_id);   /* timed out: the stream's late lines must not reach the next turn */
+        timed_out = true;
+    }
+#endif
     s_turn.dict_id = 0;
     if (s_turn.chat_posted || s_turn.phase == P_IDLE) {
         return;
@@ -1889,6 +2039,21 @@ static void on_dictation_end(bool ok)
         turn_fail(ok ? "MUSE STOPPED LISTENING" : "MUSE COULDN'T LISTEN");
         return;
     }
+#if CONFIG_MUSE_DICTATION_FIELD
+    if (s_turn.dictate) {
+        if (!ok || s_turn.dict_error || timed_out) {
+            turn_fail("MUSE COULDN'T LISTEN");   /* the transcript so far stays readable, not final */
+            return;
+        }
+        /* the last transcript is the final one */
+        s_turn.chat_posted = true;
+        dict_settle(s_turn.gen);
+        ESP_LOGI(TAG, "dictation: done");
+        emit(MUSE_HATCH_EV_DONE, nullptr);
+        turn_finish();
+        return;
+    }
+#endif
     char heard[1024];
     snprintf(heard, sizeof(heard), "%s%s%s", s_turn.committed, s_turn.committed[0] ? " " : "", s_turn.partial);
     post_chat(heard);
@@ -3215,6 +3380,14 @@ static void stream_data(stream_t *s, ConstByteSpan data)
     }
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* A dictation's stream ended: its transcript stands only after a 2xx answer. */
+static void dict_stream_end(const stream_t *s, bool ok)
+{
+    on_dictation_end(ok && s->status / 100 == 2);
+}
+#endif
+
 /* Returns false when the connection has to go. */
 static bool stream_end(stream_t *s, bool ok)
 {
@@ -3224,6 +3397,12 @@ static bool stream_end(stream_t *s, bool ok)
         return false;
     case K_DICT:
         close_stream(s);
+#if CONFIG_MUSE_DICTATION_FIELD
+        if (s_turn.dictate) {
+            dict_stream_end(s, ok);
+            break;
+        }
+#endif
         on_dictation_end(ok);
         break;
     case K_CHAT:
@@ -3910,6 +4089,51 @@ static bool call_busy(void)
 #endif
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+/* Dictation into a field: the streaming dictation request whatever VOICE_NOTE says, and the transcript is the result
+ * (on_dictation_line). */
+static void dictate_begin(uint32_t gen)
+{
+    if (!turn_start(gen, false)) {
+        return;
+    }
+    s_turn.dictate = true;
+    char path[64];
+    snprintf(path, sizeof(path), "/api/voice/dictation?sample_rate_hz=%d", DICT_RATE);
+    s_turn.dict_id = open_stream(K_DICT, "POST", path, nullptr, "application/x-ndjson", nullptr, false);
+    if (!s_turn.dict_id) {
+        disconnect("dictation open failed");
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    s_turn.phase = P_LISTEN;
+}
+
+/* What carries a listening turn's mic audio: a voice note, or the dictation stream, which a dictation into a field
+ * always uses. None once a cancel or another turn's start has been asked for (s_gen moved on): the mic's buffer then
+ * holds the next turn's audio, which never goes to this turn's request. */
+static bool listen_pump(void)
+{
+    if (s_turn.gen != s_gen.load()) {
+        return true;
+    }
+    return VOICE_NOTE && !s_turn.dictate ? record_note() : pump_mic();
+}
+
+/* CMD_DICTATE: starts the dictation if it is still the one asked for last and not from before a settings change;
+ * one from before it ends with an error, so its caller isn't left waiting. */
+static void dictate_cmd(uint32_t gen)
+{
+    if (dictation_current(gen)) {
+        dictate_begin(gen);
+    } else if (gen == s_gen.load() && s_turn.phase == P_IDLE) {
+        s_turn.gen = gen;
+        s_turn.text = false;   /* (a typed turn's flag would send the error to the console) */
+        emit(MUSE_HATCH_EV_ERROR, "SETTINGS CHANGED");
+    }
+}
+#endif
+
 static void handle(const cmd_t &cmd)
 {
     switch (cmd.type) {
@@ -3940,6 +4164,11 @@ static void handle(const cmd_t &cmd)
             turn_begin(cmd.gen);
         }
         break;
+#if CONFIG_MUSE_DICTATION_FIELD
+    case CMD_DICTATE:
+        dictate_cmd(cmd.gen);
+        break;
+#endif
     case CMD_END:
         if (cmd.gen == s_turn.gen && !s_turn.text && s_turn.phase == P_LISTEN) {
             s_turn.end_requested = true;
@@ -4137,7 +4366,11 @@ static void hatch_task(void *arg)
 #endif
         bool sent = true;
         if (s_turn.phase == P_LISTEN) {
+#if CONFIG_MUSE_DICTATION_FIELD
+            sent = listen_pump();
+#else
             sent = VOICE_NOTE ? record_note() : pump_mic();
+#endif
         }
         if (!sent) {
             drop_connection("send failed");
@@ -4263,6 +4496,9 @@ extern "C" void muse_hatch_chat_connect(void)
 
 extern "C" void muse_hatch_chat_forget(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_forget();
+#endif
     post(CMD_FORGET, 0);
 }
 
@@ -4291,6 +4527,35 @@ extern "C" void muse_hatch_turn_begin(void)
     post(CMD_BEGIN, gen);
 }
 
+#if CONFIG_MUSE_DICTATION_FIELD
+extern "C" bool muse_dictate_begin(void)
+{
+    uint32_t gen = dict_begin();   /* from here on, never the last dictation's transcript */
+    xStreamBufferReset(s_in);
+    drain_out();
+    cmd_t cmd{ CMD_DICTATE, gen, nullptr };
+    return s_cmds && xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(100)) == pdTRUE;
+}
+
+extern "C" uint32_t muse_dictation_text(char *out, size_t cap, bool *final)
+{
+    std::lock_guard<std::mutex> hold(s_dict_lock);
+    if (cap) {
+        size_t n = strnlen(s_dict_text, sizeof(s_dict_text) - 1);
+        size_t k = n < cap - 1 ? n : cap - 1;
+        while (k > 0 && k < n && (static_cast<unsigned char>(s_dict_text[k]) & 0xC0) == 0x80) {
+            k--;   /* a whole character */
+        }
+        memcpy(out, s_dict_text, k);
+        out[k] = '\0';
+    }
+    if (final) {
+        *final = s_dict_final;
+    }
+    return s_dict_n;
+}
+#endif
+
 extern "C" void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {
     size_t bytes = frames * sizeof(int16_t);
@@ -4313,6 +4578,9 @@ extern "C" void muse_hatch_turn_end(void)
 
 extern "C" void muse_hatch_turn_cancel(void)
 {
+#if CONFIG_MUSE_DICTATION_FIELD
+    dict_release();   /* a cancelled dictation's lines on their way can't finish its transcript */
+#endif
     uint32_t gen = s_gen.load();
     ++s_gen;
     post(CMD_CANCEL, gen);
