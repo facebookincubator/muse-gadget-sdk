@@ -600,7 +600,8 @@ bool owner_data_restart_owed(void)
 }
 
 /* Whatever a component wrote back since the forget (a setting saved from what it held in RAM) goes, in each part this
- * run did. Its own failure changes nothing: the forget's marks, not this, carry what a power cut stopped. */
+ * run did. The forget's marks, not this, carry what a power cut stopped; false: not all erased (before a new owner's
+ * answer, that answer doesn't go: owner_data_sweep_before_answer()). */
 static bool sweep_written_back(void)
 {
     if (!atomic_load(&s_forgot)) return true;

@@ -310,3 +310,8 @@ typedef enum {
 } config_recover_t;
 // At boot, before anything reads the setup.
 config_recover_t config_reprovision_recover(void);
+// After boot's recovery: whether the owner change's marks beside the journal (app.c's owner_wipe and mg_q_forget)
+// count now. True once it found no journal open, or put back a token update's (which leaves an earlier owner change's
+// marks); false before it ran, while a journal is still open or unread, and once it put a re-setup back (its rollback
+// erased that setup's marks, verified, and none begins beside owed ones).
+bool config_reprovision_marks_count(void);

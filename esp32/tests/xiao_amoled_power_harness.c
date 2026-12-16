@@ -285,7 +285,6 @@ static void a_key_turns_it_on(void)
     s_sd_changes_at = 1000;
     assert(woken_at() == 1000);
     assert(!stays_on(1000));
-
 }
 
 /* The read as it goes to sleep fails once (read 2: after the keys-up check): read again, so a tap still turns it on

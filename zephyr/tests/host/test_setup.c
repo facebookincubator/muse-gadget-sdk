@@ -1012,6 +1012,9 @@ static void test_reprovision(void)
 	host_settings_fail_read(1);
 	CHECK(mg_setup_store_owner_due_before_load());
 	host_settings_fail_read(0);
+	host_settings_list_only(0); /* a listing that ends early, before the record */
+	CHECK(mg_setup_store_owner_due_before_load());
+	host_settings_list_only(-1);
 	host_advance(600);
 	mg_setup_disconnected();
 	boot();

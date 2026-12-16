@@ -143,6 +143,20 @@ int main(void) {
               cut, resetup, replays, clip_forgets);
         check_old("re-setup cut");
     }
+    /* Put back, a read of its erased marks that fails never wipes the owner kept: the recovery's own answer says they
+     * don't count. */
+    static const char *const unread[] = {"owner_wipe", "mg_q_forget"};
+    for (size_t i = 0; i < 2; i++) {
+        old_setup();
+        CHECK(config_reprovision_begin() && config_set_str("mg_q_forget", "1") && config_set_str("owner_wipe", "1"),
+              "a re-setup's marks");
+        s_fail_get = unread[i];
+        s_fail_get_times = 1000;
+        boot();
+        s_fail_get = NULL;
+        CHECK(!config_reprovision_open() && replays == 0 && clip_forgets == 0,
+              "re-setup put back, %s unread: replays=%d clips=%d", unread[i], replays, clip_forgets);
+    }
 
     /* The journal's marker can't be read: nothing decided, the marks kept for a boot that can tell. */
     owed_marks();

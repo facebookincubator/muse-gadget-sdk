@@ -3006,14 +3006,14 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     // with the new pair.
     forget_vm_session();
 #endif
+    // An owner change's sweep of what was written back goes now, not at the restart: what the new owner's phone
+    // writes once it has auth_ok stays (owner_data_sweep_before_answer()). Before anything shows the setup done.
+    if (!sweep_before_answer(session_generation)) return false;
     setup_stage_set("done");
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
     mg_glue_setup_changed();   // also drops a token proof made with the old key
     session_tokens_release();  // the old setup's device session has ended
-    // An owner change's sweep of what was written back goes now, not at the restart: what the new owner's phone
-    // writes once it has auth_ok stays (owner_data_sweep_before_answer()).
-    if (!sweep_before_answer(session_generation)) return false;
     ble_server_send_pairing_status("auth_ok", session_generation);
     // Link setup advertising stops; musegadgets advertising goes on.
     stop_setup_ble("token-only provision");
@@ -3369,13 +3369,13 @@ static void on_provision(const char *ssid, const char *password,
     // end, and each starts again on the committed one; on a build that
     // restarts next too, so none runs for the old setup until then.
     if (reprovisioning) forget_vm_session();
+    if (!sweep_before_answer(session_generation)) goto done;   // as token-only provisioning does, before "done"
     setup_stage_set("done");
     atomic_store(&s_setup_credentials_on_trial, false);   // committed: the pairing's now
     ui_set_status("auth_ok");
     led_status_set_state(LED_STATE_AUTH_OK);
     mg_glue_setup_changed();
     session_tokens_release();  // the old setup's device session has ended
-    if (!sweep_before_answer(session_generation)) goto done;   // as token-only provisioning does
     ble_server_send_pairing_status("auth_ok", session_generation);
     stop_setup_ble("provision");
     (void)complete_setup_and_stop_ble;   // the flow without gadget support
@@ -5818,7 +5818,8 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
         pass = kept;
     }
     wifi_known_auth_t heard = wifi_mgr_heard_network_auth(ssid, pass[0] != '\0');
-    wifi_known_auth_t kind = pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE
+    wifi_known_auth_t kind = kept[0] ? saved   // its saved kind too: what a scan heard under its name never changes it
+                             : pass[0] ? (saved == WIFI_KNOWN_AUTH_SAE || heard == WIFI_KNOWN_AUTH_SAE
                                             ? WIFI_KNOWN_AUTH_SAE : WIFI_KNOWN_AUTH_PSK)
                              : saved == WIFI_KNOWN_AUTH_OWE || heard == WIFI_KNOWN_AUTH_OWE ? WIFI_KNOWN_AUTH_OWE
                              : WIFI_KNOWN_AUTH_OPEN;
@@ -5829,7 +5830,7 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
     // the name in a scan says nothing of a hidden one under it.
     int visibility = hidden ? 1 : saved_there ? -1 : WIFI_KNOWN_HIDDEN_UNKNOWN;
     bool remembered = wifi_known_remember(ssid, pass, kind, visibility);
-    memset(kept, 0, sizeof(kept));
+    mbedtls_platform_zeroize(kept, sizeof(kept));
     if (!remembered) {
         ESP_LOGW(TAG, "failed to save wifi network");
     } else {
@@ -6681,12 +6682,13 @@ void app_run(void) {
     bool rolled_back;
     (void)recover_cut_resetup(&rolled_back);
     // Then an owner change whose cleanup a power cut stopped (OWNER_WIPE_KEY), and its clips' mark (below): read once
-    // the journal is put back, and owed whenever it's known closed, whichever journal that recovery closed. A re-setup
-    // put back erased the marks its commit wrote (config_reprovision_rollback()), and none begins beside owed ones
-    // (config_reprovision_begin()); a token update put back leaves an earlier owner change's, still owed now. A
-    // journal still open, or unread: any mark stays for a boot that can tell.
-    bool journal_closed = config_reprovision_state() == CONFIG_JOURNAL_CLOSED;
-    config_key_lookup_t wipe_mark = journal_closed ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;
+    // the journal is put back, and owed when that recovery says they count (config_reprovision_marks_count()): it
+    // found no journal open, or put back a token update's, which leaves an earlier owner change's marks. Not after it
+    // put a re-setup back (its rollback erased the marks its commit wrote, verified, and none begins beside owed ones),
+    // so a read of them that fails then never wipes the owner kept; nor while a journal is still open or unread: any
+    // mark stays for a boot that can tell. Its own answer, never the journal read again.
+    bool marks_count = config_reprovision_marks_count();
+    config_key_lookup_t wipe_mark = marks_count ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;
     if (wipe_mark == CONFIG_KEY_LOOKUP_ERROR) wipe_mark = config_key_lookup(OWNER_WIPE_KEY);   // a read that failed: again
     if (wipe_mark != CONFIG_KEY_NOT_FOUND) {   // a mark it still can't read is owed
         // Now, before Wi-Fi, BLE or SAFE mode let anyone use the gadget: the cleanup's mark retires once the passcode
@@ -6717,10 +6719,10 @@ void app_run(void) {
     mg_glue_start();
     // A setup committed but cut short before the last owner's clips went:
     // they go now, before Bluetooth starts. Only once it's known committed
-    // (its journal closed, read after its recovery above): with one open, or
-    // unread, the mark may be a setup's that never committed, and the clips its
-    // owner's still.
-    if (journal_closed && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
+    // (its recovery above says the marks count): with one open, or unread, the
+    // mark may be a setup's that never committed, and the clips its owner's
+    // still; after a re-setup put back, none is left to read.
+    if (marks_count && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND
         && mg_glue_queue_forget("setup commit cut short")) {
         (void)config_erase_key("mg_q_forget");
     }

@@ -107,6 +107,7 @@ static int wifi_known_load(wifi_known_list_t *list) {
     return 1;
 }
 static void wifi_known_wipe(wifi_known_list_t *list) { memset(list, 0, sizeof(*list)); }
+static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
 static void ui_set_wifi(const char *ssid) { (void)ssid; }
@@ -150,6 +151,11 @@ int main(void) {
     g_was = WIFI_KNOWN_AUTH_SAE;
     EXPECT(typed(NULL, false, false) == WIFI_KNOWN_AUTH_SAE && !strcmp(g_saved_pass, "saved-secret"),
            "saved WPA3, typed with none: stays WPA3 with its password");
+    g_was = WIFI_KNOWN_AUTH_PSK;   /* only a WPA3 access point heard under its name: still WPA2 */
+    g_heard_wpa3 = true;
+    EXPECT(typed("", false, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
+           "saved WPA2, WPA3 heard: stays WPA2");
+    g_heard_wpa3 = false;
     g_was_pass = "";   /* its password can't be read: nothing saved over it */
     EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved secured, password unread: not saved open");
     g_was_pass = "saved-secret";

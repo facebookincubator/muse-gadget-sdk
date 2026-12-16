@@ -143,6 +143,12 @@ static const char *const SETUP_COMMIT_MARKS[] = {"owner_wipe", "mg_q_forget"};
 // the marks, owed by an earlier owner change. Written before the journal opens, erased with its copies; without it, a
 // re-setup's. One that can't be read leaves the journal open (which marks are whose is unknown).
 #define TOKEN_JOURNAL_KEY "rp_token"
+// The kind of journal this run opened (reprovision_begin()), known in RAM until its commit or rollback, so a rollback
+// this run never reads its tag; none: one a boot finds, whose tag says (one it can't read leaves it open).
+enum { JOURNAL_KIND_NONE, JOURNAL_KIND_RESETUP, JOURNAL_KIND_TOKEN };
+static int s_journal_kind;
+static bool s_rolled_back_token;   // the last rollback put back a token update's journal (its marks left)
+static bool s_marks_count;         // boot's recovery: config_reprovision_marks_count()
 // Bumped before and after every change to the journal's marker or its copies
 // (odd while one is under way): a device key binding read that overlaps one
 // reads again (read_committed_binding()), so it never takes a kept-aside
@@ -1249,6 +1255,7 @@ static bool reprovision_begin(bool token_update) {
         ESP_LOGE(TAG, "couldn't keep the old setup aside; nothing changed");
     }
     atomic_store(&s_journal_withheld, ok && atomic_load(&s_credentials_withheld));
+    if (ok) s_journal_kind = token_update ? JOURNAL_KIND_TOKEN : JOURNAL_KIND_RESETUP;
     return ok;
 }
 
@@ -1267,6 +1274,7 @@ bool config_reprovision_commit(void) {
     journal_change_begin();
     // The commit point: from here the new values are the setup.
     bool ok = config_erase_key(REPROVISION_OPEN_KEY);
+    if (ok) s_journal_kind = JOURNAL_KIND_NONE;
     if (ok && !erase_backups()) ESP_LOGW(TAG, "old setup copies not erased yet (boot erases them)");
     journal_change_end();
     return ok;
@@ -1291,9 +1299,12 @@ static bool reprovision_rollback(void) {
     }
     atomic_store(&s_restoring_withheld, false);
     // Then a re-setup's marks, of the owner change it never committed (SETUP_COMMIT_MARKS); a token update's leaves
-    // them (TOKEN_JOURNAL_KEY, read again if a read failed). Still unreadable, which it is is unknown: the journal stays
-    // open, the marks as they are, for a retry or the next boot (never erased as a re-setup's when they may be owed).
-    config_key_lookup_t token = config_key_lookup(TOKEN_JOURNAL_KEY);
+    // them. Which it is: this run's own (s_journal_kind), else its tag (TOKEN_JOURNAL_KEY, read again if a read
+    // failed). Still unreadable, it's unknown: the journal stays open, the marks as they are, for a retry or the next
+    // boot (never erased as a re-setup's when they may be owed).
+    config_key_lookup_t token = s_journal_kind == JOURNAL_KIND_TOKEN     ? CONFIG_KEY_FOUND
+                                : s_journal_kind == JOURNAL_KIND_RESETUP ? CONFIG_KEY_NOT_FOUND
+                                                                         : config_key_lookup(TOKEN_JOURNAL_KEY);
     if (token == CONFIG_KEY_LOOKUP_ERROR) token = config_key_lookup(TOKEN_JOURNAL_KEY);
     if (token == CONFIG_KEY_LOOKUP_ERROR) {
         ESP_LOGE(TAG, "rollback: whether it's a token update can't be read; the journal stays open");
@@ -1310,7 +1321,11 @@ static bool reprovision_rollback(void) {
     // Only once every value is back does the journal go; until then a
     // retry, or the next boot, restores again.
     ok = ok && config_erase_key(REPROVISION_OPEN_KEY);
-    if (ok) (void)erase_backups();
+    if (ok) {
+        s_rolled_back_token = token == CONFIG_KEY_FOUND;
+        s_journal_kind = JOURNAL_KIND_NONE;
+        (void)erase_backups();
+    }
     return ok;
 }
 
@@ -1328,6 +1343,7 @@ config_recover_t config_reprovision_recover(void) {
     // stopped left nothing in RAM, so none is under way.
     atomic_store(&s_journal_changing, false);
     atomic_store(&s_journal_seq, 0u);
+    s_journal_kind = JOURNAL_KIND_NONE;   // nor which journal it was: its tag says
     journal_change_begin();
     config_recover_t result = reprovision_recover();
     journal_change_end();
@@ -1340,11 +1356,13 @@ static config_recover_t reprovision_recover(void) {
     // closed) restores nothing, nor for a closed one.
     journal_state_t state = journal_state();
     if (state == JOURNAL_UNKNOWN) state = journal_state();
+    s_marks_count = false;
     if (state == JOURNAL_UNKNOWN) {
         ESP_LOGE(TAG, "the re-provisioning journal can't be read: left as it is");
         return CONFIG_RECOVER_FAILED;
     }
     if (state == JOURNAL_CLOSED) {
+        s_marks_count = true;
         // Copies without the marker: a begin cut short, or a commit that
         // didn't get to erase them. Neither is part of the setup.
         bool found = config_key_lookup(TOKEN_JOURNAL_KEY) == CONFIG_KEY_FOUND;
@@ -1359,5 +1377,10 @@ static config_recover_t reprovision_recover(void) {
         ESP_LOGE(TAG, "restoring the old setup failed");
         return CONFIG_RECOVER_FAILED;
     }
+    s_marks_count = s_rolled_back_token;
     return CONFIG_RECOVER_RESTORED;
+}
+
+bool config_reprovision_marks_count(void) {
+    return s_marks_count;
 }

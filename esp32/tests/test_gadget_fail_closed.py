@@ -285,11 +285,14 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
                                                     "bool mg_face_forget(const char *why)\n{"))
         run = APP[APP.index("void app_run(void) {"):]
         recover = '(void)recover_cut_resetup(&rolled_back);'
-        # The marks are read after the recovery, and owed whenever the journal is then known closed, whichever journal
-        # it closed: a token update's leaves an earlier owner change's (their behaviour: test_owner_marks_at_boot.py).
-        closed = "bool journal_closed = config_reprovision_state() == CONFIG_JOURNAL_CLOSED;"
+        # The marks are read after the recovery, and owed when that recovery says they count: it found no journal open
+        # or put a token update back (which leaves an earlier owner change's), never after it put a re-setup back. Its
+        # own answer, not the journal read again (their behaviour: test_owner_marks_at_boot.py).
+        closed = "bool marks_count = config_reprovision_marks_count();"
         self.assertLess(run.index(recover), run.index(closed))
         self.assertLess(run.index(closed), run.index("config_key_lookup(OWNER_WIPE_KEY)"))
+        boot_marks = run[run.index(recover):run.index('    muse_boot_mark("mg_glue");')]
+        self.assertNotIn("config_reprovision_state()", boot_marks)
         # The journal read once (a failed read again), one it can't read counts as open.
         rc = fn(APP, "static bool recover_cut_resetup(bool *rolled_back) {")
         self.assertIn("*rolled_back = journal != CONFIG_JOURNAL_CLOSED;", rc)
@@ -298,10 +301,10 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertLess(rc.index("wifi_known_trial_owe_revert()"), rc.index("config_reprovision_recover()"))
         self.assertLess(rc.rindex("put_back_cut_resetup_wifi(journal == CONFIG_JOURNAL_OPEN)"),
                         rc.rindex("config_reprovision_recover()"))
-        self.assertIn("config_key_lookup_t wipe_mark = journal_closed ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;", run)
+        self.assertIn("config_key_lookup_t wipe_mark = marks_count ? config_key_lookup(OWNER_WIPE_KEY) : CONFIG_KEY_NOT_FOUND;", run)
         # The last owner's clips go at boot only once the setup is known committed (its journal closed): a mark
         # left by a setup that never committed, with recovery pending, never erases the current owner's.
-        self.assertIn('if (journal_closed && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND', run)
+        self.assertIn('if (marks_count && config_key_lookup("mg_q_forget") != CONFIG_KEY_NOT_FOUND', run)
         # Replayed at once, before Wi-Fi, BLE or SAFE mode let anyone use the gadget.
         due = run[run.index("if (wipe_mark != CONFIG_KEY_NOT_FOUND) {"):]
         self.assertLess(due.index("s_owner_wipe_due = true;"), due.index("owner_wipe_replay();"))

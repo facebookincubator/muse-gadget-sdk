@@ -604,17 +604,22 @@ static void test_a_token_update_leaves_an_owed_owner_change(void) {
         s_fail_get = NULL;
         CHECK(get("owner_wipe") && get("mg_q_forget"), "%s, then a boot: an owed mark dropped", when);
     }
-    // Its tag unreadable (a read that fails twice): which journal it is is unknown, so the rollback leaves it open and
-    // the marks as they are, at once and at boot, never erasing them as a re-setup's; once the tag reads, it goes.
+    // This run knows which journal it opened, so its own rollback never reads the tag: one that can't be read puts the
+    // update back all the same, the marks kept. A boot doesn't (its tag says): one it can't read leaves the journal
+    // open and the marks as they are, never erasing them as a re-setup's; once the tag reads, it goes.
     owed_marks();
-    s_fail_erase = "rp_open";   // the update's commit point fails: its journal stays open
+    s_fail_erase = "rp_open";   // the update's commit point fails, and its rollback's erase of it: still open
     CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000), "the update's commit failed");
     s_fail_erase = NULL;
     CHECK(config_reprovision_open() && get("rp_token"), "an open token-update journal");
     s_fail_get = "rp_token";
     s_fail_get_times = 2;
-    CHECK(!config_reprovision_rollback(), "unreadable tag: reported put back");
-    CHECK(config_reprovision_open() && get("owner_wipe") && get("mg_q_forget"), "unreadable tag: the marks went");
+    CHECK(config_reprovision_rollback() && !config_reprovision_open(), "this run's update, tag unread: not put back");
+    CHECK(get("owner_wipe") && get("mg_q_forget"), "this run's update, tag unread: the marks went");
+    owed_marks();
+    s_fail_erase = "rp_open";
+    CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000), "the update's commit failed");
+    s_fail_erase = NULL;
     s_fail_get = "rp_token";
     s_fail_get_times = 2;
     CHECK(config_reprovision_recover() == CONFIG_RECOVER_FAILED, "unreadable tag at boot: reported recovered");
@@ -623,6 +628,41 @@ static void test_a_token_update_leaves_an_owed_owner_change(void) {
     CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && !config_reprovision_open(), "the next boot");
     CHECK(get("owner_wipe") && get("mg_q_forget"), "the next boot: an owed mark dropped");
     printf("token update beside owed marks: %d writes, a cut at each, the marks kept\n", total);
+}
+
+// Boot's recovery says whether the marks count (config_reprovision_marks_count()): after none open, or a token update
+// put back, they do; after a re-setup put back (its rollback erased them) or a journal it couldn't read, they don't. A
+// re-setup's own rollback this run never reads its tag: one that can't be read still puts it back, its marks erased.
+static void test_the_marks_count_after_recovery(void) {
+    owed_marks();
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_NONE && config_reprovision_marks_count(), "none open");
+    owed_marks();
+    s_fail_erase = "rp_open";
+    CHECK(!config_set_token_pair("new-access", "new-refresh", 1793860000), "the update's commit failed");
+    s_fail_erase = NULL;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && config_reprovision_marks_count(),
+          "a token update put back: the marks don't count");
+    resetup_marked();
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_RESTORED && !config_reprovision_marks_count(),
+          "a re-setup put back: the marks count");
+    resetup_marked();
+    s_fail_get = "rp_open";
+    s_fail_get_times = 1000;
+    CHECK(config_reprovision_recover() == CONFIG_RECOVER_FAILED && !config_reprovision_marks_count(),
+          "an unread journal: the marks count");
+    s_fail_get = NULL;
+    (void)config_reprovision_recover();
+    // This run's re-setup, failing with its tag unreadable: put back, its own marks erased (no unpair for want of a tag).
+    old_setup();
+    CHECK(config_reprovision_begin(), "begin");
+    CHECK(config_set_str("mg_q_forget", "1") && config_set_str("owner_wipe", "1"), "its marks");
+    s_fail_get = "rp_token";
+    s_fail_get_times = 2;
+    CHECK(config_reprovision_rollback() && !config_reprovision_open() && !owner_change_marked(),
+          "this run's re-setup, tag unread: not put back");
+    s_fail_get = NULL;
+    check_old("this run's re-setup, tag unread");
+    printf("the marks count after recovery: as the journal it closed says\n");
 }
 
 // A re-setup beside an earlier owner change's marks (its cleanup owed) doesn't begin: its rollback would erase them as
@@ -670,6 +710,7 @@ int main(void) {
     test_a_rolled_back_resetup_leaves_no_owner_change();
     test_a_token_update_leaves_an_owed_owner_change();
     test_a_resetup_waits_for_an_owed_owner_change();
+    test_the_marks_count_after_recovery();
     printf("PASS reprovision journal\n");
     return 0;
 }
