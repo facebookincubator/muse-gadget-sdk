@@ -213,7 +213,8 @@ static uint32_t s_gate_started, s_gate_done;  /* the start that waited for a cle
 static char s_saved_id[MUSE_VC_CALL_ID_MAX];  /* the call the platform keeps ("" none) */
 static int64_t s_saved_started_ms;
 static std::atomic<bool> s_quit{false}, s_quit_done{false}, s_quit_clean{false};   /* muse_voice_call_quit */
-static std::atomic<bool> s_quit_refused{false};   /* since the quit, Muse refused an end-call (4xx): not confirmed */
+/* A call whose end Muse never confirmed is no longer kept to end (refused, given up, or replaced by a call never up) */
+static std::atomic<bool> s_unconfirmed{false};
 /* The newest start taken + 1 while nothing is open, kept, starting or sending an end-call, as of the last poll; 0
  * otherwise. Equal to s_gen + 1: every start published so far is done with. */
 static std::atomic<uint32_t> s_idle_at{1};
@@ -611,7 +612,16 @@ static void cleanup_keep(int64_t now)
         c.rec[0] = '\0';
     }
     if (s_cleanup.active && strcmp(s_cleanup.call_id, c.call_id) != 0) {
-        cleanup_drop("replaced by a later call's");
+        /* This later call never came up (that drops the earlier one, ACT_READY), so it may never have replaced the
+         * earlier one at Muse. One end-call is kept, this one's; the earlier one's record stays the platform's when
+         * this one has none, so a restart still ends it. */
+        s_unconfirmed = true;
+        if (!c.rec[0] && !strcmp(s_saved_id, s_cleanup.call_id)) {
+            ESP_LOGI(TAG, "earlier call %s: replaced by a later call's (its record kept)", s_cleanup.call_id);
+            s_cleanup = cleanup_t{};
+        } else {
+            cleanup_drop("replaced by a later call's");
+        }
     }
     if (!s_cleanup.active) {
         c.since_us = c.next_us = now;
@@ -620,10 +630,16 @@ static void cleanup_keep(int64_t now)
     }
 }
 
+static void cleanup_give_up(void)
+{
+    s_unconfirmed = true;
+    cleanup_drop("not confirmed ended; giving up");
+}
+
 static void cleanup_failed(int64_t now, const char *why)
 {
     if (s_cleanup.tries >= CLEANUP_TRIES) {
-        cleanup_drop("not confirmed ended; giving up");
+        cleanup_give_up();
         return;
     }
     ESP_LOGW(TAG, "earlier call %s: end-call %s", s_cleanup.call_id, why);
@@ -637,7 +653,7 @@ static void cleanup_send(int64_t now)
         return;
     }
     if (s_cleanup.tries >= CLEANUP_TRIES) {
-        cleanup_drop("not confirmed ended; giving up");
+        cleanup_give_up();
         return;
     }
     s_cleanup_len = 0;
@@ -664,6 +680,7 @@ static void cleanup_poll(int64_t now)
         return;
     }
     if (now - s_cleanup.since_us > CLEANUP_KEEP_US) {
+        s_unconfirmed = true;
         cleanup_drop("kept too long; dropped");
     } else if (s_call.state == MUSE_VC_IDLE && !s_pending_gen && now >= s_cleanup.next_us) {
         cleanup_send(now);
@@ -1064,13 +1081,13 @@ static void play(const muse_vc_event_t &ev, int64_t now)
         s_bad_audio++;
         return;
     }
-    if (!s_ptt && s_flush_req.load() != s_flush_ack.load()) {
-        return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
-    }
     if (!s_ptt && s_barge_fenced) {
         muse_vc_gate_retire(s_gate, ev.response_id);   /* a reply first heard now is the cancelled one: never plays */
         ++s_retired_audio;   /* after a device barge-in: maybe the cancelled reply's */
         return;
+    }
+    if (!s_ptt && s_flush_req.load() != s_flush_ack.load()) {
+        return;   /* barged in: the reader hasn't emptied the buffer yet (PTT: it waits in s_defer) */
     }
     muse_vc_gate_verdict_t verdict = MUSE_VC_GATE_PLAY;
     if (s_ptt) {
@@ -1634,7 +1651,7 @@ bool muse_voice_call_poll(void)
          * kept for the next start (one Muse didn't confirm). */
         bool settled = s_call.state == MUSE_VC_IDLE ||
                        (s_call.state == MUSE_VC_ENDING && !s_call.end_call_pending && !s_call.end_call_open);
-        s_quit_clean.store(!s_cleanup.active && !s_quit_refused.load());
+        s_quit_clean.store(!s_cleanup.active && !s_unconfirmed.load());
         s_quit_done.store(settled && !s_cleanup_id && !s_pending_gen && s_gen.load() == s_taken_gen);
     }
     return ok;
@@ -1723,8 +1740,8 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
         if (s_end_final) {
             saved_clear(s_call.call_id);
         }
-        if (!confirmed && s_end_final && s_quit.load()) {
-            s_quit_refused = true;
+        if (!confirmed && s_end_final) {
+            s_unconfirmed = true;   /* refused: not sent again, and not confirmed either */
         }
         if (!confirmed) {
             ESP_LOGW(TAG, "end-call not confirmed (HTTP %d)", status);
@@ -1737,7 +1754,7 @@ void muse_voice_call_stream_end(int64_t id, bool ok, int status)
         if (ok && status >= 200 && status < 300 && end_call_confirmed(s_cleanup_ans, s_cleanup_len)) {
             cleanup_drop("confirmed ended");
         } else if (status >= 400 && status < 500) {
-            if (s_quit.load()) s_quit_refused = true;
+            s_unconfirmed = true;
             cleanup_drop("end-call refused; not retried");
         } else {
             cleanup_failed(now_us(), "not confirmed");
@@ -1806,18 +1823,20 @@ extern "C" bool muse_voice_call_quit(int wait_ms)
     }
     s_quit.store(true);   /* from here on the session places no call */
     if (s_idle_at.load() == s_gen.load() + 1) {
-        return !s_quit_refused.load();   /* nothing open or kept, and every start so far done with */
+        return !s_unconfirmed.load();   /* nothing open or kept, and every start so far done with */
     }
     muse_session_call_wake();   /* never blocks: a full command queue wakes the session anyway */
     int64_t deadline = now_us() + (int64_t)(wait_ms > 0 ? wait_ms : 0) * 1000;
-    for (int waited = 0;; waited += 10) {
+    for (int waited = 0;;) {
         if (s_quit_done.load()) {
             return s_quit_clean.load();
         }
         if (waited >= wait_ms || now_us() >= deadline) {
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+        int step = wait_ms - waited < 10 ? wait_ms - waited : 10;   /* never past the budget */
+        vTaskDelay(pdMS_TO_TICKS(step) ? pdMS_TO_TICKS(step) : 1);
+        waited += step;
     }
 }
 

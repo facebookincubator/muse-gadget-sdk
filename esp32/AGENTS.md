@@ -908,12 +908,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   confirmed (`muse_voice_call_save`/`_load`, weak no-ops here), and the next
   start ends it the same way. The record holds one call: an earlier call
   still to be ended keeps it until a later call is up (its admission
-  replaced the earlier one at Muse), so a power loss before then leaves the
-  later call to Muse's disconnect grace, never the earlier one.
+  replaced the earlier one at Muse), and keeps it if the later call goes
+  before that, so a power loss before then leaves the later call to Muse's
+  disconnect grace, never the earlier one.
   `muse_voice_call_quit()` ends an open
   call, and a start not placed yet, on the way out, and places no other;
-  it's true only once every end-call is confirmed (a refused one isn't
-  sent again, and isn't confirmed either). If Muse doesn't confirm the end-call
+  it's true only once every end-call is confirmed (one refused, given up
+  after its tries, or an earlier call's that a later call never came up to
+  replace, isn't), and it never waits past its budget. If Muse doesn't confirm the end-call
   (`{"ok":true,...}`), the session drops its connection once the media is
   down, which makes the VM end the call. The gadget hangs up after
   `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds, and always at

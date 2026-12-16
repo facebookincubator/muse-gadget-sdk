@@ -252,7 +252,8 @@ void muse_session_call_wake(void)
     s_wakes++;
 }
 
-void vTaskDelay(TickType_t) {}
+static TickType_t s_max_delay;   /* the longest single wait asked for */
+void vTaskDelay(TickType_t t) { if (t > s_max_delay) s_max_delay = t; }
 
 /* The platform's record across a restart: the file $MUSE_VC_SAVED names
  * (two runs share it), else memory. */
@@ -2608,10 +2609,10 @@ static void device_barge_in_before_audio(void)
     line(id, ev_created("resp_a"));
     muse_voice_call_barge_in();
     poll();
+    line(id, cavd_id(9000, "pa"));   /* the cancelled reply's first audio, before the reader's ack */
     bool flushed = false;
     read_all(nullptr, &flushed);
     assert(flushed);
-    line(id, cavd_id(9000, "pa"));   /* the cancelled reply's first audio, after the flush */
     line(id, "{\"type\":\"response.output_audio_transcript.delta\",\"event_id\":\"e\",\"delta\":\"cut off\"}");
     std::vector<int16_t> got;
     flushed = false;
@@ -3552,6 +3553,67 @@ static void saved_earlier_outlives_a_later_start(void)
     assert(saved_names(call_id_of(later)));
 }
 
+static void saved_earlier_kept_when_later_drops(void)
+{
+    /* The connection goes while a later call is asked for but not up: the earlier, unconfirmed call keeps the
+     * platform's record (the later one has none), so a restart still ends it. */
+    int64_t id = live_call();
+    std::string earlier = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(earlier).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    muse_voice_call_start();
+    poll();
+    if (end_calls_for(earlier).size() > 1) {
+        answer_end(end_calls_for(earlier).back().id, 503);
+        poll();
+    }
+    assert(count("media") == 2);
+    lose_connection();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    poll();
+    assert(saved_names(earlier));
+}
+
+static void quit_after_cleanup_gives_up(void)
+{
+    /* Quit while an unconfirmed call's end-call is retried: once its tries run out it's dropped unconfirmed, so quit
+     * says false. */
+    int64_t id = live_call();
+    std::string call_id = call_id_of(id);
+    muse_voice_call_end();
+    poll();
+    answer_end(end_calls_for(call_id).at(0).id, 503);
+    poll();
+    stream_end(id, true, 200);
+    poll_expect_drop();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    assert(!muse_voice_call_quit(0));
+    s_connected = true;
+    for (int i = 0; i < 60 && !s_saved.empty(); i++) {
+        poll(1, 6 * 1000000LL);
+        for (const op_t &e : end_calls_for(call_id)) {
+            if (is_open(e.id)) answer_end(e.id, 503);
+        }
+    }
+    poll(3, 1000000);
+    assert(s_saved.empty() && end_calls_for(call_id).size() == 4 && !muse_voice_call_quit(0));   /* its own, 3 tries */
+}
+
+static void quit_budget(void)
+{
+    /* quit(1) never waits past its 1 ms. */
+    live_call();
+    s_max_delay = 0;
+    assert(!muse_voice_call_quit(1));
+    assert(s_max_delay <= 1);
+}
+
 static void quit_refused(void)
 {
     /* Muse refuses the end-call (403): not sent again, and not confirmed either, so quit says false. */
@@ -3699,7 +3761,8 @@ int main(int argc, char **argv)
                                     quit_while_connecting, quit_unconfirmed, saved_overlong, quit_while_saving,
                                     quit_after_restore, hang_up_while_saving, device_barge_in_send_fails,
                                     saved_earlier_outlives_a_later_start,
-                                    device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused };
+                                    device_barge_in_before_audio, device_barge_in_stale_stop, quit_refused,
+                                    saved_earlier_kept_when_later_drops, quit_after_cleanup_gives_up, quit_budget };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

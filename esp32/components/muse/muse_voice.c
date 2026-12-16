@@ -2168,9 +2168,6 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_gate_init(&c.gate, duplex, ptt ? 0 : CALL_TAIL_US);
     if (duplex) muse_vc_gate_set_converge(&c.gate, CALL_AEC_CONVERGE_US);
     muse_vc_talk_reset(&c.talk);
-    if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
-                         (int)(CALL_AEC_CONVERGE_US / 1000), s_duplex_gate ? ", talker gate on" : "");
-    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
     bool ended = false;
     int64_t caption_until = 0;
 #if CONFIG_LV_USE_SNAPSHOT
@@ -2195,6 +2192,13 @@ static void run_call(bool ptt, size_t waking_chunks)
      * AEC, or it couldn't start): half-duplex, as without it. */
     muse_aec_t *aec = ptt || duplex ? NULL : muse_aec_start();   /* (the board cancels the echo itself) */
 #endif
+    /* One mode line per call, once the mode is known (software echo cancellation started or not). */
+    if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
+                         (int)(CALL_AEC_CONVERGE_US / 1000), s_duplex_gate ? ", talker gate on" : "");
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+    else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
+#endif
+    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
     if (ptt) {
         muse_voice_call_start_ptt();
         /* These were captured while this waking press was held. Enqueue

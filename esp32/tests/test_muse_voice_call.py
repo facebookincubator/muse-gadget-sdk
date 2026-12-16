@@ -411,7 +411,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_resync', 'device_barge_in_late_done', 'quit_pending_start', 'quit_while_connecting',
              'quit_unconfirmed', 'saved_overlong', 'quit_while_saving', 'quit_after_restore', 'hang_up_while_saving',
              'device_barge_in_send_fails', 'saved_earlier_outlives_a_later_start',
-             'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused']
+             'device_barge_in_before_audio', 'device_barge_in_stale_stop', 'quit_refused',
+             'saved_earlier_kept_when_later_drops', 'quit_after_cleanup_gives_up', 'quit_budget']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -562,6 +563,15 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_device_barge_in_fence_lifts_only_on_the_callers_own_stop(self):
         self.run_case('device_barge_in_stale_stop')
+
+    def test_an_earlier_call_keeps_the_record_when_a_later_one_drops_before_it_is_up(self):
+        self.run_case('saved_earlier_kept_when_later_drops')
+
+    def test_quit_is_false_once_an_unconfirmed_end_call_is_given_up(self):
+        self.run_case('quit_after_cleanup_gives_up')
+
+    def test_quit_never_waits_past_its_budget(self):
+        self.run_case('quit_budget')
 
     def test_quit_is_false_when_muse_refuses_the_end_call(self):
         self.run_case('quit_refused')
