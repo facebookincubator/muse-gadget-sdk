@@ -680,6 +680,11 @@ static int app_dones, app_lit_writes, app_first_write_frame = -1;
 static bool app_played;
 static int app_left = -1;
 static void stop_tone_at_second_write(void) { if(writes==2) muse_voice_stop_tone(); }
+/* 265: a saved note comes due (Muse back within reach) during an app's first buffer. */
+static void note_due_at_first_write(void) {
+    if(writes!=1) return;
+    s_held[0].owner=atomic_load(&s_notes_owner); s_held[0].at_us=esp_timer_get_time(); s_held_count=1; s_next_send_us=0;
+}
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void phone_thinks_at_first_write(void) { if(writes==1) muse_voice_assistant_state(mg_assistant_state_thinking); }
 /* 264: the phone thinks during a tone, as the app asks for the next (one taken just before). */
@@ -714,7 +719,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -793,6 +798,15 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==265) {
+            /* A saved note coming due while an app's sound plays goes before its next buffer. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=note_due_at_first_write;
+            play_sound();
+            on_write=NULL;
+            assert(app_dones==1 && app_played && s_sounds==1);
+            s_held_count=0;
         } else if(scenario==264) {
             /* A phone's turn coming during a tone: the app's next tone isn't taken, so the speaker frees. */
 #if CONFIG_MUSE_GADGET_BLE_AUDIO

@@ -2723,7 +2723,7 @@ static void play_tone(void)
     muse_input_event_t next;
     app_playing(true);
     muse_wakeword_set_playback(true);
-    while (s_tone && !app_sound_yields() && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
+    while (s_tone && !app_sound_yields() && !held_due() && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
         taskENTER_CRITICAL(&s_tone_lock);
         if (!s_tone) {   /* stopped since */
             taskEXIT_CRITICAL(&s_tone_lock);
@@ -2795,7 +2795,7 @@ static void play_sound(void)
     muse_wakeword_set_playback(true);
     for (;;) {
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
-        bool yield = app_sound_yields();
+        bool yield = app_sound_yields() || held_due();   /* a saved note due goes first too */
         size_t n = 0;
         bool ending = false;   /* a buffer's last chunk in buf: it's told once that's written */
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
