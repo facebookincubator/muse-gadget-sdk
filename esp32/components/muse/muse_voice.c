@@ -401,7 +401,6 @@ static volatile bool s_clip_playing;
 static volatile uint32_t s_clip_drops;   /* under s_clip_mux: each stop for good, the one playing's too */
 #define CLIP_FOR_CLIENT_REPLY "client reply"
 /* With the seconds left: each change is a fresh caption, which a home that shows one only briefly keeps up. */
-#define CAPTION_SOUND "Playing a sound from Muse (%u s)"
 #define CLIP_FOR_MUSE_REPLY "reply from Muse"
 #define clip_queued() (s_clip != NULL)
 /* A talk press, a mute or a call starting stops a sound for good: one waiting to go on after a reply too, not
@@ -439,11 +438,20 @@ muse_voice_view_t muse_voice_call_view(void) { return atomic_load(&s_call_view);
 bool muse_voice_in_call(void) { return muse_voice_call_view() != MUSE_VOICE_VIEW_NONE; }
 bool muse_voice_wifi_busy(void) { return atomic_load(&s_wifi_turn) || muse_voice_in_call(); }
 
+bool muse_voice_sound_playing(void)
+{
+#if CONFIG_MUSE_SOUND_PLAY
+    return s_clip_playing;
+#else
+    return false;
+#endif
+}
+
 bool muse_voice_reply_holds_panel(void)
 {
 #if CONFIG_MUSE_SOUND_PLAY
     if (s_clip_playing) {
-        return true;   /* Muse's sound: the screen saying so stays lit until it ends */
+        return true;   /* Muse's sound: the screen stays lit until it ends */
     }
 #endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
@@ -2977,8 +2985,7 @@ static void play_clip(void)
     if (!pcm) {
         return;
     }
-    char shown[48] = "";
-    unsigned left_s = 0;
+    bool woke = false;
     const char *stop = NULL;
     size_t played = from;
     muse_wakeword_set_playback(true);
@@ -2987,17 +2994,12 @@ static void play_clip(void)
             stop = "stopped";   /* a press or mute while the last chunk played, even one undone since */
             break;
         }
-        if (!shown[0]) {
-            /* A sound never plays unseen: it wakes a dark screen as a phone's volume change does, and says what
-             * it is until it ends, the caption kept a moment after so a short one shows
-             * (muse_voice_reply_holds_panel holds the screen lit meanwhile). */
+        if (!woke) {
+            /* A sound never plays unseen: it wakes a dark screen as a phone's volume change does, to whatever
+             * view is up (Muse's own, if it put one up), and the home shows a speaker in its top row while it
+             * plays (muse_voice_sound_playing; muse_voice_reply_holds_panel holds the screen lit meanwhile). */
             muse_input_wake("a sound from Muse");
-        }
-        unsigned left = (unsigned)((n - played + MUSE_AUDIO_RATE - 1) / MUSE_AUDIO_RATE);
-        if (left != left_s) {
-            left_s = left;
-            snprintf(shown, sizeof(shown), CAPTION_SOUND, left);
-            muse_state_set_caption("%s", shown);
+            woke = true;
         }
         size_t chunk = n - played < MUSE_AUDIO_CHUNK ? n - played : MUSE_AUDIO_CHUNK;
         if (muse_audio_write(pcm + played, chunk) != ESP_OK) {
@@ -3012,9 +3014,6 @@ static void play_clip(void)
         muse_audio_write_drop();   /* stopped: not even the chain's last 2 ms of it */
     }
     muse_wakeword_set_playback(false);
-    if (shown[0]) {
-        muse_state_set_hint(shown);   /* expires: up long enough to render, even for a short one */
-    }
     /* A reply goes first, and the sound goes on from here once it has played, unless it was stopped for good
      * meanwhile. */
     bool resume = played < n && stop && (!strcmp(stop, CLIP_FOR_CLIENT_REPLY) || !strcmp(stop, CLIP_FOR_MUSE_REPLY));

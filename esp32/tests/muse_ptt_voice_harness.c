@@ -952,7 +952,7 @@ static void count_caption_changes(void) {
 /* 242: each of the clip's writes with the screen lit, held lit, and saying so. */
 static int shown_writes;
 static void clip_shown_check(void) {
-    if (!sleep_state && muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse (1 s)")) ++shown_writes;
+    if (!sleep_state && muse_voice_reply_holds_panel() && muse_voice_sound_playing() && !caption[0]) ++shown_writes;
 }
 /* 241: the clip's writes counted apart from the rest (the tap's own sounds); Muse's reply at its third. */
 static int clip_writes;
@@ -1526,15 +1526,14 @@ int main(int argc,char **argv) {
             assert(0);
 #endif
         } else if(scenario==248) {
-            /* A 2.5 s clip's caption counts its seconds down: three fresh captions, which a home that shows each
-             * only briefly keeps up, then none. */
+            /* A 2.5 s clip puts up no caption of its own: whatever is on screen stays, the home's sound icon aside. */
             size_t long_n=MUSE_AUDIO_RATE*5/2;
             int16_t *long_pcm=clip_pcm(long_n);
             assert(muse_voice_request_clip(long_pcm,long_n,owner,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             on_write=count_caption_changes;
             play_clip();
             on_write=NULL;
-            assert(caption_changes==3 && !strcmp(last_caption,"Playing a sound from Muse (1 s)"));
+            assert(caption_changes==0 && !caption[0]);
         } else if(scenario==243) {
             /* A clip waiting for a session that has ended (a reconnect while a client's reply holds the speaker)
              * frees the slot at once: the next session's sound isn't refused for it. */
@@ -1559,8 +1558,8 @@ int main(int argc,char **argv) {
             assert(0);
 #endif
         } else if(scenario==242) {
-            /* A clip that starts on a dark screen wakes it, as a late reply does, says what's playing and holds the
-             * screen lit until it ends; then the caption goes and the usual timeout runs. */
+            /* A clip that starts on a dark screen wakes it, as a phone's volume change does, holds it lit with the
+             * home's sound icon up (no caption) until it ends; then the usual timeout runs. */
             sleep_state=true;
             s_input=(TaskHandle_t)0x1;   /* the input task, waiting on its buttons with the display paused */
             input_nudges=0;
@@ -1572,7 +1571,7 @@ int main(int argc,char **argv) {
             assert(writes==11 && write_ends==1 && !clip_queued() && wakes==1 && shown_writes==11);
             assert(input_nudges==1);   /* told at once, so the display resumes for it */
             s_input=NULL;
-            assert(!muse_voice_reply_holds_panel() && !strcmp(caption, "Playing a sound from Muse (1 s)"));   /* a hint now */
+            assert(!muse_voice_reply_holds_panel() && !muse_voice_sound_playing() && !caption[0]);
         } else if(scenario==241) {
             /* Muse's late reply stops the clip at its third chunk, and the talk key is tapped while the reply
              * plays: the clip doesn't go on after the user's turn, nor ever. */

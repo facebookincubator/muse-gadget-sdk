@@ -236,9 +236,9 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(realtime=realtime):
                 self.run_case('voice', 241, board=1, realtime=realtime)
 
-    def test_a_sound_play_clip_wakes_a_dark_screen_and_says_so_until_it_ends(self):
-        # The screen lit, held lit and captioned through every chunk; afterwards the caption goes and the usual
-        # timeout runs (242).
+    def test_a_sound_play_clip_wakes_a_dark_screen_and_shows_its_icon_until_it_ends(self):
+        # The screen lit and held lit through every chunk with the sound icon up and no caption; afterwards the
+        # usual timeout runs (242).
         for realtime in (0, 1):
             with self.subTest(realtime=realtime):
                 self.run_case('voice', 242, board=1, realtime=realtime)
@@ -288,7 +288,7 @@ class StopWatchPTT(unittest.TestCase):
     def test_a_clients_capture_stops_a_waiting_clip(self):
         self.run_case('voice', 246, board=1, realtime=0, ble=1)
 
-    def test_a_clips_caption_counts_down_its_seconds(self):
+    def test_a_clip_puts_up_no_caption(self):
         self.run_case('voice', 248, board=1, realtime=0)
 
     def test_a_sound_play_clip_for_an_ended_session_frees_its_slot(self):

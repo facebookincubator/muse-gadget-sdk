@@ -35,7 +35,7 @@ set; a board compiles only its own, components/muse/CMakeLists.txt).
 
 Icons: components/muse/muse_icons_gen.h, the standard Material Icons glyphs
 (ICON_PATHS below) as 8-bit alpha masks at the sizes the UI draws (buttons, menu rows, the
-StopWatch's rim hints), plus the top row's Wi-Fi, Bluetooth and muted
+StopWatch's rim hints), plus the top row's Wi-Fi, Bluetooth, muted and playing
 speaker cropped to their ink at the battery's height.
 
     python3 tools/muse/gen_ui_assets.py [--fonts] [--icons]
@@ -309,8 +309,8 @@ MENU = ["call", "volume_up", "display", "mic", "battery", "bluetooth", "wifi", "
 # 24 s on the other boards (MUSE_ICON_MENU in muse_icons.c: 20, 21, 24); the four
 # catalog boards' icon box grown to its minimum physical size: 29 StopWatch, 28 Watcher, 35 ESP-Mosaico, 32 C6 1.8
 MENU_PX = [20, 21, 24, 28, 29, 32, 35]
-# The top row's Wi-Fi, Bluetooth and the muted speaker, also on the Sound page.
-INK = [(n, h) for n in ("wifi", "bluetooth", "volume_off") for h in (14, 16, 18)]
+# The top row's Wi-Fi, Bluetooth, the muted speaker (also on the Sound page) and Muse's sound playing.
+INK = [(n, h) for n in ("wifi", "bluetooth", "volume_off", "volume_up") for h in (14, 16, 18)]
 
 
 def raster(svg_text, px):
@@ -338,7 +338,7 @@ def gen_icons():
            " * by tools/muse/gen_ui_assets.py --icons at the drawn sizes:",
            " * button glyphs 36/42/48 px (52 % of a 72/81/92 px button), call controls 28 px,",
            " * menu-row glyphs %s px, the StopWatch rim hints 32 px, and the top" % "/".join(map(str, MENU_PX)),
-           " * row's Wi-Fi, Bluetooth and muted speaker cropped to their ink at 14/16/18 px tall, each behind",
+           " * row's Wi-Fi, Bluetooth, muted and playing speaker cropped to their ink at 14/16/18 px tall, each behind",
            " * MUSE_ICON_PX (buttons, call controls, hints), MUSE_ICON_MENU (menu rows) or",
            " * MUSE_ICON_INK (muse_icons.c: a board compiles its own), the Live call's",
            " * own (call, call_end, add, remove) behind MUSE_ICON_CALLS too. Material Icons",

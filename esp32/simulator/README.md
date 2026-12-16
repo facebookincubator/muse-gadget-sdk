@@ -225,6 +225,7 @@ Supported scenario keys are:
   `offline`, or `error`
 - `options`: the reply option picker's answers, separated by `|`
 - `image`: fill the image view with a six-digit RGB hex colour, or `hide`
+- `sound`: `true` while Muse's `sound.play` clip plays (the home's sound icon)
 - `speaker`, `call` (preview the live-call layout), `brightness`, and `advance` in milliseconds
 
 Invalid options and scenario values return a nonzero exit status and identify

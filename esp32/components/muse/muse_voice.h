@@ -57,6 +57,8 @@ void muse_voice_set_duplex_gate(bool on);
  * reaching the speaker, or a Live call's subtitles band on screen
  * (it holds a lit panel until it ends; it never wakes a dark one). Any task. */
 bool muse_voice_reply_holds_panel(void);
+/* Muse's own sound (sound.play) plays now: the home's top row shows a speaker while it does. Any task. */
+bool muse_voice_sound_playing(void);
 bool muse_voice_ptt_call(void);
 bool muse_voice_ptt_enabled(void);   /* next press, not the current call */
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
