@@ -158,6 +158,9 @@ class StopWatchPTT(unittest.TestCase):
 
     # main's voice scenarios carried into muse_ptt_voice_harness.c are 100 +
     # main's numbers (141-149, 164-169, 185-215): the call scenarios are 41-51 and 60-78.
+    def test_a_ble_press_whose_capture_cant_begin_lowers_the_mic_ring(self):
+        self.run_case('voice', 97, ble=1)
+
     def test_failed_notes_make_room_by_dropping_the_oldest(self):
         self.run_case('voice', 210, board=4, realtime=0)
 

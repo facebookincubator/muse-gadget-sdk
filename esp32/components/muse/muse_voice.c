@@ -2622,6 +2622,7 @@ static void mg_turn(mg_route_t route, bool from_client, bool barge_in, bool wake
         muse_state_set_caption(ble ? "" : "Recording for later");
     }
     if (!mg_voice_begin(route, from_client)) {
+        muse_mic_ring_set(false);   /* the hold raised it (hold_gate): nothing captures, so it goes down */
         go_idle(ble ? "Open Muse app" : "Couldn't record");
         return;
     }
