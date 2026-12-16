@@ -259,6 +259,38 @@ static void stuck_touch(void)
     puts("PASS stuck touch");
 }
 
+/* A press on the home's hold region (Talk: Screen) that isn't a turn yet when a card comes up: it ends at once, no
+ * turn (the voice task would take it, held, for one, and a swipe can no longer cancel it). */
+static void hold_card(void)
+{
+    sim_services_set_paired(true);
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    frame_tick(NULL);
+    assert(s_home);
+    int x = -1, y = -1;
+    for (int yy = 0; yy < s_h && x < 0; yy += 4) {
+        for (int xx = 0; xx < s_w; xx += 4) {
+            if (muse_home_talk_at(xx, yy)) {
+                x = xx, y = yy;
+                break;
+            }
+        }
+    }
+    assert(x >= 0);
+    touch(x, y, true);
+    touch(x, y, true);
+    assert(sim_services_touch_talk());   /* the voice task hears it from the touch-down */
+    sim_services_set_link_state(MUSE_LINK_CONFIRM);
+    chrome();
+    assert(!lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+    assert(!sim_services_touch_talk());   /* ended with the card, under 250 ms: no turn */
+    touch(x, y, false);
+    sim_services_set_link_state(MUSE_LINK_ONLINE);
+    chrome();
+    puts("PASS hold card");
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -283,6 +315,10 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "stuck")) {
         stuck_touch();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "hold")) {
+        hold_card();
         return 0;
     }
     int x, y;

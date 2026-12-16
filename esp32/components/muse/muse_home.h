@@ -113,6 +113,8 @@ bool muse_home_talk_at(int x, int y);
 
 /* A hold on the screen is past the threshold: the face doesn't slide. */
 bool muse_home_holding(void);
+/* The UI ended every touch that's down with no lift (a card came up, the screen went dark). LVGL task. */
+void muse_home_touch_lost(void);
 
 /* The home shows the time now (synced, set up, the home not hidden by a
  * reply's page): the subtitles' tall band stops below it. LVGL task. */

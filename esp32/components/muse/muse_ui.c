@@ -2898,6 +2898,7 @@ static void drop_held_touch(void)
     }
     if (any) {
         s_swipe.down = false;
+        muse_home_touch_lost();
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
         muse_call_touch_lost();
 #endif

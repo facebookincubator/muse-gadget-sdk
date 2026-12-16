@@ -604,6 +604,18 @@ bool muse_home_holding(void)
     return s_press.talking;
 }
 
+/* A press on the hold region that isn't a turn yet ends now, as a swipe would end it: LVGL sends the region nothing
+ * more until the lift, and the voice task would take the press, held, for a turn. A turn already going ends at the
+ * lift as before. */
+void muse_home_touch_lost(void)
+{
+    if (s_press.down && !s_press.cancelled && !s_press.talking) {
+        s_press.cancelled = true;
+        muse_input_touch_talk(false);
+        ESP_LOGI(TAG, "hold region: the touch was dropped before the hold, no talk");
+    }
+}
+
 /* ---- Speaker: tap = volume slider, long press = mute --------------- */
 
 static void show_speaker(void)
