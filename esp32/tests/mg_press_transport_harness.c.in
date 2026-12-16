@@ -38,6 +38,7 @@
 static const uint8_t silence[240];
 static bool blocked;              /* the stack refuses every notification */
 static bool block_data;           /* the Data channel is full; Control still goes */
+static bool block_control;        /* the stack refuses Control notifications; Data still goes */
 static size_t alloc_limit = 4096;
 static unsigned data, controls, ends;
 static uint8_t heard[48];         /* what the client heard, in order: 'D'own, 'L'abel, 'A'udio, 'U'p, 'S'top, 'G' other */
@@ -51,6 +52,9 @@ static bool notify(void *ctx, mg_ch_t ch, const uint8_t *m, size_t n)
         return false;
     }
     if (ch == MG_CH_DATA && block_data) {
+        return false;
+    }
+    if (ch == MG_CH_CONTROL && block_control) {
         return false;
     }
     if (ch == MG_CH_DATA) {
@@ -133,6 +137,7 @@ static void init(mg_proto_t *p)
     clock_now = 1000;
     blocked = false;
     block_data = false;
+    block_control = false;
     alloc_limit = 4096;
 }
 
@@ -520,7 +525,8 @@ static void four_levels(void)
 {
     static mg_proto_t p;
     /* The first press's button_down and label go, then the stack refuses everything: its close and three more whole
-     * presses wait, so four stop_mics wait at once. Each keeps its own capture level, the last one sent included. */
+     * presses wait, the last close in the slots kept for it, so four stop_mics wait at once. Each keeps its own
+     * capture level, the last one sent included. */
     init(&p);
     g_p = &p;
     for (int i = 1; i <= 4; i++) {
@@ -531,7 +537,7 @@ static void four_levels(void)
         mg_proto_capture_level(&p, &lv);
         mg_proto_live_end(&p, true);
     }
-    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS - 1 && p.capq.ctl_lost == 0);   /* the first up waits among the replies */
+    assert(p.capq.nctl == MG_CAPQ_CTL_SLOTS && p.capq.ctl_lost == 0);
     blocked = false;
     drain(&p);
     assert(!strcmp(heard_from(0), "DLUSDLUSDLUSDLUS") && p.capq.end_level.rms_db == -40.0f);
@@ -615,7 +621,7 @@ static void release_control_off(void)
     g_p = &p;
     assert(mg_proto_gesture(&p, mg_gesture_button_down) && nheard == 1);
     mg_proto_subscribe(&p, MG_CH_CONTROL, false);
-    assert(mg_proto_gesture(&p, mg_gesture_button_up) && !p.capq.nctl && (p.owe_up || p.ends_owed));
+    assert(mg_proto_gesture(&p, mg_gesture_button_up) && p.capq.nctl == 1);
     assert(!mg_proto_capture_pump(&p));
     mg_proto_subscribe(&p, MG_CH_CONTROL, true);
     mg_proto_capture_pump(&p);
@@ -777,6 +783,30 @@ static void release_ahead_of_replies(void)
     puts("PASS release ahead of replies: a release goes at once, ahead of a waiting reply");
 }
 
+static void release_offset_kept(void)
+{
+    static mg_proto_t p;
+    /* A heard press's capture is under way, its audio flowing; the stack refuses everything at the release, so its up
+     * can't go at once, and the post-roll and stop_mic queue after it. The stack then takes Data again but still
+     * refuses Control: the post-roll waits behind the up, so the client hears the up before the audio after it. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    assert(mg_proto_send_data(&p, silence, 120) && !strcmp(heard_from(0), "DLA"));
+    blocked = true;
+    assert(mg_proto_gesture(&p, mg_gesture_button_up));   /* the release */
+    assert(mg_proto_send_data(&p, silence, 120));        /* the post-roll */
+    mg_proto_live_end(&p, true);
+    blocked = false;
+    block_control = true;
+    mg_proto_capture_pump(&p);
+    block_control = false;
+    drain(&p);
+    assert(!strcmp(heard_from(0), "DLAUAS"));
+    stop(&p);
+    puts("PASS release offset kept: audio after a release that had to wait never reaches the client ahead of it");
+}
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -928,6 +958,7 @@ int main(int argc, char **argv)
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
         { "release_ahead_of_replies", release_ahead_of_replies },
+        { "release_offset_kept", release_offset_kept },
         { "held_join_unbegun_stop", held_join_unbegun_stop },
         { "gesture_drain_disarms", gesture_drain_disarms },
         { "unproven_down_behind_owed_up", unproven_down_behind_owed_up },

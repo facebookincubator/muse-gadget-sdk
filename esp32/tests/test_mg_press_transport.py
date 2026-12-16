@@ -159,6 +159,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("release_ahead_of_replies", "release ahead of replies: a release goes at once, ahead of a "
                       "waiting reply")
 
+    def test_audio_after_a_waiting_release_never_overtakes_it(self) -> None:
+        self.run_case("release_offset_kept", "release offset kept: audio after a release that had to wait never reaches "
+                      "the client ahead of it")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
