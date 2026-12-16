@@ -56,9 +56,22 @@ class TokenPrefixes(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("src/MGST_store.h", out)
 
-    def test_token_strings_and_prose_pass(self):
-        rc, out = check(repo(self, {"src/a.c": 'const char *t = "mgst_fake-token"; /* mgr_ in a comment */\n',
-                              "README.md": "A device token starts with `mga_`.\n",
+    def test_names_in_each_kind_of_code_and_directories_fail(self):
+        rc, out = check(repo(self, {"tools/a.py": "MGR_TIMEOUT = 3\n",
+                              "tools/b.sh": "mgst_path=/tmp/x\n",
+                              "web/c.js": "const mga_cache = {};\n",
+                              "esp32/d.h": "#define MGA_HEADER 1\n",
+                              "mgr_tools/e.txt": "notes\n"}))
+        self.assertEqual(rc, 1)
+        for hit in ("tools/a.py:1: MGR_TIMEOUT", "tools/b.sh:1: mgst_path", "web/c.js:1: mga_cache",
+                    "esp32/d.h:1: MGA_HEADER", "mgr_tools/e.txt: mgr_tools"):
+            self.assertIn(hit, out)
+
+    def test_token_strings_comments_prose_and_mid_name_matches_pass(self):
+        rc, out = check(repo(self, {"src/a.c": 'const char *t = "mgst_fake-token"; /* mgr_refresh in a comment */\n'
+                                               "// mga_access too\nint mcumgr_params;\n",
+                              "tools/a.py": 'TOKEN = "mga_example"  # mgr_example\nmcumgr_params = 1\n',
+                              "README.md": "A device token looks like `mga_example`; set `mgst_dir=/tmp/x`.\n",
                               "protocols/test-vectors/v.py": "mga_vector = 1\n"}))
         self.assertEqual(rc, 0, out)
 
