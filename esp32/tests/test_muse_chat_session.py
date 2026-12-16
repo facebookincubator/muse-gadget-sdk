@@ -833,13 +833,6 @@ static void unacked() {
     s_turn.user_ids[0][0] = s_turn.user_ids[1][0] = '\0';
     s_last_seq = s_last_row_seq = s_last_user_seq = 0;
 }
-static void user_row_in(const char *chat, const char *id, int seq) {
-    char text[160];
-    snprintf(text, sizeof(text), R"({"type":"event","event":"message.user","seq":%d,"payload":{"message_id":"%s","session_id":"%s"}})", seq, id, chat);
-    cJSON *line = cJSON_Parse(text);
-    on_event(line);
-    cJSON_Delete(line);
-}
 /* Another client's row and its answer's start before our ack, its text after: not this turn's reply. */
 static void another_clients_start_before_the_ack() {
     unacked();
@@ -913,29 +906,6 @@ static void a_start_named_ours_before_the_ack() {
     numbered("delta.message_start", "r", "", 5, "text", "");
     numbered("message.assistant", "r", "note", 980, "content", "Noon");
     ack_note();
-    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
-}
-/* A side chat's row, numbered on past ours, doesn't hide our next row. */
-static void a_side_chats_newer_row_leaves_ours() {
-    unacked();
-    ack_note();
-    user_row_in("main", "phone", 981);
-    user_row_in("side", "s1", 2000);
-    user_row_in("main", "note", 982);
-    numbered("delta.message_start", "r", "", 5, "text", "");
-    numbered("delta.text_append", "r", "", 6, "text", "Noon");
-    numbered("delta.message_done", "r", "", 7, "text", "");
-    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
-}
-/* A side chat's user row says nothing of ours: our reply naming no request after it is ours. */
-static void a_side_chats_row_leaves_our_reply() {
-    unacked();
-    ack_note();
-    user_row_in("main", "note", 977);
-    user_row_in("side", "s1", 978);
-    numbered("delta.message_start", "r", "", 5, "text", "");
-    numbered("delta.text_append", "r", "", 6, "text", "Noon");
-    numbered("delta.message_done", "r", "", 7, "text", "");
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
 /* Our own user row and the reply's start can come before the ack names our message: the reply is ours. */
@@ -1861,12 +1831,10 @@ int main(int argc, char **argv) {
     case 101: another_clients_start_before_the_ack(); break;
     case 102: a_declined_reply_named_ours_later(); break;
     case 104: every_foreign_start_before_the_ack(); break;
-    case 105: a_side_chats_newer_row_leaves_ours(); break;
     case 106: self_named_pieces_after_another_clients_row(); break;
     case 107: a_start_named_ours_before_the_ack(); break;
     case 108: a_start_dropped_at_the_ack_named_ours_after_it(); break;
     case 109: a_declined_reply_stays_declined_after_our_row(); break;
-    case 103: a_side_chats_row_leaves_our_reply(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -2165,9 +2133,6 @@ int main(int argc, char **argv) {
     def test_every_foreign_start_before_the_ack_goes_at_the_ack(self):
         self.run_case(104)
 
-    def test_a_side_chats_newer_row_leaves_ours(self):
-        self.run_case(105)
-
     def test_self_named_pieces_after_another_clients_row_are_ours(self):
         self.run_case(106)
 
@@ -2179,9 +2144,6 @@ int main(int argc, char **argv) {
 
     def test_a_declined_reply_stays_declined_after_our_row(self):
         self.run_case(109)
-
-    def test_a_side_chats_user_row_leaves_our_reply(self):
-        self.run_case(103)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)

@@ -283,7 +283,7 @@ struct msg_t {
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
     /* Bound before the ack: the request a piece of it named, else the user row it followed (judged at the ack). */
-    char named[80], after[80], after_chat[48];
+    char named[80], after[80];
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -308,9 +308,9 @@ struct turn_t {
     int64_t pace_us;
 #endif
     bool end_requested, end_sent, chat_posted, acked;
-    /* The newest user row seen this turn and the chat it named, compared with ours once the ack names them
-     * (and our chat): a reply naming no request after another message's row on our chat may be its answer. */
-    char user_row[80], user_row_chat[48], chat[48];
+    /* The newest user row seen this turn, compared with ours once the ack names them: a reply naming no request
+     * after another message's row may be its answer. */
+    char user_row[80];
     int64_t dict_id, chat_id;
     int64_t start_us, end_sent_us, chat_us, last_event_us, last_content_us;
     uint64_t sent24;         /* 24 kHz frames sent to dictation */
@@ -1964,14 +1964,10 @@ static const char *parent_id(cJSON *payload)
     return parent ? parent : cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
 }
 
-/* The user row `id`, on chat `chat`, is another message's on our chat. Known once the ack names ours; a row
- * naming another chat says nothing of ours. */
-static bool foreign_row(const char *id, const char *chat)
+/* The user row `id` is another message's. Known once the ack names ours. */
+static bool foreign_row(const char *id)
 {
-    if (!id[0] || !s_turn.acked || is_user_id(id)) {
-        return false;
-    }
-    return !chat[0] || !s_turn.chat[0] || !strcmp(chat, s_turn.chat);
+    return id[0] && s_turn.acked && !is_user_id(id);
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
@@ -2008,7 +2004,7 @@ static int bind_msg(const char *id, cJSON *payload)
     if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
         return -1;
     }
-    if (parentless && foreign_row(s_turn.user_row, s_turn.user_row_chat)) {
+    if (parentless && foreign_row(s_turn.user_row)) {
         muse_chat_reject(&s_turn.declined, id);
         return -1;   /* not rejected: a later event naming our message still makes it ours */
     }
@@ -2021,7 +2017,6 @@ static int bind_msg(const char *id, cJSON *payload)
     if (!s_turn.acked) {   /* judged when the ack comes (take_ack) */
         if (parentless) {
             strlcpy(m.after, s_turn.user_row, sizeof(m.after));
-            strlcpy(m.after_chat, s_turn.user_row_chat, sizeof(m.after_chat));
         } else {
             strlcpy(m.named, parent, sizeof(m.named));
         }
@@ -2035,10 +2030,10 @@ static bool foreign_msg(const msg_t &m)
     if (m.named[0]) {
         return !is_user_id(m.named) && find_msg(m.named) < 0;
     }
-    return foreign_row(m.after, m.after_chat);
+    return foreign_row(m.after);
 }
 
-/* The ack of our message: its ids and chat. A reply bound before it that turns out to be another message's goes,
+/* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
  * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
 static void take_ack(cJSON *obj)
 {
@@ -2049,8 +2044,6 @@ static void take_ack(cJSON *obj)
             strlcpy(s_turn.user_ids[k], id, sizeof(s_turn.user_ids[k]));
         }
     }
-    const char *chat = cJSON_GetStringValue(cJSON_GetObjectItem(obj, "session_id"));
-    strlcpy(s_turn.chat, chat ? chat : "", sizeof(s_turn.chat));
     s_turn.acked = true;
     while (s_turn.nmsgs) {
         msg_t &m = s_turn.msgs[s_turn.nmsgs - 1];
@@ -2723,12 +2716,7 @@ static void on_event(cJSON *line)
     }
     const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "";
     if (!strcmp(event, "message.user")) {
-        /* Another chat's row says nothing of ours, and isn't counted with them. */
         cJSON *payload = cJSON_GetObjectItem(line, "payload");
-        const char *chat = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "session_id")) ?: "";
-        if (s_turn.acked && chat[0] && s_turn.chat[0] && strcmp(chat, s_turn.chat)) {
-            return;
-        }
         /* On its own counter: its seq on either of the others would hide a later reply's events. A replay
          * isn't the newest row. */
         cJSON *seq = cJSON_GetObjectItem(line, "seq");
@@ -2740,7 +2728,6 @@ static void on_event(cJSON *line)
         const char *id = msg_id(payload, line);
         if (s_turn.phase == P_WAIT_REPLY) {
             strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
-            strlcpy(s_turn.user_row_chat, chat, sizeof(s_turn.user_row_chat));
         }
         return;
     }
