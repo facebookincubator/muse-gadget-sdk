@@ -296,7 +296,7 @@ void mg_ble_refresh_advertising(void)
 void mg_app_owner_forget(void)
 {
 	mg_settings_reset();
-	mg_clock_load();
+	mg_clock_forget();
 }
 
 void mg_app_crash_forget(void)

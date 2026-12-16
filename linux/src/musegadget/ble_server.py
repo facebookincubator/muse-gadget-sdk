@@ -92,12 +92,30 @@ def bluetooth_block(adapter: str | None = None) -> str | None:
     return None
 
 
-def _find_adapter(bus: dbus.SystemBus) -> str:
+# What BlueZ answers for an adapter removed since it was listed: its path, or its Adapter1, is gone.
+_ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod",
+                 "org.freedesktop.DBus.Error.InvalidArgs")
+
+
+def _le_adapters(bus: dbus.SystemBus, again: bool = False) -> list[str]:
+    """BlueZ's adapters, in its order, that can serve setup (GATT and LE advertising, with an advertising slot
+    free: SupportedInstances, what BlueZ has left), so the first is BlueZ's first whenever that one can. When
+    none can: the rest (one just attached may not have published its managers yet), those known to be full
+    last. ``again`` (a second look, after those failed): the ones that can serve setup, then the rest, never
+    one known to be full."""
     objects = bus.get_object(BLUEZ_SERVICE, "/").GetManagedObjects(dbus_interface=DBUS_OM_IFACE)
+    usable, unknown, full = [], [], []
     for path, ifaces in objects.items():
-        if ADAPTER_IFACE in ifaces:
-            return path
-    raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
+        if ADAPTER_IFACE not in ifaces:
+            continue
+        if not (GATT_MANAGER_IFACE in ifaces and LE_ADV_MANAGER_IFACE in ifaces):
+            unknown.append(str(path))
+            continue
+        slots = ifaces[LE_ADV_MANAGER_IFACE].get("SupportedInstances")
+        (full if slots is not None and int(slots) <= 0 else usable).append(str(path))
+    if again:
+        return usable + unknown
+    return usable or unknown + full
 
 
 class Advertisement(dbus.service.Object):
@@ -263,21 +281,49 @@ class BleServer:
     # -- Lifecycle --------------------------------------------------------------
 
     def open(self) -> None:
-        """Turn the adapter on, or raise ``BluetoothUnavailable`` saying why it won't."""
+        """Turn an adapter on, or raise ``BluetoothUnavailable`` saying why none will.
+
+        Uses the first LE adapter, in BlueZ's order, that turns on: a blocked onboard radio doesn't stop
+        pairing on a working USB one. When none it listed does, it lists them once more and tries
+        any it hasn't that isn't known to be full: one may have finished starting (published its LE manager)
+        meanwhile, or not have published it yet.
+        """
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         bus = self._bus = dbus.SystemBus()
-        self._adapter_path = _find_adapter(bus)
-        adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, self._adapter_path), DBUS_PROP_IFACE)
-        self._saved_adapter = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
-        try:
-            adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
-        except dbus.exceptions.DBusException as exc:
-            if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked"):
-                raise
-            log.debug("BlueZ didn't power the adapter: %s", exc)
-            block = bluetooth_block(self._adapter_path)
-            raise BluetoothUnavailable(block or "Bluetooth didn't turn on: check `rfkill list` "
-                                       "and `bluetoothctl show`, then pair again.") from None
+        adapters = _le_adapters(bus)
+        if not adapters:
+            raise BluetoothUnavailable(bluetooth_block() or "No Bluetooth adapter found; pairing needs Bluetooth LE.")
+        failed, blocks, tried = [], [], set(adapters)
+        for path in self._then_new(adapters, tried):
+            adapter = dbus.Interface(bus.get_object(BLUEZ_SERVICE, path), DBUS_PROP_IFACE)
+            try:
+                saved = {k: adapter.Get(ADAPTER_IFACE, k) for k in ("Alias", "Pairable")}
+                adapter.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
+            except dbus.exceptions.DBusException as exc:
+                if exc.get_dbus_name() in _ADAPTER_GONE:   # unplugged since it was listed
+                    log.debug("%s is gone", path)
+                    continue
+                if exc.get_dbus_name() not in ("org.bluez.Error.Failed", "org.bluez.Error.Blocked",
+                                               "org.bluez.Error.Busy"):
+                    raise
+                log.debug("BlueZ didn't power %s: %s", path, exc)
+                failed.append(path)
+                blocks.append(bluetooth_block(path))
+                continue
+            if failed:
+                log.info("pairing on %s: %s didn't turn on", path, ", ".join(failed))
+            self._adapter_path, self._saved_adapter = path, saved
+            return
+        raise BluetoothUnavailable(next((block for block in blocks if block), None)
+                                   or "Bluetooth didn't turn on: check `rfkill list` and `bluetoothctl show`, "
+                                   "then pair again.")
+
+    def _then_new(self, adapters: list[str], tried: set[str]):
+        """``adapters``, then those a second listing has that ``tried`` doesn't (it adds them)."""
+        yield from adapters
+        again = [path for path in _le_adapters(self._bus, again=True) if path not in tried]
+        tried.update(again)
+        yield from again
 
     def run(self) -> None:
         """Start advertising and serve until :meth:`stop`, after :meth:`open`. Blocks."""
