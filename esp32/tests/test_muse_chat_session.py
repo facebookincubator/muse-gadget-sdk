@@ -230,7 +230,7 @@ static void valid_parents() {
     assert(s_turn.nmsgs == 4);
     for (int i = 0; i < s_turn.nmsgs; i++) assert(s_turn.msgs[i].done);
     cJSON *payload = cJSON_Parse("{\"parent_message_id\":\"elsewhere\"}");
-    assert(bind_msg("fallback", payload, false) == -1);
+    assert(bind_msg("fallback", payload) == -1);
     cJSON_Delete(payload);
     event("message.assistant", "fallback", "", "Wrong final");
     assert(s_turn.nmsgs == 4);
@@ -908,19 +908,18 @@ static void a_start_named_ours_before_the_ack() {
     ack_note();
     assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
 }
-/* Our own user row and the reply's start can come before the ack names our message: its pieces wait, and its
- * finished row naming our message is the reply. */
+/* Our own user row and the reply's start can come before the ack names our message: its pieces wait for the ack,
+ * then are the reply (linux/tests/test_send_and_wait.py, the answer before the ack). */
 static void own_user_row_before_the_ack() {
     unacked();
     numbered("message.user", "note", "", 977, "content", "What time is it?");
     numbered("delta.message_start", "r", "", 5, "text", "");
-    numbered("delta.text_append", "r", "", 6, "text", "Noon");
+    numbered("delta.text_append", "r", "r", 6, "text", "Noon");
     assert(s_turn.nmsgs == 0);
     ack_note();
-    numbered("delta.text_append", "r", "", 7, "text", " now");
+    numbered("delta.text_append", "r", "r", 7, "text", " now");
     numbered("delta.message_done", "r", "", 8, "text", "");
-    numbered("message.assistant", "r", "note", 978, "content", "Noon now");
-    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done);
+    assert(s_turn.nmsgs == 1 && !strcmp(s_turn.msgs[0].id, "r") && s_turn.msgs[0].done && s_turn.msgs[0].len == 8);
 }
 /* Another client's reply naming its own message, streaming before the ack: nothing shows, then or after. */
 static void another_clients_named_reply_before_the_ack() {

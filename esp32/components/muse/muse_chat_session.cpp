@@ -332,6 +332,9 @@ struct turn_t {
     char user_ids[2][80];
     muse_chat_rejected_t rejected;
     muse_chat_rejected_t declined;   /* replies naming no request taken for another message's: so are their pieces */
+    /* Reply events after a user row before the ack, held until it says whose that row is (take_ack). */
+    struct cJSON *held[16];
+    int nheld;
     msg_t msgs[MAX_MSGS];
     int nmsgs;
     bool agent_busy;
@@ -1446,6 +1449,9 @@ static bool turn_start(uint32_t gen, bool text
     }
     uint8_t *chunk = s_turn.chunk, *mp3 = s_turn.mp3, *note = s_turn.note;
     char *texts = s_turn.texts;
+    for (int i = 0; i < s_turn.nheld; i++) {
+        cJSON_Delete(s_turn.held[i]);
+    }
     s_turn = turn_t{};
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
@@ -1971,7 +1977,7 @@ static bool foreign_row(const char *id)
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
-static int bind_msg(const char *id, cJSON *payload, bool row)
+static int bind_msg(const char *id, cJSON *payload)
 {
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
@@ -2004,12 +2010,6 @@ static int bind_msg(const char *id, cJSON *payload, bool row)
     if (parentless && muse_chat_is_rejected(&s_turn.declined, id)) {
         return -1;
     }
-    if (!row && !s_turn.acked && s_turn.user_row[0]) {
-        /* Before the ack nobody knows whose that row is or what a piece's request is, and the pieces would show
-         * at once: they wait for the finished row, as before rows had their own numbering. */
-        muse_chat_reject(&s_turn.declined, id);
-        return -1;
-    }
     if (parentless && foreign_row(s_turn.user_row)) {
         muse_chat_reject(&s_turn.declined, id);
         return -1;   /* not rejected: a later event naming our message still makes it ours */
@@ -2039,6 +2039,8 @@ static bool foreign_msg(const msg_t &m)
     return foreign_row(m.after);
 }
 
+static void on_message(const char *event, cJSON *payload, cJSON *line);
+
 /* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
  * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
 static void take_ack(cJSON *obj)
@@ -2058,6 +2060,14 @@ static void take_ack(cJSON *obj)
         }
         muse_chat_reject(&s_turn.declined, m.id);   /* declined, so a row naming ours still binds */
         s_turn.nmsgs--;
+    }
+    int n = s_turn.nheld;
+    s_turn.nheld = 0;
+    for (int i = 0; i < n; i++) {   /* in order, judged now */
+        cJSON *line = s_turn.held[i];
+        cJSON *payload = cJSON_GetObjectItem(line, "payload");
+        on_message(cJSON_GetStringValue(cJSON_GetObjectItem(line, "event")) ?: "", payload ? payload : line, line);
+        cJSON_Delete(line);
     }
 }
 
@@ -2845,9 +2855,21 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
         return;
     }
-    /* A finished row stands on its own; one still streaming (display_text_ready false) is a piece like the rest. */
+    /* After a user row and before the ack nobody knows whose that row is, and a reply's pieces would show at once:
+     * they wait for the ack (take_ack), or go if too many. A finished row stands on its own; one still streaming
+     * (display_text_ready false) is a piece like the rest. */
     bool finished = full && !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
-    int i = id ? bind_msg(id, payload, finished) : -1;
+    if (id && !finished && !s_turn.acked && s_turn.user_row[0] && s_turn.phase == P_WAIT_REPLY) {
+        int max = (int)(sizeof(s_turn.held) / sizeof(s_turn.held[0]));
+        cJSON *copy = s_turn.nheld < max ? cJSON_Duplicate(line, true) : nullptr;
+        if (copy) {
+            s_turn.held[s_turn.nheld++] = copy;
+        } else {
+            muse_chat_reject(&s_turn.declined, id);   /* its finished row naming ours still binds */
+        }
+        return;
+    }
+    int i = id ? bind_msg(id, payload) : -1;
     if (i < 0) {
         return;
     }
