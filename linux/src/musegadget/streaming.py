@@ -126,7 +126,9 @@ class StreamingRequest:
                 raise ConnectionError("request stream reset")
             self._changed.clear()
             await self._changed.wait()
-        self._check()
+        if self._closed or not (200 <= self.status < 300 and self._chunks):
+            # A failure after a successful head still lets the reader take the body that came before it.
+            self._check()
         if not 200 <= self.status < 300:
             body = bytearray()
             while len(body) < MAX_ERROR_BYTES:

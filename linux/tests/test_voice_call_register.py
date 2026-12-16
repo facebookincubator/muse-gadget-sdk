@@ -39,7 +39,7 @@ from musegadget import cli, config, identity, muse_api, service as service_modul
 from musegadget.executor import Account, Executor
 from musegadget.identity import Identity
 from musegadget.link_client import DeviceDescription, LinkSession, MessageDecoder, encode_message
-from musegadget.noise import BodyChunk, Reset, ServiceFrame
+from musegadget.noise import ApplicationResponse, BodyChunk, Reset, ServiceFrame
 from musegadget.service import Service
 from test_link_client import FakeVm, Pipe
 from test_streaming import chunk, response
@@ -867,6 +867,33 @@ def test_muse_removing_the_device_on_the_service_s_own_session_forgets_the_pairi
         time.sleep(0.5)
         assert service.connections == 1
         other.close()
+    finally:
+        service.stop()
+
+
+def test_a_removal_before_a_duplicate_response_head_still_stops_the_call(paired, monkeypatch):
+    # Muse answers the call's control stream with the removal in its body, then a second response head at once:
+    # the body that came before the bad head still counts.
+    service = ServiceThread(paired.socket)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(config, "forget_owner", read_only)
+
+    async def script(call):
+        control = await call.request()
+        assert (control.value.verb, control.value.path) == ("POST", "/api/gadget/control")
+        # Both frames before the call reads either (no await between them yields).
+        await call.vm.send_frame(ServiceFrame.response(control.stream_id, ApplicationResponse(
+            status=200, body=encode_message({"event": "link.unpaired"}))))
+        await call.vm.send_frame(ServiceFrame.response(control.stream_id, ApplicationResponse(status=200)))
+
+    try:
+        started = time.monotonic()
+        assert run_call(paired, monkeypatch, service, script) != 0
+        assert time.monotonic() - started < 10   # it stopped, rather than running to its timeouts
+        assert service._service._removed_owners
     finally:
         service.stop()
 

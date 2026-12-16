@@ -180,6 +180,22 @@ def test_data_received_before_a_stream_fails_is_still_read(ending):
     asyncio.run(scenario())
 
 
+def test_a_body_before_a_duplicate_response_head_is_still_read():
+    # The second head fails the stream, but the successful head's body that came first is read before the failure.
+    async def scenario():
+        async with connected() as (session, vm, unused):
+            stream = await session.stream_request("POST", "/test")
+            await vm.next_frame()
+            await response(vm, stream.stream_id, b"body")
+            await response(vm, stream.stream_id)
+            await asyncio.sleep(0.05)   # the session has taken both
+            assert await asyncio.wait_for(stream.wait_response(), 1) == 200
+            assert await asyncio.wait_for(stream.read(), 1) == b"body"
+            with pytest.raises(ValueError):
+                await asyncio.wait_for(stream.read(), 1)
+    asyncio.run(scenario())
+
+
 def test_disconnect_fails_stream_reader_and_cleans_requests():
     async def scenario():
         async with connected() as (session, vm, unused):
