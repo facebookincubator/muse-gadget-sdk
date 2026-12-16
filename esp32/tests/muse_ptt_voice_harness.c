@@ -745,6 +745,12 @@ static void note_due_at_first_write(void) {
     s_held[0].owner=atomic_load(&s_notes_owner); s_held[0].at_us=esp_timer_get_time(); s_held_count=1; s_next_send_us=0;
 }
 #endif
+#if CONFIG_MUSE_REALTIME_VOICE
+static void call_kept_at_first_write(void) {   /* 271 */
+    muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+    if(writes==1) assert(keep_call(&e));
+}
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 static void phone_thinks_at_first_write(void) { if(writes==1) muse_voice_assistant_state(mg_assistant_state_thinking); }
 static void phone_thinks_at_second_write(void) { if(writes==2) muse_voice_assistant_state(mg_assistant_state_thinking); }
@@ -780,7 +786,7 @@ int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
-    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266) {
+    if((scenario>=250 && scenario<=254) || scenario==256 || scenario==258 || scenario==260 || scenario==261 || scenario==262 || scenario==264 || scenario==265 || scenario==266 || scenario==270 || scenario==271) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -856,6 +862,35 @@ int main(int argc,char **argv) {
             if(!setjmp(finish)) voice_task(NULL);
             terminate_task=false; on_write=NULL;
             assert(!claims_over_client && app_dones==1 && app_played && app_first_write_frame>=app_client_stops_at);
+#else
+            assert(0);
+#endif
+        } else if(scenario==270) {
+            /* A phone's turn coming during a long tone: it stops at the next chunk, freeing the speaker. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_request_tone(440,2000,50));
+            on_write=phone_thinks_at_first_write;
+            play_tone();
+            on_write=NULL;
+            assert(writes<=3);   /* the 2 s tone would be 100 writes */
+            s_face_pending=-1;
+#else
+            assert(0);
+#endif
+        } else if(scenario==271) {
+            /* A hands-free call asked for while an app's sound plays (kept off the queue by keep_call): the sound
+             * stops at the next chunk, as for a press, and the call goes first. */
+#if CONFIG_MUSE_REALTIME_VOICE
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_request_tone(440,2000,50));
+            on_write=call_kept_at_first_write;
+            play_sound();
+            assert(writes<=2 && s_sounds==0 && app_dones==1 && s_call_kept);
+            int at=writes;
+            play_tone();
+            on_write=NULL;
+            assert(writes==at);   /* the tone waits for it too */
+            s_call_kept=false; s_tone=false;
 #else
             assert(0);
 #endif

@@ -2864,6 +2864,19 @@ static bool app_sound_yields(void)
     return muse_first() || muse_busy() || phone_turn_coming() || call_pending() || call_on();
 }
 
+/* A press or a call asked for waiting for the voice loop, on its queue or kept (keep_call): an app's sound stops for
+ * it at once. */
+static bool input_waiting(void)
+{
+    muse_input_event_t next;
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (s_call_kept) {
+        return true;
+    }
+#endif
+    return xQueuePeek(s_queue, &next, 0) == pdTRUE;
+}
+
 /* An app's sound wakes a dark screen as a phone's volume change does, so what
  * plays is in sight (the app's own view), and holds it lit until it ends
  * (muse_voice_reply_holds_panel). */
@@ -2890,10 +2903,9 @@ static void play_tone(void)
     enum { FADE = MUSE_AUDIO_RATE / 200, PEAK = 8000 };   /* 5 ms in and out, so it doesn't click */
     static int16_t buf[MUSE_AUDIO_CHUNK];
     float phase = 0, level = 0, step = 0, amp = 0;
-    muse_input_event_t next;
     app_playing(true);
     muse_wakeword_set_playback(true);
-    while (s_tone && !app_sound_yields() && !held_due() && xQueuePeek(s_queue, &next, 0) != pdTRUE) {
+    while (s_tone && !app_sound_yields() && !held_due() && !input_waiting()) {
         taskENTER_CRITICAL(&s_tone_lock);
         if (!s_tone) {   /* stopped since */
             taskEXIT_CRITICAL(&s_tone_lock);
@@ -2907,7 +2919,8 @@ static void play_tone(void)
         taskEXIT_CRITICAL(&s_tone_lock);
         total = total < 2 * FADE ? 2 * FADE : total;
         float from = level;
-        for (int done = 0; done < total && !s_tone && !s_tone_cut && xQueuePeek(s_queue, &next, 0) != pdTRUE;) {
+        /* (a phone's turn coming cuts it at the next chunk too, as it does an app's buffer) */
+        for (int done = 0; done < total && !s_tone && !s_tone_cut && !input_waiting() && !phone_turn_coming();) {
             int n = total - done < MUSE_AUDIO_CHUNK ? total - done : MUSE_AUDIO_CHUNK;
             for (int i = 0; i < n; i++, done++) {
                 float up = from + (1.0f - from) * done / FADE, down = (float)(total - 1 - done) / FADE;
@@ -2960,11 +2973,10 @@ static void play_sound(void)
     enum { FADE = MUSE_AUDIO_RATE / 200 };
     static int16_t buf[MUSE_AUDIO_CHUNK];
     int16_t last = 0;
-    muse_input_event_t next;
     app_playing(true);
     muse_wakeword_set_playback(true);
     for (;;) {
-        bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
+        bool press = input_waiting();
         bool yield = app_sound_yields() || held_due();   /* a saved note due goes first too */
         size_t n = 0;
         bool ending = false;   /* a buffer's last chunk in buf: it's told once that's written */
