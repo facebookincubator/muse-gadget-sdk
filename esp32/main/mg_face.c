@@ -967,6 +967,14 @@ static void face_boot_load(void)
     if (c == FACE_REC_OK) {
         px = face_render(jpeg, hdr.jpeg_len, size_now(), &why, &iw, &ih, &sc);
         face_plain_render(jpeg, hdr.jpeg_len);
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        if (kept && px && !s_plain) {
+            /* A failed store's readback replaces both pictures or neither: its calling copy found no memory. */
+            free(px);
+            px = NULL;
+            why = "out of memory";
+        }
+#endif
         pixel_ok = face_pixel_key(jpeg, hdr.jpeg_len, pixel_key);
         /* its pixel key only for the owner it was stored for (another's, or one from before: shown, not published) */
         uint8_t owner_now[32];

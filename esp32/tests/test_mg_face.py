@@ -3437,7 +3437,9 @@ static uint16_t s_drawing = 1;
 static unsigned s_renders;
 static bool s_decode_oom, s_decode_refuses;
 static void (*s_during_render)(void);
-#define FACE_MALLOC(n) malloc(n)
+static bool s_plain_oom;   /* the calling screen's copy (face_plain_render's one allocation) finds no memory */
+static void *face_malloc(size_t n) { return s_plain_oom ? NULL : malloc(n); }
+#define FACE_MALLOC(n) face_malloc(n)
 static uint16_t *face_render(const uint8_t *jpeg, size_t len, face_size_t size, const char **why, int *iw, int *ih,
                              int *scale)
 {
@@ -3623,6 +3625,22 @@ int main(int argc, char **argv)
         s_decode_oom = false;
         CHECK(s_have && !s_unread && s_rec.jpeg_len && !strcmp(s_rec.etag, "\"e1\"") && !s_home && !s_call);
         CHECK(s_erases == 0 && !face_work_due(false, s_now));
+    } else if (!strcmp(c, "readback_call_oom")) {
+        /* A failed store's readback (the record not known: unread, its pictures kept) whose calling copy finds no
+         * memory: both pictures stay as they were and the record stays unread (no header or validator taken); the
+         * next read with the memory replaces both. */
+        face_work_once();
+        CHECK(shows(1));
+        s_have = false;   /* as face_stored_gone(NULL, true) leaves it */
+        s_unread = s_store_unknown = true;
+        memset(&s_rec, 0, sizeof(s_rec));
+        s_drawing = 2;
+        s_plain_oom = true;
+        CHECK(face_record_unread());
+        CHECK(shows(1) && !s_have && s_unread && s_store_unknown && !s_rec.jpeg_len);
+        s_plain_oom = false;
+        CHECK(!face_record_unread());
+        CHECK(shows(2) && s_have && !s_unread && !s_store_unknown && s_rec.jpeg_len);
     } else if (!strcmp(c, "boot_damaged")) {
         /* The boot's read fails now; read again (as a look does first), the record reads but is damaged: erased once,
          * and nothing left to do (no second pass taking its key back again or calling it gone). */
@@ -3683,6 +3701,9 @@ class FaceLifecycleTest(unittest.TestCase):
 
     def test_a_record_read_again_that_cant_be_drawn_for_memory_is_kept_as_stored(self) -> None:
         self.lifecycle("boot_read_memory")
+
+    def test_a_failed_stores_readback_replaces_both_pictures_or_neither(self) -> None:
+        self.lifecycle("readback_call_oom")
 
 
 # The show lock: show_lock, show_take, show_give, face_hand_over, face_apply, mg_face_pick, mg_face_start and
