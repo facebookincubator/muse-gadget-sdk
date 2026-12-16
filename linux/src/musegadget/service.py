@@ -139,6 +139,7 @@ class Service:
     _wake_refusal_logged: bool = False
     _wake_missing_logged: bool = False
     _wake_backoff: float = 0.0   # the last limited wait without a Retry-After (0: none since an answer)
+    _wake_owner: object = None   # whose wakes the state above is (config.pairing_owner()): a new owner starts afresh
     _sdk_token_change_warned: bool = False
     _current: LinkSession | None = None
     _owner: object = None   # config.pairing_owner() of the pairing _current runs with
@@ -357,6 +358,12 @@ class Service:
         """Ask the Muse API to wake the VM the edge couldn't reach, without waiting for the answer: the reconnect's
         backoff runs meanwhile. At most once per WAKE_INTERVAL_S, WAKE_REFUSED_INTERVAL_S after a refusal or a 404,
         and after a limit (429) its Retry-After or the growing backoff (``_limited_wait``)."""
+        owner = config.pairing_owner(pairing)
+        if owner != self._wake_owner:   # another owner's limits and holds were never this one's
+            self._wake_owner = owner
+            self._next_wake = float("-inf")
+            self._wake_backoff = 0.0
+            self._wake_refusal_logged = self._wake_missing_logged = False
         now = time.monotonic()
         if now < self._next_wake or (self._wake_task is not None and not self._wake_task.done()):
             return
@@ -373,6 +380,8 @@ class Service:
             return muse_api.wake_vm(pairing["access_token"], muse_api.vm_session_id(vm), api)
 
         answer = await asyncio.to_thread(send)
+        if owner != self._wake_owner:
+            return   # another owner's wake by now: its answer holds nothing off for this one
         status = answer.status if answer is not None else None
         # None of these leaves anything to the device token: only fetch_vms decides that.
         if status == 429:

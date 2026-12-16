@@ -254,8 +254,10 @@ never has a command's parameters, output or error message.
   wake (429) waits its `Retry-After` (delta-seconds, or an HTTP-date counted
   from the response's `Date`), at least 30 s and at most an hour; without one,
   twice the last such wait (60 s, 120 s, ... up to an hour), until the API
-  answers a wake with anything but a limit or a failure. None of these is ever
-  taken for a rejected token. The ESP32 does the same (`esp32/main/app.c`,
+  answers a wake with anything but a limit or a failure. These waits are the
+  owner's who got them: a new owner, paired over the last with the service
+  running, starts afresh, and an earlier owner's answer that lands late holds
+  nothing off. None of these is ever taken for a rejected token. The ESP32 does the same (`esp32/main/app.c`,
   "VM wake").
 - `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin

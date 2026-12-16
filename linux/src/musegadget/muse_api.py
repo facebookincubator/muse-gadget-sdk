@@ -260,7 +260,8 @@ def retry_after_s(value: str | None, date: str | None = None, now: float | None 
     if not value:
         return None
     if value.isascii() and value.isdigit():
-        return float(min(int(value), RETRY_AFTER_MAX_S))
+        digits = value.lstrip("0") or "0"   # never more than a few digits through int(): a huge one could raise
+        return float(RETRY_AFTER_MAX_S if len(digits) > 6 else min(int(digits), RETRY_AFTER_MAX_S))
     try:
         at = parsedate_to_datetime(value).timestamp()
     except (TypeError, ValueError, IndexError, OverflowError):

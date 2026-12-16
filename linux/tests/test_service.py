@@ -1233,6 +1233,7 @@ def test_a_limited_wake_waits_its_retry_after_else_backs_off(paired_device, monk
     async def scenario():
         service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
         pairing = config.load_json(config.PAIRING_FILE)
+        service._wake_owner = config.pairing_owner(pairing)   # as _start_wake sets it
 
         async def wake(status, retry_after=None):
             answers.append(muse_api.WakeAnswer(status, retry_after))
@@ -1258,6 +1259,69 @@ def test_a_limited_wake_waits_its_retry_after_else_backs_off(paired_device, monk
     assert caplog.text.count("has no wake for this device's Muse") == 1
 
 
+def test_wake_limits_and_holds_are_the_owners_who_got_them(paired_device, monkeypatch):
+    # A limit or a hold that owner A's wake got never holds off the wakes of owner B, paired over A with the service
+    # running; a token rotation keeps the owner's. A's answer arriving after B's first wake request holds nothing off.
+    clock = [1000.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    woken, answers = [], []
+    monkeypatch.setattr(muse_api, "wake_vm", lambda token, vm_id, api: woken.append(token) or answers.pop(0))
+    vm = {"vm_id": "vm-1", "vm_name": "muse", "vm_auth_token": "vm-token"}
+
+    async def scenario():
+        service = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        a = config.load_json(config.PAIRING_FILE)
+
+        async def wake(pairing, answer):
+            answers.append(answer)
+            service._start_wake(vm, pairing, "https://api.example")
+            if service._wake_task is not None:
+                await asyncio.wait([service._wake_task])
+            return service._next_wake - clock[0]
+
+        assert await wake(a, muse_api.WakeAnswer(429, 3600.0)) == 3600
+        rotated = {**a, "access_token": "a2", "refresh_token": "r2", "pairing_id": config.pairing_owner(a)}
+        config.save_json(config.PAIRING_FILE, rotated)
+        answers.append(muse_api.WakeAnswer(200))
+        service._start_wake(vm, rotated, "https://api.example")   # the same owner: still held off
+        assert woken == ["a"]
+        answers.clear()
+        b = {**fresh_pairing(), "access_token": "b", "refresh_token": "rb", "pairing_id": "owner-b"}
+        config.save_json(config.PAIRING_FILE, b)
+        assert await wake(b, muse_api.WakeAnswer(404)) == 600   # another owner: asked at once
+        assert woken == ["a", "b"]
+
+        # A's 429 landing once B's wakes have begun holds nothing off for B.
+        config.save_json(config.PAIRING_FILE, a)
+        service._next_wake = float("-inf")
+        service._wake_owner = config.pairing_owner(a)
+        late = []
+
+        def slow_wake(token, vm_id, api):
+            late.append(token)
+            return muse_api.WakeAnswer(429, 3600.0)
+
+        monkeypatch.setattr(muse_api, "wake_vm", slow_wake)
+        held = asyncio.get_running_loop().create_future()
+        real_to_thread = asyncio.to_thread
+
+        async def to_thread(fn, *args):
+            result = await real_to_thread(fn, *args)
+            await held   # A's answer comes back only after B's first wake request
+            return result
+
+        monkeypatch.setattr(service_module.asyncio, "to_thread", to_thread)
+        service._start_wake(vm, a, "https://api.example")
+        await asyncio.sleep(0.05)
+        config.save_json(config.PAIRING_FILE, b)
+        service._start_wake(vm, b, "https://api.example")   # A's still pending: B's state starts afresh
+        held.set_result(None)
+        await asyncio.wait([service._wake_task])
+        assert late == ["a"] and service._next_wake == float("-inf") and service._wake_owner == "owner-b"
+
+    asyncio.run(scenario())
+
+
 def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
     # The edge answers every reconnect with a 502 (Outcome.UNREACHABLE) for an hour; the API limits wakes with a
     # 429 now and then and fails with its own 502 in between. Wakes never come more often than every 30 s, and the
@@ -1275,7 +1339,8 @@ def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
 
         async def _sleep(self, seconds):
             if self._wake_task is not None:
-                await asyncio.gather(self._wake_task, return_exceptions=True)
+                await asyncio.wait([self._wake_task])
+                self._wake_task.result()   # a wake that raised fails the test
             clock[0] += seconds
             await asyncio.sleep(0)
 
@@ -1284,6 +1349,7 @@ def test_no_wake_storm_behind_an_unreachable_edge(paired_device, monkeypatch):
         await asyncio.wait_for(lamp.run(), 10)
 
     asyncio.run(scenario())
+    assert len(woken) >= 6, woken   # the 429s and 502s were all asked about
     gaps = [b - a for a, b in zip(woken, woken[1:])]
     assert all(gap >= 30 for gap in gaps), gaps
     after_limit = gaps[0::2]   # the waits after each 429: 60, 120, 240, ... s at least

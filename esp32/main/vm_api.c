@@ -74,6 +74,7 @@ typedef struct {
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
     char retry_after[40];     // that header as sent ("": none), for an HTTP-date's Date-relative reading
+    int heard_status;         // this request's status as it came in, kept if its body is then cut short (0: none)
     bool redirected;  // this request's answer was a 3xx (ESP-IDF reported it)
     bool https;       // over HTTPS: its status is an answer from the API (vm_api_on_answer())
 } resp_buf_t;
@@ -213,8 +214,9 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
     resp_buf_t *r = (resp_buf_t *)evt->user_data;
     // As the status comes in, over the connection that brought it (one that
     // drops before the body, or a link taking over, changes nothing of that).
-    if (evt->event_id == HTTP_EVENT_ON_STATUS_CODE && r && r->https) {
-        void (*hook)(void) = s_answer_hook;
+    if (evt->event_id == HTTP_EVENT_ON_STATUS_CODE && r) {
+        r->heard_status = esp_http_client_get_status_code(evt->client);
+        void (*hook)(void) = r->https ? s_answer_hook : NULL;
         if (hook) hook();
         return ESP_OK;
     }
@@ -342,6 +344,7 @@ static int http_json(const char *url, esp_http_client_method_t method,
         // The status can be the last request's when this one fails early, so a
         // redirect is told by ESP-IDF's event for this request.
         resp->redirected = false;
+        resp->heard_status = 0;
         atomic_store(&s_last_request_us, esp_timer_get_time());
         err = esp_http_client_perform(client);
         *status_out = esp_http_client_get_status_code(client);
@@ -645,6 +648,8 @@ int vm_api_wake_vm(const char *access_token, const char *vm_id, long *retry_afte
     free_auth_header(auth_header);
     cJSON_free(body);
     if (rc == 0) ESP_LOGI(TAG, "VM wake: HTTP %d", status);
+    // A limit or a 404 counts even when its body was then cut short (http_json() reports that as no answer).
+    if (rc == VM_API_ERR_FAILED && !status) status = resp.heard_status;
     if (rc == VM_API_ERR_FAILED && status == 429) {
         struct timeval tv;
         int64_t now_s = gettimeofday(&tv, NULL) == 0 && tv.tv_sec >= HTTP_DATE_AFTER ? (int64_t)tv.tv_sec : 0;

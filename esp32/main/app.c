@@ -2642,7 +2642,8 @@ static void schedule_vm_auth_refresh(void) {
 
 // Claimed by on_vm_unreachable() and released by its task; the statics below
 // are touched only by whoever holds it. Not the auth lock: the session task must
-// not wait out a token refresh.
+// not wait out a token refresh. RAM only: an owner change restarts the device,
+// so no limit or hold outlives the owner whose wake got it.
 static atomic_bool s_vm_wake_pending = ATOMIC_VAR_INIT(false);
 static int64_t s_vm_wake_due_us;
 static bool s_vm_wake_refusal_logged, s_vm_wake_missing_logged;
