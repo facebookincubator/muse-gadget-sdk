@@ -84,6 +84,9 @@ void muse_settings_hatch_token(char *out);
 void muse_settings_set_wifi_on(bool on);
 muse_mode_t muse_state_mode(float *t);
 bool muse_voice_in_call(void);
+bool muse_avatar_motion_frees(size_t need);
+bool muse_avatar_motion_yield(bool yield);
+bool muse_avatar_motion_drop_frame(void);
 void muse_state_set_asleep(bool on);
 void muse_state_poke(void);
 #define MBEDTLS_MD_SHA256 1
@@ -208,6 +211,14 @@ void heap_caps_free(void *p) {
     free(p);
 }
 size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return 16*1024*1024;}
+/* A clip playing (muse_avatar_motion): whether stepping aside makes the room asked for, and its steps. */
+static atomic_bool motion_frees;static atomic_int motion_asides,motion_held;static atomic_size_t motion_need;
+bool muse_avatar_motion_frees(size_t need) {assert(need>1024*1024);atomic_store(&motion_need,need);return atomic_load(&motion_frees);}
+bool muse_avatar_motion_yield(bool yield) {
+    if(yield) {atomic_fetch_add(&motion_asides,1);atomic_fetch_add(&motion_held,1);} else assert(atomic_fetch_sub(&motion_held,1)>0);
+    return true;
+}
+bool muse_avatar_motion_drop_frame(void) {assert(atomic_load(&motion_held)>0);return false;}
 int64_t esp_timer_get_time(void) {return atomic_load(&clock_us);}
 static atomic_int slow_delays;   /* a delay also takes this many us of real time (a wait another thread can end) */
 void vTaskDelay(unsigned n) {
@@ -717,6 +728,19 @@ int main(int argc,char **argv) {
         } else if(!strcmp(which,"source_roundtrip")) {
             upload(asset_b);atomic_store(&personal,false);muse_pixel_avatar_source_changed();assert(!muse_pixel_avatar_acquire());atomic_store(&personal,true);muse_pixel_avatar_source_changed();assert(!commit());disk_is(asset_a);
             worker_state_t state={1,0};worker_step(&state);live_is(asset_a);
+        } else if(!strcmp(which,"clip_steps_aside")) {
+            /* A clip playing holds the room a pack upload or load keeps free: it steps aside for each, once,
+             * only when that makes the room, and comes back after. */
+            atomic_store(&motion_frees,true);
+            upload(asset_b);assert(atomic_load(&motion_asides)==1 && !atomic_load(&motion_held));
+            assert(atomic_load(&motion_need)==asset_size+RESERVE+1);   /* room for this upload, not the largest */
+            assert(commit());live_is(asset_b);
+            drop_and_select();worker_state_t state={1,0};worker_step(&state);live_is(asset_b);
+            assert(atomic_load(&motion_asides)==2 && !atomic_load(&motion_held));
+            assert(atomic_load(&motion_need)==asset_size+RESERVE);     /* ...and for this pack, from its header */
+            atomic_store(&motion_frees,false);   /* stepping aside wouldn't make the room: the clip plays on */
+            upload(asset_a);assert(commit());drop_and_select();worker_state_t again={1,0};worker_step(&again);live_is(asset_a);
+            assert(atomic_load(&motion_asides)==2);
         } else if(!strcmp(which,"bounds_expiry")) {
             assert(begin(asset_size,key_a));assert(muse_pixel_avatar_console("pixel.chunk=1:YWJj"));assert(!s_upload_offset);
             atomic_store(&clock_us,31000000);expire_upload();assert(!s_upload);disk_is(asset_a);
@@ -777,7 +801,7 @@ class PixelBackend(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.stage = Path(cls.tmp.name)
         (cls.stage / 'fakes.h').write_text(FAKES)
-        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'config_store.h',
+        for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'config_store.h', 'muse_avatar_motion.h',
                      'esp_heap_caps.h', 'esp_timer.h', 'mbedtls/md.h', 'mbedtls/base64.h',
                      'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/semphr.h',
                      'freertos/idf_additions.h'):
@@ -931,6 +955,9 @@ class PixelBackend(unittest.TestCase):
 
     def test_a_pack_read_error_is_retried_not_taken_for_no_pack(self):
         self.run_case('read_error_retries', snapshot='face-psram')
+
+    def test_a_playing_clip_steps_aside_for_a_pack_upload_or_load_only_when_that_makes_room(self):
+        self.run_case('clip_steps_aside')
 
     def test_a_refresh_token_rotation_keeps_the_installed_pack(self):
         self.run_case('erased_face_restart_a', snapshot='face-psram')   # the face's pack installed and shown
