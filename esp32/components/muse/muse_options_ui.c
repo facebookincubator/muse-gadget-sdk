@@ -26,7 +26,6 @@ static const lv_font_t *s_font;
 static muse_options_t *s_view;
 static uint32_t s_seen_generation, s_seen_revision;
 static bool s_expanded;
-static uint32_t s_outside_press_generation;
 static lv_point_t s_press_point;
 static bool s_dragged;
 static volatile bool s_shown;   /* read by the boards' touch-hold detectors */
@@ -43,15 +42,19 @@ static void open_options(lv_event_t *e)
     muse_state_poke();
 }
 
+/* A tap on the dimmed area outside the panel folds the picker to its Options control, for the question shown
+ * when the finger went down: a question that came up since keeps its picker open at the lift. */
+static uint32_t s_outside_press_generation;
 static void outside_touch(lv_event_t *e)
 {
     if (lv_event_get_target(e) != s_overlay) return;
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
         s_outside_press_generation = s_view->generation;
-    } else if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        muse_options_dismiss(s_outside_press_generation);
-        muse_state_poke();
+        return;
     }
+    if (s_view->generation != s_outside_press_generation) return;
+    s_expanded = false;
+    muse_state_poke();
 }
 
 static void select_option(lv_event_t *e)

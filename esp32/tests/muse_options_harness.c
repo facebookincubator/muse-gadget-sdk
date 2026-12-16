@@ -98,7 +98,6 @@ static void generations(void)
     receive(root); muse_options_t current=view();
     assert(current.generation != old.generation && !muse_options_pending());
     assert(!muse_options_request(old.generation, 1));
-    muse_options_dismiss(old.generation);
     muse_options_result(old.generation, MUSE_OPTIONS_SELECTED, true, "");
     assert(view().status==MUSE_OPTIONS_READY);
     muse_options_clear(); assert(!muse_options_snapshot(&current));

@@ -764,7 +764,7 @@ static bool apply_setting(const char *key, const char *value, bool real_time)
         return true;
     }
     if (!strcmp(key, "options")) {
-        /* Each entry is a question of its own message, as Muse sends them: one dismissed doesn't hide the next. */
+        /* Each entry is a question of its own message, as Muse sends them: one folded doesn't swallow the next. */
         static unsigned questions;
         muse_options_t q = { .selected = -1 };
         snprintf(q.widget_id, sizeof(q.widget_id), "sim-options");
