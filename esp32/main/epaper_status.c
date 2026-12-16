@@ -576,7 +576,9 @@ static bool draw_done(int gray_levels) {
     if (!s_ready) return false;
     if ((gray_levels == 4 && !s_panel->update_gray4_planes) ||
         (gray_levels == 16 && !s_panel->update_gray16)) return false;
-    esp_err_t err = ESP_ERR_INVALID_STATE;
+    // Nothing staged (an empty image, or one a page's own refresh showed) is
+    // nothing that failed; a grayscale image always stages its frame.
+    esp_err_t err = gray_levels == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_panel_lock, portMAX_DELAY);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool show = s_image_mode && s_image_dirty;
@@ -613,8 +615,8 @@ static bool draw_done(int gray_levels) {
     return err == ESP_OK;
 }
 
-void led_status_draw_done(void) {
-    draw_done(0);
+bool led_status_draw_done(void) {
+    return draw_done(0);
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179 || CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951

@@ -99,6 +99,9 @@ class Reply:
         if t == "text":
             self.parts[msg].append(f.get("text", ""))
         elif t == "final":
+            if msg in self.sizes:   # after its message_done: the message's text since (emptied, say), in place of it
+                del self.sizes[msg]
+                self.finals[msg] = []
             self.finals[msg].append(f.get("text", ""))
         elif t == "message_done":
             self.sizes[msg] = f.get("bytes")

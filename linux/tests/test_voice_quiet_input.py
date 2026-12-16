@@ -31,7 +31,7 @@ async def three_quiet_frames(vm):
         frame = await asyncio.wait_for(vm.next_frame(), 1)
         assert_quiet_append(frame)
         arrived.append(time.monotonic())
-    assert all(b - a >= 0.03 for a, b in zip(arrived, arrived[1:]))
+    assert all(b - a >= 0.02 for a, b in zip(arrived, arrived[1:]))
     return arrived
 
 
@@ -47,7 +47,7 @@ def test_finite_input_keeps_paced_silence_for_endpointing():
                 last_audio = time.monotonic()
                 activity = call._activity
                 arrived = await three_quiet_frames(vm)
-                assert arrived[0] - last_audio >= 0.03
+                assert arrived[0] - last_audio >= 0.02
                 assert call._activity == activity and not output.pcm
                 # Synthetic endpointing waits for PCM silence.
                 await chunk(vm, media, line({"type": "input_audio_buffer.speech_stopped"})

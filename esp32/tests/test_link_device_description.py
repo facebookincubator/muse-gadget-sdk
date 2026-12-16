@@ -113,7 +113,8 @@ class DeviceDescriptionTest(unittest.TestCase):
             self.skipTest("C compiler unavailable")
         flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                  *sanitizer_flags(),
-                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main")]
+                 "-DCJSON_NESTING_LIMIT=16", "-I", str(CJSON), "-I", str(ROOT / "main"),
+                 "-DCONFIG_HOMEHUB_ERROR_REPORT=1"]   # crash reporting on, as every supported profile has it
         sources = [HOST_CJSON]
         if ble:
             (tmp / "ble_client_stubs.c").write_text(BLE_CLIENT_STUBS)
@@ -143,13 +144,14 @@ class DeviceDescriptionTest(unittest.TestCase):
     def registrations(self, defines: list[str], node_id: str = "gadget-0a1b2c",
                       display_name: str = "MuseGadget-0A1B2C", ble: bool = False,
                       ssid: str = "0123456789abcdef0123456789abcdef", apps: bool = False,
-                      apps_on: bool = True) -> list[str]:
+                      apps_on: bool = True, limit: int = 65536) -> list[str]:
         functions = "\n".join(function_source(NOISE, signature) for signature in (
             "static cJSON *string_param(", "static cJSON *int_param(", "static cJSON *integer_param(",
             "static cJSON *row_params(", "static void add_command(",
-            "static void add_register_metadata_string(", "static char *build_register_json(",
+            "static void add_register_metadata_string(", "static void add_register_boot(",
+            "static char *build_register_json(",
         ))
-        # Print however large it gets, so the test reports the real size.
+        # Print however large it gets, so the test reports the real size (LIMIT: REGISTER_LIMIT keeps the real one).
         cap = f"size <= {REGISTER_LIMIT} && !json"
         self.assertIn(cap, functions)
         harness = f'''
@@ -168,6 +170,12 @@ static const char *s_node_id = "{node_id}", *s_display_name = "{display_name}";
 static void copy_wifi_ssid(char *out, size_t size) {{ snprintf(out, size, "%s", s_wifi_ssid); }}
 static void make_uuid(char *out, size_t size) {{ snprintf(out, size, "00000000-0000-4000-8000-000000000000"); }}
 static int bits = 16;
+/* The longest boot the registration can carry: the longest reset name, up for
+ * over 300 years. */
+typedef int esp_reset_reason_t;
+static esp_reset_reason_t esp_reset_reason(void) {{ return 0; }}
+static const char *reset_reason_name(esp_reset_reason_t reason) {{ (void)reason; return "interrupt_watchdog"; }}
+static long long esp_timer_get_time(void) {{ return 9999999999LL * 1000000; }}
 /* The longest station address the registration can carry. */
 static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     snprintf(ip, size, "255.255.255.255");
@@ -179,7 +187,7 @@ int led_status_display_bits(void) {{ return bits; }}
 void ble_commands_register(cJSON *commands);
 void muse_apps_advertise(cJSON *commands);
 #include "register_family.h"   /* device_family and model_id */
-{functions.replace(cap, "size <= 65536 && !json")}
+{functions.replace(cap, f"size <= {limit} && !json")}
 int main(void) {{
     if (!s_node_id[0]) {{   /* no id the credentials are for: none goes out */
         assert(!build_register_json());
@@ -331,6 +339,25 @@ int main(void) {{
         # Apps are off in Settings until the person turns them on: then there are none to offer.
         for line in self.registrations(common, apps=True, apps_on=False):
             self.assertNotIn("app.run", json.loads(line)["params"]["commands_v2"])
+
+    def test_boot_never_takes_a_register_into_a_larger_buffer(self) -> None:
+        # The registration prints into the first of 2048, 2560, ... 8192 bytes it fits, and the session holds
+        # that buffer while it sends. boot goes only in the one the registration takes without it, so it never
+        # costs memory a registration without it wouldn't. Display names put the registration without boot well
+        # inside a step, then just under its end.
+        defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
+        boot = ',"boot":{"reset_reason":"interrupt_watchdog","uptime_seconds":9999999999}'
+        without = [len(line.replace(boot, "")) for line in self.registrations(defines, display_name="d")]
+        self.assertLess(max(without) - min(without), 20)
+        first = next(size for size in range(2048, REGISTER_LIMIT + 1, 512) if size - 200 > max(without))
+        # The last step too: one that fits 8 KB only without boot is still sent, without it.
+        for step in (first, REGISTER_LIMIT):
+            for room, kept in ((200, True), (30, False)):
+                name = "d" * (1 + step - room - max(without))
+                for line in self.registrations(defines, display_name=name, limit=REGISTER_LIMIT):
+                    self.assertEqual(boot in line, kept, f"{len(line)} bytes, {room} to spare without boot")
+                    self.assertLessEqual(len(line) + 5, step)
+                    self.assertEqual(json.loads(line)["params"]["display_name"], name)
 
     def test_register_leaves_out_an_ssid_with_control_characters(self) -> None:
         defines = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']

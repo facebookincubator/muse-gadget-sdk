@@ -19,7 +19,7 @@ import test from "node:test";
 const { installFlasherHooks } = await import(new URL("../flasher-hooks.js", import.meta.url));
 const MB = 1024 * 1024;
 
-function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true } = {}) {
+function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true, dialog } = {}) {
   const calls = { reads: 0, erases: [], writes: [], installed: [], erasing: 0 };
   // The page's selection; a test may change its minimum later.
   const selection = { usb: null, minFlashBytes, erase };
@@ -33,6 +33,7 @@ function fixture({ minFlashBytes = 4 * MB, size = MB, failures = 0, erase = true
     getSelection: () => selection,
     onInstalled: (installedPort) => calls.installed.push(installedPort),
     onErase: () => calls.erasing++,
+    dialog,
   });
   const loader = {
     DETECTED_FLASH_SIZES: { 0x14: "1MB" },
@@ -173,6 +174,8 @@ async function dialogFixture(erase, { manifest = {}, ...options } = {}) {
       this._state = "INSTALL";
       this._installErase = eraseIt;
     }
+    async _confirmInstall() { this.installs = (this.installs ?? 0) + 1; }
+    _closeDialog() { this.closing = true; }
   }
   Object.defineProperty(Dialog.prototype, "_state", {
     configurable: true,
@@ -227,4 +230,33 @@ test("the check uses the minimum of the manifest the dialog installs", async () 
   await loader.eraseFlash();
   await assert.rejects(loader.writeFlash({}), /needs 16 MB.*has 4 MB/);
   assert.deepEqual([calls.erases, calls.writes], [[], []]);
+});
+
+test("the dialog's install runs only when the page's beforeInstall doesn't say no", async () => {
+  let answer = false;
+  const asked = [];
+  const dialog = await dialogFixture(true, { dialog: { beforeInstall: async (d) => { asked.push(d); return answer; } } });
+  await dialog._confirmInstall();
+  assert.equal(dialog.installs, undefined, "false: no install");
+  answer = true;
+  await dialog._confirmInstall();
+  answer = undefined;
+  await dialog._confirmInstall();
+  assert.equal(dialog.installs, 2, "true or nothing: the install runs");
+  assert.deepEqual(asked, [dialog, dialog, dialog], "beforeInstall gets the dialog");
+});
+
+test("the page hears the dialog start to close, and every change of its screen", async () => {
+  const heard = [];
+  const dialog = await dialogFixture(true, {
+    dialog: {
+      onClosing: (d) => heard.push(["closing", d === dialog, d.closing ?? false]),
+      onDialogState: (d, state) => heard.push(["state", d === dialog, state]),
+    },
+  });
+  dialog.clickInstall();
+  dialog._state = "DASHBOARD";
+  dialog._closeDialog();
+  assert.deepEqual(heard, [["state", true, "ASK_ERASE"], ["state", true, "DASHBOARD"], ["closing", true, false]]);
+  assert.equal(dialog.closing, true, "and the dialog still closes");
 });

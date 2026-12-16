@@ -891,18 +891,24 @@ class WiringTest(unittest.TestCase):
         src = CONTROL.read_text()
         functions = "\n".join(function(src, signature) for signature in (
             "static void add_command(",
-            "static void add_register_metadata_string(", "static char *build_register_json("))
+            "static void add_register_metadata_string(", "static void add_register_boot(",
+            "static char *build_register_json("))
         with tempfile.TemporaryDirectory(prefix="mg-register-") as name:
             tmp = Path(name)
             source = tmp / "register.c"
             source.write_text('''
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "reset_reason.h"
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1          /* a BLE-only gadget build */
+#define CONFIG_HOMEHUB_ERROR_REPORT 1           /* crash reporting on, as every supported profile has it */
+esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_POWERON; }
+static int64_t esp_timer_get_time(void) { return 37000000; }   /* 37 s up */
 #define CONFIG_HOMEHUB_BLE_PRODUCT_CODE "SCW1"
 #define CONFIG_MUSE_DEVICE_MODEL_ID "muse-gadget-sensecap-watcher"
 #define CONFIG_MUSE_DEVICE_MODEL_NAME "Seeed SenseCAP Watcher"   /* every overlay sets one */
@@ -936,7 +942,8 @@ int main(void) {
                          {"type": "req", "id": "req-1", "method": "link.register"})
         params = register["params"]
         self.assertEqual(set(params), {"node_id", "display_name", "platform", "version", "device_family", "model_id",
-                                       "is_wakeup_supported", "metadata", "commands_v2"})
+                                       "is_wakeup_supported", "metadata", "commands_v2", "boot"})
+        self.assertEqual(params["boot"], {"reset_reason": "power_on", "uptime_seconds": 37})
         # No short product name (CONFIG_HOMEHUB_MODEL_NAME) here: the overlay's model name.
         self.assertEqual(params["metadata"], {"model_name": "Seeed SenseCAP Watcher"})
         self.assertEqual((params["node_id"], params["display_name"], params["version"]),

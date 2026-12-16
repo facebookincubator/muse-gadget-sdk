@@ -88,6 +88,21 @@ static void json_str(char *out, size_t len, const char *s)
     out[o] = '\0';
 }
 
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+/* Adds the device's own brightness floor to the n-byte status JSON in out, for the settings pages, when it fits: a
+ * status that fits without it (a BLE read takes 512 bytes at most) never stops fitting. Returns the new length. */
+static int status_add_floor(char *out, size_t len, int n, int floor)
+{
+    char tail[32];
+    int t = snprintf(tail, sizeof(tail), ",\"brightness_min\":%d}", floor);
+    if (n > 0 && (size_t)n < len && out[n - 1] == '}' && (size_t)(n - 1 + t) < len) {
+        memcpy(out + n - 1, tail, (size_t)t + 1);
+        n += t - 1;
+    }
+    return n;
+}
+#endif
+
 static int build_status(char *out, size_t len)
 {
     muse_wifi_status_t w;
@@ -105,19 +120,23 @@ static int build_status(char *out, size_t len)
     json_str(vm_e, sizeof(vm_e), vm);
     json_str(last_e, sizeof(last_e), s_last);
 
-    return snprintf(out, len,
-                    "{\"name\":\"%s\",\"fw\":\"%s\",\"battery\":%d,"
-                    "\"wifi\":{\"on\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d},"
-                    "\"hatch\":{\"host\":\"%s\",\"vm\":\"%s\",\"token\":%s,\"state\":\"%s\"},"
-                    "\"link\":{\"paired\":%s,\"state\":\"%s\"},"
-                    "\"volume\":%d,\"speaker\":%s,\"mic_gain\":%d,\"brightness\":%d,\"sleep\":%d,\"last\":\"%s\"}",
-                    s_name, esp_app_get_description()->version, p.battery_pct,
-                    muse_settings_wifi_on() ? "true" : "false", wifi_state_name(w.state), ssid_e, w.ip, w.rssi,
-                    host_e, vm_e, muse_settings_hatch_token_len() ? "true" : "false", muse_hatch_state_name(h.state),
-                    muse_link_hatch_linked() ? "true" : "false", muse_link_state_name(muse_link_state()),
-                    muse_settings_volume(), muse_settings_speaker_on() ? "true" : "false",
-                    muse_settings_mic_gain(), muse_settings_brightness(),
-                    muse_settings_sleep_s(), last_e);
+    int n = snprintf(out, len,
+                     "{\"name\":\"%s\",\"fw\":\"%s\",\"battery\":%d,"
+                     "\"wifi\":{\"on\":%s,\"state\":\"%s\",\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d},"
+                     "\"hatch\":{\"host\":\"%s\",\"vm\":\"%s\",\"token\":%s,\"state\":\"%s\"},"
+                     "\"link\":{\"paired\":%s,\"state\":\"%s\"},"
+                     "\"volume\":%d,\"speaker\":%s,\"mic_gain\":%d,\"brightness\":%d,\"sleep\":%d,\"last\":\"%s\"}",
+                     s_name, esp_app_get_description()->version, p.battery_pct,
+                     muse_settings_wifi_on() ? "true" : "false", wifi_state_name(w.state), ssid_e, w.ip, w.rssi,
+                     host_e, vm_e, muse_settings_hatch_token_len() ? "true" : "false", muse_hatch_state_name(h.state),
+                     muse_link_hatch_linked() ? "true" : "false", muse_link_state_name(muse_link_state()),
+                     muse_settings_volume(), muse_settings_speaker_on() ? "true" : "false",
+                     muse_settings_mic_gain(), muse_settings_brightness(),
+                     muse_settings_sleep_s(), last_e);
+#if CONFIG_MUSE_BRIGHTNESS_FLOOR
+    n = status_add_floor(out, len, n, muse_settings_brightness_min());
+#endif
+    return n;
 }
 
 static bool parse_int(const char *v, int lo, int hi, int *out)
@@ -324,7 +343,7 @@ static void run_command(char *cmd, muse_line_origin_t origin)
         muse_settings_set_speaker_on_by(n, MUSE_VOL_BY_PHONE);
     } else if (!strcmp(cmd, "mic_gain") && parse_int(v, 0, MUSE_MIC_GAIN_MAX, &n)) {
         muse_settings_set_mic_gain(n);
-    } else if (!strcmp(cmd, "brightness") && parse_int(v, 10, 100, &n)) {
+    } else if (!strcmp(cmd, "brightness") && parse_int(v, muse_settings_brightness_min(), 100, &n)) {
         muse_settings_set_brightness(n);
     } else if (!strcmp(cmd, "sleep") && parse_int(v, 0, 3600, &n)) {
         muse_settings_set_sleep_s(n);

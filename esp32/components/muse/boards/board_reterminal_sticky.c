@@ -81,6 +81,7 @@ static esp_err_t sd_bus_init(void)
 }
 
 static void sd_task(void *arg);
+void sticky_eink_probe_controller(void);   /* board_reterminal_sticky_eink.cpp */
 #endif
 
 static esp_err_t init(void)
@@ -130,6 +131,7 @@ static esp_err_t init(void)
     if (gauge_connect() != ESP_OK) ESP_LOGW(TAG, "BQ27220 not responding; retrying later");
     if (touch_start() != ESP_OK) ESP_LOGW(TAG, "GT911 unavailable; buttons remain active");
 #if CONFIG_MUSE_STICKY_SD
+    sticky_eink_probe_controller();   /* before the bus: the probe takes its pins */
     ESP_RETURN_ON_ERROR(sd_bus_init(), TAG, "shared SD/panel SPI bus");
     s_sd_lock = xSemaphoreCreateMutex();
     if (!s_sd_lock || xTaskCreate(sd_task, "sticky_sd", 4096, NULL, 2, NULL) != pdPASS) {

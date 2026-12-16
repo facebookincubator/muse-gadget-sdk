@@ -18,7 +18,7 @@ import test from "node:test";
 
 // The browser modules, as they are (Node 22 loads them as ES modules).
 const load = (name) => import(new URL(`../${name}`, import.meta.url));
-const { DeviceSettingsSession, SETTINGS, flattenStatus, parseStatus, statusRows, validateSetting } =
+const { DeviceSettingsSession, SETTINGS, brightnessMin, flattenStatus, parseStatus, statusRows, validateSetting } =
   await load("device-settings.js");
 const { installPacedSerial } = await load("paced-serial.js");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
@@ -120,6 +120,25 @@ test("only the five settings, in range, ever reach the gadget", async (t) => {
   for (const [key, value] of bad) assert.throws(() => session.set(key, value), `${key}=${value}`);
   assert.deepEqual(port.commands, [">status"]);
   assert.equal(validateSetting("speaker", true), 1);
+});
+
+test("a gadget with its own brightness floor is read and set down to it; others keep 10", async (t) => {
+  const port = new Port();
+  port.state.device.brightness = 3;
+  port.state.device.brightness_min = 1;
+  const { session } = await connect(port);
+  t.after(() => session.close());
+  assert.equal((await session.set("brightness", 2)).device.brightness, 2);
+  assert.throws(() => session.set("brightness", 0), { code: "VALUE" });
+  assert.deepEqual(port.commands, [">status", ">brightness=2", ">status"]);
+  const status = (extra) =>
+    `@status {"board":"x","device":{"sleep":0,"brightness":3${extra},"volume":0,"mic_gain":0,"speaker":true}}`;
+  assert.equal(parseStatus(status(',"brightness_min":1')).device.brightness, 3);
+  for (const extra of ["", ',"brightness_min":0', ',"brightness_min":"1"', ',"brightness_min":5']) {
+    assert.throws(() => parseStatus(status(extra)), { code: "STATUS" }, extra);
+  }
+  assert.equal(brightnessMin(null), 10);
+  assert.match(page, /field\("brightness"\)\.min = brightnessMin\(status\)/);
 });
 
 test("a refused value isn't reported as saved", async (t) => {
@@ -298,7 +317,7 @@ test("every status field is shown, with Muse names for the firmware's keys", () 
   const rows = statusRows(status);
   assert.equal(rows.length, flattenStatus(status).length);
   const shown = Object.fromEntries(rows);
-  assert.equal(shown["Has a Muse credential"], "true");
+  assert.equal(shown["Has a Muse credential"], "Yes");
   assert.equal(shown["Muse VM"], "");
   assert.equal(shown["Speaker on"], "false");
   assert.equal(shown["Wi-Fi network"], "日本語SSID");
@@ -309,6 +328,69 @@ test("every status field is shown, with Muse names for the firmware's keys", () 
   let deep = {};
   for (let i = 0; i < 5000; i++) deep = { d: deep };
   assert.equal(statusRows(deep).length, 1);
+});
+
+test("a hatch token is never shown, only whether one is set", () => {
+  const secret = "mgst_" + "x".repeat(42);
+  const rows = statusRows({
+    board: "StickS3",
+    device: {
+      name: "Gadget",
+      wifi: { ssid: "HomeNet" },
+      hatch: { host: "example.test", token: secret },
+    },
+  });
+  assert.ok(!JSON.stringify(rows).includes(secret));
+  const shown = Object.fromEntries(rows);
+  assert.equal(shown["Has a Muse credential"], "Yes");
+  assert.equal(shown["Muse host"], "example.test");
+  assert.equal(shown["Wi-Fi network"], "HomeNet");
+  assert.equal(shown["Name"], "Gadget");
+  // Nested values are masked too, never flattened into rows of their own.
+  for (const token of [{ value: secret }, [secret], { a: { b: secret } }]) {
+    const nested = statusRows({ device: { hatch: { token } } });
+    assert.ok(!JSON.stringify(nested).includes(secret), JSON.stringify(token));
+    assert.deepEqual(nested, [["Has a Muse credential", "Yes"]]);
+  }
+  // A key spelled with the path's dots is that path too.
+  for (const status of [{ device: { "hatch.token": secret } }, { "device.hatch.token": secret }]) {
+    const dotted = statusRows(status);
+    assert.deepEqual(dotted, [["Has a Muse credential", "Yes"]], JSON.stringify(dotted));
+  }
+  for (const [token, expected] of [[true, "Yes"], [false, "No"], ["", "No"], [null, "No"], [{}, "No"], [[], "No"]]) {
+    const loopRows = statusRows({ device: { hatch: { token } } });
+    assert.equal(Object.fromEntries(loopRows)["Has a Muse credential"], expected, JSON.stringify(token));
+  }
+});
+
+test("any key named for a secret, at any depth, shows only whether one is set", () => {
+  const secret = "s3cr3t-" + "x".repeat(24);
+  const rows = statusRows({
+    board: "Gadget",
+    sdk_token: secret,
+    device: {
+      wifi: { ssid: "HomeNet", password: secret },
+      extras: [{ name: "a", api_key: secret }, { name: "b", client_secret: { value: secret } }],
+      device_key: secret,
+      token_type: "device", key: "volume", key_id: "k1",
+      access_token: "",
+    },
+  });
+  assert.ok(!JSON.stringify(rows).includes(secret), JSON.stringify(rows));
+  const shown = Object.fromEntries(rows);
+  for (const path of ["sdk_token", "device.wifi.password", "device.extras[0].api_key",
+    "device.extras[1].client_secret", "device.device_key"]) {
+    assert.equal(shown[path], "Yes", path);
+  }
+  assert.equal(shown["device.access_token"], "No");
+  // Names that aren't secrets, by the log's rule, stay readable.
+  assert.equal(shown["device.token_type"], "device");
+  assert.equal(shown["device.key"], "volume");
+  assert.equal(shown["device.key_id"], "k1");
+  assert.equal(shown["Wi-Fi network"], "HomeNet");
+  assert.equal(shown["device.extras[0].name"], "a");
+  // A gadget's own "__proto__" key is still a row of its own.
+  assert.deepEqual(statusRows(JSON.parse('{"__proto__": {"token": "t"}}')), [["__proto__.token", "Yes"]]);
 });
 
 test("the card loads every stored value without rounding, and draws device text as text", () => {
