@@ -662,6 +662,7 @@ static char overflow_peer;
 static int spins;
 
 static bool nvs_full;
+static bool delete_fails;   /* ble_store_util_delete_peer fails (an NVS erase that fails) */
 
 static int persist(void)
 {
@@ -861,6 +862,9 @@ int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_stor
 
 int ble_store_util_delete_peer(const ble_addr_t *a)
 {
+    if (delete_fails) {
+        return BLE_HS_EUNKNOWN;
+    }
     bond_delete(addr_peer(a));
     return 0;
 }
@@ -971,13 +975,26 @@ static const char *nvs_keys(void)
     return out;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     mg_ble_configure_host();
     ble_store_config_init();   /* the host's start (ble_hs_pvcy_set_default_irk) puts the store's own callbacks back */
     mg_ble_host_synced();      /* the BLE server's sync, before anything is advertised */
     printf("host bonding=%d policy=%d\n", ble_hs_cfg.sm_bonding, ble_hs_cfg.store_status_cb != NULL);
     int r;
+    if (argc > 1 && strcmp(argv[1], "delete") == 0) {   /* its own run: a store fresh from a restart */
+        connect('A', true);
+        pair(true, 1);
+        connect('B', true);
+        pair(true, 2);
+        delete_fails = true;
+        r = pair(true, 24);
+        delete_fails = false;
+        int again = pair(true, 24);
+        printf("a failed delete, then B pairs again after the proof: %s, then %s; %s\n", RESULT[r], RESULT[again],
+               keys());
+        return 0;
+    }
     bonds[0].peer = 'Z';   /* a bond from before the restart, and a link whose pairing runs before its CONNECT */
     bonds[0].key = 9;
     nvs_rec[0] = bonds[0];
@@ -1090,6 +1107,10 @@ room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = subprocess.run([str(Path(d, "d"))], capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # Its own run, a store as after a restart: after a bond delete that fails (the store may have taken it
+            # out of RAM but not NVS), no bond is replaced until a restart.
+            failed_delete = subprocess.run([str(Path(d, "d")), "delete"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(failed_delete.returncode, 0, failed_delete.stdout + failed_delete.stderr)
         # Every phone keeps its own keys (a trailing * is a bond NVS couldn't take, kept in RAM): a fourth phone is
         # refused at its Pairing Request, the ninth CCCD gets Insufficient Resources (0x11), a repeat pairing that
         # doesn't bond or comes before the token proof is ignored; once proven, B's old bond and its subscriptions go
@@ -1099,6 +1120,9 @@ room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
         # writes nothing and one that moves its counter is refused; a full NVS gives up at once, and while RAM holds a
         # bond NVS didn't take no bond is replaced (a delete by count would erase the wrong NVS record).
         self.assertEqual(r.stdout, self.EXPECTED)
+        self.assertEqual(failed_delete.stdout,
+                         "host bonding=1 policy=1\n"
+                         "a failed delete, then B pairs again after the proof: ignored, then ignored; A1 B2\n")
         # NimBLE's own repeat-pairing deletion (it deletes the bond without asking the session) doesn't build.
         with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
             Path(d, "d.c").write_text(src)
