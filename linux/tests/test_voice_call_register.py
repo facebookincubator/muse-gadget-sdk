@@ -62,6 +62,8 @@ class ServiceThread:
         self.registered = threading.Event()
         self.registration: dict | None = None
         self.commands: list[str] = []
+        self.connections = 0   # the service's own sessions so far
+        self._vm: FakeVm | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._service: Service | None = None
         self._thread = threading.Thread(target=lambda: asyncio.run(self._main()), daemon=True)
@@ -84,9 +86,14 @@ class ServiceThread:
             return {"ok": True, "payload": {"text": "x" * 100_000}}
         return {"ok": True, "payload": {"command": name, "params": params}}
 
+    def send_main(self, message: dict) -> None:
+        """Send a message on the service's own control stream, as its VM."""
+        asyncio.run_coroutine_threadsafe(self._vm.send_message(message), self._loop).result(5)
+
     async def connect(self) -> Pipe:
+        self.connections += 1
         to_device, to_vm = asyncio.Queue(), asyncio.Queue()
-        vm = FakeVm(Pipe(to_vm, to_device))
+        vm = self._vm = FakeVm(Pipe(to_vm, to_device))
         self._vm_task = asyncio.ensure_future(self._serve(vm))
         return Pipe(to_device, to_vm)
 
@@ -838,6 +845,28 @@ def test_a_call_the_service_lends_no_commands_still_hears_of_a_removal(paired, m
         later = Channel(paired.socket)
         assert (later.reply["type"], later.read()) == ("error", {"type": "revoked"})
         later.close()
+    finally:
+        service.stop()
+
+
+def test_muse_removing_the_device_on_the_service_s_own_session_forgets_the_pairing(paired, monkeypatch):
+    # No call is running: link.unpaired on the service's own session removes the pairing from disk (pairing again
+    # isn't "already paired", and the service doesn't connect again for it), and every live call for it stops.
+    service = ServiceThread(paired.socket)
+    monkeypatch.setattr(LinkSession, "_open", lambda self: service.connect())
+    service.start()
+    try:
+        other = Channel(paired.socket)
+        assert other.reply["type"] == "register"
+        service.send_main({"type": "evt", "event": "link.unpaired"})
+        assert other.read() == {"type": "revoked"}
+        deadline = time.monotonic() + 5
+        while config.load_json(config.PAIRING_FILE) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not config.load_json(config.PAIRING_FILE)
+        time.sleep(0.5)
+        assert service.connections == 1
+        other.close()
     finally:
         service.stop()
 

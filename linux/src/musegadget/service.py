@@ -261,11 +261,8 @@ class Service:
                 continue
 
             outcome, lasted = await self._session(vm, pairing)
-            if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
-                continue   # the pairing was removed or replaced: read the one there is now
-            if outcome is Outcome.STOPPED:
-                return
             if outcome is Outcome.UNPAIRED:
+                # First, whatever else ended the session meanwhile: the Muse removed the device, so its pairing goes.
                 self._revoke(config.pairing_owner(pairing))   # every voice call for it stops too
                 try:
                     forget_owner_of(pairing)
@@ -273,6 +270,10 @@ class Service:
                     log.warning("could not remove the pairing (%s); nothing more goes for it", type(exc).__name__)
                 log.warning("pairing removed; run `musegadget pair` to set up again")
                 continue
+            if (self._owner_gone or not config.pairing_is(config.pairing_owner(pairing))) and not self._stop.is_set():
+                continue   # the pairing was removed or replaced: read the one there is now
+            if outcome is Outcome.STOPPED:
+                return
             healthy = lasted >= HEALTHY_SESSION_S
             if healthy:
                 backoff.reset()
@@ -329,7 +330,7 @@ class Service:
             # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
             owner_guard=lambda: self._acts_for(owner),
             # The removal holds here, and every voice call for the pairing hears of it, before the session's teardown.
-            on_unpaired=lambda: self._revoke(owner),
+            on_unpaired=lambda: self._revoke(owner, own_session=True),
         )
         log.info("connecting to %s", vm["vm_name"] or vm["vm_id"])
         started = time.monotonic()
@@ -372,10 +373,11 @@ class Service:
         the Muse hasn't removed the device."""
         return not self._removed(self._owner) and config.pairing_is(self._owner)
 
-    def _revoke(self, owner: object, heard_on: object = None) -> None:
+    def _revoke(self, owner: object, heard_on: object = None, *, own_session: bool = False) -> None:
         """The Muse removed the device for that pairing owner: nothing more acts for it in this service, even while
         its pairing can't be removed from disk; every voice call for it is told at once, and this service's own
-        session for it ends."""
+        session for it ends (``own_session``: that session heard it, and ends as ``Outcome.UNPAIRED`` itself, which
+        removes the pairing)."""
         if owner is None:
             return
         if not self._removed(owner):
@@ -385,10 +387,11 @@ class Service:
             if channel_owner == owner and channel is not heard_on:   # (the call that heard it knows)
                 tell()
         if self._owner == owner:
-            self._owner_gone = True
             self._current = None   # local messages and chat subscriptions stop going to it at once
-            if self._session_stop is not None:
-                self._session_stop.set()
+            if not own_session:
+                self._owner_gone = True
+                if self._session_stop is not None:
+                    self._session_stop.set()
 
     async def _watch_owner(self, session: LinkSession, stop: asyncio.Event) -> None:
         """Ends the session the moment the service stops or its pairing is removed or replaced: routing to it stops
