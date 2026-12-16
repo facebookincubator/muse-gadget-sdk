@@ -17,7 +17,16 @@ build verifies over the libs directory).
  00a0 dfe813f0 76002c00 44012c00 5c012c00  ....v.,.D.,.\.,.
  00b0 9d012c00 d1012c00 dc012c00 2c002c00  ..,...,...,.,.,.
 
-2. appl_service.c.obj, .text.appl_check_attr_dev_authorization+0x9a: the authorization walk counts
+2. appl_service.c.obj, .text.appl_check_attr_dev_authorization: the walk runs BEFORE the dispatch
+   (appl_gatt_server.c:1822 calls it; the dispatch table is at :1835), gated on an opcode mask at +0xc8
+   (read by the ldr at +0x34): 0x00445400 = opcodes 0x0A/0x0C/0x0E/0x12/0x16. Each walked handle indexes
+   the attribute table unchecked (+0x9c..+0xa4), so Read Multiple also loses its mask bit and skips the
+   walk entirely, falling to the dispatch's refusal.
+
+   Before:   c8: .word 0x00445400
+   After:    c8: .word 0x00441400   (bit 14, opcode 0x0E, cleared)
+
+   And the walk's counter (+0x9a) counts
    handles in an 8-bit counter against a 16-bit length (appl_service.c:1001 vs :1006), so a 512-byte
    list never terminates. The counter gets the bound's width:
 

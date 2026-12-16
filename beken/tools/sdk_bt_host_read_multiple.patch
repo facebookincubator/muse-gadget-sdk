@@ -31,30 +31,30 @@
 # rewrites bk7258_ap/hash/libs_hash.txt (tools/build_tools/compute_files_hash.py over the libs directory),
 # which the SDK's bk_libs build verifies. A git binary delta, applied by fetch_sdk.sh like the source patches.
 diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
-index e871d497..16ecf4f8 100755
+index e871d497..3a852f47 100755
 --- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 +++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
 @@ -1 +1 @@
 -26d15ace2a4ddc9e175e0a8fd6c557cd
-+1be0b5ccc5b3be6ce86a9b81cbedc06c
++dd10dbed629ce4975804eb0c3985e6b3
 diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
-index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..292f48df6a21e64e4ea0e10e200f660af3181009 100644
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..8374ad781791604ed931ad635cb30875ad69aa83 100644
 GIT binary patch
-delta 631
-zcmaLOwN67}06<}+IBju?mCFysrI+5)UW&WBySuwv@`r>lbYo^CB#fjl!ZVPt@dz9y
-zHiqwP=iB>e_=eXKuDW!W!>#M8b}OXtmm)xlKq(AT1W6GrMTiukQiMqnE=7bCk?+E|
-z_H6yT6s6SZQgubO+ZE-vWt!%DeKvZ7{on3AFGio|#q@Py`+rarr_-%zPrF5i9N&)3
-zY%v8C`rSV`%!ooXVi1cs#3KQTupkM^NI@#nU`09<WI!MjS+F4+ImksG@=<_76rmU;
-zutP;D9MIrI8C-BfM>#yGKqabBjT+RV4)th2Bbv~R7PO)b?dU)!y3mat^r8>_7{DNg
-zFpLq5VhrP$z$B(HjTy{h4)a*RB9^d>6|7<n>)601wy=#I>|zi5IKUx}aEue2;tc1w
-Rz$LD5jT_wh9vpX{A3t^r-s}JX
+delta 638
+zcmZw8Nlz1D0DxgyD@w5}TBOJ}eozr;ONY)dGwgyO%A)KjARx$67TFYpg4E;-N#mh6
+z&b>7x97z*?2fx8HKY<r6TsS=M?Y)Zsb6g?rajJ%8ge+4xji`{qCWT#!2U0kscqm1>
+z6py5MEJcPCPAM{_cycaW;Y7*Zr6{$!p<0R>3@XY^>ohHOnsCL_ZD%J9Nmsz;J`N{c
+zsc<suBI3RMOv_TW`#wd{byL$$HvEo?)Vep@lV$g%9mhi1$U!ci;u+k?!*k@rg95xj
+zA&O9p5|l#0O9+&q9A3Oa1zw{PRj7s!egsg1AXL;M1PwasV8DchdNiOBO=w07TJZ*L
+zXvbT0pcC)Vh4=V?ZuFoRefWq^=*IvCF@#}^U=(Bcj4v3+1SatnQ<%mKzF`(~_>Orj
+vU=d3QV;L)0#TtHK9UIuh7Pj#dzp#T{{Kg*k5y1ft@drnUredML|1YlrXoKMK
 
-delta 571
-zcmWN=*Dix$0D$4Nel=U0+KSrcqcv;Q-mA9Sd)HnyD)}N2lAiTU;;aW8N^ig=xB>?f
-z35iSaKFRavc~Ji7(R+JLiry`xP)VVdB0vg7ia;qeQUpm6EJcVEp;ClN5&kB$j%V-7
-zlg;3Nebzo|RKIstpVn{n>AqdwpLe@KDX+3vyn7}k*Y7k&=ymE()!n^0f{~13G-DXc
-zIL0%9dL}Z7$xLA?)0oZ-8kor}X4A+V<}#1@EMOsvXksx-C|JrenrUG<D_F@YR<njy
-z*0PTEY+xg8Y+^H8*vdAxvxA-NVmEu(%RcsVfP);Oox>dAD91R?2~Ki~4o-81vz+5R
-z7r4kJE^~#eT;n=7xXCSUbBDWha*z8w;31EA%oCpSjOV<di<i9OHE-zl-<xm0KK=m?
-ChS;Y7
+delta 578
+zcmWN=M=yh60KoB-*Vfw9R;yNdXi;13y=w10YSrGOk|&aeq__7baqEGjG;#J3d;$k2
+z5+A|;m;C-b56T}sdbP)-=v_hzjTC-T_)DQk5g<jN6hTr1OA#VPs1#vRgue;x^t1Z%
+zWHb0)pS6#HnqRfXt1Z?H-#ffopTnzrzf^xd>;|RWYO$z$CdKG;=0xaqeqWk<w>g55
+zjAArn7|S@uGl6<0GKtAdVJg#@&I}ru$t-3whq*K|kNGTMA&Y2YF-s^|$}*a1VL2;U
+zNh_;Z%^KFSj`eI{BW-MAGh5ioHny{ao$O*ad)Ui9_H%%P9HO1W9N{R(IL--9a*ETO
+z;VkDk&jl`WiOXE!D%ZHq4LZ2VEpBs%yL57o`#j(wk9f=zp7M<6yx=9Tc+DH$(&clT
+I@4i3(0TR{P-~a#s
 

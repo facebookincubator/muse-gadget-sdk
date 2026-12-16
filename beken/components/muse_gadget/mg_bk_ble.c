@@ -1193,6 +1193,16 @@ static int32_t gatts_cb(bk_gatts_cb_event_t event, bk_gatt_if_t gif, bk_ble_gatt
 			}
 			break;
 		}
+		if (w->len > (uint16_t)(s_mtu - 3)) {
+			/* One write is one PDU here (long writes refused above), so a real value fits MTU-3 bytes; the
+			 * host has delivered impossible lengths for malformed PDUs, and trusting one would copy memory
+			 * far past the write. Refused, never read. */
+			BK_LOGE(TAG, "a %u B write past the MTU's %u: refused\r\n", (unsigned)w->len, (unsigned)(s_mtu - 3));
+			if (w->need_rsp) {
+				respond(gif, w->conn_id, w->trans_id, w->handle, w->offset, NULL, 0, BK_GATT_INVALID_ATTR_LEN);
+			}
+			break;
+		}
 		bool taken = i >= 0 && write_in(i, w->value, w->len);
 		if (w->need_rsp) {
 			/* OK only for a write the worker has (or that needs nothing more): one the queue couldn't take is refused */

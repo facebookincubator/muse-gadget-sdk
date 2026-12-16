@@ -160,7 +160,10 @@ sources and the variant, so a release and a bench image never share one.
   protocol at every reset, whatever the flash holds. Back up a board before
   its first write (`tools/bkflash.py --port <port> dump stock.bin`, press
   RST; it reads the flash twice, compares, and writes the dump 0600). Keep
-  the dump private.
+  the dump private. The dump covers the 8 MB flash only, not the 128 MB SD
+  NAND — and the first normal boot formats a card with no recorded owner —
+  so copy the card's files too (the USB disk, `README.md`, Storage) before
+  the first flash of a board whose card holds anything.
 - **Restore** a backup with BKFIL: the dump at 0, whole. It writes back the
   board's own `sys_rf` and `sys_net` as they were read, so never restore
   another board's dump.

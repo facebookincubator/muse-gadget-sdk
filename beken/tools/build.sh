@@ -100,7 +100,7 @@ python3 "$here/tools/package_ota.py" key-header --key "$key" "${dev_key[@]}" "$M
 # the signing key, so two different images never share one and one tree
 # always builds the same. The update envelope carries it (package_ota.py).
 repo=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
-inputs=(beken xplat protocols esp32/components)
+inputs=(beken xplat protocols esp32/components esp32/main/net_discovery.c esp32/main/net_discovery.h)
 if [ -n "$repo" ]; then
 	bid=$({ echo "$variant"; cat "$MG_GEN_DIR/mg_bk_sign_key.h"; git -C "$repo" rev-parse HEAD; cd "$repo"
 		git diff HEAD --binary -- "${inputs[@]}"
