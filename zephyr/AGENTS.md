@@ -600,7 +600,9 @@ statuses, `link_pairing.c` session, `app.c` phases):
   so nothing of the new setup stays and its session ends (their settings go
   first: if they, or the set itself, still can't, the new set stays with the
   erase owed). While it's owed (after a boot that couldn't finish it too),
-  nothing saves the settings or the clock (`mg_setup_store_owner_due()`), so
+  nothing saves the settings or the clock (`mg_setup_store_owner_due()`), nor
+  a crash breadcrumb at boot (`mg_health_persist()`, before the store's load,
+  reads the record itself: `mg_setup_store_owner_due_before_load()`), so
   the owed erase never takes what the new owner set, and an owner's forget
   never reads their clock offset back from a copy it couldn't erase. A first
   setup keeps what was set before it but drops a crash breadcrumb from before

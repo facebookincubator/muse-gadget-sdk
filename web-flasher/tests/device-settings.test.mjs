@@ -460,7 +460,7 @@ test("the card loads every stored value without rounding, and draws device text 
   }
   assert.match(html, /<input id="set-speaker" type="checkbox">/);
   assert.match(html, /<input id="set-wake_word" type="checkbox">/);
-  const script = page.slice(page.indexOf("// Device settings:"), page.indexOf("if (build?.commit)"));
+  const script = page.slice(page.indexOf("// Device settings:"));
   assert.ok(script.length > 1000);
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|outerHTML|eval\(|console\./);
 });

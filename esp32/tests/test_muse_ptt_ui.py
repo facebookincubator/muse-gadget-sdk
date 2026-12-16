@@ -14,6 +14,7 @@
 
 """Whole production voice/input/settings C against deterministic, hardware-free fakes."""
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -390,6 +391,15 @@ class StopWatchPTT(unittest.TestCase):
         self.run_case('voice', 85)
         self.run_case('voice', 85, board=0)
 
+    def test_a_call_asked_for_while_wifi_naps_waits_for_it_bounded(self):
+        for scenario in (219, 220, 222, 223, 224, 225, 226, 227, 228, 229):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario)
+
+    def test_a_barge_in_flush_lifts_the_talker_gate_at_once(self):
+        self.run_case('voice', 221)
+        self.run_case('voice', 221, board=0)
+
     def test_echo_cancelled_board_calls_full_duplex(self):
         for scenario in (82, 83, 84):
             with self.subTest(scenario=scenario):
@@ -647,6 +657,16 @@ class StopWatchPTT(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+
+class DuplexGateSetting(unittest.TestCase):
+    def test_the_talker_gate_setting_is_shared_atomically(self):
+        # muse_voice_set_duplex_gate() is called from any task while the voice task reads it in a call.
+        src = (MUSE / 'muse_voice.c').read_text()
+        self.assertRegex(src, r'static atomic_bool s_duplex_gate;')
+        for use in re.findall(r'[^\n]*\bs_duplex_gate\b[^\n]*', src):
+            if 'static atomic_bool s_duplex_gate' not in use:
+                self.assertRegex(use, r'atomic_(load|store)\(&s_duplex_gate', use)
 
 
 if __name__ == '__main__':

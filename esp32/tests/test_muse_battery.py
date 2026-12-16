@@ -241,6 +241,20 @@ class BatteryTest(HarnessCase):
         self.assertEqual((kept["uptime"], stopped["uptime"]), (500, 110))
         self.assertEqual({**kept, "running": False, "uptime": 0}, {**stopped, "uptime": 0})
 
+    def test_a_run_begun_without_a_percentage_starts_at_its_first_one(self) -> None:
+        # A bench nap's run on a reading with no percentage yet: it starts over at its first percentage, its rate
+        # counted from there: 100 % an hour in, then 96 % two hours later, is 2.0 %/h.
+        read, = self.run_harness("t 0", "nap 1", "p 0 -1 4100", "t 3600000000", "p 0 100 4190", "t 10800000000",
+                                 "p 0 96 4050", "r")
+        self.assertEqual((read["running"], read["secs"], read["pct"], read["mv"], read["rate10"], read["full_h"]),
+                         (1, 7200, [100, 96], [4190, 4050], 20, 50))
+
+    def test_a_reading_without_a_percentage_keeps_the_runs_last_one(self) -> None:
+        # A bench nap's run at 100 %, then a reading with no percentage: the run's percentage stays 100 %, so
+        # nothing reads as used (not 101 %).
+        read, = self.run_harness("t 0", "nap 1", "p 0 100 4190", "t 3600000000", "p 0 -1 4100", "r")
+        self.assertEqual((read["running"], read["pct"], read["mv"]), (1, [100, 100], [4190, 4100]))
+
     def test_reset(self) -> None:
         running, stopped = self.measure("t 120000000", "x", "t 130000000", "j", "p 1 99 4150", "x", "j")
         self.assertEqual(running["secs"], 10)

@@ -250,6 +250,10 @@ static uint32_t s_barge_done;
  * older stream's audio names no response, and a reply cut off before it spoke has no audio to retire): no reply audio
  * or words until a new response starts or the caller's speech ends. */
 static bool s_barge_fenced;
+/* The caller's speech a server hold stopped tracking while fenced, and its item ("" if unnamed): its own stop (or its
+ * turn, if named) still ends it. */
+static bool s_fence_held;
+static char s_fence_item[MUSE_VC_TURN_ID_MAX];
 static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
@@ -538,6 +542,10 @@ static bool take(uint32_t acts);
 
 /* ---- Across a restart (muse_voice_call_priv.h) ---- */
 
+/* With CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL the platform defines both, in any of its files: a default here would
+ * satisfy the link, and hooks in a file nothing else needs would be left out. Off, as on every ESP32 board, the call
+ * is kept in RAM only. */
+#if !CONFIG_MUSE_REALTIME_VOICE_SAVED_CALL
 extern "C" __attribute__((weak)) bool muse_voice_call_save(const char *rec)
 {
     (void)rec;
@@ -550,6 +558,24 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
     (void)cap;
     return 0;
 }
+#endif
+
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+extern "C" __attribute__((weak)) bool muse_voice_call_greeting(void)
+{
+    return GREETING;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_idle_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_IDLE_S;
+}
+
+extern "C" __attribute__((weak)) int muse_voice_call_max_s(void)
+{
+    return CONFIG_MUSE_REALTIME_VOICE_MAX_S;
+}
+#endif
 
 /* Keeps the current call's record: its id from the start, its thread once known. */
 static void saved_put(void)
@@ -763,12 +789,13 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
     }
     if (acts & MUSE_VC_ACT_READY) {
         ESP_LOGI(TAG, "call %s live after %d ms", s_call.call_id, (int)((now - s_call.start_us) / 1000));
+        /* This call's record first: it replaces an earlier call's in one write, so a restart never finds neither. */
+        s_saved_started_ms = wall_at(s_call.start_us, now);   /* the clock may have been set since it started */
+        saved_put();
         /* Admitting this call ended any earlier one of the account's on Muse's side. */
         if (s_cleanup.active && !s_cleanup_id) {
             cleanup_drop("replaced by this call");
         }
-        s_saved_started_ms = wall_at(s_call.start_us, now);   /* the clock may have been set since it started */
-        saved_put();
         muse_vc_uplink_init(&s_up);
         s_mic_len = s_mic_off = 0;
         emit(MUSE_VOICE_CALL_EV_READY, nullptr);
@@ -803,10 +830,10 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
  * where that one's audio begins. The written count is read before the
  * generation, so a start after that read began past every byte below it. */
 /* The voice task hung up the call the session has (it may not have seen
- * that yet): none of its mic goes anywhere from now on. */
+ * that yet), or the platform is quitting: none of its mic goes anywhere from now on. */
 static bool end_requested(void)
 {
-    return s_taken_gen && s_end_gen.load() == s_taken_gen;
+    return s_quit.load() || (s_taken_gen && s_end_gen.load() == s_taken_gen);
 }
 
 static uint32_t in_limit(void)
@@ -1197,8 +1224,14 @@ static void on_line(void *ctx, const char *line, size_t len)
     }
     bool before = s_call.state == MUSE_VC_LIVE;
     bool was_speaking = s_call.speaking;
+    char was_item[MUSE_VC_TURN_ID_MAX];
+    strlcpy(was_item, s_call.speaking_item, sizeof(was_item));
     if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED) {
         s_barge_fenced = false;   /* a new reply: what comes next is the next reply */
+        s_fence_held = false;
+    }
+    if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
+        s_fence_held = false;   /* newer speech: an older item's late stop or turn ends nothing */
     }
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = (!s_ptt || muse_vc_reply_gate_captions(s_gate)) && !s_barge_fenced;
@@ -1264,8 +1297,15 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
-    if (was_speaking && !s_call.speaking) {
+    if (was_speaking && !s_call.speaking && ev.kind == MUSE_VC_EV_HOLD) {
+        strlcpy(s_fence_item, was_item, sizeof(s_fence_item));   /* a server hold only stops tracking the speech */
+        s_fence_held = true;
+    } else if (was_speaking && !s_call.speaking) {
         s_barge_fenced = false;   /* the caller's speech over (its own item's stop or turn, never an older one's) */
+        s_fence_held = false;
+    } else if (s_barge_fenced && s_fence_held && muse_vc_event_ends_item(&ev, s_fence_item)) {
+        s_barge_fenced = false;   /* the stop or turn of the speech a hold stopped tracking */
+        s_fence_held = false;
     }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
@@ -1355,6 +1395,12 @@ static bool pump_ptt(int64_t now)
         } else {
             break;   /* held: wait for the mic */
         }
+        if (len && end_requested()) {
+            /* Hung up, or quit, while this append was assembled: it never goes. */
+            muse_vc_uplink_discard(&s_up);
+            s_mic_len = s_mic_off = 0;
+            break;
+        }
         if (len) {
             if (!muse_session_call_send(s_media_id, reinterpret_cast<const uint8_t *>(s_append), len, false)) {
                 return false;
@@ -1382,6 +1428,7 @@ static bool pump_mic(int64_t now)
             ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
             take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
             s_barge_fenced = true;
+            s_fence_held = false;
             if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
@@ -1421,6 +1468,12 @@ static bool pump_mic(int64_t now)
         }
         size_t len;
         s_mic_off += muse_vc_uplink_push(&s_up, s_mic + s_mic_off, s_mic_len - s_mic_off, s_append, &len);
+        if (len && end_requested()) {
+            /* Hung up, or quit, while this append was assembled: it never goes. */
+            muse_vc_uplink_discard(&s_up);
+            s_mic_len = s_mic_off = 0;
+            break;
+        }
         if (len) {
             if (!muse_session_call_send(s_media_id, reinterpret_cast<const uint8_t *>(s_append), len, false)) {
                 return false;
@@ -1455,13 +1508,27 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
-    if (!muse_vc_admission(id, device ? device : "", GREETING, SCREEN, admission, sizeof(admission)) ||
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    const bool greeting = muse_voice_call_greeting();
+#else
+    const bool greeting = GREETING;
+#endif
+    if (!muse_vc_admission(id, device ? device : "", greeting, SCREEN, admission, sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+    {   /* this call's limits: the firmware's, within the settings' ranges, else the settings */
+        int idle_s = muse_voice_call_idle_s(), max_s = muse_voice_call_max_s();
+        idle_s = idle_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_IDLE_S : idle_s < 15 ? 15 : idle_s > 1800 ? 1800 : idle_s;
+        max_s = max_s <= 0 ? CONFIG_MUSE_REALTIME_VOICE_MAX_S : max_s < 60 ? 60 : max_s > 7200 ? 7200 : max_s;
+        s_call.limits.idle_us = idle_s * 1000000LL;
+        s_call.limits.max_us = max_s * 1000000LL;
+    }
+#endif
     s_saved_started_ms = wall_ms(now);
     /* Before the request: Muse may hold the call from here on. An earlier call still to be ended keeps the record
      * until this one is up instead (ACT_READY: its admission replaced that call at Muse), never this unplaced one's
@@ -1478,6 +1545,7 @@ static bool begin_call(uint32_t gen)
     muse_vc_reply_gate_init(s_gate);
     s_barge_done = s_barge_req.load();   /* asked before this call: not for it */
     s_barge_fenced = false;
+    s_fence_held = false;
     if (s_ptt) {
         defer_clear();
         s_cancel[0] = '\0';
@@ -1958,8 +2026,8 @@ static bool status_mine(uint32_t *st)
 extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 {
     size_t bytes = frames * sizeof(int16_t);
-    if (!s_in || !v_call) {
-        return false;
+    if (!s_in || !v_call || s_quit.load()) {
+        return false;   /* (quitting: the call's mic goes nowhere) */
     }
     if (v_ptt) {
         uint32_t st;
