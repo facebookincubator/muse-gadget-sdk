@@ -18,11 +18,10 @@ limitations under the License.
 
 On PSRAM boards with the LVGL touchscreen UI, Muse's text option questions open
 a scrollable picker showing the question and its answers. Tap an answer to send
-it, or tap outside the panel to return to the conversation. A text-only **Options** control
-appears only when an unanswered question is dismissed; it disappears as soon as
-an answer is submitted. A selected answer is retained internally to prevent
-repeat submission. Voice recording and calls
-temporarily hide the picker.
+it, or tap outside the panel to discard the question without sending an answer.
+The gadget returns to the conversation. The next question from Muse opens its
+own picker. A selected answer is retained internally to prevent repeat
+submission. Voice recording and calls temporarily hide the picker.
 
 The question comes from the widget title when supplied, otherwise from Muse's
 reply text, including canonical transcript text and text streamed for that same
