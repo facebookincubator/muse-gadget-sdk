@@ -288,6 +288,7 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
+    bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
@@ -2134,7 +2135,17 @@ static void withdrawn_forget(const char *id)
 static const char *parent_id(cJSON *payload)
 {
     const char *parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "reply_to_message_id"));
-    return parent ? parent : cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    if (!parent) parent = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "parent_message_id"));
+    const char *key = muse_chat_message_key(parent);   /* one message whichever form names it */
+    return key ? key : parent;
+}
+
+/* Once the ack names our message, replies to anything else are someone else's
+ * (a late turn's request includes the messages its earlier turns played). */
+static bool foreign_parent(const char *parent)
+{
+    return parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
+           !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)));
 }
 
 /* The message `id` if it belongs to this turn, binding it on first sight; else -1. */
@@ -2143,18 +2154,20 @@ static int bind_msg(const char *id, cJSON *payload)
     if (muse_chat_is_rejected(&s_turn.rejected, id)) {
         return -1;
     }
+    const char *parent = parent_id(payload);
     int i = find_msg(id);
+    if (i < 0 && parent && !strcmp(parent, id)) {
+        /* A piece naming its own message as its parent continues one already bound; otherwise it's skipped (not
+         * rejected), and the message's later events decide whose it is. */
+        return -1;
+    }
     if (i >= 0 || s_turn.phase != P_WAIT_REPLY) {
         return i;
     }
     if (s_turn.incoming && pending_played(id)) {
         return -1;   /* its row, after its turn played it */
     }
-    const char *parent = parent_id(payload);
-    /* Once the ack names our message, replies to anything else are someone else's
-     * (a late turn's request includes the messages its earlier turns played). */
-    if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0 &&
-        !(s_turn.incoming && (pending_played(parent) || pending_emptied(parent)))) {
+    if (foreign_parent(parent)) {
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
@@ -2380,10 +2393,12 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (m.done) {
         if (emptied && row) {
             empty_done_message(i);   /* its row says so (a live done after it is a stale copy) */
-        } else if (m.emptied && row && final_text && final_text[0]) {
-            /* Given text again (rows are upserted by id): it finishes with it, as if it had come whole. */
-            ESP_LOGI(TAG, "message %s given text again by a later row", m.id);
-            m.done = m.emptied = false;
+        } else if ((m.emptied || (!m.given && !m.len && !m.marker_prefix && !m.inside_marker)) && row && final_text &&
+                   final_text[0]) {
+            /* Given text again, or its first (its done event carried none): rows are upserted by id, so it finishes
+             * with it, as if it had come whole. */
+            ESP_LOGI(TAG, "message %s given text by a later row", m.id);
+            m.done = m.emptied = m.given = false;
             m.console_bytes = 0;
             if (m.tts == TTS_FINISHED) {
                 m.tts = TTS_NONE;   /* shown again, at its own pace */
@@ -2408,6 +2423,7 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (!s_turn.text && !m.len && !m.marker_prefix && !m.inside_marker && final_text && *final_text) {
         append_text(m, final_text);
     }
+    m.given = m.given || (final_text && final_text[0]);
     if (m.marker_prefix) {
         append_visible(m, widget_open, m.marker_prefix);
         m.marker_prefix = 0;
@@ -2481,7 +2497,8 @@ static void add_reply_text(int i, const char *text)
     show_reply_start(m);   /* ignored once the speech starts */
 }
 
-static const char *msg_id(cJSON *payload, cJSON *event)
+/* The event's message id as Muse sent it (a picker's answer names its message so). */
+static const char *wire_msg_id(cJSON *payload, cJSON *event)
 {
     const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "message_id"));
     if (!id || !id[0]) {
@@ -2491,6 +2508,12 @@ static const char *msg_id(cJSON *payload, cJSON *event)
         id = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "id"));
     }
     return id && id[0] ? id : nullptr;
+}
+
+/* The message the event is about, by the id it's known by whichever form names it (muse_chat_message_key()). */
+static const char *msg_id(cJSON *payload, cJSON *event)
+{
+    return muse_chat_message_key(wire_msg_id(payload, event));
 }
 
 /* True for Muse's status events, updating *busy when they say. */
@@ -2573,12 +2596,12 @@ static bool reply_block(cJSON *block)
     return type && !strcmp(type, "text") && text && text[0] && !(to && !strcasecmp(to, "commentary"));
 }
 
-/* The transcript's assistant message with this id, even one with no reply text,
+/* The transcript's assistant message with this id (the last, should it have two), even one with no reply text,
  * so another message isn't read in its place. Only when its messages carry no
  * ids: the last one with reply text. */
 static cJSON *reply_row(cJSON *rows, const char *id)
 {
-    cJSON *row, *block, *last = nullptr;
+    cJSON *row, *block, *last = nullptr, *own_row = nullptr;
     bool ids = false;
     cJSON_ArrayForEach(row, rows) {
         const char *role = cJSON_GetStringValue(cJSON_GetObjectItem(row, "role"));
@@ -2586,8 +2609,11 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         const char *own = cJSON_GetStringValue(cJSON_GetObjectItem(row, "id"));
         if (own && own[0]) {
             ids = true;
-            if (!strncmp(own, "assistant-msg-", 14)) own += 14;
-            if (id && !strcmp(own, id)) return row;
+            own = muse_chat_message_key(own);   /* id is one too */
+            if (id && own && !strcmp(own, id)) {
+                own_row = row;
+                continue;
+            }
         }
         bool text = false;
         cJSON_ArrayForEach(block, cJSON_GetObjectItem(row, "content")) {
@@ -2595,7 +2621,7 @@ static cJSON *reply_row(cJSON *rows, const char *id)
         }
         if (text) last = row;
     }
-    return ids ? nullptr : last;
+    return own_row ? own_row : ids ? nullptr : last;
 }
 
 /* The transcript's text for message id: a transcript string as it is, else its own entry's reply text collected into a
@@ -2740,8 +2766,9 @@ static void pending_arm(void)
         s_pending.armed_us = now_us();
     }
     for (int i = 0; i < s_turn.nmsgs; i++) {
-        if (s_turn.msgs[i].emptied) {
-            id_remember(s_pending.emptied, &s_pending.nemptied, s_turn.msgs[i].id);   /* never played: a row may fill it */
+        const msg_t &m = s_turn.msgs[i];
+        if (m.emptied || (!m.len && !m.given)) {
+            id_remember(s_pending.emptied, &s_pending.nemptied, m.id);   /* never played (no text): a row may fill it */
         } else {
             pending_remember_played(s_turn.msgs[i].id);
         }
@@ -2864,6 +2891,8 @@ static void on_event(cJSON *line)
         const char *id = msg_id(payload, line);
         int i = s_turn.phase == P_WAIT_REPLY && id ? find_msg(id) : -1;
         bool row = !strcmp(event, "message.assistant");
+        /* A live done after the message is done is a stale copy: only its row changes the picker it shows. */
+        bool stale = !row && i >= 0 && s_turn.msgs[i].done && muse_options_asks(id);
         bool ready = !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
         /* Done events can carry widgets without repeating the streamed text, unless they empty it on purpose. */
         char *owned = nullptr;
@@ -2885,7 +2914,8 @@ static void on_event(cJSON *line)
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
-        if (muse_options_receive_message(payload, id, text) && s_turn.text) {
+        /* A picker needs a message it names (never the canonical prefix alone). */
+        if (id && !stale && muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {
@@ -2944,8 +2974,8 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     }
     s_turn.last_event_us = s_turn.last_content_us = now_us();
     msg_t &m = s_turn.msgs[i];
-    if (append && m.emptied) {
-        return;   /* emptied on purpose: a straggling piece doesn't bring it back */
+    if (append && (m.emptied || m.done)) {
+        return;   /* finished, or emptied on purpose: a straggling piece adds nothing */
     }
     if (append) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "text"));
@@ -4797,10 +4827,14 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 /* Both caption paging and the rim follow the message at the playback cursor. */
 static int reply_message_at(size_t played)
 {
+    /* The one that started last by then: a message paced again (given text after another started) comes after it. */
     int message = -1;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         const msg_t &m = s_turn.msgs[i];
-        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played) message = i;
+        if (m.tts >= TTS_ACTIVE && m.len && m.pcm_start <= played &&
+            (message < 0 || m.pcm_start >= s_turn.msgs[message].pcm_start)) {
+            message = i;
+        }
     }
     return message;
 }
