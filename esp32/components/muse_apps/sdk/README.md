@@ -138,6 +138,8 @@ python3 tools/muse/app.py --api                  # fetch the full machine-readab
 python3 tools/muse/app.py --put workspace/gadgets/apps/stopwatch stopwatch.wasm
                                                   # or put it on the VM (paired board), if the
                                                   # VM takes writes from the gadget
+python3 tools/muse/app.py --put workspace/gadgets/apps/whoopie pfft.raw
+                                                  # and a file it reads beside it, by its name
 python3 tools/muse/app.py --vm workspace/gadgets/apps/stopwatch
                                                   # and run it from there, as app.run does
 python3 tools/muse/app.py --install-file stopwatch.wasm
