@@ -934,6 +934,19 @@ static void another_clients_named_reply_before_the_ack() {
     numbered("delta.message_done", "r", "", 8, "text", "");
     assert(s_turn.nmsgs == 0);
 }
+/* Another client's reply row still streaming before the ack, then its text: nothing shows, then or after. */
+static void another_clients_unfinished_row_before_the_ack() {
+    unacked();
+    numbered("message.user", "phone", "", 981, "content", "Sent from the app");
+    cJSON *line = cJSON_Parse(R"({"type":"event","event":"message.assistant","seq":982,"payload":{"message_id":"r","reply_to_message_id":"phone","display_text_ready":false,"content":""}})");
+    on_event(line);
+    cJSON_Delete(line);
+    numbered("delta.text_append", "r", "", 6, "text", "Phone answer");
+    assert(s_turn.nmsgs == 0);
+    ack_note();
+    numbered("delta.text_append", "r", "", 7, "text", " more");
+    assert(s_turn.nmsgs == 0);
+}
 /* Another client's row while our note is still recorded: its answer after our ack isn't ours. */
 static void another_clients_row_while_recording() {
     unacked();
@@ -1877,6 +1890,7 @@ int main(int argc, char **argv) {
     case 110: another_clients_text_before_the_ack(); break;
     case 111: another_clients_named_reply_before_the_ack(); break;
     case 112: another_clients_row_while_recording(); break;
+    case 113: another_clients_unfinished_row_before_the_ack(); break;
     case 31: {
         muse_options_clear();
         s_turn.phase = P_IDLE;
@@ -2195,6 +2209,9 @@ int main(int argc, char **argv) {
 
     def test_another_clients_row_while_recording_isnt_ours(self):
         self.run_case(112)
+
+    def test_another_clients_unfinished_row_before_the_ack_never_shows(self):
+        self.run_case(113)
 
     def test_late_turn_takes_chained_rows_and_never_half_a_message(self):
         self.run_case(29)

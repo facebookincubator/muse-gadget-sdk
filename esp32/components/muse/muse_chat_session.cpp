@@ -2845,7 +2845,9 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
     if (s_turn.incoming && (append || done) && id && find_msg(id) < 0) {
         return;
     }
-    int i = id ? bind_msg(id, payload, full) : -1;
+    /* A finished row stands on its own; one still streaming (display_text_ready false) is a piece like the rest. */
+    bool finished = full && !cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"));
+    int i = id ? bind_msg(id, payload, finished) : -1;
     if (i < 0) {
         return;
     }
