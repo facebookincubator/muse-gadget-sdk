@@ -481,12 +481,18 @@ bool muse_state_asleep(void)
 
 void muse_state_wait_awake(uint32_t timeout_ms)
 {
-    xEventGroupWaitBits(s_wake, AWAKE_BIT | NUDGE_BIT, pdFALSE, pdFALSE,
+    uint32_t bits = (uint32_t)xEventGroupWaitBits(s_wake, AWAKE_BIT | NUDGE_BIT, pdFALSE, pdFALSE,
 #if CONFIG_MUSE_AVATAR_SYNC
-                       timeout_ms == UINT32_MAX ? portMAX_DELAY :
+                                                  timeout_ms == UINT32_MAX ? portMAX_DELAY :
 #endif
-                       pdMS_TO_TICKS(timeout_ms));
+                                                  pdMS_TO_TICKS(timeout_ms));
     xEventGroupClearBits(s_wake, NUDGE_BIT);
+    if ((bits & AWAKE_BIT) && muse_state_asleep()) {
+        /* A stale awake bit: a wake's publisher set it after a later sleep's clear and hasn't put it right yet,
+         * and a waiter of higher priority that kept waking on it would keep that publisher from running. The
+         * waiter puts it right itself (publish_awake), so its next wait blocks. */
+        publish_awake();
+    }
 }
 
 void muse_state_nudge(void)
