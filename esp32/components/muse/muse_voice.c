@@ -2337,6 +2337,13 @@ void muse_voice_assistant_state(uint8_t state)
     muse_state_nudge();   /* wakes a resting voice task */
 }
 
+/* A phone's turn is coming (its thinking or responding, not yet shown): an app's sound gives way to it. */
+__attribute__((unused)) static bool phone_turn_coming(void)
+{
+    int pending = s_face_pending;
+    return pending == mg_assistant_state_thinking || pending == mg_assistant_state_responding;
+}
+
 /* A client's turn or playback over: idle, without go_idle()'s poke. The
  * phone's assistant_state or playback alone never holds a lit panel
  * (check_sleep restarts the timer where a reply's hold ends). */
@@ -2639,6 +2646,7 @@ static void claim_turn(void)
 #else
 #define claim_audio(claim) ((void)0)
 #define claim_idle() true
+#define phone_turn_coming() false
 static void claim_turn(void)
 {
     s_barge_owed = false;
@@ -2780,7 +2788,7 @@ static void play_sound(void)
     muse_wakeword_set_playback(true);
     for (;;) {
         bool press = xQueuePeek(s_queue, &next, 0) == pdTRUE;
-        bool yield = muse_first();
+        bool yield = muse_first() || muse_busy() || phone_turn_coming();
         size_t n = 0;
         bool ending = false;   /* a buffer's last chunk in buf: it's told once that's written */
         xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
@@ -2904,7 +2912,8 @@ static void voice_task(void *arg)
             /* An app's sound waits while Muse is busy or its own work waits,
              * and for a client's reply to end: it claims the speaker only
              * while none plays (a claim ends a client's stream). */
-            bool app_sound = app_sound_waiting() && !muse_busy() && !muse_first() && !client_playing();
+            bool app_sound = app_sound_waiting() && !muse_busy() && !phone_turn_coming() && !muse_first() &&
+                             !client_playing();
 #else
             bool app_sound = false;
 #endif

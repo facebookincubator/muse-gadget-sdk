@@ -202,6 +202,9 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_sound_never_claims_from_a_reply_opening_at_the_claim(self):
         self.run_case('voice', 260, board=1, realtime=0, ble=1)
 
+    def test_an_apps_next_buffer_waits_for_a_phones_coming_turn(self):
+        self.run_case('voice', 262, board=1, realtime=0, ble=1)
+
     def test_an_apps_queued_sound_waits_while_muse_thinks(self):
         self.run_case('voice', 261, board=1, realtime=0)
 
