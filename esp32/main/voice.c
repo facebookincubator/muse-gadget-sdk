@@ -194,7 +194,9 @@ static size_t record(bool wake_triggered, size_t *held, bool *released) {
         size_t n = wake_word_take_preroll(&pre);
         size_t sent = wake_word_turn_wanted() ? muse_hatch_turn_audio_wait(pre, n, 500) : 0;
         samples += sent;
-        *held += sent;
+        // Held by the button (pressed in the wait): the hold is the press's
+        // own, so a tap is still a tap.
+        if (!button) *held += sent;
         // The hands-free limit is for the speech after that, within the note's.
         size_t speech = (size_t)VOICE_MIC_RATE * CONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS / 1000;
         limit = samples + speech < CAPTURE_MAX ? samples + speech : CAPTURE_MAX;
@@ -266,17 +268,6 @@ static bool reply(void) {
             voice_player_stop();
             return true;
         }
-#if VOICE_WAKE_WORD
-        // Listening turned off since the wake: a note still going up is
-        // stopped (the session drops what's queued), and no reply plays.
-        if (s_wake_triggered && !wake_word_turn_wanted()) {
-            muse_hatch_turn_cancel();
-            voice_player_stop();
-            ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
-            led_status_set_voice(LED_VOICE_IDLE);
-            return false;
-        }
-#endif
         muse_hatch_ev_t ev;
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
             switch (ev) {
@@ -632,6 +623,11 @@ static bool wifi_turn(void) {
     }
 #endif
     muse_hatch_turn_begin();
+#if VOICE_WAKE_WORD
+    // A hands-free note goes up only while listening is on: turned off, the
+    // session sends no more of it, even once its end is queued.
+    if (s_wake_triggered) muse_hatch_turn_guard(wake_word_turn_wanted);
+#endif
     size_t held;
     bool released;
     size_t samples = record(s_wake_triggered, &held, &released);

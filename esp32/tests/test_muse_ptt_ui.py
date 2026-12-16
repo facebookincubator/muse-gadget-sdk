@@ -273,9 +273,9 @@ class StopWatchPTT(unittest.TestCase):
                 self.run_case('voice', 204, board=board, realtime=realtime)
 
     def test_turning_listening_off_stops_a_note_already_uploading(self):
-        # Off once the note's end has gone up (the session still sending it):
-        # the turn is cancelled, so no more of it goes (test_muse_voice_note
-        # checks the session side), no reply plays, and nothing is kept.
+        # A hands-free note's guard, which Muse's session asks before each part
+        # (test_muse_voice_note), says no once listening is off: nothing more
+        # of it goes, even once its end is queued.
         for board, realtime in ((1, 1), (1, 0), (3, 0)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 205, board=board, realtime=realtime)

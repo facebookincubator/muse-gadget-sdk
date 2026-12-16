@@ -245,8 +245,9 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
 static bool stop_at_note;
 static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218; }
+static bool (*turn_guard)(void);
 void muse_hatch_turn_begin(void) {
-    ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE;
+    ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE; turn_guard=NULL;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
     if(toggle_records() || (scenario>=160 && scenario<=163) || unit_note()) return;
     if(scenario>=20) longjmp(finish,2);
@@ -263,13 +264,9 @@ void muse_hatch_turn_audio(const int16_t *p,size_t n) {
 size_t muse_hatch_turn_audio_wait(const int16_t *p,size_t n,int ms) {
     (void)ms; muse_hatch_turn_audio(p,n); return n;
 }
-#if CONFIG_MUSE_WAKEWORD_ENABLE
-static bool off_at_end;   /* listening is turned off once the note's end is queued (205) */
-#define OFF_AT_END() do { if(off_at_end) turn_wanted=false; } while(0)
-#else
-#define OFF_AT_END() ((void)0)
-#endif
-void muse_hatch_turn_end(void) { ++turn_ends; OFF_AT_END(); if(toggle_records()) longjmp(finish,4); }
+void muse_hatch_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
+/* muse_hatch_turn_guard: what the session asks before each part (turn_guard, above) */
+void muse_hatch_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
 void muse_hatch_turn_cancel(void) { ++turn_cancels; }
 bool muse_hatch_incoming(void) { return false; }
 /* One scripted way for hatch_reply() to end, arriving after a long turn (142). */
@@ -1034,23 +1031,18 @@ int main(int argc,char **argv) {
         free(s_pre); return 0;
     }
     if(scenario==205) {
-        /* A hands-free note whose end has gone up (Muse's session still
-         * uploading it), then listening turned off: the turn is cancelled, so
-         * the session sends no more of it, no reply plays, nothing is kept. */
+        /* A hands-free note going up: Muse's session asks its guard before each part (test_muse_voice_note).
+         * Listening on, it says yes; turned off, even once the note's end is queued, no, so nothing more goes.
+         * A note a finger has taken over is the button's: yes again. */
         muse_input_event_t e={.type=MUSE_PTT_DOWN,.synthetic=true,.epoch=muse_input_call_epoch(),.at_us=clock_us};
         xQueueSend(&queue,&e,0);
         assert(got_event(MUSE_PTT_DOWN) && s_press_synthetic);
-#if HOLD_NOTES
-        s_rec=calloc(10*MUSE_AUDIO_CHUNK,sizeof(*s_rec));
-        s_rec_n=10*MUSE_AUDIO_CHUNK; s_sent=s_rec_n;
-#endif
-        s_live=true;
-        off_at_end=true;
-        finish_note();
-        assert(turn_ends==1 && turn_cancels==1);
-#if HOLD_NOTES
-        assert(s_rec==NULL && s_held_count==0);
-#endif
+        go_live();
+        assert(notes==1 && turn_guard && turn_guard());
+        turn_wanted=false;
+        assert(!turn_guard());
+        s_press_synthetic=false;   /* a finger took it over */
+        assert(turn_guard());
         free(s_pre); return 0;
     }
     if(scenario==203) {

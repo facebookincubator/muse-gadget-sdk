@@ -215,6 +215,11 @@ class VoiceNoteHelpers(unittest.TestCase):
 
 HATCH_DRIVER = r'''
 extern "C" const char *muse_chat_node_id(void) { return "gadget-0a1b2c"; }
+/* The note's guard (muse_hatch_turn_guard): says no once guard_no_after parts have gone (-1 never). */
+static long guard_no_after = -1;
+static size_t guard_parts;
+__attribute__((unused)) static bool guard_wanted(void) { return guard_no_after < 0 || (long)guard_parts < guard_no_after; }
+static std::atomic<bool (*)(void)> s_turn_guard{nullptr};
 
 static StreamBufferHandle_t s_in;
 static turn_t s_turn;
@@ -249,6 +254,7 @@ static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body
     sent_len += len;
     part_len[nparts] = len;
     part_end[nparts++] = end_body;
+    guard_parts = nparts;
     if ((long)nparts == cancel_after) s_gen++;
     return true;
 }
@@ -271,10 +277,14 @@ HATCH_MAIN = r'''
  * stdin, and receive sizes ("-" for none). Prints the outcome, then the body. */
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4 || argc == 5);
+    CHECK(argc >= 4 && argc <= 6);
     size_t step = strtoul(argv[1], nullptr, 10), cap = 1 << 21;
     bool release = argv[2][0] == '1';
-    if (argc == 5) cancel_after = strtol(argv[4], nullptr, 10);
+    if (argc >= 5) cancel_after = strtol(argv[4], nullptr, 10);
+    if (argc == 6) {
+        guard_no_after = strtol(argv[5], nullptr, 10);
+        s_turn_guard = guard_wanted;
+    }
     for (char *p = argv[3]; *p && *p != '-' && sched_n < 16; p += strcspn(p, ",") + (p[strcspn(p, ",")] == ',')) {
         sched[sched_n++] = strtoul(p, nullptr, 10);
     }
@@ -366,9 +376,12 @@ typedef struct fake_stream *StreamBufferHandle_t;
                 raise AssertionError(result.stdout + result.stderr)
         cls.binary = out / 'note'
 
-    def record(self, pcm, step, release=True, sched=(), cancel_after=None):
+    def record(self, pcm, step, release=True, sched=(), cancel_after=None, guard_no_after=None):
+        extra = [] if cancel_after is None and guard_no_after is None else [str(-1 if cancel_after is None else cancel_after)]
+        if guard_no_after is not None:
+            extra.append(str(guard_no_after))
         ran = run_child([str(self.binary), str(step), '1' if release else '0',
-                         ','.join(map(str, sched)) or '-', *([] if cancel_after is None else [str(cancel_after)])],
+                         ','.join(map(str, sched)) or '-', *extra],
                         input=pcm, capture_output=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr.decode(errors='replace'))
         self.assertEqual(ran.stderr, b'')
@@ -422,6 +435,20 @@ typedef struct fake_stream *StreamBufferHandle_t;
         self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
         self.assertNotIn(True, run['ends'])
         self.assertEqual(run['phase'], 'idle')
+
+    def test_a_guard_that_says_no_sends_no_more_of_the_note(self):
+        # A hands-free note's guard (listening still on) saying no once the second part
+        # has gone: nothing more goes, not even with the end already asked for, and the
+        # turn ends with why, for the voice task.
+        pcm = pcm_bytes(self.PART_PCM - 44 + 3 * self.PART_PCM + 1000, 8)
+        for release in (False, True):
+            with self.subTest(release=release):
+                run = self.record(pcm, len(pcm), release=release, guard_no_after=2)
+                self.assertEqual(run['parts'], [len(HEAD), self.PART_CHARS])
+                self.assertNotIn(True, run['ends'])
+                self.assertEqual((run['phase'], run['failed']), ('idle', 'LISTENING TURNED OFF'))
+        # A guard that stays yes changes nothing.
+        self.assert_sent(self.record(pcm, len(pcm), guard_no_after=10 ** 6), pcm)
 
     def test_twenty_second_cap_ends_the_note(self):
         # 30000-byte polls put more than the cap in the backlog at once.

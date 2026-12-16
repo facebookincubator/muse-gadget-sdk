@@ -397,6 +397,7 @@ class WakeWordFirmwareContract(unittest.TestCase):
         self.assertEqual(calls, ['static bool set_enabled(bool on) {',
                                  'void muse_wakeword_set_enabled(bool on) {',
                                  '(void)set_enabled(on);',
+                                 'return set_enabled(false);',   # wake_word_disable(): wakeword.disable
                                  'if (line[4] == \'.\' && !set_enabled(!strcmp(line, "wake.on"))) {'])
 
     def test_serial_keys_and_off_by_default(self):

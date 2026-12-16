@@ -357,6 +357,12 @@ static inline bool hands_free_off(void)
     return false;
 #endif
 }
+
+/* Muse's session asks it before each part of a hands-free note (go_live). */
+static bool wake_note_wanted(void)
+{
+    return !hands_free_off();
+}
 static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
@@ -865,6 +871,10 @@ static void go_live(void)
 {
     if (hands_free_off()) return;
     muse_hatch_turn_begin();
+    /* A hands-free note goes up only while listening is on (or a finger has
+     * taken it over): turned off, the session sends no more of it, even once
+     * its end is queued. */
+    if (s_press_synthetic) muse_hatch_turn_guard(wake_note_wanted);
     s_live = s_tried = true;
     s_sent = 0;
     feed_live();
@@ -1183,19 +1193,6 @@ static bool hatch_reply(bool *delivered, const char *opening)
             muse_state_set_level(0);
             muse_wakeword_set_playback(false);
             return true;
-        }
-        if (hands_free_off()) {
-            /* Listening turned off since this hands-free note's wake: a note
-             * still going up stops (the session sends no more of it) and no
-             * reply plays. finish_note() then drops it. */
-            ESP_LOGI(TAG, "hands-free note dropped: listening turned off");
-            atomic_store(&s_reply_waiting, false);
-            muse_hatch_turn_cancel();
-            muse_state_set_progress(0);
-            muse_state_set_level(0);
-            muse_wakeword_set_playback(false);
-            go_idle("");
-            return false;
         }
         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
         if (n) {

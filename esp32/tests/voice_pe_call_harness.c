@@ -173,7 +173,9 @@ static bool s_ended;
 
 void muse_hatch_start(void) {}
 bool muse_hatch_ready(void) { return true; }
-void muse_hatch_turn_begin(void) {}
+static bool (*s_turn_guard)(void);   /* muse_hatch_turn_guard: what the session asks before each part */
+void muse_hatch_turn_begin(void) { s_turn_guard = NULL; }
+void muse_hatch_turn_guard(bool (*wanted)(void)) { s_turn_guard = wanted; }
 static int s_turn_audio, s_turn_audio_muted, s_turn_ends, s_turn_cancels;
 void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {
@@ -183,12 +185,14 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 }
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 static bool s_disable_on_end;   /* listening is turned off right after the note's end is queued */
+static int s_guard_at_end = -1;  /* the note's guard then: -1 none, else its answer before the off */
 static bool wake_word_console_off(void);
 #endif
 void muse_hatch_turn_end(void)
 {
     s_turn_ends++;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
+    s_guard_at_end = s_turn_guard ? s_turn_guard() : -1;
     if (s_disable_on_end) (void)wake_word_console_off();
 #endif
 }
@@ -373,9 +377,10 @@ static void listening_on(void)
 }
 
 /* A wake heard on the 3rd chunk of a listen, and its turn run. */
+static int s_wake_chunk = 3;   /* the chunk the wake is heard at: the pre-roll before it */
 static void hands_free_turn(void)
 {
-    s_wake_at = 3;
+    s_wake_at = s_wake_chunk;
     assert(wake_word_wait() == WAKE_WAIT_WAKE);
     s_wake_triggered = true;
     while (run_turn()) s_wake_triggered = false;
@@ -467,13 +472,28 @@ static int wake_case(int which)
         return 0;
     }
     if (which == 28) {
-        /* Turned off once the note has gone up (its end queued, the reply awaited): the turn is cancelled,
-         * so the session drops what's still queued, and no reply plays. */
+        /* Turned off once the note's end is queued: the note's guard, which the session asks before each part
+         * (test_muse_voice_note), says no from then on, so whatever is still queued doesn't go. A note that had
+         * all gone still gets its reply. */
         s_disable_on_end = true;
         hands_free_turn();
-        assert(s_turn_ends == 1 && s_turn_cancels == 1);
-        assert(strstr(s_log, "hands-free note dropped: listening turned off"));
-        printf("ok turned off after the end: cancelled\n");
+        assert(s_turn_ends == 1 && !s_turn_cancels);
+        assert(s_guard_at_end == 1 && s_turn_guard && !s_turn_guard());
+        printf("ok turned off after the end: the guard says no\n");
+        return 0;
+    }
+    if (which == 30) {
+        /* A tap (100 ms) while the wake waits for speech, after a wake with 400 ms of pre-roll: that doesn't
+         * count toward the hold, so the tap is too short to be a note, and a wake's turn never starts a call. */
+        s_on_read = button_on_read;
+        s_wake_chunk = 20;
+        s_quiet_from = 1;
+        s_press_at = 22;
+        s_lift_at = s_press_at + 5;
+        hands_free_turn();
+        assert(!s_turn_ends && s_turn_cancels == 1 && !s_call_starts);
+        assert(strstr(s_log, "press too short"));
+        printf("ok a tap in the wait sends nothing\n");
         return 0;
     }
     if (which == 24) {
@@ -652,7 +672,7 @@ int main(int argc, char **argv)
         return 0;
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-    } else if (which >= 20 && which <= 29) {
+    } else if (which >= 20 && which <= 30) {
         return wake_case(which);
 #endif
     } else {

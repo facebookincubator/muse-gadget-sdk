@@ -91,4 +91,8 @@ void wake_word_listening(bool on);
 // The USB console's "wake", "wake.on" and "wake.off" (answered "@wake
 // {json}", as on the full UI) and "status" (answered "@status {json}" with
 // "wake_word"). False for any other line.
+// Turns listening off at once (wakeword.disable); false if that couldn't be
+// saved, so it would come back on at the next restart.
+bool wake_word_disable(void);
+
 bool wake_word_console(const char *line);
