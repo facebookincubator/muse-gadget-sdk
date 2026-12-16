@@ -382,6 +382,31 @@ static void up_while_data_off(void)
 }
 
 
+static void client_stop_kept(void)
+{
+    static mg_proto_t p;
+    /* A client's capture (start_mic, no press) ends with its stop_mic waiting behind its audio; the next press queues
+     * behind it, and its capture ends while the client's Data subscription is off: what waits goes unsent, but the
+     * client heard the earlier capture begin, so its stop_mic still goes. */
+    init(&p);
+    g_p = &p;
+    assert(mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    block_data = true;
+    assert(mg_proto_send_data(&p, silence, 120));
+    mg_proto_live_end(&p, true);
+    assert(!strcmp(heard_from(0), "L"));
+    assert(mg_proto_gesture(&p, mg_gesture_button_down) && mg_proto_live_begin(&p, mg_data_type_audio_sbc));
+    mg_proto_subscribe(&p, MG_CH_DATA, false);
+    mg_proto_live_end(&p, true);
+    block_data = false;
+    mg_proto_subscribe(&p, MG_CH_DATA, true);
+    drain(&p);
+    assert(!strcmp(heard_from(0), "LS") && !p.wire_open);
+    stop(&p);
+    puts("PASS client stop kept: a client capture the client heard begin always gets its stop_mic");
+}
+
+
 static void proof_answer(void)
 {
     static mg_proto_t p;
@@ -532,6 +557,7 @@ int main(int argc, char **argv)
         { "refused_own_held_turn", refused_own_held_turn },
         { "unbegun_queued", unbegun_queued },
         { "unbegun_heard", unbegun_heard },
+        { "client_stop_kept", client_stop_kept },
         { "up_while_data_off", up_while_data_off },
         { "unbegun_no_orphan_up", unbegun_no_orphan_up },
         { "unbegun_released", unbegun_released },

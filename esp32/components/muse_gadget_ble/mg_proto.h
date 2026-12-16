@@ -618,6 +618,7 @@ typedef struct {
     bool connected;
     bool wire_held, wire_open;          /* the client heard a button_down without its button_up / its stop_mic yet */
     bool wire_utterance;                /* ...and that press carries an utterance (wire_note): its stop_mic follows */
+    bool wire_capturing;                /* a capture's change_data_type went without its stop_mic, whoever started it */
     bool ends_owed;                     /* an up or stop_mic the device sent itself waits among the replies */
     bool owe_up, owe_stop;              /* ...or found no room even there: still owed, ahead of any later press */
     bool setup_changing;   /* mg_proto_proof_reset running: a sealed clear the old session took is dropped */
@@ -1113,8 +1114,8 @@ bool mg_proto_send_data(mg_proto_t *p, const uint8_t *data, size_t len);
  * every capture: sent after the audio held before it, never dropped. With the
  * client not ready (a subscription went on a kept link) the end can't wait in
  * order: what of the capture still waits goes unsent and a press the client
- * heard is closed, its ends owed; a client capture's unsent tail is dropped
- * with nothing owed for it (no stop_mic goes). */
+ * heard is closed, its ends owed; a capture the client heard begin (its
+ * change_data_type went), a client's too, gets its stop_mic. */
 void mg_proto_live_end(mg_proto_t *p, bool notify_stop);
 /* A capture not kept (the mute switch, a press too short) that's still held for this connection's token proof:
  * discarded whole, none of its audio sent and none of it queued as a clip; a press the client heard (a button_down

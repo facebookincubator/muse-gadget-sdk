@@ -968,8 +968,10 @@ static void wire_note(mg_proto_t *p, const uint8_t *m, size_t n, bool ptt)
         p->wire_open = p->wire_open && p->wire_utterance;
     } else if (n >= 1 && m[0] == mg_command_change_data_type) {
         p->wire_utterance = true;
+        p->wire_capturing = true;   /* a capture the client heard begin, a client's (start_mic) too: its stop_mic follows */
     } else if (n == 1 && m[0] == mg_command_stop_mic) {
         p->wire_open = false;
+        p->wire_capturing = false;
     }
 }
 
@@ -1031,8 +1033,8 @@ static void owe_heard_ends(mg_proto_t *p)
     if (p->connected && p->wire_held) {
         send_end(p, true);
     }
-    if (p->connected && p->wire_open) {
-        send_end(p, false);
+    if (p->connected && (p->wire_open || p->wire_capturing)) {
+        send_end(p, false);   /* a stop_mic is sent whenever a capture ends, whoever started it (mgcommands.h) */
     }
 }
 
@@ -1916,7 +1918,7 @@ const mg_settings_t *mg_proto_settings(const mg_proto_t *p)
 
 void mg_proto_connect(mg_proto_t *p)
 {
-    p->wire_held = p->wire_open = p->wire_utterance = false;
+    p->wire_held = p->wire_open = p->wire_utterance = p->wire_capturing = false;
     p->ends_owed = p->owe_up = p->owe_stop = false;   /* a new link: nothing of an old press is owed */
     stream_abort(p, false);
     /* Settings 7, 13 and 14 are the device's own, kept across connections and
@@ -1937,7 +1939,7 @@ void mg_proto_connect(mg_proto_t *p)
 
 void mg_proto_disconnect(mg_proto_t *p)
 {
-    p->wire_held = p->wire_open = p->wire_utterance = false;
+    p->wire_held = p->wire_open = p->wire_utterance = p->wire_capturing = false;
     p->ends_owed = p->owe_up = p->owe_stop = false;
     bool was = p->connected;
     stream_abort(p, false);   /* nobody left to tell */

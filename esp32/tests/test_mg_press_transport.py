@@ -101,6 +101,10 @@ class PressTransport(unittest.TestCase):
         self.run_case("up_while_data_off", "up while Data is off: a heard press's release goes on Control; its "
                       "stop_mic and the next press follow")
 
+    def test_a_client_capture_heard_begin_always_gets_its_stop(self) -> None:
+        self.run_case("client_stop_kept", "client stop kept: a client capture the client heard begin always gets its "
+                      "stop_mic")
+
     def test_owed_ends_first(self) -> None:
         self.run_case("owed_ends_first", "owed ends first: a device-ended turn's up and stop go before the next "
                       "press's button_down")
