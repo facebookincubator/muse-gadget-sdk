@@ -1,0 +1,60 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Two single-halfword fixes to the SDK's prebuilt Bluetooth host archive, until Beken ships a corrected
+# build (reported upstream). The archive's GATT server (the ethermind reference server it compiles in)
+# mishandles an incoming ATT Read Multiple request (opcode 0x0E) from any connected central, before any
+# authorization:
+#   1. appl_gatt_server.c.obj, .text.appl_att_cb +0xbc: the request's handle list is copied into an
+#      11-entry stack table BEFORE the size check (appl_gatt_server.c:2325-2331 vs :1083), so a longer
+#      list overwrites the stack past the table, the saved return address included. The dispatch table's
+#      halfword for opcode 0x0E (0x01e2 -> 0x002c) now routes it to the existing unsupported-opcode
+#      answer (ATT Error, Request Not Supported). Read Multiple is optional in ATT and the musegadgets
+#      protocol never uses it.
+#   2. appl_service.c.obj, .text.appl_check_attr_dev_authorization +0x9a: the authorization walk counts
+#      handles in an 8-bit counter against a 16-bit length (appl_service.c:1001 vs :1006), so a 512-byte
+#      list never terminates. uxtb r5,r5 (0xb2ed) -> uxth r5,r5 (0xb2ad) gives the counter the loop
+#      bound's width. (Unreachable once 0x0E is refused; kept for the class.)
+# Both bytes are function-local; no relocations touch them, and the members' other bytes are identical
+# (the pinned post-patch hashes in sdk_pins.sh check the whole archive and the hash file). The patch also
+# rewrites bk7258_ap/hash/libs_hash.txt (tools/build_tools/compute_files_hash.py over the libs directory),
+# which the SDK's bk_libs build verifies. A git binary delta, applied by fetch_sdk.sh like the source patches.
+diff --git a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
+index e871d497..16ecf4f8 100755
+--- a/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
++++ b/ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt
+@@ -1 +1 @@
+-26d15ace2a4ddc9e175e0a8fd6c557cd
++1be0b5ccc5b3be6ce86a9b81cbedc06c
+diff --git a/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a b/ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a
+index f9aca0c7edd093ec58b2f1ff64768c31f47a0dd8..292f48df6a21e64e4ea0e10e200f660af3181009 100644
+GIT binary patch
+delta 631
+zcmaLOwN67}06<}+IBju?mCFysrI+5)UW&WBySuwv@`r>lbYo^CB#fjl!ZVPt@dz9y
+zHiqwP=iB>e_=eXKuDW!W!>#M8b}OXtmm)xlKq(AT1W6GrMTiukQiMqnE=7bCk?+E|
+z_H6yT6s6SZQgubO+ZE-vWt!%DeKvZ7{on3AFGio|#q@Py`+rarr_-%zPrF5i9N&)3
+zY%v8C`rSV`%!ooXVi1cs#3KQTupkM^NI@#nU`09<WI!MjS+F4+ImksG@=<_76rmU;
+zutP;D9MIrI8C-BfM>#yGKqabBjT+RV4)th2Bbv~R7PO)b?dU)!y3mat^r8>_7{DNg
+zFpLq5VhrP$z$B(HjTy{h4)a*RB9^d>6|7<n>)601wy=#I>|zi5IKUx}aEue2;tc1w
+Rz$LD5jT_wh9vpX{A3t^r-s}JX
+
+delta 571
+zcmWN=*Dix$0D$4Nel=U0+KSrcqcv;Q-mA9Sd)HnyD)}N2lAiTU;;aW8N^ig=xB>?f
+z35iSaKFRavc~Ji7(R+JLiry`xP)VVdB0vg7ia;qeQUpm6EJcVEp;ClN5&kB$j%V-7
+zlg;3Nebzo|RKIstpVn{n>AqdwpLe@KDX+3vyn7}k*Y7k&=ymE()!n^0f{~13G-DXc
+zIL0%9dL}Z7$xLA?)0oZ-8kor}X4A+V<}#1@EMOsvXksx-C|JrenrUG<D_F@YR<njy
+z*0PTEY+xg8Y+^H8*vdAxvxA-NVmEu(%RcsVfP);Oox>dAD91R?2~Ki~4o-81vz+5R
+z7r4kJE^~#eT;n=7xXCSUbBDWha*z8w;31EA%oCpSjOV<di<i9OHE-zl-<xm0KK=m?
+ChS;Y7
+

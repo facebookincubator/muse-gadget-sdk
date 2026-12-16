@@ -25,7 +25,7 @@
 #   tools/fetch_sdk.sh [DIR]    DIR defaults to $BEKEN_SDK_ROOT, else ~/beken-sdk
 #
 # Linux x86_64 only (Beken's toolchain and build run there). Safe to run
-# again: what is already at its pin is kept. Four patches change the SDK:
+# again: what is already at its pin is kept. Five patches change the SDK:
 # the USB device port (control endpoint, zero-length writes, refused-request stalls), the DVP camera's close, the
 # station's hold on a network's security and lwIP's ICMP error quote
 # (sdk_usb_ep0.patch, sdk_camera_close.patch, sdk_wifi_sae_only.patch and
@@ -73,7 +73,9 @@ fetch_repo "$root/bk_solution_ai" "$SOL_URL" "$SOL_REV"
 # Until Beken's own SDK has them: the USB device port copied a control request's OUT data past its 1024-byte buffer
 # (a host sending more than its wLength), bounded at the armed length and stalled beyond it, and omitted MUSB_INTRTXE
 # on non-EP0 zero-length writes so their completion never fired, and acknowledged a refused control request's
-# status stage over its stall (sdk_usb_ep0.patch); the
+# status stage over its stall (sdk_usb_ep0.patch); the prebuilt Bluetooth host archive overran its ATT Read
+# Multiple handle table before checking its size and its authorization walk could spin forever, so Read Multiple
+# is refused and the counter widened (sdk_bt_host_read_multiple.patch, a git binary delta on the archive); the
 # DVP camera's work thread wrote into its handle after waking the close that frees it (sdk_camera_close.patch); the
 # station fitted a network to any BSS of its name, so an open one joined a WPA2 network's name as open and a
 # WPA2-only one got a handshake from an SAE-only network to guess the password from (sdk_wifi_sae_only.patch); lwIP's

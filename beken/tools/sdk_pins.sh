@@ -28,11 +28,16 @@ TC_SHA256=559dcf1c2dfddac513110fe23da0ef254032c09967eaa901f075515d51818719
 # DVP camera's work thread off its handle once it has woken the close that frees it; sdk_wifi_sae_only.patch holds a
 # station config's network to its security: SAE alone with protected management frames required for
 # WIFI_SECURITY_WPA3_SAE, WPA2-Personal or better (never WPA, WEP or open) for a WPA2 or WPA2/WPA3 value;
-# sdk_lwip_icmp_quote.patch bounds lwIP's ICMP error quote to the bytes the packet has.
-AVDK_PATCHES=(sdk_usb_ep0.patch sdk_camera_close.patch sdk_wifi_sae_only.patch sdk_lwip_icmp_quote.patch)
+# sdk_lwip_icmp_quote.patch bounds lwIP's ICMP error quote to the bytes the packet has;
+# sdk_bt_host_read_multiple.patch (a git binary delta) makes the prebuilt Bluetooth host archive refuse ATT Read
+# Multiple, whose handler overran its handle table before checking its size, and widens its authorization walk's
+# counter (the patch file says exactly which halfwords).
+AVDK_PATCHES=(sdk_usb_ep0.patch sdk_camera_close.patch sdk_wifi_sae_only.patch sdk_lwip_icmp_quote.patch sdk_bt_host_read_multiple.patch)
 AVDK_PATCHED=(
 	"sdk_usb_ep0.patch ap/components/bk_usb/CherryUSB/port/beken_musb/usb_dc_beken_musb_mhdrc.c 732ae65e89fd69b02647d561db532785b019cdf8fcdd752a90ecb564ee82408c"
 	"sdk_camera_close.patch ap/components/bk_dvp/src/bk_dvp.c 6ab8942a7b1b63c45d1307f5416d720a62e701b82c55cf20da6ac981498178b5"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/libs/libbluetooth_host_dm_dual_ap.a 15bc89cea29376160fa9593c62f2364bc50628a357b1081e60497a099216cf67"
+	"sdk_bt_host_read_multiple.patch ap/components/bk_libs/bk7258_ap/hash/libs_hash.txt 5bbbcc5cd48a7a7464a449237a9429c70a56e031c2e1f2cceeebcc17db2f2d85"
 	"sdk_wifi_sae_only.patch cp/components/bk_wifi/src/wifi_v2.c 834f8e13419680870c760c0fc7386bc12134784083d31c0f45b0ebe76ee69fea"
 	"sdk_wifi_sae_only.patch cp/components/wpa_supplicant-2.10/wpa_supplicant/config_none.c b0a1b305cca929d5705ead2fcd51183b8ed667b92c8343e3950754c1ac1de233"
 	"sdk_lwip_icmp_quote.patch ap/components/lwip_intf_v2_1/lwip-2.1.2/src/core/ipv4/icmp.c 59fb595245b88267eb10abaeaadd2c9b15263c6c70ee34161fe19e62134c70b3"

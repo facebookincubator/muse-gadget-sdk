@@ -1,0 +1,30 @@
+Before/after disassembly of the two sites sdk_bt_host_read_multiple.patch changes in
+libbluetooth_host_dm_dual_ap.a (sha256 cd377b61... before, 15bc89ce... after; sdk_pins.sh pins the
+post-patch state, and the patch also rewrites bk7258_ap/hash/libs_hash.txt, which the SDK's bk_libs
+build verifies over the libs directory).
+
+1. appl_gatt_server.c.obj, .text.appl_att_cb: the ATT opcode dispatch table (tbh [pc, r3, lsl #1],
+   index = opcode - 2). The halfword at section offset 0xbc is opcode 0x0E's slot: its handler's copy
+   loop (appl_gatt_server.c:2325-2331) runs before the <=11 size check (:1083), so a longer handle
+   list from any connected central overwrites the stack past an 11-entry table.
+
+   Before (slot 0x01e2 -> that handler):
+ 00a0 dfe813f0 76002c00 44012c00 5c012c00  ....v.,.D.,.\.,.
+ 00b0 9d012c00 d1012c00 dc012c00 e2012c00  ..,...,...,...,.
+
+   After (slot 0x002c -> the unsupported-opcode answer, ATT Error 0x06 Request Not Supported, the
+   same path out-of-range opcodes already take; the protocol never uses Read Multiple):
+ 00a0 dfe813f0 76002c00 44012c00 5c012c00  ....v.,.D.,.\.,.
+ 00b0 9d012c00 d1012c00 dc012c00 2c002c00  ..,...,...,.,.,.
+
+2. appl_service.c.obj, .text.appl_check_attr_dev_authorization+0x9a: the authorization walk counts
+   handles in an 8-bit counter against a 16-bit length (appl_service.c:1001 vs :1006), so a 512-byte
+   list never terminates. The counter gets the bound's width:
+
+   Before:
+  9a:	b2ed      	uxtb	r5, r5
+
+   After:
+  9a:	b2ad      	uxth	r5, r5
+
+Every other byte of both members is unchanged (cmp -l shows exactly these bytes).

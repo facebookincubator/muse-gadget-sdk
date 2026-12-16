@@ -70,13 +70,17 @@ arm-none-eabi-gcc 10.3.1-2.3 (its build of Arm's 10.3-2021.10, the release
 Beken's SDK names; SHA-256 checked), and a venv with the build scripts'
 packages (`tools/requirements.txt`, hash-pinned with what they pull in,
 installed with `--require-hashes`; `package_ota.py` signs update files with
-its `cryptography`). Four patches change the SDK: `fetch_sdk.sh` applies
+its `cryptography`). Five patches change the SDK: `fetch_sdk.sh` applies
 `tools/sdk_usb_ep0.patch` (the USB device port's control endpoint copied a
 request's data past its buffer, non-EP0 zero-length writes omitted the TX
 interrupt enable, and a refused control request's status stage was
 acknowledged over its stall; the patch fixes all three),
 `tools/sdk_camera_close.patch` (the camera driver's work thread wrote into
-its handle after waking the close that frees it) and
+its handle after waking the close that frees it),
+`tools/sdk_bt_host_read_multiple.patch` (the prebuilt Bluetooth host archive
+overran its ATT Read Multiple handle table before checking its size; the
+patch makes it refuse the opcode, which the protocol never uses, and widens
+its authorization walk's counter) and
 `tools/sdk_wifi_sae_only.patch` (the CP's station holds a config of
 `WIFI_SECURITY_WPA3_SAE` to SAE alone with protected management frames
 required, and a WPA2 or WPA2/WPA3 one to WPA2-Personal or better, never open)
