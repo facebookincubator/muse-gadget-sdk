@@ -5805,17 +5805,15 @@ void app_wifi_set_credentials(const char *ssid, const char *password, bool hidde
     bool secured = saved == WIFI_KNOWN_AUTH_PSK || saved == WIFI_KNOWN_AUTH_SAE;
     char kept[WIFI_KNOWN_PASS_MAX + 1] = "";
     if (!pass[0] && saved_there && (secured || saved == WIFI_KNOWN_AUTH_UNKNOWN)) {
-        wifi_known_list_t *list = malloc(sizeof(*list));
-        int n = list ? wifi_known_load(list) : 0;
-        bool listed = false;   // the lookup found it: a load without it (a read that failed) can't say its password
-        for (int i = 0; i < n && !listed; i++) {
+        // The whole list, read whole (wifi_known_snapshot(): none when part of it can't be read), so an entry whose
+        // password's read failed never passes for one saved without a password.
+        wifi_known_list_t *list = wifi_known_snapshot();
+        bool listed = false;   // the lookup found it: a list without it can't say its password
+        for (int i = 0; list && i < list->count && !listed; i++) {
             listed = !strcmp(list->nets[i].ssid, ssid);
             if (listed) snprintf(kept, sizeof(kept), "%s", list->nets[i].password);
         }
-        if (list) {
-            wifi_known_wipe(list);
-            free(list);
-        }
+        wifi_known_drop(list);
         if (!listed || (!kept[0] && secured)) {
             ESP_LOGW(TAG, "a saved network's password can't be read: not saving it open");
             return;

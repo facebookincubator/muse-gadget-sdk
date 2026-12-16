@@ -99,16 +99,27 @@ static void wifi_known_forget_all(void) {}
 typedef struct { char ssid[33]; char password[WIFI_KNOWN_PASS_MAX + 1]; wifi_known_auth_t auth; } wifi_known_net_t;
 typedef struct { int count; wifi_known_net_t nets[8]; } wifi_known_list_t;
 static const char *g_was_pass = "saved-secret";
-static int wifi_known_load(wifi_known_list_t *list) {
+static bool g_partial;   /* its password's read fails: wifi_known_load() keeps the entry, password empty */
+static __attribute__((unused)) int wifi_known_load(wifi_known_list_t *list) {
     memset(list, 0, sizeof(*list));
     if ((g_was == WIFI_KNOWN_AUTH_UNKNOWN && !g_unknown_saved) || g_lookup_fails || g_load_fails) return 0;
     snprintf(list->nets[0].ssid, sizeof(list->nets[0].ssid), "net");
-    snprintf(list->nets[0].password, sizeof(list->nets[0].password), "%s", g_was_pass);
+    snprintf(list->nets[0].password, sizeof(list->nets[0].password), "%s", g_partial ? "" : g_was_pass);
     list->nets[0].auth = g_unknown_saved ? WIFI_KNOWN_AUTH_UNKNOWN : g_was;
     list->count = 1;
     return 1;
 }
 static void wifi_known_wipe(wifi_known_list_t *list) { memset(list, 0, sizeof(*list)); }
+/* As wifi_known.c's: the list read whole, or none (part of it unread). */
+static __attribute__((unused)) wifi_known_list_t *wifi_known_snapshot(void) {
+    if (g_lookup_fails || g_load_fails || g_partial) return NULL;
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (list) (void)wifi_known_load(list);
+    return list;
+}
+static __attribute__((unused)) void wifi_known_drop(wifi_known_list_t *list) {
+    if (list) { wifi_known_wipe(list); free(list); }
+}
 static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
 static int g_trial_ends;   /* a person's change ends a Wi-Fi trial */
 static bool wifi_known_trial_end(void) { g_trial_ends++; return true; }
@@ -166,9 +177,12 @@ int main(void) {
     g_unknown_saved = true;
     EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_PSK && !strcmp(g_saved_pass, "saved-secret"),
            "saved with an unnamed kind and a password: kept, not open");
-    g_load_fails = true;   /* its password's read fails: nothing saved over it */
-    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, password unread: not open");
+    g_load_fails = true;   /* the list's read fails: nothing saved over it */
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, list unread: not open");
     g_load_fails = false;
+    g_partial = true;   /* its own password's read fails (the rest reads): nothing saved over it either */
+    EXPECT(typed("", true, false) == (wifi_known_auth_t)-1, "saved with an unnamed kind, password unread: not open");
+    g_partial = false;
     g_was_pass = "";
     EXPECT(typed("", true, false) == WIFI_KNOWN_AUTH_OPEN && !g_saved_pass[0], "saved with an unnamed kind, no password");
     g_was_pass = "saved-secret";
