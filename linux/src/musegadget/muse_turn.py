@@ -195,8 +195,31 @@ def _acknowledged_message_ids(response: dict) -> set[str]:
     return user_ids
 
 
+_CANONICAL_ROW_PREFIX = "assistant-msg-"   # how Muse's canonical transcript rows name the message they hold
+
+
+def _bare_message_id(message_id) -> Optional[str]:
+    """A message id without the canonical rows' prefix, which an event's own id may carry too; None if it isn't one."""
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    return message_id[len(_CANONICAL_ROW_PREFIX):] if message_id.startswith(_CANONICAL_ROW_PREFIX) else message_id
+
+
+def _reply_texts(content) -> list:
+    """A row's reply text: its non-empty text blocks, never commentary (a hidden aside isn't shown)."""
+    if not isinstance(content, list):
+        return []
+    return [item["text"] for item in content
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+            and item["text"]
+            and not (isinstance(item.get("recipient"), str) and item["recipient"].strip().lower() == "commentary")]
+
+
 def transcript_text(value, message_id: Optional[str] = None) -> str:
-    """Read only assistant text content from Muse's structured transcript."""
+    """Read only assistant reply text from Muse's structured transcript.
+
+    With ``message_id``, only that message's own row counts (rows without an id never do), even one with no reply
+    text, so another message's text is never read in its place; without, the last assistant row with reply text."""
     if isinstance(value, str):
         return value
     if not isinstance(value, dict):
@@ -207,15 +230,12 @@ def transcript_text(value, message_id: Optional[str] = None) -> str:
     assistants = [message for message in messages
                   if isinstance(message, dict) and message.get("role") == "assistant"]
     if message_id is not None:
-        assistants = [message for message in assistants if message.get("id") == message_id]
-    if not assistants:
-        return ""
-    content = assistants[-1].get("content", [])
-    if not isinstance(content, list):
-        return ""
-    texts = [item["text"] for item in content
-             if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
-    return "\n".join(texts)
+        wanted = _bare_message_id(message_id)
+        own = [message for message in assistants
+               if wanted is not None and _bare_message_id(message.get("id")) == wanted]
+        return "\n".join(_reply_texts(own[-1].get("content"))) if own else ""
+    replies = [texts for texts in (_reply_texts(message.get("content")) for message in assistants) if texts]
+    return "\n".join(replies[-1]) if replies else ""
 
 
 class MuseTurn:
