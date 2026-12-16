@@ -156,6 +156,7 @@ void muse_settings_set_wifi(const char *ssid, const char *pass) { (void)ssid; (v
 /* ---- audio, battery, voice ---- */
 void muse_audio_set_mic_gain(int db) { (void)db; }
 void muse_audio_set_volume(int volume) { (void)volume; }
+int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 void muse_battery_read(muse_battery_t *out) { memset(out, 0, sizeof(*out)); }
 void muse_battery_reset(void) {}
 muse_battery_level_t muse_battery_low_level(void) { return MUSE_BATTERY_LEVEL_OK; }

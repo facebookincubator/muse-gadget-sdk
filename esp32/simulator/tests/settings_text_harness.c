@@ -57,8 +57,12 @@ float muse_voice_monitor_db(void) { assert(muse_board->mic_init); return -40.0f;
 void muse_ui_set_swipe_enabled(bool on) { (void)on; }
 /* Other settings pages are linked by the production navigation table. Any
  * accidental access to their device services fails this focused test. */
-void muse_audio_set_mic_gain(int v) { (void)v; abort(); }
-void muse_audio_set_volume(int v) { (void)v; abort(); }
+/* The slider-lost scenario's drags change these live; anywhere else they fail the test. */
+static bool sliding;
+static int live_gain = -1, live_volume = -1, previewed = -1;
+void muse_audio_set_mic_gain(int v) { if (!sliding) abort(); live_gain = v; }
+void muse_audio_set_volume(int v) { if (!sliding) abort(); live_volume = v; }
+int muse_audio_mic_gain(void) { return muse_settings_mic_gain(); }
 void muse_battery_reset(void) { abort(); }
 void muse_ble_forget_all(void) { abort(); }
 void muse_hatch_test(void) { abort(); }
@@ -126,7 +130,7 @@ int muse_wifi_scan_results(muse_wifi_ap_t *out, int max, uint32_t *gen)
 }
 bool muse_wifi_scanning(void) { SWEEP_ONLY(); return false; }
 void muse_state_set_asleep(bool v) { (void)v; abort(); }
-void muse_ui_preview_brightness(int v) { (void)v; abort(); }
+void muse_ui_preview_brightness(int v) { if (!sliding) abort(); previewed = v; }
 void muse_ui_show_face(void) { abort(); }
 bool muse_ui_text_size_applies(void) { return true; }
 void muse_voice_request_chirp(void) { abort(); }
@@ -665,6 +669,39 @@ int main(int argc, char **argv)
 #else
         abort();
 #endif
+    } else if (!strcmp(scenario, "slider-lost")) {
+        /* A drag that loses its slider before the release (PRESS_LOST: a card came up, or the list took the touch)
+         * saves nothing (the setters fail the test) and goes back to the saved value: the slider, its label and what
+         * the drag changed live (the volume, the mic gain, the brightness preview). */
+        test_board.mic_init = fake_mic_init;
+        test_board.audio_init = fake_audio_init;
+        sliding = true;
+        build_home(s_tile);
+        show(s_home);
+        muse_settings_ui_open("sound");
+        assert(s_current == s_sound && s_vol_sl && s_gain_sl);
+        lv_slider_set_value(s_vol_sl, 30, LV_ANIM_OFF);
+        lv_obj_send_event(s_vol_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(live_volume == 30 && !strcmp(lv_label_get_text(s_vol_val), "30%"));
+        lv_obj_send_event(s_vol_sl, LV_EVENT_PRESS_LOST, NULL);
+        assert(lv_slider_get_value(s_vol_sl) == 70 && !strcmp(lv_label_get_text(s_vol_val), "70%") && live_volume == 70);
+        lv_slider_set_value(s_gain_sl, 2, LV_ANIM_OFF);
+        lv_obj_send_event(s_gain_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(live_gain == 6 && !strcmp(lv_label_get_text(s_gain_val), "6 dB"));
+        lv_obj_send_event(s_gain_sl, LV_EVENT_PRESS_LOST, NULL);
+        assert(lv_slider_get_value(s_gain_sl) == 10 && !strcmp(lv_label_get_text(s_gain_val), "30 dB") && live_gain == 30);
+        muse_settings_ui_open("display");
+        assert(s_current == s_sleep && s_bright_sl && s_text_sl);
+        lv_slider_set_value(s_bright_sl, 20, LV_ANIM_OFF);
+        lv_obj_send_event(s_bright_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(previewed == 20 && !strcmp(lv_label_get_text(s_bright_val), "20%"));
+        lv_obj_send_event(s_bright_sl, LV_EVENT_PRESS_LOST, NULL);
+        assert(lv_slider_get_value(s_bright_sl) == 60 && !strcmp(lv_label_get_text(s_bright_val), "60%") && previewed == 60);
+        lv_slider_set_value(s_text_sl, MUSE_TEXT_LARGE, LV_ANIM_OFF);
+        lv_obj_send_event(s_text_sl, LV_EVENT_VALUE_CHANGED, NULL);
+        assert(!strcmp(lv_label_get_text(s_text_val), "Large"));
+        lv_obj_send_event(s_text_sl, LV_EVENT_PRESS_LOST, NULL);
+        assert(lv_slider_get_value(s_text_sl) == MUSE_TEXT_SMALL && !strcmp(lv_label_get_text(s_text_val), "Small"));
     } else if (!strcmp(scenario, "volume")) {
         test_board.epaper = true;   /* no microphone meter services */
         s_vol_sl = lv_slider_create(s_tile);

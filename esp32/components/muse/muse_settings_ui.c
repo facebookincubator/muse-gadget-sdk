@@ -849,6 +849,7 @@ static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int va
     lv_obj_set_ext_click_area(s, 16);
     lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(s, cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_PRESS_LOST, NULL);
 
     lv_obj_t *spacer = lv_obj_create(c);   /* room below the slider */
     lv_obj_remove_style_all(spacer);
@@ -1893,8 +1894,20 @@ static void on_photo_sw(lv_event_t *e)
 }
 #endif
 
+/* A drag the slider lost before its release (a card came up, or the list took the touch: PRESS_LOST) saves nothing:
+ * the slider goes back to the saved value, and so does what the drag changed live. */
+static bool drag_lost(lv_event_t *e, lv_obj_t *s, int saved)
+{
+    if (lv_event_get_code(e) != LV_EVENT_PRESS_LOST) {
+        return false;
+    }
+    lv_slider_set_value(s, saved, LV_ANIM_OFF);
+    return true;
+}
+
 static void on_volume(lv_event_t *e)
 {
+    drag_lost(e, s_vol_sl, muse_settings_volume());
     int v = lv_slider_get_value(s_vol_sl);
     set_val(s_vol_val, "%d%%", v);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
@@ -1907,17 +1920,19 @@ static void on_volume(lv_event_t *e)
 
 static void on_gain(lv_event_t *e)
 {
+    bool lost = drag_lost(e, s_gain_sl, muse_settings_mic_gain() / 3);
     int db = lv_slider_get_value(s_gain_sl) * 3;
     set_val(s_gain_val, "%d dB", db);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
         muse_settings_set_mic_gain(db);
     } else {
-        muse_audio_set_mic_gain(db);
+        muse_audio_set_mic_gain(lost ? muse_audio_mic_gain() : db);   /* lost: the gain in use before the drag */
     }
 }
 
 static void on_bright(lv_event_t *e)
 {
+    drag_lost(e, s_bright_sl, muse_settings_brightness());   /* the preview ends at the saved level */
     int v = lv_slider_get_value(s_bright_sl);
     set_val(s_bright_val, "%d%%", v);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
@@ -1941,6 +1956,7 @@ static const char *const TEXT_SIZE_NAMES[MUSE_TEXT_SIZES] = {
 
 static void on_text_size(lv_event_t *e)
 {
+    drag_lost(e, s_text_sl, muse_settings_text_size());
     int v = lv_slider_get_value(s_text_sl);
     set_text(s_text_val, TEXT_SIZE_NAMES[v]);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
